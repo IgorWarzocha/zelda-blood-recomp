@@ -21,6 +21,7 @@ pub struct GraphicsHeapSnapshot {
     resource: Option<AddressRange>,
     sampler: Option<AddressRange>,
     root: u64,
+    indexed: Option<super::indexed::Indexed>,
 }
 
 struct Placement<'a> {
@@ -48,10 +49,28 @@ impl RetainedDevice {
         plan: &GraphicsHeapPlan,
         extents: &[(u32, u32)],
         rows: &[(u32, u32, &super::HeapDescriptor)],
+        arrays: &[(u32, super::GraphicsHeapArray)],
+        complete: &[(u32, &super::GraphicsHeapBindingArray)],
     ) -> Result<GraphicsHeapSnapshot, Error> {
         if !Arc::ptr_eq(&self.owner, &plan.0.owner) || self.owner.faulted.load(Ordering::Acquire) {
             return Err(Error::Device);
         }
+        if plan.0.resident.is_some() {
+            let indexed =
+                super::indexed::Indexed::new(self, plan, extents, rows, arrays, complete)?;
+            return Ok(GraphicsHeapSnapshot {
+                plan: plan.clone(),
+                buffer: None,
+                resource: None,
+                sampler: None,
+                root: 0,
+                indexed: Some(indexed),
+            });
+        }
+        if !complete.is_empty() {
+            return Err(Error::Pipeline);
+        }
+        super::stats::snapshot(None);
         let props = &self.graphics_heap()?.properties;
         let mut snapshot = GraphicsHeapSnapshot {
             plan: plan.clone(),
@@ -59,6 +78,7 @@ impl RetainedDevice {
             resource: None,
             sampler: None,
             root: 0,
+            indexed: None,
         };
         if plan.0.bindings.is_empty() && extents.is_empty() && rows.is_empty() {
             return Ok(snapshot);
@@ -170,12 +190,23 @@ impl RetainedDevice {
 }
 
 impl GraphicsHeapSnapshot {
-    /// Vulkan allocation requirement, including implementation reservations
-    /// and pool bucket padding. Zero for a graphics plan with no bindings.
+    /// Private invocation storage, including Vulkan requirement padding.
+    /// Shared resident heaps and original catalogue tables have their own
+    /// bounded owner budgets and are counted once by resident heap statistics.
     pub fn allocation_bytes(&self) -> u64 {
-        self.buffer
-            .as_ref()
-            .map_or(0, |buffer| buffer.allocation_size)
+        self.indexed.as_ref().map_or_else(
+            || {
+                self.buffer
+                    .as_ref()
+                    .map_or(0, |buffer| buffer.allocation_size)
+            },
+            |indexed| indexed.allocation_bytes(),
+        )
+    }
+
+    /// A stable physical heap only. It carries no current descriptor admission.
+    pub fn resident_heap_identity(&self) -> Option<usize> {
+        self.indexed.as_ref().map(|indexed| indexed.identity())
     }
 
     /// # Safety
@@ -188,7 +219,14 @@ impl GraphicsHeapSnapshot {
         &self,
         command: vk::CommandBuffer,
         bda_roots: &[u8; NATIVE_HEAP_BASE as usize],
+        same_resident_heap: bool,
     ) {
+        if let Some(indexed) = &self.indexed {
+            unsafe { indexed.bind(command, bda_roots, same_resident_heap) };
+            return;
+        }
+        debug_assert!(!same_resident_heap);
+        super::stats::bind(false);
         let heap = &self
             .plan
             .0

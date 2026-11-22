@@ -11,7 +11,11 @@ machine-routing skill before offloading builds or accessing another machine.
 ## Find the actual cost
 
 - Use official `perf` CPU samples before attributing high process CPU to native
-  guest execution. Source-analysis workers previously dominated that aggregate.
+  guest execution. Attribute each thread by its actual role and direct instruction
+  owner. Numeric guest-N threads, guest-page-mate publication workers and
+  guest-page-visi visibility workers share a name prefix but perform different
+  work. Keep translated instructions, runtime helpers, page service and waits
+  separate. Source-analysis workers previously dominated aggregate CPU.
   The NVN HUD uses the latest observed physical queue timeline point. This is
   a lower bound without extra polling, not GPU time or instantaneous backlog.
 - When displays are late despite low utilisation, follow one late frame. The HUD
@@ -33,12 +37,37 @@ machine-routing skill before offloading builds or accessing another machine.
   perf control acknowledgement precedes the causal trigger. Verify actual sample
   overlap and lost-event counts before joining tickets to stacks. Parent tool
   round trips and manually relayed paths previously missed the entire window.
-- If a driver or libc leaf hides its caller, check the exported callchain before
-  collecting again. For older desktop DWARF captures, re-export the existing
-  `perf.data` with `perf script --unwind-style libdw`; the default unwinder
-  can omit callers. For unresolved copies, match the exact ELF and libc, prove
-  return slots from disassembly and check DWARF type sizes, not nearby symbols
-  or arbitrary stack words.
+- If a driver or libc leaf hides its caller, resolve the direct IP against the
+  captured loaded ELF identity before choosing an optimisation. Check exported
+  callchains and the installed perf unwinder support before collecting again.
+  Preserve decoder failures such as overlapping-module errors with the capture;
+  empty chains do not prove stack truncation, and a resolved leaf does not prove
+  its caller. A separate live-map receipt repairs direct-IP attribution without
+  repairing perf's internal module state. Bounded Load captures attach at the
+  sampling edge and retain ping/enable acknowledgements before the causal trigger.
+  Sampling-edge attachment can preserve named threads while overlapping-module
+  errors and empty caller chains remain. Select a compiled-in offline backend
+  with `--perf-decoder` and `--perf-unwind-style` before expanding stack capture.
+  Keep the live host ELF snapshot and verify recovered caller return PCs against
+  it. Stack exports omit inline names because some inline resolvers still read
+  the current path for an archived binary. Resolve finer locations explicitly
+  from the matching ELF. User-mode CPU excludes kernel execution, so wall minus
+  user CPU is an unaccounted budget, not a proven wait.
+  When generic instantiations share an instruction address, the printed type
+  name does not identify the caller's owner. For unresolved copies, match the
+  exact ELF and libc, prove return slots from disassembly and check DWARF type
+  sizes, not nearby symbols or arbitrary stack words.
+
+- Reidentify the late signal's producer after changing a dependency. If metadata
+  waits disappear, measure the queue worker's predecessor CPU and the suffix
+  after preparation completes. Do not keep optimising the former guest producer
+  merely because the logical event word is unchanged.
+- Use `present.counter` endpoints for normal displayed throughput outside a
+  detailed trace. They copy the existing genuine-present sequence and original
+  completion time. Report no-event tails separately for stalled intervals.
+  Identical probe flags do not imply identical coverage after command grouping.
+  Count eligible and instrumented bodies, preserving whole-program timing as
+  distinct from isolated operation time.
 
 ## Change the owning path
 
@@ -48,6 +77,11 @@ machine-routing skill before offloading builds or accessing another machine.
   ready, or replace an unnecessary CPU dependency with device ordering.
   Follow the change from producer through the actual draw or present. A
   cheaper helper or lower counter does not by itself shorten this chain.
+- Retain validated shader input owners by their checked source identity at the
+  admitting artifact root. Reuse those inputs across specialization requests,
+  giving borrowers fresh private analysis cells. This removes repeated source
+  rehydration without claiming that background validation determined frame time.
+  Keep first ingestion and genuinely new identities at the original boundary.
 - Narrow compiler-proven access windows before expensive admission, then coalesce
   exact compatible unions. Preserve permission, logical generation, physical
   identity, affine offsets and every hole. Smaller bindings alone can increase
@@ -58,6 +92,120 @@ machine-routing skill before offloading builds or accessing another machine.
 - Keep dirty history, writable PTE state, CPU authority, GPU lineage and physical
   completion distinct. A cheaper lookup or shared payload supplies none of the
   other proofs. Preserve fault and publication checks through every fast path.
+- Keep admitted immutable descriptor directories paged under their original
+  owner. A later mutation changes the affected pages without copying whole
+  wrapper or overlap trees. Retain a native catalogue's resource-free scalar
+  input identity with the product and charge shared storage once. These owners
+  permit structural reuse, while current-book eligibility and changed resource
+  identities retain their independent qualification.
+
+## Current boundaries to resolve
+
+Use these findings to choose the next decisive check. Recheck the current source
+and latest accepted capture before implementing. Remove or rephrase an item
+when its mechanism is resolved. Keep run numbers and raw receipts with captures.
+
+- **Work before packet jobs.** Parallel native packet jobs exist, but their CPU
+  can cover only a small part of ordered stage preparation. Attribute capture,
+  material selection, descriptor construction and reporting outside those jobs.
+  Retain exact unchanged products or expose genuinely independent owned work.
+  Close this item when the serial phase loses the demonstrated work, not when
+  more worker threads appear.
+- **Recipe working set.** Small per-source and per-stage recipe limits can evict
+  products rapidly while uniform-buffer addresses change. Measure equivalent
+  key returns and retained physical backing before choosing a larger budget or
+  changing key projection. Enable `ZELDA_RECIPE_REUSE_HISTORY=1` only for that
+  bounded diagnostic, record its own cost, then disable it for ordinary causal
+  runs. Misses alone do not prove reusable products. Preserve each admitted
+  pointer, descriptor and mapping owner, reopening only a dependency that changed.
+- **Issue-side predecessor work.** Once compatible prefixes share issue and
+  sparse interval publication retains untouched holes, measure the remaining
+  alias service and receipt waits separately. Fewer node updates can leave the
+  releasing signal just as late. Join exact event values to the physical
+  producer, attribute its remaining callers, and close this item when that
+  producer reaches its signal sooner with visibility and write history intact.
+- **Remaining frame dependencies.** Preparation lends already admitted shared
+  GPU-only surfaces under the original mapping and external-initializer epochs.
+  Each exact full native view now lends its original live View, effect products
+  and heap singleton through the Surface owner. Ordered alias and byte authority
+  remain separate. Recheck actual cold-owner coverage and downstream plan rebuilds
+  before treating image acquisition as a remaining bottleneck. When
+  preparation finishes earlier but full frames remain flat, join the initial
+  admission and final releasing signal to their current producers. Preserve
+  exact ticket and event identities; a nearby preparation end is only a temporal
+  bound until its dependency is established.
+- **Negotiated recorder coverage.** The integer-only recorder entry uses the
+  sealed registry's original names and callback identities. Cold ABI negotiation
+  and admitted slots do not establish execution. Require actual completed setters
+  and decline deltas inside the same displayed interval, then compare ordinary
+  callback and floating-environment work. Classify missing current owners,
+  deferred operands, copy-on-write sharing and exhausted capacity separately.
+  Retain exact recorder incarnation, live scheduling horizon and completed-call
+  checkpoint semantics. A fallback must occur before effects, and a completed
+  mutation cannot be replayed after a checkpoint. Retain the prior normal guest
+  artifact until the candidate has executed in the real game.
+- **GPU descriptor ownership.** Original sampler arrays and direct view/sampler
+  owners now lend completed immutable native tables through material selection
+  and execution. Sparse sampled selections retain their separate original
+  scalar owner's ordinal nomination and current selected-cell qualification.
+  Measure remaining mixed-supplier composition and selected-row construction,
+  retained metadata and actual successful loans. Do not rebuild unchanged dense
+  arrays merely because an image combination creates a new material wrapper.
+- **Query report amplification.** Bounded ReportBatch chunks now process ordered
+  timestamp conversion, precise-count reductions, resets and count writes at
+  the original observation/completion cuts. Query leases and immutable command
+  tables remain retained until physical retirement. Remaining query-copy calls
+  and rendering breaks need their actual dependency reason. Attribute them inside completed
+  GPU programs before changing those boundaries. Do not sweep unavailable slots
+  into copies, move a promised writer past completion or equate fewer helper
+  dispatches with removed observation cuts.
+- **Native rendering coverage.** Audit issued recipes and exact shader products
+  against the actual device, including render/upscale extents, compression,
+  shading-rate output values and arithmetic precision. Keep the requested
+  anisotropy quality policy. Scalar vertex outputs with a proven constant value
+  now carry their selector under the original StageLink. Unknown outputs retain
+  dynamic handling. Join the resulting native rates to issued draws and actual
+  palette occupancy before attributing pixel savings. Declared alternatives
+  alone cannot establish dynamic output or executed shading density. Read
+  graphics/memory clocks and power during the same display
+  interval. Aggregate activity and program envelopes do not establish shader
+  occupancy or the cost of one helper inside a mixed program.
+- **Attachment and query execution.** Canonical image effects now retain a
+  whole-rendering-scope STORE/NONE policy. An unwritten aspect keeps LOAD and its
+  real attachment reads; a later writer ends that scope before it executes.
+  Bounded query-bearing diagnostics replace one physical body using its original
+  query leases and completion owners. Select the actual costly operation class,
+  and distinguish output resolution, dependencies, draw actions and final tail.
+  Endpoint marks perturb scheduling. A previous sample of different bodies does
+  not supply before-change per-operation timing.
+- **Executed shader path.** Capture executable statistics at the actual NVN
+  device-pipeline create, selected by the original bounded recipe identities.
+  A legacy compiler hook may never observe current pipelines. Join captured
+  runtime pipeline ID and stage artifacts to completed timed operations before
+  attributing register pressure or generated-code size. Zero scratch bytes do
+  not rule out scalar-register spills into vector-register lanes. Static native
+  instruction counts remain distinct from dynamically executed instructions.
+  Join the exact optimized product to the issued operation and follow the guard
+  edge that selects its normal arm. A large
+  dispatcher may be a complete cold fallback placed first by the optimizer.
+  If the reached path genuinely falls back, recover the unsupported general
+  control-flow class while preserving token, barrier, memory and fault behavior.
+  Otherwise inspect repeated helpers and input qualification on the selected
+  path. An immutable extent proof may serve reached literal loads, while dynamic
+  offsets and failed guards retain their original checks. Static calls, switches
+  and instruction counts do not establish hardware execution cost.
+- **Remaining scalar queries.** First-root plans and immutable continuation
+  prefixes are retained by their original source owners. Attribute remaining
+  structural planning separately from fresh value evaluation before extending
+  reuse. Preserve reached-node order, callback order, word IDs and budgets.
+  Never pre-activate an unseen root or cache changing pointer/resource values
+  merely to enlarge a hit rate.
+- **Yielding guest workers.** Successful integer-only lease services still
+  consume CPU while waiting for a late producer. Keep busy waiting distinct
+  from required per-frame guest computation. Preserve the exact live eligibility
+  predicate, peer-driven horizon, virtual-core and priority rules. First
+  cumulative reports can include loading history, so use subsequent deltas to
+  establish continuing use inside a selected gameplay window.
 
 ## Integrate and measure
 

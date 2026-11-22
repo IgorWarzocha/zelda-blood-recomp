@@ -198,6 +198,7 @@ impl Device {
                 for source in *group {
                     r.attach(source, true, false, false)?;
                     r.ops.push(Op::Copy {
+                        origin: crate::commands::CopyOrigin::Helper,
                         src: source.span.clone(),
                         dst: dst.slice(offset, source.size()),
                     });

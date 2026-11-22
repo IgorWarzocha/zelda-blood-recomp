@@ -35,7 +35,7 @@ impl Program {
                 dst: range(dst),
                 word: *word,
             }),
-            Op::Copy { src, dst } => Some(RawProducer::Copy {
+            Op::Copy { src, dst, .. } => Some(RawProducer::Copy {
                 dst: range(dst),
                 src: range(src),
                 upload: UploadWitness::transfer(src),

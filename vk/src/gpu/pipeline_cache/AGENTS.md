@@ -1,4 +1,5 @@
-- Save through a file-backed snapshot, never a multi-GiB Vec. Merge under the exclusive live lease, then serialize and destroy the private mirror outside it.
-- Publish by atomic rename. Never rewrite or truncate an inode a reader may have mapped, even with MAP_PRIVATE. Unmap before shortening a temporary file and keep the previous cache on failure.
-- Native jobs use short-lived persistent buckets, never the historical global blob. Archive compute keys by complete artifact. Host utilities use their own cache. Bucket identity is not executable identity.
-- Keep Vulkan's internal synchronization. Never set EXTERNALLY_SYNCHRONIZED_BIT.
+- Keep native pipeline cache buckets separate from executable identity. Retain validated artifact and driver/cache receipts at their owner; do not rehash or reparse an unchanged bucket for each pipeline consumer. Compute keys include the complete artifact, and host utilities keep their own cache.
+- Save through a file-backed snapshot rather than a multi-GiB Vec. Merge under the exclusive live lease, then serialize and destroy the private mirror outside it. Do not hold the live owner across filesystem work or unrelated preparation.
+- Publish by atomic rename. Never rewrite or truncate an inode a reader may have mapped, including MAP_PRIVATE readers. Unmap before shortening a temporary file and preserve the previous cache on failure.
+- Native jobs use their bounded persistent buckets instead of the historical global blob. Reuse the existing loaded receipt within its immutable lifetime, while keeping cold loading and actual mutation visible.
+- Preserve Vulkan's internal synchronization; do not set EXTERNALLY_SYNCHRONIZED_BIT without implementing the complete owning synchronization contract.

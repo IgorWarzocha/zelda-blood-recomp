@@ -1,0 +1,133 @@
+use super::Preparation;
+use crate::{
+    Error, Program, Recorder, Recording,
+    map::Maps,
+    program::{Compiled, RecordingMode},
+};
+use std::sync::atomic::Ordering;
+
+impl Preparation {
+    /// The queue-wide dependency has no guest addresses or mapping owner.
+    pub fn barrier_program(&self) -> Result<Program, Error> {
+        let mut cached = self
+            .0
+            .barrier
+            .lock()
+            .map_err(|_| Error::Invalid("native barrier program cache poisoned"))?;
+        if let Some(program) = &*cached {
+            return Ok(program.clone());
+        }
+        let mut recording = self.begin_recording();
+        recording.barrier();
+        let program = self.finish(recording)?;
+        *cached = Some(program.clone());
+        Ok(program)
+    }
+
+    /// Pure dependency sources stay unencoded so ordered issue can carry the
+    /// original domain across neighboring source and draw boundaries.
+    pub fn barrier_program_scoped(&self, barrier: crate::Barrier) -> Result<Program, Error> {
+        let mut cached = self
+            .0
+            .scoped_barriers
+            .lock()
+            .map_err(|_| Error::Invalid("native dependency cache poisoned"))?;
+        if let Some(at) = cached.iter().position(|(key, _)| *key == barrier) {
+            let entry = cached.remove(at).unwrap();
+            let result = entry.1.clone();
+            cached.push_back(entry);
+            return Ok(result);
+        }
+        let mut recording = self.begin_recording();
+        recording.barrier_scoped(barrier);
+        let program = self.finish_linkable(recording)?;
+        if cached.len() == 32 {
+            cached.pop_front();
+        }
+        cached.push_back((barrier, program.clone()));
+        Ok(program)
+    }
+
+    pub fn begin_recording(&self) -> Recording {
+        Recording {
+            timestamp_count: 0,
+            ctx: self.context().clone(),
+            revision: self.0.mappings.revision(),
+            used: Default::default(),
+            ops: Default::default(),
+            pending: Vec::new(),
+            poisoned: false,
+            footprint: Default::default(),
+            physical: Vec::new(),
+            uploads: Vec::new(),
+        }
+    }
+
+    /// Append only admitted physical operands. Guest-address operations need
+    /// the live map and fail on this route instead of resolving a stale copy.
+    pub fn record<T>(
+        &self,
+        owned: &mut Recording,
+        record: impl FnOnce(&mut Recorder<'_>) -> Result<T, Error>,
+    ) -> Result<T, Error> {
+        self.record_mapped(owned, None, record)
+    }
+
+    pub(crate) fn record_mapped<T>(
+        &self,
+        owned: &mut Recording,
+        maps: Option<&Maps>,
+        record: impl FnOnce(&mut Recorder<'_>) -> Result<T, Error>,
+    ) -> Result<T, Error> {
+        owned.validate(self.context(), &self.0.mappings)?;
+        owned.poisoned = true;
+        let result = record(&mut Recorder {
+            timestamp_ready: self.0.clock.get().is_some(),
+            timestamp_count: &mut owned.timestamp_count,
+            ctx: self.context(),
+            maps,
+            revision: owned.revision,
+            uploads: &self.0.uploads,
+            astc: &self.0.astc,
+            tiling: &self.0.tiling,
+            used: &mut owned.used,
+            ops: &mut owned.ops,
+            pending: &mut owned.pending,
+            footprint: &mut owned.footprint,
+            physical: &mut owned.physical,
+            prepared_uploads: &mut owned.uploads,
+        })?;
+        owned.poisoned = false;
+        Ok(result)
+    }
+
+    pub fn finish(&self, owned: Recording) -> Result<Program, Error> {
+        self.finish_mode(owned, RecordingMode::Immediate)
+    }
+
+    /// Seal immutable sources for ordered queue linking without an eager
+    /// command buffer. Explicit standalone sources retain immediate encoding.
+    pub fn finish_linkable(&self, owned: Recording) -> Result<Program, Error> {
+        self.finish_mode(owned, RecordingMode::Ordered)
+    }
+
+    fn finish_mode(&self, mut owned: Recording, mode: RecordingMode) -> Result<Program, Error> {
+        owned.validate(self.context(), &self.0.mappings)?;
+        if !owned.pipelines_ready()? {
+            return Err(Error::Invalid("recording has an unresolved pipeline"));
+        }
+        let ops = owned.ops.len() as u64;
+        let program = Compiled::finish(owned, self.0.clock.get(), self.window_extent(), mode)?;
+        self.context().work.ops.fetch_add(ops, Ordering::Relaxed);
+        Ok(program)
+    }
+
+    pub fn compile(
+        &self,
+        record: impl FnOnce(&mut Recorder<'_>) -> Result<(), Error>,
+    ) -> Result<Program, Error> {
+        let mut owned = self.begin_recording();
+        self.record(&mut owned, record)?;
+        self.finish(owned)
+    }
+}

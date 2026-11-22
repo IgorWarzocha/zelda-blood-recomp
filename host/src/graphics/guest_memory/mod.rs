@@ -6,9 +6,12 @@ mod descriptor;
 mod pointers;
 mod pool;
 mod predicate;
+mod preparation;
 mod raw_words;
+mod read_owner;
 pub(super) use pointers::{PointerHistory, PointerWitness};
 pub(super) use predicate::{Operand, PredicatePrefix};
+pub(in crate::graphics) use preparation::{PointerRange, ReadResources};
 mod residency;
 mod retirement;
 pub(in crate::graphics) use retirement::PoolUse;
@@ -30,12 +33,38 @@ pub(super) struct Resources {
     aliases: residency::Aliases,
 }
 
+/// Submission-time choices plus the original mutable CPU authority owner.
+pub(in crate::graphics) struct ReadOwners {
+    pools: pool::ReadPools,
+    space: Option<crate::map::SharedSpace>,
+    descriptors: std::sync::Arc<descriptor::Book>,
+    authority: coherency::Authority,
+    scope: std::sync::Arc<descriptor::Scope>,
+}
+
+impl Resources {
+    pub(in crate::graphics) fn read_owners(&self) -> Result<ReadOwners, BootFault> {
+        let descriptors = self.descriptors.reader();
+        let scope = descriptors.scope(&self.pools.descriptor_map.stamp())?;
+        Ok(ReadOwners {
+            pools: self.pools.reader(),
+            space: self.space.clone(),
+            descriptors,
+            authority: self.coherence.authority.clone(),
+            scope,
+        })
+    }
+}
+
+pub(in crate::graphics) use coherency::{PagePublication, Sample};
 pub(super) use descriptor::{
-    Cached as DescriptorCached, DescriptorPool, DescriptorStamp, DescriptorWitness,
+    Cached as DescriptorCached, DescriptorIdentity, DescriptorPool, DescriptorStamp,
+    DescriptorTexture, DescriptorWitness, Scope as DescriptorScope,
 };
+pub(in crate::graphics) use pool::BufferDirectory;
 pub(super) use pool::EventWord;
-pub(in crate::graphics) use coherency::Sample;
 pub(super) use residency::SceneImageKey;
+pub(in crate::graphics) use texture::UnpackagedTexture;
 pub(super) use texture::{ClearRegion, PreparedTextureView, TextureBinding, TextureUsage};
 
 pub(super) fn invoke(

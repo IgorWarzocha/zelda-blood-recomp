@@ -78,9 +78,21 @@ pub struct RawHash {
 
 pub type Describe = unsafe extern "C" fn() -> *const Descriptor;
 pub type Enter = unsafe extern "C" fn(*mut Call);
+pub type EnterLeased = unsafe extern "C" fn(
+    *mut Call,
+    Option<unsafe extern "C" fn(*mut c_void, u32, u64, u64) -> crate::ServiceLease>,
+);
+
+pub type EnterRecorded = unsafe extern "C" fn(
+    *mut Call,
+    Option<unsafe extern "C" fn(*mut c_void, u32, u64, u64) -> crate::ServiceLease>,
+    Option<unsafe extern "C" fn(*mut c_void, *mut Cpu, u64) -> crate::RecorderReceipt>,
+);
 
 const _: () = {
     use std::mem::{offset_of, size_of};
+    assert!(size_of::<crate::RecorderReceipt>() == 16);
+    assert!(offset_of!(crate::RecorderReceipt, result) == 8);
     assert!(size_of::<Reply>() == 272);
     assert!(offset_of!(Call, stop) == 32);
     assert!(offset_of!(Call, reply) == 56);

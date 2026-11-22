@@ -2,12 +2,12 @@
 //! and never waits on the physical device while holding native SDK state.
 use super::{
     BootFault, fault,
-    schedule::{Block, pump_one},
+    schedule::{Advance, Block, pump_one},
 };
 use crate::{
     graphics::{
         Progress,
-        guest_memory::Resources,
+        guest_memory::PagePublication,
         native_backend::{SharedDevice, lock_device},
     },
     map::SharedSpace,
@@ -66,7 +66,9 @@ impl Worker {
         self.stop.store(true, Ordering::Release);
         self.wake.notify();
         if self.join.take().is_some_and(|join| join.join().is_err()) {
-            let _ = self.failure.set(fault("native NVN queue worker join failed"));
+            let _ = self
+                .failure
+                .set(fault("native NVN queue worker join failed"));
         }
     }
 }
@@ -85,6 +87,7 @@ fn drive(
     stop: &AtomicBool,
 ) -> Result<(), BootFault> {
     let mut addresses = Vec::new();
+    let mut publication: Option<PagePublication> = None;
     let gate = Arc::new(lock_device(owner)?.device.progress_wait().map_err(fault)?);
     let interrupt = gate.clone();
     let _subscription = wake.subscribe_callback(move || interrupt.interrupt());
@@ -96,44 +99,120 @@ fn drive(
         }
         let mut physical: Option<nvn::Submission> = None;
         let mut guest_word = false;
-        let publication = {
-            let mut guest = lock_device(owner)?;
-            addresses.clear();
-            addresses.extend(guest.commands.pending.iter().copied());
-            let mut publish = None;
-            for &address in &addresses {
-                match pump_one(&mut guest, space, progress, address)? {
-                    Some(Block::Publish(word)) => {
-                        publish.get_or_insert(word);
-                    }
-                    Some(Block::Physical(receipt))
-                        if physical
-                            .as_ref()
-                            .is_none_or(|prior| receipt.value() < prior.value()) =>
-                    {
-                        physical = Some(receipt);
-                    }
-                    Some(Block::GuestWord) => guest_word = true,
-                    _ => {}
+        let mut runnable = false;
+        addresses.clear();
+        {
+            let guest = lock_device(owner)?;
+            for &address in &guest.commands.pending {
+                let queue = guest
+                    .commands
+                    .queues
+                    .get(&address)
+                    .ok_or_else(|| fault(("invalid NVN queue", address)))?;
+                addresses.push((address, queue.selection()));
+            }
+        }
+        let mut publish = None;
+        for (index, (address, selected)) in addresses.iter().enumerate() {
+            let advance = {
+                let mut guest = lock_device(owner)?;
+                if !guest.commands.pending.contains(address)
+                    || guest
+                        .commands
+                        .queues
+                        .get(address)
+                        .is_none_or(|queue| !queue.selected_by(selected))
+                {
+                    continue;
                 }
-            }
-            let work = if let Some(address) = publish {
-                let crate::graphics::native_backend::GuestDevice {
-                    resources, device, ..
-                } = &mut *guest;
-                resources
-                    .begin_cpu_range(device, space, address, 4)?
-                    .map(|work| (address, work))
-            } else {
-                None
+                // Returning from pump_one closes the Ready accumulator and its
+                // alias/guard/receipt transaction. Independent SDK and image
+                // preparation may use their owner before the next queue runs.
+                pump_one(&mut guest, space, progress, *address)?
             };
-            if publish.is_some() && work.is_none() {
-                return Err(fault("NVN event guard has no publication owner"));
+            trace_advance(*address, &advance);
+            match advance {
+                Advance::Runnable => runnable = true,
+                Advance::Blocked(Block::Publish(word)) => {
+                    publish.get_or_insert((index, word));
+                }
+                Advance::Blocked(Block::Physical(receipt, _))
+                    if physical
+                        .as_ref()
+                        .is_none_or(|prior| receipt.value() < prior.value()) =>
+                {
+                    physical = Some(receipt);
+                }
+                Advance::Blocked(Block::GuestWord(_)) => guest_word = true,
+                _ => {}
             }
-            work
-        };
-        if let Some((address, publication)) = publication {
-            Resources::finish_cpu_publication(publication, owner, space, address, 4)?;
+        }
+        if publication.is_none()
+            && let Some((index, address)) = publish
+        {
+            publication = {
+                let mut guest = lock_device(owner)?;
+                let (queue_address, selected) = &addresses[index];
+                if !guest.commands.pending.contains(queue_address)
+                    || guest
+                        .commands
+                        .queues
+                        .get(queue_address)
+                        .is_none_or(|queue| !queue.selected_by(selected))
+                {
+                    None
+                } else {
+                    let crate::graphics::native_backend::GuestDevice {
+                        resources, device, ..
+                    } = &mut *guest;
+                    let work = resources.begin_cpu_range(device, space, address, 4)?;
+                    if work.is_none() {
+                        // Another CPU publication can have completed between
+                        // queue advances. Only an actually released guard makes
+                        // the old request stale; an armed ownerless word faults.
+                        let memory = space
+                            .lock()
+                            .map_err(|_| fault("guest address space lock poisoned"))?;
+                        if memory
+                            .cpu_guard()
+                            .is_some_and(|guard| guard.overlaps(address, 4))
+                        {
+                            return Err(fault("NVN event guard has no publication owner"));
+                        }
+                    }
+                    work
+                }
+            };
+            if publication.is_none() {
+                // Re-observe a retired request instead of parking on its old
+                // queue snapshot. An armed ownerless word was rejected above.
+                continue;
+            }
+        }
+        if let Some(pending) = publication.as_ref() {
+            if let Some(receipt) = pending.pending_receipt()? {
+                if physical
+                    .as_ref()
+                    .is_none_or(|prior| receipt.value() < prior.value())
+                {
+                    physical = Some(receipt);
+                }
+            } else {
+                // Every receipt is already complete. Never enter the blocking
+                // finish_scopes retry loop while another queue is Runnable.
+                let ready = publication.take().unwrap().finish()?;
+                lock_device(owner)?
+                    .resources
+                    .commit_cpu_page(space, ready)?;
+                // A changed generation retries only after the original queue
+                // and word qualify again. Poll once every sweep so continuous
+                // Runnable work cannot starve a ready publication either.
+                continue;
+            }
+        }
+        if runnable {
+            // A completed physical cut released SDK ownership, not readiness.
+            // Requalify original queue owners immediately; no wait or sleep.
             continue;
         }
         // A native CPU store into an ordinary guest event word bypasses
@@ -164,4 +243,23 @@ fn drive(
         "nvn: queue progress interruptible GPU waits={physical_waits} native word recheck arms={word_rechecks}"
     );
     Ok(())
+}
+
+fn trace_advance(queue: u64, advance: &Advance) {
+    let (kind, dependency, origin) = match advance {
+        Advance::Complete => return,
+        Advance::Runnable => ("runnable", 0, "none"),
+        Advance::Blocked(block) => match block {
+            Block::Issue(kind, dependency) => (*kind, *dependency, "issue"),
+            Block::GuestWord(word) => ("guest-word", *word, "guest-word"),
+            Block::Physical(receipt, origin) => ("physical", receipt.value(), *origin),
+            Block::Publish(word) => ("cpu-publication", *word, "cpu-publication"),
+        },
+    };
+    platform::frame_trace::event(
+        "nvn_prefix_block",
+        format_args!(
+            "queue={queue} kind={kind} dependency={dependency} origin={origin} source=issue-worker"
+        ),
+    );
 }

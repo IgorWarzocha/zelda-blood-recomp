@@ -1,5 +1,5 @@
 //! A retained conversion plan holds both views, not a claim about mutable source pixels.
-use crate::{Device, Error, TextureView};
+use crate::{Device, Error, Preparation, TextureView};
 use ash::vk;
 use native_vk::graphics::{RateKernel, RatePass};
 use std::{
@@ -26,6 +26,18 @@ impl Device {
         extent: [u32; 2],
         flip_y: bool,
     ) -> Result<RateBinding, Error> {
+        self.preparation.rate_binding(source, rates, extent, flip_y)
+    }
+}
+
+impl Preparation {
+    pub fn rate_binding(
+        &self,
+        source: TextureView,
+        rates: [u32; 16],
+        extent: [u32; 2],
+        flip_y: bool,
+    ) -> Result<RateBinding, Error> {
         let info = source.info();
         if !Arc::ptr_eq(&source.surface().0.ctx, self.context())
             || info.format != vk::Format::R8_UINT
@@ -40,15 +52,20 @@ impl Device {
             ));
         }
         let key = (Arc::as_ptr(&source.0) as usize, rates, extent, flip_y);
-        if let Some(old) = self.rates.plans.get(&key).and_then(Weak::upgrade) {
+        let mut cache = self
+            .0
+            .rates
+            .lock()
+            .map_err(|_| Error::Invalid("rate conversion cache poisoned"))?;
+        if let Some(old) = cache.plans.get(&key).and_then(Weak::upgrade) {
             return Ok(RateBinding(old));
         }
-        let cv = match &self.rates.kernel {
+        let cv = match &cache.kernel {
             Some(k) => k,
             None => {
                 let k = RateKernel::new(&self.context().renderer)
                     .map_err(|e| Error::Loader(format!("NV rate kernel: {e:?}")))?;
-                self.rates.kernel.insert(k)
+                cache.kernel.insert(k)
             }
         };
         let pass = unsafe { cv.prepare(source.0.handle, rates, extent[0], extent[1], flip_y) }
@@ -56,14 +73,18 @@ impl Device {
         static FIRST: std::sync::Once = std::sync::Once::new();
         FIRST.call_once(||eprintln!("nvn: prepared GPU palette lookup; render area={extent:?} flip_y={flip_y} attachment palette={rates:?}"));
         let plan = Arc::new(Plan { pass, source });
-        if self.rates.plans.len() >= 128 && self.rates.plans.len() % 64 == 0 {
-            self.rates.plans.retain(|_, p| p.strong_count() != 0);
+        if cache.plans.len() >= 128 && cache.plans.len() % 64 == 0 {
+            cache.plans.retain(|_, p| p.strong_count() != 0);
         }
-        self.rates.plans.insert(key, Arc::downgrade(&plan));
+        cache.plans.insert(key, Arc::downgrade(&plan));
         Ok(RateBinding(plan))
     }
 }
 impl RateBinding {
+    // The plan fixes both views and conversion parameters, not source pixels.
+    pub(crate) fn same_plan(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.0, &other.0)
+    }
     pub(crate) fn source(&self) -> &TextureView {
         &self.0.source
     }

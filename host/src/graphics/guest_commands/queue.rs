@@ -1,22 +1,47 @@
 use super::{
     BootFault, Call, DeviceRef, GuestDevice, List, State, add, fault,
-    list::{Context, Realize},
-    schedule::{self, Batch, Work},
+    list::Context,
+    schedule::{self, Work},
     sync::{self, Issue, SyncPoint},
 };
 use crate::active;
-use std::{collections::VecDeque, sync::Arc};
+use std::{
+    collections::VecDeque,
+    sync::{Arc, Mutex},
+};
+mod actor;
+mod admission;
+pub(in crate::graphics) use actor::PreparationActor;
+mod fragments;
+mod stream;
+pub(super) use fragments::{Fragment, Reservation};
+pub(in crate::graphics) use stream::Accepted;
 
 pub(super) struct Queue {
     samples: Option<nvn::Samples>,
     pub(super) tail: Option<nvn::Submission>,
-    identity: u32,
+    pub(super) identity: u32,
     device: DeviceRef,
     command_bytes: u64,
     control_bytes: u64,
-    context: Context,
+    context: Arc<Mutex<Context>>,
     pub(super) engine: u8,
     pub(super) work: VecDeque<Work>,
+    pub(super) waiting_word: bool,
+}
+
+/// A weak original context owner distinguishes queue incarnations without
+/// retaining the queued work or treating a diagnostic number as permission.
+pub(super) struct SelectedQueue(std::sync::Weak<Mutex<Context>>);
+
+impl Queue {
+    pub(super) fn selection(&self) -> SelectedQueue {
+        SelectedQueue(Arc::downgrade(&self.context))
+    }
+
+    pub(super) fn selected_by(&self, selected: &SelectedQueue) -> bool {
+        std::ptr::eq(Arc::as_ptr(&self.context), selected.0.as_ptr())
+    }
 }
 
 impl State {
@@ -135,9 +160,10 @@ pub(super) fn invoke(
                     tail: None,
                     command_bytes: 0,
                     control_bytes: 0,
-                    context: Context::default(),
+                    context: Arc::default(),
                     engine: 0,
                     work: VecDeque::new(),
+                    waiting_word: false,
                 },
             );
             call.cpu.x[0] = 1;
@@ -167,7 +193,8 @@ pub(super) fn invoke(
         }
         "nvnQueueFlush" => {
             state.queue(x[0])?;
-            // Submit accepts the actual command buffers before returning.
+            // Submission already reserved its logical order. Reap completed
+            // physical work without draining a pending preparation or event.
             device.retire().map_err(fault)?;
         }
         "nvnQueueFenceSync" => {
@@ -306,34 +333,6 @@ fn builder(state: &State, call: &mut Call<'_>, name: &str) -> Result<bool, BootF
     Ok(true)
 }
 
-fn submit(
-    queue: &mut Queue,
-    owner: &mut Realize<'_>,
-    lists: &[Arc<List>],
-) -> Result<(), BootFault> {
-    let mut bytes = queue.command_bytes;
-    let mut context = queue.context.clone();
-    let mut realized = Vec::with_capacity(lists.len());
-    for list in lists {
-        if !queue.device.same_device(&list.device) {
-            return Err(fault(
-                "submitted NVN command list belongs to another device",
-            ));
-        }
-        bytes = add(bytes, list.command_bytes)?;
-        let (native, outgoing) = list.realize(&context, owner)?;
-        realized.push(native);
-        context = outgoing;
-    }
-    Batch::check_new(&realized, owner.resources)?;
-    let control_bytes = add(queue.control_bytes, lists.len() as u64 * 64)?;
-    queue.work.push_back(Work::Batch(Batch::new(realized)?));
-    queue.context = context;
-    queue.command_bytes = bytes;
-    queue.control_bytes = control_bytes;
-    Ok(())
-}
-
 pub(in crate::graphics) struct Prepared {
     lists: Vec<Arc<List>>,
     values: std::collections::BTreeMap<u64, u64>,
@@ -361,46 +360,12 @@ impl Prepared {
         Ok(())
     }
 
-    pub(in crate::graphics) fn issue(
+    pub(in crate::graphics) fn admit(
         self,
-        guest: &mut GuestDevice,
+        owner: &crate::graphics::native_backend::SharedDevice,
         address: u64,
-    ) -> Result<(), BootFault> {
-        let state = &mut guest.commands;
-        if state.recording_pool.is_none() {
-            let wake = state.wake.clone();
-            state.recording_pool =
-                Some(nvn::RecordingPool::start(move || wake.notify()).map_err(fault)?);
-        }
-        let queue = state
-            .queues
-            .get_mut(&address)
-            .ok_or_else(|| fault(("invalid NVN queue", address)))?;
-        let modes = queue.device.modes()?;
-        let samples = queue.samples.clone();
-        let identity = queue.identity;
-        let realize = platform::frame_trace::Span::begin(
-            "nvn_submit_realize",
-            format_args!("queue={address} lists={}", self.lists.len()),
-        );
-        submit(
-            queue,
-            &mut Realize {
-                queue: identity,
-                samples: samples.as_ref(),
-                values: &self.values,
-                device: &mut guest.device,
-                resources: &mut guest.resources,
-                shaders: &mut guest.shaders,
-                render: &mut state.render,
-                recording_pool: state.recording_pool.as_ref().unwrap(),
-                modes,
-                scene_enabled: guest.scene.is_some(),
-            },
-            &self.lists,
-        )?;
-        drop(realize);
-        wake_queue(guest, address)
+    ) -> Result<Accepted, BootFault> {
+        stream::admit(self, owner, address)
     }
 }
 

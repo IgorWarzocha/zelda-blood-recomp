@@ -4,9 +4,16 @@ import os
 from pathlib import Path
 import select
 import signal
+import hashlib
+import shutil
 import subprocess
 import threading
 import time
+
+
+# Live game address spaces can outlast perf's 500 ms map synthesis default.
+# Keep task/MMAP synthesis enabled; the caller still owns the total edge budget.
+TARGET_MAP_TIMEOUT_MS = 1500
 
 
 class Recording:
@@ -20,33 +27,43 @@ class Recording:
         self.fds = []
         self.log = None
         pages = "64" if not privileged else "4096" if name.startswith("futex") else "1024"
-        self.command = (["sudo", "-n"] if privileged else []) + ["perf", "record", *arguments,
+        map_timeout = ["--proc-map-timeout", str(TARGET_MAP_TIMEOUT_MS)] if "-p" in arguments else []
+        self.command = (["sudo", "-n"] if privileged else []) + ["perf", "record", *arguments, *map_timeout,
                         "-k", "mono", "-N", "-B", "-m", pages, "-D", "-1",
                         "--control", f"fifo:{self.ctl},{self.ack}", "-o", str(self.data)]
 
-    def start(self):
+    def start(self, *, deadline=None):
         self.evidence["command"] = self.command
         for path in (self.ctl, self.ack):
             os.mkfifo(path, 0o600)
             self.fds.append(os.open(path, os.O_RDWR | os.O_NONBLOCK))
         self.log = (self.output / (self.name + "-record.err")).open("x")
         self.process = subprocess.Popen(self.command, stdout=self.log, stderr=self.log)
-        self.control("ping")
+        self.control("ping", deadline=deadline)
 
-    def control(self, command):
+    def control(self, command, *, deadline=None):
+        cutoff = time.monotonic() + 20
+        if deadline is not None:
+            cutoff = min(cutoff, deadline)
+        if time.monotonic() >= cutoff:
+            raise TimeoutError(f"{self.name}: no time left for perf {command} ACK")
         os.write(self.fds[0], (command + "\n").encode())
-        deadline, answer, expected = time.monotonic() + 20, b"", b"ack\n\0"
+        answer, expected = b"", b"ack\n\0"
         # Linux evlist__ctlfd_ack writes sizeof("ack\n"), including NUL.
         while len(answer) < len(expected):
             if self.process.poll() is not None:
                 raise RuntimeError(f"{self.name}: perf exited {self.process.returncode} before {command} ACK")
-            if time.monotonic() >= deadline:
+            remaining = cutoff - time.monotonic()
+            if remaining <= 0:
                 raise TimeoutError(f"{self.name}: perf {command} ACK timeout")
-            if select.select([self.fds[1]], [], [], 0.1)[0]:
+            if select.select([self.fds[1]], [], [], min(0.1, remaining))[0]:
                 answer += os.read(self.fds[1], len(expected) - len(answer))
         if answer != expected:
             raise RuntimeError(f"{self.name}: unexpected ACK {answer!r}")
-        self.evidence[command + "_ack_ns"] = time.monotonic_ns()
+        ack_ns = time.monotonic_ns()
+        if ack_ns / 1e9 >= cutoff:
+            raise TimeoutError(f"{self.name}: perf {command} ACK arrived after deadline")
+        self.evidence[command + "_ack_ns"] = ack_ns
         self.save()
 
     def close(self):
@@ -124,35 +141,47 @@ class Pressure:
             self.thread.join()
 
 
-def dwarf_export():
-    # Some perf builds advertise DWARF but their automatic script route
-    # attempts an unavailable libunwind, leaving sampled callchains empty.
-    try:
-        options = subprocess.run(["perf", "version", "--build-options"], text=True,
-                                 capture_output=True, timeout=5, check=True).stdout
-    except (OSError, subprocess.SubprocessError):
-        return []
-    for line in options.splitlines():
+def decoder_configuration(binary, requested):
+    """Select a compiled-in offline backend before launching the workload."""
+    executable = shutil.which(binary)
+    if executable is None:
+        raise ValueError(f"perf decoder does not exist: {binary}")
+    executable = str(Path(executable).resolve())
+    result = subprocess.run([executable, "version", "--build-options"],
+                            text=True, capture_output=True, timeout=5, check=True)
+    features = {}
+    for line in result.stdout.splitlines():
         name, _, value = line.strip().partition(":")
-        if name == "libdw-dwarf-unwind" and "[on]" in value.replace(" ", ""):
-            return ["--unwind-style", "libdw"]
-    return []
+        features[name] = "[on]" in value.replace(" ", "")
+    supported = {name for name, feature in
+                 (("libunwind", "libunwind"), ("libdw", "libdw-dwarf-unwind"))
+                 if features.get(feature)}
+    if requested and requested not in supported:
+        raise ValueError(f"{executable} was built without {requested} support")
+    selected = requested or next((name for name in ("libunwind", "libdw")
+                                  if name in supported), None)
+    with Path(executable).open("rb") as source:
+        digest = hashlib.file_digest(source, "sha256").hexdigest()
+    return dict(executable=executable, sha256=digest, build_options=result.stdout,
+                unwind=selected, inline_symbols=False)
 
-
-def export_recordings(recordings):
+def export_recordings(recordings, decoder):
     """Export real recorded data, including raw IPs when unwinding fails."""
     for recording in recordings:
         if not recording.data.exists() or recording.evidence.get("ownership_returncode") != 0:
             continue
         formats = [(recording.name + "-events.txt", [])]
         if recording.name == "perf":
-            unwind = dwarf_export()
-            recording.evidence["samples_unwind"] = unwind[-1] if unwind else "perf default"
-            formats = [("samples.txt", [*unwind, "-F", "tid,time,ip,sym,dso,dsoff"]),
+            unwind = ["--unwind-style", decoder["unwind"]] if decoder["unwind"] else []
+            recording.evidence["decoder"] = decoder
+            recording.evidence["samples_unwind"] = decoder["unwind"] or "perf default"
+            formats = [("samples.txt", [*unwind, "--no-inline", "-F", "tid,time,ip,sym,dso,dsoff"]),
                        ("ips.txt", ["-G", "-F", "tid,time,ip,sym,dso"])]
         for name, arguments in formats:
-            command = ["perf", "script", "--ns", "--show-lost-events",
+            executable = decoder["executable"] if recording.name == "perf" else "perf"
+            command = [executable, "script", "--ns", "--show-lost-events",
                        "-i", str(recording.data), *arguments]
+            recording.evidence.setdefault("exports", {})[name] = command
             with (recording.output / name).open("x") as stream, \
                     (recording.output / (name + ".err")).open("x") as errors:
                 try:

@@ -366,7 +366,11 @@ fn replace_images(
     Ok(if request.images.is_empty() {
         original.materials.clone()
     } else {
-        Arc::new([DescriptorMaterial::new(output)])
+        let material = original
+            .materials
+            .first()
+            .ok_or_else(|| fault("native scene replacement has no original material"))?;
+        Arc::new([material.with_replaced_descriptors(output).map_err(fault)?])
     })
 }
 

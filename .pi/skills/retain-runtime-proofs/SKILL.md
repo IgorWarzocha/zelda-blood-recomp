@@ -3,9 +3,20 @@ name: retain-runtime-proofs
 description: "Use when hot paths repeat validation, scan unchanged metadata, copy immutable data or move unexpectedly large values."
 ---
 
-Identify the fact each repeated check establishes, its exact object incarnation and range, its owner, and every invalidating transition. Keep immutable value identity, mutation history, current permission, CPU authority, GPU lineage and physical completion distinct.
+Trust already validated resources for the lifetime and scope established by
+their owners. Make reuse the default. Validate new or changed inputs at creation
+or ingestion and carry the result with its stable owner identity. Downstream
+consumers should use that result without rehashing bytes, rebuilding dependency
+graphs or rescanning metadata. A repeated check needs a named dependency that
+could have changed and a reason the existing owner or generation cannot detect it.
 
-Put invalidation at the authoritative mutation site. Invalidate before mutation when readers or partial failures could otherwise expose stale evidence. Include remapping, destruction and new members in cached-absence checks. Read-only release must not impersonate a store.
+Use the existing ownership contract. Identify a new fact's exact object
+incarnation, range and invalidating transitions only when adding a new validity
+domain. Keep immutable identity, mutation history, current permission, CPU
+authority, GPU lineage and physical completion distinct. A new mutable admission
+should reuse immutable validation and check only the current authority it needs.
+
+Put invalidation at the authoritative mutation site. Invalidate before mutation when readers or partial failures could otherwise expose stale evidence. Include remapping, destruction and new members in cached-absence checks. Read-only release must not impersonate a store. Acquiring a read replica preserves the existing byte authority and records readiness on the original replica owner. Publish a new writer only for the actual written footprint. A representation copy does not by itself invalidate an unchanged CPU observation or justify rebuilding its authority intervals.
 
 Same-value and ABA writes can invalidate ownership without changing bytes. A content hash cannot prove no write occurred. Validate clipped reuse against the clipped ORIGINAL witness, not a freshly minted stamp. A matching coarse generation may avoid traversal. A changed summary calls for exact range evidence where available.
 
@@ -13,7 +24,7 @@ Make readers pay for changes:
 
 - Maintain live membership and interval indexes at transitions instead of repeatedly scanning the population. Keep live decision inputs out of structural caches.
 - Attach reusable receipts to the source owner. Registering one proof per consumer can move repeated validation into pruning and sorting the same subscriber list.
-- Retain immutable roots and payloads through their real consumers. Preserve allocation identity and source offsets across slices, splits and copies.
+- Retain immutable roots and payloads through their real consumers. Preserve allocation identity and source offsets across slices, splits and copies. Carry complete owner identities instead of repeatedly hashing their contents to rebuild a cache key.
 - Query uncovered gaps first. Coalesce compatible regions before expensive admission, preserving holes, permissions, generations, physical identity and offset interpretation.
 - Consume an immediately adjacent admission only when no relevant execution or mutation intervenes.
 
@@ -29,9 +40,16 @@ range if its mapping generation still matches. Recompute source coverage and
 authority even on a match. Count actual second-pass uses separately from
 eligible pairs. For resumed plans, distinguish nonempty reuse from empty hits.
 
-When a hot path stops reusing a result, distinguish a changed dependency from a policy cutoff. Trace a recurring rejected request through its fallback to see which checks or rebuilds it repeats. A first-come cache can keep cold startup entries while rejecting the gameplay working set. Change capacity, replacement policy or proof lifetime to address the observed loss. Keep hard API limits and real invalidations intact.
+When a hot path stops reusing a result, classify misses at existing lookup decisions: absent or evicted key, exact input mismatch, witness revocation or oversized refusal. Trace the rejected request through its fallback and the cache that owns the reusable product. A small child cache can lose its products when its parent evicts, so its own retained bytes do not rule out capacity churn. Charge shared payloads once and distinguish current residency from cumulative admissions and outstanding consumers. Use the observed working set and reuse distance to choose capacity, replacement policy or proof lifetime. Keep hard API limits and real invalidations intact.
 
 Separate reusable immutable layout or source selection from live authority.
+Keep changing physical operands and their exact effects with the invocation that
+owns them. A static plan should not accumulate histories of those snapshots when
+low reuse makes admission, ownership registration and destruction dominate the
+work saved. Retain a current canonical effect product once through its actual
+consumers instead. Reserve bounded cache ownership before constructing resource
+registrations, and register each distinct original resource owner only once per
+retained product.
 For a mixed CPU/GPU input, retain only the proven copied intervals and their
 original invalidation witness; re-establish current coverage of the GPU-owned
 complement. A match must not renew its own proof or bypass fresh dependencies.
@@ -39,7 +57,7 @@ Instrument reuse and rejection before keeping an added cache. Remove an
 unexercised path when real workload evidence shows it adds only checks and
 owner churn; source-level eligibility alone is not evidence of reuse.
 
-Retaining an immutable owner permits work outside a broad lock. Recheck mutable publication facts afterwards. Version checks cannot repair an unsafe read or a lost snapshot. A pointer or weak upgrade supplies allocation identity, not current authority.
+Retaining an immutable owner permits work outside a broad lock. Distinguish eligibility for new work from the exact version already admitted to a consumer. Replacement revokes future reuse, while derived immutable products may remain reusable within that consumer scope. Keep current-generation eligibility separate from scope-local reuse; closing the scope releases its products. Never refresh the revoked generation or publish the old product into its replacement. Recheck mutable memory authority and publication facts separately. Version checks cannot repair an unsafe read or a lost snapshot. A pointer or weak upgrade supplies allocation identity, not current authority.
 
 When copies dominate, trace the exact caller and built type layout, including wrappers. Box a repeatedly moved unique owner once. Box a rare large enum variant rather than allocating on the ordinary path. Share immutable payloads instead of deep cloning them. Repaint only exclusively owned buffers.
 

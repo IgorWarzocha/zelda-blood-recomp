@@ -1,0 +1,73 @@
+- Contextual list reuse retains the original Mapping witnesses consumed by each recording, including recordings waiting on executables and the scene-origin camera marker. Compose child requirements and captured native programs. A global map revision asks those owners for liveness; only a consumed mapping revocation invalidates the variant. Keep pointer, vacancy, descriptor, queue and incoming-state qualifications independent, and preserve native issue-time validation.
+- Prepared prefixes stay in the exact reservation inbox until the issue worker inserts them at its FIFO position. Observe empty and closed under the same inbox owner. Logical fence Issues become visible only after their producer reservation enters Queue::work under the authoritative guest owner. Native prefixes consume those exact occurrences after inbox admission; only the original fence point binds physical completion. Later external fence orders cannot be overwritten. Pool retirement must scan pending inbox batches as well as Queue::work. The metadata read lease keeps an admitted empty closing-pool set empty until its producer completes.
+- The serial preparation worker owns reusable render/shader caches until it joins. SDK shader installation retains the original source book. A queue incarnation owns its independent context cell; only that worker mutates it, after all lists succeed and before closing the reservation. Per-job demand still yields optional inventory while idle.
+- A sealed call tree containing contextual launches, plain GPU barriers, engine points and state-only calls can append to the caller's recording. Launch count and call nesting alone do not create an observation cut. Preserve explicit points, conditional branches, native-program boundaries, incoming-context qualification and the bounded recording seal while composing the original source order.
+- A bounded draw window captures attachments, physical operands, pointer/descriptor receipts and texture inputs in original guest order, then lends owned StageInvocations to packet jobs. Retained StageTemplates already own the source preparation program and executable typing; supported draws do not nominate source plans again. Completed draws, semantic sample operations and plain barriers return to their original recording positions, with the same seal limit and real ordering points. Preserve an earlier packet failure over a later capture failure. Inlined call trees share the window; join every admitted job before closing its reservation or releasing source owners.
+- SDK native chunks retain sealed logical NVN sources until ordered issue chooses physical grouping. Chunk sealing and list composition preserve command order and original mapped owners without forcing one Vulkan command buffer per small chunk. Events, fences, CPU operands and engine observation points retain their actual queue cuts.
+- Issue owns one bounded accumulator across immediately available Native
+  prefixes. Retain every original fragment end and admitted Native owner until
+  the real physical receipt is published. Existing observers, guest byte reads,
+  predicates, events, fences, scene cuts and pool retirement retain their cuts;
+  an unavailable next prefix flushes immediately instead of waiting to batch.
+  Incremental predicate proofs belong to that same unsubmitted prefix and SDK
+  owner interval, and restart when the physical queue tail changes.
+
+- The issue worker releases the SDK device owner at an existing completed
+  physical cut, retaining the original queue/list/point/program continuation.
+  Runnable work immediately re-enters the qualified queue sweep; it never parks
+  or forces an extra flush just to release the owner. An unsubmitted Ready stays
+  inside its original SDK-owner interval because its grouping excludes new
+  fragment observers. Every alias delta, armed-guard transaction and physical
+  receipt must be committed before release. Sweep selections retain
+  weak original queue context owners; recheck pending membership and that owner
+  after reacquisition, so a reused guest address cannot inherit an old selection.
+  A delayed CPU-publication request is requalified under the device owner. A
+  completed guard may make it stale, but a still-armed word without a publication
+  owner remains a fault. Retain one admitted CPU publication across sweeps and
+  poll its original physical receipts even when other queues are Runnable.
+  Commit ready bytes once under the original generation/receipt checks; a stale
+  commit returns through queue qualification rather than a blocking retry loop.
+  Physical block diagnostics carry the original consumer with the exact receipt,
+  distinguishing predicate producers, predicate readbacks, scene slots and event
+  signals. A previous submission cut alone does not identify the current waiter.
+  Only park on its interruptible physical receipt when no Runnable work remains.
+  Re-observe stale requests before parking; keep physical waits and publication
+  decoding outside the SDK owner.
+
+- A called list whose sealed state-only proof has no engine transition consumes no pending draw inputs. Preserve the caller's draw-invocation window across it; retain original outgoing symbolic-binding validation, and drain the earlier draws before propagating a later resolution failure. Real engine, native, event, observer and CPU-operand boundaries still drain normally.
+
+- SDK command buffers own separate mutable recorder incarnations. The shared book only selects original owners and publishes or revokes handles/control ranges; no book guard may wait for a recorder. Hold the recorder across child-handle selection, context append, immutable Draft summarization and handle publication. A thread may retain one weak current-recorder selection qualified by the original book allocation and guest address. The registration bit belongs to that original recorder owner; Finalize revokes it and tombstones the recorder under the same buffer/book transaction before removing its lookup. A racing admitted selection still locks the old owner and observes its tombstone; it must not retry against a newly initialized incarnation. Weak selections retain no book contents or native recording graph, and no TLS borrow crosses a wait or callback. Retired sealed-list storage drops after the book guard; submitted and admitted Arcs retain their work. Contention still uses the original vCPU release/checkpoint path. Recorder counters accumulate inside existing owners and are sampled only at submission capture.
+
+- Contextual draw execution uses a sealed execution plan. Compile call topology,
+  references to original local/prefix owners and final outgoing writes once per
+  List. Binding routes stay with those original owners and directly select
+  each consumed slot. Program-only probes use the original Program route and
+  do not construct the remaining binding selectors. Build stage routing only
+  when binding values are consumed; uniform
+  and two-owner mask words need no dense leaf. Later prefix writes choose new
+  routes, and an unmarked slot still reads the current incoming owner. Preserve
+  the first symbolic-input validation step for each immutable local; cumulative
+  overwrite masks exclude shadowed values without searching every later layer.
+  Select only the consumed binding/graphics slot from those owners and the
+  incoming owner; compilation and supported execution do not merge Contexts or
+  reconstruct binding tables. An owned graphics projection retains the original
+  graphics owners through invocation completion. Deferred validation follows the
+  effective written slot, so an overwritten symbolic value cannot cause a fault.
+  The recorder incarnation lends DrawTemplate procedure cells by ordinal across
+  Begin/End generations. Each generation still supplies its actual Draw and
+  operands; source/static-shape changes select qualified products. Child lists
+  retain their original cells, and Finalize releases recorder ownership while
+  admitted Lists remain valid.
+- Samples reset/report are typed semantic plan/window operations. Retain the
+  original queue's Samples owner and exact optional PhysicalSlice destination,
+  then append them between the same native draws. They consume no Context and
+  do not drain solely because they are non-Draw operations. Their report write
+  remains attached to the original operation; native encoding orders its output
+  before an overlapping actual consumer or physical observation. Appending or
+  sealing a report grants no CPU byte authority. Preserve actual byte-acquisition,
+  native, scene, predicate, event and fence cuts, plus first-failure precedence.
+- Clear, Dispatch, Texture and opaque child-call boundaries retain their named
+  state-consuming encoder until their own preparation procedure is supported.
+  Materialise complete Context only there or for required outgoing publication.
+  Supported draws never return through encode_parts, Context::applied, global
+  recipe selection or fresh source-planning nomination.

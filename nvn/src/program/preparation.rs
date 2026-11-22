@@ -1,7 +1,7 @@
-//! Physical recording needs the sealed source and its owners, not a live
-//! guest device, mapping catalogue, queue, or guest continuation.
-use super::{Compiled, Product, Program, Source, shader_data};
-use crate::{Device, Error, Recording, footprint::Footprint, timestamp::Engine};
+//! Seal admitted source metadata independently of the guest owner. Compatible
+//! sources remain unencoded until ordered issue chooses their physical group.
+use super::{Compiled, Product, Program, RecordingMode, Source, shader_data};
+use crate::{Device, Error, Preparation, Recording, footprint::Footprint, timestamp::Engine};
 use std::{
     sync::{
         Arc, Mutex, Weak,
@@ -10,6 +10,8 @@ use std::{
     },
     thread::{self, JoinHandle},
 };
+
+mod owned;
 
 type Notify = Arc<dyn Fn() + Send + Sync>;
 
@@ -30,8 +32,11 @@ impl Completion {
             platform::frame_trace::event(
                 "nvn_recording_ready",
                 format_args!(
-                    "program={id} waiting_since_ns={begin} ok={}",
-                    result.is_ok()
+                    "program={id} waiting_since_ns={begin} ok={} encoded={}",
+                    result.is_ok(),
+                    result
+                        .as_ref()
+                        .is_ok_and(|program| matches!(program.0.product, Product::Ready(_)))
                 ),
             );
         }
@@ -52,13 +57,14 @@ impl Job {
         let Some(retained) = self.retained.upgrade() else {
             return false;
         };
-        let encoded = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let prepared = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             Compiled::prepare(
                 retained.source.clone(),
                 self.footprint,
                 &retained.ctx,
                 self.revision,
                 self.clock.as_ref(),
+                RecordingMode::Ordered,
             )
         }))
         .unwrap_or(Err(Error::Invalid(
@@ -67,12 +73,13 @@ impl Job {
         let Product::Recording(result) = &retained.product else {
             unreachable!("only detached native recordings have encoding jobs");
         };
-        result.publish(Arc::as_ptr(&retained) as usize, encoded)
+        result.publish(Arc::as_ptr(&retained) as usize, prepared)
     }
 }
 
-/// Bounded parallel encoders. Only already sealed native sources cross this
-/// boundary. Each accepted list still holds its own logical queue positions.
+/// Bounded native preparation. Workers seal the original admitted sources;
+/// only sources requiring standalone encoding are recorded here. Every accepted
+/// list keeps its logical queue positions until ordered linking.
 pub struct RecordingPool {
     send: Option<mpsc::Sender<Work>>,
     workers: Vec<JoinHandle<()>>,
@@ -83,10 +90,13 @@ pub struct RecordingPool {
 enum Work {
     Program(Job),
     Data(shader_data::Job),
+    Metadata(Box<dyn FnOnce() + Send>),
 }
 
 impl RecordingPool {
     pub fn start(notify: impl Fn() + Send + Sync + 'static) -> Result<Self, Error> {
+        let count = thread::available_parallelism().map_or(1, usize::from);
+        eprintln!("nvn: retained recording workers={count}");
         let (send, recv) = mpsc::channel::<Work>();
         let recv = Arc::new(Mutex::new(recv));
         let mut pool = Self {
@@ -96,9 +106,6 @@ impl RecordingPool {
             credits: Default::default(),
         };
         let notify: Notify = Arc::new(notify);
-        let count = thread::available_parallelism()
-            .map_or(1, usize::from)
-            .min(4);
         for lane in 0..count {
             let recv = recv.clone();
             let stop = pool.stop.clone();
@@ -117,6 +124,10 @@ impl RecordingPool {
                             let wake = match job {
                                 Work::Program(job) => job.run(),
                                 Work::Data(job) => job.run(),
+                                Work::Metadata(job) => {
+                                    job();
+                                    false
+                                }
                             };
                             if wake {
                                 notify();
@@ -166,20 +177,29 @@ impl Drop for RecordingPool {
 }
 
 impl Device {
-    /// Retain the already validated guest operands. Physical recording may
-    /// run independently; mapping invalidation is rechecked at actual issue.
+    pub fn finish_retained(
+        &self,
+        recording: Recording,
+        pool: &RecordingPool,
+    ) -> Result<Program, Error> {
+        self.preparation.finish_retained(recording, pool)
+    }
+}
+
+impl Preparation {
+    /// Retain already validated guest operands and seal their metadata on the
+    /// worker. Ordered issue chooses physical groups and rechecks mappings.
     pub fn finish_retained(
         &self,
         mut recording: Recording,
         pool: &RecordingPool,
     ) -> Result<Program, Error> {
-        recording.validate(self.context(), &self.maps)?;
+        recording.validate(self.context(), &self.0.mappings)?;
         if !recording.pipelines_ready()? {
             return Err(Error::Invalid("recording has an unresolved pipeline"));
         }
         let ops = recording.native_commands() as u64;
-        let (source, footprint, ctx, revision) =
-            Source::detach(recording, self.window_trace.extent);
+        let (source, footprint, ctx, revision) = Source::detach(recording, self.window_extent());
         let program = Compiled::unencoded(
             source,
             ctx.clone(),
@@ -192,7 +212,7 @@ impl Device {
             .send(Work::Program(Job {
                 retained: Arc::downgrade(&program.0),
                 footprint,
-                clock: self.timestamps.as_ref().map(|clock| clock.engine.clone()),
+                clock: self.0.clock.get().cloned(),
                 revision,
             }))
             .map_err(|_| Error::Invalid("retained recording pool has stopped"))?;
@@ -202,7 +222,8 @@ impl Device {
 }
 
 impl Program {
-    /// A ready prefix consumes the physical result, not the logical placeholder.
+    /// A ready prefix consumes the sealed source result, not the preparation
+    /// placeholder. Compatible sources still need ordered physical linking.
     /// Subscribe only at the first missing result, atomically with the poll.
     pub fn prepared(&self) -> Result<Option<Program>, Error> {
         let Product::Recording(completion) = &self.0.product else {

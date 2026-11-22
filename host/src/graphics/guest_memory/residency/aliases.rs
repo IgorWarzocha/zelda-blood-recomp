@@ -1,13 +1,19 @@
 //! Resolve only mismatched live backing bytes in the native command order.
 use super::{alias_geometry::AliasGeometry, intervals::Intervals, *};
 use crate::graphics::guest_memory::raw_words::{SeedRange, WordLoan, Words};
+mod copies;
+use copies::{Copies, SealedCopies};
+mod material;
 mod observed;
+mod operation;
 mod points;
 mod preflight;
 mod publication;
-pub(super) use points::MaterialPlans;
+mod rows;
+pub(super) use material::MaterialPlans;
 mod replicas;
 mod selection;
+mod writes;
 pub(in crate::graphics::guest_memory) use selection::{AliasPoint, LinkImages};
 
 #[derive(Clone)]
@@ -43,10 +49,46 @@ pub(in crate::graphics::guest_memory) struct Aliases {
     reported: u8,
 }
 
+#[derive(Default)]
+pub(super) struct Pending {
+    current: Intervals<OwnerPlane>,
+    replicas: replicas::Replicas,
+    image_writes: writes::Journal,
+    raw_writes: writes::RawJournal,
+    words: Words,
+}
+
+impl Pending {
+    fn wrote(&self, range: &Range<u64>) -> bool {
+        self.raw_writes.overlaps(range) || self.current.overlaps(range.clone()).next().is_some()
+    }
+}
+
 pub(super) struct Cut<'a> {
     accepted: &'a Aliases,
-    pending: Aliases,
+    pending: Pending,
     saved_probes: usize,
+    producer_hits: usize,
+    producer_misses: usize,
+    producer_ranges_saved: usize,
+    producer_ranges_written: usize,
+    writer_proof_hits: usize,
+    writer_checks: usize,
+    authority_splice_calls: usize,
+    authority_splice_removed: usize,
+    authority_splice_inserted: usize,
+    authority_splice_retained: usize,
+    raw_plane_reuses: usize,
+    raw_plane_updates: usize,
+    raw_work_wall_ns: [u64; 4],
+    mirror_source_ranges: usize,
+    mirror_ranges: usize,
+    image_replica_copies: usize,
+    image_replica_ranges: usize,
+    mirror_splice_calls: usize,
+    mirror_splice_removed: usize,
+    mirror_splice_inserted: usize,
+    mirror_splice_retained: usize,
 }
 
 pub(super) struct Access {
@@ -57,7 +99,7 @@ pub(super) struct Access {
 
 pub(in crate::graphics::guest_memory) struct AliasBatch<'a> {
     programs: nvn::LinkedBatch<'a>,
-    pending: Aliases,
+    pending: Pending,
     bridges: usize,
     bytes: u64,
 }
@@ -91,12 +133,6 @@ impl Resources {
     }
 }
 
-#[derive(Default)]
-pub(super) struct Copies {
-    to_raw: Groups,
-    to_image: Groups,
-}
-
 #[derive(Clone)]
 struct HostVisible(nvn::Submission);
 
@@ -106,8 +142,6 @@ impl PartialEq for HostVisible {
     }
 }
 
-type Groups = BTreeMap<usize, (Image, Vec<Range<u64>>)>;
-
 impl Aliases {
     fn cut(&mut self) -> Cut<'_> {
         // Only the accepted byte ledger is authoritative. Loan the optional
@@ -115,11 +149,32 @@ impl Aliases {
         let replicas = std::mem::take(&mut self.replicas);
         Cut {
             accepted: self,
-            pending: Self {
+            pending: Pending {
                 replicas,
                 ..Default::default()
             },
             saved_probes: 0,
+            producer_hits: 0,
+            producer_misses: 0,
+            producer_ranges_saved: 0,
+            producer_ranges_written: 0,
+            writer_proof_hits: 0,
+            writer_checks: 0,
+            authority_splice_calls: 0,
+            authority_splice_removed: 0,
+            authority_splice_inserted: 0,
+            authority_splice_retained: 0,
+            raw_plane_reuses: 0,
+            raw_plane_updates: 0,
+            raw_work_wall_ns: [0; 4],
+            mirror_source_ranges: 0,
+            mirror_ranges: 0,
+            image_replica_copies: 0,
+            image_replica_ranges: 0,
+            mirror_splice_calls: 0,
+            mirror_splice_removed: 0,
+            mirror_splice_inserted: 0,
+            mirror_splice_retained: 0,
         }
     }
 
@@ -134,13 +189,17 @@ impl Aliases {
         }
     }
 
-    fn accept(&mut self, pending: Self) {
+    fn accept(&mut self, pending: Pending) {
         self.observed.invalidate(&pending.current);
-        if self.host_visible.any() {
-            for (range, _) in pending.current.ranges() {
-                self.host_visible.remove(range);
-            }
-        }
+        self.host_visible.remove_overlaps(&pending.current);
+        pending
+            .raw_writes
+            .invalidate(&mut self.observed, &mut self.host_visible);
+        // The producer plane can stay the same while its contents change.
+        // Invalidate those writes even when no byte-ledger update was needed.
+        pending
+            .image_writes
+            .invalidate(&mut self.observed, &mut self.host_visible);
         self.current.commit(pending.current);
         self.words.commit(pending.words);
         self.replicas = pending.replicas;
@@ -194,7 +253,7 @@ impl Aliases {
             format_args!("programs={}", programs.len()),
         );
         let mut cut = self.cut();
-        cut.pending.apply_cpu_seeds(seeds);
+        cut.apply_cpu_seeds(seeds);
         let mut audit = preflight::Audit::begin();
         cut.project_words(points.clone().flatten(), &mut loan, audit.is_some());
         let mut selected = nvn::OrderedBatch::new(programs);
@@ -213,9 +272,19 @@ impl Aliases {
                 let slices = prepared.as_ref().map(|p| point.slices(p));
                 let operands = point.operands(slices.as_deref());
                 let copies = if let Some(audit) = &mut audit {
-                    cut.operation::<true>(&point.raw, operands, &mut audit.source_visits)?
+                    cut.operation::<true>(
+                        &point.raw,
+                        operands,
+                        point.writers.as_ref(),
+                        &mut audit.source_visits,
+                    )?
                 } else {
-                    cut.operation::<false>(&point.raw, operands, &mut [0; 4])?
+                    cut.operation::<false>(
+                        &point.raw,
+                        operands,
+                        point.writers.as_ref(),
+                        &mut [0; 4],
+                    )?
                 };
                 if let Some(prepared) = prepared
                     && !prepared.bindings.is_empty()
@@ -240,7 +309,7 @@ impl Aliases {
                 selection.report(index);
             }
             selection.emit_materials();
-            if bridges.is_empty() && !programs[index].needs_materials() {
+            if bridges.is_empty() && !programs[index].needs_linking() {
                 continue;
             }
             if let Some(audit) = &mut audit {
@@ -270,9 +339,35 @@ impl Aliases {
         platform::frame_trace::event(
             "nvn_alias",
             format_args!(
-                "programs={} saved_range_visits={}",
+                "programs={} saved_range_visits={} producer_hits={} producer_misses={} producer_ranges_saved={} producer_ranges_written={} write_journal_geometries={} writer_proof_hits={} writer_checks={} authority_splice_calls={} authority_splice_removed={} authority_splice_inserted={} authority_splice_retained={} raw_plane_reuses={} raw_plane_updates={} raw_write_records={} raw_check_wall_ns={} raw_invalidate_wall_ns={} raw_journal_wall_ns={} raw_mutation_wall_ns={} mirror_source_ranges={} mirror_ranges={} image_replica_copies={} image_replica_ranges={} mirror_splice_calls={} mirror_splice_removed={} mirror_splice_inserted={} mirror_splice_retained={}",
                 programs.len(),
-                cut.saved_probes
+                cut.saved_probes,
+                cut.producer_hits,
+                cut.producer_misses,
+                cut.producer_ranges_saved,
+                cut.producer_ranges_written,
+                cut.pending.image_writes.len(),
+                cut.writer_proof_hits,
+                cut.writer_checks,
+                cut.authority_splice_calls,
+                cut.authority_splice_removed,
+                cut.authority_splice_inserted,
+                cut.authority_splice_retained,
+                cut.raw_plane_reuses,
+                cut.raw_plane_updates,
+                cut.pending.raw_writes.len(),
+                cut.raw_work_wall_ns[0],
+                cut.raw_work_wall_ns[1],
+                cut.raw_work_wall_ns[2],
+                cut.raw_work_wall_ns[3],
+                cut.mirror_source_ranges,
+                cut.mirror_ranges,
+                cut.image_replica_copies,
+                cut.image_replica_ranges,
+                cut.mirror_splice_calls,
+                cut.mirror_splice_removed,
+                cut.mirror_splice_inserted,
+                cut.mirror_splice_retained,
             ),
         );
         Ok(AliasBatch {
@@ -284,160 +379,11 @@ impl Aliases {
     }
 }
 
-impl Cut<'_> {
-    pub fn finish(self) -> Aliases {
-        self.pending
-    }
-
-    fn operation<'a, const AUDIT: bool>(
-        &mut self,
-        raw: &[nvn::PhysicalAccess],
-        images: impl Iterator<Item = &'a Access> + Clone,
-        source_visits: &mut [u64; 4],
-    ) -> Result<Copies, BootFault> {
-        let mut work = Copies::default();
-        replicas::check_writers(raw, images.clone())?;
-        for bytes in raw {
-            let span = bytes.address..bytes.address + bytes.size;
-            if bytes.read || (bytes.write && !bytes.overwrite) {
-                self.visit(span, |part, source| {
-                    if let OwnerPlane::Image(image) = source {
-                        group(&mut work.to_raw, image, part);
-                    }
-                });
-            }
-        }
-        for access in images.clone().filter(|a| a.read) {
-            let image = &access.image;
-            if self.pending.replicas.has(image) {
-                self.saved_probes += image.geometry.ranges.len();
-                continue;
-            }
-            self.accepted.current.visible_ranges(
-                &self.pending.current,
-                &image.geometry.ranges,
-                |part, source| {
-                    match source {
-                        OwnerPlane::Image(prior)
-                            if prior.surface.identity() == image.surface.identity() =>
-                        {
-                            return;
-                        }
-                        OwnerPlane::Mirrored(prior) if prior.matches(&image.surface) => return,
-                        OwnerPlane::Image(prior) => {
-                            group(&mut work.to_raw, prior, part.clone());
-                        }
-                        _ => {}
-                    }
-                    if AUDIT {
-                        let index = match source {
-                            OwnerPlane::CpuSeed => 0,
-                            OwnerPlane::Raw => 1,
-                            OwnerPlane::Image(_) => 2,
-                            OwnerPlane::Mirrored(_) => 3,
-                        };
-                        source_visits[index] += part.end - part.start;
-                    }
-                    group(&mut work.to_image, image, part);
-                },
-            );
-        }
-        // Both transfer directions see the original operation cut. Publish
-        // their replicas before applying the ordinary operation's writes.
-        for (_, spans) in work.to_raw.values() {
-            for span in spans {
-                self.pending.words.invalidate(span.clone());
-            }
-        }
-        for (image, spans) in work.to_raw.values().chain(work.to_image.values()) {
-            let mirror = OwnerPlane::Mirrored(image.surface.downgrade());
-            for span in spans {
-                self.pending.current.set(span.clone(), mirror.clone());
-            }
-        }
-        for access in images.clone().filter(|a| a.read || a.write) {
-            self.pending.replicas.admit(&access.image);
-        }
-        for bytes in raw.iter().filter(|bytes| bytes.write) {
-            let range = bytes.address..bytes.address + bytes.size;
-            self.pending.write_raw_plane(range, OwnerPlane::Raw);
-        }
-        for access in images.filter(|a| a.write) {
-            let bounds = replicas::bounds(&access.image);
-            self.pending.words.invalidate(bounds.clone());
-            self.pending
-                .replicas
-                .invalidate(&bounds, Some(access.image.surface.identity()));
-            for span in &access.image.geometry.ranges {
-                self.pending
-                    .current
-                    .set(span.clone(), OwnerPlane::Image(access.image.clone()));
-            }
-        }
-        Ok(work)
-    }
-
-    fn visit(&self, range: Range<u64>, f: impl FnMut(Range<u64>, &OwnerPlane)) {
-        self.accepted
-            .current
-            .visible(&self.pending.current, range, f);
-    }
-}
-
-impl Copies {
-    pub fn append(self, index: usize, out: &mut Vec<Bridge>) -> Result<(), BootFault> {
-        for (direction, groups) in [(true, self.to_raw), (false, self.to_image)] {
-            let start = out.len();
-            for (_, (image, mut ranges)) in groups {
-                if let Err(reason) = &image.geometry.region {
-                    return Err(unsupported("NVN GPU image alias", reason));
-                }
-                let base = image.geometry.backing.address();
-                ranges.sort_unstable_by_key(|r| r.start);
-                let mut mask: Vec<Range<u64>> = Vec::new();
-                for r in ranges {
-                    let relative = r.start - base..r.end - base;
-                    if let Some(prev) = mask.last_mut().filter(|p| p.end >= relative.start) {
-                        prev.end = prev.end.max(relative.end);
-                    } else {
-                        mask.push(relative);
-                    }
-                }
-                out.push(Bridge {
-                    index,
-                    image,
-                    mask,
-                    to_raw: direction,
-                });
-            }
-            // These acquisitions all read the raw plane at the same cut.
-            // Keep the original order within each destination subresource.
-            if !direction {
-                out[start..].sort_by_key(|b| {
-                    (
-                        b.image.surface.identity(),
-                        b.image.geometry.region.as_ref().unwrap().subresource(),
-                    )
-                });
-            }
-        }
-        Ok(())
-    }
-}
-
 pub(super) struct Bridge {
     pub index: usize,
     pub image: Image,
     pub mask: Vec<Range<u64>>,
     pub to_raw: bool,
-}
-
-fn group(groups: &mut Groups, image: &Image, part: Range<u64>) {
-    groups
-        .entry(Arc::as_ptr(&image.geometry) as usize)
-        .or_insert_with(|| (image.clone(), Vec::new()))
-        .1
-        .push(part);
 }
 
 fn overlap(a: &Range<u64>, b: &Range<u64>) -> bool {

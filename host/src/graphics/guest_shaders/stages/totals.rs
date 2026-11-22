@@ -1,0 +1,88 @@
+//! Bounded aggregate receipts shared by legacy compute and retained draw plans.
+use super::*;
+
+impl Cache {
+    pub(super) fn requested(
+        &mut self,
+        compilation: &Compilation,
+        stable: &StableCache,
+    ) -> Result<(), BootFault> {
+        self.requests += 1;
+        if self.requests % 1024 == 0 {
+            self.templates.report(self.requests - 1);
+            let [
+                effect_builds,
+                effect_lends,
+                effect_rows_built,
+                effect_rows_lent,
+                effect_materials,
+                effect_segments,
+                effect_merges,
+                effect_merge_inputs,
+                effect_merge_outputs,
+            ] = nvn::DescriptorMaterial::texture_effect_totals();
+            let [
+                native_requests,
+                native_builds,
+                native_lends,
+                native_failures,
+                native_pruned,
+            ] = nvn::TextureView::retention_totals();
+            platform::frame_trace::event(
+                "nvn_view_effects",
+                format_args!(
+                    "previous_requests={} view_builds={effect_builds} view_lends={effect_lends} rows_built={effect_rows_built} rows_lent={effect_rows_lent} materials={effect_materials} segments={effect_segments} overlap_merges={effect_merges} overlap_input_rows={effect_merge_inputs} overlap_output_rows={effect_merge_outputs} native_requests={native_requests} native_builds={native_builds} native_lends={native_lends} native_failures={native_failures} native_pruned={native_pruned}",
+                    self.requests - 1,
+                ),
+            );
+            let (selections, builds, rows) = self.selections.totals();
+            let (slot_receipts, directory_receipts, exact_material_hits, directory_material_hits) =
+                self.selections.receipt_totals();
+            let (classified, lent) = self.catalogues.row_totals();
+            let catalogue_products = self.catalogues.product_totals();
+            let (view_builds, view_lends) =
+                crate::graphics::guest_memory::DescriptorTexture::totals();
+            let (map_reused, map_bytes) = stable.native.directories.lock().map_err(fault)?.totals();
+            let (native_classified, native_lent, native_expanded) =
+                stable.native.native_rows.totals();
+            let (
+                scalar_builds,
+                scalar_hits,
+                scalar_built_nodes,
+                scalar_lent_nodes,
+                scalar_retained_bytes,
+                scalar_refused,
+            ) = n::ScalarProgram::retention_totals();
+            let scalar_continuations = n::ScalarProgram::continuation_totals();
+            platform::frame_trace::event(
+                "nvn_scalar_preparation",
+                format_args!(
+                    "previous_requests={} scalar_activation_builds={scalar_builds} scalar_activation_hits={scalar_hits} scalar_built_nodes={scalar_built_nodes} scalar_lent_nodes={scalar_lent_nodes} scalar_retained_bytes={scalar_retained_bytes} scalar_retention_refused={scalar_refused} {scalar_continuations}",
+                    self.requests - 1,
+                ),
+            );
+            let ubo_ignored = self.ubo_ignored_candidates;
+            let ubo_projected_hits = self.ubo_projected_hits;
+            let misses = &self.misses;
+            let planning = &self.planning;
+            let recipe_history = &self.recipe_history;
+            let material_retention = self.selections.retention_totals();
+            let (recipe_entries, recipe_source_evictions, recipe_stage_evictions) = self
+                .entries
+                .iter()
+                .map(recipes::Recipes::retention_totals)
+                .fold((0, 0, 0), |a, b| (a.0 + b.0, a.1 + b.1, a.2 + b.2));
+            platform::frame_trace::event(
+                "nvn_stage_preparation",
+                format_args!(
+                    "previous_requests={} recipe_hits={} material_hits={selections} material_builds={builds} material_rows_built={rows} catalogue_classified_rows={classified} catalogue_lent_rows={lent} {catalogue_products} descriptor_view_builds={view_builds} descriptor_view_lends={view_lends} directory_reused={map_reused} directory_upload_bytes={map_bytes} native_catalogue_classified_rows={native_classified} native_catalogue_lent_rows={native_lent} native_material_expanded_rows={native_expanded} material_link_hits={} material_link_builds={} material_slot_receipts={slot_receipts} material_directory_receipts={directory_receipts} material_exact_hits={exact_material_hits} material_directory_hits={directory_material_hits} {misses} {planning} {material_retention} {recipe_history} recipe_entries={recipe_entries} recipe_source_evictions={recipe_source_evictions} recipe_stage_evictions={recipe_stage_evictions} recipe_ubo_ignored_candidates={ubo_ignored} recipe_ubo_projected_hits={ubo_projected_hits}",
+                    self.requests - 1,
+                    self.recipe_hits,
+                    compilation.material_link_hits,
+                    compilation.material_link_builds,
+                ),
+            );
+        }
+        Ok(())
+    }
+}

@@ -1,0 +1,131 @@
+//! Keep immediately ready Native prefixes together until a real issue cut.
+//! Original completion identities and admitted owners remain with this prefix.
+use super::*;
+use crate::graphics::guest_memory::PredicatePrefix;
+
+const MAX_PROGRAMS: usize = 256;
+const MAX_PREFIXES: usize = 32;
+
+#[derive(Default)]
+pub(super) struct Ready {
+    pub programs: Vec<nvn::Program>,
+    pub prefix: PredicatePrefix,
+    ends: Vec<Issue>,
+    owners: Vec<Arc<Native>>,
+    owned_programs: usize,
+}
+
+impl Ready {
+    pub fn is_empty(&self) -> bool {
+        self.programs.is_empty()
+    }
+
+    pub fn push(&mut self, program: nvn::Program) {
+        self.programs.push(program);
+    }
+
+    pub fn completed(
+        &mut self,
+        batch: Batch,
+        queue: &mut Queue,
+        gpu: &mut Gpu<'_>,
+    ) -> Result<(), BootFault> {
+        let programs = batch.lists.iter().map(|list| list.programs.len()).sum();
+        if self.is_empty() {
+            gpu.publish(&batch.end, queue.tail.clone())?;
+            gpu.device.release_issue_owners(programs, batch.lists);
+            return Ok(());
+        }
+        // The SDK owner excludes new observers. A previously observed end is
+        // an exact cut; unobserved host fragment ends can share a later receipt.
+        let observed = batch.end.has_observers();
+        self.ends.push(batch.end);
+        self.owners.extend(batch.lists);
+        self.owned_programs += programs;
+        if observed {
+            flush(queue, gpu, self, "batch-observer")?;
+        } else if self.programs.len() >= MAX_PROGRAMS || self.ends.len() >= MAX_PREFIXES {
+            flush(queue, gpu, self, "ready-limit")?;
+        }
+        Ok(())
+    }
+}
+
+pub(super) fn ready_prefix(
+    list: &Native,
+    program: &mut usize,
+    end: usize,
+    batch: &mut Ready,
+    queue: &mut Queue,
+    gpu: &mut Gpu<'_>,
+) -> Result<Option<Block>, BootFault> {
+    while *program < end {
+        let start = *program;
+        *program += list.programs[start..end]
+            .iter()
+            .take_while(|p| !p.has_retained_preparation())
+            .count();
+        batch
+            .programs
+            .extend_from_slice(&list.programs[start..*program]);
+        if *program == end {
+            break;
+        }
+        match list.programs[*program].prepared() {
+            Ok(Some(ready)) => {
+                batch.push(ready);
+                *program += 1;
+            }
+            Ok(None) => {
+                flush(queue, gpu, batch, "recording-pending")?;
+                return Ok(Some(Block::Issue(
+                    "retained-recording",
+                    list.programs[*program].lifetime_key().0,
+                )));
+            }
+            Err(error) => {
+                flush(queue, gpu, batch, "recording-error")?;
+                return Err(fault(error));
+            }
+        }
+    }
+    Ok(None)
+}
+
+pub(super) fn flush(
+    queue: &mut Queue,
+    gpu: &mut Gpu<'_>,
+    batch: &mut Ready,
+    cause: &'static str,
+) -> Result<(), BootFault> {
+    if batch.is_empty() {
+        debug_assert!(batch.ends.is_empty() && batch.owners.is_empty());
+        return Ok(());
+    }
+    let receipt = gpu
+        .resources
+        .submit_on(gpu.device, gpu.space, &batch.programs)?;
+    gpu.issued_programs += batch.programs.len();
+    platform::frame_trace::event(
+        "nvn_issue_cut",
+        format_args!(
+            "cause={cause} queue_identity={} batch={} programs={} fragment_ends={} retained_lists={}",
+            queue.identity,
+            receipt.value(),
+            batch.programs.len(),
+            batch.ends.len(),
+            batch.owners.len(),
+        ),
+    );
+    queue.tail = Some(receipt);
+    for end in batch.ends.drain(..) {
+        gpu.publish(&end, queue.tail.clone())?;
+    }
+    batch.programs.clear();
+    batch.prefix = PredicatePrefix::default();
+    gpu.device.release_issue_owners(
+        std::mem::take(&mut batch.owned_programs),
+        std::mem::take(&mut batch.owners),
+    );
+    Ok(())
+}

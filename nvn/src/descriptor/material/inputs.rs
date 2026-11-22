@@ -1,0 +1,208 @@
+//! Construct native material inputs once, retaining original binding arrays.
+use super::*;
+impl DescriptorMaterial {
+    pub fn new(descriptors: Vec<Descriptor>) -> Self {
+        Self::build(
+            descriptors,
+            BTreeSet::new(),
+            None,
+            Vec::new(),
+            Vec::new(),
+            None,
+        )
+    }
+
+    pub fn with_sampled_groups(
+        descriptors: Vec<(usize, Descriptor)>,
+        groups: Vec<SampledGroup>,
+    ) -> Result<Self, Error> {
+        Self::with_binding_arrays(descriptors, groups, Vec::new())
+    }
+
+    pub fn with_binding_arrays(
+        descriptors: Vec<(usize, Descriptor)>,
+        groups: Vec<SampledGroup>,
+        samplers: Vec<SamplerGroup>,
+    ) -> Result<Self, Error> {
+        let count = groups
+            .iter()
+            .try_fold(descriptors.len(), |n, group| n.checked_add(group.count()))
+            .and_then(|n| samplers.iter().try_fold(n, |n, g| n.checked_add(g.count())))
+            .ok_or(Error::Invalid("sampled material count overflow"))?;
+        if samplers
+            .windows(2)
+            .any(|w| w[0].range().end > w[1].range().start)
+            || samplers.last().is_some_and(|g| g.range().end > count)
+            || samplers.iter().any(|s| {
+                let r = s.range();
+                groups
+                    .iter()
+                    .any(|g| r.start < g.range().end && g.range().start < r.end)
+                    || descriptors.iter().any(|(i, _)| r.contains(i))
+            })
+        {
+            return Err(Error::Invalid("invalid original sampler array placement"));
+        }
+        if groups
+            .windows(2)
+            .any(|w| w[0].range().end > w[1].range().start)
+            || groups.last().is_some_and(|g| g.range().end > count)
+            || descriptors.windows(2).any(|w| w[0].0 >= w[1].0)
+            || descriptors.last().is_some_and(|entry| entry.0 >= count)
+            || descriptors.iter().any(|(i, descriptor)| {
+                let index = groups.partition_point(|g| g.range().end <= *i);
+                groups.get(index).is_some_and(|group| {
+                    group.range().contains(i)
+                        && (group.lookup(*i).is_some()
+                            || descriptor.write
+                            || descriptor.binding != group.binding()
+                            || descriptor.element as usize != *i - group.range().start
+                            || !matches!(descriptor.value, DescriptorValue::Texture(_)))
+                })
+            })
+        {
+            return Err(Error::Invalid("invalid shared sampled material placement"));
+        }
+        let (ordinals, descriptors): (Vec<_>, Vec<_>) = descriptors.into_iter().unzip();
+        Ok(Self::build(
+            descriptors,
+            BTreeSet::new(),
+            Some(ordinals.into_boxed_slice()),
+            groups,
+            samplers,
+            None,
+        ))
+    }
+
+    /// Replace concrete image operands while preserving original sampler arrays
+    /// and the already-qualified ordinal interpretation.
+    pub fn with_replaced_descriptors(&self, descriptors: Vec<Descriptor>) -> Result<Self, Error> {
+        if self
+            .0
+            .ordered
+            .as_ref()
+            .is_some_and(|ordered| !ordered.groups.is_empty())
+            || descriptors.len() != self.0.descriptors.len()
+            || descriptors
+                .iter()
+                .zip(self.0.descriptors.iter())
+                .any(|(a, b)| {
+                    a.binding != b.binding || a.element != b.element || a.write != b.write
+                })
+        {
+            return Err(Error::Invalid("incompatible descriptor replacement"));
+        }
+        Ok(Self::build(
+            descriptors,
+            self.0.sparse.clone(),
+            self.0.ordinals.clone(),
+            Vec::new(),
+            self.0.samplers.to_vec(),
+            None,
+        ))
+    }
+
+    pub(super) fn build(
+        descriptors: Vec<Descriptor>,
+        sparse: BTreeSet<u32>,
+        ordinals: Option<Box<[usize]>>,
+        groups: Vec<SampledGroup>,
+        samplers: Vec<SamplerGroup>,
+        heap_arrays: Option<heap::Arrays>,
+    ) -> Self {
+        let heap_arrays = heap_arrays.unwrap_or_else(|| heap::collect(&groups));
+        let mut textures = effects::Builder::default();
+        let mut surfaces = HashMap::new();
+        let mut buffers = Vec::new();
+        let mut slots = Vec::new();
+        let mut counts = BTreeMap::new();
+        let mut deferred = 0;
+        for (i, d) in descriptors.iter().enumerate() {
+            let ordinal = ordinals.as_ref().map_or(i, |all| all[i]);
+            if matches!(
+                d.value,
+                DescriptorValue::OrderedSampled(_) | DescriptorValue::DeferredSampled(_)
+            ) {
+                slots.push(ordinal);
+                *counts.entry(d.binding).or_default() += 1;
+                deferred += usize::from(matches!(d.value, DescriptorValue::DeferredSampled(_)));
+            }
+            match &d.value {
+                DescriptorValue::Texture(view)
+                | DescriptorValue::OrderedSampled(view)
+                | DescriptorValue::Combined(view, _) => {
+                    if !matches!(d.value, DescriptorValue::OrderedSampled(_)) || d.write {
+                        textures.view(view, d.write);
+                    }
+                    surfaces
+                        .entry(view.surface().identity())
+                        .and_modify(|(_, write, required): &mut (_, bool, bool)| {
+                            *write |= d.write;
+                            *required |= !matches!(d.value, DescriptorValue::OrderedSampled(_));
+                        })
+                        .or_insert_with(|| {
+                            (
+                                view.surface().clone(),
+                                d.write,
+                                !matches!(d.value, DescriptorValue::OrderedSampled(_)),
+                            )
+                        });
+                }
+                DescriptorValue::Buffer(range) => buffers.push(PhysicalUse {
+                    range: range.clone(),
+                    write: d.write,
+                }),
+                _ => {}
+            }
+        }
+        let shared = groups.iter().map(SampledGroup::count).sum::<usize>();
+        for group in &groups {
+            *counts.entry(group.binding()).or_default() += group.count();
+            deferred += group.deferred();
+        }
+        let ordered = (!slots.is_empty() || shared != 0).then(|| {
+            let mut optional = slots.iter().copied().peekable();
+            let mandatory = (0..descriptors.len())
+                .map(|i| ordinals.as_ref().map_or(i, |all| all[i]))
+                .filter(|i| optional.next_if_eq(i).is_none())
+                .collect();
+            Box::new(Ordered {
+                mandatory,
+                logical_count: descriptors.len()
+                    + shared
+                    + samplers.iter().map(SamplerGroup::count).sum::<usize>(),
+                count: slots.len() + shared,
+                slots,
+                counts,
+                groups: groups.into_boxed_slice(),
+                deferred,
+                mandatory_surfaces: surfaces
+                    .values()
+                    .filter_map(|(surface, write, required)| {
+                        (*write || *required).then(|| surface.clone())
+                    })
+                    .collect(),
+                resolved: Mutex::default(),
+            })
+        });
+        let mut surfaces: Vec<_> = surfaces.into_values().collect();
+        surfaces.sort_unstable_by_key(|(_, w, _)| *w);
+        let first_writer = surfaces.partition_point(|(_, w, _)| !w);
+        let textures = textures.finish();
+        Self(Arc::new(Material {
+            descriptors: descriptors.into_boxed_slice(),
+            samplers: samplers.into_boxed_slice(),
+            heap_arrays,
+            textures,
+            surfaces: surfaces
+                .into_iter()
+                .map(|(surface, _, _)| surface)
+                .collect(),
+            first_writer,
+            buffers,
+            sparse,
+            ordinals,
+            ordered,
+        }))
+    }
+}

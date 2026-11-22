@@ -1,5 +1,9 @@
 //! Queue binding state and the native compiler's NVN2 constant banks.
 use super::*;
+mod dependencies;
+pub(super) mod program;
+mod read;
+pub(in crate::graphics) use read::BindingRead;
 
 #[derive(Clone, Copy, Debug, Default, Eq, Hash, PartialEq)]
 pub(crate) struct Range {
@@ -38,6 +42,14 @@ impl<T, const N: usize> std::ops::Deref for Table<T, N> {
     type Target = [T; N];
     fn deref(&self) -> &Self::Target {
         &self.0
+    }
+}
+
+impl<T, const N: usize> Table<T, N> {
+    /// The scalar recorder route may mutate only an already exclusive table.
+    /// A shared table stays on the ordinary COW path with host FP installed.
+    pub(crate) fn try_mut(&mut self) -> Option<&mut [T; N]> {
+        Arc::get_mut(&mut self.0)
     }
 }
 
@@ -89,6 +101,7 @@ impl Launch {
     }
 }
 
+#[derive(Clone)]
 pub(crate) enum Bank {
     Empty,
     Bytes(Arc<[u8]>),
@@ -100,6 +113,7 @@ pub(crate) enum Bank {
     Guest(Range),
 }
 
+#[derive(Clone)]
 pub(crate) struct Banks {
     pub banks: [Bank; n::CBUF_COUNT],
 }

@@ -66,6 +66,8 @@ impl Action {
 
     pub(super) fn observe(
         &self,
+        queue: u32,
+        tail: Option<u64>,
         space: &crate::map::SharedSpace,
         owner: &crate::graphics::guest_memory::Resources,
     ) -> Result<Option<bool>, BootFault> {
@@ -79,10 +81,14 @@ impl Action {
             }),
             Self::Signal { word, add, value } => word.signal(space, *add, *value)?.map(|()| true),
         };
+        let (value, mode) = match self {
+            Self::Wait { value, wrap, .. } => (*value, *wrap),
+            Self::Signal { value, add, .. } => (*value, *add),
+        };
         platform::frame_trace::event(
             "nvn_event",
             format_args!(
-                "word={} signal={} ready={result:?}",
+                "word={} signal={} ready={result:?} queue_identity={queue} tail={tail:?} value={value} mode={mode}",
                 self.word().address(),
                 matches!(self, Self::Signal { .. })
             ),
@@ -180,7 +186,15 @@ pub(super) fn invoke(
                 return publish(call, word);
             }
             guest.commands.wake.notify();
-            platform::frame_trace::event("nvn_cpu_signal", format_args!("word={}", word.address()));
+            platform::frame_trace::event(
+                "nvn_cpu_signal",
+                format_args!(
+                    "word={} value={} mode={}",
+                    word.address(),
+                    x[2] as u32,
+                    x[1]
+                ),
+            );
         }
         _ => return Ok(false),
     }

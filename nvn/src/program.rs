@@ -1,13 +1,21 @@
+mod accesses;
+pub use accesses::PhysicalAccesses;
+mod buffers;
+mod dependencies;
 mod encode;
 mod fusion;
+mod images;
 mod ordered;
+mod outputs;
 mod preparation;
 pub(crate) mod probe;
 mod raw;
+mod rendering;
 pub(crate) mod shader_data;
 mod source;
 pub(crate) mod storage;
 mod stream;
+mod timestamps;
 pub(crate) mod window_trace;
 use crate::surface::Surface;
 use crate::{
@@ -32,6 +40,13 @@ use stream::Stream;
 #[derive(Clone)]
 pub struct Program(pub(crate) Arc<Compiled>);
 impl Program {
+    pub fn mapping_witnesses(&self) -> impl Iterator<Item = crate::MapWitness> + '_ {
+        std::iter::once(&*self.0.source)
+            .chain(self.0.tail.iter().map(|fragment| &*fragment.source))
+            .flat_map(|source| &source.mappings)
+            .map(|mapping| crate::MapWitness(Arc::clone(mapping)))
+    }
+
     pub fn writes_raw(&self, start: u64, end: u64) -> bool {
         self.0
             .source
@@ -42,7 +57,9 @@ impl Program {
     }
 
     pub fn refers_to(&self, query: &impl crate::ResourceQuery) -> bool {
-        self.0.source.refers_to(query)
+        std::iter::once(&*self.0.source)
+            .chain(self.0.tail.iter().map(|fragment| &*fragment.source))
+            .any(|source| source.refers_to(query))
     }
 
     pub fn texture_writes(&self) -> &[crate::TextureAccess] {
@@ -81,9 +98,15 @@ impl Program {
         self.0.source.ops.len()
     }
 
-    pub fn needs_materials(&self) -> bool {
-        matches!(self.0.product, Product::Material(_))
+    pub fn needs_linking(&self) -> bool {
+        matches!(self.0.product, Product::Linking(_))
     }
+}
+
+#[derive(Clone, Copy)]
+pub(crate) enum RecordingMode {
+    Immediate,
+    Ordered,
 }
 
 pub(crate) struct Compiled {
@@ -98,14 +121,23 @@ pub(crate) struct Compiled {
 
 enum Product {
     Ready(Encoding),
-    Material(Box<ordered::Encodings>),
+    Linking(Box<ordered::Encodings>),
     Recording(preparation::Completion),
 }
 
 pub(crate) struct Encoding {
+    pub(crate) samples: crate::samples::Effects,
+    pub(crate) rendering_work: [u64; 9],
+    pub(crate) rendering_cuts: [u64; 7],
+    pub(crate) query_work: [u64; 5],
+    pub(crate) report_work: [u64; 7],
+    _reports: Vec<outputs::ReportBatch>,
+    pub(crate) dependency_work: [u64; 12],
+    pub(crate) copy_work: [u64; 5],
+    pub(crate) buffer_work: [u64; 4],
     pub has_shaders: bool,
     scene: Vec<Arc<crate::scene::SceneOp>>,
-    timestamps: Option<crate::timestamp::Batch>,
+    timestamps: timestamps::Batches,
     slot: Option<storage::Slot>,
     pub cmd: vk::CommandBuffer,
     writes: Vec<Surface>,
@@ -128,7 +160,7 @@ impl Encoding {
     }
 
     pub fn has_timestamps(&self) -> bool {
-        self.timestamps.is_some()
+        !self.timestamps.is_empty()
     }
 
     pub fn has_scene(&self) -> bool {
@@ -168,7 +200,7 @@ impl Compiled {
     pub fn encoding(&self) -> Result<&Encoding, Error> {
         match &self.product {
             Product::Ready(encoding) => Ok(encoding),
-            Product::Material(_) => Err(Error::Invalid("native program has unresolved materials")),
+            Product::Linking(_) => Err(Error::Invalid("native program has not been linked")),
             Product::Recording(_) => {
                 Err(Error::Invalid("native program has not finished recording"))
             }
@@ -176,7 +208,8 @@ impl Compiled {
     }
 
     pub fn validate(&self, maps: &Maps) -> Result<(), Error> {
-        if self.checked.load(Ordering::Relaxed) != maps.revision {
+        let revision = maps.revision();
+        if self.checked.load(Ordering::Relaxed) != revision {
             if std::iter::once(&*self.source)
                 .chain(self.tail.iter().map(|f| &*f.source))
                 .flat_map(|source| &source.mappings)
@@ -184,23 +217,18 @@ impl Compiled {
             {
                 return Err(Error::StaleMapping);
             }
-            self.checked.store(maps.revision, Ordering::Relaxed);
+            self.checked.store(revision, Ordering::Relaxed);
         }
         Ok(())
     }
     pub fn finish(
         r: Recording,
-        clock: Option<&crate::timestamp::Clock>,
+        clock: Option<&Arc<crate::timestamp::Engine>>,
         window_extent: Option<[u32; 2]>,
+        mode: RecordingMode,
     ) -> Result<Program, Error> {
         let (source, footprint, ctx, revision) = Source::detach(r, window_extent);
-        Self::prepare(
-            source,
-            footprint,
-            &ctx,
-            revision,
-            clock.map(|clock| &clock.engine),
-        )
+        Self::prepare(source, footprint, &ctx, revision, clock, mode)
     }
 
     fn prepare(
@@ -209,14 +237,17 @@ impl Compiled {
         ctx: &Arc<Context>,
         revision: u64,
         clock: Option<&Arc<crate::timestamp::Engine>>,
+        mode: RecordingMode,
     ) -> Result<Program, Error> {
         source.seal(footprint);
-        if !source.metadata().late_launches.is_empty() {
+        if !source.metadata().late_launches.is_empty()
+            || matches!(mode, RecordingMode::Ordered) && source.can_group()
+        {
             return Ok(Self::unencoded(
                 source,
                 ctx.clone(),
                 revision,
-                Product::Material(Box::default()),
+                Product::Linking(Box::default()),
             ));
         }
         Self::build(ctx, source, Vec::new(), Vec::new(), revision, clock)
@@ -267,22 +298,19 @@ impl Compiled {
         revision: u64,
         clock: Option<&Arc<crate::timestamp::Engine>>,
     ) -> Result<Program, Error> {
-        let timestamps = if source.timestamp_count == 0 {
-            None
-        } else {
-            let clock = clock.ok_or(Error::Invalid("NVN timestamp clock not installed"))?;
-            Some(crate::timestamp::Batch::new(clock, source.timestamp_count)?)
-        };
+        let timestamps = timestamps::Batches::new(
+            std::iter::once(&*source).chain(tail.iter().map(|fragment| &*fragment.source)),
+            clock,
+        )?;
         let slot = ctx.program_storage()?;
         let stream = Stream {
-            ctx,
             source: &source,
             bridges: &bridges,
             launches: &replacements,
         };
-        let streams = std::iter::once(stream).chain(tail.iter().map(|f| f.stream(ctx)));
+        let streams = std::iter::once(stream).chain(tail.iter().map(|f| f.stream()));
         let recorded =
-            match slot.record(|cmd| stream::record(ctx, streams, cmd, timestamps.as_ref(), None)) {
+            match slot.record(|cmd| stream::record(ctx, streams, cmd, &timestamps, None, None)) {
                 Ok(body) => body,
                 Err(e) => {
                     ctx.retire_program_storage(slot);
@@ -295,6 +323,15 @@ impl Compiled {
             _launches: replacements,
             tail,
             product: Product::Ready(Encoding {
+                samples: recorded.samples,
+                rendering_work: recorded.rendering_work,
+                rendering_cuts: recorded.rendering_cuts,
+                query_work: recorded.query_work,
+                report_work: recorded.report_work,
+                _reports: recorded.reports,
+                dependency_work: recorded.dependency_work,
+                copy_work: recorded.copy_work,
+                buffer_work: recorded.buffer_work,
                 has_shaders: recorded.has_shaders || !recorded.scene.is_empty(),
                 scene: recorded.scene,
                 timestamps,
@@ -312,12 +349,11 @@ impl Compiled {
 
     fn streams(&self) -> impl Iterator<Item = Stream<'_>> + Clone {
         std::iter::once(Stream {
-            ctx: &self.ctx,
             source: &self.source,
             bridges: &self._bridges,
             launches: &self._launches,
         })
-        .chain(self.tail.iter().map(|fragment| fragment.stream(&self.ctx)))
+        .chain(self.tail.iter().map(|fragment| fragment.stream()))
     }
 
     fn ops(&self) -> impl Iterator<Item = &Op> {

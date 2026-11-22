@@ -1,7 +1,7 @@
 //! Task- and specialization-independent structured emission plan.
-use super::flow::{self, Island, Node};
+use super::flow::{self, Island, IslandBody, Node};
 use crate::{
-    blocks::{Call, ConstantTargets},
+    blocks::{BarrierSites, Call, ConstantTargets},
     decode::Inst,
     program::{Guest, Stage},
 };
@@ -14,7 +14,15 @@ use std::{
 pub(crate) struct SourceFlow(
     pub(super) Option<(Vec<Node>, bool)>,
     pub(super) BTreeMap<usize, Island>,
+    pub(super) Option<QualifiedFlow>,
 );
+
+pub(super) struct QualifiedFlow {
+    bytes: u32,
+    nodes: Vec<Node>,
+    falls: bool,
+    scopes: Vec<(usize, usize)>,
+}
 
 impl SourceFlow {
     pub(crate) fn new(
@@ -23,8 +31,8 @@ impl SourceFlow {
         calls: Option<&BTreeMap<usize, Call>>,
         targets: Option<&ConstantTargets>,
     ) -> Self {
-        let mut structured = flow::plan(instructions, calls, &BTreeMap::new());
-        let islands = if structured.is_none() && (calls.is_some() || targets.is_some()) {
+        let mut structured = flow::plan(&guest.words, instructions, calls, &BTreeMap::new(), false);
+        let mut islands = if structured.is_none() && (calls.is_some() || targets.is_some()) {
             flow::reconvergence_islands(
                 &guest.words,
                 instructions,
@@ -34,16 +42,88 @@ impl SourceFlow {
         } else {
             BTreeMap::new()
         };
-        if guest.stage == Stage::Compute && !islands.is_empty() {
-            // A closed scope exposes only one successor. Keep its dispatcher
-            // local so an enclosing guest loop retains its real join and backedge.
-            structured = flow::plan(instructions, calls, &islands);
+        if guest.stage == Stage::Compute && structured.is_none() {
+            structured = flow::plan(&guest.words, instructions, calls, &islands, true);
         }
-        Self(structured, islands)
+        if structured.is_none()
+            && guest.stage == Stage::Compute
+            && let Some(calls) = calls
+        {
+            let procedures = flow::Procedures::new(calls);
+            let mut recovered = flow::closed_regions(&guest.words, instructions, &procedures);
+            recovered.extend(flow::forward_scopes(
+                &guest.words,
+                instructions,
+                &islands,
+                &procedures,
+            ));
+            if !recovered.is_empty() {
+                let mut local = islands.clone();
+                local.extend(recovered);
+                // Retain local recovery only when the complete source proof
+                // eliminates the enclosing whole-function dispatcher.
+                if let Some(plan) =
+                    flow::plan(&guest.words, instructions, Some(calls), &local, true)
+                {
+                    structured = Some(plan);
+                    islands = local;
+                }
+            }
+        }
+        let qualified = if structured.is_none() && guest.stage == Stage::Fragment {
+            targets
+                .and_then(ConstantTargets::qualified)
+                .and_then(|targets| {
+                    let scopes = flow::qualified_scopes(&guest.words, instructions, targets)?;
+                    let (nodes, falls) =
+                        flow::qualified_plan(&guest.words, instructions, &scopes, targets)?;
+                    Some(QualifiedFlow {
+                        bytes: targets.bytes(),
+                        nodes,
+                        falls,
+                        scopes: scopes
+                            .into_iter()
+                            .map(|(start, island)| (start, island.end))
+                            .collect(),
+                    })
+                })
+        } else {
+            None
+        };
+        Self(structured, islands, qualified)
     }
 
     pub(crate) fn block_boundaries(&self) -> impl Iterator<Item = usize> + '_ {
         self.1.iter().flat_map(|(&at, island)| [at, island.end])
+    }
+
+    pub(crate) fn constrain_shared_barriers(&mut self, barriers: &(BarrierSites, BarrierSites)) {
+        if self.2.as_ref().is_some_and(|qualified| {
+            qualified.scopes.iter().any(|&(start, end)| {
+                barriers.0.intersects(start, end - 1) || barriers.1.intersects(start, end - 1)
+            }) || shared_continuation(&qualified.nodes, barriers, &mut HashSet::new())
+        }) {
+            self.2 = None;
+        }
+        // A store outside a loop can make a later load inject a subgroup
+        // barrier inside it. Source-only independence does not cover that
+        // convergent operation, so retain dispatch for this recovered class.
+        let local_barrier = self.1.iter().any(|(&start, island)| {
+            matches!(island.body, IslandBody::Closed | IslandBody::Forward)
+                && (barriers.0.intersects(start, island.end - 1)
+                    || barriers.1.intersects(start, island.end - 1))
+        });
+        if local_barrier
+            || self
+                .0
+                .as_ref()
+                .is_some_and(|(nodes, _)| shared_continuation(nodes, barriers, &mut HashSet::new()))
+        {
+            self.0 = None;
+            self.1.retain(|_, island| {
+                !matches!(island.body, IslandBody::Closed | IslandBody::Forward)
+            });
+        }
     }
 
     pub(crate) fn retained_bytes(&self) -> usize {
@@ -51,15 +131,85 @@ impl SourceFlow {
             .0
             .as_ref()
             .map_or(0, |(nodes, _)| node_bytes(nodes, &mut HashSet::new()));
-        structured.saturating_add(self.1.len().saturating_mul(size_of::<(usize, Island)>()))
+        structured
+            .saturating_add(self.1.len().saturating_mul(size_of::<(usize, Island)>()))
+            .saturating_add(self.2.as_ref().map_or(0, |qualified| {
+                qualified.scopes.capacity() * size_of::<(usize, usize)>()
+                    + node_bytes(&qualified.nodes, &mut HashSet::new())
+            }))
     }
+}
+
+fn shared_continuation(
+    nodes: &[Node],
+    barriers: &(BarrierSites, BarrierSites),
+    seen: &mut HashSet<usize>,
+) -> bool {
+    nodes.iter().any(|node| match node {
+        Node::Acyclic { start, end, .. } => {
+            barriers.0.intersects(*start, *end - 1) || barriers.1.intersects(*start, *end - 1)
+        }
+        Node::Switch { cases, .. } => cases
+            .iter()
+            .any(|case| shared_continuation(&case.body, barriers, seen)),
+        Node::Loop {
+            header,
+            latch,
+            continues,
+            body,
+            epilogue,
+            ..
+        } => {
+            epilogue.is_some_and(|tail| {
+                barriers.0.intersects(tail.start, tail.end - 1)
+                    || barriers.1.intersects(tail.start, tail.end - 1)
+            }) || (*continues
+                && (barriers.0.intersects(*header, *latch)
+                    || barriers.1.intersects(*header, *latch)))
+                || shared_continuation(body, barriers, seen)
+        }
+        Node::Skip { body, .. } | Node::Scope { body, .. } => {
+            shared_continuation(body, barriers, seen)
+        }
+        Node::Diamond {
+            index,
+            copied_tail_end,
+            left,
+            right,
+            ..
+        } => {
+            // Early scalar-tail paths bypass the original trailing jump. A
+            // source-only effect proof cannot cover an injected shared barrier.
+            copied_tail_end.is_some_and(|end| {
+                barriers.0.intersects(*index, end - 1) || barriers.1.intersects(*index, end - 1)
+            }) || shared_continuation(left, barriers, seen)
+                || shared_continuation(right, barriers, seen)
+        }
+        Node::Terminal { start, exit, .. } => {
+            barriers.0.intersects(*start, *exit) || barriers.1.intersects(*start, *exit)
+        }
+        Node::Call { body, .. } => {
+            seen.insert(Arc::as_ptr(body) as usize) && shared_continuation(body, barriers, seen)
+        }
+        _ => false,
+    })
 }
 
 fn node_bytes(nodes: &Vec<Node>, seen: &mut HashSet<usize>) -> usize {
     let mut bytes = nodes.capacity().saturating_mul(size_of::<Node>());
     for node in nodes {
         let children = match node {
-            Node::Skip { body, .. } | Node::Loop { body, .. } => node_bytes(body, seen),
+            Node::Acyclic { blocks, .. } => blocks.capacity() * size_of::<flow::AcyclicBlock>(),
+            Node::Switch { cases, .. } => {
+                cases.capacity() * size_of::<flow::Case>()
+                    + cases
+                        .iter()
+                        .map(|case| node_bytes(&case.body, seen))
+                        .sum::<usize>()
+            }
+            Node::Skip { body, .. } | Node::Loop { body, .. } | Node::Scope { body, .. } => {
+                node_bytes(body, seen)
+            }
             Node::Call { body, .. } => {
                 if seen.insert(Arc::as_ptr(body) as usize) {
                     (size_of::<Vec<Node>>() + 2 * size_of::<usize>())
@@ -76,4 +226,46 @@ fn node_bytes(nodes: &Vec<Node>, seen: &mut HashSet<usize>) -> usize {
         bytes = bytes.saturating_add(children);
     }
     bytes
+}
+
+impl super::Gen {
+    pub(super) fn qualified_source_flow(
+        &mut self,
+        guest: &Guest,
+        instructions: &[Inst],
+        dispatch: &crate::blocks::Plan,
+        qualified: &QualifiedFlow,
+        fallback: &BTreeMap<usize, Island>,
+        constants: &[crate::interface::ConstantUse],
+    ) -> Result<(), crate::error::Error> {
+        if self.native.is_none() {
+            return self.dispatch_flow(guest, instructions, dispatch, fallback);
+        }
+        // The push-constant root and its immutable bank descriptors are shared by
+        // all invocations of this draw. This guard is dynamically uniform in
+        // every fragment derivative group, including helper invocations.
+        // It qualifies a domain; it performs no guest load or early fault.
+        let proof = self.native_constant_domain(qualified.bytes, constants);
+        let fast = self.module.id();
+        let slow = self.module.id();
+        let merge = self.module.id();
+        self.module.selection_merge(merge);
+        self.module.branch_cond(proof.valid, fast, slow);
+        self.module.label_id(fast);
+        self.native_constant_domain_enter(proof);
+        self.forward_flow(guest, instructions, dispatch, &qualified.nodes)?;
+        if qualified.falls {
+            let address = self.native_u64(instructions.len() as u64 * 16);
+            self.native_fault(address, 16, crate::interface::ACCESS_EXECUTE, u32::MAX);
+            self.module.ret();
+        }
+        self.native_constant_domain_leave();
+        self.module.label_id(slow);
+        // Any missing/short bank retains all original reached loads and faults.
+        // In particular, C1 keeps its zero-result indirect edge to PC zero.
+        self.dispatch_flow(guest, instructions, dispatch, fallback)?;
+        self.module.label_id(merge);
+        self.module.code(255, &[]);
+        Ok(())
+    }
 }

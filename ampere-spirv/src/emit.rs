@@ -132,9 +132,6 @@ fn module_inner(
         specialization,
         vulkan_memory_model,
     )?;
-    if let Some(native) = code.native.as_mut() {
-        native.root_hints = native::root_hints::Hints::plan(analysis);
-    }
     let forward = &prepared.flow.0;
     let dispatch = &prepared.dispatch;
     let control_flow = if forward.is_some() && prepared.flow.1.is_empty() {
@@ -152,6 +149,15 @@ fn module_inner(
             code.native_fault(address, 16, crate::interface::ACCESS_EXECUTE, u32::MAX);
             code.module.ret();
         }
+    } else if let Some(qualified) = &prepared.flow.2 {
+        code.qualified_source_flow(
+            guest,
+            insts,
+            dispatch,
+            qualified,
+            &prepared.flow.1,
+            &analysis.constants,
+        )?;
     } else {
         code.dispatch_flow(guest, insts, dispatch, &prepared.flow.1)?;
     }

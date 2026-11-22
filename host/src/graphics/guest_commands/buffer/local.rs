@@ -1,14 +1,14 @@
-//! These calls need only the SDK recorder book. In particular control-memory
-//! reuse retires handles here; an already submitted list keeps its own Arc.
+//! These calls use their original SDK recorder. Control-memory reuse also
+//! retires handles in the book; an already submitted list keeps its own Arc.
 use super::*;
 use crate::graphics::guest_commands::{Recorders, bindings};
 
 impl Buffer {
-    fn ordered_barrier(&mut self) -> Result<(), BootFault> {
+    fn ordered_barrier(&mut self, barrier: nvn::Barrier) -> Result<(), BootFault> {
         if let Some(recording) = self.recording.as_mut() {
-            recording.barrier();
+            recording.barrier_scoped(barrier);
         } else {
-            self.list()?.parts.push(Part::Barrier);
+            self.list()?.parts.push(Part::Barrier(barrier));
         }
         Ok(())
     }
@@ -34,19 +34,18 @@ impl Buffer {
 }
 
 pub(in crate::graphics) fn record_local(
-    state: &mut Recorders,
+    recorder: &mut Recorder,
+    book: &std::sync::Mutex<Recorders>,
+    expected: &Arc<RecorderOwner>,
     call: &mut Call<'_>,
     name: &str,
 ) -> Result<(), BootFault> {
-    if name == "nvnDeviceFinalizeCommandHandle" {
-        return state.finalize_handle(call.cpu.x[1]);
+    if lifecycle::local(recorder, book, expected, call, name)? {
+        return Ok(());
     }
     let x = call.cpu.x;
     let address = x[0];
-    let buffer = state
-        .buffers
-        .get_mut(&address)
-        .ok_or_else(|| fault(("invalid NVN command buffer", address)))?;
+    let buffer = recorder.buffer(address)?;
     let result = match name {
         "nvnCommandBufferBindTexturesDeferred"
         | "nvnCommandBufferBindImagesDeferred"
@@ -70,36 +69,22 @@ pub(in crate::graphics) fn record_local(
             }
             buffer.charge(32)?;
             if x[1] as u32 != 0 {
-                buffer.ordered_barrier()?;
+                buffer.ordered_barrier(nvn::Barrier::guest(x[1] as u32))?;
             }
             None
         }
         "nvnCommandBufferSetTiledCacheAction" | "nvnCommandBufferSetTiledCacheTileSize" => {
-            let flush = if name.ends_with("Action") {
-                match x[1] as u32 {
-                    // Vulkan controls tile allocation and render-target binning.
-                    1 | 5 | 6 => false,
-                    2..=4 => true,
-                    action => return Err(fault(("invalid NVN tiled-cache action", action))),
-                }
-            } else {
-                false
-            };
+            let action = name
+                .ends_with("Action")
+                .then(|| nvn::Barrier::tiled_cache(x[1] as u32).map_err(fault))
+                .transpose()?;
             if !buffer.can_charge(8) {
                 return buffer.refill_command(call, 8);
             }
             buffer.charge(8)?;
-            if flush {
-                buffer.ordered_barrier()?;
+            if let Some(action) = action {
+                buffer.ordered_barrier(action)?;
             }
-            None
-        }
-        "nvnCommandBufferFinalize" => {
-            if buffer.open.is_some() {
-                return Err(fault(("finalizing an open NVN command buffer", address)));
-            }
-            call.write(address, &[0; 4])?;
-            state.buffers.remove(&address);
             None
         }
         "nvnCommandBufferSetMemoryCallback" => {
@@ -137,25 +122,6 @@ pub(in crate::graphics) fn record_local(
             buffer.control_callback = x[1] as u8 != 0;
             None
         }
-        "nvnCommandBufferAddControlMemory" => {
-            let end = add(x[1], x[2])?;
-            // The guest owns handle lifetime through its control storage. A
-            // compiled caller retains the child program after the handle dies.
-            let keys: Vec<_> = state
-                .control_owners
-                .range(x[1]..end)
-                .map(|(&key, _)| key)
-                .collect();
-            for key in keys {
-                for handle in state.control_owners.remove(&key).unwrap() {
-                    state.lists.remove(&handle);
-                }
-            }
-            buffer.control_base = x[1];
-            buffer.control_size = x[2];
-            buffer.control_used = 0;
-            None
-        }
         "nvnCommandBufferGetCommandMemorySize" => Some(buffer.command_size),
         "nvnCommandBufferGetCommandMemoryUsed" => Some(buffer.command_used),
         "nvnCommandBufferGetCommandMemoryFree" => Some(buffer.command_free()),
@@ -173,6 +139,7 @@ pub(in crate::graphics) fn record_local(
             }
             call.write(add(address, 4)?, &1u32.to_le_bytes())?;
             buffer.open = Some(Draft::default());
+            buffer.next_draw_site = 0;
             let engine = buffer.engine;
             buffer
                 .list()?

@@ -1,0 +1,156 @@
+//! Merge all aliases of one launch before choosing its image dependencies.
+use super::{Action, Pipeline, ShaderPacket};
+use crate::{Surface, output::AttachmentStores};
+use ash::vk;
+use std::{collections::HashMap, sync::Arc};
+use vk::{AccessFlags2 as A, PipelineStageFlags2 as P};
+
+pub(crate) struct ImageUse {
+    pub(crate) surface: Surface,
+    pub(crate) stages: P,
+    pub(crate) access: A,
+    pub(crate) shader_read: bool,
+    pub(crate) attachment_only: bool,
+    pub(crate) guest_write: bool,
+}
+
+impl ImageUse {
+    pub(crate) fn writes(&self) -> bool {
+        self.access.intersects(
+            A::SHADER_STORAGE_WRITE | A::COLOR_ATTACHMENT_WRITE | A::DEPTH_STENCIL_ATTACHMENT_WRITE,
+        )
+    }
+}
+
+#[derive(Default)]
+struct Uses {
+    indices: HashMap<vk::Image, usize>,
+    rows: Vec<ImageUse>,
+}
+
+impl Uses {
+    fn add(
+        &mut self,
+        surface: &Surface,
+        stages: P,
+        access: A,
+        shader_read: bool,
+        attachment_only: bool,
+        guest_write: bool,
+    ) {
+        if let Some(&index) = self.indices.get(&surface.0.handle) {
+            let old = &mut self.rows[index];
+            old.stages |= stages;
+            old.access |= access;
+            old.shader_read &= shader_read;
+            old.attachment_only &= attachment_only;
+            old.guest_write |= guest_write;
+        } else {
+            self.indices.insert(surface.0.handle, self.rows.len());
+            self.rows.push(ImageUse {
+                surface: surface.clone(),
+                stages,
+                access,
+                shader_read,
+                attachment_only,
+                guest_write,
+            });
+        }
+    }
+
+    fn requires_store(&mut self, surface: &Surface, aspect: vk::ImageAspectFlags) -> bool {
+        let Some(&index) = self.indices.get(&surface.0.handle) else {
+            return true;
+        };
+        let use_ = &mut self.rows[index];
+        if !use_.writes() {
+            return false;
+        }
+        // A storage writer or another aliased attachment also requires this
+        // attachment's physical STORE write, even when its pipeline masks writes.
+        use_.access |= if aspect == vk::ImageAspectFlags::COLOR {
+            A::COLOR_ATTACHMENT_WRITE
+        } else {
+            A::DEPTH_STENCIL_ATTACHMENT_WRITE
+        };
+        true
+    }
+}
+
+pub(super) fn collect(
+    pipeline: &Pipeline,
+    packet: &ShaderPacket,
+    action: &Action,
+) -> (Arc<[ImageUse]>, AttachmentStores) {
+    let mut uses = Uses::default();
+    let mut stores = AttachmentStores::default();
+    let shaders = super::buffers::shader_stages(pipeline.0.stages);
+    for material in packet.materials.iter() {
+        for surface in material.read_surfaces() {
+            uses.add(
+                surface,
+                shaders,
+                A::SHADER_SAMPLED_READ | A::SHADER_STORAGE_READ,
+                true,
+                false,
+                false,
+            );
+        }
+        for surface in material.written_surfaces() {
+            uses.add(
+                surface,
+                shaders,
+                A::SHADER_STORAGE_READ | A::SHADER_STORAGE_WRITE,
+                false,
+                false,
+                true,
+            );
+        }
+    }
+    if let Action::Draw(draw) = action {
+        if let Some(rate) = &draw.rate {
+            uses.add(
+                rate.source().surface(),
+                P::COMPUTE_SHADER,
+                A::SHADER_SAMPLED_READ | A::SHADER_STORAGE_READ,
+                true,
+                false,
+                false,
+            );
+        }
+        let output = pipeline.0.output.as_ref().unwrap();
+        output.attachment_slots(draw, |slot, view, write| {
+            let physical_write = write || !slot.represented();
+            let (stages, read, written) = if slot.aspect() == vk::ImageAspectFlags::COLOR {
+                (
+                    P::COLOR_ATTACHMENT_OUTPUT,
+                    A::COLOR_ATTACHMENT_READ,
+                    A::COLOR_ATTACHMENT_WRITE,
+                )
+            } else {
+                (
+                    P::EARLY_FRAGMENT_TESTS | P::LATE_FRAGMENT_TESTS,
+                    A::DEPTH_STENCIL_ATTACHMENT_READ,
+                    A::DEPTH_STENCIL_ATTACHMENT_WRITE,
+                )
+            };
+            uses.add(
+                view.surface(),
+                stages,
+                read | if physical_write { written } else { A::empty() },
+                false,
+                true,
+                write,
+            );
+        });
+        // Decide only after every admitted writer has joined the canonical use.
+        // Even different views/aspects of one image conservatively share a writer.
+        // LOAD remains a real attachment read under NONE; it is never shader-only.
+        output.attachment_slots(draw, |slot, view, _| {
+            if !uses.requires_store(view.surface(), slot.aspect()) {
+                stores.retain_readonly(slot);
+            }
+        });
+    }
+    (uses.rows.into(), stores)
+}

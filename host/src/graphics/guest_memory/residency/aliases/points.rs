@@ -1,95 +1,7 @@
 //! Resolve each bound material's immutable regions once per live mapping.
 //! Only geometry is reusable; ordered alias authority is decided at submission.
 use super::*;
-use selection::{Bound, Rows};
-
-struct Resolved {
-    source: Weak<dyn Send + Sync>,
-    accesses: Option<Weak<Rows>>,
-    map: Option<u64>,
-    missing_at: Option<u64>,
-}
-
-impl Resolved {
-    fn lend(&self) -> Option<Option<Arc<Rows>>> {
-        match &self.accesses {
-            None => Some(None),
-            Some(rows) => rows.upgrade().map(Some),
-        }
-    }
-}
-
-#[derive(Default)]
-pub(in crate::graphics::guest_memory::residency) struct MaterialPlans {
-    entries: HashMap<usize, Resolved>,
-    installed: u64,
-    lent: u64,
-    saved_rows: u64,
-}
-
-impl Entries {
-    pub(super) fn material(
-        &mut self,
-        pools: &Pools,
-        source: &nvn::DescriptorMaterial,
-    ) -> Result<(Option<Arc<Rows>>, bool), BootFault> {
-        let id = source.identity();
-        if let Some(known) = self.materials.entries.get(&id)
-            && known
-                .map
-                .is_none_or(|r| r == pools.descriptor_map_revision())
-            && known.missing_at.is_none_or(|n| n == self.installs)
-            && let Some(rows) = known.lend()
-        {
-            self.materials.lent += 1;
-            self.materials.saved_rows += rows.as_ref().map_or(0, |r| r.len() as u64);
-            if self.materials.lent.is_power_of_two() {
-                eprintln!(
-                    "nvn: material alias plans lent={} prepared={} geometry_rows_reused={}",
-                    self.materials.lent, self.materials.installed, self.materials.saved_rows
-                );
-            }
-            return Ok((rows, known.map.is_some()));
-        }
-        let mut rows = Vec::new();
-        let mut mapped = false;
-        let mut missing = false;
-        // Ordered read rows come from the linked material, not the directory.
-        // Before selection only the already-realized writers can conflict.
-        let ordered = source.ordered_count() != 0;
-        let reads = source
-            .texture_accesses()
-            .iter()
-            .take(if ordered { 0 } else { usize::MAX });
-        let writers = source
-            .texture_writes()
-            .take(if ordered { usize::MAX } else { 0 });
-        for access in reads.chain(writers) {
-            match self.collect_existing(pools, access, &mut rows)? {
-                Some(virtual_owner) => mapped |= virtual_owner,
-                None => missing = true,
-            }
-        }
-        let rows = (!rows.is_empty()).then(|| Arc::new(Rows::new(rows)));
-        self.materials.installed += 1;
-        if self.materials.installed % 128 == 0 {
-            self.materials.entries.retain(|_, e| {
-                e.source.strong_count() != 0
-                    && e.accesses.as_ref().is_none_or(|r| r.strong_count() != 0)
-            });
-        }
-        self.materials.entries.insert(
-            id,
-            Resolved {
-                source: source.lifetime_key().1,
-                accesses: rows.as_ref().map(Arc::downgrade),
-                map: mapped.then(|| pools.descriptor_map_revision()),
-                missing_at: missing.then_some(self.installs),
-            },
-        );
-        Ok((rows, mapped))
-    }
-}
+use selection::Bound;
 
 impl Registry {
     pub(in crate::graphics::guest_memory) fn alias_points(
@@ -101,22 +13,23 @@ impl Registry {
         let mut virtual_owner = false;
         let mut entries = self.0.lock().map_err(fault)?;
         for point in program.access_points() {
-            let raw: Vec<_> = point
-                .physical
-                .iter()
-                .copied()
-                .filter(|access| pools.guest_physical(access.address..access.address + access.size))
-                .collect();
+            let mut writers_complete = true;
+            let raw: Vec<_> = point.physical.guest_physical().collect();
             let mut images = Vec::new();
-            for texture in &point.images {
+            for texture in point.images.iter() {
+                writers_complete &=
+                    !texture.write || entries.owners.contains_key(&texture.surface.identity());
                 virtual_owner |= entries.collect_use(pools, texture, &mut images)?;
             }
             let mut materials = Vec::new();
             for dir in point
                 .materials
                 .iter()
-                .filter(|dir| !dir.texture_accesses().is_empty() || dir.ordered_count() != 0)
+                .filter(|dir| dir.texture_accesses().len() != 0 || dir.ordered_count() != 0)
             {
+                writers_complete &= dir
+                    .texture_writes()
+                    .all(|w| entries.owners.contains_key(&w.surface.identity()));
                 let (rows, mapped) = entries.material(pools, dir)?;
                 virtual_owner |= mapped;
                 if rows.is_some() || dir.ordered_count() != 0 {
@@ -141,12 +54,23 @@ impl Registry {
                 }
             }
             if !raw.is_empty() || !images.is_empty() || !materials.is_empty() {
-                rows.push(AliasPoint {
+                let mut point = AliasPoint {
                     index: point.index,
                     raw,
                     images,
                     materials,
-                });
+                    writers: None,
+                };
+                // Concrete writers are already retained in material rows.
+                // Ordered/deferred linking can add only read-only sampled
+                // views, and rejects an ordered writable descriptor. Prove
+                // the full writer set once, before any optional selection.
+                // A failed full proof is not a fault until the actual subset
+                // reaches issue; keep that existing operation-time check.
+                if writers_complete {
+                    point.writers = replicas::check_writers(&point.raw, point.operands(None)).ok();
+                }
+                rows.push(point);
             }
         }
         Ok((rows, virtual_owner))
@@ -165,7 +89,7 @@ impl Entries {
             .unwrap_or(false))
     }
 
-    fn collect_existing(
+    pub(super) fn collect_existing(
         &mut self,
         pools: &Pools,
         texture: &nvn::TextureAccess,

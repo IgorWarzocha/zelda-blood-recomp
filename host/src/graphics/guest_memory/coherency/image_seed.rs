@@ -22,15 +22,18 @@ impl Coherence {
                     return Err(fault(("unreadable NVN image seed", range)));
                 }
                 let pages = (range.start & !(PAGE_SIZE - 1))..range.end;
-                if self.raw.overlaps(range.clone()).next().is_some()
-                    || self.images.range(pages).any(|(_, images)| {
-                        images.iter().any(|i| {
-                            i.parts.iter().any(|part| {
-                                part.cpu.start < range.end && part.cpu.end > range.start
+                let conflict = {
+                    let state = self.authority.lock()?;
+                    state.raw.overlaps(range.clone()).next().is_some()
+                        || state.images.range(pages).any(|(_, images)| {
+                            images.iter().any(|i| {
+                                i.parts.iter().any(|part| {
+                                    part.cpu.start < range.end && part.cpu.end > range.start
+                                })
                             })
                         })
-                    })
-                {
+                };
+                if conflict {
                     return Err(fault(
                         "guarded image backing has a GPU producer missing from its physical alias ledger",
                     ));

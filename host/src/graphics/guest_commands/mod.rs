@@ -1,5 +1,6 @@
 //! Guest command-buffer and queue lifetimes. Finished handles own native work;
 //! the queue never walks guest draw/state commands.
+mod arguments;
 mod attachments;
 mod bindings;
 mod buffer;
@@ -30,15 +31,24 @@ use super::{
     BootFault, fault,
     native_backend::{Call, DeviceModes, DeviceRef, GuestDevice},
 };
+pub(crate) use buffer::Decline as RecorderDecline;
+pub(in crate::graphics) use buffer::{
+    RecorderOwner, ScalarOperation, cached_recorder, retain_recorder,
+};
 use list::List;
-pub(super) use queue::Prepared;
+pub(super) use queue::{Accepted, PreparationActor, Prepared};
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 pub(crate) use worker::Worker;
 
 #[derive(Default)]
 pub(crate) struct Recorders {
-    buffers: BTreeMap<u64, buffer::Buffer>,
+    buffers: BTreeMap<u64, Arc<RecorderOwner>>,
+    registry_calls: u64,
+    registry_waits: u64,
+    recording: buffer::Counts,
+    sealed_handles: u64,
+    retired_handles: u64,
     lists: BTreeMap<u64, Arc<List>>,
     control_owners: BTreeMap<u64, BTreeSet<u64>>,
     next_handle: u64,
@@ -53,7 +63,8 @@ pub(crate) struct State {
     syncs: BTreeMap<u64, sync::SyncPoint>,
     events: BTreeMap<u64, events::Event>,
     render: render::Cache,
-    recording_pool: Option<nvn::RecordingPool>,
+    render_demand: render::Demand,
+    recording_pool: Option<Arc<nvn::RecordingPool>>,
     pending: BTreeSet<u64>,
     wake: Arc<crate::native_threads::Wake>,
 }
@@ -99,8 +110,48 @@ pub(super) use state_objects::invoke as invoke_state_object;
 
 pub(super) use buffer::record_local;
 
+pub(in crate::graphics) struct RetiredHandle {
+    _list: Arc<List>,
+}
+
 impl Recorders {
-    fn finalize_handle(&mut self, id: u64) -> Result<(), BootFault> {
+    pub(in crate::graphics) fn note_registry(&mut self, waited: bool) {
+        self.registry_calls += 1;
+        self.registry_waits += u64::from(waited);
+    }
+
+    pub(in crate::graphics) fn recorder(
+        &mut self,
+        address: u64,
+        waited: bool,
+    ) -> Result<Arc<RecorderOwner>, BootFault> {
+        self.note_registry(waited);
+        self.buffers
+            .get(&address)
+            .cloned()
+            .ok_or_else(|| fault(("invalid NVN command buffer", address)))
+    }
+
+    pub(in crate::graphics) fn trace(&self) {
+        platform::frame_trace::event(
+            "nvn_recording_owners",
+            format_args!(
+                "registry_calls={} registry_waits={} {} sealed_handles={} retired_handles={} buffers={} lists={}",
+                self.registry_calls,
+                self.registry_waits,
+                self.recording,
+                self.sealed_handles,
+                self.retired_handles,
+                self.buffers.len(),
+                self.lists.len(),
+            ),
+        );
+    }
+
+    pub(in crate::graphics) fn finalize_handle(
+        &mut self,
+        id: u64,
+    ) -> Result<RetiredHandle, BootFault> {
         let list = self
             .lists
             .remove(&id)
@@ -115,15 +166,13 @@ impl Recorders {
                 self.control_owners.remove(&control);
             }
         }
-        Ok(())
+        self.retired_handles += 1;
+        Ok(RetiredHandle { _list: list })
     }
 }
 
 fn count(raw: u64, max: usize) -> Result<usize, BootFault> {
-    usize::try_from(raw as i32)
-        .ok()
-        .filter(|&count| count <= max)
-        .ok_or_else(|| fault(("invalid NVN entry count", raw, max)))
+    arguments::count(raw, max).map_err(arguments::Invalid::fault)
 }
 
 fn handles(state: &Recorders, call: &Call<'_>) -> Result<Vec<Arc<List>>, BootFault> {
@@ -145,7 +194,5 @@ fn handles(state: &Recorders, call: &Call<'_>) -> Result<Vec<Arc<List>>, BootFau
 }
 
 fn add(address: u64, offset: u64) -> Result<u64, BootFault> {
-    address
-        .checked_add(offset)
-        .ok_or_else(|| fault("NVN address overflow"))
+    arguments::add(address, offset).map_err(arguments::Invalid::fault)
 }

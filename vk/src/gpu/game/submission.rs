@@ -28,6 +28,8 @@ pub(super) struct DeviceLifetime {
     pub(super) buffer_pool: Mutex<super::buffer_pool::BufferPool>,
     pub(super) image_pool: Arc<Mutex<super::graphics::texture::pool::Pool>>,
     pub(super) sparse: Mutex<Option<super::sparse::Queue>>,
+    pub(super) resident_descriptors:
+        Mutex<std::sync::Weak<super::graphics::retained_heap::resident::ResidentHeap>>,
     pub(super) sparse_statistics: Arc<super::super::buffer::sparse::Statistics>,
 }
 impl DeviceLifetime {
@@ -65,6 +67,7 @@ impl DeviceLifetime {
             buffer_pool: Mutex::new(Default::default()),
             image_pool: Arc::new(Mutex::new(Default::default())),
             sparse: Mutex::new(None),
+            resident_descriptors: Mutex::new(std::sync::Weak::new()),
             sparse_statistics: Arc::new(Default::default()),
         }
     }

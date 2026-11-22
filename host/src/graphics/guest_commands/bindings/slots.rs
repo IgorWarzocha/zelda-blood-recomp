@@ -8,7 +8,7 @@ use std::sync::Arc;
 pub(super) struct Mask([u64; 14]);
 
 impl Slot {
-    fn bit(self) -> usize {
+    pub(super) fn bit(self) -> usize {
         match self {
             Self::Program => 0,
             Self::Uniform(i) => 1 + i,
@@ -53,6 +53,9 @@ impl Stage {
 
 impl Mask {
     pub(super) const EMPTY: Self = Self([0; 14]);
+    pub(super) fn words(&self) -> &[u64; 14] {
+        &self.0
+    }
     pub(super) fn insert(&mut self, slot: Slot) {
         let bit = slot.bit();
         self.0[bit / 64] |= 1 << (bit % 64);

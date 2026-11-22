@@ -4,7 +4,7 @@ use super::{
     *,
 };
 use nvn::abi as vk;
-use platform::memory::CompilationPermit;
+use platform::memory::{CompilationPermit, IsolatedAdmissionRequest};
 use std::{
     ffi::{OsStr, OsString},
     path::PathBuf,
@@ -38,6 +38,7 @@ pub(super) fn product(
     source: &n::Source,
     spec: &n::Specialization,
     cancel: &AtomicBool,
+    wait_for_memory: bool,
 ) -> Result<(bool, Arc<n::Artifact>), BootFault> {
     if let Some(hit) = compiler.load_prepared(source, spec).map_err(fault)? {
         return Ok((true, hit));
@@ -52,8 +53,16 @@ pub(super) fn product(
     let executable = std::env::current_exe().map_err(fault)?;
     let mut previous_budget = 0;
     for (attempt, requested) in [initial, retry].into_iter().enumerate() {
-        let permit =
-            CompilationPermit::acquire_isolated(requested, false, cancel).map_err(fault)?;
+        // A background request may acquire an exact live consumer while
+        // running. It cannot wait for that consumer's retained work to retire.
+        let permit = if attempt != 0 {
+            IsolatedAdmissionRequest::retry(requested).acquire(wait_for_memory, cancel)
+        } else if wait_for_memory {
+            CompilationPermit::acquire_isolated(requested, false, cancel)
+        } else {
+            CompilationPermit::try_acquire_isolated(requested, cancel)
+        }
+        .map_err(fault)?;
         let budget = permit.bytes();
         let mode = if attempt == 0 {
             0
@@ -63,6 +72,11 @@ pub(super) fn product(
             2
         };
         previous_budget = budget;
+        if attempt != 0 {
+            eprintln!(
+                "native.startup compiler retry admitted kind={kind} preferred_bytes={requested} held_bytes={budget} mode={mode}; enforced child ceiling, checked fallback on allocation failure"
+            );
+        }
         let mut command = Command::new(&executable);
         command
             .arg(COMMAND)

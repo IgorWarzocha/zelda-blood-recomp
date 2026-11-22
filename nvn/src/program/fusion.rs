@@ -1,12 +1,10 @@
 //! Physical grouping of already linked fragments within one issue cut.
 use super::{Compiled, Product, Source, stream::Stream};
-use crate::{
-    Device, Error, PhysicalSlice, Program, Readback, Submission, commands::Op, context::Context,
-};
+use crate::{Device, Error, PhysicalSlice, Program, Readback, Submission, commands::Op};
 use std::{borrow::Cow, sync::Arc};
 
 const MAX_FRAGMENTS: usize = 32;
-const MAX_OPS: usize = 128;
+pub(super) const MAX_OPS: usize = 128;
 
 pub(super) struct Fragment {
     pub source: Arc<Source>,
@@ -15,9 +13,8 @@ pub(super) struct Fragment {
 }
 
 impl Fragment {
-    pub fn stream<'a>(&'a self, ctx: &'a Context) -> Stream<'a> {
+    pub fn stream(&self) -> Stream<'_> {
         Stream {
-            ctx,
             source: &self.source,
             bridges: &self.bridges,
             launches: &self.launches,
@@ -29,9 +26,7 @@ impl Fragment {
     }
 
     fn can_group(&self) -> bool {
-        self.source.timestamp_count == 0
-            && !self.source.metadata().has_scene
-            && self.source.window_extent.is_none()
+        self.source.can_group()
     }
 }
 
@@ -61,6 +56,36 @@ struct Stats {
     reused: usize,
     recorded: usize,
     fused: usize,
+    source_linkable: usize,
+    source_preencoded: usize,
+    timestamp_sources: usize,
+    scene_sources: usize,
+    window_sources: usize,
+    oversize_sources: usize,
+    linked_preencoded: usize,
+    grouped_recordings: usize,
+    max_group_members: usize,
+    fused_timestamp_sources: usize,
+    record_wall_ns: u64,
+}
+
+impl Stats {
+    fn sources(original: &[Program]) -> Self {
+        let mut stats = Self::default();
+        if platform::frame_trace::configured() {
+            for program in original {
+                let source = &program.0.source;
+                stats.source_linkable += usize::from(program.needs_linking());
+                stats.source_preencoded +=
+                    usize::from(matches!(program.0.product, Product::Ready(_)));
+                stats.timestamp_sources += usize::from(source.timestamp_count != 0);
+                stats.scene_sources += usize::from(source.metadata().has_scene);
+                stats.window_sources += usize::from(source.window_extent.is_some());
+                stats.oversize_sources += usize::from(source.ops.len() > MAX_OPS);
+            }
+        }
+        stats
+    }
 }
 
 impl<'a> OrderedBatch<'a> {
@@ -75,7 +100,7 @@ impl<'a> OrderedBatch<'a> {
             pending_ops: 0,
             cut: None,
             failed: false,
-            stats: Stats::default(),
+            stats: Stats::sources(original),
         }
     }
 
@@ -100,7 +125,7 @@ impl<'a> OrderedBatch<'a> {
                 return Err(Error::WrongDevice);
             }
             // The whole alias selection belongs to the same live map cut.
-            if revision != device.maps.revision {
+            if revision != device.maps.revision() {
                 return Err(Error::StaleMapping);
             }
         }
@@ -120,8 +145,9 @@ impl<'a> OrderedBatch<'a> {
             .get(index)
             .filter(|_| index >= self.next)
             .ok_or(Error::Invalid("ordered batch index"))?;
+        let preencoded = matches!(original.0.product, Product::Ready(_));
         let linked = device.link_ordered(original, transfers, launches)?;
-        self.cut.get_or_insert((index, device.maps.revision));
+        self.cut.get_or_insert((index, device.maps.revision()));
         if self.next != index {
             self.flush(device)?;
             self.selected
@@ -129,6 +155,7 @@ impl<'a> OrderedBatch<'a> {
         }
         self.next = index + 1;
         self.stats.linked += 1;
+        self.stats.linked_preencoded += usize::from(preencoded);
         match linked {
             Linked::Cached(program) => {
                 self.flush(device)?;
@@ -163,6 +190,16 @@ impl<'a> OrderedBatch<'a> {
         if self.pending.is_empty() {
             return Ok(());
         }
+        let members = self.pending.len();
+        self.stats.max_group_members = self.stats.max_group_members.max(members);
+        if members > 1 {
+            self.stats.grouped_recordings += 1;
+            self.stats.fused_timestamp_sources += self
+                .pending
+                .iter()
+                .filter(|fragment| fragment.source.timestamp_count != 0)
+                .count();
+        }
         let first = self.pending.remove(0);
         let tail = if self.pending.is_empty() {
             Box::default()
@@ -171,18 +208,22 @@ impl<'a> OrderedBatch<'a> {
             self.pending.drain(..).collect()
         };
         let fused = !tail.is_empty();
+        let begin = platform::frame_trace::configured().then(platform::frame_trace::now_ns);
         let program = Compiled::build_streams(
             device.context(),
             first.source,
             first.bridges,
             first.launches,
             tail,
-            device.maps.revision,
+            device.maps.revision(),
             device.timestamps.as_ref().map(|clock| &clock.engine),
         )?;
+        if let Some(begin) = begin {
+            self.stats.record_wall_ns += platform::frame_trace::now_ns().saturating_sub(begin);
+        }
         if let Some(key) = self.first_key.take()
             && !fused
-            && let Product::Material(cache) = &self.original[self.first].0.product
+            && let Product::Linking(cache) = &self.original[self.first].0.product
         {
             cache.insert(key, &program)?;
         }
@@ -232,10 +273,45 @@ impl LinkedBatch<'_> {
                         let [r, w] = program.0.encoding().unwrap().image_publication;
                         [reads + r, releases + w]
                     });
+            let mut rendering = [0u64; 9];
+            let mut cuts = [0u64; 7];
+            let mut query = [0u64; 5];
+            let mut reports = [0u64; 7];
+            let mut dependencies = [0u64; 12];
+            let mut copies = [0u64; 5];
+            for program in self.programs.iter() {
+                let encoding = program.0.encoding().unwrap();
+                for (sum, value) in rendering.iter_mut().zip(encoding.rendering_work) {
+                    *sum += value;
+                }
+                for (sum, value) in cuts.iter_mut().zip(encoding.rendering_cuts) {
+                    *sum += value;
+                }
+                for (sum, value) in dependencies.iter_mut().zip(encoding.dependency_work) {
+                    *sum += value;
+                }
+                for (sum, value) in copies.iter_mut().zip(encoding.copy_work) {
+                    *sum += value;
+                }
+                for (at, value) in encoding.report_work.into_iter().enumerate() {
+                    if at == 4 {
+                        reports[at] = reports[at].max(value);
+                    } else {
+                        reports[at] += value;
+                    }
+                }
+                for (at, value) in encoding.query_work.into_iter().enumerate() {
+                    if at == 4 {
+                        query[at] = query[at].max(value);
+                    } else {
+                        query[at] += value;
+                    }
+                }
+            }
             platform::frame_trace::event(
                 "nvn_ordered_batch",
                 format_args!(
-                    "batch={} logical={} physical={physical} linked={} reused={} recorded={} fused_members={} first_use={first_use} repeat_use={} shader_read_acquires_removed={read_acquires_removed} shader_read_releases={image_releases}",
+                    "batch={} logical={} physical={physical} linked={} reused={} recorded={} fused_members={} first_use={first_use} repeat_use={} shader_read_acquires_removed={read_acquires_removed} shader_read_releases={image_releases} source_linkable={} source_preencoded={} timestamp_sources={} scene_sources={} window_sources={} oversize_sources={} linked_preencoded={} grouped_recordings={} max_group_members={} fused_timestamp_sources={} record_wall_ns={} render_scopes={} render_continued={} image_scoped_acquires={} attachment_acquires_removed={} rate_conversions={} rate_reused={} color_store_none={} depth_store_none={} stencil_store_none={} cut_target={} cut_image={} cut_buffer={} cut_query_output={} cut_command={} cut_finish={} cut_store_policy={} sample_reports={} timestamp_outputs={} sample_resets={} query_flushes={} max_pending_outputs={} report_chunks={} report_query_copies={} report_query_values={} report_table_bytes={} max_report_steps={} report_chunk_splits={} report_reduction_splits={} guest_barriers={} primitive_barriers={} fragment_barriers={} indirect_barriers={} cache_barriers={} deferred_barriers={} dependency_barriers={} barrier_scope_ends={} unknown_barriers={} tiled_actions={} tiled_flushes={} barrier_readonly_crossings={} copy_guest={} copy_uniform={} copy_operand={} copy_upload={} copy_helper={}",
                     receipt.value(),
                     self.logical,
                     self.stats.linked,
@@ -243,6 +319,62 @@ impl LinkedBatch<'_> {
                     self.stats.recorded,
                     self.stats.fused,
                     physical - first_use,
+                    self.stats.source_linkable,
+                    self.stats.source_preencoded,
+                    self.stats.timestamp_sources,
+                    self.stats.scene_sources,
+                    self.stats.window_sources,
+                    self.stats.oversize_sources,
+                    self.stats.linked_preencoded,
+                    self.stats.grouped_recordings,
+                    self.stats.max_group_members,
+                    self.stats.fused_timestamp_sources,
+                    self.stats.record_wall_ns,
+                    rendering[0],
+                    rendering[1],
+                    rendering[2],
+                    rendering[3],
+                    rendering[4],
+                    rendering[5],
+                    rendering[6],
+                    rendering[7],
+                    rendering[8],
+                    cuts[0],
+                    cuts[1],
+                    cuts[2],
+                    cuts[3],
+                    cuts[4],
+                    cuts[5],
+                    cuts[6],
+                    query[0],
+                    query[1],
+                    query[2],
+                    query[3],
+                    query[4],
+                    reports[0],
+                    reports[1],
+                    reports[2],
+                    reports[3],
+                    reports[4],
+                    reports[5],
+                    reports[6],
+                    dependencies[0],
+                    dependencies[1],
+                    dependencies[2],
+                    dependencies[3],
+                    dependencies[4],
+                    dependencies[5],
+                    dependencies[6],
+                    dependencies[7],
+                    dependencies[8],
+                    dependencies[9],
+                    dependencies[10],
+                    dependencies[11],
+                    copies[0],
+                    copies[1],
+                    copies[2],
+                    copies[3],
+                    copies[4],
                 ),
             );
         }

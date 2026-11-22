@@ -45,7 +45,9 @@ void fnprof_hit(uint64_t address, uint64_t lr, uint64_t x0) {
     cg_fault(cg_frame->call->cpu, "unexpected generated-code profiler entry");
 }
 
-void rt_svc(Cpu *c, uint32_t imm, uint64_t pc) { cg_callback(c, 2, imm, pc); }
+void rt_svc(Cpu *c, uint32_t imm, uint64_t pc) {
+    if (!cg_try_service(c, imm)) cg_callback(c, 2, imm, pc);
+}
 void rt_spin_gate(Cpu *c, uint64_t head) { cg_callback(c, 3, head, 0); }
 int rt_try_zero_pair(Cpu *c, uint64_t address) {
     return cg_callback(c, 10, address, 0) != 0;

@@ -8,6 +8,13 @@ from profile_phase_summary import write_json
 
 
 KEY = re.compile(r"[0-9a-f]{64}")
+# Native program labels carry both stream operations and encoding work counters.
+ENCODING_WORK = frozenset((
+    "sample_query", "sample_results", "sample_sums",
+    "render_scope", "render_continued", "image_scoped_acquire", "attachment_acquire_removed",
+    "buffer_entry_ranges", "buffer_dependency_points", "buffer_dependency_ranges",
+    "buffer_dependency_bytes",
+))
 
 
 def shape(row):
@@ -18,7 +25,8 @@ def shape(row):
 
 
 def details(program, ops):
-    expected = shape(program)
+    expected = {kind: count for kind, count in shape(program).items()
+                if kind not in ENCODING_WORK}
     bits = number(program, "valid_bits", 0)
     if not 1 <= bits <= 64 or len(ops) != sum(expected.values()):
         return None
@@ -87,12 +95,15 @@ def collect(run, phases, joined, compiler):
         signature = tuple(sorted(shape(program).items()))
         breakdown[name][signature].append((number(program, "ns"), totals))
         for op in ops:
-            if word(op, "kind") != "dispatch":
+            kind = word(op, "kind")
+            if kind not in ("dispatch", "dispatch_indirect"):
                 continue
             fp = word(op, "artifact")
             installed = installs.get(fp, set())
             dims = word(op, "groups") or ""
-            if not compiler or len(installed) != 1 or not re.fullmatch(r"[0-9]+x[0-9]+x[0-9]+", dims):
+            geometry = (dims == "indirect" if kind == "dispatch_indirect"
+                        else re.fullmatch(r"[0-9]+x[0-9]+x[0-9]+", dims))
+            if not compiler or len(installed) != 1 or not geometry:
                 unavailable[name] += 1
                 continue
             (source, artifact), = installed
@@ -104,7 +115,8 @@ def collect(run, phases, joined, compiler):
     write_json(run / "shader-dispatches-private.json", dict(
         schema_version=1, run=run.name, compiler_id=compiler, dispatches=dispatches,
         unidentified_dispatch_samples=unavailable, incomplete_programs=omitted,
-        scope="Complete sampled programs inside calibrated phase windows; dispatch envelopes, not shader-only cycles."))
+        scope="Complete sampled programs inside calibrated phase windows; dispatch envelopes, not shader-only cycles. "
+              "Indirect workgroup counts are not observed."))
     result = {}
     for name in phases:
         top = sorted(groups[name].items(), key=lambda kv: -sum(kv[1]))[:5]

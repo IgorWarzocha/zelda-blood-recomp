@@ -13,6 +13,19 @@ impl PreparedTextureView {
         &self.info
     }
 
+    /// Inspect an existing native product without acquiring input or realizing
+    /// a new view. Captured rows retain this exact original view owner.
+    pub(in crate::graphics) fn matches_sampled(&self, row: &nvn::SampledRow) -> bool {
+        match row {
+            nvn::SampledRow::Captured(image) => {
+                std::ptr::addr_eq(self as *const Self, Arc::as_ptr(image))
+            }
+            nvn::SampledRow::Ready(view) => {
+                self.realized.get().is_some_and(|own| own.same_view(view))
+            }
+        }
+    }
+
     pub(in crate::graphics) fn same_view(&self, other: &Self) -> bool {
         self.usage == other.usage
             && self.info.kind == other.info.kind

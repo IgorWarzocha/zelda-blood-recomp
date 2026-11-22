@@ -6,10 +6,20 @@ use super::{
     roots::Window,
     *,
 };
-use crate::graphics::guest_memory::{DescriptorCached, DescriptorStamp, DescriptorWitness};
+use crate::graphics::guest_memory::{DescriptorCached, DescriptorScope, DescriptorWitness};
 
+mod captured;
+mod diagnostics;
+pub(in crate::graphics) use captured::Captured;
 mod materials;
+mod planning;
+pub(in crate::graphics) use planning::{Plans, Request as PlanningRequest};
 mod recipes;
+mod scalars;
+mod selection;
+mod template;
+mod totals;
+pub(in crate::graphics) use template::{StageInvocation, StageInvocationRequest, StageTemplate};
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub(crate) struct RootWords {
@@ -24,6 +34,7 @@ pub(super) struct Recipe {
     pub source: Arc<n::Source>,
     pub artifact: Arc<n::Artifact>,
     pub graphics_request: Option<[u8; 32]>,
+    pub rate_selector: nvn::graphics::rate_palette::Selector,
     pub banks: Banks,
     pub windows: Vec<Window>,
     pub pointer_witness: Option<Arc<crate::graphics::guest_memory::PointerWitness>>,
@@ -32,7 +43,7 @@ pub(super) struct Recipe {
     pub words: RootWords,
     pub driver_patch: Option<(u64, u64)>,
     pub patch_first_group: bool,
-    pub resident: Option<(u64, Arc<StagePacket>)>,
+    pub resident: std::sync::Mutex<Option<(u64, Arc<StagePacket>)>>,
     pub witnesses: Arc<[DescriptorWitness]>,
 }
 
@@ -49,15 +60,16 @@ pub(crate) struct StageRequest<'a> {
 struct Entry {
     _source: Arc<n::Source>,
     bindings: Arc<Bindings>,
+    ubo_inputs: u32,
     launch: Launch,
     graphics: Option<Arc<GraphicsInterface>>,
-    descriptor_witness: [[u64; 3]; 2],
+    descriptor_pools: [u64; 2],
     descriptor_usage: [bool; 2],
     words: RootWords,
     // Executables can survive descriptor revisions; only the resource recipe
     // is revoked. Compilation's weak index can still reuse this artifact.
     _artifact: Arc<n::Artifact>,
-    recipe: DescriptorCached<Box<Recipe>>,
+    recipe: DescriptorCached<Arc<Recipe>>,
 }
 
 #[derive(Default)]
@@ -66,39 +78,28 @@ pub(super) struct Cache {
     selections: materials::Selections,
     catalogues: Catalogues,
     pointers: crate::graphics::guest_memory::PointerHistory,
+    scalar_programs: scalars::Programs,
+    templates: template::Registry,
+    planning: planning::Counts,
     requests: u64,
     recipe_hits: u64,
+    recipe_history: recipes::History,
+    ubo_ignored_candidates: u64,
+    ubo_projected_hits: u64,
+    misses: diagnostics::Misses,
 }
 
 impl Cache {
-    pub fn prepare(
+    pub fn capture(
         &mut self,
         compilation: &mut Compilation,
         input: StageRequest<'_>,
         directory: &Pools<'_>,
-        stable: &mut StableCache,
-        device: &mut nvn::Device,
-        records: &nvn::RecordingPool,
-    ) -> Result<Arc<StagePacket>, BootFault> {
-        self.requests += 1;
-        if self.requests % 1024 == 0 {
-            let (selections, builds, rows) = self.selections.totals();
-            let (classified, lent) = self.catalogues.row_totals();
-            let (map_reused, map_bytes) = stable.directories.totals();
-            let super::resident::NativeRows {
-                classified: native_classified,
-                lent: native_lent,
-                expanded: native_expanded,
-            } = &stable.native_rows;
-            platform::frame_trace::event(
-                "nvn_stage_preparation",
-                format_args!(
-                    "previous_requests={} recipe_hits={} material_hits={selections} material_builds={builds} material_rows_built={rows} catalogue_classified_rows={classified} catalogue_lent_rows={lent} directory_reused={map_reused} directory_upload_bytes={map_bytes} native_catalogue_classified_rows={native_classified} native_catalogue_lent_rows={native_lent} native_material_expanded_rows={native_expanded}",
-                    self.requests - 1,
-                    self.recipe_hits,
-                ),
-            );
-        }
+        stable: &StableCache,
+        device: &mut crate::graphics::native_backend::Preparation,
+        plans: Option<&mut Plans>,
+    ) -> Result<Captured, BootFault> {
+        self.requested(compilation, stable)?;
         let info = input.source.info().map_err(fault)?;
         let recipes = &mut self.entries[info.stage.native_index()];
         let source = Arc::as_ptr(input.source) as usize;
@@ -120,96 +121,91 @@ impl Cache {
             analyzed = Some(analysis);
             usage
         };
-        let stamps = directory.stamps(descriptor_usage);
-        let descriptor_witness = stamps
-            .each_ref()
-            .map(|stamp| stamp.as_ref().map_or([0; 3], DescriptorStamp::key));
+        let descriptor_pools = directory.identities(descriptor_usage);
+        let mut miss = diagnostics::Miss::Source;
         if let Some(entries) = entries
-            && let Some((hit, packet)) = entries.iter_mut().enumerate().find_map(|(i, entry)| {
-                let matches = entry.launch == input.launch
-                    && entry.words == input.words
-                    && entry.descriptor_witness == descriptor_witness
-                    && (Arc::ptr_eq(&entry.bindings, input.bindings)
-                        || &entry.bindings == input.bindings)
-                    && entry.graphics.as_ref() == input.graphics;
-                if !matches {
-                    return None;
-                }
-                entry
-                    .recipe
-                    .with_mut(|recipe| {
-                        recipe
-                            .pointer_witness
-                            .as_ref()
-                            .is_none_or(|w| w.current(directory.resources))
-                            .then(|| (i, recipe.packet(stable, device, records)))
-                    })
-                    .flatten()
-            })
+            && let Some((hit, packet, projected)) =
+                entries.iter_mut().enumerate().find_map(|(i, entry)| {
+                    let before = self.ubo_ignored_candidates;
+                    if let Some(reason) =
+                        entry.key_miss(&input, descriptor_pools, &mut self.ubo_ignored_candidates)
+                    {
+                        miss = miss.max(reason);
+                        return None;
+                    }
+                    miss = miss.max(diagnostics::Miss::Descriptors);
+                    entry
+                        .recipe
+                        .with_scope(directory.resources.descriptor_scope(), |recipe| {
+                            if recipe
+                                .pointer_witness
+                                .as_ref()
+                                .is_some_and(|w| !directory.resources.pointer_current(w))
+                            {
+                                miss = diagnostics::Miss::Pointers;
+                                return None;
+                            }
+                            Some((
+                                i,
+                                Captured::new(recipe.clone(), None),
+                                self.ubo_ignored_candidates != before,
+                            ))
+                        })
+                        .flatten()
+                })
         {
             self.recipe_hits += 1;
+            self.ubo_projected_hits += u64::from(projected);
             let entry = entries.remove(hit).unwrap();
             entries.push_front(entry);
-            return packet;
+            packet.recipe.material.admit_inputs(device)?;
+            return Ok(packet);
         }
-        let witnesses = stamps.map(|stamp| stamp.map(|stamp| stamp.witness()));
-        let analysis = match analyzed {
-            Some(analysis) => analysis,
-            None => input.source.analysis().map_err(fault)?,
-        };
-        let banks = Banks::new(info, input.bindings, input.launch, &analysis.constants)?;
-        let words =
-            Descriptors::<CheckedView>::handle_words(input.source, &analysis, &banks, input.launch);
-        let key = materials::Key {
-            source: input.source.identity(),
-            directories: descriptor_witness,
+        self.misses.record(miss);
+        let planned = plans.and_then(|plans| plans.get(&input));
+        let planning::Plan {
+            analysis,
+            banks,
+            ubo_inputs,
+            tables,
             words,
-            null_descriptor: device.caps().null_descriptor,
+            mut windows,
+            hints,
+        } = if let Some(planned) = planned {
+            self.planning.used += 1;
+            planned?
+        } else {
+            self.planning.inline += 1;
+            let analysis = match analyzed {
+                Some(analysis) => analysis,
+                None => input.source.analysis().map_err(fault)?,
+            };
+            let program = self.scalar_programs.get(input.source, &analysis);
+            planning::Plan::new(
+                &PlanningRequest {
+                    source: input.source.clone(),
+                    bindings: input.bindings.clone(),
+                    launch: input.launch,
+                },
+                analysis,
+                program,
+            )?
         };
-        let catalogues = &mut self.catalogues;
-        let material = self.selections.select(key, &witnesses, |words| {
-            let descriptors = Descriptors::select(
-                &analysis,
-                words,
-                directory,
-                catalogues,
-                &witnesses,
-                device.caps().null_descriptor,
-            )?;
-            static TRACE_WIDE: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| {
-                std::env::var_os("ZELDA_TRACE_WIDE_TEXTURE_SELECTION").is_some()
-            });
-            if *TRACE_WIDE {
-                let elements = descriptors.images.iter().map(|g| g.elements.len()).sum::<usize>();
-                if elements >= 64 {
-                    let unknown = analysis.images.iter().zip(words)
-                        .filter(|(_, w)| w.is_none()).map(|(u, _)| (u.instruction, u.handle,
-                            analysis.image_handle_sources.iter().find(|s| s.instruction == u.instruction)
-                                .map(|s| match &s.value { n::ImageHandleValue::Loaded(_) => "loaded", n::ImageHandleValue::Scalar(_) => "scalar" })))
-                        .collect::<Vec<_>>();
-                    eprintln!("nvn: wide texture selection source={} stage={:?} elements={elements} unknown={unknown:?}",
-                        super::startup::hex(input.source.identity()), info.stage);
-                }
-            }
-            Ok(resident::Material::new(descriptors, &analysis, words))
-        })?;
-        let mut specialization = n::Specialization::default();
-        if let Some(graphics) = input.graphics {
-            graphics.specialize(info.stage, &mut specialization);
-        }
-        material.descriptors.specialize(&mut specialization);
-        let caps = device.caps();
-        let specialization = super::startup::capability_spec(input.source, specialization, caps)?;
-        let (artifact, link) = compilation.compile(input.source, &specialization, caps)?;
-        let mut windows = roots::windows(
-            &analysis,
-            input.bindings,
-            &banks,
+        let selected = self.select_material(
             input.source,
-            input.launch,
-        );
-        let pointer_witness = roots::indexed::append(
             &analysis,
+            descriptor_usage,
+            words,
+            directory,
+            device.caps(),
+            None,
+        )?;
+        let cache_key = selected.cache_key;
+        let material = selected.material;
+        let (artifact, link) =
+            material.executable(compilation, input.source, input.graphics, device.caps())?;
+        let pointer_witness = roots::indexed::append(
+            tables,
             &banks,
             input.source,
             input.launch,
@@ -219,14 +215,15 @@ impl Cache {
             device.trace_fault_source(&input.source.identity()),
         )?;
 
-        let mut recipe = Box::new(Recipe {
+        let recipe = Arc::new(Recipe {
             layout: link.layout.clone(),
             runtime_directory: link.runtime_directory,
             pointer_witness,
             source: Arc::clone(input.source),
             artifact,
             graphics_request: link.graphics_request,
-            hint_pointers: roots::hint_pointers(&analysis, &banks, input.source, input.launch),
+            rate_selector: link.rate_selector,
+            hint_pointers: hints,
             banks,
             windows,
             material,
@@ -239,25 +236,33 @@ impl Cache {
                     ..
                 }
             ),
-            resident: None,
-            witnesses: witnesses.into_iter().flatten().collect(),
+            resident: Default::default(),
+            witnesses: selected.witnesses,
         });
-        let packet = recipe.packet(stable, device, records);
+        let captured = Captured::new(recipe.clone(), Some(cache_key));
         let witnesses = recipe.witnesses.clone();
-        recipes.install(
+        self.entries[info.stage.native_index()].install(
             source,
             Entry {
                 _source: input.source.clone(),
                 bindings: Arc::clone(input.bindings),
+                ubo_inputs,
                 launch: input.launch,
                 graphics: input.graphics.cloned(),
-                descriptor_witness,
+                descriptor_pools,
                 descriptor_usage,
                 words: input.words,
                 _artifact: recipe.artifact.clone(),
-                recipe: DescriptorCached::new(recipe, &*witnesses),
+                recipe: DescriptorCached::new(
+                    recipe,
+                    &*witnesses,
+                    directory.resources.descriptor_scope(),
+                ),
             },
+            &mut self.recipe_history,
+            self.requests,
         );
-        packet
+        captured.recipe.material.admit_inputs(device)?;
+        Ok(captured)
     }
 }

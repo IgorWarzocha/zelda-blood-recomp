@@ -4,7 +4,8 @@ use super::*;
 #[derive(Debug)]
 pub struct DriverAdmissionRequest {
     estimate: u64,
-    bounded: bool,
+    floor: Option<u64>,
+    drain: bool,
     driver: Option<driver::Work>,
     required_ticket: Option<driver::Ticket>,
     wait_generation: Option<u64>,
@@ -23,7 +24,8 @@ impl DriverAdmissionRequest {
     pub fn for_pipeline(words: usize, kind: DriverKind, ceiling: usize, required: bool) -> Self {
         Self {
             estimate: CompilationPermit::driver_estimate(words),
-            bounded: false,
+            floor: None,
+            drain: false,
             driver: Some(driver::Work {
                 words,
                 kind,
@@ -52,12 +54,16 @@ impl DriverAdmissionRequest {
     }
 
     fn update_priority(&mut self) -> io::Result<()> {
-        if !self.finished
-            && self.required_ticket.is_none()
-            && let Some(work) = self.driver.filter(|work| work.required)
-        {
+        if self.finished || self.required_ticket.is_some() {
+            return Ok(());
+        }
+        let work = self.driver.filter(|work| work.required);
+        if self.drain || work.is_some() {
             let mut state = STATE.lock().unwrap_or_else(|error| error.into_inner());
-            self.required_ticket = Some(state.drivers.register(work)?);
+            self.required_ticket = Some(match work {
+                Some(work) => state.drivers.register(work)?,
+                None => state.drivers.register_isolated()?,
+            });
             changed(&mut state);
         }
         Ok(())
@@ -87,7 +93,7 @@ impl DriverAdmissionRequest {
         let result = CompilationPermit::admit(
             self.estimate,
             false,
-            self.bounded,
+            self.floor,
             false,
             cancel,
             &mut self.file_reclaimed,
@@ -142,13 +148,49 @@ impl IsolatedAdmissionRequest {
     pub fn new(estimate: u64) -> Self {
         Self(DriverAdmissionRequest {
             estimate,
-            bounded: true,
+            floor: Some(ISOLATED_FLOOR.min(estimate)),
+            drain: false,
             driver: None,
             required_ticket: None,
             wait_generation: None,
             file_reclaimed: false,
             finished: false,
         })
+    }
+
+    /// An observed allocation failure needs a finite turn after active compiler
+    /// work drains. The estimate is a preferred ceiling, not required capacity.
+    /// This ticket shares the driver's required FIFO, avoiding a priority cycle.
+    pub fn retry(estimate: u64) -> Self {
+        let mut request = Self::new(estimate);
+        request.0.drain = true;
+        request
+    }
+
+    /// Optional/live-owned preparation must not wait for its own work to retire.
+    /// A failed nonblocking attempt withdraws its ticket on return.
+    pub fn acquire(mut self, wait: bool, cancel: &AtomicBool) -> io::Result<CompilationPermit> {
+        let started = Instant::now();
+        let mut reported: Option<Instant> = None;
+        loop {
+            match self.poll(cancel)? {
+                DriverAdmission::Granted(permit) => return Ok(permit),
+                pending @ DriverAdmission::Waiting(_) if !wait => return pending.into_permit(),
+                DriverAdmission::Waiting(pending) => {
+                    if reported.is_none_or(|last| last.elapsed() >= Duration::from_secs(5)) {
+                        eprintln!(
+                            "compiler.memory isolated waiting elapsed_ms={} preferred={} minimum={} drain={} state={pending:?}; required FIFO, credits retained until actual return",
+                            started.elapsed().as_millis(),
+                            self.0.estimate,
+                            self.0.floor.unwrap_or(self.0.estimate),
+                            self.0.drain,
+                        );
+                        reported = Some(Instant::now());
+                    }
+                    self.0.wait_for_change(cancel)?;
+                }
+            }
+        }
     }
 
     pub fn poll(&mut self, cancel: &AtomicBool) -> io::Result<DriverAdmission> {

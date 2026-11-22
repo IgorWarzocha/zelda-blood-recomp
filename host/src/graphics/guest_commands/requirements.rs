@@ -1,13 +1,16 @@
 //! Only live mutations of inputs consumed by this sealed list can revoke it.
 use super::{BootFault, DeviceModes, fault};
-use crate::graphics::guest_memory::{DescriptorWitness, Resources};
+use crate::graphics::guest_memory::{
+    DescriptorIdentity, DescriptorWitness, ReadResources as Resources,
+};
 use std::collections::BTreeMap;
 
 #[derive(Default)]
 pub(super) struct Requirements {
     pub modes: Option<DeviceModes>,
-    pools: BTreeMap<u64, DescriptorWitness>,
+    pools: BTreeMap<DescriptorIdentity, DescriptorWitness>,
     holes: BTreeMap<usize, nvn::MapVacancy>,
+    mappings: BTreeMap<usize, nvn::MapWitness>,
     contextual: bool,
     pointers: BTreeMap<usize, std::sync::Arc<crate::graphics::guest_memory::PointerWitness>>,
 }
@@ -33,13 +36,13 @@ impl Requirements {
         for input in inputs {
             let key = input.key();
             use std::collections::btree_map::Entry;
-            match self.pools.entry(key[0]) {
+            match self.pools.entry(input.identity()) {
                 Entry::Vacant(entry) => {
                     entry.insert(input.clone());
                 }
                 Entry::Occupied(entry) if entry.get().key() != key => {
                     return Err(fault(
-                        "NVN descriptor directory changed while recording a list",
+                        "NVN descriptor dependency changed while recording a list",
                     ));
                 }
                 Entry::Occupied(_) => {}
@@ -66,8 +69,23 @@ impl Requirements {
         }
     }
 
+    pub fn mappings(&mut self, witnesses: impl IntoIterator<Item = nvn::MapWitness>) {
+        for witness in witnesses {
+            self.mappings.entry(witness.identity()).or_insert(witness);
+        }
+    }
+
+    pub fn mappings_current(&self) -> bool {
+        self.mappings.values().all(nvn::MapWitness::current)
+    }
+
+    pub fn mapping_count(&self) -> usize {
+        self.mappings.len()
+    }
+
     pub fn include(&mut self, child: &Self) -> Result<(), BootFault> {
         self.contextual |= child.contextual;
+        self.mappings(child.mappings.values().cloned());
         self.pointers
             .extend(child.pointers.iter().map(|(&id, v)| (id, v.clone())));
         self.holes
@@ -83,7 +101,7 @@ impl Requirements {
 
     pub fn current(&self, resources: &Resources) -> bool {
         self.holes.values().all(nvn::MapVacancy::current)
-            && self.pointers.values().all(|w| w.current(resources))
+            && self.pointers.values().all(|w| resources.pointer_current(w))
     }
 
     pub fn descriptor_witnesses(&self) -> impl Iterator<Item = &DescriptorWitness> {

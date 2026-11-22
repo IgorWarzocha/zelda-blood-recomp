@@ -27,6 +27,10 @@ pub enum Event {
     /// 250_000 remaining nanoseconds of the host's cooperative batching budget.
     /// The island anchors the grant before this callback, never after parking.
     Checkpoint,
+    /// A negotiated scalar recorder operation already completed. Perform the
+    /// ordinary post-call rendezvous and return its remaining grant, without
+    /// invoking the SDK operation again.
+    RecorderCompleted,
     /// A completed fiber's guest return value names the next fiber, or zero
     /// for this native worker's base context. The host must return Switch.
     FiberReturned {
@@ -70,6 +74,14 @@ pub trait Host {
     }
 
     fn integer_services(&self) -> Option<IntegerServices> {
+        None
+    }
+    /// Opt-in capability for the separately negotiated leased entry. Old
+    /// libraries keep the ordinary callback and complete host FP transition.
+    fn lease_service(&self) -> Option<crate::LeaseService> {
+        None
+    }
+    fn recorder_service(&self) -> Option<crate::RecorderService> {
         None
     }
     fn cpu_statistics(&mut self, _counters: CpuCounters) {}
@@ -153,6 +165,7 @@ pub(crate) unsafe extern "C" fn invoke<H: Host>(
                 modifier: b,
             },
             7 => Event::Checkpoint,
+            11 => Event::RecorderCompleted,
             8 => Event::FiberReturned {
                 address: a,
                 next: b,

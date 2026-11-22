@@ -3,13 +3,32 @@ use crate::{
     Error,
     allocation::{Buffer, Span},
     context::Context,
-    map::{Mapping, Maps},
+    map::{Epoch, Mapping, Maps},
 };
 use crate::{
     Surface,
     surface::{ImageCopy, Transfer},
 };
 use std::{collections::BTreeMap, sync::Arc};
+
+#[derive(Clone, Copy)]
+pub(crate) enum CopyOrigin {
+    Guest,
+    Uniform,
+    Operand,
+    Upload,
+    Helper,
+}
+
+impl CopyOrigin {
+    pub(crate) const NAMES: [&'static str; 5] = [
+        "copy_guest",
+        "copy_uniform",
+        "copy_operand",
+        "copy_upload",
+        "copy_helper",
+    ];
+}
 
 pub(crate) enum Op {
     Timestamp(crate::timestamp::Report),
@@ -22,17 +41,28 @@ pub(crate) enum Op {
     Clear(Arc<crate::clear::Clear>),
     ClearTexture(crate::clear::TextureClear),
     Launch(Arc<crate::execute::Launch>),
-    Copy { src: Span, dst: Span },
-    Fill { dst: Span, word: u32 },
+    SampleBoundary(crate::Samples, crate::samples::Boundary),
+    SampleReport(crate::Samples, crate::timestamp::Report),
+    SampleReduce(Arc<crate::samples::Reduction>),
+    Copy {
+        src: Span,
+        dst: Span,
+        origin: CopyOrigin,
+    },
+    Fill {
+        dst: Span,
+        word: u32,
+    },
     Image(ImageCopy),
     InitializeImage(Surface),
     UploadImage(crate::texture::Upload),
-    Barrier,
+    Barrier(crate::Barrier),
     HostRead(crate::readback::Release),
     HostRaw(Vec<Span>),
 }
 
-/// Owned across guest SDK calls. Only the short append borrows the live address map.
+/// Owned across guest SDK calls. Physical operands retain mapping incarnations
+/// and can be appended without borrowing the live address map.
 pub struct Recording {
     pub(crate) timestamp_count: u32,
     pub(crate) ctx: Arc<Context>,
@@ -46,6 +76,14 @@ pub struct Recording {
     pub(crate) uploads: Vec<Arc<crate::program::shader_data::Receipt>>,
 }
 impl Recording {
+    /// Exact guest mappings consumed before this recording is sealed or
+    /// parked on a pending executable. No live mapping-table loan is needed.
+    pub fn mapping_witnesses(&self) -> impl Iterator<Item = crate::MapWitness> + '_ {
+        self.used
+            .values()
+            .map(|mapping| crate::MapWitness(Arc::clone(mapping)))
+    }
+
     pub fn native_commands(&self) -> usize {
         self.ops.len()
     }
@@ -67,21 +105,28 @@ impl Recording {
 
     /// A queue-wide memory dependency captures no guest mappings.
     pub fn barrier(&mut self) {
-        self.ops.push(Op::Barrier);
+        self.barrier_scoped(crate::Barrier::global());
     }
 
-    pub(crate) fn validate(&mut self, ctx: &Arc<Context>, maps: &Maps) -> Result<(), Error> {
+    pub fn barrier_scoped(&mut self, barrier: crate::Barrier) {
+        self.ops.push(Op::Barrier(barrier));
+    }
+
+    pub(crate) fn validate(&mut self, ctx: &Arc<Context>, epoch: &Epoch) -> Result<(), Error> {
         if !Arc::ptr_eq(ctx, &self.ctx) {
             return Err(Error::WrongDevice);
         }
         if self.poisoned {
             return Err(Error::Invalid("recording previously failed"));
         }
-        if self.revision != maps.revision {
-            if self.used.values().any(|m| !maps.current(m)) {
+        // Capture the revision before inspecting its owners. A later unmap
+        // cannot be mistaken for part of this validation at submission.
+        let revision = epoch.revision();
+        if self.revision != revision {
+            if self.used.values().any(|m| !m.current()) {
                 return Err(Error::StaleMapping);
             }
-            self.revision = maps.revision;
+            self.revision = revision;
         }
         Ok(())
     }
@@ -89,11 +134,12 @@ impl Recording {
 pub struct Recorder<'a> {
     pub(crate) timestamp_ready: bool,
     pub(crate) timestamp_count: &'a mut u32,
-    pub(crate) tiling: &'a std::sync::OnceLock<Arc<crate::tiling::Workspace>>,
+    pub(crate) tiling: &'a crate::tiling::Cache,
     pub(crate) astc: &'a crate::astc::Decoder,
     pub(crate) uploads: &'a crate::upload_arena::Uploads,
     pub(crate) ctx: &'a Arc<Context>,
-    pub(crate) maps: &'a Maps,
+    pub(crate) maps: Option<&'a Maps>,
+    pub(crate) revision: u64,
     pub(crate) used: &'a mut BTreeMap<u64, Arc<Mapping>>,
     pub(crate) ops: &'a mut Vec<Op>,
     pub(crate) pending: &'a mut Vec<crate::Pipeline>,
@@ -110,7 +156,10 @@ impl Recorder<'_> {
         write: bool,
         overwrite: bool,
     ) -> Result<Vec<Span>, Error> {
-        let spans = self.maps.resolve(va, n, self.used)?;
+        let maps = self
+            .maps
+            .ok_or(Error::Invalid("guest address needs live NVN map"))?;
+        let spans = maps.resolve(va, n, self.used)?;
         self.footprint.use_bytes(va, va + n, read, write, overwrite);
         Ok(spans)
     }
@@ -123,7 +172,7 @@ impl Recorder<'_> {
         let n = bytes.len() as u64;
         let dst = self.resolve_access(destination, n, false, true, true)?;
         let stage = self.uploads.capture(self.ctx, bytes)?;
-        self.copy_spans(&[stage], &dst);
+        self.copy_spans(&[stage], &dst, CopyOrigin::Uniform);
         Ok(())
     }
     pub fn clear_buffer(&mut self, destination: u64, size: u64, word: u32) -> Result<(), Error> {
@@ -154,10 +203,10 @@ impl Recorder<'_> {
                 offset: 0,
                 len: size,
             };
-            self.copy_spans(&src, std::slice::from_ref(&scratch));
-            self.copy_spans(&[scratch], &dst);
+            self.copy_spans(&src, std::slice::from_ref(&scratch), CopyOrigin::Guest);
+            self.copy_spans(&[scratch], &dst, CopyOrigin::Guest);
         } else {
-            self.copy_spans(&src, &dst)
+            self.copy_spans(&src, &dst, CopyOrigin::Guest)
         }
         Ok(())
     }
@@ -183,7 +232,10 @@ impl Recorder<'_> {
             ));
         }
         let overwrite = transfer == Transfer::Read;
-        let spans = self.maps.resolve(base, size, self.used)?;
+        let maps = self
+            .maps
+            .ok_or(Error::Invalid("guest address needs live NVN map"))?;
+        let spans = maps.resolve(base, size, self.used)?;
         self.footprint
             .use_bytes(base, base + size, !overwrite, overwrite, overwrite);
         let direct = spans.len() == 1 && spans[0].offset % 4 == 0;
@@ -206,7 +258,7 @@ impl Recorder<'_> {
                 overwrite,
             );
         } else if !overwrite {
-            self.copy_spans(&spans, std::slice::from_ref(&linear))
+            self.copy_spans(&spans, std::slice::from_ref(&linear), CopyOrigin::Helper)
         }
         self.ops.push(Op::Image(ImageCopy {
             surface: image.clone(),
@@ -214,16 +266,16 @@ impl Recorder<'_> {
             transfer,
         }));
         if !direct && overwrite {
-            self.copy_spans(&[linear], &spans)
+            self.copy_spans(&[linear], &spans, CopyOrigin::Helper)
         }
         Ok(())
     }
     pub(crate) fn download(&mut self, source: u64, target: Span) -> Result<(), Error> {
         let src = self.resolve_access(source, target.len, true, false, false)?;
-        self.copy_spans(&src, std::slice::from_ref(&target));
+        self.copy_spans(&src, std::slice::from_ref(&target), CopyOrigin::Helper);
         Ok(())
     }
-    fn copy_spans(&mut self, src: &[Span], dst: &[Span]) {
+    fn copy_spans(&mut self, src: &[Span], dst: &[Span], origin: CopyOrigin) {
         let (mut i, mut j, mut a, mut b) = (0, 0, 0, 0);
         while i < src.len() {
             let n = (src[i].len - a).min(dst[j].len - b);
@@ -241,6 +293,7 @@ impl Recorder<'_> {
             self.ops.push(Op::Copy {
                 src: source,
                 dst: destination,
+                origin,
             });
             a += n;
             b += n;

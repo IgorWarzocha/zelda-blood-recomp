@@ -3,15 +3,22 @@ use super::*;
 use std::collections::VecDeque;
 
 pub(super) enum Block {
-    Wide(Arc<[u8]>),
+    Wide { rows: Arc<PackedRows>, binding: u32 },
     Inline(Vec<u8>),
 }
 
 impl Block {
-    fn bytes(&self) -> &[u8] {
+    fn len(&self) -> usize {
         match self {
-            Self::Wide(bytes) => bytes,
-            Self::Inline(bytes) => bytes,
+            Self::Wide { rows, .. } => rows.len(),
+            Self::Inline(bytes) => bytes.len(),
+        }
+    }
+
+    fn append(&self, out: &mut Vec<u8>) {
+        match self {
+            Self::Wide { rows, binding } => out.extend_from_slice(&rows.bytes(*binding)),
+            Self::Inline(bytes) => out.extend_from_slice(bytes),
         }
     }
 }
@@ -19,7 +26,16 @@ impl Block {
 impl PartialEq for Block {
     fn eq(&self, other: &Self) -> bool {
         match (self, other) {
-            (Self::Wide(a), Self::Wide(b)) => Arc::ptr_eq(a, b),
+            (
+                Self::Wide {
+                    rows: a,
+                    binding: x,
+                },
+                Self::Wide {
+                    rows: b,
+                    binding: y,
+                },
+            ) => x == y && Arc::ptr_eq(a, b),
             (Self::Inline(a), Self::Inline(b)) => a == b,
             _ => false,
         }
@@ -35,7 +51,7 @@ pub(in crate::graphics::guest_shaders) struct DirectoryMap {
 impl DirectoryMap {
     pub(super) fn new(blocks: Vec<Block>) -> Self {
         Self {
-            bytes: blocks.iter().map(|block| block.bytes().len()).sum(),
+            bytes: blocks.iter().map(Block::len).sum(),
             blocks,
         }
     }
@@ -43,7 +59,7 @@ impl DirectoryMap {
     pub fn bytes(&self) -> Vec<u8> {
         let mut bytes = Vec::with_capacity(self.bytes);
         for block in &self.blocks {
-            bytes.extend_from_slice(block.bytes());
+            block.append(&mut bytes);
         }
         bytes
     }
@@ -61,7 +77,7 @@ impl Directories {
     pub fn upload(
         &mut self,
         map: DirectoryMap,
-        device: &nvn::Device,
+        device: &nvn::Preparation,
     ) -> Result<Option<nvn::PhysicalSlice>, BootFault> {
         const RETAINED_BYTES: usize = 8 * 1024 * 1024;
         const MIN_BYTES: usize = 16 * 1024;
@@ -76,7 +92,7 @@ impl Directories {
             self.reused += 1;
             return Ok(Some(hit));
         }
-        let slice = device.constant(&map.bytes()).map_err(fault)?;
+        let slice = device.retained_constant(&map.bytes()).map_err(fault)?;
         self.uploaded_bytes += map.bytes as u64;
         let charge = map.bytes.max(MIN_BYTES);
         if charge <= RETAINED_BYTES {

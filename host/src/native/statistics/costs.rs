@@ -97,7 +97,7 @@ fn key(event: Event) -> (usize, u64) {
         Event::Ticks => (3, 0),
         Event::TickHz => (4, 0),
         Event::Pacga { .. } => (5, 0),
-        Event::Checkpoint => (6, 0),
+        Event::Checkpoint | Event::RecorderCompleted => (6, 0),
         Event::FiberReturned { .. } => (7, 0),
     }
 }

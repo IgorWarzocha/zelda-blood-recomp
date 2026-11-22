@@ -1,6 +1,13 @@
 //! The retained graphics ABI maps set-zero bindings to per-launch byte offsets.
+mod array;
+mod binding_array;
 mod encode;
+mod indexed;
+pub(in crate::gpu::game) mod resident;
 mod snapshot;
+mod stats;
+pub use array::{GraphicsHeapArray, GraphicsHeapArrayOwner};
+pub use binding_array::GraphicsHeapBindingArray;
 pub use encode::HeapDescriptor;
 pub use snapshot::GraphicsHeapSnapshot;
 
@@ -33,6 +40,7 @@ struct Plan {
     bindings: BTreeMap<u32, Binding>,
     resources: bool,
     samplers: bool,
+    resident: Option<Arc<resident::ResidentHeap>>,
 }
 
 struct Binding {
@@ -40,6 +48,7 @@ struct Binding {
     record: u32,
     size: u64,
     alignment: u64,
+    push: u32,
 }
 
 impl RetainedDevice {
@@ -69,6 +78,22 @@ impl RetainedDevice {
             stages |= stage;
         }
 
+        let push_bytes = (schema.len() as u64)
+            .checked_mul(8)
+            .and_then(|n| n.checked_add(u64::from(NATIVE_HEAP_BASE)))
+            .ok_or(Error::Memory)?;
+        let resident = if !schema.is_empty() && push_bytes <= props.max_push_data {
+            match self.resident_heap() {
+                Ok(heap) => Some(heap),
+                Err(Error::Memory) => {
+                    eprintln!("vk.resident_heap fallback=allocation");
+                    None
+                }
+                Err(error) => return Err(error),
+            }
+        } else {
+            None
+        };
         let mut mappings: [Vec<_>; STAGES] = std::array::from_fn(|_| Vec::new());
         let mut bindings = BTreeMap::new();
         let (mut resources, mut samplers) = (false, false);
@@ -84,13 +109,22 @@ impl RetainedDevice {
             while users != 0 {
                 let stage = users.trailing_zeros();
                 users &= users - 1;
-                mappings[stage as usize].push(Mapping::indirect_at(
-                    binding,
-                    kind,
-                    NATIVE_HEAP_BASE + stage * 8,
-                    record,
-                    props,
-                )?);
+                mappings[stage as usize].push(if resident.is_some() {
+                    Mapping::indirect_array(
+                        binding,
+                        kind,
+                        NATIVE_HEAP_BASE + index as u32 * 8,
+                        props,
+                    )?
+                } else {
+                    Mapping::indirect_at(
+                        binding,
+                        kind,
+                        NATIVE_HEAP_BASE + stage * 8,
+                        record,
+                        props,
+                    )?
+                });
             }
             bindings.insert(
                 binding,
@@ -99,6 +133,7 @@ impl RetainedDevice {
                     record,
                     size,
                     alignment,
+                    push: NATIVE_HEAP_BASE + index as u32 * 8,
                 },
             );
         }
@@ -109,11 +144,16 @@ impl RetainedDevice {
             bindings,
             resources,
             samplers,
+            resident,
         })))
     }
 }
 
 impl GraphicsHeapPlan {
+    pub fn uses_resident_heap(&self) -> bool {
+        self.0.resident.is_some()
+    }
+
     pub(super) fn check_pipeline(
         &self,
         device: &ash::Device,

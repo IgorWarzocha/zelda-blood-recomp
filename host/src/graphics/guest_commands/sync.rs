@@ -6,10 +6,25 @@ use std::{
     time::{Duration, Instant},
 };
 
+mod plan;
+mod point;
+pub(super) use plan::SyncPlan;
+pub(super) use point::SyncPoint;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Kind {
+    Fence,
+    Wait,
+}
+
 #[derive(Clone)]
 pub(super) struct Issue(Arc<Mutex<Option<Option<nvn::Submission>>>>);
 
 impl Issue {
+    pub(super) fn trace_key(&self) -> usize {
+        Arc::as_ptr(&self.0) as usize
+    }
+
     pub fn pending() -> Self {
         Self(Arc::new(Mutex::new(None)))
     }
@@ -32,6 +47,12 @@ impl Issue {
         // that owner held, an issue with no outside owner cannot have a waiter.
         Ok(Arc::strong_count(&self.0) > 1)
     }
+    /// Called under the SDK owner, which excludes new observers while ready
+    /// prefixes are combined. Existing external ownership keeps its exact cut.
+    pub(super) fn has_observers(&self) -> bool {
+        Arc::strong_count(&self.0) > 1
+    }
+
     pub fn defer_issue(&self, call: &mut Call<'_>) -> Result<(), BootFault> {
         let issue = self.clone();
         call.defer_poll(move || Ok(issue.receipt()?.map(|_| None)), None, true)
@@ -54,39 +75,6 @@ impl Issue {
             None,
             false,
         )
-    }
-}
-
-#[derive(Default)]
-enum Sync {
-    #[default]
-    Unfenced,
-    Fenced(Issue),
-    Retired,
-}
-
-#[derive(Clone, Default)]
-pub(super) struct SyncPoint(Arc<Mutex<Sync>>);
-
-impl SyncPoint {
-    pub fn issue(&self) -> Result<Option<Issue>, BootFault> {
-        match &*self.0.lock().map_err(|_| fault("poisoned NVN sync"))? {
-            Sync::Unfenced => Ok(None),
-            Sync::Fenced(issue) => Ok(Some(issue.clone())),
-            Sync::Retired => Err(fault("NVN command refers to a finalized sync")),
-        }
-    }
-    pub fn fence(&self, issue: Issue) -> Result<(), BootFault> {
-        let mut sync = self.0.lock().map_err(|_| fault("poisoned NVN sync"))?;
-        if matches!(*sync, Sync::Retired) {
-            return Err(fault("NVN command fences a finalized sync"));
-        }
-        *sync = Sync::Fenced(issue);
-        Ok(())
-    }
-    pub fn retire(&self) -> Result<(), BootFault> {
-        *self.0.lock().map_err(|_| fault("poisoned NVN sync"))? = Sync::Retired;
-        Ok(())
     }
 }
 

@@ -6,10 +6,20 @@ use crate::{
 };
 use std::{
     collections::{BTreeMap, BTreeSet, HashMap},
-    sync::{Arc, Mutex, Weak},
+    sync::{Arc, Mutex},
 };
+mod charge;
+mod effects;
+mod footprint;
+mod heap;
+mod inputs;
+mod linked;
+mod plan;
 mod sampled;
+mod samplers;
+pub use heap::SampledArrayOwner;
 pub use sampled::{SampledGroup, SampledRow, SampledRows};
+pub use samplers::{SamplerArray, SamplerGroup};
 
 /// A checked sampled view whose backing can be realized during ordered alias
 /// preparation from retained inputs without reading guest CPU memory or
@@ -46,8 +56,9 @@ pub struct DescriptorMaterial(Arc<Material>);
 
 struct Material {
     descriptors: Box<[Descriptor]>,
-    textures: Vec<TextureAccess>,
-    texture_writers: Vec<usize>,
+    samplers: Box<[SamplerGroup]>,
+    heap_arrays: heap::Arrays,
+    textures: effects::Effects,
     surfaces: Arc<[Surface]>,
     first_writer: usize,
     buffers: Vec<PhysicalUse>,
@@ -65,154 +76,10 @@ struct Ordered {
     count: usize,
     deferred: usize,
     mandatory_surfaces: Arc<[Surface]>,
-    resolved: Mutex<HashMap<Vec<usize>, Weak<Material>>>,
+    resolved: Mutex<linked::Selections>,
 }
 
 impl DescriptorMaterial {
-    pub fn new(descriptors: Vec<Descriptor>) -> Self {
-        Self::build(descriptors, BTreeSet::new(), None, Vec::new())
-    }
-
-    pub fn with_sampled_groups(
-        descriptors: Vec<(usize, Descriptor)>,
-        groups: Vec<SampledGroup>,
-    ) -> Result<Self, Error> {
-        let count = groups
-            .iter()
-            .try_fold(descriptors.len(), |n, group| n.checked_add(group.count()))
-            .ok_or(Error::Invalid("sampled material count overflow"))?;
-        if groups
-            .windows(2)
-            .any(|w| w[0].range().end > w[1].range().start)
-            || groups.last().is_some_and(|g| g.range().end > count)
-            || descriptors.windows(2).any(|w| w[0].0 >= w[1].0)
-            || descriptors.last().is_some_and(|entry| entry.0 >= count)
-            || descriptors.iter().any(|(i, descriptor)| {
-                let index = groups.partition_point(|g| g.range().end <= *i);
-                groups.get(index).is_some_and(|group| {
-                    group.range().contains(i)
-                        && (group.lookup(*i).is_some()
-                            || descriptor.write
-                            || descriptor.binding != group.binding()
-                            || descriptor.element as usize != *i - group.range().start
-                            || !matches!(descriptor.value, DescriptorValue::Texture(_)))
-                })
-            })
-        {
-            return Err(Error::Invalid("invalid shared sampled material placement"));
-        }
-        let (ordinals, descriptors): (Vec<_>, Vec<_>) = descriptors.into_iter().unzip();
-        Ok(Self::build(
-            descriptors,
-            BTreeSet::new(),
-            Some(ordinals.into_boxed_slice()),
-            groups,
-        ))
-    }
-
-    fn build(
-        descriptors: Vec<Descriptor>,
-        sparse: BTreeSet<u32>,
-        ordinals: Option<Box<[usize]>>,
-        groups: Vec<SampledGroup>,
-    ) -> Self {
-        let mut textures = ImageFootprint::default();
-        let mut surfaces = HashMap::new();
-        let mut buffers = Vec::new();
-        let mut slots = Vec::new();
-        let mut counts = BTreeMap::new();
-        let mut deferred = 0;
-        for (i, d) in descriptors.iter().enumerate() {
-            let ordinal = ordinals.as_ref().map_or(i, |all| all[i]);
-            if matches!(
-                d.value,
-                DescriptorValue::OrderedSampled(_) | DescriptorValue::DeferredSampled(_)
-            ) {
-                slots.push(ordinal);
-                *counts.entry(d.binding).or_default() += 1;
-                deferred += usize::from(matches!(d.value, DescriptorValue::DeferredSampled(_)));
-            }
-            match &d.value {
-                DescriptorValue::Texture(view)
-                | DescriptorValue::OrderedSampled(view)
-                | DescriptorValue::Combined(view, _) => {
-                    if !matches!(d.value, DescriptorValue::OrderedSampled(_)) || d.write {
-                        textures.view(view, None, u32::MAX, view.info().aspects, d.write, false);
-                    }
-                    surfaces
-                        .entry(view.surface().identity())
-                        .and_modify(|(_, write, required): &mut (_, bool, bool)| {
-                            *write |= d.write;
-                            *required |= !matches!(d.value, DescriptorValue::OrderedSampled(_));
-                        })
-                        .or_insert_with(|| {
-                            (
-                                view.surface().clone(),
-                                d.write,
-                                !matches!(d.value, DescriptorValue::OrderedSampled(_)),
-                            )
-                        });
-                }
-                DescriptorValue::Buffer(range) => buffers.push(PhysicalUse {
-                    range: range.clone(),
-                    write: d.write,
-                }),
-                _ => {}
-            }
-        }
-        let shared = groups.iter().map(SampledGroup::count).sum::<usize>();
-        for group in &groups {
-            *counts.entry(group.binding()).or_default() += group.count();
-            deferred += group.deferred();
-        }
-        let ordered = (!slots.is_empty() || shared != 0).then(|| {
-            let mut optional = slots.iter().copied().peekable();
-            let mandatory = (0..descriptors.len())
-                .map(|i| ordinals.as_ref().map_or(i, |all| all[i]))
-                .filter(|i| optional.next_if_eq(i).is_none())
-                .collect();
-            Box::new(Ordered {
-                mandatory,
-                logical_count: descriptors.len() + shared,
-                count: slots.len() + shared,
-                slots,
-                counts,
-                groups: groups.into_boxed_slice(),
-                deferred,
-                mandatory_surfaces: surfaces
-                    .values()
-                    .filter_map(|(surface, write, required)| {
-                        (*write || *required).then(|| surface.clone())
-                    })
-                    .collect(),
-                resolved: Mutex::default(),
-            })
-        });
-        let mut surfaces: Vec<_> = surfaces.into_values().collect();
-        surfaces.sort_unstable_by_key(|(_, w, _)| *w);
-        let first_writer = surfaces.partition_point(|(_, w, _)| !w);
-        let textures = textures.finish();
-        let texture_writers = textures
-            .iter()
-            .enumerate()
-            .filter_map(|(i, a)| a.write.then_some(i))
-            .collect();
-        Self(Arc::new(Material {
-            descriptors: descriptors.into_boxed_slice(),
-            textures,
-            texture_writers,
-            surfaces: surfaces
-                .into_iter()
-                .map(|(surface, _, _)| surface)
-                .collect(),
-            first_writer,
-            buffers,
-            sparse,
-            ordinals,
-            ordered,
-        }))
-    }
-
     pub fn deferred_count(&self) -> usize {
         self.0.ordered.as_ref().map_or(0, |o| o.deferred)
     }
@@ -247,6 +114,14 @@ impl DescriptorMaterial {
     fn logical(&self, ordinal: usize) -> Option<Descriptor> {
         if let Some(d) = self.concrete(ordinal) {
             return Some(d.clone());
+        }
+        if let Some(group) = self
+            .0
+            .samplers
+            .iter()
+            .find(|g| g.range().contains(&ordinal))
+        {
+            return group.descriptors().nth(ordinal - group.range().start);
         }
         self.0.ordered.as_ref()?.group(ordinal)?.logical(ordinal)
     }
@@ -301,7 +176,7 @@ impl DescriptorMaterial {
             .resolved
             .lock()
             .map_err(|_| Error::Invalid("ordered descriptor cache poisoned"))?;
-        let (resolved, reused) = if let Some(hit) = cache.get(&key).and_then(Weak::upgrade) {
+        let (resolved, reused) = if let Some(hit) = cache.get(&key) {
             (DescriptorMaterial(hit), true)
         } else {
             let mut left = plan.counts.clone();
@@ -350,11 +225,10 @@ impl DescriptorMaterial {
                 sparse,
                 Some(ordinals.into_boxed_slice()),
                 Vec::new(),
+                self.0.samplers.to_vec(),
+                Some(self.0.heap_arrays.clone()),
             );
-            if cache.len() >= 32 {
-                cache.retain(|_, entry| entry.strong_count() != 0);
-            }
-            cache.insert(key, Arc::downgrade(&material.0));
+            cache.insert(key, &material.0);
             (material, false)
         };
         Ok(MaterialBinding {
@@ -365,6 +239,7 @@ impl DescriptorMaterial {
         })
     }
 
+    /// Concrete rows. Immutable sampler bindings remain in sampler_groups().
     pub fn descriptors(&self) -> &[Descriptor] {
         debug_assert!(
             self.0
@@ -375,24 +250,65 @@ impl DescriptorMaterial {
         &self.0.descriptors
     }
 
-    pub fn descriptor_count(&self) -> usize {
+    pub fn sampler_groups(&self) -> &[SamplerGroup] {
+        &self.0.samplers
+    }
+
+    pub(crate) fn fallback_descriptors(&self) -> impl Iterator<Item = Descriptor> + '_ {
         self.0
-            .ordered
-            .as_ref()
-            .map_or(self.0.descriptors.len(), |ordered| ordered.logical_count)
+            .descriptors
+            .iter()
+            .cloned()
+            .chain(self.0.samplers.iter().flat_map(SamplerGroup::descriptors))
+    }
+
+    pub fn descriptor_count(&self) -> usize {
+        self.0.ordered.as_ref().map_or_else(
+            || {
+                self.0.descriptors.len()
+                    + self
+                        .0
+                        .samplers
+                        .iter()
+                        .map(SamplerGroup::count)
+                        .sum::<usize>()
+            },
+            |ordered| ordered.logical_count,
+        )
     }
 
     pub(crate) fn diagnostic_descriptors(&self) -> impl Iterator<Item = Descriptor> + '_ {
-        let grouped = self
+        let mut logical = 0..self.descriptor_count();
+        let mut concrete = self
             .0
-            .ordered
-            .as_ref()
-            .is_some_and(|ordered| !ordered.groups.is_empty());
-        (0..self.descriptor_count()).filter_map(move |i| {
-            if grouped {
-                self.logical(i)
+            .descriptors
+            .iter()
+            .enumerate()
+            .map(|(i, d)| (self.0.ordinals.as_ref().map_or(i, |all| all[i]), d.clone()))
+            .peekable();
+        let mut samplers = self
+            .0
+            .samplers
+            .iter()
+            .flat_map(|g| {
+                g.descriptors()
+                    .enumerate()
+                    .map(|(i, d)| (g.range().start + i, d))
+            })
+            .peekable();
+        std::iter::from_fn(move || {
+            if self.0.ordered.is_some() {
+                return logical.find_map(|i| self.logical(i));
+            }
+            let take_sampler = match (concrete.peek(), samplers.peek()) {
+                (Some((a, _)), Some((b, _))) => b < a,
+                (None, Some(_)) => true,
+                _ => false,
+            };
+            if take_sampler {
+                samplers.next().map(|(_, d)| d)
             } else {
-                self.0.descriptors.get(i).cloned()
+                concrete.next().map(|(_, d)| d)
             }
         })
     }
@@ -408,12 +324,12 @@ impl DescriptorMaterial {
         )
     }
 
-    pub fn texture_accesses(&self) -> &[TextureAccess] {
-        &self.0.textures
+    pub fn texture_accesses(&self) -> impl ExactSizeIterator<Item = &TextureAccess> + Clone {
+        self.0.textures.iter(false)
     }
 
-    pub fn texture_writes(&self) -> impl ExactSizeIterator<Item = &TextureAccess> {
-        self.0.texture_writers.iter().map(|&i| &self.0.textures[i])
+    pub fn texture_writes(&self) -> impl ExactSizeIterator<Item = &TextureAccess> + Clone {
+        self.0.textures.iter(true)
     }
 
     pub(crate) fn surfaces(&self) -> &Arc<[Surface]> {

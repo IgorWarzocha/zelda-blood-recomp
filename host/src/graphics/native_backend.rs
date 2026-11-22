@@ -2,7 +2,16 @@
 mod abi;
 mod devices;
 mod operand;
+mod preparation;
+pub(in crate::graphics) use preparation::Preparation;
+mod metadata;
+mod mutation;
+mod submission;
+mod texture_initialization;
 pub(crate) use operand::try_zero_pair;
+pub(crate) use submission::Worker as SubmissionWorker;
+pub(crate) mod recorder_service;
+mod recording;
 mod route;
 
 use super::{
@@ -20,6 +29,12 @@ pub(crate) type SharedDevice = Arc<Owners>;
 pub(crate) struct Owners {
     gpu: Mutex<GuestDevice>,
     recorders: Arc<Mutex<guest_commands::Recorders>>,
+    // The preparation worker owns the metadata read lease from accepted
+    // reservation through realization. Visibility and queue progress stay free.
+    submissions: std::sync::OnceLock<std::sync::mpsc::SyncSender<Option<submission::Job>>>,
+    metadata: Arc<metadata::Metadata>,
+    admitting: Mutex<()>,
+    recorder_operations: std::sync::OnceLock<Arc<recorder_service::Operations>>,
 }
 
 impl Owners {
@@ -28,6 +43,10 @@ impl Owners {
         Ok(Arc::new(Self {
             recorders: gpu.commands.recorders.clone(),
             gpu: Mutex::new(gpu),
+            submissions: std::sync::OnceLock::new(),
+            metadata: Arc::default(),
+            admitting: Mutex::new(()),
+            recorder_operations: std::sync::OnceLock::new(),
         }))
     }
 }
@@ -251,16 +270,24 @@ fn invoke_checked(owner: Owner, name: &str, cpu: &mut cpu::Cpu) -> Result<(), Bo
     let device = active::with_rest(|rest| rest.native_graphics.clone());
     if name == "nvnQueueSubmitCommands" {
         let address = cpu.x[0];
-        let mut prepared = with_owner(cpu, &device.recorders, "NVN recorder book", |book, cpu| {
-            guest_commands::Prepared::capture(
-                book,
-                &Call {
-                    cpu,
-                    deferred: None,
-                    can_retry: false,
-                },
-            )
-        })?;
+        let mut prepared = with_owner_marked(
+            cpu,
+            &device.recorders,
+            "NVN recorder registry",
+            |book, cpu, waited| {
+                book.note_registry(waited);
+                let prepared = guest_commands::Prepared::capture(
+                    book,
+                    &Call {
+                        cpu,
+                        deferred: None,
+                        can_retry: false,
+                    },
+                )?;
+                book.trace();
+                Ok(prepared)
+            },
+        )?;
         // Resolving a GPU-guarded operand may require the device worker.
         // Retain the selected lists but hold neither SDK owner while reading.
         prepared.snapshot(&mut Call {
@@ -268,25 +295,16 @@ fn invoke_checked(owner: Owner, name: &str, cpu: &mut cpu::Cpu) -> Result<(), Bo
             deferred: None,
             can_retry: false,
         })?;
-        let lock =
-            platform::frame_trace::Span::begin("nvn_submit_owner", format_args!("queue={address}"));
-        return with_owner(cpu, &device.gpu, "native NVN device", |gpu, _| {
-            drop(lock);
-            prepared
-                .issue(gpu, address)
-                .inspect_err(|_| gpu.resources.report_live_images())
-        });
+        return submission::accept(cpu, &device, prepared, address);
     }
     let mut retry = false;
     loop {
         let deferred = if matches!(owner, Owner::Recorder) {
-            admit(
-                cpu,
-                &device.recorders,
-                "NVN recorder book",
-                !retry,
-                |book, call| guest_commands::record_local(book, call, name),
-            )?
+            recording::invoke(cpu, &device, name, !retry)?
+        } else if name == "nvnTextureInitialize" {
+            texture_initialization::invoke(cpu, &device, !retry)?
+        } else if mutation::required(owner, name) {
+            mutation::invoke(cpu, &device, owner, name, !retry)?
         } else {
             admit(
                 cpu,
@@ -372,6 +390,29 @@ pub(super) fn lock_device(
     })
 }
 
+/// Trace only contention: normal preparation boundaries keep the original owner.
+pub(in crate::graphics) fn lock_preparation_device<'a>(
+    owner: &'a SharedDevice,
+    role: &'static str,
+) -> Result<std::sync::MutexGuard<'a, GuestDevice>, BootFault> {
+    if !platform::frame_trace::event_enabled("nvn_preparation_owner_wait") {
+        return lock_device(owner);
+    }
+    match owner.gpu.try_lock() {
+        Ok(guest) => Ok(guest),
+        Err(TryLockError::Poisoned(_)) => Err(BootFault::Poisoned {
+            what: "native NVN device",
+        }),
+        Err(TryLockError::WouldBlock) => {
+            let _span = platform::frame_trace::Span::begin(
+                "nvn_preparation_owner_wait",
+                format_args!("role={role}"),
+            );
+            lock_device(owner)
+        }
+    }
+}
+
 fn admit<S>(
     cpu: &mut cpu::Cpu,
     owner: &Mutex<S>,
@@ -396,9 +437,18 @@ fn with_owner<T, S>(
     what: &'static str,
     body: impl FnOnce(&mut S, &mut cpu::Cpu) -> Result<T, BootFault>,
 ) -> Result<T, BootFault> {
+    with_owner_marked(cpu, device, what, |state, cpu, _| body(state, cpu))
+}
+
+fn with_owner_marked<T, S>(
+    cpu: &mut cpu::Cpu,
+    device: &Mutex<S>,
+    what: &'static str,
+    body: impl FnOnce(&mut S, &mut cpu::Cpu, bool) -> Result<T, BootFault>,
+) -> Result<T, BootFault> {
     let poisoned = BootFault::Poisoned { what };
     match device.try_lock() {
-        Ok(mut device) => return body(&mut device, cpu),
+        Ok(mut device) => return body(&mut device, cpu, false),
         Err(TryLockError::Poisoned(_)) => return Err(poisoned),
         Err(TryLockError::WouldBlock) => {}
     }
@@ -409,7 +459,7 @@ fn with_owner<T, S>(
     let workers = active::with_rest(|rest| rest.workers.clone());
     let result = workers.wait_host_once(cpu, || {
         let mut device = device.lock().map_err(|_| poisoned)?;
-        body(&mut device, &mut registers)
+        body(&mut device, &mut registers, true)
     });
     cpu.x = registers.x;
     cpu.v = registers.v;

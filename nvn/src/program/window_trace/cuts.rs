@@ -180,10 +180,6 @@ impl Prefixes {
         Cow::Owned(merged)
     }
 
-    pub(crate) fn programs(&self) -> impl Iterator<Item = &Program> {
-        self.cuts.iter().map(|cut| &cut.program)
-    }
-
     pub(crate) fn accepted(&mut self, trace: &mut Trace, value: u64, index: usize) {
         let Some(active) = &mut trace.active else {
             return;

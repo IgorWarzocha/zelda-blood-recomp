@@ -1,4 +1,4 @@
-Build a game-specific native Zelda PC recompilation, not merely correct Rust.
+Build a game-specific native Zelda PC recompilation.
 The goal is full-speed 60 FPS movies and playable 60 FPS gameplay with correct
 audio, frame pacing and responsive input on Igor's normal desktop. Local
 correctness and benchmark wins are not game acceptance.
@@ -9,6 +9,11 @@ correctness and benchmark wins are not game acceptance.
   interfaces the fix needs. Spend memory and concurrency where they help. Name the guest
   semantics the experiment must preserve and keep a fallback for unsupported
   cases. A useful local cut is no substitute for fixing what still limits throughput.
+- Repeated substantial subsystem savings with flat displayed FPS require a
+  central-path reassessment. Stop isolated tweaks, separate stable command and
+  resource plans from per-execution operands and completion lifetimes, and
+  replace the redundant preparation passes across owners. A new cache or adapter
+  that still walks the old path is not the architecture replacement.
 - A requested architecture refactor replaces the superseded path. Use game runs
   to find defects and remaining costs, not to vote on keeping the refactor.
 - Distinguish guest requirements from host policy. If a host policy blocks
@@ -37,9 +42,16 @@ correctness and benchmark wins are not game acceptance.
   software emulation and CPU fallbacks rather than inheriting a reference emulator's
   historical ceiling. Trace the relevant working C or upstream boundary briefly,
   then implement and run; avoid exhaustive audits and isolated address patches.
-- Remove checks, translations, dispatches and round trips at their source.
-  Retain established results and invalidate only changed dependencies. Combine
-  AOT, JIT and background preparation rather than compiling on the gameplay path.
+- Trust already validated resources for the lifetime and scope established by
+  their owners. Make cached reuse the default. Validate new or changed inputs at
+  the boundary that admits them, then carry the owner, stable identity and result
+  through the pipeline. A cache hit must not rehash immutable bytes, reconstruct
+  dependency graphs or rescan metadata merely because another consumer asks.
+  Recheck only the specific fact a real mutation, replacement or ownership
+  transition can change. Repeated verification needs a named invalidating event
+  and a reason the existing owner or generation cannot detect it. Remove the
+  repeated work at its source rather than adding faster hashes or another cache.
+  Combine AOT, JIT and background preparation to keep compilation off gameplay.
 - Carry diagnosis through to implementation and validation when the evidence
   supports a safe change. Challenge existing structure while working in it:
   remove redundant work, amortise necessary checks, and fix adjacent defects
@@ -123,16 +135,24 @@ correctness and benchmark wins are not game acceptance.
   Activate CPU/recompiler, kernel/scheduling, shader, NVN/resources and
   Vulkan/presentation owners for concrete work. Audio changes require a dedicated
   owner, not implementation by the integrating agent.
-- Do not overlap edits or builds against moving dependencies. Owners may build and
-  benchmark frozen modules. Keep implementation agents through build and real-game
+- Reserve the desktop slot for competing builds and timed runs, not the entire
+  investigation. Independent owners can trace captures or work on frozen
+  modules in parallel. Do not build against moving dependencies.
+  Keep implementation agents through build and real-game
   acceptance; return failures to the same owner and close only after acceptance.
 - Use `tools/AGENTS.md` for background execution and owner-specific reporting.
-  Store validation beside its timestamped captures, with exact source, executable,
-  compiler and input identities. Publish relevant bounded logs and metadata, not a
+  Keep validation with its capture. Do not log the Rust toolchain per run or
+  maintain a run chronology. Publish decision-relevant evidence, not a
   parallel running evidence diary. Keep game inputs, binary caches, raw sampled
   stack bytes and private visibility data private.
-- Leave nested `AGENTS.md` alone at handoff unless the next agent would make a
-  specific mistake without the rule. Replace the nearest stale rule instead of
-  appending a feature summary. Keep run results with captures. Save a completion checkpoint and
+- Curate root and nested `AGENTS.md` as you work. When local evidence contradicts
+  guidance, replace or delete the rule at its source. Each nested file should
+  state its owned products, intended normal path, real invalidation events and
+  observable boundaries. Explain which repeated work the owner should remove,
+  alongside the semantics it must preserve. Replace obsolete mechanism rules
+  when ownership changes; keep accurate contracts without blanket revalidation
+  or a growing list of bans. Document invariants rather than today's worker count
+  or queue depth, and keep run results with captures.
+  Save a completion checkpoint and
   end naturally; completion delivery is automatic, not a parent message. If nothing
   changed, save one short note and stop without duplicate no-update reports.

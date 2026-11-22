@@ -1,4 +1,4 @@
-- Advertise enabled features, not queried support. Missing dynamic colour features fall back to baked colour without disabling other native routes.
-- `Logical.fsr` certifies enablement, not support. Merge prerequisites into the single core/1.2/1.3 chain without disabling unrelated capabilities.
-- Cache only selected-device immutable properties and exact format results. Never retain transient pNext links, budget, surface or fault state.
-- In `float_controls.rs`, qualify preserved F16 and F32 FTZ independently of matrix tiles and subgroup width. Revisit `32_BIT_ONLY` independence before emitting F64. Carry both facts through compiler specialisation and pipeline validation.
+- Admit the logical device from enabled features, not queried support. Retain that immutable capability receipt for shader specialization and pipeline creation instead of querying or reconstructing it per request. Missing dynamic colour features use the complete baked-colour fallback without disabling unrelated native routes.
+- Logical.fsr certifies enablement. Merge prerequisites into the single core/1.2/1.3 feature chain and preserve unrelated capabilities.
+- Cache selected-device immutable properties and exact format qualification. Mutable budget, surface and fault state keep their actual observers; transient pNext links never enter retained metadata.
+- In float_controls.rs, qualify preserved F16 and F32 FTZ independently of matrix tiles and subgroup width. Revisit 32_BIT_ONLY independence before emitting F64, and carry the same qualified facts through compiler specialization and pipeline validation.

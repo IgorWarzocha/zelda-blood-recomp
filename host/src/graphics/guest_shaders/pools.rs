@@ -4,12 +4,13 @@ use super::{
     *,
 };
 use crate::graphics::guest_memory::{
-    DescriptorPool, DescriptorStamp, DescriptorWitness, PreparedTextureView, Resources,
-    TextureBinding, TextureUsage,
+    DescriptorPool, DescriptorStamp, DescriptorTexture, DescriptorWitness, PreparedTextureView,
+    ReadResources as Resources, TextureUsage,
 };
 use nvn::abi as vk;
 use std::cell::OnceCell;
 mod catalogue;
+mod receipts;
 use catalogue::Catalogue;
 pub(super) use catalogue::{Catalogues, WideGroup};
 
@@ -46,19 +47,6 @@ impl ViewRequest {
             n::ImageKind::Storage => Self::Storage,
         }
     }
-
-    fn adapt(self, view: Candidate) -> Candidate {
-        let (mut class, view) = view?;
-        if self != Self::SampledArray2D || class.arrayed || class.shape != n::ImageShape::D2 {
-            return Some((class, view));
-        }
-        let CheckedView::Image(view) = view else {
-            return None;
-        };
-        let view = view.sampled_array_view()?;
-        class.arrayed = true;
-        Some((class, CheckedView::Image(Arc::new(view))))
-    }
 }
 
 pub(super) struct Pools<'a> {
@@ -66,6 +54,7 @@ pub(super) struct Pools<'a> {
     textures: Option<&'a DescriptorPool>,
     samplers: Option<&'a DescriptorPool>,
     opaque_images: OnceCell<Arc<Catalogue>>,
+    records: &'a nvn::RecordingPool,
 }
 
 impl<'a> Pools<'a> {
@@ -73,21 +62,35 @@ impl<'a> Pools<'a> {
         resources: &'a Resources,
         textures: Option<&'a DescriptorPool>,
         samplers: Option<&'a DescriptorPool>,
+        records: &'a nvn::RecordingPool,
     ) -> Self {
         Self {
             resources,
             textures,
             samplers,
             opaque_images: OnceCell::new(),
+            records,
         }
     }
 
-    pub fn stamps(&self, required: [bool; 2]) -> [Option<DescriptorStamp<'_>>; 2] {
+    pub fn stamps(&self, required: [bool; 2]) -> Result<[Option<DescriptorStamp>; 2], BootFault> {
+        let pools = [self.textures, self.samplers];
+        let mut stamps = [None, None];
+        for index in 0..2 {
+            stamps[index] = pools[index]
+                .filter(|_| required[index])
+                .map(|pool| self.resources.descriptor_stamp(pool))
+                .transpose()?;
+        }
+        Ok(stamps)
+    }
+
+    pub fn identities(&self, required: [bool; 2]) -> [u64; 2] {
         let pools = [self.textures, self.samplers];
         std::array::from_fn(|index| {
             pools[index]
                 .filter(|_| required[index])
-                .map(|pool| self.resources.descriptor_stamp(pool))
+                .map_or(0, DescriptorPool::identity)
         })
     }
     pub fn image(&self, id: u32, request: ViewRequest) -> Result<Candidate, BootFault> {
@@ -97,18 +100,13 @@ impl<'a> Pools<'a> {
         if let Some(directory) = self.opaque_images.get() {
             return directory.view(id, request);
         }
-        let kind = if request == ViewRequest::Storage {
-            n::ImageKind::Storage
-        } else {
-            n::ImageKind::Sampled
-        };
         let Some(texture) =
             self.resources
-                .texture_descriptor(pool, id, kind == n::ImageKind::Storage)?
+                .texture_descriptor(pool, id, request == ViewRequest::Storage)?
         else {
             return Ok(None);
         };
-        Ok(request.adapt(checked_image(&texture, kind)?))
+        checked_image(&texture, request)
     }
 
     pub fn null_sample(
@@ -150,12 +148,15 @@ impl<'a> Pools<'a> {
         &self,
         cache: &mut Catalogues,
         witness: Option<&DescriptorWitness>,
-    ) -> Option<&Catalogue> {
-        let (pool, witness) = self.textures.zip(witness)?;
-        Some(
-            self.opaque_images
-                .get_or_init(|| cache.get(self.resources, pool, witness)),
-        )
+    ) -> Result<Option<&Catalogue>, BootFault> {
+        let Some((pool, witness)) = self.textures.zip(witness) else {
+            return Ok(None);
+        };
+        if self.opaque_images.get().is_none() {
+            let catalogue = cache.get(self.resources, pool, witness)?;
+            let _ = self.opaque_images.set(catalogue);
+        }
+        Ok(self.opaque_images.get().map(Arc::as_ref))
     }
 
     pub fn wide_sampled(
@@ -164,21 +165,20 @@ impl<'a> Pools<'a> {
         witness: Option<&DescriptorWitness>,
         request: ViewRequest,
     ) -> Result<Arc<[WideGroup]>, BootFault> {
-        let Some(catalogue) = self.catalogue(cache, witness) else {
+        let Some(catalogue) = self.catalogue(cache, witness)? else {
             return Ok(Arc::default());
         };
-        let (groups, checked) = catalogue.wide(request)?;
-        cache.record(checked);
-        Ok(groups)
+        cache.wide(catalogue, request, self.records)
     }
 
     pub fn image_ids(
         &self,
         cache: &mut Catalogues,
         witness: Option<&DescriptorWitness>,
-    ) -> Vec<u32> {
-        self.catalogue(cache, witness)
-            .map_or_else(Vec::new, Catalogue::ids)
+    ) -> Result<Vec<u32>, BootFault> {
+        Ok(self
+            .catalogue(cache, witness)?
+            .map_or_else(Vec::new, Catalogue::ids))
     }
 
     pub fn sampler(&self, id: u32) -> Result<Option<[u8; 44]>, BootFault> {
@@ -201,19 +201,26 @@ impl<'a> Pools<'a> {
 }
 
 fn checked_image(
-    texture: &TextureBinding,
-    kind: n::ImageKind,
+    texture: &DescriptorTexture,
+    request: ViewRequest,
 ) -> Result<Option<(ImageClass, CheckedView)>, BootFault> {
     if texture.descriptor_target() == 10 {
         // Texel-buffer TIC cannot name a VkImageView.
         return Ok(None);
     }
-    let usage = if kind == n::ImageKind::Storage {
+    let usage = if request == ViewRequest::Storage {
         TextureUsage::Storage
     } else {
         TextureUsage::Sampled
     };
-    let view = texture.prepare_view(usage)?;
+    let view = if request == ViewRequest::SampledArray2D {
+        let Some(view) = texture.sampled_array_view()? else {
+            return Ok(None);
+        };
+        view
+    } else {
+        texture.prepare_view(usage)?
+    };
     let info = view.info();
     use n::ImageShape as I;
     use vk::ImageViewType as V;
@@ -242,5 +249,5 @@ fn checked_image(
         format: info.format.as_raw() as u32,
         texel_swizzle: [2, 3, 4, 5],
     };
-    Ok(Some((class, CheckedView::Image(Arc::new(view)))))
+    Ok(Some((class, CheckedView::Image(view))))
 }

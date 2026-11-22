@@ -1,0 +1,159 @@
+//! Shared immutable-product caches are independent of queue issue and ordered recipe capture.
+use super::*;
+use std::sync::{
+    Mutex,
+    atomic::{AtomicU64, Ordering},
+};
+
+#[derive(Default)]
+pub(in crate::graphics::guest_shaders) struct StableCache {
+    pub native: Arc<NativeCache>,
+    compute: HashMap<[u8; 32], Vec<InstalledCompute>>,
+    installed_compute: VecDeque<([u8; 32], Arc<[BindingLayout]>)>,
+}
+
+#[derive(Default)]
+pub(in crate::graphics::guest_shaders) struct NativeCache {
+    pub directories: Mutex<super::super::descriptors::Directories>,
+    pub native_rows: NativeRows,
+    pub(super) constant_reads: constants::Counters,
+    constants: Mutex<VecDeque<([u8; 32], PhysicalSlice)>>,
+    samplers: Mutex<VecDeque<([u8; 44], Sampler)>>,
+}
+
+#[derive(Default)]
+pub(in crate::graphics::guest_shaders) struct NativeRows {
+    classified: AtomicU64,
+    lent: AtomicU64,
+    expanded: AtomicU64,
+}
+
+impl NativeRows {
+    pub fn classified(&self, rows: usize) {
+        self.classified.fetch_add(rows as u64, Ordering::Relaxed);
+    }
+    pub fn lent(&self, rows: usize) {
+        self.lent.fetch_add(rows as u64, Ordering::Relaxed);
+    }
+    pub fn expanded(&self, rows: usize) {
+        self.expanded.fetch_add(rows as u64, Ordering::Relaxed);
+    }
+    pub fn totals(&self) -> (u64, u64, u64) {
+        (
+            self.classified.load(Ordering::Relaxed),
+            self.lent.load(Ordering::Relaxed),
+            self.expanded.load(Ordering::Relaxed),
+        )
+    }
+}
+
+impl NativeCache {
+    pub fn constant(
+        &self,
+        source: &n::Source,
+        offset: usize,
+        len: usize,
+        device: &Device,
+    ) -> Result<PhysicalSlice, BootFault> {
+        cached(
+            &mut *self.constants.lock().map_err(fault)?,
+            source.identity(),
+            || {
+                let data = source
+                    .code()
+                    .get(offset..offset + len)
+                    .ok_or_else(|| fault("source constant-bank span"))?;
+                device.constant(data).map_err(fault)
+            },
+        )
+    }
+
+    pub fn sampler(&self, params: [u8; 44], device: &Device) -> Result<Sampler, BootFault> {
+        cached(&mut *self.samplers.lock().map_err(fault)?, params, || {
+            let info = sampler::native(&params, device.caps())?;
+            device.sampler(&info).map_err(fault)
+        })
+    }
+}
+
+struct InstalledCompute {
+    layout: Arc<[BindingLayout]>,
+    pipeline: Pipeline,
+    startup: bool,
+}
+
+impl StableCache {
+    pub(in crate::graphics::guest_shaders) fn compute_pipeline(
+        &mut self,
+        device: &Device,
+        artifact: &n::Artifact,
+        stage_layout: &Arc<[BindingLayout]>,
+        stage: nvn::graphics::DeviceShaderStage<'_>,
+    ) -> Result<Pipeline, BootFault> {
+        let identity = artifact.fingerprint;
+        if let Some(installed) = self.compute.get_mut(&identity).and_then(|entries| {
+            entries.iter_mut().find(|entry| {
+                Arc::ptr_eq(&entry.layout, stage_layout) || &entry.layout == stage_layout
+            })
+        }) {
+            if std::mem::take(&mut installed.startup) {
+                eprintln!(
+                    "native.startup compute PSO consumed artifact={}",
+                    super::startup::hex(identity)
+                );
+            }
+            return Ok(installed.pipeline.clone());
+        }
+        let pipeline = device
+            .compute_artifact(&stage, stage_layout, &artifact.fingerprint)
+            .map_err(fault)?;
+        self.publish_compute(identity, Arc::clone(stage_layout), pipeline.clone(), false);
+        Ok(pipeline)
+    }
+
+    pub(in crate::graphics::guest_shaders) fn publish_compute(
+        &mut self,
+        identity: [u8; 32],
+        layout: Arc<[BindingLayout]>,
+        pipeline: Pipeline,
+        startup: bool,
+    ) {
+        let entries = self.compute.entry(identity).or_default();
+        if entries.iter().any(|entry| entry.layout == layout) {
+            return;
+        }
+        entries.push(InstalledCompute {
+            layout: Arc::clone(&layout),
+            pipeline,
+            startup,
+        });
+        self.installed_compute.push_back((identity, layout));
+        if self.installed_compute.len() > CACHE_ENTRIES {
+            let (identity, layout) = self.installed_compute.pop_front().unwrap();
+            let entries = self.compute.get_mut(&identity).unwrap();
+            entries.retain(|entry| !Arc::ptr_eq(&entry.layout, &layout));
+            if entries.is_empty() {
+                self.compute.remove(&identity);
+            }
+        }
+    }
+}
+const CACHE_ENTRIES: usize = 256;
+
+fn cached<K: Eq, V: Clone>(
+    cache: &mut VecDeque<(K, V)>,
+    key: K,
+    create: impl FnOnce() -> Result<V, BootFault>,
+) -> Result<V, BootFault> {
+    let entry = if let Some(index) = cache.iter().position(|(candidate, _)| *candidate == key) {
+        cache.remove(index).unwrap()
+    } else {
+        (key, create()?)
+    };
+    let value = entry.1.clone();
+    cache.push_front(entry);
+    if cache.len() > CACHE_ENTRIES {
+        cache.pop_back();
+    }
+    Ok(value)
+}

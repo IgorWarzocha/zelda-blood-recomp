@@ -181,6 +181,7 @@ impl Device {
     pub(crate) fn enable_scene_window_trace(&mut self, extent: [u32; 2]) {
         if enabled() {
             self.window_trace.extent = Some(extent);
+            self.preparation.set_window_extent(extent);
         }
     }
 

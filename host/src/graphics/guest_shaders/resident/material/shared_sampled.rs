@@ -8,7 +8,7 @@ pub(super) fn lend(
     first: usize,
     fixed: impl Iterator<Item = u32>,
     descriptors: &mut Vec<(usize, Descriptor)>,
-    stats: &mut NativeRows,
+    stats: &NativeRows,
     device: &mut Device,
 ) -> Result<Option<SampledGroup>, BootFault> {
     let Some(catalogue) = group.elements.catalogue() else {
@@ -23,10 +23,27 @@ pub(super) fn lend(
         return Ok(None);
     }
     let binding = group.declaration.binding;
+    let _build = catalogue
+        .native
+        .get()
+        .is_none()
+        .then(|| catalogue.native_build.lock().map_err(fault))
+        .transpose()?;
     let native = if let Some(native) = catalogue.native.get() {
         for &i in &fixed {
             let row = native.get(i).expect("checked sampled catalogue ordinal");
-            let view = row.view(device).map_err(fault)?;
+            let view = match row {
+                SampledRow::Ready(view) => view.clone(),
+                SampledRow::Captured(_) => {
+                    // This shared row was admitted from the same retained
+                    // catalogue entry. Keep that original capture while its
+                    // warm view is materialised without the queue owner.
+                    let Some((CheckedView::Image(image), _)) = group.elements.get(&keys[i]) else {
+                        return Err(fault("captured sampled row lost its catalogue owner"));
+                    };
+                    image.realize_prepared(device)?
+                }
+            };
             descriptors.push((first + i, eager(binding, i, view)));
         }
         native.clone()
@@ -40,24 +57,23 @@ pub(super) fn lend(
             let row = if required.next_if_eq(&i).is_some() {
                 // Fixed or guarded alternatives establish the original eager
                 // import cut before publishing any shared readiness.
-                let view = image.realize(device)?;
+                let view = image.realize_prepared(device)?;
                 descriptors.push((first + i, eager(binding, i, view.clone())));
                 SampledRow::Ready(view)
-            } else if image.prepare_ordered_sampled(device)? {
+            } else if image.prepare_ordered_detached(device)? {
                 SampledRow::Captured(image.clone())
             } else {
-                SampledRow::Ready(image.realize(device)?)
+                SampledRow::Ready(image.realize_prepared(device)?)
             };
             rows.push(row);
         }
-        stats.classified += rows.len() as u64;
+        stats.classified(rows.len());
+        let packed = catalogue.packed_owner();
         catalogue
-            .native
-            .get_or_init(|| Arc::new(SampledRows::new(rows)))
-            .clone()
+            .publish_native(|| Arc::new(SampledRows::new(rows, packed.clone(), &packed.arrays)))
     };
-    stats.lent += (keys.len() - fixed.len()) as u64;
-    stats.expanded += fixed.len() as u64;
+    stats.lent(keys.len() - fixed.len());
+    stats.expanded(fixed.len());
     Ok(Some(
         SampledGroup::new(native, binding, first, fixed).map_err(fault)?,
     ))

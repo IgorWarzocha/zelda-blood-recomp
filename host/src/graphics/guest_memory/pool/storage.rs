@@ -2,11 +2,8 @@ use super::*;
 use std::ops::Range;
 
 impl Pool {
-    pub(super) fn change_buffers(&self) -> Result<(), BootFault> {
-        self.buffer_version
-            .try_update(Ordering::AcqRel, Ordering::Acquire, |v| v.checked_add(1))
-            .map(|_| ())
-            .map_err(|_| fault("NVN buffer incarnation exhausted"))
+    pub(super) fn change_buffers(&self, range: Range<u64>) -> Result<(), BootFault> {
+        self.buffer_queries.invalidate(range)
     }
     pub fn physical_range(&self) -> Option<Range<u64>> {
         let span = self.native.as_ref()?.slice(0, self.size).ok()?;
@@ -15,63 +12,7 @@ impl Pool {
     }
 }
 
-impl Pools {
-    pub(super) fn drop_buffer(&mut self, object: u64) -> Result<(), BootFault> {
-        if let Some(b) = self.buffers.remove(&object) {
-            if *TRACE_OWNERS {
-                eprintln!("nvn.buffer_owner retire object={object:x}");
-            }
-            let base = b.pool.address + b.offset;
-            let row = self.buffer_starts.get_mut(&base).expect("buffer index");
-            row.remove(&object);
-            if row.is_empty() {
-                self.buffer_starts.remove(&base);
-            }
-            b.pool.change_buffers()?;
-        }
-        Ok(())
-    }
-
-    fn covering_buffer(&self, pool: &Pool, ptr: u64) -> Option<(u64, &Buffer)> {
-        let largest = pool.largest_buffer.load(Ordering::Relaxed);
-        let first = pool
-            .address
-            .max(ptr.saturating_sub(largest.saturating_sub(1)));
-        self.buffer_starts
-            .range(first..=ptr)
-            .rev()
-            .find_map(|(&base, objects)| {
-                objects
-                    .iter()
-                    .filter_map(|id| self.buffers.get(id))
-                    .filter(|b| b.pool.serial == pool.serial && ptr - base < b.size)
-                    .map(|b| (base, b))
-                    .min_by_key(|r| r.1.size)
-            })
-    }
-    pub(in crate::graphics::guest_memory) fn buffer_owner(
-        &self,
-        p: &Pool,
-        ptr: u64,
-    ) -> Option<(u64, u64)> {
-        self.covering_buffer(p, ptr).map(|(base, b)| (base, b.size))
-    }
-    pub(in crate::graphics::guest_memory) fn live_buffer(
-        &self,
-        at: u64,
-        size: u64,
-    ) -> Option<(std::sync::Weak<Pool>, std::sync::Weak<()>)> {
-        let p = self.find(at, size)?;
-        let (base, b) = self.covering_buffer(p, at)?;
-        (size <= b.size - (at - base)).then(|| (Arc::downgrade(p), Arc::downgrade(&b.incarnation)))
-    }
-    pub fn guest_physical(&self, range: Range<u64>) -> bool {
-        self.physical_ranges
-            .range(..=range.start)
-            .next_back()
-            .is_some_and(|(_, &end)| range.end <= end)
-    }
-
+impl Index {
     /// Keep mapped physical pieces. An incomplete or non-affine
     /// texture can still collide with a raw consumer of any of these bytes.
     pub fn device_backings(&self, pool: &Arc<Pool>, start: u64, size: u64) -> Vec<StorageSpan> {
@@ -175,10 +116,6 @@ impl Pools {
         }
         Ok(spans)
     }
-    pub fn descriptor_map_revision(&self) -> u64 {
-        self.descriptor_map.number()
-    }
-
     pub fn descriptor_spans(
         &self,
         pool: &Pool,
@@ -256,5 +193,11 @@ impl Pools {
         } else {
             Ok((p.serial, address - p.address))
         }
+    }
+}
+
+impl Pools {
+    pub fn descriptor_map_revision(&self) -> u64 {
+        self.descriptor_map.number()
     }
 }

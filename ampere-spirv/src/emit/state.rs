@@ -36,7 +36,9 @@ impl Gen {
         let index0 = zero;
         let length = module.constant(uint_ty, 4096);
         let native = specialization
-            .map(|spec| native::State::declare(module, guest, insts, spec, uint_ty))
+            .map(|spec| {
+                native::State::declare(module, guest, insts, &prepared.analysis, spec, uint_ty)
+            })
             .transpose()?;
         let (cbuf, memory, local) = if native.is_some() {
             (0, 0, 0)

@@ -32,9 +32,21 @@ pub(super) fn declare(module: &mut Module, uint: u32, uint64: u32, cached: bool)
 }
 
 impl Gen {
-    pub(super) fn native_outlined_span(&mut self, guest: u32, bytes: u32, access: u32) -> u32 {
+    pub(super) fn native_outlined_span(
+        &mut self,
+        guest: u32,
+        bytes: u32,
+        access: u32,
+        hinted: bool,
+    ) -> u32 {
         let n = self.native.as_ref().unwrap();
-        let (lookup, ty) = (n.outlined_spans.unwrap(), n.uint64);
+        let lookup = if hinted {
+            n.hinted_spans
+        } else {
+            n.outlined_spans
+        }
+        .unwrap();
+        let ty = n.uint64;
         let directory = self.native_root64(ROOT_MEMORY_WORD);
         let count = self.native_root32(1);
         let bytes = self.uconst(bytes);
@@ -57,10 +69,14 @@ impl Gen {
         let Some(n) = self.native.as_ref() else {
             return;
         };
-        let Some(lookup) = n.outlined_spans else {
-            return;
-        };
-        let ty = n.uint64;
+        let lookups = [n.outlined_spans, n.hinted_spans];
+        for lookup in lookups.into_iter().flatten() {
+            self.native_span_lookup_emit(lookup);
+        }
+    }
+
+    fn native_span_lookup_emit(&mut self, lookup: Lookup) {
+        let ty = self.native.as_ref().unwrap().uint64;
         let ptr64 = self.module.type_pointer(7, ty);
         // DontInline is consumed by SPIRV-Tools' exhaustive entry-point inliner.
         self.module

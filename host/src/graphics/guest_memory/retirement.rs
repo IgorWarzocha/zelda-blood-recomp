@@ -84,6 +84,31 @@ impl nvn::ResourceQuery for PoolUse<'_> {
 }
 
 impl Resources {
+    /// Only an admitted metadata reader may retain this empty-set proof.
+    pub(in crate::graphics) fn has_closing_pools(&self) -> bool {
+        !self.pools.closing.is_empty()
+    }
+
+    /// Revoke caches at the original storage transition, not on every replay.
+    /// The native owner indexes contain only weak plan links, never List owners.
+    pub(super) fn retire_launch_plans(&self, pool: &Pool) -> Result<(), BootFault> {
+        let surfaces = {
+            let query = self.pool_use(pool)?;
+            query
+                .images
+                .owners
+                .values()
+                .filter(|owner| query.same_backing(&owner.pool, owner.storage, owner.layout.size))
+                .filter_map(|owner| owner.surface.upgrade())
+                .collect::<Vec<_>>()
+        };
+        pool.retire_launch_plans();
+        for surface in surfaces {
+            surface.retire_launch_plans();
+        }
+        Ok(())
+    }
+
     fn pool_use<'a>(&'a self, pool: &'a Pool) -> Result<PoolUse<'a>, BootFault> {
         Ok(PoolUse {
             pool,

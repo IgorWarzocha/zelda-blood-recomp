@@ -38,6 +38,10 @@ static STATE: Mutex<State> = Mutex::new(State {
 });
 static CHANGED: Condvar = Condvar::new();
 
+// Smallest address-space budget offered to an isolated child. This is an
+// admission policy floor, not proof that the compiler or fallback will fit.
+const ISOLATED_FLOOR: u64 = 256 << 20;
+
 fn changed(state: &mut State) {
     state.generation = state.generation.wrapping_add(1);
     CHANGED.notify_all();
@@ -103,7 +107,7 @@ impl DriverAdmission {
 impl CompilationPermit {
     pub fn acquire(estimate: u64, exclusive: bool, cancel: &AtomicBool) -> io::Result<Self> {
         Self::admit(
-            estimate, exclusive, false, true, cancel, &mut false, None, None, &mut None,
+            estimate, exclusive, None, true, cancel, &mut false, None, None, &mut None,
         )
         .and_then(DriverAdmission::into_permit)
     }
@@ -167,7 +171,15 @@ impl CompilationPermit {
         cancel: &AtomicBool,
     ) -> io::Result<Self> {
         Self::admit(
-            estimate, exclusive, true, true, cancel, &mut false, None, None, &mut None,
+            estimate,
+            exclusive,
+            Some(ISOLATED_FLOOR.min(estimate)),
+            true,
+            cancel,
+            &mut false,
+            None,
+            None,
+            &mut None,
         )
         .and_then(DriverAdmission::into_permit)
     }
@@ -176,7 +188,15 @@ impl CompilationPermit {
     /// memory held by its own unsubmitted replay prefix.
     pub fn try_acquire_isolated(estimate: u64, cancel: &AtomicBool) -> io::Result<Self> {
         Self::admit(
-            estimate, false, true, false, cancel, &mut false, None, None, &mut None,
+            estimate,
+            false,
+            Some(ISOLATED_FLOOR.min(estimate)),
+            false,
+            cancel,
+            &mut false,
+            None,
+            None,
+            &mut None,
         )
         .and_then(DriverAdmission::into_permit)
     }
@@ -184,7 +204,7 @@ impl CompilationPermit {
     fn admit(
         estimate: u64,
         exclusive: bool,
-        bounded: bool,
+        floor: Option<u64>,
         wait: bool,
         cancel: &AtomicBool,
         file_reclaimed: &mut bool,
@@ -215,13 +235,21 @@ impl CompilationPermit {
             let headroom = available
                 .saturating_sub(reserve)
                 .saturating_sub(state.reserved);
+            let drain = ticket.is_some() && driver_work.is_none();
+            let minimum = floor.unwrap_or(estimate);
+            let reclaim_target = if drain { minimum } else { estimate };
             let allocation_limited = driver_work.map_or_else(
-                || state.drivers.priority(),
+                || {
+                    ticket.map_or_else(
+                        || state.drivers.priority(),
+                        |ticket| !state.drivers.is_oldest(ticket),
+                    )
+                },
                 |work| !state.drivers.eligible(work, headroom, ticket),
             );
             let ordered = !allocation_limited
                 && !state.exclusive
-                && if exclusive {
+                && if exclusive || drain {
                     state.active == 0
                 } else {
                     state.exclusive_waiters == 0
@@ -232,17 +260,20 @@ impl CompilationPermit {
                 .map_or(total, |limit| total.min(limit));
             let terminal = if cancelled {
                 Some((io::ErrorKind::Interrupted, "compiler admission cancelled"))
-            } else if estimate == 0 {
-                Some((io::ErrorKind::InvalidInput, "zero compiler memory request"))
+            } else if minimum == 0 || minimum > estimate {
+                Some((
+                    io::ErrorKind::InvalidInput,
+                    "invalid compiler memory request",
+                ))
             } else if pressure.is_none() || total == 0 {
                 Some((
                     io::ErrorKind::Unsupported,
                     "compiler memory observation unavailable",
                 ))
-            } else if !bounded && estimate > capacity.saturating_sub(reserve) {
+            } else if minimum > capacity.saturating_sub(reserve) {
                 Some((
                     io::ErrorKind::InvalidInput,
-                    "compiler request exceeds physical admission capacity",
+                    "compiler minimum exceeds physical admission capacity",
                 ))
             } else {
                 None
@@ -255,13 +286,13 @@ impl CompilationPermit {
                 return Err(io::Error::new(
                     kind,
                     format!(
-                        "{reason}: available={available} capacity={capacity} reserve={reserve} reserved={} requested={estimate} active={}",
+                        "{reason}: available={available} capacity={capacity} reserve={reserve} reserved={} preferred={estimate} minimum={minimum} active={}",
                         state.reserved, state.active
                     ),
                 ));
             }
             if !cancelled
-                && headroom < estimate
+                && headroom < reclaim_target
                 && !state.heap_probe_active
                 && state
                     .last_heap_probe
@@ -307,7 +338,7 @@ impl CompilationPermit {
                 && pressure.is_some()
                 && ordered
                 && state.active == 0
-                && headroom < estimate
+                && headroom < reclaim_target
                 && !*file_reclaimed
             {
                 // Each consumer gets one measured reclaim attempt. A previous
@@ -315,19 +346,23 @@ impl CompilationPermit {
                 *file_reclaimed = true;
                 let required = reserve
                     .saturating_add(state.reserved)
-                    .saturating_add(estimate);
+                    .saturating_add(reclaim_target);
                 if super::cgroup::reclaim_file_headroom(required) {
                     continue;
                 }
             }
-            let limited_probe = bounded && state.active == 0 && headroom >= 256 * 1024 * 1024;
+            let limited_probe = floor.is_some() && state.active == 0 && headroom >= minimum;
             if pressure.is_some()
                 && !cancelled
                 && ordered
                 && (headroom >= estimate || limited_probe)
             {
-                let isolated = exclusive || headroom < estimate;
-                let bytes = if isolated { headroom } else { estimate };
+                let isolated = exclusive || drain || headroom < estimate;
+                let bytes = if isolated {
+                    headroom.min(estimate)
+                } else {
+                    estimate
+                };
                 if exclusive {
                     state.exclusive_waiters -= 1;
                 }
@@ -336,6 +371,11 @@ impl CompilationPermit {
                 }
                 state.active += 1;
                 state.reserved += bytes;
+                if drain {
+                    eprintln!(
+                        "compiler.memory isolated retry admitted preferred={estimate} minimum={minimum} granted={bytes} available={available} reserve={reserve} capacity={capacity}; exclusive bounded child, no capacity increase"
+                    );
+                }
                 let driver =
                     driver_work.map(|work| state.drivers.admit(work, pressure, bytes, headroom));
                 changed(&mut state);

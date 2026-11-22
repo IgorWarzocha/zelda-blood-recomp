@@ -10,7 +10,10 @@ import subprocess
 import threading
 import time
 
-from profile_recording import Pressure, Recording, export_recordings
+from profile_recording import Pressure, Recording, decoder_configuration, export_recordings
+
+
+LOAD_EDGE_SLACK_SECONDS = 2
 
 
 def load_edge(run, pid):
@@ -91,6 +94,10 @@ def main():
                         help="with --whole-run: omit scheduler events; retain CPU stacks, pressure and frame timeline")
     parser.add_argument("--perf-unprivileged", action="store_true",
                         help="sample this user's host with cpu-clock:u without sudo; excludes scheduler/futex events")
+    parser.add_argument("--perf-decoder", default="perf", metavar="BINARY",
+                        help="offline perf script binary; recording still uses system perf")
+    parser.add_argument("--perf-unwind-style", choices=("libdw", "libunwind"),
+                        help="require this compiled-in decoder backend (default: prefer libunwind)")
     parser.add_argument("--perf-stack-bytes", type=int, metavar="BYTES",
                         help="CPU DWARF stack bytes: 4096..65528, multiple of 8 (default: 4096, or 16384 with --wait-evidence)")
     parser.add_argument("--record-window", action="store_true",
@@ -129,6 +136,10 @@ def main():
         parser.error("--perf-stack-bytes must be 4096..65528 and a multiple of 8")
     if args.record_window and (not args.whole_run or args.record_seconds <= 0):
         parser.error("--record-window requires --whole-run and positive --record-seconds")
+    try:
+        decoder = decoder_configuration(args.perf_decoder, args.perf_unwind_style)
+    except (OSError, ValueError, subprocess.SubprocessError) as error:
+        parser.error(str(error))
     runner = None
     if args.launch:
         if args.run or args.pid:
@@ -164,6 +175,7 @@ def main():
     if (proc_root / "exe").resolve().name != "host":
         parser.error("PID is not the game host")
     if load_mode:
+        process_start_ticks = int((proc_root / "stat").read_text().rsplit(")", 1)[1].split()[19])
         with (proc_root / "exe").open("rb") as executable:
             host_sha256 = hashlib.file_digest(executable, "sha256").hexdigest()
         if host_sha256 != manifest["executable"]["sha256"]:
@@ -181,13 +193,17 @@ def main():
                     status="starting", timing_acceptance=False,
                     after_present_seconds=args.after_present, whole_run=args.whole_run,
                     cpu_only=args.cpu_only, perf_unprivileged=args.perf_unprivileged,
-                    perf_stack_bytes=stack)
+                    perf_stack_bytes=stack, decoder=decoder)
+    from profile_maps import snapshot_host
+    evidence["host_snapshot"] = snapshot_host(proc_root, output, manifest["executable"]["sha256"])
     duration = int(whole_at_load) if whole_at_load else 4
     if load_mode:
         duration = args.sample_seconds or (min(120, int(whole_at_load) + 8)
                                            if whole_at_load else duration)
         evidence.update(host_sha256=host_sha256, after_load_seconds=args.after_load,
-                        sample_seconds=duration)
+                        sample_seconds=duration, process_start_ticks=process_start_ticks,
+                        attachment_policy="sampling-edge",
+                        sampling_scope="host threads and children forked after attachment")
 
     def save():
         metadata.write_text(json.dumps(evidence, indent=2) + "\n")
@@ -217,8 +233,9 @@ def main():
     pressure = Pressure(args.pid, output / "cpu-pressure.jsonl") if args.wait_evidence or args.whole_run else None
     video = None
     try:
-        for recording in recordings:
-            recording.start()
+        if not load_mode:
+            for recording in recordings:
+                recording.start()
         if args.whole_run:
             pressure.start()
             for recording in reversed(recordings):
@@ -231,7 +248,7 @@ def main():
         if load_mode:
             deadline += float(manifest["input_delay"]) + 30
         while ready_at is None or time.monotonic() < ready_at:
-            if any(r.process.poll() is not None for r in recordings) or not proc_root.exists() or (run / "result.json").exists():
+            if any(r.process is not None and r.process.poll() is not None for r in recordings) or not proc_root.exists() or (run / "result.json").exists():
                 raise RuntimeError("game/perf ended before trigger")
             if ready_at is None and time.monotonic() >= deadline:
                 raise TimeoutError("configured capture edge did not arrive within the owned run budget")
@@ -239,7 +256,7 @@ def main():
                 if load_mode:
                     if (edge := load_edge(run, args.pid)) is not None:
                         ready_at = edge / 1e9 + args.after_load
-                        if time.monotonic() - ready_at > 2:
+                        if time.monotonic() - ready_at > LOAD_EDGE_SLACK_SECONDS:
                             raise RuntimeError("missed the requested Load window; refusing a late arm")
                         evidence["load_ns"] = edge
                         save()
@@ -248,14 +265,36 @@ def main():
                     if checkpoints.exists() and '"stage": "first-guest-present"' in checkpoints.read_text():
                         ready_at = time.monotonic() + args.after_present
             time.sleep(0.05)
+        attach_deadline = ready_at + LOAD_EDGE_SLACK_SECONDS if load_mode else None
+        if load_mode:
+            # Synthesize existing tasks/maps at the measured phase. The normal
+            # ping and enable acknowledgements still precede the causal trigger.
+            current_start = int((proc_root / "stat").read_text().rsplit(")", 1)[1].split()[19])
+            if current_start != process_start_ticks:
+                raise RuntimeError("host incarnation changed before sampling attachment")
+            evidence["attach_begin_ns"] = time.monotonic_ns()
+            evidence["attach_deadline_ns"] = round(attach_deadline * 1e9)
+            for recording in recordings:
+                recording.start(deadline=attach_deadline)
+            evidence["attach_ready_ns"] = time.monotonic_ns()
+            save()
+        # Keep the independent loaded-owner receipt for exact direct-IP
+        # attribution even when the selected DWARF unwinder cannot recover callers.
+        from profile_maps import capture as capture_maps
+        evidence["maps_at_trigger"] = capture_maps(args.pid, output)
+        save()
+        if load_mode and evidence["maps_at_trigger"]["status"] != "captured":
+            raise RuntimeError("live map receipt unavailable at the requested Load window")
         if pressure and not args.whole_run:
             pressure.start()
         # Enable scheduler and wait evidence before CPU sampling and the trigger.
         if not args.whole_run:
             for recording in reversed(recordings):
-                recording.control("enable")
+                recording.control("enable", deadline=attach_deadline)
         if not load_mode:
             time.sleep(0.1)
+        if load_mode and time.monotonic() >= attach_deadline:
+            raise RuntimeError("profiler missed the requested Load window before trigger")
         trigger.touch(exist_ok=False)
         evidence.update(trigger_ns=time.monotonic_ns(), status="triggered")
         save()
@@ -265,7 +304,7 @@ def main():
                     evidence["window_recording"] = video.close()
                     video = None
                     save()
-                if any(r.process.poll() is not None for r in recordings):
+                if any(r.process is not None and r.process.poll() is not None for r in recordings):
                     evidence["profiler_ended_before_result"] = True
                     break
                 time.sleep(0.1)
@@ -274,7 +313,7 @@ def main():
             while (remaining := sample_end - time.monotonic()) > 0:
                 if not proc_root.exists() or (run / "result.json").exists():
                     raise RuntimeError("owned game exited during Load sampling")
-                if any(r.process.poll() is not None for r in recordings):
+                if any(r.process is not None and r.process.poll() is not None for r in recordings):
                     raise RuntimeError("profiler exited during Load sampling")
                 time.sleep(min(0.1, remaining))
         else:
@@ -305,7 +344,7 @@ def main():
                         recording.close()
                 finally:
                     save()
-                    export_recordings(recordings)
+                    export_recordings(recordings, decoder)
     print(metadata, flush=True)
     if runner is not None:
         raise SystemExit(runner.wait())

@@ -72,6 +72,29 @@ static int checkpoint_due(Cpu *cpu, uint64_t *start) {
     return *start >= cg_frame->checkpoint_after_ns;
 }
 
+// A successful provider reads only the original live scheduler capability.
+// It cannot enter Rust callbacks, guest code or the scheduler. Keep the guest
+// FP environment installed; every declined service takes the full old path.
+int cg_try_service(Cpu *cpu, uint32_t imm) {
+    CgLeaseService service = cg_frame->lease_service;
+    if (!service || (imm != 0x0b && imm != 0x10)) return 0;
+    cg_stop_check(cpu);
+    if (cg_frame->native_leaf_clock_failed) return 0;
+    struct timespec now;
+    if (clock_gettime(CLOCK_MONOTONIC, &now)) return 0;
+    uint64_t start = (uint64_t)now.tv_sec * UINT64_C(1000000000) + now.tv_nsec;
+    CgServiceLease receipt = service(cg_frame->call->context, imm, cpu->x[0], cpu->pc);
+    if (!receipt.remaining_ns) return 0;
+    if (receipt.remaining_ns > 250000)
+        cg_fault(cpu, "invalid cooperative service grant");
+    cpu->x[0] = receipt.value;
+    ++cg_frame->counters.svc;
+    // The earlier C timestamp makes this no later than the provider's live
+    // horizon. Returning from the probe cannot manufacture additional time.
+    cg_frame->checkpoint_after_ns = start + receipt.remaining_ns;
+    return 1;
+}
+
 void cg_checkpoint(Cpu *cpu) {
     uint64_t start;
     if (!checkpoint_due(cpu, &start)) return;
@@ -96,6 +119,29 @@ static uint32_t prepare_host_call(CgDispatch *dispatch) {
 int cg_checkpoint_host_call(Cpu *cpu, uint64_t address) {
     uint64_t start;
     if (!checkpoint_due(cpu, &start)) {
+        CgRecorderService service = cg_frame->recorder_service;
+        CgRecorderReceipt recorded = service ?
+            service(cg_frame->call->context, cpu, address) : (CgRecorderReceipt){0};
+        if (recorded.result) {
+            if (recorded.result > 2 || recorded.reserved || recorded.remaining_ns > 250000)
+                cg_fault(cpu, "invalid recorder service result");
+            ++cg_frame->counters.host_calls;
+            if (recorded.result == 2 || !recorded.remaining_ns) {
+                // The setter already completed. Only the original post-call
+                // rendezvous remains; dispatching the SDK call would replay it.
+                ++cg_frame->counters.actual;
+                cg_frame->checkpoint_after_ns = 0;
+                uint64_t remaining = cg_callback(cpu, 11, 0, 0);
+                if (remaining > 250000)
+                    cg_fault(cpu, "invalid cooperative recorder grant");
+                cg_frame->checkpoint_after_ns = start + remaining;
+            } else {
+                uint64_t end = start + recorded.remaining_ns;
+                if (end < cg_frame->checkpoint_after_ns)
+                    cg_frame->checkpoint_after_ns = end;
+            }
+            return 1;
+        }
         cg_callback(cpu, 1, address, 0);
         return 1;
     }

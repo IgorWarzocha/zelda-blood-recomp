@@ -1,0 +1,279 @@
+{
+  "result": "Required NVN guest event isolated; removed redundant submitter re-polls. Recording width now follows the run's CPU budget; no 60 FPS acceptance.",
+  "runs": {
+    "four_recorders": {
+      "capture": "20261121T122314.649455Z-performance",
+      "host_revision": "216cd548c8dcfdae6ebc17bb1b66bc24969c4f1f",
+      "executable_sha256": "c18990324c1ca9ed79901ac3f15e326e90d103e508bfa891747acfe1ff575049",
+      "guest_sha256": "9c487c2046a98c8409d74f05bba6da5051113d24b9fb03f4b167366f6c46de37",
+      "compiler_id": "4c6845f2ebcb7d279d9c0a24c515f778d568571f875e3537a1c9655433fab560",
+      "selected_workers": 4,
+      "scene_capture": "window-176",
+      "scene_observed": "Kokiri Forest Talk route; Link and NPC, dense canopy and ground cover.",
+      "display_intervals": 17,
+      "display_fps": 1.092,
+      "frame_ms": {
+        "count": 17,
+        "p50": 898.839,
+        "p95": 1049.839,
+        "max": 1049.839
+      },
+      "clean_trace": "# capture_end frames=17 dropped=0 missing_gpu_results=0 collection_cap_reached=true",
+      "issue_returns": 7267,
+      "longest_issue_gap_ms": 292.537,
+      "long_preparation_spans_ms": {
+        "count": 17,
+        "p50": 272.248,
+        "p95": 292.356,
+        "max": 292.356
+      },
+      "first_prefix_accepted_ms": {
+        "count": 17,
+        "p50": 0.004,
+        "p95": 0.046,
+        "max": 0.046
+      },
+      "caller_guest_word_blocks": 3112,
+      "readiness_events": {},
+      "combined_recording_workers_cpu_s": 2.904,
+      "launch_profile": "FSR Quality, native NVN with no legacy fallback, private 75 Hz hardware WSI",
+      "guest_word_head": {
+        "long_submissions": 17,
+        "first_head_guest_word": 17,
+        "head_polls_per_long_submit": {
+          "min": 154,
+          "median": 161,
+          "max": 162
+        },
+        "long_submissions_with_no_nvn_submit": 17
+      }
+    },
+    "eight_recorders": {
+      "capture": "20261121T122645.683698Z-performance",
+      "host_revision": "216cd548c8dcfdae6ebc17bb1b66bc24969c4f1f",
+      "executable_sha256": "c18990324c1ca9ed79901ac3f15e326e90d103e508bfa891747acfe1ff575049",
+      "guest_sha256": "9c487c2046a98c8409d74f05bba6da5051113d24b9fb03f4b167366f6c46de37",
+      "compiler_id": "4c6845f2ebcb7d279d9c0a24c515f778d568571f875e3537a1c9655433fab560",
+      "selected_workers": 8,
+      "scene_capture": "window-176",
+      "scene_observed": "Kokiri Forest Talk route; Link and NPC, dense canopy and ground cover.",
+      "display_intervals": 17,
+      "display_fps": 1.0987,
+      "frame_ms": {
+        "count": 17,
+        "p50": 908.76,
+        "p95": 1036.315,
+        "max": 1036.315
+      },
+      "clean_trace": "# capture_end frames=17 dropped=0 missing_gpu_results=0 collection_cap_reached=true",
+      "issue_returns": 7167,
+      "longest_issue_gap_ms": 294.765,
+      "long_preparation_spans_ms": {
+        "count": 17,
+        "p50": 273.461,
+        "p95": 294.558,
+        "max": 294.558
+      },
+      "first_prefix_accepted_ms": {
+        "count": 17,
+        "p50": 0.004,
+        "p95": 0.061,
+        "max": 0.061
+      },
+      "caller_guest_word_blocks": 3110,
+      "readiness_events": {},
+      "combined_recording_workers_cpu_s": 2.822,
+      "launch_profile": "FSR Quality, native NVN with no legacy fallback, private 75 Hz hardware WSI",
+      "guest_word_head": {
+        "long_submissions": 17,
+        "first_head_guest_word": 17,
+        "head_polls_per_long_submit": {
+          "min": 155,
+          "median": 161,
+          "max": 162
+        },
+        "long_submissions_with_no_nvn_submit": 16
+      }
+    },
+    "worker_owned_wait_at_four": {
+      "capture": "20261121T123056.703826Z-performance",
+      "host_revision": "ce9e7372b1b6716d23a92a0fac0c1438953c450a",
+      "executable_sha256": "cbe058f3b3b191003aeaa932295fe67a82e257854e9d8097ae5edbb35cc33bbb",
+      "guest_sha256": "9c487c2046a98c8409d74f05bba6da5051113d24b9fb03f4b167366f6c46de37",
+      "compiler_id": "4c6845f2ebcb7d279d9c0a24c515f778d568571f875e3537a1c9655433fab560",
+      "selected_workers": 4,
+      "scene_capture": "window-179",
+      "scene_observed": "Kokiri Forest Talk route; Link and NPC, dense canopy and ground cover.",
+      "display_intervals": 17,
+      "display_fps": 1.0696,
+      "frame_ms": {
+        "count": 17,
+        "p50": 921.726,
+        "p95": 1012.62,
+        "max": 1012.62
+      },
+      "clean_trace": "# capture_end frames=17 dropped=0 missing_gpu_results=0 collection_cap_reached=true",
+      "issue_returns": 7466,
+      "longest_issue_gap_ms": 318.567,
+      "long_preparation_spans_ms": {
+        "count": 17,
+        "p50": 282.57,
+        "p95": 318.359,
+        "max": 318.359
+      },
+      "first_prefix_accepted_ms": {
+        "count": 17,
+        "p50": 0.02,
+        "p95": 0.055,
+        "max": 0.055
+      },
+      "caller_guest_word_blocks": 72,
+      "readiness_events": {
+        "nvn_graphics_pso": 3
+      },
+      "combined_recording_workers_cpu_s": 2.948,
+      "launch_profile": "FSR Quality, native NVN with no legacy fallback, private 75 Hz hardware WSI",
+      "build": {
+        "jobs": 12,
+        "elapsed_s": 45.15,
+        "exit_code": 0,
+        "tracked_source_unchanged": true
+      },
+      "worker_owned_event": {
+        "logical_fragments": 2992,
+        "caller_polls_skipped": 2884,
+        "tail_search_work_items": 2992,
+        "long_submissions_with_joined_cpu_signal": 17,
+        "all_long_submissions_in_windows": 17,
+        "max_failed_caller_word_reads_per_joined_submission": 1,
+        "detached_end_to_cpu_signal_ms": {
+          "min": 3.191,
+          "median": 7.573,
+          "max": 10.268
+        },
+        "cpu_signal_to_first_true_worker_read_us": {
+          "min": 3.2,
+          "median": 7.51,
+          "max": 47.82
+        },
+        "same_thread_signals": 0,
+        "example": {
+          "first_head_wait_found": true,
+          "preparation_ms": 256.004,
+          "first_prefix_accepted_ms": 0.01456,
+          "skipped_head_polls": 149,
+          "failed_guest_atomic_reads_during_prepare": 250,
+          "failed_caller_atomic_reads_during_prepare": 1,
+          "failed_worker_atomic_reads_during_prepare": 249,
+          "source_signal": {
+            "type": "cpu-signal",
+            "after_preparation_end_ms": 10.083658,
+            "same_host_thread": false
+          },
+          "first_ready_after_preparation_end_ms": 10.100528,
+          "signal_to_first_ready_ms": 0.01687,
+          "first_next_queue_submit_after_end_ms": 0.127063
+        }
+      }
+    },
+    "worker_owned_wait_at_budget_width": {
+      "capture": "20261121T123534.257628Z-performance",
+      "host_revision": "b767bee1378ee3a392918568c5f8869ccecb5fba",
+      "executable_sha256": "4baaadc885b84d0c1130ead89975dec11b00de954d6e31910cea0b51d7b1d24e",
+      "guest_sha256": "9c487c2046a98c8409d74f05bba6da5051113d24b9fb03f4b167366f6c46de37",
+      "compiler_id": "4c6845f2ebcb7d279d9c0a24c515f778d568571f875e3537a1c9655433fab560",
+      "selected_workers": 12,
+      "scene_capture": "window-179",
+      "scene_observed": "Kokiri Forest Talk route; Link and NPC, dense canopy and ground cover.",
+      "display_intervals": 17,
+      "display_fps": 1.0971,
+      "frame_ms": {
+        "count": 17,
+        "p50": 914.537,
+        "p95": 953.977,
+        "max": 953.977
+      },
+      "clean_trace": "# capture_end frames=17 dropped=0 missing_gpu_results=0 collection_cap_reached=true",
+      "issue_returns": 7241,
+      "longest_issue_gap_ms": 300.466,
+      "long_preparation_spans_ms": {
+        "count": 17,
+        "p50": 280.045,
+        "p95": 300.278,
+        "max": 300.278
+      },
+      "first_prefix_accepted_ms": {
+        "count": 17,
+        "p50": 0.021,
+        "p95": 0.054,
+        "max": 0.054
+      },
+      "caller_guest_word_blocks": 72,
+      "readiness_events": {
+        "nvn_graphics_pso": 1
+      },
+      "combined_recording_workers_cpu_s": 2.811,
+      "launch_profile": "FSR Quality, native NVN with no legacy fallback, private 75 Hz hardware WSI",
+      "build": {
+        "jobs": 12,
+        "elapsed_s": 39.5,
+        "exit_code": 0,
+        "tracked_source_unchanged": true
+      },
+      "worker_owned_event": {
+        "logical_fragments": 3128,
+        "caller_polls_skipped": 3020,
+        "tail_search_work_items": 3128,
+        "long_submissions_with_joined_cpu_signal": 17,
+        "all_long_submissions_in_windows": 17,
+        "max_failed_caller_word_reads_per_joined_submission": 1,
+        "detached_end_to_cpu_signal_ms": {
+          "min": 2.199,
+          "median": 4.755,
+          "max": 11.46
+        },
+        "cpu_signal_to_first_true_worker_read_us": {
+          "min": 3.03,
+          "median": 5.14,
+          "max": 21.65
+        },
+        "same_thread_signals": 0,
+        "example": {
+          "first_head_wait_found": true,
+          "preparation_ms": 280.045,
+          "first_prefix_accepted_ms": 0.02191,
+          "skipped_head_polls": 156,
+          "failed_guest_atomic_reads_during_prepare": 274,
+          "failed_caller_atomic_reads_during_prepare": 1,
+          "failed_worker_atomic_reads_during_prepare": 273,
+          "source_signal": {
+            "type": "cpu-signal",
+            "after_preparation_end_ms": 8.503052,
+            "same_host_thread": false
+          },
+          "first_ready_after_preparation_end_ms": 8.524702,
+          "signal_to_first_ready_ms": 0.02165,
+          "first_next_queue_submit_after_end_ms": 0.143222
+        }
+      }
+    }
+  },
+  "producer_next_lead": {
+    "boundary": "Correlated only; mapped-flush spans begin after SDK admission, so the time at which the caller entered or first tried the metadata lease is not visible.",
+    "frames_with_first_traced_mapped_flush_after_preparation_before_signal": 10,
+    "joined_long_preparations": 17,
+    "flush_entry_delay_since_preparation_end_ms": {
+      "min": 0.034,
+      "median": 0.136,
+      "max": 0.361
+    },
+    "next_test": "Measure exact SDK entry and metadata admission wait on the CPU signal producer; consider narrowing the preparation lease only for mutation that carries disjoint live inputs or which is proven not to mutate retained facts."
+  },
+  "comparison_boundary": "Same prepared original guest binary, warm native compiler/cache, Kokiri Talk scene and FSR settings. Cold startup and physical scanout are not compared. Window counts are WSI presents; separate raw traces are private.",
+  "interpretation": [
+    "The first prefix in the recurring roughly 290 ms hole is accepted in microseconds; the exact first head is a real guest event wait before any render program, not shortage of recorders or a late first fragment.",
+    "The game CPU signals the awaited word on a different thread shortly after realization. The worker observes it in microseconds. The guest ordering is preserved; accepting later fragments cannot satisfy this head and does not need to re-poll it.",
+    "Four to eight balanced the same work over more lanes, with no meaningful forest cadence or queue-gap improvement and no recording/data readiness parks. Budget-sized width is not claimed as a performance win for this workload.",
+    "The next throughput hypothesis is why the guest event producer signals only after realization, not a slower event notification. Trace the producer's preceding guest synchronization and submit return before designing an earlier detached admission/return boundary. Do not bypass the event."
+  ]
+}

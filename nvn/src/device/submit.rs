@@ -1,0 +1,110 @@
+//! Accept retained programs and their deferred query reductions in queue order.
+use super::*;
+
+impl Device {
+    /// Accept one or more native programs in one driver call. No guest opcode dispatch.
+    pub fn submit(&mut self, lists: &[Program]) -> Result<Submission, Error> {
+        if lists.is_empty() {
+            return Err(Error::Invalid("empty submission"));
+        }
+        self.timeline.check_alive()?;
+        let mut shaders = false;
+        let mut timestamps = false;
+        let mut scene = false;
+        self.ctx.preflight_memory(0)?;
+        for p in lists {
+            if !Arc::ptr_eq(&p.0.ctx, &self.ctx) {
+                return Err(Error::WrongDevice);
+            }
+            p.0.validate(&self.maps)?;
+            if !p.0.uploads_ready()? {
+                return Err(Error::Invalid("issuing uninitialized native shader data"));
+            }
+            let encoding = p.0.encoding()?;
+            shaders |= encoding.has_shaders;
+            timestamps |= encoding.has_timestamps();
+            scene |= encoding.has_scene();
+        }
+        let init = if self.new_images.is_empty() {
+            None
+        } else {
+            Some(self.compile(|r| {
+                r.ops.extend(
+                    self.new_images
+                        .iter()
+                        .filter_map(std::sync::Weak::upgrade)
+                        .map(|img| crate::commands::Op::InitializeImage(crate::Surface(img))),
+                );
+                Ok(())
+            })?)
+        };
+        let mut cuts = self.window_trace.prepare_cuts(self, lists);
+        let ordered = cuts.interleave(lists);
+        let samples = self
+            .samples
+            .prepare(self, init.iter().chain(ordered.iter()))?;
+        let mut buffers = Vec::with_capacity(
+            samples.programs.len() + usize::from(shaders) + usize::from(timestamps),
+        );
+        buffers.extend(samples.programs.iter().map(|p| {
+            vk::CommandBufferSubmitInfo::default().command_buffer(p.0.encoding().unwrap().cmd)
+        }));
+        let probe = if self.probe.generation.is_some() {
+            self.probe.begin(
+                &self.ctx,
+                &samples.programs,
+                self.submitted.saturating_add(1),
+            )?
+        } else {
+            None
+        };
+        if let Some(sample) = &probe {
+            sample.interleave(&mut buffers);
+        }
+        if scene {
+            for program in lists {
+                program.0.encoding()?.claim_scene()?;
+            }
+        }
+        let programs = samples.programs.len();
+        let receipt = match self.enqueue(Cow::Owned(buffers), None, shaders, timestamps) {
+            Ok(receipt) => receipt,
+            Err(error) => {
+                self.probe.discard_lineage();
+                if matches!(error, Error::Vulkan(vk::Result::ERROR_DEVICE_LOST)) {
+                    self.pending
+                        .extend(samples.programs.into_iter().map(|p| (u64::MAX, p)));
+                    if let Some(sample) = probe {
+                        self.probe.retain(u64::MAX, sample);
+                    }
+                }
+                return Err(error);
+            }
+        };
+        if let Some(sample) = probe {
+            self.probe.retain(receipt.value, sample);
+        }
+        self.new_images.clear();
+        self.pending.extend(
+            self.samples
+                .accept(samples)
+                .into_iter()
+                .map(|p| (receipt.value, p)),
+        );
+        let window_trace = &mut self.window_trace;
+        let trace_active = window_trace.active();
+        for (index, p) in lists.iter().enumerate() {
+            let encoding = p.0.encoding().unwrap();
+            encoding.accepted(receipt.value);
+            if trace_active {
+                cuts.accepted(window_trace, receipt.value, index);
+                window_trace.accepted(receipt.value, index, &encoding.window_writes);
+            }
+        }
+        self.ctx
+            .work
+            .programs
+            .fetch_add(programs as u64, Ordering::Relaxed);
+        Ok(receipt)
+    }
+}

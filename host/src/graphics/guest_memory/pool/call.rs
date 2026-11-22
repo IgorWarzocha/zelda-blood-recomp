@@ -38,6 +38,9 @@ impl Resources {
                 {
                     return Ok(true);
                 }
+                if let Some(pool) = self.pools.entries.get(&obj) {
+                    self.retire_launch_plans(pool)?;
+                }
                 if let Some(p) = self
                     .pools
                     .remove(device, call, obj, &mut self.descriptors)?
@@ -71,22 +74,7 @@ impl Resources {
                 bytes[..4].copy_from_slice(b"BUF\0");
                 bytes[8..].copy_from_slice(&b[8..]);
                 call.write(obj, &bytes)?;
-                self.pools.drop_buffer(obj)?;
-                pool.change_buffers()?;
-                pool.largest_buffer.fetch_max(size, Ordering::Relaxed);
-                if *TRACE_OWNERS {
-                    eprintln!(
-                        "nvn.buffer_owner install object={obj:x} pool={} address={:x} bytes={size:x}",
-                        pool.serial,
-                        pool.address + offset
-                    );
-                }
-                self.pools
-                    .buffer_starts
-                    .entry(pool.address + offset)
-                    .or_default()
-                    .insert(obj);
-                self.pools.buffers.insert(
+                self.pools.buffers.install(
                     obj,
                     Buffer {
                         incarnation: Arc::new(()),
@@ -95,12 +83,12 @@ impl Resources {
                         offset,
                         size,
                     },
-                );
+                )?;
                 Some(1)
             }
             "nvnBufferFinalize" => {
                 call.write(obj, &[0; 4])?;
-                self.pools.drop_buffer(obj)?;
+                self.pools.buffers.remove(obj)?;
                 None
             }
             "nvnBufferGetAddress"
@@ -115,10 +103,9 @@ impl Resources {
             | "nvnMemoryPoolInvalidateMappedRange" => {
                 let buffer = name.starts_with("nvnBuffer");
                 let (pool, object, offset, size) = if buffer {
-                    let b = self
-                        .pools
-                        .buffers
-                        .get(&obj)
+                    let directory = self.pools.buffers.lock()?;
+                    let b = directory
+                        .buffer(obj)
                         .ok_or_else(|| fault(("unknown NVN buffer", obj)))?;
                     let live = self.pools.get(b.object)?;
                     if live.serial != b.pool.serial {

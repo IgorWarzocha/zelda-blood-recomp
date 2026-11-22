@@ -1,6 +1,8 @@
 - Use the shared filesystem owner only for positional file reads and metadata
   queries that take `&FileSystem`. The guard keeps each checked handle and backing
   file alive for the complete backend operation, including EOF and error handling.
+  Carry that admitted file through read chunks instead of repeating handle
+  resolution or metadata validation inside the loop.
 - Opens, closes, mount changes, writes, resizes, save transactions, flushes and
   directory cursor advancement retain exclusive ownership. Do not infer that an
   operation is safe to overlap merely because a lower-level method takes `&self`.

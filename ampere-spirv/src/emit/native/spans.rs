@@ -40,7 +40,15 @@ impl Gen {
 
     pub(super) fn native_generic_span(&mut self, guest: u32, bytes: u32, access: u32) -> u32 {
         if self.native.as_ref().unwrap().outlined_spans.is_some() {
-            self.native_outlined_span(guest, bytes, access)
+            self.native_outlined_span(guest, bytes, access, false)
+        } else {
+            self.native_search_span(guest, bytes, access)
+        }
+    }
+
+    pub(super) fn native_hint_miss_span(&mut self, guest: u32, bytes: u32, access: u32) -> u32 {
+        if self.native.as_ref().unwrap().hinted_spans.is_some() {
+            self.native_outlined_span(guest, bytes, access, true)
         } else {
             self.native_search_span(guest, bytes, access)
         }

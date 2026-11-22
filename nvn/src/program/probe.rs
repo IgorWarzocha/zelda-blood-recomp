@@ -5,6 +5,7 @@ use crate::{Error, Program, commands::Op, context::Context};
 use ash::vk;
 use std::{collections::VecDeque, sync::Arc, time::Instant};
 mod detail;
+mod launches;
 mod planes;
 mod stamps;
 use detail::Detail;
@@ -21,7 +22,11 @@ pub(crate) struct Probe {
     remaining: usize,
     phased: bool,
     detailed_remaining: usize,
+    launches_remaining: usize,
     indirect_detail: bool,
+    compute_detail: bool,
+    draw_detail: bool,
+    query_detail: bool,
     pending: VecDeque<(u64, Sample)>,
     pending_marks: usize,
     cache: Cache,
@@ -37,6 +42,9 @@ impl Probe {
         self.phased = std::env::var_os("ZELDA_NVN_PROBE_PHASE_FILE").is_some();
         self.indirect_detail =
             std::env::var("ZELDA_NVN_PROBE_DETAIL").as_deref() == Ok("indirect-compute");
+        self.compute_detail = std::env::var("ZELDA_NVN_PROBE_DETAIL").as_deref() == Ok("compute");
+        self.draw_detail = std::env::var("ZELDA_NVN_PROBE_DETAIL").as_deref() == Ok("draw");
+        self.query_detail = std::env::var("ZELDA_NVN_PROBE_DETAIL").as_deref() == Ok("query-draw");
     }
 
     pub(crate) fn begin(
@@ -53,8 +61,13 @@ impl Probe {
             self.sampled_generation = generation;
             self.planes.gap();
             self.remaining = MAX_MARKS;
+            self.launches_remaining = launches::LIMIT;
             // The route controller uses generation 1 for verified Options.
-            self.detailed_remaining = if (self.phased && generation == 1) || self.indirect_detail {
+            self.detailed_remaining = if self.query_detail {
+                MAX_DETAILED
+            } else if self.compute_detail || self.draw_detail {
+                64
+            } else if (self.phased && generation == 1) || self.indirect_detail {
                 MAX_DETAILED
             } else {
                 0
@@ -85,11 +98,18 @@ impl Probe {
         self.remaining -= count;
         let detail_slot = (self.detailed_remaining != 0)
             .then(|| {
-                lists
-                    .iter()
-                    .position(|p| detail::eligible(&p.0, self.indirect_detail))
+                lists.iter().position(|p| {
+                    detail::eligible(
+                        &p.0,
+                        self.indirect_detail,
+                        self.compute_detail,
+                        self.draw_detail,
+                        self.query_detail,
+                    )
+                })
             })
-            .flatten();
+            .flatten()
+            .map(|slot| (slot, self.query_detail));
         self.detailed_remaining -= usize::from(detail_slot.is_some());
         let stamps = self.cache.acquire(ctx, capacity)?;
         let planes = if self.phased && generation == 1 {
@@ -97,12 +117,21 @@ impl Probe {
         } else {
             Vec::new()
         };
+        let remaining = self.launches_remaining;
+        let launches = launches::capture(lists, &mut self.launches_remaining);
+        if remaining != 0 && self.launches_remaining == 0 {
+            eprintln!(
+                "nvn.gpu_launch_limit phase={generation} limit={}",
+                launches::LIMIT
+            );
+        }
         Ok(Some(Sample::new(
             stamps,
             lists,
             generation,
             detail_slot,
             planes,
+            launches,
         )))
     }
 
@@ -151,6 +180,7 @@ pub(crate) struct Sample {
     labels: Vec<String>,
     detail: Option<Detail>,
     planes: Vec<String>,
+    launches: Vec<String>,
     start: Instant,
     generation: u64,
 }
@@ -160,12 +190,13 @@ impl Sample {
         stamps: Stamps,
         lists: &[Program],
         generation: u64,
-        detail_slot: Option<usize>,
+        detail_slot: Option<(usize, bool)>,
         planes: Vec<String>,
+        launches: Vec<String>,
     ) -> Self {
         let start = Instant::now();
         let labels = lists.iter().map(Program::diagnostic_label).collect();
-        let detail = detail_slot.and_then(|slot| match Detail::record(&lists[slot].0, slot) {
+        let detail = detail_slot.and_then(|(slot, queries)| match Detail::record(&lists[slot].0, slot, queries) {
             Ok(detailed) => Some(detailed),
             Err(error) => {
                 eprintln!(
@@ -179,6 +210,7 @@ impl Sample {
             labels,
             detail,
             planes,
+            launches,
             start,
             generation,
         }
@@ -233,6 +265,9 @@ impl Sample {
         for line in &self.planes {
             eprintln!("{line} batch={value} phase={generation} owner={owner}");
         }
+        for line in &self.launches {
+            eprintln!("nvn.gpu_launch batch={value} phase={generation} owner={owner} {line}");
+        }
     }
 }
 
@@ -244,8 +279,103 @@ impl Program {
 
 fn label(p: &Compiled) -> String {
     let mut ops = std::collections::BTreeMap::new();
+    let (mut resolved, mut batches) = (0, 0);
     for op in p.ops() {
         *ops.entry(kind(op)).or_insert(0) += 1;
+        if let Op::SampleReduce(reduction) = op {
+            resolved += reduction.query_count();
+            batches += reduction.batch_count();
+        }
+    }
+    if let Ok(encoding) = p.encoding() {
+        if !encoding.samples.slots.is_empty() {
+            ops.insert("sample_query", encoding.samples.slots.len());
+        }
+        for (name, count) in [
+            "render_scope",
+            "render_continued",
+            "image_scoped_acquire",
+            "attachment_acquire_removed",
+            "rate_conversions",
+            "rate_reused",
+            "color_store_none",
+            "depth_store_none",
+            "stencil_store_none",
+        ]
+        .into_iter()
+        .zip(encoding.rendering_work)
+        {
+            if count != 0 {
+                ops.insert(name, count as usize);
+            }
+        }
+        for (name, count) in [
+            "buffer_entry_ranges",
+            "buffer_dependency_points",
+            "buffer_dependency_ranges",
+            "buffer_dependency_bytes",
+        ]
+        .into_iter()
+        .zip(encoding.buffer_work)
+        {
+            if count != 0 {
+                ops.insert(name, count as usize);
+            }
+        }
+        for (name, count) in super::dependencies::WORK_NAMES
+            .into_iter()
+            .zip(encoding.dependency_work)
+            .chain(
+                crate::commands::CopyOrigin::NAMES
+                    .into_iter()
+                    .zip(encoding.copy_work),
+            )
+        {
+            if count != 0 {
+                ops.insert(name, count as usize);
+            }
+        }
+        for (name, count) in [
+            "cut_target",
+            "cut_image",
+            "cut_buffer",
+            "cut_query_output",
+            "cut_command",
+            "cut_finish",
+            "cut_store_policy",
+        ]
+        .into_iter()
+        .zip(encoding.rendering_cuts)
+        .chain(
+            [
+                "report_chunks",
+                "report_query_copies",
+                "report_query_values",
+                "report_table_bytes",
+                "max_report_steps",
+                "report_chunk_splits",
+                "report_reduction_splits",
+            ]
+            .into_iter()
+            .zip(encoding.report_work),
+        )
+        .chain([
+            ("query_flushes", encoding.query_work[3]),
+            ("max_pending_outputs", encoding.query_work[4]),
+        ]) {
+            if count != 0 {
+                ops.insert(name, count as usize);
+            }
+        }
+        // These two legacy fields count logical reduction inputs/chunks. The
+        // actual ReportBatch dispatches and WAIT copies are reported above.
+        let (local_queries, local_batches) = encoding.samples.resolved_work();
+        resolved += local_queries;
+        batches += local_batches;
+    }
+    if batches != 0 {
+        ops.insert("sample_results", resolved);
+        ops.insert("sample_sums", batches);
     }
     ops.into_iter()
         .map(|(k, n)| format!("{k}:{n}"))
@@ -255,6 +385,11 @@ fn label(p: &Compiled) -> String {
 
 fn kind(op: &Op) -> &'static str {
     match op {
+        Op::SampleReport(..) | Op::SampleBoundary(_, crate::samples::Boundary::Report) => {
+            "sample_report"
+        }
+        Op::SampleBoundary(_, crate::samples::Boundary::Reset) => "sample_reset",
+        Op::SampleReduce(_) => "sample_reduce",
         Op::Timestamp(_) => "timestamp",
         Op::Scene(_) => "scene",
         Op::TileTransfer(t) if t.to_image() => "detile",
@@ -270,7 +405,7 @@ fn kind(op: &Op) -> &'static str {
         Op::Image(_) => "image",
         Op::InitializeImage(_) => "init",
         Op::UploadImage(_) => "upload_image",
-        Op::Barrier => "barrier",
+        Op::Barrier(_) => "barrier",
         Op::HostRead(_) => "host_read",
         Op::HostRaw(_) => "host_raw",
     }

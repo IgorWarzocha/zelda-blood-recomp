@@ -1,11 +1,18 @@
 //! The sealed command encoder is shared by ordinary and sampled commands.
-use super::{Source, encode::record_op, ordered, probe::Marks, window_trace};
+use super::{
+    Source, buffers, dependencies,
+    encode::record_op,
+    images::Images,
+    ordered, outputs,
+    probe::Marks,
+    rendering::{Cut, Rendering},
+    window_trace,
+};
 use crate::{
     Error,
-    allocation::{Buffer, Span},
     commands::Op,
     context::Context,
-    hazards::{Hazards, Ranges},
+    hazards::{Hazards, Uses, access},
     surface::{Surface, Transfer},
 };
 use ash::vk;
@@ -13,13 +20,21 @@ use std::{collections::HashMap, sync::Arc};
 
 #[derive(Clone, Copy)]
 pub(super) struct Stream<'a> {
-    pub ctx: &'a Context,
     pub source: &'a Source,
     pub bridges: &'a [(usize, Vec<Op>)],
     pub launches: &'a [Op],
 }
 
 pub(super) struct Recorded {
+    pub samples: crate::samples::Effects,
+    pub rendering_work: [u64; 9],
+    pub rendering_cuts: [u64; 7],
+    pub query_work: [u64; 5],
+    pub report_work: [u64; 7],
+    pub reports: Vec<outputs::ReportBatch>,
+    pub dependency_work: [u64; 12],
+    pub copy_work: [u64; 5],
+    pub buffer_work: [u64; 4],
     pub writes: Vec<Surface>,
     pub has_shaders: bool,
     pub scene: Vec<Arc<crate::scene::SceneOp>>,
@@ -28,13 +43,11 @@ pub(super) struct Recorded {
     pub reader_releases: u64,
 }
 
-const TRANSFER: vk::PipelineStageFlags2 = vk::PipelineStageFlags2::ALL_TRANSFER;
-fn rw() -> vk::AccessFlags2 {
-    vk::AccessFlags2::TRANSFER_READ | vk::AccessFlags2::TRANSFER_WRITE
-}
-
 #[derive(Default)]
 struct Summary {
+    query_owners: Vec<crate::Samples>,
+    copy_work: [u64; 5],
+    buffer_work: [u64; 4],
     writes: HashMap<vk::Image, Surface>,
     published_reads: u64,
     reader_releases: u64,
@@ -47,8 +60,9 @@ pub(super) fn record<'a>(
     ctx: &Context,
     streams: impl Iterator<Item = Stream<'a>> + Clone,
     cmd: vk::CommandBuffer,
-    timestamps: Option<&crate::timestamp::Batch>,
+    timestamps: &super::timestamps::Batches,
     marks: Option<Marks>,
+    query_slots: Option<&[crate::samples::query::Query]>,
 ) -> Result<Recorded, Error> {
     let one_time = marks.is_some() || streams.clone().any(|s| s.source.metadata().has_scene);
     unsafe {
@@ -65,12 +79,138 @@ pub(super) fn record<'a>(
         marks.begin(ctx, cmd);
     }
     let mut summary = Summary::default();
-    let mut mark_index = 0;
-    for stream in streams {
-        stream.record_fragment(cmd, timestamps, marks, &mut mark_index, &mut summary)?;
+    let mut buffer_uses = Uses::default();
+    for stream in streams.clone() {
+        summary.collect(stream, &mut buffer_uses);
     }
+    // The physical recording is one queue entry. Its retained fragments have
+    // no intervening submission or host observation. Acquire their combined
+    // external buffer inputs once, then carry exact hazards through every op.
+    let entry = access::entry(&buffer_uses.finish(), &ctx.caps);
+    summary.buffer_work[0] = entry.len() as u64;
+    if !entry.is_empty() {
+        unsafe {
+            ctx.vk.cmd_pipeline_barrier2(
+                cmd,
+                &vk::DependencyInfo::default().buffer_memory_barriers(&entry),
+            );
+        }
+    }
+    let mut mark_index = 0;
+    let mut samples = crate::samples::Recording::new(&summary.query_owners, query_slots)?;
+    let mut outputs = outputs::Pending::default();
+    let mut dependencies = dependencies::Pending::default();
+    let mut seen = Hazards::default();
+    let mut images = Images::default();
+    let mut rendering = Rendering::default();
+    // Query resets must be outside rendering. Each source occurrence owns
+    // disjoint query slots, so all resets precede the first operation safely.
+    timestamps.begin(cmd);
+    samples.reset(cmd);
+    for (source, stream) in streams.enumerate() {
+        let timestamps = timestamps.for_source(source);
+        for op in stream.ops() {
+            let semantic = matches!(
+                op,
+                Op::Timestamp(_) | Op::SampleReport(..) | Op::SampleBoundary(..)
+            );
+            if let Op::Barrier(barrier) = op {
+                if barrier.global_scope() {
+                    outputs.flush(
+                        ctx,
+                        cmd,
+                        &mut seen,
+                        &mut rendering,
+                        &mut summary.buffer_work,
+                    )?;
+                }
+                if let Some(marks) = marks {
+                    marks.after_outputs(ctx, cmd, mark_index);
+                    marks.ready(ctx, cmd, mark_index);
+                }
+                dependencies.queue(*barrier, ctx, cmd, &mut seen, &mut rendering);
+            } else if semantic {
+                if let Some(marks) = marks {
+                    marks.after_outputs(ctx, cmd, mark_index);
+                    marks.ready(ctx, cmd, mark_index);
+                }
+                outputs.queue(cmd, op, timestamps, &mut samples)?;
+            } else {
+                if outputs.before(op) {
+                    outputs.flush(
+                        ctx,
+                        cmd,
+                        &mut seen,
+                        &mut rendering,
+                        &mut summary.buffer_work,
+                    )?;
+                }
+                if let Some(marks) = marks {
+                    marks.after_outputs(ctx, cmd, mark_index);
+                }
+                dependencies.before(op, ctx, cmd, &mut rendering);
+                record_op(
+                    ctx,
+                    cmd,
+                    op,
+                    &mut seen,
+                    &mut images,
+                    &mut rendering,
+                    &mut summary.published_reads,
+                    &mut summary.buffer_work,
+                    &mut samples,
+                    || {
+                        if let Some(marks) = marks {
+                            marks.ready(ctx, cmd, mark_index);
+                        }
+                    },
+                )?;
+                dependencies.record(op);
+            }
+            if let Some(marks) = marks {
+                marks.end(ctx, cmd, mark_index);
+                mark_index += 1;
+            }
+        }
+    }
+    outputs.flush(
+        ctx,
+        cmd,
+        &mut seen,
+        &mut rendering,
+        &mut summary.buffer_work,
+    )?;
+    dependencies.finish(ctx, cmd, &mut rendering);
+    rendering.end(ctx, cmd, Cut::Finish);
+    let releases = summary
+        .writes
+        .values()
+        .map(|surface| surface.0.shader_read_release())
+        .collect::<Vec<_>>();
+    if !releases.is_empty() {
+        unsafe {
+            ctx.vk.cmd_pipeline_barrier2(
+                cmd,
+                &vk::DependencyInfo::default().image_memory_barriers(&releases),
+            );
+        }
+    }
+    summary.reader_releases = releases.len() as u64;
+    if let Some(marks) = marks {
+        marks.finish(ctx, cmd);
+    }
+    let samples = samples.finish()?;
     unsafe { ctx.vk.end_command_buffer(cmd) }?;
     Ok(Recorded {
+        samples,
+        rendering_work: rendering.work,
+        rendering_cuts: rendering.cuts,
+        query_work: outputs.work,
+        report_work: outputs.report_work,
+        reports: outputs.reports,
+        dependency_work: dependencies.work,
+        copy_work: summary.copy_work,
+        buffer_work: summary.buffer_work,
         writes: summary.writes.into_values().collect(),
         has_shaders: summary.has_shaders,
         scene: summary.scene,
@@ -84,41 +224,26 @@ impl<'a> Stream<'a> {
     pub fn ops(self) -> impl Iterator<Item = &'a Op> {
         ordered::interleaved(self.source, self.bridges, self.launches)
     }
+}
 
-    fn record_fragment(
-        self,
-        cmd: vk::CommandBuffer,
-        timestamps: Option<&crate::timestamp::Batch>,
-        marks: Option<Marks>,
-        mark_index: &mut u32,
-        summary: &mut Summary,
-    ) -> Result<(), Error> {
-        let Self { ctx, source, .. } = self;
-        let mut buffers = HashMap::<vk::Buffer, (Arc<Buffer>, Ranges)>::new();
-        let mut fragment_writes = HashMap::new();
-        let writes = &mut fragment_writes;
-        let mut has_shaders = false;
-        for (seq, op) in self.ops().enumerate() {
+impl Summary {
+    fn collect(&mut self, stream: Stream<'_>, buffer_uses: &mut Uses) {
+        let Self { writes, .. } = self;
+        let source = stream.source;
+        for (seq, op) in stream.ops().enumerate() {
             if let Some(extent) = source.window_extent {
-                summary.window_writes.record(extent, seq, op);
+                self.window_writes.record(extent, seq, op);
             }
-            let mut add = |s: &Span| {
-                buffers
-                    .entry(s.buffer.handle)
-                    .or_insert_with(|| (s.buffer.clone(), Ranges::default()))
-                    .1
-                    .insert(s.offset, s.offset + s.len)
-            };
+            buffers::visit(op, |span, scope| buffer_uses.add(span, scope));
             match op {
-                Op::Timestamp(t) => add(&t.dst),
+                Op::Timestamp(_) | Op::SampleReport(..) => {}
                 Op::Scene(scene) => {
-                    scene.spans(add);
                     scene.images(|s, _, write| {
                         if write {
                             writes.entry(s.0.handle).or_insert_with(|| s.clone());
                         }
                     });
-                    summary.scene.push(scene.clone());
+                    self.scene.push(scene.clone());
                 }
                 Op::TileTransfer(t) => {
                     let s = t.image();
@@ -126,9 +251,8 @@ impl<'a> Stream<'a> {
                         writes.entry(s.0.handle).or_insert_with(|| s.clone());
                     }
                 }
-                Op::ReadBlocks(r) => add(&r.target),
+                Op::ReadBlocks(_) => {}
                 Op::Astc(d) => {
-                    d.spans(add);
                     writes
                         .entry(d.image().0.handle)
                         .or_insert_with(|| d.image().clone());
@@ -139,7 +263,6 @@ impl<'a> Stream<'a> {
                         .or_insert_with(|| c.dst.clone());
                 }
                 Op::Regions(r) => {
-                    add(&r.buffer);
                     if !r.read {
                         writes
                             .entry(r.image.0.handle)
@@ -155,141 +278,35 @@ impl<'a> Stream<'a> {
                     writes.entry(s.0.handle).or_insert_with(|| s.clone());
                 }
                 Op::Launch(l) => {
-                    l.spans(|s, _| add(s));
-                    l.written_images(|s| {
+                    if let Some(owner) = &l.samples {
+                        self.query_owners.push(owner.clone());
+                    }
+                    l.physical_image_writes(|s| {
                         writes.entry(s.0.handle).or_insert_with(|| s.clone());
                     });
-                    has_shaders = true;
+                    self.has_shaders = true;
                 }
-                Op::Copy { src, dst } => {
-                    add(src);
-                    add(dst)
-                }
-                Op::Fill { dst, .. } => add(dst),
-                Op::HostRead(dst) => add(dst.span()),
-                Op::HostRaw(_) => {}
+                Op::Copy { origin, .. } => self.copy_work[*origin as usize] += 1,
+                Op::Fill { .. } | Op::HostRead(_) | Op::HostRaw(_) => {}
                 Op::InitializeImage(image) => {
                     writes
                         .entry(image.0.handle)
                         .or_insert_with(|| image.clone());
                 }
                 Op::UploadImage(up) => {
-                    add(&up.source);
                     writes
                         .entry(up.target.0.handle)
                         .or_insert_with(|| up.target.clone());
                 }
                 Op::Image(copy) => {
-                    add(&copy.buffer);
                     if copy.transfer != Transfer::Read {
                         writes
                             .entry(copy.surface.0.handle)
                             .or_insert_with(|| copy.surface.clone());
                     }
                 }
-                Op::Barrier => {}
+                Op::Barrier(_) | Op::SampleBoundary(..) | Op::SampleReduce(_) => {}
             }
         }
-        let mut entry = Vec::new();
-        for (_, (buffer, ranges)) in buffers {
-            for (a, b) in ranges.into_iter() {
-                entry.push(
-                    vk::BufferMemoryBarrier2::default()
-                        .buffer(buffer.handle)
-                        .offset(a)
-                        .size(b - a)
-                        .src_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
-                        .dst_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
-                        .src_stage_mask(vk::PipelineStageFlags2::ALL_COMMANDS)
-                        .src_access_mask(
-                            vk::AccessFlags2::MEMORY_READ | vk::AccessFlags2::MEMORY_WRITE,
-                        )
-                        .dst_stage_mask(if !has_shaders {
-                            TRANSFER
-                        } else {
-                            vk::PipelineStageFlags2::ALL_COMMANDS
-                        })
-                        .dst_access_mask(if !has_shaders {
-                            rw()
-                        } else {
-                            vk::AccessFlags2::MEMORY_READ | vk::AccessFlags2::MEMORY_WRITE
-                        }),
-                );
-            }
-        }
-        summary.has_shaders |= has_shaders;
-        // Keep the original entry dependency and image/sampling state at
-        // each fragment boundary even when Vulkan sees one command buffer.
-        if !entry.is_empty() {
-            unsafe {
-                ctx.vk.cmd_pipeline_barrier2(
-                    cmd,
-                    &vk::DependencyInfo::default().buffer_memory_barriers(&entry),
-                );
-            }
-        }
-        let mut seen = Hazards::default();
-        let mut images = HashMap::new();
-        if let Some(batch) = &timestamps {
-            batch.begin(cmd);
-        }
-        let mut active: Option<&crate::Samples> = None;
-        for op in self.ops() {
-            let next = match op {
-                Op::Launch(l) => l.samples.as_ref(),
-                _ => None,
-            };
-            if let Some(prior) = active
-                && !next.is_some_and(|s| s.same(prior))
-            {
-                prior.end(cmd);
-                active = None;
-            }
-            if let Some(samples) = next
-                && active.is_none()
-            {
-                samples.begin(cmd);
-                active = Some(samples);
-            }
-            record_op(
-                ctx,
-                cmd,
-                op,
-                &mut seen,
-                &mut images,
-                &mut summary.published_reads,
-                timestamps,
-                || {
-                    if let Some(marks) = marks {
-                        marks.mark(ctx, cmd, *mark_index + 1);
-                    }
-                },
-            )?;
-            if let Some(marks) = marks {
-                *mark_index += 2;
-                marks.mark(ctx, cmd, *mark_index);
-            }
-        }
-        if let Some(prior) = active {
-            prior.end(cmd);
-        }
-        // Fused fragments preserve original queue entry dependencies. A
-        // preceding fragment in this same command buffer has not reached the
-        // final release yet; publish its writes before following fragments.
-        let releases = writes
-            .values()
-            .map(|surface| surface.0.shader_read_release())
-            .collect::<Vec<_>>();
-        if !releases.is_empty() {
-            unsafe {
-                ctx.vk.cmd_pipeline_barrier2(
-                    cmd,
-                    &vk::DependencyInfo::default().image_memory_barriers(&releases),
-                );
-            }
-        }
-        summary.reader_releases += releases.len() as u64;
-        summary.writes.extend(fragment_writes);
-        Ok(())
     }
 }

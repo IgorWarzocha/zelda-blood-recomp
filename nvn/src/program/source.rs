@@ -1,6 +1,6 @@
 //! Detached recordings retain their admitted mappings and typed operands.
 //! The sealing worker derives the issue-time metadata from these same owners.
-use super::{AccessPoint, ordered};
+use super::{AccessPoint, accesses::Rows, ordered};
 use crate::{
     BufferAccess, ResourceQuery,
     commands::{Op, Recording},
@@ -29,7 +29,7 @@ pub(super) struct Source {
     pub uploads: Vec<Arc<super::shader_data::Receipt>>,
     uploads_ready: AtomicBool,
     metadata: OnceLock<Metadata>,
-    raw: Mutex<Option<Arc<Vec<ordered::Positioned>>>>,
+    raw: Mutex<Option<Arc<Rows>>>,
 }
 
 impl Source {
@@ -45,7 +45,7 @@ impl Source {
             uploads_ready: AtomicBool::new(recording.uploads.is_empty()),
             uploads: recording.uploads,
             metadata: OnceLock::new(),
-            raw: Mutex::new(Some(Arc::new(recording.physical))),
+            raw: Mutex::new(Some(Arc::new(Rows::new(recording.physical)))),
         };
         (
             Arc::new(source),
@@ -71,6 +71,12 @@ impl Source {
         };
         assert!(self.metadata.set(metadata).is_ok());
         self.raw.lock().unwrap().take();
+    }
+
+    pub fn can_group(&self) -> bool {
+        !self.metadata().has_scene
+            && self.window_extent.is_none()
+            && self.ops.len() <= super::fusion::MAX_OPS
     }
 
     pub fn uploads_ready(&self) -> Result<bool, crate::Error> {

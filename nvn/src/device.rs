@@ -1,11 +1,6 @@
 use crate::{
-    Error, Pool, Program, Recorder, Recording, Submission,
-    allocation::Buffer,
-    context::Context,
-    fault::{Bank, Faults},
-    map::Maps,
-    program::{Compiled, window_trace},
-    timeline::Timeline,
+    Error, Pool, Preparation, Program, Recorder, Recording, Submission, context::Context,
+    fault::Faults, map::Maps, program::window_trace, timeline::Timeline,
 };
 use ash::vk;
 use std::{
@@ -14,21 +9,17 @@ use std::{
     sync::{Arc, atomic::Ordering},
 };
 
+mod submit;
+
 pub struct Device {
+    samples: crate::samples::Ledger,
     retirement: crate::retirement::Retirement,
-    barrier: Option<Program>,
-    pub(crate) rates: crate::rate::Rates,
-    pub(crate) null_pipeline: Option<crate::Pipeline>,
+    pub(crate) preparation: Preparation,
     pub(crate) timestamps: Option<crate::timestamp::Clock>,
-    tiling: std::sync::OnceLock<Arc<crate::tiling::Workspace>>,
-    astc: crate::astc::Decoder,
     ctx: Arc<Context>,
     timeline: Arc<Timeline>,
     pub(crate) maps: Maps,
-    pub(crate) uploads: crate::upload_arena::Uploads,
     pub(crate) readbacks: crate::readback::Arena,
-    pub(crate) shader_data: crate::upload_arena::Uploads,
-    pub(crate) fault: Arc<Bank>,
     faults: Faults,
     probe: crate::program::probe::Probe,
     pub(crate) window_trace: window_trace::Trace,
@@ -42,7 +33,10 @@ impl Device {
         Self::from_context(Context::on_renderer(renderer))
     }
     pub fn caps(&self) -> &crate::GpuCaps {
-        &self.ctx.caps
+        self.preparation.caps()
+    }
+    pub fn preparation(&self) -> Preparation {
+        self.preparation.clone()
     }
     pub fn work_progress(&self) -> impl Fn() -> Option<crate::context::work::WorkSnapshot> + use<> {
         let work = self.ctx.work.clone();
@@ -51,25 +45,20 @@ impl Device {
     }
     fn from_context(ctx: Arc<Context>) -> Result<Self, Error> {
         let timeline = Timeline::new(&ctx)?;
-        let fault = Bank::new(&ctx)?;
+        let maps = Maps::default();
+        let preparation = Preparation::new(ctx.clone(), maps.clone())?;
         Ok(Self {
+            samples: Default::default(),
             retirement: crate::retirement::Retirement::start()?,
-            barrier: None,
-            rates: Default::default(),
-            null_pipeline: None,
+            preparation,
             timestamps: None,
-            astc: Default::default(),
-            tiling: Default::default(),
-            fault,
             faults: Default::default(),
             probe: Default::default(),
             window_trace: Default::default(),
-            uploads: Default::default(),
             readbacks: Default::default(),
-            shader_data: crate::upload_arena::Uploads::shader_data(),
             ctx,
             timeline,
-            maps: Default::default(),
+            maps,
             submitted: 0,
             pending: Default::default(),
             new_images: Vec::new(),
@@ -83,7 +72,7 @@ impl Device {
         &self.ctx.name
     }
     pub fn pool(&self, bytes: u64, cpu_visible: bool) -> Result<Pool, Error> {
-        Buffer::pool(&self.ctx, bytes, cpu_visible).map(Pool)
+        self.preparation.pool(bytes, cpu_visible)
     }
     pub fn map(&mut self, guest: u64, pool: &Pool, offset: u64, size: u64) -> Result<(), Error> {
         if !Arc::ptr_eq(&pool.0.ctx, &self.ctx) {
@@ -120,177 +109,29 @@ impl Device {
         self.finish(owned)
     }
     pub fn barrier_program(&mut self) -> Result<Program, Error> {
-        if let Some(program) = &self.barrier {
-            return Ok(program.clone());
-        }
-        let mut recording = self.begin_recording();
-        recording.barrier();
-        let program = self.finish(recording)?;
-        self.barrier = Some(program.clone());
-        Ok(program)
+        self.preparation.barrier_program()
     }
+    pub fn barrier_program_scoped(&self, barrier: crate::Barrier) -> Result<Program, Error> {
+        self.preparation.barrier_program_scoped(barrier)
+    }
+
     pub fn begin_recording(&self) -> Recording {
-        Recording {
-            timestamp_count: 0,
-            ctx: self.ctx.clone(),
-            revision: self.maps.revision,
-            used: Default::default(),
-            ops: Default::default(),
-            pending: Vec::new(),
-            poisoned: false,
-            footprint: Default::default(),
-            physical: Vec::new(),
-            uploads: Vec::new(),
-        }
+        self.preparation.begin_recording()
     }
     pub fn record<T>(
         &self,
         owned: &mut Recording,
         record: impl FnOnce(&mut Recorder<'_>) -> Result<T, Error>,
     ) -> Result<T, Error> {
-        owned.validate(&self.ctx, &self.maps)?;
-        owned.poisoned = true;
-        let result = record(&mut Recorder {
-            timestamp_ready: self.timestamps.is_some(),
-            timestamp_count: &mut owned.timestamp_count,
-            ctx: &self.ctx,
-            maps: &self.maps,
-            uploads: &self.uploads,
-            astc: &self.astc,
-            tiling: &self.tiling,
-            used: &mut owned.used,
-            ops: &mut owned.ops,
-            pending: &mut owned.pending,
-            footprint: &mut owned.footprint,
-            physical: &mut owned.physical,
-            prepared_uploads: &mut owned.uploads,
-        })?;
-        owned.poisoned = false;
-        Ok(result)
+        self.preparation
+            .record_mapped(owned, Some(&self.maps), record)
     }
-    pub fn finish(&self, mut owned: Recording) -> Result<Program, Error> {
-        owned.validate(&self.ctx, &self.maps)?;
-        if !owned.pipelines_ready()? {
-            return Err(Error::Invalid("recording has an unresolved pipeline"));
-        }
-        let ops = owned.ops.len() as u64;
-        let program = Compiled::finish(owned, self.timestamps.as_ref(), self.window_trace.extent)?;
-        self.ctx.work.ops.fetch_add(ops, Ordering::Relaxed);
-        Ok(program)
+    pub fn finish(&self, owned: Recording) -> Result<Program, Error> {
+        self.preparation.finish(owned)
     }
-    /// Accept one or more native programs in one driver call. No guest opcode dispatch.
-    pub fn submit(&mut self, lists: &[Program]) -> Result<Submission, Error> {
-        if lists.is_empty() {
-            return Err(Error::Invalid("empty submission"));
-        }
-        self.timeline.check_alive()?;
-        let mut shaders = false;
-        let mut timestamps = false;
-        let mut scene = false;
-        self.ctx.preflight_memory(0)?;
-        for p in lists {
-            if !Arc::ptr_eq(&p.0.ctx, &self.ctx) {
-                return Err(Error::WrongDevice);
-            }
-            p.0.validate(&self.maps)?;
-            if !p.0.uploads_ready()? {
-                return Err(Error::Invalid("issuing uninitialized native shader data"));
-            }
-            let encoding = p.0.encoding()?;
-            shaders |= encoding.has_shaders;
-            timestamps |= encoding.has_timestamps();
-            scene |= encoding.has_scene();
-        }
-        let init = if self.new_images.is_empty() {
-            None
-        } else {
-            Some(self.compile(|r| {
-                r.ops.extend(
-                    self.new_images
-                        .iter()
-                        .filter_map(std::sync::Weak::upgrade)
-                        .map(|img| crate::commands::Op::InitializeImage(crate::Surface(img))),
-                );
-                Ok(())
-            })?)
-        };
-        let mut cuts = self.window_trace.prepare_cuts(self, lists);
-        let ordered = cuts.interleave(lists);
-        let mut buffers = Vec::with_capacity(
-            ordered.len()
-                + usize::from(init.is_some())
-                + usize::from(shaders)
-                + usize::from(timestamps),
-        );
-        buffers.extend(init.iter().chain(ordered.iter()).map(|p| {
-            vk::CommandBufferSubmitInfo::default().command_buffer(p.0.encoding().unwrap().cmd)
-        }));
-        let probe = if self.probe.generation.is_some() {
-            let mut sampled = Vec::new();
-            let lists = if let Some(init) = &init {
-                sampled.push(init.clone());
-                sampled.extend_from_slice(&ordered);
-                sampled.as_slice()
-            } else {
-                ordered.as_ref()
-            };
-            self.probe
-                .begin(&self.ctx, lists, self.submitted.saturating_add(1))?
-        } else {
-            None
-        };
-        if let Some(sample) = &probe {
-            sample.interleave(&mut buffers);
-        }
-        if scene {
-            for program in lists {
-                program.0.encoding()?.claim_scene()?;
-            }
-        }
-        let programs = ordered.len() + usize::from(init.is_some());
-        let receipt = match self.enqueue(Cow::Owned(buffers), None, shaders, timestamps) {
-            Ok(receipt) => receipt,
-            Err(error) => {
-                self.probe.discard_lineage();
-                if matches!(error, Error::Vulkan(vk::Result::ERROR_DEVICE_LOST)) {
-                    self.pending.extend(
-                        init.iter()
-                            .chain(ordered.iter())
-                            .map(|p| (u64::MAX, p.clone())),
-                    );
-                    if let Some(sample) = probe {
-                        self.probe.retain(u64::MAX, sample);
-                    }
-                }
-                return Err(error);
-            }
-        };
-        if let Some(sample) = probe {
-            self.probe.retain(receipt.value, sample);
-        }
-        self.new_images.clear();
-        if let Some(init) = init {
-            self.pending.push_back((receipt.value, init));
-        }
-        self.pending
-            .extend(cuts.programs().map(|p| (receipt.value, p.clone())));
-        let window_trace = &mut self.window_trace;
-        let trace_active = window_trace.active();
-        self.pending
-            .extend(lists.iter().enumerate().map(|(index, p)| {
-                let encoding = p.0.encoding().unwrap();
-                encoding.accepted(receipt.value);
-                if trace_active {
-                    cuts.accepted(window_trace, receipt.value, index);
-                    window_trace.accepted(receipt.value, index, &encoding.window_writes);
-                }
-                (receipt.value, p.clone())
-            }));
-        self.ctx
-            .work
-            .programs
-            .fetch_add(programs as u64, Ordering::Relaxed);
-        Ok(receipt)
+    /// Seal a logical queue source; ordered issue selects its physical group.
+    pub fn finish_linkable(&self, owned: Recording) -> Result<Program, Error> {
+        self.preparation.finish_linkable(owned)
     }
     /// Order future accesses after this producer without parking the submitting CPU.
     pub fn queue_wait(&mut self, s: &Submission) -> Result<Submission, Error> {
@@ -344,7 +185,7 @@ impl Device {
             self.retire()?;
         }
         let snapshot = if shaders {
-            let slot = self.faults.prepare(&self.fault)?;
+            let slot = self.faults.prepare(&self.preparation.0.fault)?;
             buffers
                 .to_mut()
                 .push(vk::CommandBufferSubmitInfo::default().command_buffer(slot.command()));

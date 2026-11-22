@@ -7,37 +7,79 @@ use std::{collections::HashSet, ffi::CStr, io::Write, path::PathBuf, sync::Mutex
 pub(super) struct Request {
     directory: PathBuf,
     ids: HashSet<u64>,
+    recipes: HashSet<[u8; 32]>,
 }
 impl Request {
     pub(super) fn from_env() -> Result<Option<Self>, Error> {
         let directory = std::env::var_os("ZELDA_NATIVE_PIPELINE_CAPTURE");
         let ids = std::env::var("ZELDA_NATIVE_PIPELINE_CAPTURE_IDS");
-        if directory.is_none() && matches!(ids, Err(std::env::VarError::NotPresent)) {
+        let recipes = std::env::var("ZELDA_NATIVE_PIPELINE_CAPTURE_RECIPES");
+        if directory.is_none()
+            && matches!(ids, Err(std::env::VarError::NotPresent))
+            && matches!(recipes, Err(std::env::VarError::NotPresent))
+        {
             return Ok(None);
         }
         let directory = PathBuf::from(directory.ok_or(Error::Unsupported)?);
-        let ids: HashSet<_> = ids
-            .map_err(|_| Error::Unsupported)?
-            .split(',')
-            .map(|id| id.parse::<u64>().map_err(|_| Error::Unsupported))
-            .collect::<Result<_, _>>()?;
-        if ids.is_empty() || ids.len() > 8 {
+        let ids = optional_list(ids)?
+            .map(|s| {
+                s.split(',')
+                    .map(|id| id.parse::<u64>().map_err(|_| Error::Unsupported))
+                    .collect::<Result<HashSet<_>, _>>()
+            })
+            .transpose()?
+            .unwrap_or_default();
+        let recipes = optional_list(recipes)?
+            .map(|s| {
+                s.split(',')
+                    .map(recipe_key)
+                    .collect::<Result<HashSet<_>, _>>()
+            })
+            .transpose()?
+            .unwrap_or_default();
+        if ids.len() + recipes.len() == 0 || ids.len() + recipes.len() > 8 {
             return Err(Error::Unsupported);
         }
         std::fs::create_dir_all(&directory).map_err(|_| Error::Memory)?;
-        Ok(Some(Self { directory, ids }))
+        Ok(Some(Self {
+            directory,
+            ids,
+            recipes,
+        }))
     }
 }
+fn optional_list(value: Result<String, std::env::VarError>) -> Result<Option<String>, Error> {
+    match value {
+        Ok(value) => Ok(Some(value)),
+        Err(std::env::VarError::NotPresent) => Ok(None),
+        Err(_) => Err(Error::Unsupported),
+    }
+}
+
+fn recipe_key(value: &str) -> Result<[u8; 32], Error> {
+    let mut key = [0; 32];
+    if value.len() != 64 {
+        return Err(Error::Unsupported);
+    }
+    for (byte, pair) in key.iter_mut().zip(value.as_bytes().chunks_exact(2)) {
+        let pair = std::str::from_utf8(pair).map_err(|_| Error::Unsupported)?;
+        *byte = u8::from_str_radix(pair, 16).map_err(|_| Error::Unsupported)?;
+    }
+    Ok(key)
+}
+
 pub(super) struct Capture {
     request: Request,
     extension: ash::khr::pipeline_executable_properties::Device,
     seen: Mutex<HashSet<(u64, &'static str)>>,
+    recipes_seen: Mutex<HashSet<[u8; 32]>>,
 }
 impl Capture {
     pub(super) fn new(request: Request, loaded: &Loaded, device: &ash::Device) -> Self {
         eprintln!(
-            "vk: real native PSO capture ids={:?} directory={}; selected pipelines/libraries only, not timing acceptance",
+            "vk: real native PSO capture ids={:?} recipes={} directory={}; selected pipelines/libraries only, not timing acceptance",
             request.ids,
+            request.recipes.len(),
             request.directory.display()
         );
         Self {
@@ -47,8 +89,27 @@ impl Capture {
                 device,
             ),
             seen: Mutex::new(HashSet::new()),
+            recipes_seen: Mutex::new(HashSet::new()),
         }
     }
+    pub(super) fn selected_recipe(&self, recipe: &[u8; 32]) -> bool {
+        self.request.recipes.contains(recipe)
+            && !self
+                .recipes_seen
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .contains(recipe)
+    }
+
+    pub(super) fn first_recipe(&self, recipe: &[u8; 32]) -> bool {
+        self.request.recipes.contains(recipe)
+            && self
+                .recipes_seen
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .insert(*recipe)
+    }
+
     pub(super) fn selected(&self, id: u64) -> bool {
         self.request.ids.contains(&id)
     }

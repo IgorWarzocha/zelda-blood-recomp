@@ -1,17 +1,11 @@
 //! Keep proven warp rendezvous inside a structured region, even when the
 //! surrounding shader needs block dispatch. A per-lane PC switch is not a
 //! rendezvous: a lane may reach the following shuffle before its source lane.
-use super::{Alu, Inst};
+use super::{Alu, Inst, Island, IslandBody};
 use crate::{blocks::ConstantTargets, instruction::Word};
 use std::collections::BTreeMap;
 
-#[derive(Clone, Copy)]
-pub(in crate::emit) struct Island {
-    pub(in crate::emit) end: usize,
-    pub(in crate::emit) split: usize,
-}
-
-fn collective(inst: &Inst) -> bool {
+pub(super) fn collective(inst: &Inst) -> bool {
     match inst {
         Inst::Shuffle { .. }
         | Inst::Vote { .. }
@@ -27,12 +21,12 @@ fn collective(inst: &Inst) -> bool {
 }
 
 #[derive(Clone, Copy)]
-struct Token {
-    slot: u32,
-    sync: usize,
+pub(super) struct Token {
+    pub(super) slot: u32,
+    pub(super) sync: usize,
 }
 
-fn token(words: &[Word], start: usize) -> Option<Token> {
+pub(super) fn token(words: &[Word], start: usize) -> Option<Token> {
     let open = words[start];
     if open.opcode() != 0x945 || open.predicate() != 7 || open.word(2) & !0x3_ffff != 0x0380_0000 {
         return None;
@@ -52,12 +46,12 @@ fn token(words: &[Word], start: usize) -> Option<Token> {
         })
 }
 
-fn barrier(inst: &Inst, word: Word) -> bool {
+pub(super) fn barrier(inst: &Inst, word: Word) -> bool {
     matches!(inst, Inst::Barrier)
         || matches!(word.opcode(), 0x948 | 0x992 | 0x9ab | 0xb1d | 0x91a | 0x9af)
 }
 
-fn observes_lane_order(inst: &Inst, word: Word) -> bool {
+pub(super) fn observes_lane_order(inst: &Inst, word: Word) -> bool {
     matches!(
         inst,
         Inst::Mem { store: true, .. } | Inst::Atom { .. } | Inst::AttrStore { .. }
@@ -88,11 +82,12 @@ fn confined_body(
     start: usize,
     outer: Token,
     allow_nested: bool,
-) -> Option<usize> {
+) -> Option<Island> {
     let mut split = None;
     let mut nested = Vec::<Token>::new();
     let mut local_order = true;
     let mut complex = false;
+    let mut straight = true;
     for at in start + 1..outer.sync {
         let word = words[at];
         let inst = &instructions[at];
@@ -106,6 +101,7 @@ fn confined_body(
                         return None;
                     }
                     complex |= target <= at;
+                    straight = false;
                 } else if guard.is_always() || target != outer.sync {
                     return None;
                 } else {
@@ -150,7 +146,13 @@ fn confined_body(
     if complex && (!allow_nested || !local_order || !nested.is_empty()) {
         return None;
     }
-    split
+    Some(Island {
+        end: outer.sync + 1,
+        body: IslandBody::Guarded {
+            split: split?,
+            straight,
+        },
+    })
 }
 
 fn reaches_collective(
@@ -180,7 +182,7 @@ pub(in crate::emit) fn prove(
     words: &[Word],
     instructions: &[Inst],
     constant_targets: Option<&ConstantTargets>,
-    allow_nested: bool,
+    compute: bool,
 ) -> BTreeMap<usize, Island> {
     let mut incoming = BTreeMap::<usize, Vec<usize>>::new();
     for (from, inst) in instructions.iter().enumerate() {
@@ -196,9 +198,6 @@ pub(in crate::emit) fn prove(
             continue;
         };
         let end = outer.sync + 1;
-        if !reaches_collective(instructions, &islands, end) {
-            continue;
-        }
         let body = start..end;
         if incoming
             .range(start + 1..end)
@@ -212,10 +211,18 @@ pub(in crate::emit) fn prove(
         {
             continue;
         }
-        let Some(split) = confined_body(words, instructions, start, outer, allow_nested) else {
+        let Some(mut island) = confined_body(words, instructions, start, outer, compute) else {
             continue;
         };
-        islands.insert(start, Island { end, split });
+        // A closed straight arm has no internal PC to dispatch. Its explicit
+        // token supplies the join even when there is no following collective.
+        let IslandBody::Guarded { straight, .. } = &mut island.body else {
+            unreachable!();
+        };
+        *straight &= compute;
+        if *straight || reaches_collective(instructions, &islands, end) {
+            islands.insert(start, island);
+        }
     }
     let mut previous_end = 0;
     islands.retain(|&start, island| {

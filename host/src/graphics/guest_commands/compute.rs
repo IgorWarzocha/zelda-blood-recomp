@@ -1,12 +1,13 @@
 //! The compute launch consumes one installed packet and pipeline. Dispatch
 //! group dimensions stay device-side for indirect commands.
 use super::{BootFault, Call, bindings::Registers, fault, requirements::Requirements};
+use crate::graphics::native_backend::Preparation as Device;
 use crate::graphics::{
-    guest_memory::Resources,
+    guest_memory::ReadResources as Resources,
     guest_shaders::{self, Launch, RootWords, StageRequest},
     native_scene::{Dispatch as SceneDispatch, Marker},
 };
-use nvn::{Device, Recording};
+use nvn::Recording;
 use std::sync::Arc;
 
 #[derive(Clone, Copy)]

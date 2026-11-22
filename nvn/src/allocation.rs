@@ -2,7 +2,15 @@ use super::{Error, context::Context};
 use ash::vk;
 use std::sync::Arc;
 mod audit;
+mod guest;
+pub(crate) use guest::GuestOrigin;
+pub use guest::GuestRegistration;
+mod memory;
+mod placement;
+pub(crate) use memory::allocate;
+use memory::{allocate_type, memory_type, system_buffer_type};
 pub(crate) struct Memory {
+    pub(crate) bytes: u64,
     pub raw: vk::DeviceMemory,
     host_cached: bool,
     _charge: Option<audit::Charge>,
@@ -25,98 +33,9 @@ impl Pool {
     }
 }
 
-pub(crate) fn allocate(
-    ctx: &Context,
-    r: vk::MemoryRequirements,
-    required: vk::MemoryPropertyFlags,
-    bda: bool,
-    site: &'static std::panic::Location<'static>,
-) -> Result<Memory, Error> {
-    let index =
-        memory_type(ctx, r, required).ok_or(Error::NoDevice("no suitable Vulkan memory type"))?;
-    allocate_type(ctx, r.size, index, bda, site)
-}
-
-fn memory_type(
-    ctx: &Context,
-    r: vk::MemoryRequirements,
-    flags: vk::MemoryPropertyFlags,
-) -> Option<u32> {
-    (0..ctx.heaps.memory_type_count).find(|&i| {
-        r.memory_type_bits & (1 << i) != 0
-            && ctx.heaps.memory_types[i as usize]
-                .property_flags
-                .contains(flags)
-    })
-}
-
-fn system_buffer_type(ctx: &Context, r: vk::MemoryRequirements) -> Option<u32> {
-    (0..ctx.heaps.memory_type_count).find(|&i| {
-        let t = ctx.heaps.memory_types[i as usize];
-        r.memory_type_bits & (1 << i) != 0
-            && t.property_flags.contains(
-                vk::MemoryPropertyFlags::HOST_VISIBLE | vk::MemoryPropertyFlags::HOST_COHERENT,
-            )
-            && !t.property_flags.intersects(
-                vk::MemoryPropertyFlags::PROTECTED | vk::MemoryPropertyFlags::DEVICE_COHERENT_AMD,
-            )
-            && !ctx.heaps.memory_heaps[t.heap_index as usize]
-                .flags
-                .contains(vk::MemoryHeapFlags::DEVICE_LOCAL)
-    })
-}
-
-fn allocate_type(
-    ctx: &Context,
-    size: u64,
-    index: u32,
-    bda: bool,
-    site: &'static std::panic::Location<'static>,
-) -> Result<Memory, Error> {
-    let heap = ctx.heaps.memory_types[index as usize].heap_index;
-    if ctx.heaps.memory_heaps[heap as usize]
-        .flags
-        .contains(vk::MemoryHeapFlags::DEVICE_LOCAL)
-    {
-        ctx.preflight_memory(size)?;
-    }
-    let mut flags =
-        vk::MemoryAllocateFlagsInfo::default().flags(vk::MemoryAllocateFlags::DEVICE_ADDRESS);
-    let mut alloc = vk::MemoryAllocateInfo::default()
-        .allocation_size(size)
-        .memory_type_index(index);
-    if bda {
-        alloc = alloc.push_next(&mut flags)
-    }
-    let probe = platform::frame_trace::event_enabled("nvn_allocate_memory").then(|| {
-        let cpu = platform::frame_trace::thread_cpu_ns();
-        (cpu, platform::frame_trace::now_ns())
-    });
-    let result = unsafe { ctx.vk.allocate_memory(&alloc, None) };
-    if let Some((cpu_start, begin)) = probe {
-        let end = platform::frame_trace::now_ns();
-        let cpu = cpu_start
-            .zip(platform::frame_trace::thread_cpu_ns())
-            .and_then(|(a, b)| b.checked_sub(a));
-        let result_code = result.as_ref().err().map_or(0, |e| e.as_raw());
-        platform::frame_trace::event(
-            "nvn_allocate_memory",
-            format_args!(
-                "site={site} heap={heap} memory_type={index} bytes={size} begin_ns={begin} end_ns={end} cpu_ns={} success={} result_code={result_code}",
-                cpu.map_or(-1, i128::from),
-                result.is_ok(),
-            ),
-        );
-    }
-    let raw = result?;
-    Ok(Memory {
-        raw,
-        host_cached: ctx.heaps.memory_types[index as usize].property_flags.contains(vk::MemoryPropertyFlags::HOST_CACHED),
-        _charge: audit::Charge::new(heap, site, size),
-    })
-}
-
 pub(crate) struct Buffer {
+    pub(crate) plans: crate::execute::plan::lifetime::Links,
+    pub(crate) guest_origin: std::sync::OnceLock<Arc<GuestOrigin>>,
     pub ctx: Arc<Context>,
     pub handle: vk::Buffer,
     pub(crate) memory: Memory,
@@ -131,7 +50,7 @@ pub(crate) struct Buffer {
 enum Placement {
     Device,
     Mapped(vk::MemoryPropertyFlags),
-    RawArena,
+    RawArena(bool),
     CpuVisibleLocal,
     AstcBlocks,
 }
@@ -148,17 +67,25 @@ impl Buffer {
     }
 
     #[track_caller]
-    pub(crate) fn pool(ctx: &Arc<Context>, size: u64, cpu_visible: bool) -> Result<Arc<Self>, Error> {
-        // A large raw NVN arena and its native tiled textures are distinct
-        // allocations. Keep the sample/render representation in local VRAM.
+    pub(crate) fn pool(
+        ctx: &Arc<Context>,
+        size: u64,
+        cpu_visible: bool,
+    ) -> Result<Arc<Self>, Error> {
+        // Large raw pools compete with native images for the device budget.
+        // Allocation size selects budget admission, not forced PCIe residency.
         let placement = if size >= 16 << 20 {
-            Placement::RawArena
+            Placement::RawArena(cpu_visible)
         } else if cpu_visible {
             Placement::CpuVisibleLocal
         } else {
             Placement::Device
         };
-        Self::create(ctx, size, placement)
+        let buffer = Self::create(ctx, size, placement)?;
+        buffer
+            .guest_origin
+            .get_or_init(|| Arc::new(GuestOrigin::new(buffer.address, buffer.size)));
+        Ok(buffer)
     }
 
     #[track_caller]
@@ -215,7 +142,8 @@ impl Buffer {
             let mut host = matches!(placement, Placement::Mapped(_));
             let mut raw_mappable = false;
             let mem = if placement == Placement::CpuVisibleLocal {
-                let coherent = vk::MemoryPropertyFlags::HOST_VISIBLE | vk::MemoryPropertyFlags::HOST_COHERENT;
+                let coherent =
+                    vk::MemoryPropertyFlags::HOST_VISIBLE | vk::MemoryPropertyFlags::HOST_COHERENT;
                 let local = memory_type(ctx, r, required | coherent);
                 static REPORT: std::sync::Once = std::sync::Once::new();
                 REPORT.call_once(|| eprintln!("nvn: CPU-accessible local pool mapping type={local:?} (None requires staged publication)"));
@@ -225,32 +153,30 @@ impl Buffer {
                 } else {
                     allocate(ctx, r, required, true, site)?
                 }
-            } else if matches!(placement, Placement::RawArena | Placement::AstcBlocks) {
-                // Never import mutable guest pages. The private BDA owner,
-                // transfer order and completion lifetime are unchanged.
+            } else if let Placement::RawArena(cpu_visible) = placement {
+                let (memory, mappable) = placement::raw_pool(ctx, r, cpu_visible, site)?;
+                raw_mappable = mappable;
+                memory
+            } else if placement == Placement::AstcBlocks {
+                // Compressed archival blocks are separate from the frequently
+                // sampled decoded image and remain an upload source.
                 let system = system_buffer_type(ctx, r);
-                if placement == Placement::AstcBlocks {
-                    use std::sync::atomic::{AtomicU64, Ordering};
-                    static SEEN: AtomicU64 = AtomicU64::new(0);
-                    let flag = 1 << system.unwrap_or(32);
-                    if SEEN.fetch_or(flag, Ordering::Relaxed) & flag == 0 {
-                        if let Some(i) = system {
-                            eprintln!(
-                                "nvn: exact ASTC blocks in nonlocal memory type={i} heap={}",
-                                ctx.heaps.memory_types[i as usize].heap_index
-                            );
-                        } else {
-                            eprintln!(
-                                "nvn: no compatible nonlocal ASTC block memory; using guarded device-local backing"
-                            );
-                        }
+                use std::sync::atomic::{AtomicU64, Ordering};
+                static SEEN: AtomicU64 = AtomicU64::new(0);
+                let flag = 1 << system.unwrap_or(32);
+                if SEEN.fetch_or(flag, Ordering::Relaxed) & flag == 0 {
+                    if let Some(i) = system {
+                        eprintln!(
+                            "nvn: exact ASTC blocks in nonlocal memory type={i} heap={}",
+                            ctx.heaps.memory_types[i as usize].heap_index
+                        );
+                    } else {
+                        eprintln!(
+                            "nvn: no compatible nonlocal ASTC block memory; using guarded device-local backing"
+                        );
                     }
-                    host = system.is_some();
-                } else {
-                    raw_mappable = system.is_some();
-                    static REPORT: std::sync::Once = std::sync::Once::new();
-                    REPORT.call_once(|| eprintln!("nvn: large private raw pool system memory type={system:?} (None uses device-local backing)"));
                 }
+                host = system.is_some();
                 if let Some(i) = system {
                     allocate_type(ctx, r.size, i, true, site)?
                 } else {
@@ -309,6 +235,8 @@ impl Buffer {
         };
         match allocate() {
             Ok((memory, host, raw_host)) => Ok(Arc::new(Self {
+                plans: Default::default(),
+                guest_origin: Default::default(),
                 ctx: ctx.clone(),
                 handle,
                 memory,

@@ -123,6 +123,10 @@ impl Session {
                     wall.as_millis(),
                     overlay::live(&self.rate, &self.metrics)
                 );
+                eprintln!(
+                    "present.counter: frames={} last_present_ns={}",
+                    self.frame, self.last_present_ns
+                );
             }
         }
         let mut overlay = overlay::text(&self.timing, &self.rate, &self.metrics);

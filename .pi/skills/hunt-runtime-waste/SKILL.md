@@ -8,7 +8,34 @@ trace to the class of operations that share it. Name the real completion
 event. Submitted work, decoded pictures and host redraws are not displayed
 guest frames.
 
-Find the first unexplained delay. Join request or frame identities across preparation, enqueue, execution and publication. Separate CPU service, waiting and runnable delay. Low GPU utilisation does not identify the missing producer. Nested wall spans cannot be added as CPU time.
+Find the first unexplained delay. Join request or frame identities across
+preparation, enqueue, execution and publication. Separate CPU service, waiting
+and runnable delay. Low GPU utilisation does not identify the missing producer.
+Nested wall spans cannot be added as CPU time. Resolve guest-worker samples to
+generated guest instructions, ABI transitions, SDK work and scheduler machinery
+before treating them as game-computation cost. Thread names do not establish
+that distinction, and CPU summed across workers is not a serial latency floor.
+Resolve substantial unidentified
+sampled-instruction buckets against the exact executable and loaded-library
+mappings before choosing a transformation. Capture mapping and build identities
+after late libraries load. A stripped driver, allocator or destructor can
+dominate while named project functions show scattered small costs. Distinguish
+the sampled instruction from unreliable unwind tails, and qualify partial
+caller evidence. If generic functions share an instruction address, the printed
+type name does not establish the calling owner.
+Verify compiled-in unwind support in the actual decoder, rather than relying on
+an installed library or advertised option. Re-decode the same raw capture with a
+supported backend before expanding stack capture. Preserve the original ELF
+across rebuilds and check a recovered caller against its call instruction. If
+inline lookup reads a newer file at the same path, omit inline names and resolve
+locations against the matching snapshot. User-mode sampling excludes kernel
+execution, so wall minus user CPU is an unaccounted budget, not a measured wait.
+
+Classify busy polling and repeated successful yields as waiting work even when
+they consume CPU. Separate fixed-rate audio and background compiler children
+from work required per displayed frame. Use the exact same completed-frame
+interval for CPU and throughput. A compiler child originating in inventory
+does not rule out a foreground consumer waiting for that same product.
 
 At that delay, find the policy that makes the work mandatory. Ask what the
 consumer needs, who already established it, and what changed since then.
@@ -52,5 +79,20 @@ Compare operations and bytes per equivalent completed frame or guest job.
 Also check the next owner for equivalent work displaced by the change. Match
 scene, cache state and loaded product identity. Keep diagnostics separate
 from acceptance, especially when instrumentation changes the execution path.
-If work disappears but frame time does not change, follow the remaining delay.
+Repeated substantial subsystem reductions with little displayed-FPS improvement
+call for reassessing the central architecture and critical path. Stop the queue
+of isolated tweaks, map one whole frame across owners, separate immutable
+command structure from changing operands, and replace the repeated preparation
+passes together. A retained plan must bypass the superseded work rather than
+wrap it in another cache. Keep measured work reductions and their evidence,
+but do not count them as progress towards 60 FPS while throughput stays flat.
+Reidentify the actual releasing producer and its CPU after each dependency
+change. Recheck detailed-probe eligibility when grouping changes what a probe
+can instrument, even with identical flags. Use independent genuine completion
+counters for normal throughput.
 
+
+Keep unresolved findings that change the next investigation. State the proven
+mechanism, remaining uncertainty, next decisive check and condition for closure.
+Keep project-specific open work in its runtime skill and raw receipts beside
+captures. Rewrite or remove findings as evidence changes them.

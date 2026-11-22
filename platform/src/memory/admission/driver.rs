@@ -7,7 +7,7 @@ pub(super) struct Ticket(u64);
 
 struct RequiredWaiter {
     ticket: Ticket,
-    class: usize,
+    class: Option<usize>,
 }
 
 /// Compute and graphics compiler heaps need independent measurements. A fast
@@ -104,15 +104,21 @@ impl Budget {
     }
 
     pub fn register(&mut self, work: Work) -> std::io::Result<Ticket> {
+        self.register_class(Some(work.class()))
+    }
+
+    pub fn register_isolated(&mut self) -> std::io::Result<Ticket> {
+        self.register_class(None)
+    }
+
+    fn register_class(&mut self, class: Option<usize>) -> std::io::Result<Ticket> {
         let ticket = Ticket(self.next_ticket);
         self.next_ticket = self
             .next_ticket
             .checked_add(1)
             .ok_or_else(|| std::io::Error::other("driver request identity exhausted"))?;
-        self.required_waiters.push_back(RequiredWaiter {
-            ticket,
-            class: work.class(),
-        });
+        self.required_waiters
+            .push_back(RequiredWaiter { ticket, class });
         Ok(ticket)
     }
 
@@ -128,6 +134,12 @@ impl Budget {
 
     pub fn priority(&self) -> bool {
         !self.required_waiters.is_empty()
+    }
+
+    pub fn is_oldest(&self, ticket: Ticket) -> bool {
+        self.required_waiters
+            .front()
+            .is_some_and(|row| row.ticket == ticket)
     }
 
     pub fn estimate(&self, work: Work) -> u64 {
@@ -172,11 +184,11 @@ impl Budget {
             let next = if self.cohort.is_some() {
                 self.required_waiters
                     .iter()
-                    .find(|row| row.class == work.class())
+                    .find(|row| row.class == Some(work.class()))
             } else {
                 self.required_waiters.front()
             };
-            next.is_some_and(|row| Some(row.ticket) == ticket && row.class == work.class())
+            next.is_some_and(|row| Some(row.ticket) == ticket && row.class == Some(work.class()))
                 && self.active < limit
         } else {
             !self.priority() && self.active < limit.saturating_sub(1)

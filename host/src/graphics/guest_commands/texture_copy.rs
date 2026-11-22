@@ -1,7 +1,8 @@
 //! GPU texture copies consume the same qualified NVN regions as CPU texel APIs.
 use super::{BootFault, Call, fault, texture_clear::ClearTexture};
 use crate::graphics::guest_memory::{Resources, TextureBinding};
-use nvn::{Device, PhysicalSlice, Recording, Surface, TextureRegion};
+use crate::graphics::native_backend::Preparation as Device;
+use nvn::{PhysicalSlice, Recording, Surface, TextureRegion};
 
 #[derive(Clone, Copy, Default, Eq, Hash, PartialEq)]
 pub(super) struct Strides {
@@ -120,7 +121,7 @@ impl Transfer {
                 let buffer = device
                     .binding(*address, regions.span_bytes)
                     .map_err(fault)?;
-                let surface = binding.surface(device)?;
+                let surface = binding.surface_prepared(device)?;
                 copy_buffer(
                     device,
                     recording,
@@ -146,8 +147,8 @@ impl Transfer {
                         "NVN texture copy uses incompatible source and destination regions",
                     ));
                 }
-                let source = source.surface(device)?;
-                let destination = destination.surface(device)?;
+                let source = source.surface_prepared(device)?;
+                let destination = destination.surface_prepared(device)?;
                 device
                     .record(recording, |record| {
                         for (source_region, destination_region) in

@@ -1,12 +1,16 @@
 use super::fusion::{Fragment, Linked};
 use crate::{
-    DescriptorMaterial, Device, Error, MaterialBinding, PhysicalSlice, Program, Surface,
-    TextureAccess, allocation::Span, commands::Op, image_footprint::ImageFootprint, tiling,
+    DescriptorMaterial, Device, Error, MaterialBinding, PhysicalAccesses, PhysicalSlice, Program,
+    Surface, TextureAccess, allocation::Span, commands::Op, image_footprint::ImageFootprint,
+    tiling,
 };
 use std::{
-    collections::{HashMap, HashSet},
+    collections::{HashSet, VecDeque},
     ops::Range,
-    sync::{Arc, Mutex, Weak},
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicU64, Ordering},
+    },
 };
 
 /// Exact mapped bytes consumed by a native operation. Their actual device
@@ -24,6 +28,7 @@ pub(crate) struct Positioned {
     pub index: usize,
     pub access: PhysicalAccess,
     allocation: u64,
+    pub(super) origin: Option<Arc<crate::allocation::GuestOrigin>>,
 }
 
 pub(crate) fn note(
@@ -47,6 +52,7 @@ pub(crate) fn note(
     out.push(Positioned {
         index,
         allocation: span.buffer.address,
+        origin: span.buffer.guest_origin.get().cloned(),
         access: PhysicalAccess {
             address,
             size: span.len,
@@ -59,8 +65,8 @@ pub(crate) fn note(
 
 pub struct AccessPoint {
     pub index: usize,
-    pub physical: Vec<PhysicalAccess>,
-    pub images: Vec<TextureAccess>,
+    pub physical: PhysicalAccesses,
+    pub images: Arc<[TextureAccess]>,
     pub materials: Arc<[DescriptorMaterial]>,
     pub qualifiers: Arc<[Arc<dyn crate::TextureQualifier>]>,
 }
@@ -80,10 +86,46 @@ pub struct LaunchMaterials {
     pub bindings: Vec<MaterialBinding>,
 }
 
-/// Reuse only the identical already-encoded launch sequence. The GPU
-/// submission, not the retained logical list, holds the physical materials.
+/// A logical program retains its recent exact physical selections after GPU
+/// retirement. In-flight submissions keep independent owners across eviction.
 #[derive(Default)]
-pub(super) struct Encodings(Mutex<HashMap<Vec<usize>, Weak<super::Compiled>>>);
+pub(super) struct Encodings(Mutex<VecDeque<Selection>>);
+
+struct Selection {
+    key: Vec<usize>,
+    program: Program,
+    retention: Retention,
+}
+
+struct Retention(u64);
+static RETAINED: AtomicU64 = AtomicU64::new(0);
+
+impl Retention {
+    fn take(program: &Program) -> Option<Self> {
+        // Bound physical recordings and their query scratch across all live
+        // logical programs, in addition to the four selections per owner.
+        const PROGRAMS: u64 = 4096;
+        const COMMANDS: u64 = 65536;
+        let commands = program.native_commands().max(1) as u64;
+        if commands > COMMANDS {
+            return None;
+        }
+        let charge = (1u64 << 32) | commands;
+        RETAINED
+            .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |used| {
+                ((used >> 32) < PROGRAMS && (used & u32::MAX as u64) + commands <= COMMANDS)
+                    .then_some(used + charge)
+            })
+            .ok()
+            .map(|_| Self(charge))
+    }
+}
+
+impl Drop for Retention {
+    fn drop(&mut self) {
+        RETAINED.fetch_sub(self.0, Ordering::Relaxed);
+    }
+}
 
 impl Encodings {
     fn key(launches: &[LaunchMaterials]) -> Vec<usize> {
@@ -100,22 +142,52 @@ impl Encodings {
     }
 
     fn lookup(&self, key: &[usize]) -> Result<Option<Program>, Error> {
-        let variants = self
-            .0
-            .lock()
-            .map_err(|_| Error::Invalid("late encoding cache poisoned"))?;
-        Ok(variants.get(key).and_then(Weak::upgrade).map(Program))
-    }
-
-    pub(super) fn insert(&self, key: Vec<usize>, program: &Program) -> Result<(), Error> {
         let mut variants = self
             .0
             .lock()
-            .map_err(|_| Error::Invalid("late encoding cache poisoned"))?;
-        if variants.len() >= 16 {
-            variants.retain(|_, compiled| compiled.strong_count() != 0);
-        }
-        variants.insert(key, Arc::downgrade(&program.0));
+            .map_err(|_| Error::Invalid("ordered encoding cache poisoned"))?;
+        let Some(index) = variants.iter().position(|selected| selected.key == key) else {
+            return Ok(None);
+        };
+        let selected = variants.remove(index).unwrap();
+        let program = selected.program.clone();
+        variants.push_back(selected);
+        Ok(Some(program))
+    }
+
+    pub(super) fn insert(&self, key: Vec<usize>, program: &Program) -> Result<(), Error> {
+        const RECENT_SELECTIONS: usize = 4;
+        let retired = {
+            let mut variants = self
+                .0
+                .lock()
+                .map_err(|_| Error::Invalid("ordered encoding cache poisoned"))?;
+            let prior =
+                if let Some(index) = variants.iter().position(|selected| selected.key == key) {
+                    variants.remove(index)
+                } else if variants.len() == RECENT_SELECTIONS {
+                    variants.pop_front()
+                } else {
+                    None
+                };
+            let (retention, retired) = if let Some(prior) = prior {
+                // Every variant has the same logical source command count.
+                (prior.retention, Some(prior.program))
+            } else if let Some(retention) = Retention::take(program) {
+                (retention, None)
+            } else {
+                return Ok(());
+            };
+            variants.push_back(Selection {
+                key,
+                program: program.clone(),
+                retention,
+            });
+            retired
+        };
+        // Releasing a retired physical recording can reset its command slot.
+        // Do that outside the logical selection cache's lock.
+        drop(retired);
         Ok(())
     }
 }
@@ -152,7 +224,8 @@ impl Device {
         }
         program.validate(&self.maps)?;
         let key = if transfers.is_empty()
-            && let super::Product::Material(cache) = &program.product
+            && !program.source.metadata().has_scene
+            && let super::Product::Linking(cache) = &program.product
         {
             let key = Encodings::key(launches);
             if let Some(bound) = cache.lookup(&key)? {
@@ -247,7 +320,7 @@ pub(super) struct Publication {
 
 pub(super) fn collect(
     ops: &[Op],
-    raw: &[Positioned],
+    raw: &Arc<super::accesses::Rows>,
 ) -> (Vec<AccessPoint>, Publication, Vec<usize>, bool) {
     let mut publication = Publication::default();
     let mut writes = ImageFootprint::default();
@@ -258,12 +331,17 @@ pub(super) fn collect(
     let mut points = Vec::new();
     let mut late_launches = Vec::new();
     let mut has_scene = false;
-    let mut raw = raw.iter().peekable();
+    let mut cursor = 0;
+    let mut operation_views = 0;
     let empty_qualifiers = Arc::default();
     for (index, op) in ops.iter().enumerate() {
         has_scene |= matches!(op, Op::Scene(_));
-        step.op(op);
-        let images = step.take();
+        let images = if let Op::Launch(launch) = op {
+            launch.local_accesses().clone()
+        } else {
+            step.op(op);
+            step.take().into()
+        };
         let materials = match op {
             Op::Launch(launch) => {
                 let late = launch.needs_materials();
@@ -274,21 +352,23 @@ pub(super) fn collect(
                     || launch
                         .materials()
                         .iter()
-                        .any(|m| !m.texture_accesses().is_empty()))
+                        .any(|m| m.texture_accesses().len() != 0))
                 .then(|| launch.materials())
             }
             _ => None,
         };
-        let mut physical = Vec::new();
-        while raw.peek().is_some_and(|p| p.index == index) {
-            let access = raw.next().unwrap().access;
+        let begin = cursor;
+        while raw.get(cursor).is_some_and(|row| row.index == index) {
+            let access = raw[cursor].access;
             if access.write {
                 publication
                     .raw_writers
                     .insert(access.address, access.address + access.size);
             }
-            physical.push(access);
+            cursor += 1;
         }
+        let physical = PhysicalAccesses::view(raw, begin..cursor);
+        operation_views += usize::from(!physical.is_empty());
         if physical.is_empty() && images.is_empty() && materials.is_none() {
             continue;
         }
@@ -314,7 +394,7 @@ pub(super) fn collect(
                 writes.add(&access.surface, access.region, false, true, false);
             }
         }
-        for access in &images {
+        for access in images.iter() {
             if local.insert(access.surface.identity()) {
                 publication.local.push(access.surface.clone());
             }
@@ -339,7 +419,8 @@ pub(super) fn collect(
             },
         });
     }
-    debug_assert!(raw.next().is_none(), "footprint has no consuming operation");
+    debug_assert_eq!(cursor, raw.len(), "footprint has no consuming operation");
+    raw.sealed(operation_views);
     publication.writes = writes.finish();
     (points, publication, late_launches, has_scene)
 }

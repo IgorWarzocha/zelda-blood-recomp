@@ -30,17 +30,13 @@ pub(super) struct Rates {
 }
 pub(super) fn selector(stages: &pipelines::StageSet<Arc<StagePacket>>) -> Selector {
     let stage = stages[3].as_ref().or(stages[0].as_ref());
-    stage
-        .filter(|s| s.artifact.interface.writes_shading_rate)
-        .map_or(Selector::DefaultZero, |s| {
-            rate_palette::selector_words(&s.artifact.spirv)
-        })
+    stage.map_or(Selector::DefaultZero, |s| s.rate_selector)
 }
 impl Rates {
     pub(super) fn prepare(
         &mut self,
         device: &mut Device,
-        graphics: &Graphics,
+        graphics: &dyn GraphicsRead,
         assembly: &Assembly,
         samples: vk::SampleCountFlags,
         extent: [u32; 2],
@@ -50,8 +46,8 @@ impl Rates {
             return Ok((Default::default(), None));
         };
         let key = Key {
-            rows: graphics.palettes.map(|r| r.unwrap_or(0x5555555555555555)),
-            selector: if graphics.rate_viewport == Some(true) {
+            rows: std::array::from_fn(|i| graphics.palette(i).unwrap_or(0x5555555555555555)),
+            selector: if graphics.rate_viewport() == Some(true) {
                 Selector::DefaultZero
             } else {
                 assembly.selector
@@ -69,7 +65,9 @@ impl Rates {
         if *image == [0; 16] && primitive.rates == [0; 16] {
             return Ok((Default::default(), None));
         }
-        let view = binding.prepare_view(TextureUsage::Rate)?.realize(device)?;
+        let view = binding
+            .prepare_view(TextureUsage::Rate)?
+            .realize_prepared(device)?;
         let rate = device
             .rate_binding(view, *image, extent, flip_y)
             .map_err(fault)?;

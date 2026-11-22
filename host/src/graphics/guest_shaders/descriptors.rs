@@ -8,7 +8,7 @@ mod rows;
 pub(super) use directory_map::Directories;
 use directory_map::{Block, DirectoryMap};
 use rows::Rows;
-pub(super) use rows::{CatalogueRows, Entries, SamplerRows};
+pub(super) use rows::{CatalogueRows, PackedRows, SamplerRows};
 
 const TIC_MASK: u32 = (1 << 20) - 1;
 
@@ -86,6 +86,7 @@ impl<V: Clone> Descriptors<V> {
         analysis: &n::Analysis,
         banks: &Banks,
         launch: Launch,
+        program: &n::ScalarProgram,
     ) -> Vec<Option<u32>> {
         let mut read_word = |bank, byte| banks.word(source, launch, bank, byte);
         analysis
@@ -99,14 +100,23 @@ impl<V: Clone> Descriptors<V> {
                     .find(|producer| producer.instruction == usage.instruction)
                     .and_then(|producer| match &producer.value {
                         n::ImageHandleValue::Scalar(term) => {
-                            // The direct compute invocation domain is authoritative;
-                            // for varying graphics/indirect values retain the whole directory.
-                            if let Launch::Compute(groups) = launch {
-                                term.eval(&mut read_word, groups, analysis.program.local_size)
-                                    .and_then(|(min, max)| (min == max).then_some(min))
-                            } else {
-                                term.as_constant()
-                            }
+                            // Driver tables, source constants and pushed words
+                            // already belong to this exact queued operation.
+                            // Resolve their uniform expressions before expanding
+                            // a register-derived handle to the whole directory.
+                            term.eval_queued_uniform(&mut read_word).or_else(|| {
+                                // A varying value needs the actual direct
+                                // compute domain. Never invent one for graphics
+                                // or read GPU-patched indirect driver words.
+                                if let Launch::Compute(groups) = launch {
+                                    program
+                                        .evaluator(groups, analysis.program.local_size)
+                                        .evaluate(term, &mut read_word)
+                                        .and_then(|(min, max)| (min == max).then_some(min))
+                                } else {
+                                    None
+                                }
+                            })
                         }
                         n::ImageHandleValue::Loaded(_) => None,
                     }),
@@ -169,7 +179,7 @@ impl Descriptors<CheckedView> {
                 Some(id) => std::slice::from_ref(id),
                 None => {
                     if ids[kind].is_none() {
-                        ids[kind] = Some(directory.image_ids(catalogues, texture_witness));
+                        ids[kind] = Some(directory.image_ids(catalogues, texture_witness)?);
                     }
                     ids[kind].as_deref().unwrap()
                 }

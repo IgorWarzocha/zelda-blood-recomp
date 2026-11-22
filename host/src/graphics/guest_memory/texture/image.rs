@@ -1,6 +1,7 @@
 use super::*;
 use nvn::abi as vk;
 use std::collections::HashMap;
+mod detached;
 mod initial;
 mod prepared;
 pub(super) use initial::CpuSeed;

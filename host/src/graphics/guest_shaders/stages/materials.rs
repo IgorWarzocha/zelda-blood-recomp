@@ -2,50 +2,123 @@
 use super::*;
 use std::collections::VecDeque;
 
-// Charge retained rows (including room for the lookup and native descriptor
-// owners) rather than counting a singleton and a whole directory equally.
-// A minimum charge bounds the key/index overhead for tiny or empty selections.
-const ROW_BUDGET: usize = 131_072;
+mod budget;
+mod diagnostics;
+mod footprint;
+mod history;
+mod keys;
+mod retention;
+mod retired;
+use retention::{Charge, Retention};
+
+// Legacy row units remain diagnostic only; retention uses allocation bytes.
 const MIN_ROWS: usize = 32;
 
 #[derive(Eq, Hash, PartialEq)]
 pub(super) struct Key {
     pub source: [u8; 32],
-    pub directories: [[u64; 3]; 2],
+    pub directories: [u64; 2],
     pub words: Vec<Option<u32>>,
     pub null_descriptor: bool,
 }
 
 struct Entry {
-    material: DescriptorCached<Arc<resident::Material>>,
-    rows: usize,
+    material: DescriptorCached<Selected>,
+    charge: Charge,
     referenced: bool,
+    exact: bool,
+}
+
+pub(super) struct Selected {
+    pub cache_key: Arc<Key>,
+    pub material: Arc<resident::Material>,
+    pub witnesses: Arc<[DescriptorWitness]>,
+    exact: bool,
+    // Only the cached copy owns this token. Issued packets own their resources
+    // independently and cannot extend optional cache accounting.
+    _retirement: Option<retired::Token>,
+}
+
+impl Clone for Selected {
+    fn clone(&self) -> Self {
+        Self {
+            cache_key: self.cache_key.clone(),
+            material: self.material.clone(),
+            witnesses: self.witnesses.clone(),
+            exact: self.exact,
+            _retirement: None,
+        }
+    }
 }
 
 #[derive(Default)]
 pub(super) struct Selections {
     entries: HashMap<Arc<Key>, Entry>,
     order: VecDeque<Arc<Key>>,
-    rows: usize,
+    retained: Retention,
+    retirements: retired::Inbox,
+    retired: Vec<retired::Product>,
+    last_footprint: Option<(
+        std::time::Instant,
+        crate::graphics::guest_shaders::footprint::Reading,
+    )>,
     hits: u64,
     builds: u64,
     built_rows: u64,
     textured_hits: u64,
     textured_builds: u64,
+    slot_receipts: u64,
+    directory_receipts: u64,
+    exact_hits: u64,
+    directory_hits: u64,
+    retention_totals: diagnostics::RetentionTotals,
+    history: history::History,
+    key_reasons: keys::Reasons,
+    attempts: u64,
 }
 
 impl Selections {
     pub fn select(
         &mut self,
         key: Key,
-        witnesses: &[Option<DescriptorWitness>; 2],
-        build: impl FnOnce(&[Option<u32>]) -> Result<resident::Material, BootFault>,
-    ) -> Result<Arc<resident::Material>, BootFault> {
-        if let Some(entry) = self.entries.get_mut(&key)
-            && let Some(hit) = entry.material.with_mut(|material| Arc::clone(material))
-        {
+        scope: &DescriptorScope,
+        build: impl FnOnce(
+            &[Option<u32>],
+        ) -> Result<(resident::Material, Vec<DescriptorWitness>), BootFault>,
+    ) -> Result<Selected, BootFault> {
+        self.attempts += 1;
+        self.key_reasons.request(&key);
+        let mut key_missing = false;
+        let hit = match self.entries.get_mut(&key) {
+            Some(entry) => {
+                let hit = entry
+                    .material
+                    .with_scope(scope, |material| material.clone());
+                self.retained
+                    .refresh_cached(&mut entry.charge, entry.material.retained_metadata_bytes());
+                if hit.is_none() {
+                    if entry.exact {
+                        self.retention_totals.slot_revoked += 1;
+                    } else {
+                        self.retention_totals.directory_revoked += 1;
+                    }
+                }
+                hit.map(|hit| (entry, hit))
+            }
+            None => {
+                key_missing = true;
+                self.retention_totals.key_misses += 1;
+                self.history.missing(&key, self.attempts);
+                None
+            }
+        };
+        if let Some((entry, hit)) = hit {
             entry.referenced = true;
             self.hits += 1;
+            if !hit.witnesses.is_empty() {
+                self.exact_hits += u64::from(hit.exact);
+                self.directory_hits += u64::from(!hit.exact);
+            }
             if !key.words.is_empty() {
                 self.textured_hits += 1;
                 if self.textured_hits.is_power_of_two() {
@@ -55,9 +128,27 @@ impl Selections {
                     );
                 }
             }
+            self.trim(scope);
             return Ok(hit);
         }
-        let material = Arc::new(build(&key.words)?);
+        let (material, witnesses) = build(&key.words)?;
+        let exact = witnesses.iter().all(|witness| {
+            matches!(
+                witness.identity(),
+                crate::graphics::guest_memory::DescriptorIdentity::Slot { .. }
+            )
+        });
+        if exact {
+            self.slot_receipts += witnesses.len() as u64;
+        } else {
+            self.directory_receipts += witnesses.len() as u64;
+        }
+        let key = match self.entries.get_key_value(&key) {
+            Some((key, _)) => key.clone(),
+            None => Arc::new(key),
+        };
+        self.key_reasons.built(&key, key_missing);
+        let material = Arc::new(material);
         let descriptors = &material.descriptors;
         let rows = descriptors
             .images
@@ -71,42 +162,73 @@ impl Selections {
         self.builds += 1;
         self.built_rows += rows as u64;
         self.textured_builds += u64::from(!key.words.is_empty());
-        let rows = rows.max(MIN_ROWS).saturating_add(key.words.len());
-        if rows > ROW_BUDGET {
+        let selected = Selected {
+            cache_key: key.clone(),
+            material,
+            witnesses: witnesses.into(),
+            exact,
+            _retirement: None,
+        };
+        let mut cached = selected.clone();
+        cached._retirement = Some(self.retirements.watch(&key, &selected.material));
+        let cached = DescriptorCached::new(cached, &*selected.witnesses, scope);
+        let charge = Charge::from_material(
+            &selected.material,
+            &key,
+            selected.witnesses.len(),
+            cached.retained_metadata_bytes(),
+        );
+        if charge.oversized() {
             // An oversized material still executes, without cache ownership.
-            return Ok(material);
+            self.retention_totals.oversized += 1;
+            return Ok(selected);
         }
         let entry = Entry {
-            material: DescriptorCached::new(material.clone(), witnesses.iter().flatten()),
-            rows,
+            material: cached,
+            charge,
             referenced: true,
+            exact,
         };
-        if let Some(revoked) = self.entries.get_mut(&key) {
-            self.rows -= revoked.rows;
-            *revoked = entry;
+        self.retained.retain(&entry.charge);
+        if let Some(revoked) = self.entries.insert(key.clone(), entry) {
+            // Release product ownership before observing whether backing
+            // storage remains live in another cache, allocator or pending job.
+            drop(revoked.material);
+            self.retained.release(&revoked.charge);
         } else {
-            let key = Arc::new(key);
-            self.entries.insert(key.clone(), entry);
             self.order.push_back(key);
         }
-        self.rows += rows;
-        while self.rows > ROW_BUDGET {
-            let key = self.order.pop_front().expect("retained selection order");
-            let entry = self
-                .entries
-                .get_mut(&key)
-                .expect("retained selection index");
-            if std::mem::take(&mut entry.referenced) && entry.material.with_mut(|_| ()).is_some() {
-                self.order.push_back(key);
-            } else {
-                self.rows -= entry.rows;
-                self.entries.remove(&key);
-            }
+        self.trim(scope);
+        Ok(selected)
+    }
+
+    pub fn retention_totals(&mut self) -> diagnostics::Snapshot<'_> {
+        self.release_retired();
+        let footprint = self.measure();
+        diagnostics::Snapshot {
+            totals: &self.retention_totals,
+            entries: self.entries.len(),
+            rows: self.retained.rows(),
+            breakdown: self.retained.breakdown(),
+            bytes: self.byte_totals(),
+            storage_bytes: self.retained.storage_bytes(),
+            evicted_storage_live_bytes: self.retained.evicted_storage_live_bytes(),
+            history: &self.history,
+            key_reasons: &self.key_reasons,
+            footprint,
         }
-        Ok(material)
     }
 
     pub fn totals(&self) -> (u64, u64, u64) {
         (self.hits, self.builds, self.built_rows)
+    }
+
+    pub fn receipt_totals(&self) -> (u64, u64, u64, u64) {
+        (
+            self.slot_receipts,
+            self.directory_receipts,
+            self.exact_hits,
+            self.directory_hits,
+        )
     }
 }

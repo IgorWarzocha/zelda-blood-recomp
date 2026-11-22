@@ -9,6 +9,8 @@ use std::time::{Duration, Instant};
 use compiled_guest::{CallbackError, Event, Host, RunError};
 
 use crate::{active, fault::BootFault};
+mod lease;
+mod recorder;
 pub(crate) mod statistics;
 
 /// `compiled-guest` rejects a larger checkpoint grant than this.
@@ -62,16 +64,29 @@ struct Callbacks {
     workers: std::sync::Arc<crate::native_threads::Workers>,
     registry: std::sync::Arc<host_cb::HostRegistry>,
     covered_until: Instant,
+    lease_services: lease::Pending,
+    recorder: crate::graphics::native_backend::recorder_service::Service,
+    recorder_services: recorder::Pending,
 }
 
 impl Callbacks {
     fn new() -> Self {
-        let (workers, registry) =
-            active::with_boot(|boot| (boot.rest.workers.clone(), boot.registry.clone()));
+        let (workers, registry, owners) = active::with_boot(|boot| {
+            (
+                boot.rest.workers.clone(),
+                boot.registry.clone(),
+                boot.rest.native_graphics.clone(),
+            )
+        });
+        let recorder =
+            crate::graphics::native_backend::recorder_service::Service::new(owners, &registry);
         Self {
             workers,
             registry,
             covered_until: Instant::now(),
+            lease_services: lease::Pending::default(),
+            recorder,
+            recorder_services: recorder::Pending::default(),
         }
     }
 
@@ -100,15 +115,21 @@ impl Callbacks {
         }
         let start = Instant::now();
         let remaining = active::with_rest(|r| {
-            r.dispatch_lease.as_ref().map_or(0, |lease| lease.remaining(self.workers.now()))
-        }).min(GRANT_NS);
+            r.dispatch_lease
+                .as_ref()
+                .map_or(0, |lease| lease.remaining(self.workers.now()))
+        })
+        .min(GRANT_NS);
         if remaining == 0 {
             return Ok(None);
         }
         self.workers.check_stop(pc)?;
         self.covered_until = start + Duration::from_nanos(remaining);
         if platform::frame_trace::event_enabled("guest_core_lease") {
-            platform::frame_trace::event("guest_core_lease", format_args!("peer_grant_ns={remaining}"));
+            platform::frame_trace::event(
+                "guest_core_lease",
+                format_args!("peer_grant_ns={remaining}"),
+            );
         }
         Ok(Some(remaining))
     }
@@ -131,6 +152,14 @@ impl Host for Callbacks {
         statistics::record(counters);
     }
 
+    fn lease_service(&self) -> Option<compiled_guest::LeaseService> {
+        Some(lease::service())
+    }
+
+    fn recorder_service(&self) -> Option<compiled_guest::RecorderService> {
+        Some(recorder::service())
+    }
+
     fn integer_services(&self) -> Option<compiled_guest::IntegerServices> {
         extern "C" fn ticks() -> u64 {
             crate::ticks::now()
@@ -147,6 +176,9 @@ impl Host for Callbacks {
     }
 
     fn callback(&mut self, event: Event, cpu: &mut cpu::Cpu) -> Result<u64, CallbackError> {
+        self.lease_services.report();
+        let owner = std::ptr::from_ref(self) as usize;
+        self.recorder_services.report(owner);
         let _cost = statistics::callback(event, std::ptr::from_ref(cpu) as usize);
         let result = (|| {
             if input::GameWindow::attached().close_requested() {
@@ -173,14 +205,20 @@ impl Host for Callbacks {
                     if matches!(imm, 0x0b | 0x10) {
                         let start = Instant::now();
                         let service = active::with_rest(|r| {
-                            r.dispatch_lease.as_ref()?.service(imm, cpu.x[0], self.workers.now())
+                            r.dispatch_lease
+                                .as_ref()?
+                                .service(imm, cpu.x[0], self.workers.now())
                         });
                         if let Some((value, remaining)) = service {
                             self.workers.check_stop(pc)?;
                             cpu.x[0] = value;
-                            self.covered_until = start + Duration::from_nanos(remaining.min(GRANT_NS));
+                            self.covered_until =
+                                start + Duration::from_nanos(remaining.min(GRANT_NS));
                             if platform::frame_trace::event_enabled("guest_core_service") {
-                                platform::frame_trace::event("guest_core_service", format_args!("svc={imm}"));
+                                platform::frame_trace::event(
+                                    "guest_core_service",
+                                    format_args!("svc={imm}"),
+                                );
                             }
                             return Ok(value);
                         }
@@ -218,6 +256,12 @@ impl Host for Callbacks {
                             ),
                         );
                     }
+                    self.drive(cpu)?;
+                    Ok(GRANT_NS)
+                }
+                Event::RecorderCompleted => {
+                    // The setter committed once on the negotiated path. Its
+                    // expired post-call proof requires a drive, never replay.
                     self.drive(cpu)?;
                     Ok(GRANT_NS)
                 }
@@ -290,7 +334,9 @@ impl Callbacks {
         } else {
             false
         };
+        let recorder_address = cpu.x[0];
         let called = self.registry.dispatch(cpu).map_err(BootFault::Host);
+        self.recorder.refresh(&self.registry, recorder_address);
         let resumed = if away {
             active::with_kernel(|kernel| {
                 kernel

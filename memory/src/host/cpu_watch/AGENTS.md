@@ -1,5 +1,27 @@
-- Check mapping identity, readability, topology, sticky failure and native writes before epoch reuse. Same-value stores still advance epochs. Observation coverage skips only already-satisfied harvest work within the same ownership period.
-- For clipped GPU sources use `cpu_source_status_observed` on the original stamp and exact selected range. Keep native page epochs, canonical interval watermark and GPU lineage distinct. A newer enclosing block can reject only if the query covers it; otherwise check the selected pages.
-- Preserve original pages before any mutation. Exact capture coverage does not grow with COW page rounding. Publish saved bytes and remove pending pages only after a complete read batch, never fall back to current RAM.
-- Keep synchronous dirtiness separate from writable PTEs. Record both before releasing WP. Clear dirtiness only for successfully reprotected harvest intersections. PTE eviction is not harvest.
-- Re-arm intersecting writable pages at each new capture under the history lock. On partial ioctl failure retain history and conservative ledger state.
+# Retained CPU write and source proofs
+
+Use the original capture stamp and exact selected range as the reusable result.
+Keep mapping ownership, observed harvest coverage and mutable write epochs
+separate so repeated readers share completed observation work without claiming
+that bytes are immutable.
+
+- Qualify reuse with the original mapping identity, current readability, topology,
+  sticky failure and relevant native writes. Observation coverage skips only
+  already-completed harvest work in the same ownership period/topology; stamp
+  comparisons still inspect current epochs. Same-value stores advance epochs.
+- For clipped GPU sources, use `cpu_source_status_observed` on the original stamp
+  and exact selected range. Native page epochs, canonical interval watermarks and
+  GPU lineage prove different facts. An unchanged owner watermark can lend its
+  result directly; a changed watermark needs only the affected range query.
+  A newer enclosing block rejects reuse only when the query covers that block;
+  otherwise inspect the selected pages.
+- Preserve original pages before any mutation. COW page rounding does not enlarge
+  exact capture coverage. Publish saved bytes and remove pending pages together
+  after the full read batch; a later current-RAM read cannot repair a partial
+  historical capture.
+- Track synchronous dirtiness and writable PTEs separately, recording both before
+  releasing WP. Clear dirtiness only over successfully reprotected harvest
+  intersections. PTE eviction does not complete a harvest.
+- Re-arm intersecting writable pages for each new capture under the history lock.
+  A partial ioctl failure retains the original history and conservative ledger
+  state, including the failure that subsequent reuse must observe.

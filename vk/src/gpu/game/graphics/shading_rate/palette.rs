@@ -170,40 +170,6 @@ fn score(table: &[[u32; 16]; 16], candidate: &([u32; 16], [u32; 16], bool)) -> R
     Ok(saved)
 }
 
-pub fn selector_words(words: &[u32]) -> Selector {
-    let mut output = false;
-    let mut selectors = 0u16;
-    let mut at = 5;
-    while let Some(&word) = words.get(at) {
-        let n = (word >> 16) as usize;
-        if n == 0 || at + n > words.len() {
-            return Selector::Dynamic;
-        }
-        match word & 0xffff {
-            // SPIR-V annotations precede function bodies. Source functions can
-            // be large, but cannot introduce another BuiltIn or SpecId.
-            54 => break,
-            71 if n == 4 && words[at + 2] == 11 && words[at + 3] == 4432 => {
-                output = true;
-            }
-            72 if n == 5 && words[at + 3] == 11 && words[at + 4] == 4432 => {
-                output = true;
-            }
-            71 if n == 4 && words[at + 2] == 1 => {
-                let id = words[at + 3];
-                if (0x5652_0000..0x5652_0010).contains(&id) {
-                    selectors |= 1 << (id - 0x5652_0000);
-                }
-            }
-            _ => {}
-        }
-        at += n;
-    }
-    if !output {
-        Selector::DefaultZero
-    } else if selectors.count_ones() == 1 {
-        Selector::Constant(selectors.trailing_zeros() as u8)
-    } else {
-        Selector::Dynamic
-    }
-}
+#[path = "selector.rs"]
+mod selector;
+pub use selector::selector_words;

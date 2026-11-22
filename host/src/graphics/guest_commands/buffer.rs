@@ -10,8 +10,18 @@ use super::{
     transfer::Transfer,
 };
 use std::sync::Arc;
+mod lifecycle;
 mod local;
+mod owner;
+mod scalar;
+mod selection;
 pub(in crate::graphics) use local::record_local;
+pub(super) use owner::Counts;
+pub(crate) use owner::Recorder;
+pub(in crate::graphics) use owner::RecorderOwner;
+pub(crate) use scalar::Decline;
+pub(in crate::graphics) use scalar::ScalarOperation;
+pub(in crate::graphics) use selection::{cached_recorder, retain_recorder};
 
 const COMMAND_MIN: u64 = 512;
 const CONTROL_MIN: u64 = 256;
@@ -34,6 +44,8 @@ pub(super) struct Buffer {
     control_used: u64,
     open: Option<Draft>,
     recording: Option<nvn::Recording>,
+    draw_sites: Vec<Arc<super::render::DrawTemplate>>,
+    next_draw_site: usize,
 }
 
 impl Buffer {
@@ -53,6 +65,8 @@ impl Buffer {
             control_used: 0,
             open: None,
             recording: None,
+            draw_sites: Vec::new(),
+            next_draw_site: 0,
         }
     }
 
@@ -96,7 +110,7 @@ impl Buffer {
 
     fn seal_chunk(&mut self, device: &nvn::Device) -> Result<(), BootFault> {
         if let Some(recording) = self.recording.take() {
-            let part = device.finish(recording).map_err(fault)?;
+            let part = device.finish_linkable(recording).map_err(fault)?;
             self.list()?.parts.push(Part::Native(part));
         }
         Ok(())
@@ -104,10 +118,23 @@ impl Buffer {
 
     fn launch(&mut self, device: &nvn::Device, operation: Launch) -> Result<(), BootFault> {
         self.seal_chunk(device)?;
+        self.list()?;
+        let site = if matches!(operation, Launch::Draw(_)) {
+            let ordinal = self.next_draw_site;
+            if ordinal == self.draw_sites.len() {
+                self.draw_sites
+                    .push(Arc::new(super::render::DrawTemplate::default()));
+            }
+            self.next_draw_site += 1;
+            Some(self.draw_sites[ordinal].clone())
+        } else {
+            None
+        };
         let draft = self.list()?;
         draft.parts.push(Part::Launch {
             operation,
             prefix: draft.context.clone(),
+            site,
         });
         Ok(())
     }
@@ -127,35 +154,10 @@ pub(super) fn invoke(
     call: &mut Call<'_>,
     name: &str,
 ) -> Result<bool, BootFault> {
-    let mut book = guest
-        .commands
-        .recorders
-        .lock()
-        .map_err(|_| fault("poisoned NVN recorders"))?;
-    let state = &mut *book;
-    let device = &mut guest.device;
-    let x = call.cpu.x;
-    let address = x[0];
+    let book = Arc::clone(&guest.commands.recorders);
     if name == "nvnCommandBufferInitialize" {
-        if state.buffers.contains_key(&address) {
-            return Err(fault(("NVN command buffer already initialized", address)));
-        }
-        let owner = guest.device_abi.reference(x[1])?;
-        let mut bytes = [0; 0xa0];
-        bytes[..4].copy_from_slice(b"CMDB");
-        bytes[0x20..0x28].copy_from_slice(&u64::MAX.to_le_bytes());
-        bytes[0x40..0x48].copy_from_slice(&x[1].to_le_bytes());
-        call.write(address, &bytes)?;
-        state.buffers.insert(address, Buffer::new(owner));
-        call.cpu.x[0] = 1;
-        return Ok(true);
+        return lifecycle::initialize(guest, &book, call);
     }
-    let called = match name {
-        "nvnCommandBufferCallCommands" | "nvnCommandBufferCopyCommands" => {
-            Some(handles(state, call)?)
-        }
-        _ => None,
-    };
     let event = if matches!(
         name,
         "nvnCommandBufferWaitEvent" | "nvnCommandBufferSignalEvent"
@@ -164,10 +166,69 @@ pub(super) fn invoke(
     } else {
         None
     };
-    let buffer = state
-        .buffers
-        .get_mut(&address)
-        .ok_or_else(|| fault(("invalid NVN command buffer", address)))?;
+    let address = call.cpu.x[0];
+    let selected = cached_recorder(&book, address);
+    let hit = selected.is_some();
+    let recorder = match selected {
+        Some(recorder) => recorder,
+        None => {
+            let recorder = call.with_owner(
+                &book,
+                "NVN recorder registry",
+                |state, call, waited| match state.recorder(address, waited) {
+                    Ok(recorder) => Ok(recorder),
+                    Err(error) => {
+                        // Preserve the prior child-handle error before an invalid
+                        // target; live targets select children under their owner.
+                        if matches!(
+                            name,
+                            "nvnCommandBufferCallCommands" | "nvnCommandBufferCopyCommands"
+                        ) {
+                            handles(state, call)?;
+                        }
+                        Err(error)
+                    }
+                },
+            )?;
+            retain_recorder(&book, address, &recorder);
+            recorder
+        }
+    };
+    call.with_owner(
+        recorder.state(),
+        "NVN command buffer",
+        |recorder, call, waited| {
+            recorder.note_native(waited, hit);
+            invoke_owned(guest, &book, recorder, call, name, event)
+        },
+    )
+}
+
+fn invoke_owned(
+    guest: &mut GuestDevice,
+    book: &std::sync::Mutex<super::Recorders>,
+    recorder: &mut Recorder,
+    call: &mut Call<'_>,
+    name: &str,
+    event: Option<events::Action>,
+) -> Result<bool, BootFault> {
+    let x = call.cpu.x;
+    let address = x[0];
+    let called =
+        match name {
+            "nvnCommandBufferCallCommands" | "nvnCommandBufferCopyCommands" => Some(
+                call.with_owner(book, "NVN recorder registry", |state, call, waited| {
+                    state.note_registry(waited);
+                    handles(state, call)
+                })?,
+            ),
+            _ => None,
+        };
+    let Recorder { buffer, counts } = recorder;
+    let buffer = buffer
+        .as_mut()
+        .ok_or_else(|| fault(("retired NVN command buffer", address)))?;
+    let device = &mut guest.device;
     macro_rules! charge {
         ($bytes:expr) => {{
             let bytes = $bytes;
@@ -266,32 +327,7 @@ pub(super) fn invoke(
                 return Ok(true);
             }
             buffer.seal_chunk(device)?;
-            let id = add(state.next_handle, 1)?;
-            let used = add(buffer.control_used, CONTROL_RECORDING)?;
-            let pos = if buffer.control_used < buffer.control_size {
-                buffer.control_used
-            } else {
-                0
-            };
-            let owner = (buffer.control_base != 0)
-                .then(|| add(buffer.control_base, pos))
-                .transpose()?;
-            call.write(add(address, 4)?, &0u32.to_le_bytes())?;
-            state.next_handle = id;
-            if let Some(owner) = owner {
-                state.control_owners.entry(owner).or_default().insert(id);
-            }
-            buffer.control_used = used;
-            state.lists.insert(
-                id,
-                Arc::new(
-                    buffer
-                        .open
-                        .take()
-                        .unwrap()
-                        .finish(buffer.device.clone(), owner),
-                ),
-            );
+            let id = lifecycle::finish(buffer, counts, book, call, address)?;
             Some(id)
         }
         "nvnCommandBufferCallCommands" | "nvnCommandBufferCopyCommands" => {

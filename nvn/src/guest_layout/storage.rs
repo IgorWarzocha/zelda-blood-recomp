@@ -221,12 +221,7 @@ pub(super) fn image_layout(d: &TexDesc) -> Result<Layout, Error> {
 impl Layout {
     /// Use the allocation retained with its original immutable description.
     /// Selection bounds remain live; this carries no mapping or content proof.
-    pub fn level_geometry(
-        &self,
-        d: &TexDesc,
-        l: u32,
-        layer: u32,
-    ) -> Result<LevelGeometry, Error> {
+    pub fn level_geometry(&self, d: &TexDesc, l: u32, layer: u32) -> Result<LevelGeometry, Error> {
         if d.target == 10 {
             return Err(Error::Unsupported("buffer detile"));
         }

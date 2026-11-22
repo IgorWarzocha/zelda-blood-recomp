@@ -29,7 +29,7 @@ impl Cuts {
         point: usize,
         queue: &mut Queue,
         gpu: &mut Gpu<'_>,
-        native: &mut Cow<'_, [nvn::Program]>,
+        native: &mut Ready,
     ) -> Result<(), BootFault> {
         while self
             .0
@@ -82,7 +82,10 @@ fn last_use(
 }
 
 impl Batch {
-    fn cut(&mut self, query: &PoolUse<'_>) -> Result<Option<PoolIssue>, BootFault> {
+    pub(in crate::graphics::guest_commands) fn cut(
+        &mut self,
+        query: &PoolUse<'_>,
+    ) -> Result<Option<PoolIssue>, BootFault> {
         for (offset, list) in self.lists[self.list..].iter().enumerate().rev() {
             let (program, point) = if offset == 0 {
                 (self.program, self.point)
@@ -122,9 +125,12 @@ impl State {
         let mut issues = Vec::new();
         for queue in self.queues.values_mut() {
             for work in queue.work.iter_mut().rev() {
-                if let Work::Batch(batch) = work
-                    && let Some(issue) = batch.cut(pool)?
-                {
+                let issue = match work {
+                    Work::Batch(batch) => batch.cut(pool)?,
+                    Work::Preparing(reservation) => reservation.cut(pool)?,
+                    Work::Wait { .. } => None,
+                };
+                if let Some(issue) = issue {
                     issues.push(issue);
                     break;
                 }

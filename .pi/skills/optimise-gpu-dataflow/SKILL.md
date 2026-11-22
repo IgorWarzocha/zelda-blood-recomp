@@ -5,7 +5,17 @@ description: "Use for GPU submission gaps, repeated uploads or readbacks, broad 
 
 Follow one delayed draw, copy or presentation through its actual producer. A gap before enqueue belongs to the supply path. A queued gap needs dependency or execution evidence. Completion envelopes are not GPU busy time.
 
+Read actual graphics and memory clocks, power policy and power limits during the same workload. Join those samples to displayed intervals. Firmware activity, device timestamp envelopes and shader occupancy measure different things. Low wattage alone does not establish inactive graphics execution.
+
+Audit actual guest work against native feature coverage. Check render and upscale extents, sampled mips, compression, shading-rate combinations, arithmetic widths and subgroups against primary hardware/API documentation. Join differences to issued recipes and completed programs. Preserve deliberate user quality settings. Trace values reaching an executed output rather than counting declared alternatives. A refined rate palette is not measured pixel coverage, and a decode fallback is not evidence of repeated steady-state decoding.
+
 Follow the bytes and challenge each representation change. Try an existing resident source before forcing a CPU round trip. Different layouts, partial overwrites and a busy renderer do not themselves require CPU materialisation. Name the consumer or hardware constraint that does. A copy can still be worthwhile when it releases a more expensive dependency.
+
+GPU indexing does not by itself make descriptor storage persistent. Check whether draws still reconstruct snapshots or allocate descriptor-sized holes around a sparse selection. Let the original catalogue, view or sampler own stable storage where the native mapping permits it. Keep per-invocation indices and exact selected access effects separate. Publish real changes and retain every consumed cell and index-table version until physical completion. Preserve the current directory, null/fault guards, resource admission and alias authority; an earlier published cell grants none of these. Use actual capability limits and move the consumer to the resident product, without adding another handle directory or synchronous GPU-to-CPU request.
+
+Carry a complete immutable binding array from its original catalogue through material selection and native execution. Let that owner retain the completed table, preserving device, kind, count and ordinal origin. Lend the table directly instead of flattening, regrouping or republishing unchanged rows. Retain actual targets through command completion, and keep owner-local native products free of back-references that form cycles. Mixed suppliers and unsupported native mappings retain explicit composition.
+
+For a selected sparse binding, let its original scalar-layout owner nominate one current ordinal-table generation beyond short-lived wrappers. Qualify selected descriptor cells separately and retain consumed versions until completion. Keep sparse metadata local to changed pages and batch adjacent new words without rewriting published values or untouched holes. Count successful reuse separately from nomination loans, and compare actual CPU service and retained metadata with publication counts.
 
 When an operation is proven read-only and alias-free, consider binding its
 complete immutable captured input directly instead of seeding a mutable pool.
@@ -15,6 +25,20 @@ coverage and store granularity preserve untouched bytes; otherwise use scratch.
 For a complete overwrite, ask whether the old contents are actually consumed.
 Transfer ownership only for the proven overwritten footprint after recording;
 preserve earlier readers, pending publications, aliases and untouched bytes.
+
+For attachment feedback, establish which draw's contents the guest samples.
+Reading the live attachment in raster order is not equivalent to sampling a
+pre-draw snapshot. If the old version is required, retain it or take a device
+copy at that boundary; a barrier alone cannot recover overwritten pixels.
+
+Distinguish actual attachment writers from physical store policy. A pipeline
+which masks writes can still acquire a false write dependency when the native
+attachment always uses STORE. Merge every shader and attachment alias before
+qualifying an unwritten aspect. LOAD/NONE preserves that read-only instance
+without a store access; it is safe only while no draw or helper writes the
+aspect. Keep its real read stages and access, retain STORE for writers, and end
+rendering before a policy change. Carry the proof with the admitted binding
+rather than rescanning materials at every draw.
 
 Carry exact ranges, access intent, subresources, generations and physical identity through every layer. Canonicalise compatible declarations for one operation before updating hazards. Preserve real holes, overlapping aliases and outstanding readers. A read-only handle can alias a writer. Unknown access retains the authoritative path.
 
@@ -26,15 +50,26 @@ When a native guest store faults on a page with pending GPU results, compare its
 
 Capture dependencies when work seals. Later unrelated submissions must not widen an earlier receipt. Batch host calls while preserving each producer's completion and failure boundary.
 
-Before fusing recordings, count first-use buffers, retained replays and late
-re-encodes separately at the issue cut. Few adjacent late misses does not mean
-the already-encoded inputs were cheap or reused. Move the recording boundary
-only for inputs that have not been encoded; preserve existing encodings, each
-original dependency and every guest observation.
+Release broad ownership at completed transaction boundaries. Retain runnable continuations and resweep them immediately. Poll owned pending CPU publications against their original submitted receipts while other work is runnable, and commit ready publications fairly. A blocking branch before the runnable check can defeat the release.
+
+Before fusing recordings, count logical sources, sources still eligible for
+linking, physical programs and retained replays at the issue cut. Eager physical
+recording can remove most inputs from grouping. Retain sealed source bodies and
+their original owners until ordered issue can form useful groups. Preserve
+existing reusable encodings, actual observation cuts and completion boundaries.
+Moving the same small recordings to another thread does not remove their cost.
+
+Keep each timestamp-bearing source occurrence's local query allocation through
+reset, recording, resolve, replacement and retirement, including repeated use of
+one source. Grouping must not make one body's local indices address another
+body's slots. Validate fewer physical recordings and lower recording service
+cost while preserving fault verdicts and physical ownership.
+
+Batch report conversions and reductions at the existing observation or physical completion cut. Each batch retains original timestamp and precise-count query leases, exact destinations, reset order and cumulative state. Bound its command payload and split without reordering semantic steps. Coalesce query copies only across consecutive issued slots and matching physical offsets. Count helper dispatches, query copies and rendering breaks separately. Fewer helpers do not establish fewer observation cuts or lower shader execution time.
 
 Separate logical eviction from actual physical retirement. A gap between logical and physical accounting does not prove pending destruction will free memory: live presentation or other owners may hold it. Recheck real headroom and track retirement through the last consumer before waiting for reclaimed capacity.
 
 Tie staging, descriptors, present sources and deferred releases to their last physical consumer. Cache eviction and return of a renderer loan do not retire device use. Skipping an unchanged upload needs both exact content-version identity and a safely retired destination slot. Requested draws still execute.
 
-Check the predicted mechanism on the exercised route: fewer transferred bytes, narrower hazards, earlier enqueue or earlier producer-specific completion. Declared binding bytes, recorded copies, completed transfers and successful displays are different measurements.
+Check the predicted mechanism on the exercised route: fewer transferred bytes, narrower hazards, earlier enqueue or earlier producer-specific completion. Declared binding bytes, recorded copies, completed transfers and successful displays are different measurements. Measure descriptor construction, heap rebinding and device execution separately. Cumulative backing allocations are neither live memory nor transferred bytes.
 

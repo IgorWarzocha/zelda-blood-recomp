@@ -49,6 +49,26 @@ impl Observed {
             }
         }
     }
+
+    pub(super) fn invalidate_raw(&mut self, writes: &writes::RawJournal) {
+        for slot in &mut self.0 {
+            if slot.value.is_some() && slot.ranges().any(|range| writes.overlaps(&range)) {
+                slot.value = None;
+            }
+        }
+    }
+
+    pub(super) fn invalidate_image(&mut self, image: &AliasGeometry) {
+        for slot in &mut self.0 {
+            if slot.value.is_some()
+                && slot
+                    .ranges()
+                    .any(|range| replicas::geometry_intersects(image, &range))
+            {
+                slot.value = None;
+            }
+        }
+    }
 }
 
 impl Aliases {
@@ -107,10 +127,7 @@ impl Aliases {
             {
                 continue;
             }
-            if !slot
-                .ranges()
-                .any(|r| batch.pending.current.overlaps(r).next().is_some())
-            {
+            if !slot.ranges().any(|range| batch.pending.wrote(&range)) {
                 continue;
             }
             if slot.ranges().all(|r| {
@@ -129,18 +146,18 @@ impl Aliases {
             .submit_observed(device, seed, &sources, host_writes)
             .map_err(fault)?;
         self.commit(batch);
+        let mut raw = Vec::new();
         for span in host_writes {
             let range = span.address()..span.address() + span.size();
-            let mut raw = Vec::new();
-            for (part, owner) in self.current.overlaps(range) {
-                if matches!(owner, OwnerPlane::Raw) {
-                    raw.push(part);
-                }
-            }
-            for part in raw {
-                self.host_visible.set(part, HostVisible(receipt.clone()));
-            }
+            raw.extend(
+                self.current
+                    .overlaps(range)
+                    .filter_map(|(part, owner)| matches!(owner, OwnerPlane::Raw).then_some(part)),
+            );
         }
+        writes::coalesce(&mut raw);
+        self.host_visible
+            .set_disjoint(&raw, HostVisible(receipt.clone()));
         for (index, copy) in indices.into_iter().zip(copies) {
             self.observed.0[index].value = Some(copy);
         }

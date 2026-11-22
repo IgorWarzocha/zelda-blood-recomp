@@ -1,6 +1,10 @@
 //! Source structure is shared. Numeric inputs and first-use order stay local.
 use super::{Node, Operation, Plan, ScalarEvaluator, ScalarExpr, Variable, plan::Record};
-use std::{borrow::Cow, collections::HashMap, ops::Deref, sync::Arc};
+use std::{borrow::Cow, ops::Deref, sync::Arc};
+mod mapping;
+mod retention;
+use super::plan::rows::Rows;
+use mapping::Mapping;
 
 /// Immutable scalar structure with no queued bytes, geometry or numeric facts.
 #[derive(Clone, Default)]
@@ -10,6 +14,7 @@ pub struct ScalarProgram(Arc<Program>);
 struct Program {
     plan: Plan,
     introductions: Vec<Introduction>,
+    activations: retention::Activations,
 }
 
 impl Deref for Program {
@@ -69,15 +74,23 @@ impl ScalarProgram {
         Self(Arc::new(Program {
             plan,
             introductions,
+            activations: Default::default(),
         }))
+    }
+
+    /// Cumulative immutable activation work; numeric facts are never counted as reuse.
+    pub fn retention_totals() -> (u64, u64, u64, u64, u64, u64) {
+        retention::totals()
+    }
+
+    /// Retained immutable continuations, separate from first-root products.
+    pub fn continuation_totals() -> impl std::fmt::Display {
+        retention::continuation_totals()
     }
 
     pub fn evaluator(&self, groups: [u32; 3], local: [u32; 3]) -> ScalarEvaluator {
         let mut evaluator = ScalarEvaluator::new(groups, local);
-        evaluator.plan.shared = Some(Shared {
-            source: self.0.clone(),
-            mapping: Mapping::default(),
-        });
+        evaluator.plan.shared = Some(self.0.clone());
         evaluator.plan.tracked = true;
         evaluator
     }
@@ -90,24 +103,68 @@ pub struct ScalarProgramWork {
     pub private_nodes: u64,
 }
 
-#[derive(Default)]
-struct Mapping {
-    nodes: HashMap<usize, usize>,
-    sources: Vec<usize>,
-    words: HashMap<usize, usize>,
-    variables: HashMap<usize, usize>,
+#[derive(Clone, Default)]
+struct Activation {
+    plan: Plan,
+    mapping: Mapping,
+    dependencies: Rows<usize>,
 }
 
-struct Shared {
-    source: Arc<Program>,
-    mapping: Mapping,
+impl Activation {
+    fn from_prefix(prefix: &Arc<retention::Retained>) -> Self {
+        Self {
+            plan: prefix.activation.plan.clone(),
+            mapping: Mapping::from_prefix(prefix),
+            dependencies: prefix.activation.dependencies.clone(),
+        }
+    }
+    fn seal(&mut self) {
+        self.plan.nodes.seal();
+        self.plan.words.seal();
+        self.plan.variables.seal();
+        self.mapping.sources.seal();
+        self.dependencies.seal();
+    }
+}
+
+enum Active {
+    Private(Activation),
+    Retained(Arc<retention::Retained>),
+}
+
+impl Default for Active {
+    fn default() -> Self {
+        Self::Private(Activation::default())
+    }
+}
+
+impl Deref for Active {
+    type Target = Activation;
+    fn deref(&self) -> &Activation {
+        match self {
+            Self::Private(value) => value,
+            Self::Retained(value) => &value.activation,
+        }
+    }
+}
+
+impl Active {
+    fn make_mut(&mut self) -> &mut Activation {
+        if let Self::Retained(value) = self {
+            *self = Self::Private(Activation::from_prefix(value));
+        }
+        let Self::Private(value) = self else {
+            unreachable!()
+        };
+        value
+    }
 }
 
 #[derive(Default)]
 pub(super) struct Owner {
-    live: Plan,
+    live: Active,
     // Private evaluators, including temporary replacements, build no mapping.
-    shared: Option<Shared>,
+    shared: Option<Arc<Program>>,
     work: ScalarProgramWork,
     tracked: bool,
 }
@@ -115,36 +172,71 @@ pub(super) struct Owner {
 impl Deref for Owner {
     type Target = Plan;
     fn deref(&self) -> &Plan {
-        &self.live
+        &self.live.plan
     }
 }
 
 impl Owner {
     pub(super) fn compile(&mut self, expression: &ScalarExpr) -> usize {
         self.work.roots += u64::from(self.tracked);
-        if let Some(shared) = &mut self.shared {
-            if let Some(root) = shared.source.existing(expression) {
-                let before = self.live.nodes.len();
-                let root =
-                    Self::activate(&mut self.live, &shared.source, &mut shared.mapping, root);
-                self.work.source_nodes += (self.live.nodes.len() - before) as u64;
+        if let Some(source) = &self.shared {
+            let identity = expression.runtime_identity();
+            // These actual queried records retain their original expression
+            // owners. Their exact identity proves membership without hashing.
+            if let Some(&root) =
+                self.live.dependencies.iter().find(|&&root| {
+                    self.live.plan.nodes[root].expression.runtime_identity() == identity
+                })
+            {
+                return root;
+            }
+            let before = self.live.plan.nodes.len();
+            if let Some(hit) = source.activations.lookup(&self.live, identity) {
+                let root = hit.root;
+                self.work.source_nodes += (hit.activation.plan.nodes.len() - before) as u64;
+                self.live = Active::Retained(hit);
+                return root;
+            }
+            if let Some(root) = source.existing(expression) {
+                let before = self.live.plan.nodes.len();
+                let root = if before == 0 {
+                    self.live = source.activations.start(source, root);
+                    self.live.mapping.node(root).unwrap()
+                } else if let Some(root) = self.live.mapping.node(root) {
+                    root
+                } else if let Active::Retained(previous) = &self.live {
+                    // A continuation belongs to this exact original prefix.
+                    // Earlier numeric arrays keep every original dense ID.
+                    let previous = previous.clone();
+                    self.live = source.activations.extend(source, &previous, root);
+                    self.live.mapping.node(root).unwrap()
+                } else {
+                    let live = self.live.make_mut();
+                    let before = live.plan.nodes.len();
+                    let root = Self::activate(&mut live.plan, source, &mut live.mapping, root);
+                    retention::private_growth(live.plan.nodes.len() - before);
+                    root
+                };
+                self.work.source_nodes += (self.live.plan.nodes.len() - before) as u64;
                 return root;
             }
             // An unseen expression keeps the original private compiler. Only
             // reached records are materialised, with their original dense IDs.
-            Self::materialise(&mut self.live, &shared.source, &shared.mapping);
+            let live = self.live.make_mut();
+            Self::materialise(&mut live.plan, source, &live.mapping);
             self.shared = None;
         }
-        let before = self.live.nodes.len();
-        let root = self.live.compile(expression);
+        let live = &mut self.live.make_mut().plan;
+        let before = live.nodes.len();
+        let root = live.compile(expression);
         if self.tracked {
-            self.work.private_nodes += (self.live.nodes.len() - before) as u64;
+            self.work.private_nodes += (live.nodes.len() - before) as u64;
         }
         root
     }
 
     fn activate(live: &mut Plan, source: &Program, mapping: &mut Mapping, id: usize) -> usize {
-        if let Some(&id) = mapping.nodes.get(&id) {
+        if let Some(id) = mapping.node(id) {
             return id;
         }
         let node = &source.nodes[id];
@@ -155,50 +247,52 @@ impl Owner {
         for &child in &introduction.children {
             Self::activate(live, source, mapping, child);
         }
-        if let Some(word) = introduction.word {
-            mapping.words.entry(word).or_insert_with(|| {
-                let at = live.words.len();
-                live.words.push(source.words[word]);
-                at
-            });
+        if let Some(word) = introduction.word
+            && mapping.word(word).is_none()
+        {
+            let at = live.words.len();
+            live.words.push(source.words[word]);
+            mapping.words.insert(word, at);
         }
-        if let Some(variable) = introduction.variable {
-            mapping.variables.entry(variable).or_insert_with(|| {
-                let at = live.variables.len();
-                // Equal FirstActive expressions can share a variable even
-                // when their source nodes have different allocation identities.
-                // The first live introduction owns that variable's source.
-                let value = match source.variables[variable] {
-                    Variable::FirstActive(_) => {
-                        Variable::FirstActive(mapping.nodes[&introduction.children[0]])
-                    }
-                    Variable::Range {
-                        source: Some(_),
-                        min,
-                        max,
-                    } => Variable::Range {
-                        source: Some(mapping.nodes[&introduction.children[0]]),
-                        min,
-                        max,
-                    },
-                    value => value,
-                };
-                live.variables.push(value);
-                at
-            });
+        if let Some(variable) = introduction.variable
+            && mapping.variable(variable).is_none()
+        {
+            let at = live.variables.len();
+            // Equal FirstActive expressions can share a variable even
+            // when their source nodes have different allocation identities.
+            // The first live introduction owns that variable's source.
+            let value = match source.variables[variable] {
+                Variable::FirstActive(_) => {
+                    Variable::FirstActive(mapping.node(introduction.children[0]).unwrap())
+                }
+                Variable::Range {
+                    source: Some(_),
+                    min,
+                    max,
+                } => Variable::Range {
+                    source: Some(mapping.node(introduction.children[0]).unwrap()),
+                    min,
+                    max,
+                },
+                value => value,
+            };
+            live.variables.push(value);
+            mapping.variables.insert(variable, at);
         }
-        let child = |id| mapping.nodes[&id];
+        let child = |id| mapping.node(id).unwrap();
         let operation = match node.operation {
             Operation::Constant(value) => Operation::Constant(value),
-            Operation::Cbuf(word) => Operation::Cbuf(mapping.words[&word]),
-            Operation::Variable(variable) => Operation::Variable(mapping.variables[&variable]),
+            Operation::Cbuf(word) => Operation::Cbuf(mapping.word(word).unwrap()),
+            Operation::Variable(variable) => {
+                Operation::Variable(mapping.variable(variable).unwrap())
+            }
             Operation::Binary(op, a, b) => Operation::Binary(op, child(a), child(b)),
             Operation::Float(op, value) => Operation::Float(op, child(value)),
             Operation::Compare(op, signed, a, b) => {
                 Operation::Compare(op, signed, child(a), child(b))
             }
             Operation::Select { variable, yes, no } => Operation::Select {
-                variable: mapping.variables[&variable],
+                variable: mapping.variable(variable).unwrap(),
                 yes: child(yes),
                 no: child(no),
             },
@@ -231,15 +325,32 @@ impl Owner {
     }
 
     fn dependencies(&self, root: usize, variables: bool) -> Cow<'_, [usize]> {
-        let node = &self.live.nodes[root];
-        if let Some(shared) = &self.shared {
-            let node = &shared.source.nodes[shared.mapping.sources[root]];
-            let (original, mapping) = if variables {
-                (&node.variables, &shared.mapping.variables)
+        let node = &self.live.plan.nodes[root];
+        if self.live.dependencies.binary_search(&root).is_ok() {
+            return Cow::Borrowed(if variables {
+                &node.variables
             } else {
-                (&node.words, &shared.mapping.words)
+                &node.words
+            });
+        }
+        if let Some(source) = &self.shared {
+            let node = &source.nodes[self.live.mapping.sources[root]];
+            let original = if variables {
+                &node.variables
+            } else {
+                &node.words
             };
-            let mut indices: Vec<_> = original.iter().map(|id| mapping[id]).collect();
+            let mut indices: Vec<_> = original
+                .iter()
+                .map(|&id| {
+                    if variables {
+                        self.live.mapping.variable(id)
+                    } else {
+                        self.live.mapping.word(id)
+                    }
+                    .unwrap()
+                })
+                .collect();
             indices.sort_unstable();
             Cow::Owned(indices)
         } else {
@@ -252,14 +363,18 @@ impl Owner {
     }
 
     fn materialise(live: &mut Plan, source: &Program, mapping: &Mapping) {
-        for (node, &id) in live.nodes.iter_mut().zip(&mapping.sources) {
+        for (node, &id) in live.nodes.iter_mut().zip(mapping.sources.iter()) {
             let original = &source.nodes[id];
             node.variables = original
                 .variables
                 .iter()
-                .map(|id| mapping.variables[id])
+                .map(|&id| mapping.variable(id).unwrap())
                 .collect();
-            node.words = original.words.iter().map(|id| mapping.words[id]).collect();
+            node.words = original
+                .words
+                .iter()
+                .map(|&id| mapping.word(id).unwrap())
+                .collect();
             node.variables.sort_unstable();
             node.words.sort_unstable();
         }
@@ -268,7 +383,7 @@ impl Owner {
                 .insert(node.expression.runtime_identity(), id);
         }
         for (key, id) in &source.variable_ids {
-            if let Some(&at) = mapping.variables.get(id) {
+            if let Some(at) = mapping.variable(*id) {
                 live.variable_ids.insert(key.clone(), at);
             }
         }
@@ -283,5 +398,13 @@ impl Owner {
 
     pub(super) fn take_work(&mut self) -> ScalarProgramWork {
         std::mem::take(&mut self.work)
+    }
+}
+
+impl Drop for Owner {
+    fn drop(&mut self) {
+        if let (Some(source), Active::Retained(product)) = (&self.shared, &self.live) {
+            source.activations.completed(product);
+        }
     }
 }

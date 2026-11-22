@@ -1,10 +1,14 @@
 //! Guest VA is not a buffer identity. A compiled list holds exactly the mappings it consumed.
 use crate::{Error, Pool, allocation::Span};
+
+mod query;
+mod shared;
+pub(crate) use shared::Maps;
 use std::{
     collections::BTreeMap,
     sync::{
         Arc,
-        atomic::{AtomicBool, Ordering},
+        atomic::{AtomicBool, AtomicU64, Ordering},
     },
 };
 
@@ -43,15 +47,49 @@ pub(crate) struct Resident {
     pub owners: Owners,
 }
 impl Mapping {
+    pub(crate) fn current(&self) -> bool {
+        self.live.load(Ordering::Acquire)
+    }
+
     pub(crate) fn referred_by(&self, query: &impl crate::ResourceQuery) -> bool {
         query.logical(self.start, self.end - self.start)
     }
 }
+
+/// Read-only lifetime of one admitted guest mapping incarnation. Keeping the
+/// witness prevents allocation-identity reuse; it grants no address lookup.
+#[derive(Clone)]
+pub struct MapWitness(pub(crate) Arc<Mapping>);
+
+impl MapWitness {
+    pub fn current(&self) -> bool {
+        self.0.current()
+    }
+
+    pub fn identity(&self) -> usize {
+        Arc::as_ptr(&self.0) as usize
+    }
+}
+
+/// Observing a mapping generation grants no address lookup or mutation.
+/// Removed owners become dead before their new generation is published.
+#[derive(Clone, Default)]
+pub(crate) struct Epoch(Arc<AtomicU64>);
+
+impl Epoch {
+    pub fn revision(&self) -> u64 {
+        self.0.load(Ordering::Acquire)
+    }
+}
+
+type Rows = BTreeMap<u64, Arc<Mapping>>;
+
 #[derive(Default)]
-pub(crate) struct Maps {
-    rows: BTreeMap<u64, Arc<Mapping>>,
+pub(crate) struct Index {
+    rows: Arc<Rows>,
     holes: BTreeMap<u64, (u64, MapVacancy)>,
     pub revision: u64,
+    pub epoch: Epoch,
 }
 
 /// Truth of a vacant VA interval in this device's original mapping tree.
@@ -66,7 +104,7 @@ impl MapVacancy {
         Arc::as_ptr(&self.0) as usize
     }
 }
-impl Maps {
+impl Index {
     pub fn map(&mut self, start: u64, pool: &Pool, offset: u64, len: u64) -> Result<(), Error> {
         let end = start.checked_add(len).ok_or(Error::Address(start))?;
         if len == 0
@@ -86,7 +124,7 @@ impl Maps {
         {
             self.remove_hole(lo);
         }
-        self.rows.insert(
+        Arc::make_mut(&mut self.rows).insert(
             start,
             Arc::new(Mapping {
                 live: AtomicBool::new(true),
@@ -115,11 +153,12 @@ impl Maps {
         {
             self.remove_hole(lo);
         }
-        self.rows
+        Arc::make_mut(&mut self.rows)
             .remove(&base)
             .unwrap()
             .live
             .store(false, Ordering::Release);
+        self.epoch.0.store(self.revision, Ordering::Release);
         Ok(())
     }
     fn bump(&mut self) -> Result<(), Error> {
@@ -142,88 +181,50 @@ impl Maps {
         len: u64,
         missing: &mut Vec<MapVacancy>,
     ) -> Result<Vec<Resident>, Error> {
-        let end = start.checked_add(len).ok_or(Error::Address(start))?;
-        let mut result = Vec::<Resident>::new();
-        let mut at = start;
-        while at < end {
-            let previous = self.rows.range(..=at).next_back().map(|(_, m)| m);
-            if let Some(row) = previous.filter(|r| at < r.end) {
-                let until = end.min(row.end);
-                let span = row.buffer.slice(at - row.start, until - at);
-                if let Some(last) = result.last_mut()
-                    && last.guest + last.span.len == at
-                    && Arc::ptr_eq(&last.span.buffer, &span.buffer)
-                    && last.span.offset + last.span.len == span.offset
-                {
-                    last.span.len += span.len;
-                    last.owners.push(row.clone());
-                } else {
-                    result.push(Resident {
-                        guest: at,
-                        span,
-                        owners: Owners::One(row.clone()),
-                    });
-                }
-                at = until;
-            } else {
-                let lo = previous.map_or(0, |r| r.end);
-                let hi = self
-                    .rows
-                    .range(at..)
-                    .next()
-                    .map_or(u64::MAX, |(&base, _)| base);
-                let (_, proof) = self
-                    .holes
-                    .entry(lo)
-                    .or_insert_with(|| (hi, MapVacancy(Arc::new(AtomicBool::new(true)))));
-                missing.push(proof.clone());
-                at = end.min(hi);
-            }
-        }
-        Ok(result)
+        let rows = self.rows.clone();
+        query::covered(&rows, start, len, |lo, hi| {
+            let (_, proof) = self
+                .holes
+                .entry(lo)
+                .or_insert_with(|| (hi, MapVacancy(Arc::new(AtomicBool::new(true)))));
+            missing.push(proof.clone());
+        })
     }
-    pub fn current(&self, receipt: &Arc<Mapping>) -> bool {
-        receipt.live.load(Ordering::Acquire)
-    }
-    pub fn tail(&self, va: u64) -> Result<(Arc<Mapping>, Span), Error> {
-        let row = self
+
+    /// A retained row owner can contain a hole filled by a later publication.
+    /// Preserve that old absence, but never publish it as current reuse proof.
+    fn vacancy(&mut self, lo: u64, hi: u64) -> MapVacancy {
+        if self
             .rows
-            .range(..=va)
+            .range(..hi)
             .next_back()
-            .map(|(_, m)| m)
-            .filter(|m| va < m.end)
-            .ok_or(Error::Address(va))?;
-        Ok((row.clone(), row.buffer.slice(va - row.start, row.end - va)))
+            .is_some_and(|(_, row)| row.end > lo)
+        {
+            return MapVacancy(Arc::new(AtomicBool::new(false)));
+        }
+        let begin = self
+            .rows
+            .range(..=lo)
+            .next_back()
+            .map_or(0, |(_, row)| row.end);
+        let end = self.rows.range(lo..).next().map_or(u64::MAX, |(&at, _)| at);
+        self.holes
+            .entry(begin)
+            .or_insert_with(|| (end, MapVacancy(Arc::new(AtomicBool::new(true)))))
+            .1
+            .clone()
     }
+
+    pub fn tail(&self, va: u64) -> Result<(Arc<Mapping>, Span), Error> {
+        query::tail(&self.rows, va)
+    }
+
     pub fn resolve(
         &self,
         start: u64,
         len: u64,
         used: &mut BTreeMap<u64, Arc<Mapping>>,
     ) -> Result<Vec<Span>, Error> {
-        let end = start.checked_add(len).ok_or(Error::Address(start))?;
-        let mut from = start;
-        let mut spans: Vec<Span> = Vec::new();
-        while from < end {
-            let (_, row) = self
-                .rows
-                .range(..=from)
-                .next_back()
-                .filter(|(_, r)| from < r.end)
-                .ok_or(Error::Address(from))?;
-            used.entry(row.start).or_insert_with(|| row.clone());
-            let n = (end.min(row.end)) - from;
-            let part = row.buffer.slice(from - row.start, n);
-            if let Some(last) = spans.last_mut()
-                && Arc::ptr_eq(&last.buffer, &part.buffer)
-                && last.offset + last.len == part.offset
-            {
-                last.len += n;
-            } else {
-                spans.push(part);
-            }
-            from += n;
-        }
-        Ok(spans)
+        query::resolve(&self.rows, start, len, used)
     }
 }

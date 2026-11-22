@@ -1,4 +1,4 @@
-use super::{Command, Graphics, Vertices, vk};
+use super::{Command, GraphicsRead, Vertices, vk};
 use nvn::{
     PhysicalSlice,
     scene::{FadeFetch, FadeOperand},
@@ -9,7 +9,7 @@ use nvn::{
 /// exact direct index span are eligible for a passive GPU copy.
 pub(super) fn fetch(
     input: &Vertices,
-    graphics: &Graphics,
+    graphics: &dyn GraphicsRead,
     vertices: &[(u32, PhysicalSlice)],
     command: Command,
     index: Option<&(PhysicalSlice, vk::IndexType)>,
@@ -32,7 +32,7 @@ pub(super) fn fetch(
             if data.size() > 256 || !bindings.iter().any(|b| b.binding == *slot) {
                 return None;
             }
-            let guest = graphics.vertices[*slot as usize].as_ref()?.address;
+            let guest = graphics.vertex(*slot as usize).as_ref()?.address;
             Some((
                 *slot,
                 FadeOperand {

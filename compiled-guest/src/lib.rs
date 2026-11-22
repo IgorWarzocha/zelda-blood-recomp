@@ -7,16 +7,20 @@ mod abi;
 mod callback;
 mod dispatch;
 mod fiber;
+mod lease_service;
 mod library;
 mod patches;
 mod pauth;
+mod recorder_service;
 
 pub use abi::ImagePatch;
 pub use callback::{CallbackError, CpuCounters, Event, Host, IntegerServices};
 pub use fiber::{FiberTarget, NativeFiber, Reservation};
+pub use lease_service::{LeaseService, ServiceLease};
 pub use library::{FileHash, Module, NativeGuest};
 pub use patches::{PatchSet, PatchTable, SceneParameters};
 pub use pauth::pacga;
+pub use recorder_service::{RecorderReceipt, RecorderResult, RecorderService};
 
 /// A returned guest stop is distinct from an unsupported operation or fault.
 #[derive(Debug)]

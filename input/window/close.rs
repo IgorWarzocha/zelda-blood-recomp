@@ -6,7 +6,9 @@ static CLOSED: AtomicBool = AtomicBool::new(false);
 static CHANGED: Notifications = Notifications::new();
 
 pub(super) fn request() {
-    CLOSED.store(true, Ordering::Release);
+    if !CLOSED.swap(true, Ordering::AcqRel) {
+        eprintln!("host.shutdown phase=window-close-published");
+    }
     CHANGED.notify();
 }
 

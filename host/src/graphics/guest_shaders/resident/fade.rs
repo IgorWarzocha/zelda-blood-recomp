@@ -1,10 +1,10 @@
 //! Select only the known overlay's VS color basis, from the same sealed
 //! affine ranges its root directory and pointer hints refer to.
-use super::{Bank, PhysicalUse, Recipe, n};
+use super::{Bank, PacketInputs, PhysicalUse, n};
 use nvn::scene::FadeOperand;
 
 pub(super) fn vertex(
-    recipe: &Recipe,
+    recipe: &PacketInputs<'_>,
     spans: &[n::MemorySpan],
     uses: &[PhysicalUse],
 ) -> Option<FadeOperand> {

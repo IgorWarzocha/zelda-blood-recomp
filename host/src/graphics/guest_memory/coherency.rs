@@ -1,5 +1,8 @@
 //! Guest RAM remains canonical for CPU writes. Submitted GPU writes keep
 //! ownership of exact buffer bytes, protecting their enclosing native pages.
+mod authority;
+pub(super) use authority::Authority;
+use authority::State;
 mod capture;
 mod image_seed;
 mod operand;
@@ -17,17 +20,15 @@ use super::{
 };
 use crate::{active, map::SharedSpace};
 use memory::{CpuSourceStamp, CpuWriteObservation, GuestAddr, PAGE_SIZE};
-use publication::{PagePublication, ReadyPage};
+pub(in crate::graphics) use publication::PagePublication;
+use publication::ReadyPage;
 use staging::Staging;
 use std::{collections::BTreeMap, ops::Range, sync::Arc};
 
 #[derive(Default)]
 pub(super) struct Coherence {
     stamps: BTreeMap<(u64, u64, u64), Arc<CpuSourceStamp>>,
-    guards: residency::Intervals<u64>,
-    versions: residency::Intervals<WriteReceipt>,
-    raw: residency::Intervals<Backing>,
-    images: BTreeMap<u64, Vec<ImagePage>>,
+    pub(super) authority: Authority,
     plans: plan::Plans,
     small_seeds: SmallSeeds,
 }
@@ -78,25 +79,10 @@ fn mem(detail: memory::Error) -> BootFault {
 }
 
 impl Coherence {
-    // The native guard is page-wide; SDK values can be strictly smaller.
     fn canonical_operand(&self, address: u64, size: u64) -> bool {
-        let page = address & !(PAGE_SIZE - 1);
-        let Some(end) = address.checked_add(size) else {
-            return false;
-        };
-        if size == 0 || end - page > PAGE_SIZE {
-            return false;
-        }
-        self.guards.at(page).is_some()
-            && self.raw.overlaps(address..end).next().is_none()
-            && self.images.get(&page).is_none_or(|row| {
-                row.iter().all(|image| {
-                    image
-                        .parts
-                        .iter()
-                        .all(|part| part.cpu.end <= address || part.cpu.start >= end)
-                })
-            })
+        self.authority
+            .lock()
+            .is_ok_and(|state| state.canonical_operand(address, size))
     }
 
     pub fn retire(&mut self, serial: u64) {
@@ -189,13 +175,33 @@ impl Resources {
         self.coherence.canonical_operand(address, size)
     }
 
-    pub(in crate::graphics) fn begin_cpu_page(
+    pub(in crate::graphics) fn begin_cpu_fault(
         &mut self,
         device: &mut nvn::Device,
-        _space: &SharedSpace,
-        address: u64,
-    ) -> Result<Option<PagePublication>, BootFault> {
-        self.begin_publication(device, address, 1)
+        page: memory::CpuGuardFault,
+    ) -> Result<(Option<PagePublication>, u64), BootFault> {
+        let address = page.address;
+        let first_end = add(address, PAGE_SIZE)?;
+        let mut end = first_end;
+        if page.max_bytes > PAGE_SIZE {
+            let state = self.coherence.authority.lock()?;
+            let limit = add(address, page.max_bytes)?;
+            if let Some((span, generation)) = state.guards.overlaps(address..limit).next()
+                && span.start == address
+                && *generation == page.generation
+            {
+                // A guard survives subsequent writes. Equal guard generations
+                // alone must not make this CPU fault wait for a later producer
+                // on a neighbouring page. Observe only one receipt's prefix.
+                if let Some((written, _)) = state.versions.overlaps(address..span.end).next()
+                    && written.start == address
+                {
+                    end = written.end;
+                }
+            }
+        }
+        let bytes = end - address;
+        Ok((self.begin_publication(device, address, bytes)?, bytes))
     }
 
     pub(in crate::graphics) fn begin_cpu_range(
@@ -270,13 +276,12 @@ impl Resources {
         retry: bool,
     ) -> Result<bool, BootFault> {
         let wanted = publication::scopes(ranges)?;
-        if wanted.iter().all(|scope| {
-            self.coherence
-                .guards
-                .overlaps(scope.clone())
-                .next()
-                .is_none()
-        }) {
+        if {
+            let state = self.coherence.authority.lock()?;
+            wanted
+                .iter()
+                .all(|scope| state.guards.overlaps(scope.clone()).next().is_none())
+        } {
             return Ok(false);
         }
         let (space, owner) =

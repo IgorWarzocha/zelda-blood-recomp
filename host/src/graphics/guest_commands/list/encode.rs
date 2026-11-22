@@ -9,6 +9,9 @@ impl List {
         owner: &mut Realize<'_>,
         native: &mut Native,
         pending: &mut Option<nvn::Recording>,
+        output: &mut Output<'_>,
+        cursor: &mut Cursor,
+        draws: &mut draws::Draws,
     ) -> Result<(), BootFault> {
         let mut resolved = HashMap::new();
         let mut resolve = |prefix: &Context| -> Result<Context, BootFault> {
@@ -21,58 +24,116 @@ impl List {
         };
         let mut parts = self.parts.iter().peekable();
         while let Some(part) = parts.next() {
+            if pending.as_ref().is_some_and(|r| r.native_commands() >= 128) {
+                // A long straight-line list must expose completed recording work,
+                // including direct launches that do not pass through CallCommands.
+                native.flush(owner, pending)?;
+                output.ready(native, cursor, owner)?;
+            }
             match part {
-                Part::Barrier => {
-                    if pending.is_none()
-                        && !matches!(parts.peek(), Some(Part::Launch { .. } | Part::Barrier))
+                Part::Barrier(barrier) => {
+                    let standalone =
+                        !matches!(parts.peek(), Some(Part::Launch { .. } | Part::Barrier(_)));
+                    if draws
+                        .barrier(*barrier, standalone, owner, native, pending, output, cursor)?
                     {
-                        native
-                            .programs
-                            .push(owner.device.barrier_program().map_err(fault)?);
+                        continue;
+                    }
+                    if pending.is_none() && standalone {
+                        native.programs.push(
+                            owner
+                                .device
+                                .barrier_program_scoped(*barrier)
+                                .map_err(fault)?,
+                        );
                     } else {
                         pending
                             .get_or_insert_with(|| owner.device.begin_recording())
-                            .barrier();
+                            .barrier_scoped(*barrier);
                     }
                 }
                 Part::Native(program) => {
+                    draws.drain(owner, native, pending, output, cursor)?;
                     native.flush(owner, pending)?;
+                    native.requirements.mappings(program.mapping_witnesses());
                     native.programs.push(program.clone());
                 }
                 Part::Point(point) => {
                     if matches!(point, Point::Engine(engine) if native.engine == Some(*engine)) {
                         continue;
                     }
+                    draws.drain(owner, native, pending, output, cursor)?;
                     native.flush(owner, pending)?;
                     native.point(native.programs.len(), point);
                 }
                 Part::Call { list, prefix } => {
-                    if list.single_launch {
-                        if pending.as_ref().is_some_and(|r| r.native_commands() >= 128) {
-                            // Limit re-encoding when only part of a long recording needs an alias transfer.
-                            native.flush(owner, pending)?;
-                        }
-                        list.encode_parts(&resolve(prefix)?, owner, native, pending)?;
+                    // A sealed straight-line call tree introduces no observation
+                    // boundary. Its own points and the recording limit still drain
+                    // at their original positions.
+                    if list.inline_launches {
+                        let context = match resolve(prefix) {
+                            Ok(context) => context,
+                            Err(error) => {
+                                draws.drain(owner, native, pending, output, cursor)?;
+                                return Err(error);
+                            }
+                        };
+                        list.encode_parts(&context, owner, native, pending, output, cursor, draws)?;
                         continue;
                     }
-                    // A state-only call with no ordering transition does not end
-                    // its caller's Vulkan recording. The following launch already
-                    // carries the called list's outgoing graphics/register state.
-                    if !list
+                    // A scalar state call with no engine transition does not
+                    // consume a pending draw's inputs. Each draw already owns its
+                    // resolved context; preserve both capture and recording windows.
+                    let transition = !list
                         .state_only
-                        .is_some_and(|engine| engine.is_none() || engine == native.engine)
-                    {
+                        .is_some_and(|engine| engine.is_none() || engine == native.engine);
+                    if transition {
+                        draws.drain(owner, native, pending, output, cursor)?;
                         native.flush(owner, pending)?;
+                        output.drain(native, cursor, owner)?;
                     }
-                    let context = resolve(prefix)?;
-                    let (child, _) = list.realize(&context, owner)?;
+                    let context = match resolve(prefix) {
+                        Ok(context) => context,
+                        Err(error) => {
+                            draws.drain(owner, native, pending, output, cursor)?;
+                            return Err(error);
+                        }
+                    };
+                    let child = if transition {
+                        list.realize_to(&context, owner, output)
+                    } else {
+                        // Keep the original outgoing symbolic-binding validation.
+                        list.realize_to(&context, owner, &mut Output::disabled())
+                    };
+                    let (child, _) = match child {
+                        Ok(child) => child,
+                        Err(error) => {
+                            draws.drain(owner, native, pending, output, cursor)?;
+                            return Err(error);
+                        }
+                    };
                     native.append(&child)?;
+                    if transition && output.enabled() {
+                        cursor.advance(native);
+                    }
                 }
-                Part::Launch { operation, prefix } => {
-                    let context = &resolve(prefix)?;
+                Part::Launch {
+                    operation, prefix, ..
+                } => {
+                    let context = match resolve(prefix) {
+                        Ok(context) => context,
+                        Err(error) => {
+                            draws.drain(owner, native, pending, output, cursor)?;
+                            return Err(error);
+                        }
+                    };
+                    let context = &context;
                     let scene_window_reference = owner.device.scene_window_trace_enabled()
                         && matches!(operation, Launch::Draw(_))
                         && reference_window_stages(context);
+                    if scene_window_reference {
+                        draws.drain(owner, native, pending, output, cursor)?;
+                    }
                     if scene_window_reference && context.graphics.render_enable == Some(false) {
                         native.point(native.programs.len(), &Point::SceneWindowDisabled);
                     }
@@ -84,6 +145,32 @@ impl List {
                                 _ => false,
                             }
                     });
+                    let scene_boundary =
+                        if owner.scene_enabled && matches!(operation, Launch::Draw(_)) {
+                            match guest_shaders::scene_boundary(
+                                context.registers.stages[1].source.as_ref(),
+                            ) {
+                                Ok(boundary) => boundary,
+                                Err(error) => {
+                                    draws.drain(owner, native, pending, output, cursor)?;
+                                    return Err(error);
+                                }
+                            }
+                        } else {
+                            false
+                        };
+                    let batchable = condition.is_none()
+                        && matches!(operation, Launch::Draw(_))
+                        && !scene_window_reference
+                        && !scene_boundary;
+                    if batchable {
+                        let Launch::Draw(draw) = operation else {
+                            unreachable!()
+                        };
+                        draws.push(*draw, context, owner, native, pending, output, cursor)?;
+                        continue;
+                    }
+                    draws.drain(owner, native, pending, output, cursor)?;
                     if let Some(test) = condition {
                         native.flush(owner, pending)?;
                         let mut body = Native::default();
@@ -114,6 +201,7 @@ impl List {
                     }
                 }
             }
+            output.ready(native, cursor, owner)?;
         }
         Ok(())
     }

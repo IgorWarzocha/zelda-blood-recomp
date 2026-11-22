@@ -1,0 +1,133 @@
+//! Original CPU/GPU ownership, shared independently from the renderer.
+//! Readers take SharedSpace before this owner. A pending write transaction
+//! bridges native guard arming and publication of the actual GPU receipt.
+use super::*;
+use std::sync::{Mutex, MutexGuard};
+
+#[derive(Clone, Default)]
+pub(in crate::graphics::guest_memory) struct Authority(Arc<Mutex<State>>);
+
+#[derive(Default)]
+pub(super) struct State {
+    pub(super) guards: residency::Intervals<u64>,
+    pub(super) versions: residency::Intervals<WriteReceipt>,
+    pub(super) raw: residency::Intervals<Backing>,
+    pub(super) images: BTreeMap<u64, Vec<ImagePage>>,
+    pending: Option<residency::Intervals<()>>,
+}
+
+impl Authority {
+    pub(super) fn lock(&self) -> Result<MutexGuard<'_, State>, BootFault> {
+        super::super::read_owner::lock(&self.0, "cpu_authority")
+    }
+
+    pub(in crate::graphics::guest_memory) fn canonical_operand(
+        &self,
+        address: u64,
+        size: u64,
+    ) -> bool {
+        let Some(end) = address.checked_add(size) else {
+            return false;
+        };
+        self.lock().is_ok_and(|state| {
+            state
+                .pending
+                .as_ref()
+                .is_none_or(|pending| pending.overlaps(address..end).next().is_none())
+                && state.canonical_operand(address, size)
+        })
+    }
+
+    /// Caller holds SharedSpace before any native guard can become observable.
+    pub(super) fn begin(
+        &self,
+        _memory: &memory::AddressSpace,
+        writes: &[CpuSpan],
+        images: &BTreeMap<u64, Vec<ImagePage>>,
+    ) -> Result<(), BootFault> {
+        let mut pending = residency::Intervals::default();
+        for write in writes {
+            pending.set(write.range.clone(), ());
+        }
+        for image in images.values().flatten() {
+            for part in &*image.parts {
+                pending.set(part.cpu.clone(), ());
+            }
+        }
+        let mut state = self.lock()?;
+        if state.pending.is_some() {
+            return Err(fault("nested NVN CPU authority transaction"));
+        }
+        state.pending = Some(pending);
+        Ok(())
+    }
+
+    pub(super) fn rollback(
+        &self,
+        memory: &memory::AddressSpace,
+        armed: &[(Range<u64>, u64)],
+    ) -> Result<(), BootFault> {
+        // Pending still denies the write footprint while native guards release.
+        Coherence::release_unsubmitted(memory, armed)?;
+        self.lock()?.pending = None;
+        Ok(())
+    }
+
+    pub(super) fn commit(
+        &self,
+        armed: Vec<(Range<u64>, u64)>,
+        guards: Vec<Range<u64>>,
+        receipt: &nvn::Submission,
+        writes: Vec<CpuSpan>,
+        images: BTreeMap<u64, Vec<ImagePage>>,
+    ) -> Result<(), BootFault> {
+        let mut state = self.lock()?;
+        if state.pending.is_none() {
+            return Err(fault("missing NVN CPU authority transaction"));
+        }
+        for (span, generation) in armed {
+            state.guards.set(span, generation);
+        }
+        // These are the exact sorted guard scopes of one accepted submission.
+        // Publish its receipt in one splice, retaining all unguarded holes.
+        state
+            .versions
+            .set_disjoint(&guards, WriteReceipt(receipt.clone()));
+        for write in writes {
+            state.raw.set(write.range, Backing(write.pool));
+        }
+        for (page, recorded) in images {
+            let row = state.images.entry(page).or_default();
+            for image in recorded {
+                if !row.iter().any(|old| old.read.key == image.read.key) {
+                    row.push(image);
+                }
+            }
+        }
+        state.pending = None;
+        Ok(())
+    }
+}
+
+impl State {
+    // The native guard is page-wide; SDK values can be strictly smaller.
+    pub(super) fn canonical_operand(&self, address: u64, size: u64) -> bool {
+        let page = address & !(PAGE_SIZE - 1);
+        let Some(end) = address.checked_add(size) else {
+            return false;
+        };
+        if size == 0 || end - page > PAGE_SIZE {
+            return false;
+        }
+        self.guards.at(page).is_some()
+            && self.raw.overlaps(address..end).next().is_none()
+            && self.images.get(&page).is_none_or(|row| {
+                row.iter().all(|image| {
+                    image
+                        .parts
+                        .iter()
+                        .all(|part| part.cpu.end <= address || part.cpu.start >= end)
+                })
+            })
+    }
+}

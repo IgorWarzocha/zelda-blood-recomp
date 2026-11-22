@@ -1,6 +1,8 @@
 //! Compile shared immutable expression nodes once into dense operation indices.
 use super::*;
 use std::collections::{BTreeMap, HashMap};
+pub(super) mod rows;
+use rows::Rows;
 
 #[derive(Clone, Copy)]
 pub(super) enum Operation {
@@ -42,6 +44,7 @@ pub(super) enum VariableKey {
     Select(ScalarExpr),
 }
 
+#[derive(Clone)]
 pub(super) struct Record {
     pub operation: Operation,
     pub variables: Vec<usize>,
@@ -51,11 +54,11 @@ pub(super) struct Record {
     pub expression: ScalarExpr,
 }
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub(super) struct Plan {
-    pub nodes: Vec<Record>,
-    pub variables: Vec<Variable>,
-    pub words: Vec<(u8, u32)>,
+    pub nodes: Rows<Record>,
+    pub variables: Rows<Variable>,
+    pub words: Rows<(u8, u32)>,
     pub(super) identities: HashMap<usize, usize>,
     pub(super) variable_ids: BTreeMap<VariableKey, usize>,
     pub(super) word_ids: BTreeMap<(u8, u32), usize>,

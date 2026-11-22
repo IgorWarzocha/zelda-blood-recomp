@@ -5,13 +5,15 @@ use crate::{
     gpu::descriptor_heap::{AddressRange, Bytes, ImageInfo, ResourceInfo},
 };
 use ash::vk;
+use std::sync::{Arc, OnceLock};
 
 /// Immutable descriptor bytes. The resource owner must outlive every use.
-#[derive(Clone, Debug)]
+#[derive(Clone)]
 pub struct HeapDescriptor {
     pub(super) owner: u64,
     pub(super) kind: vk::DescriptorType,
-    pub(super) bytes: Bytes,
+    pub(super) bytes: Arc<Bytes>,
+    pub(super) resident: Arc<OnceLock<Arc<super::resident::Cell>>>,
 }
 
 impl RetainedDevice {
@@ -102,7 +104,8 @@ impl RetainedDevice {
         Ok(HeapDescriptor {
             owner: self.trace_owner(),
             kind,
-            bytes,
+            bytes: Arc::new(bytes),
+            resident: Arc::new(OnceLock::new()),
         })
     }
 
@@ -118,7 +121,8 @@ impl RetainedDevice {
         Ok(HeapDescriptor {
             owner: self.trace_owner(),
             kind,
-            bytes,
+            bytes: Arc::new(bytes),
+            resident: Arc::new(OnceLock::new()),
         })
     }
 }

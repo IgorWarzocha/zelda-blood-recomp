@@ -1,9 +1,13 @@
 //! Startup and live drawing install the same device-local graphics executable.
+mod diagnostic;
 mod live;
+mod retained;
+pub(super) use retained::Retained;
 mod startup;
+pub(in crate::graphics::guest_commands) use live::Demand;
 
 use super::{
-    Assembly, Attachments, BootFault, DeviceModes, Graphics, InputLayout, fault, guest_shaders,
+    Assembly, Attachments, BootFault, DeviceModes, GraphicsRead, InputLayout, fault, guest_shaders,
     raster,
 };
 use crate::graphics::native_scene::Effects;
@@ -24,8 +28,8 @@ pub(super) struct Cache {
 }
 
 impl Cache {
-    pub(super) fn demand(&self, pso: usize) {
-        self.live.demand(pso);
+    pub(super) fn demand(&self) -> Demand {
+        self.live.demand()
     }
 }
 
@@ -95,7 +99,7 @@ struct Fixed {
 
 impl Fixed {
     fn key(
-        g: &Graphics,
+        g: &dyn GraphicsRead,
         topology: vk::PrimitiveTopology,
         restart: bool,
         samples: vk::SampleCountFlags,
@@ -112,25 +116,26 @@ impl Fixed {
             depth,
             stencil,
             negative,
-            blend: g.blend.map(|v| v.unwrap_or(BLEND) & !7),
-            color: g.color.unwrap_or(COLOR) & 0xfff,
-            channel_mask: g.channel_mask.unwrap_or(u32::MAX),
+            blend: std::array::from_fn(|i| g.blend(i).unwrap_or(BLEND) & !7),
+            color: g.color().unwrap_or(COLOR) & 0xfff,
+            channel_mask: g.channel_mask().unwrap_or(u32::MAX),
             // Only these bits reach raster::raster and raster::depth. The
             // guest objects also carry data outside their packed state fields.
-            polygon: g.polygon.unwrap_or(POLYGON) & 0xff,
-            depth_stencil: g.depth.unwrap_or(DEPTH) & ((1 << 39) - 1),
+            polygon: g.polygon().unwrap_or(POLYGON) & 0xff,
+            depth_stencil: g.depth().unwrap_or(DEPTH) & ((1 << 39) - 1),
             depth_bounds: g
-                .depth_bounds
+                .depth_bounds()
                 .flatten()
                 .filter(|_| depth != vk::Format::UNDEFINED),
-            mask: g.sample_mask.unwrap_or(u32::MAX),
-            line: g.line_width.unwrap_or(1.).to_bits(),
-            coverage: g.alpha_to_coverage.unwrap_or_default(),
-            clamp: g.depth_clamp.unwrap_or_default(),
-            discard: g.raster_discard.unwrap_or_default(),
-            blend_color: g.blend_color.unwrap_or_default().map(f32::to_bits),
-            bias: g.depth_bias.unwrap_or_default().map(f32::to_bits),
-            stencil_values: g.stencil.map(|[read, write, reference]| {
+            mask: g.sample_mask().unwrap_or(u32::MAX),
+            line: g.line_width().unwrap_or(1.).to_bits(),
+            coverage: g.alpha_to_coverage().unwrap_or_default(),
+            clamp: g.depth_clamp().unwrap_or_default(),
+            discard: g.raster_discard().unwrap_or_default(),
+            blend_color: g.blend_color().unwrap_or_default().map(f32::to_bits),
+            bias: g.depth_bias().unwrap_or_default().map(f32::to_bits),
+            stencil_values: std::array::from_fn(|face| {
+                let [read, write, reference] = g.stencil(face);
                 [
                     read.unwrap_or(u32::MAX),
                     write.unwrap_or(u32::MAX),
@@ -141,6 +146,7 @@ impl Fixed {
     }
 }
 
+#[derive(Clone)]
 struct Installed {
     pipeline: Pipeline,
     effects: Effects,
@@ -157,7 +163,7 @@ struct Executable<'a> {
     artifacts: StageSet<&'a Arc<n::Artifact>>,
     bindings: &'a [vk::VertexInputBindingDescription],
     attributes: &'a [vk::VertexInputAttributeDescription],
-    graphics: &'a Graphics,
+    graphics: &'a dyn GraphicsRead,
 }
 
 impl Key {
@@ -198,11 +204,20 @@ impl Key {
         device: &PipelineCompiler,
         e: Executable<'_>,
         prepared: bool,
+        recipe_identity: [u8; 32],
     ) -> Result<Installed, InstallError> {
         let p = &self.fixed;
+        let identity = self.diagnostic(Some(recipe_identity));
         let (pipeline, effects) = self.prepare(device.caps(), e, |recipe, shaders| {
             device
-                .guest_graphics(recipe, shaders, &self.descriptors, p.samples, p.rate.op)
+                .guest_graphics(
+                    recipe,
+                    shaders,
+                    &self.descriptors,
+                    p.samples,
+                    p.rate.op,
+                    identity,
+                )
                 .map_err(InstallError::Device)
         })?;
         Ok(Installed {
@@ -332,8 +347,8 @@ impl Cache {
     #[allow(clippy::too_many_arguments)]
     pub fn live(
         &mut self,
-        device: &Device,
-        graphics: &Graphics,
+        device: &crate::graphics::native_backend::Preparation,
+        graphics: &dyn GraphicsRead,
         modes: DeviceModes,
         topology: vk::PrimitiveTopology,
         restart: bool,
@@ -342,6 +357,7 @@ impl Cache {
         assembly: &Assembly,
         scene_enabled: bool,
         rate: super::rate::Primitive,
+        retained: Option<&mut Retained>,
     ) -> Result<DrawPipeline, BootFault> {
         let artifacts = assembly
             .stages
@@ -366,6 +382,16 @@ impl Cache {
                 )
             },
         );
+        let composite = scene_enabled
+            && assembly.stages[1].as_ref().and_then(|s| s.scene_stage())
+                == Some(n::ScenePostprocessStage::Composite);
+        if let Some(installed) = retained.as_deref().and_then(|slot| slot.get(&key)) {
+            return Ok(DrawPipeline {
+                original: installed.pipeline.clone(),
+                composite: composite.then_some(installed.effects),
+            });
+        }
+        let retain_key = retained.is_some().then(|| key.clone());
         let installed = match self.installed.entry(key) {
             std::collections::hash_map::Entry::Occupied(e) => e.into_mut(),
             std::collections::hash_map::Entry::Vacant(e) => {
@@ -413,9 +439,10 @@ impl Cache {
                 );
             }
         }
-        let composite = scene_enabled
-            && assembly.stages[1].as_ref().and_then(|s| s.scene_stage())
-                == Some(n::ScenePostprocessStage::Composite);
+        if let (Some(slot), Some(key)) = (retained, retain_key) {
+            slot.install(key, installed.clone());
+        }
+
         Ok(DrawPipeline {
             original: installed.pipeline.clone(),
             composite: composite.then_some(installed.effects),

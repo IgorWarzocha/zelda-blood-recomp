@@ -6,23 +6,110 @@ use crate::{
 use ash::vk;
 use std::mem::MaybeUninit;
 use std::{
+    collections::VecDeque,
     ptr::NonNull,
-    sync::{Arc, Mutex, Weak},
+    sync::{Arc, Mutex, RwLock, Weak},
 };
+
+#[derive(Clone, Copy)]
+enum Lifetime {
+    Transient,
+    Retained,
+}
+
+impl Lifetime {
+    fn page(self, bytes: u64, align: u64) -> (usize, u64) {
+        const LARGE: u64 = 1024 * 1024;
+        match self {
+            Self::Transient => (0, bytes.max(LARGE)),
+            Self::Retained => {
+                // Similar sizes share a current page. A small survivor should
+                // pin at most a compact page, not a page of wide directories.
+                let slot = bytes
+                    .max(align)
+                    .checked_next_power_of_two()
+                    .unwrap_or(u64::MAX);
+                let bucket = slot.ilog2().saturating_sub(8).min(12) as usize;
+                (1 + bucket, bytes.max(slot.saturating_mul(64).min(LARGE)))
+            }
+        }
+    }
+}
 
 struct Page {
     buffer: Arc<Buffer>,
     used: u64,
 }
 
+impl Page {
+    fn reset(&mut self) {
+        let mut epoch = self.buffer.arena.get().unwrap().epoch.write().unwrap();
+        *epoch = epoch.checked_add(1).expect("upload epoch exhausted");
+        self.used = 0;
+    }
+}
+
+#[derive(Default)]
+struct Pages {
+    // Transient roots plus retained size classes (256-byte through 1MiB slots).
+    // All current pages share one bounded retired-page recycler.
+    current: [Option<Page>; 14],
+    retired: VecDeque<Arc<Buffer>>,
+    retired_bytes: u64,
+}
+
+impl Pages {
+    // This bounds only the allocator's extra ownership. Retained native
+    // programs keep their physical storage independently until completion.
+    const RETAINED_BYTES: u64 = 64 << 20;
+
+    fn take(&mut self, bytes: u64, exact: Option<u64>) -> Option<Page> {
+        let index = self
+            .retired
+            .iter()
+            .enumerate()
+            .filter(|(_, b)| {
+                b.size >= bytes
+                    && exact.is_none_or(|size| b.size == size)
+                    && Arc::strong_count(b) == 1
+            })
+            .min_by_key(|(_, b)| b.size)
+            .map(|(i, _)| i)?;
+        let buffer = self.retired.remove(index).unwrap();
+        self.retired_bytes -= buffer.size;
+        let mut page = Page { buffer, used: 0 };
+        // Weak upload witnesses may still exist. Publish a new epoch under
+        // their read exclusion before exposing this page's storage again.
+        page.reset();
+        Some(page)
+    }
+
+    fn install(&mut self, current: usize, page: Page) {
+        let Some(previous) = self.current[current].replace(page) else {
+            return;
+        };
+        if previous.buffer.size > Self::RETAINED_BYTES {
+            return;
+        }
+        while self.retired_bytes + previous.buffer.size > Self::RETAINED_BYTES {
+            let oldest = self.retired.pop_front().unwrap();
+            self.retired_bytes -= oldest.size;
+        }
+        self.retired_bytes += previous.buffer.size;
+        self.retired.push_back(previous.buffer);
+    }
+}
+
 pub(crate) struct Mapped {
     pointer: NonNull<u8>,
     transfer_source: bool,
-    epoch: Mutex<u64>,
+    epoch: RwLock<u64>,
 }
 
-// The mapping belongs to the Buffer. The epoch lock serializes host reads
-// with initialization and reuse; a receipt never grants access to GPU writes.
+// The mapping belongs to the Buffer. A shared epoch guard excludes reuse,
+// while independent reservations may initialize disjoint bytes in parallel.
+// Each reservation has one producer and is unpublished until initialization.
+// Immutable reads require its publication receipt; GPU writes are never read here.
 unsafe impl Send for Mapped {}
 unsafe impl Sync for Mapped {}
 
@@ -52,7 +139,7 @@ impl UploadWitness {
         }
         Some(Self {
             owner: Arc::downgrade(&span.buffer),
-            epoch: *mapped.epoch.try_lock().ok()?,
+            epoch: *mapped.epoch.try_read().ok()?,
             offset: span.offset,
             size: span.len,
             address: span.buffer.address + span.offset,
@@ -66,7 +153,7 @@ impl UploadWitness {
     pub fn read(&self, offset: u64, out: &mut [u8]) -> Result<(), UploadMiss> {
         let owner = self.owner.upgrade().ok_or(UploadMiss::Released)?;
         let mapped = owner.arena.get().ok_or(UploadMiss::Released)?;
-        let generation = mapped.epoch.try_lock().map_err(|_| UploadMiss::Locked)?;
+        let generation = mapped.epoch.try_read().map_err(|_| UploadMiss::Locked)?;
         if *generation != self.epoch {
             return Err(UploadMiss::Reused {
                 captured: self.epoch,
@@ -85,7 +172,7 @@ impl UploadWitness {
 impl Mapped {
     pub(crate) fn immutable_word(span: &Span, offset: u64) -> Option<u32> {
         let mapped = span.buffer.arena.get()?;
-        let _generation = mapped.epoch.try_lock().ok()?;
+        let _generation = mapped.epoch.try_read().ok()?;
         let mut word = [0; 4];
         mapped.read(span.offset, span.len, offset, &mut word)?;
         Some(u32::from_le_bytes(word))
@@ -111,7 +198,7 @@ impl Mapped {
 
 #[derive(Default)]
 pub(crate) struct Uploads {
-    page: Mutex<Option<Page>>,
+    pages: Mutex<Pages>,
     shader_data: bool,
 }
 impl Uploads {
@@ -130,6 +217,14 @@ impl Uploads {
         )
     }
 
+    /// Retained immutable products use their own current page, but reuse the
+    /// same retired pages only after every external slice owner has gone.
+    pub(crate) fn capture_retained(&self, ctx: &Arc<Context>, bytes: &[u8]) -> Result<Span, Error> {
+        let span = self.reserve_class(ctx, bytes.len(), Lifetime::Retained)?;
+        Mapped::initialize(&span, bytes)?;
+        Ok(span)
+    }
+
     pub(crate) fn fill<E>(
         &self,
         ctx: &Arc<Context>,
@@ -139,7 +234,7 @@ impl Uploads {
     ) -> Result<Span, E> {
         let span = self.reserve(ctx, len).map_err(&error)?;
         let mapped = span.buffer.arena.get().unwrap();
-        let _generation = mapped.epoch.lock().unwrap();
+        let _generation = mapped.epoch.read().unwrap();
         let dst = unsafe { mapped.pointer.as_ptr().add(span.offset as usize) };
         let initialized = fill(unsafe { std::slice::from_raw_parts_mut(dst.cast(), len) })?;
         if initialized.as_ptr() != dst || initialized.len() != len {
@@ -150,6 +245,15 @@ impl Uploads {
     }
 
     pub(crate) fn reserve(&self, ctx: &Arc<Context>, len: usize) -> Result<Span, Error> {
+        self.reserve_class(ctx, len, Lifetime::Transient)
+    }
+
+    fn reserve_class(
+        &self,
+        ctx: &Arc<Context>,
+        len: usize,
+        lifetime: Lifetime,
+    ) -> Result<Span, Error> {
         let n = len as u64;
         if n == 0 {
             return Err(Error::Invalid("empty native data"));
@@ -157,28 +261,32 @@ impl Uploads {
         let align = 256u64
             .max(ctx.caps.limits.min_storage_buffer_offset_alignment)
             .max(ctx.caps.limits.min_uniform_buffer_offset_alignment);
+        let (current, page_size) = lifetime.page(n, align);
+        let exact = matches!(lifetime, Lifetime::Retained).then_some(page_size);
         let mut slot = self
-            .page
+            .pages
             .lock()
             .map_err(|_| Error::Invalid("native upload allocator poisoned"))?;
-        if let Some(p) = slot.as_mut()
+        if let Some(p) = slot.current[current].as_mut()
             && Arc::strong_count(&p.buffer) == 1
         {
-            let mut epoch = p.buffer.arena.get().unwrap().epoch.lock().unwrap();
-            *epoch = epoch.checked_add(1).expect("upload epoch exhausted");
-            p.used = 0;
+            p.reset();
         }
-        let offset = slot
+        let offset = slot.current[current]
             .as_ref()
             .and_then(|p| p.used.checked_next_multiple_of(align))
             .unwrap_or(0);
-        let offset = if slot
-            .as_ref()
-            .is_some_and(|p| offset <= p.buffer.size && n <= p.buffer.size - offset)
-        {
+        let offset = if slot.current[current].as_ref().is_some_and(|p| {
+            exact.is_none_or(|size| p.buffer.size == size)
+                && offset <= p.buffer.size
+                && n <= p.buffer.size - offset
+        }) {
             offset
+        } else if let Some(page) = slot.take(exact.unwrap_or(n), exact) {
+            slot.install(current, page);
+            0
         } else {
-            let size = n.max(1024 * 1024);
+            let size = page_size;
             let buffer = if self.shader_data {
                 Buffer::shader_data(ctx, size)
             } else {
@@ -198,14 +306,14 @@ impl Uploads {
                     .set(Mapped {
                         pointer: NonNull::new(dest.cast()).expect("successful memory mapping"),
                         transfer_source: !self.shader_data,
-                        epoch: Mutex::new(0),
+                        epoch: RwLock::new(0),
                     })
                     .is_ok()
             );
-            *slot = Some(Page { buffer, used: 0 });
+            slot.install(current, Page { buffer, used: 0 });
             0
         };
-        let p = slot.as_mut().unwrap();
+        let p = slot.current[current].as_mut().unwrap();
         p.used = offset + n;
         Ok(Span {
             buffer: p.buffer.clone(),
@@ -221,7 +329,7 @@ impl Mapped {
             return Err(Error::Invalid("wrong retained shader data length"));
         }
         let mapped = span.buffer.arena.get().unwrap();
-        let _generation = mapped.epoch.lock().unwrap();
+        let _generation = mapped.epoch.read().unwrap();
         // The reservation pins the page and has one producer.
         unsafe {
             std::ptr::copy_nonoverlapping(

@@ -1,6 +1,8 @@
 //! Native lists for Zelda. Compilation owns address resolution and Vulkan encoding.
 #![deny(unsafe_op_in_unsafe_fn)]
 mod allocation;
+mod barrier;
+pub use barrier::Barrier;
 mod astc;
 pub mod tiling;
 pub use native_vk::graphics::GpuCaps;
@@ -9,6 +11,7 @@ mod commands;
 mod context;
 mod descriptor;
 mod execute;
+pub use execute::LaunchPlan;
 mod fault;
 mod rate;
 mod region;
@@ -27,18 +30,23 @@ mod map;
 mod null_slot;
 mod output;
 pub use null_slot::NullCheck;
+pub mod metadata;
 mod physical;
 mod texture_copy;
 pub use descriptor::{
-    Descriptor, DescriptorMaterial, DescriptorValue, MaterialBinding, SampledGroup, SampledImage,
-    SampledRow, SampledRows, Sampler, ShaderPacket, TextureInput, TextureInputOrigin,
-    TextureQualifier,
+    Descriptor, DescriptorMaterial, DescriptorValue, MaterialBinding, SampledArrayOwner,
+    SampledGroup, SampledImage, SampledRow, SampledRows, Sampler, SamplerArray, SamplerGroup,
+    ShaderPacket, TextureInput, TextureInputOrigin, TextureQualifier,
 };
 mod pipeline;
+mod preparation;
+pub use preparation::Preparation;
 mod upload_arena;
-pub use map::MapVacancy;
-pub use physical::{PhysicalSlice, PhysicalUse};
-pub use pipeline::{BindingLayout, GraphicsJob, GraphicsStage, Pipeline, PipelineCompiler};
+pub use map::{MapVacancy, MapWitness};
+pub use physical::{AllocationWitness, PhysicalSlice, PhysicalUse};
+pub use pipeline::{
+    BindingLayout, GraphicsIdentity, GraphicsJob, GraphicsStage, Pipeline, PipelineCompiler,
+};
 pub mod graphics {
     pub use native_vk::graphics::{
         ColorState, DepthState, DeviceShaderStage, GraphicsRecipe, RasterState, ShadingRateState,
@@ -66,14 +74,14 @@ mod timeline;
 mod timestamp;
 pub use ash::vk as abi;
 pub use surface::{ColourFormat, Surface, WeakSurface};
-pub use texture::{TextureInfo, TextureUpload, TextureView, TextureViewInfo};
+pub use texture::{TextureEffects, TextureInfo, TextureUpload, TextureView, TextureViewInfo};
 
-pub use allocation::Pool;
+pub use allocation::{GuestRegistration, Pool};
 pub use commands::{Recorder, Recording};
 pub use device::Device;
 pub use program::{
     AccessPoint, AliasTransfer, LaunchMaterials, LinkedBatch, OrderedBatch, PhysicalAccess,
-    Program, RawProducer, RecordingPool,
+    PhysicalAccesses, Program, RawProducer, RecordingPool,
 };
 pub use timeline::Submission;
 pub use upload_arena::{UploadMiss, UploadWitness};

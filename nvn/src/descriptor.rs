@@ -1,4 +1,6 @@
-use crate::{Device, Error, PhysicalSlice, PhysicalUse, Pipeline, TextureView, context::Context};
+use crate::{
+    Device, Error, PhysicalSlice, PhysicalUse, Pipeline, Preparation, TextureView, context::Context,
+};
 use ash::vk;
 use std::{
     collections::{HashMap, HashSet},
@@ -8,7 +10,10 @@ mod heap;
 mod material;
 pub(crate) use heap::{HeapPlan, HeapPlans, image_heap_descriptors};
 pub use material::DescriptorMaterial;
-pub use material::{MaterialBinding, SampledGroup, SampledImage, SampledRow, SampledRows};
+pub use material::{
+    MaterialBinding, SampledArrayOwner, SampledGroup, SampledImage, SampledRow, SampledRows,
+    SamplerArray, SamplerGroup,
+};
 
 #[derive(Clone)]
 pub struct Sampler(Arc<SampleState>);
@@ -16,6 +21,7 @@ struct SampleState {
     ctx: Arc<Context>,
     handle: vk::Sampler,
     heap: Option<native_vk::graphics::HeapDescriptor>,
+    heap_singleton: std::sync::OnceLock<native_vk::graphics::GraphicsHeapBindingArray>,
 }
 impl Drop for SampleState {
     fn drop(&mut self) {
@@ -23,6 +29,12 @@ impl Drop for SampleState {
     }
 }
 impl Device {
+    pub fn sampler(&self, info: &vk::SamplerCreateInfo) -> Result<Sampler, Error> {
+        self.preparation.sampler(info)
+    }
+}
+
+impl Preparation {
     pub fn sampler(&self, info: &vk::SamplerCreateInfo) -> Result<Sampler, Error> {
         if !info.p_next.is_null() {
             return Err(Error::Invalid("unsupported sampler chain"));
@@ -38,6 +50,7 @@ impl Device {
             ctx: ctx.clone(),
             handle,
             heap,
+            heap_singleton: Default::default(),
         })))
     }
 }
@@ -105,6 +118,14 @@ pub(crate) enum Bound {
     Set(SetBound),
     Heap(heap::HeapBound),
 }
+impl Bound {
+    pub(crate) fn retained_heap_bytes(&self) -> u64 {
+        match self {
+            Self::Heap(heap) => heap.snapshot.allocation_bytes(),
+            Self::Set(_) => 0,
+        }
+    }
+}
 pub(crate) struct SetBound {
     ctx: Arc<Context>,
     pool: vk::DescriptorPool,
@@ -143,7 +164,7 @@ impl Pipeline {
         }
         let count = materials
             .iter()
-            .map(|stage| stage.descriptors().len())
+            .map(DescriptorMaterial::descriptor_count)
             .sum();
         if count == 0 && p.bindings.is_empty() {
             return Ok(None);
@@ -162,7 +183,11 @@ impl Pipeline {
         if let Some(b) = cache.live.get(&key).and_then(std::sync::Weak::upgrade) {
             return Ok(Some(b));
         }
-        let entries = || materials.iter().flat_map(|stage| stage.descriptors());
+        let entries = || {
+            materials
+                .iter()
+                .flat_map(DescriptorMaterial::fallback_descriptors)
+        };
         let mut counts = HashMap::<vk::DescriptorType, u32>::new();
         for b in p.bindings.values() {
             *counts.entry(b.kind).or_default() += b.count;

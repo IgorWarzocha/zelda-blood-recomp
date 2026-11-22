@@ -1,5 +1,5 @@
 //! Pipeline installation owns the shader ABI; recorded commands retain the installed object.
-use crate::{Device, Error, context::Context};
+use crate::{Device, Error, Preparation, context::Context};
 use ash::vk;
 use native_vk::graphics::{
     DeviceGraphicsOptions, DeviceShaderStage, GraphicsRecipe, create_device_compute_artifact,
@@ -10,8 +10,10 @@ use std::{
     sync::{Arc, OnceLock},
 };
 mod deferred;
+mod diagnostic;
 mod layout;
 pub use deferred::{GraphicsJob, GraphicsStage};
+pub use diagnostic::GraphicsIdentity;
 use layout::sets_layout;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -44,6 +46,7 @@ pub(crate) struct Installed {
     pub stages: vk::ShaderStageFlags,
     pub dynamic_vertex_input: bool,
     pub(crate) compute_fingerprint: Option<[u8; 32]>,
+    shader_identities: OnceLock<Box<diagnostic::Identities>>,
 }
 impl Drop for Installed {
     fn drop(&mut self) {
@@ -73,7 +76,7 @@ impl Pipeline {
 }
 impl Device {
     pub fn pipeline_compiler(&self) -> PipelineCompiler {
-        PipelineCompiler(self.context().clone())
+        self.preparation.pipeline_compiler()
     }
 
     pub fn compute_artifact(
@@ -113,6 +116,22 @@ impl Device {
         ctx.artifacts
             .set(artifacts)
             .map_err(|_| Error::Invalid("pipeline cache directory already installed"))
+    }
+}
+
+impl Preparation {
+    pub fn pipeline_compiler(&self) -> PipelineCompiler {
+        PipelineCompiler(self.context().clone())
+    }
+
+    pub fn compute_artifact(
+        &self,
+        shader: &DeviceShaderStage<'_>,
+        bindings: &[BindingLayout],
+        fingerprint: &[u8; 32],
+    ) -> Result<Pipeline, Error> {
+        self.pipeline_compiler()
+            .compute_artifact(shader, bindings, fingerprint)
     }
 }
 
@@ -176,6 +195,7 @@ impl PipelineCompiler {
             stages,
             dynamic_vertex_input,
             compute_fingerprint: None,
+            shader_identities: OnceLock::new(),
             output,
             cache: Default::default(),
         })))
@@ -257,6 +277,7 @@ impl PipelineCompiler {
             patch_control_points,
             rate_op,
             false,
+            None,
         )
     }
 
@@ -267,8 +288,11 @@ impl PipelineCompiler {
         bindings: &[BindingLayout],
         samples: vk::SampleCountFlags,
         rate_op: vk::FragmentShadingRateCombinerOpKHR,
+        identity: Option<GraphicsIdentity>,
     ) -> Result<Pipeline, Error> {
-        self.create_graphics(recipe, stages, bindings, samples, false, 0, rate_op, true)
+        self.create_graphics(
+            recipe, stages, bindings, samples, false, 0, rate_op, true, identity,
+        )
     }
 
     fn create_graphics(
@@ -281,12 +305,16 @@ impl PipelineCompiler {
         patch_control_points: u32,
         rate_op: vk::FragmentShadingRateCombinerOpKHR,
         guest: bool,
+        identity: Option<GraphicsIdentity>,
     ) -> Result<Pipeline, Error> {
         let flags = stages
             .iter()
             .map(|s| s.stage)
             .fold(vk::ShaderStageFlags::empty(), |mask, s| mask | s);
         let pipeline = self.graphics_layout(recipe, bindings, flags, samples, guest)?;
+        if let Some(identity) = identity {
+            pipeline.retain_graphics_identity(identity);
+        }
         let options = graphics_options(
             &pipeline,
             samples,
@@ -351,6 +379,7 @@ fn graphics_options(
         heap: pipeline.0.heap.as_ref().map(|plan| &plan.vk),
         dynamic_vertex_input: pipeline.0.dynamic_vertex_input,
         trace_id: Some(pipeline.identity()),
+        capture: pipeline.graphics_capture(),
         layout: pipeline.0.layout,
         samples,
         sample_shading,

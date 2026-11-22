@@ -55,6 +55,8 @@ impl Surface {
     }
 }
 pub(crate) struct Image {
+    pub(crate) plans: crate::execute::plan::lifetime::Links,
+    pub(crate) views: crate::texture::Views,
     pub astc: Option<crate::astc::Format>,
     pub encoded: std::sync::OnceLock<crate::astc::Plane>,
     pub ctx: Arc<Context>,
@@ -223,6 +225,8 @@ impl Image {
             return Err(e.into());
         }
         Ok(Surface(Arc::new(Self {
+            plans: Default::default(),
+            views: Default::default(),
             ctx: ctx.clone(),
             handle,
             memory,

@@ -1,14 +1,14 @@
 //! Exact native attachment clears on the active NVN texture view.
 use super::{
     BootFault, Call, count, fault,
-    graphics::{Graphics, words},
+    graphics::{GraphicsRead, words},
     raster,
 };
 use crate::graphics::{
     guest_memory::{TextureBinding, TextureUsage},
-    native_backend::DeviceModes,
+    native_backend::{DeviceModes, Preparation as Device},
 };
-use nvn::{Device, Recording, abi as vk};
+use nvn::{Recording, abi as vk};
 
 #[derive(Clone, Copy)]
 pub(super) enum Clear {
@@ -58,18 +58,17 @@ impl Clear {
 
     pub fn record(
         self,
-        graphics: &Graphics,
+        graphics: &dyn GraphicsRead,
         modes: DeviceModes,
         device: &mut Device,
         recording: &mut Recording,
     ) -> Result<(), BootFault> {
-        if graphics.render_enable == Some(false) {
+        if graphics.render_enable() == Some(false) {
             return Ok(());
         }
         let targets = || {
             graphics
-                .targets
-                .as_ref()
+                .targets()
                 .ok_or_else(|| fault("NVN clear has no attachments in its resolved queue state"))
         };
         let (binding, aspects, value) = match self {
@@ -135,7 +134,7 @@ fn record_target(
     binding: &TextureBinding,
     aspects: vk::ImageAspectFlags,
     value: vk::ClearValue,
-    graphics: &Graphics,
+    graphics: &dyn GraphicsRead,
     modes: DeviceModes,
     device: &mut Device,
     recording: &mut Recording,
@@ -153,7 +152,7 @@ fn record_target(
     if area.extent.width == 0 || area.extent.height == 0 {
         return Ok(());
     }
-    let view = prepared.realize(device)?;
+    let view = prepared.realize_prepared(device)?;
     device
         .record(recording, |record| {
             record.clear_attachment(&view, area, layer_count, aspects, value)

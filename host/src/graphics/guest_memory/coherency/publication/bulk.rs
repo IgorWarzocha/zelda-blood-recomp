@@ -1,6 +1,6 @@
 use super::*;
 
-impl Coherence {
+impl State {
     /// One generation was armed inside one canonical mapping. Join full
     /// adjacent staging slices only after rechecking every page's receipt.
     pub(super) fn publish_run(

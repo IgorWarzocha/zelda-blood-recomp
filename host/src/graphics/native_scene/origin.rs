@@ -2,12 +2,12 @@
 //! slot-ten descriptor and GPU-visible UBO at that command's ordered position.
 use super::{BootFault, Marker, fault};
 use crate::graphics::{
-    guest_memory::{DescriptorPool, Resources, TextureUsage},
-    guest_shaders::Bindings,
-    native_backend::DeviceModes,
+    guest_memory::{DescriptorPool, ReadResources as Resources, TextureUsage},
+    guest_shaders::Range,
+    native_backend::{DeviceModes, Preparation as Device},
 };
 use nvn::{
-    Device, Draw,
+    Draw,
     scene::{CAMERA_BYTES, SceneHdr, SceneOrigin},
 };
 
@@ -16,7 +16,8 @@ impl Marker {
         device: &mut Device,
         resources: &Resources,
         draw: &Draw,
-        fragment: &Bindings,
+        fragment_texture: u64,
+        raw: Range,
         directory: Option<&DescriptorPool>,
         modes: DeviceModes,
     ) -> Result<Option<Self>, BootFault> {
@@ -26,13 +27,13 @@ impl Marker {
         let Some(directory) = directory else {
             return Ok(None);
         };
-        let descriptor = (fragment.textures[10] & 0xfffff) as u32;
+        let descriptor = (fragment_texture & 0xfffff) as u32;
         let Some(texture) = resources.texture_descriptor(directory, descriptor, false)? else {
             return Ok(None);
         };
         let sampled = texture
             .prepare_view(TextureUsage::Sampled)?
-            .realize(device)?;
+            .realize_prepared(device)?;
         let Some(hdr) = SceneHdr::qualify(sampled, color_zero).map_err(fault)? else {
             return Ok(None);
         };
@@ -40,7 +41,6 @@ impl Marker {
             .depth
             .clone()
             .ok_or_else(|| fault("FSR original scene lacks actual depth"))?;
-        let raw = fragment.ubo[0];
         if raw.address == 0 || raw.size < CAMERA_BYTES {
             return Err(fault(
                 "FSR original camera UBO0 lacks its complete GPU interval",

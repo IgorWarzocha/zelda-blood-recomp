@@ -1,6 +1,6 @@
 //! The execution view owns immutable addresses/functions/policy. Only call
 //! counts change, sharing their exact atomics with registration/reporting.
-use super::Inner;
+use super::{Inner, RegisteredCall};
 use crate::{
     addr::slot_index,
     error::Error,
@@ -41,6 +41,23 @@ impl Sealed {
                 })
                 .collect(),
         }
+    }
+
+    pub(super) fn retained_calls(&self) -> Vec<RegisteredCall> {
+        self.slots
+            .iter()
+            .enumerate()
+            .filter_map(|(index, slot)| {
+                Some(RegisteredCall {
+                    address: crate::HostFnAddr::from_index(index as u32).ok()?,
+                    name: slot.name,
+                    function: slot.function,
+                    original: slot.original,
+                    blocking: slot.blocking,
+                    calls: slot.calls.clone(),
+                })
+            })
+            .collect()
     }
 
     pub(super) fn lookup(&self, address: u64) -> Option<HostCallTarget> {

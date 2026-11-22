@@ -1,10 +1,15 @@
 //! Cache entries belong to every descriptor generation they used. Revocation
 //! detaches the cache's product, never any clone held by a command consumer.
-use super::DescriptorWitness;
+use super::{DescriptorWitness, receipt::Qualification};
 use std::{
-    collections::HashMap,
-    sync::{Arc, Mutex, OnceLock, Weak},
+    collections::{HashMap, HashSet},
+    sync::{
+        Arc, Mutex, OnceLock, Weak,
+        atomic::{AtomicUsize, Ordering},
+    },
 };
+mod scope;
+pub(in crate::graphics) use scope::Scope;
 
 #[derive(Default)]
 pub(in crate::graphics::guest_memory) struct Generation {
@@ -12,7 +17,20 @@ pub(in crate::graphics::guest_memory) struct Generation {
     index: OnceLock<Arc<Index>>,
 }
 
+#[derive(Clone)]
+pub(in crate::graphics::guest_memory) struct Stamp {
+    pub number: u64,
+    pub index: Weak<Index>,
+}
+
 impl Generation {
+    pub fn stamp(&self) -> Stamp {
+        Stamp {
+            number: self.number(),
+            index: self.witness(),
+        }
+    }
+
     pub fn number(&self) -> u64 {
         self.number
     }
@@ -26,6 +44,13 @@ impl Generation {
 
     pub fn witness(&self) -> Weak<Index> {
         Arc::downgrade(self.index.get_or_init(Default::default))
+    }
+
+    pub fn revoke_shared(&self) {
+        // An admitted old slot may request its first witness after replacement.
+        // Seal even a never-observed generation; leaving OnceLock empty would
+        // let that late reader construct a fresh, incorrectly live index.
+        self.index.get_or_init(Default::default).revoke();
     }
 
     fn revoke(&mut self) {
@@ -53,6 +78,10 @@ impl Default for Index {
 
 impl Index {
     fn revoke(&self) {
+        self.retire(None);
+    }
+
+    fn retire(&self, scope: Option<usize>) {
         // A recorder thread can briefly hold an index while unregistering a
         // dropped list. Retire synchronously, not on the last Arc release.
         let Some(entries) = self.0.lock().unwrap().take() else {
@@ -60,10 +89,13 @@ impl Index {
         };
         for slot in entries.values() {
             if let Some(slot) = slot.upgrade() {
-                slot.revoke();
+                match scope {
+                    Some(key) => slot.close_scope(key),
+                    None => slot.revoke(),
+                }
             }
         }
-        if !entries.is_empty() {
+        if scope.is_none() && !entries.is_empty() {
             platform::frame_trace::event(
                 "nvn_descriptor_cache_revoke",
                 format_args!("products={}", entries.len()),
@@ -74,6 +106,7 @@ impl Index {
 
 trait Revoke: Send + Sync {
     fn revoke(&self);
+    fn close_scope(&self, key: usize);
 }
 
 struct Subscription {
@@ -91,12 +124,79 @@ impl Drop for Subscription {
     }
 }
 
-struct Slot<T>(Mutex<Option<(T, Vec<Subscription>)>>);
+struct Slot<T> {
+    qualifications: Box<[Qualification]>,
+    metadata_bytes: AtomicUsize,
+    state: Mutex<Stored<T>>,
+}
+
+struct Stored<T> {
+    live: bool,
+    scopes: Vec<(usize, Subscription)>,
+    binding_capacity: usize,
+    product: Option<(T, Vec<Subscription>)>,
+}
+
+impl<T> Slot<T> {
+    fn publish_metadata(&self, state: &Stored<T>) {
+        use std::mem::{align_of, size_of};
+        let arc_header = (2 * size_of::<usize>()).next_multiple_of(align_of::<Self>());
+        let bytes = arc_header
+            .saturating_add(size_of::<Self>())
+            .saturating_add(
+                self.qualifications
+                    .len()
+                    .saturating_mul(size_of::<Qualification>()),
+            )
+            .saturating_add(
+                state
+                    .scopes
+                    .capacity()
+                    .saturating_mul(size_of::<(usize, Subscription)>()),
+            )
+            .saturating_add(
+                state
+                    .binding_capacity
+                    .saturating_mul(size_of::<Subscription>()),
+            );
+        self.metadata_bytes.store(bytes, Ordering::Relaxed);
+    }
+}
 
 impl<T: Send> Revoke for Slot<T> {
     fn revoke(&self) {
-        // Unsubscribe from all other generations as soon as one retires.
-        let retired = self.0.lock().unwrap().take();
+        let retired = {
+            let mut state = self.state.lock().unwrap();
+            state.live = false;
+            if state.scopes.is_empty() {
+                state.binding_capacity = 0;
+                self.publish_metadata(&state);
+                state.product.take()
+            } else {
+                None
+            }
+        };
+        drop(retired);
+    }
+
+    fn close_scope(&self, key: usize) {
+        let (retired, subscription) = {
+            let mut state = self.state.lock().unwrap();
+            let subscription = state
+                .scopes
+                .iter()
+                .position(|(at, _)| *at == key)
+                .map(|at| state.scopes.swap_remove(at).1);
+            let retired = if !state.live && state.scopes.is_empty() {
+                state.binding_capacity = 0;
+                self.publish_metadata(&state);
+                state.product.take()
+            } else {
+                None
+            };
+            (retired, subscription)
+        };
+        drop(subscription);
         drop(retired);
     }
 }
@@ -110,31 +210,55 @@ enum Product<T> {
 }
 
 impl<T: Send + 'static> Cached<T> {
-    // Device realization and generation changes both run under GuestDevice's
-    // lock; index upgrades here only span insertion, not native consumption.
-    pub fn new<'a>(product: T, witnesses: impl IntoIterator<Item = &'a DescriptorWitness>) -> Self {
-        let mut witnesses = witnesses.into_iter().peekable();
-        if witnesses.peek().is_none() {
+    // Original generation indices control global reuse. Exact admitted-book
+    // qualifications independently allow the unchanged view to finish its work.
+    pub fn new<'a>(
+        product: T,
+        witnesses: impl IntoIterator<Item = &'a DescriptorWitness>,
+        scope: &Scope,
+    ) -> Self {
+        let witnesses: Vec<_> = witnesses.into_iter().collect();
+        if witnesses.is_empty() {
             return Self(Product::Independent(product));
         }
-        let slot = Arc::new(Slot(Mutex::new(None)));
+        let qualifications: Box<[_]> = witnesses.iter().map(|w| w.qualification()).collect();
+        if !scope.qualifies(&qualifications) {
+            return Self(Product::Retired);
+        }
+        let slot = Arc::new(Slot {
+            qualifications,
+            metadata_bytes: AtomicUsize::new(0),
+            state: Mutex::new(Stored {
+                live: true,
+                scopes: Vec::new(),
+                binding_capacity: 0,
+                product: None,
+            }),
+        });
         let id = Arc::as_ptr(&slot) as usize;
         let subscriber = Arc::downgrade(&(slot.clone() as Arc<dyn Revoke>));
-        let mut links: Vec<Subscription> = Vec::new();
+        let mut publication = slot.state.lock().unwrap();
+        if !scope.admit(&slot, &mut publication) {
+            return Self(Product::Retired);
+        }
+        let mut links = Vec::new();
+        let mut subscribed = HashSet::new();
         for witness in witnesses {
             if witness.indices[0].is_none() {
                 return Self(Product::Retired);
             }
             for index in witness.indices.iter().flatten() {
-                if links.iter().any(|link| link.index.ptr_eq(index)) {
+                if !subscribed.insert(index.as_ptr()) {
                     continue;
                 }
                 let Some(owner) = index.upgrade() else {
-                    return Self(Product::Retired);
+                    publication.live = false;
+                    continue;
                 };
                 let mut state = owner.0.lock().unwrap();
                 let Some(entries) = state.as_mut() else {
-                    return Self(Product::Retired);
+                    publication.live = false;
+                    continue;
                 };
                 entries.insert(id, subscriber.clone());
                 links.push(Subscription {
@@ -143,19 +267,66 @@ impl<T: Send + 'static> Cached<T> {
                 });
             }
         }
-        *slot.0.lock().unwrap() = Some((product, links));
+        publication.binding_capacity = links.capacity();
+        slot.publish_metadata(&publication);
+        publication.product = Some((product, links));
+        drop(publication);
         Self(Product::Tracked(slot))
     }
 
-    pub fn with_mut<R>(&mut self, use_product: impl FnOnce(&mut T) -> R) -> Option<R> {
-        match &mut self.0 {
-            Product::Independent(product) => Some(use_product(product)),
+    /// Owned cache cell, qualification array and subscription capacities.
+    /// Excludes the product graph, shared revocation indices and allocator
+    /// size-class overhead. A hit reads the published size without locking.
+    pub fn retained_metadata_bytes(&self) -> usize {
+        match &self.0 {
+            Product::Tracked(slot) => slot.metadata_bytes.load(Ordering::Relaxed),
+            Product::Independent(_) | Product::Retired => 0,
+        }
+    }
+
+    /// Read-only accounting of retained storage, never execution permission.
+    pub fn inspect_retained<R>(&self, inspect: impl FnOnce(&T) -> R) -> Option<R> {
+        match &self.0 {
+            Product::Independent(product) => Some(inspect(product)),
             Product::Tracked(slot) => slot
-                .0
+                .state
                 .lock()
                 .unwrap()
-                .as_mut()
-                .map(|(product, _)| use_product(product)),
+                .product
+                .as_ref()
+                .map(|(product, _)| inspect(product)),
+            Product::Retired => None,
+        }
+    }
+
+    pub fn with_scope<R>(
+        &mut self,
+        scope: &Scope,
+        use_product: impl FnOnce(&mut T) -> R,
+    ) -> Option<R> {
+        match &mut self.0 {
+            Product::Independent(product) => Some(use_product(product)),
+            Product::Tracked(slot) => {
+                let mut retained = {
+                    let mut state = slot.state.lock().unwrap();
+                    if state.product.is_none() || !scope.admit(slot, &mut state) {
+                        return None;
+                    }
+                    state.product.take()?
+                };
+                // Never retain a cache mutex across a consumer that may acquire
+                // GuestDevice. The caller's exact scope keeps this loan eligible
+                // locally even when registration revokes future global reuse.
+                let result = use_product(&mut retained.0);
+                let mut state = slot.state.lock().unwrap();
+                if state.live || !state.scopes.is_empty() {
+                    state.product = Some(retained);
+                } else {
+                    drop(state);
+                    drop(retained);
+                }
+                Some(result)
+            }
             Product::Retired => None,
         }
     }

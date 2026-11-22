@@ -1,7 +1,9 @@
-//! Exact byte intervals since the previous transfer dependency.
-use crate::allocation::Span;
-use ash::vk;
-use std::collections::{BTreeMap, HashMap};
+//! Exact byte unions for guest footprints and physical synchronization.
+use std::collections::BTreeMap;
+pub(crate) mod access;
+mod buffers;
+pub(crate) use access::{Scope, Use, Uses};
+pub(crate) use buffers::Hazards;
 #[derive(Default)]
 pub(crate) struct Ranges(BTreeMap<u64, u64>);
 impl Ranges {
@@ -28,6 +30,50 @@ impl Ranges {
             .next_back()
             .is_some_and(|(_, end)| *end > a)
     }
+    pub(crate) fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+
+    pub(crate) fn intersections(&self, a: u64, b: u64, mut visit: impl FnMut(u64, u64)) {
+        if a >= b {
+            return;
+        }
+        let first = self
+            .0
+            .range(..=a)
+            .next_back()
+            .filter(|(_, end)| **end > a)
+            .map_or(a, |(&start, _)| start);
+        for (&start, &end) in self.0.range(first..b) {
+            visit(start.max(a), end.min(b));
+        }
+    }
+
+    pub(crate) fn remove(&mut self, a: u64, b: u64) {
+        if a >= b {
+            return;
+        }
+        if let Some((&start, &end)) = self.0.range(..=a).next_back()
+            && end > a
+        {
+            self.0.remove(&start);
+            if start < a {
+                self.0.insert(start, a);
+            }
+            if end > b {
+                self.0.insert(b, end);
+                return;
+            }
+        }
+        while let Some((&start, &end)) = self.0.range(a..b).next() {
+            self.0.remove(&start);
+            if end > b {
+                self.0.insert(b, end);
+                break;
+            }
+        }
+    }
+
     pub fn insert(&mut self, mut a: u64, mut b: u64) {
         if let Some((&base, &end)) = self.0.range(..=a).next_back()
             && end >= a
@@ -46,22 +92,5 @@ impl Ranges {
     }
     pub fn into_iter(self) -> impl Iterator<Item = (u64, u64)> {
         self.0.into_iter()
-    }
-}
-#[derive(Default)]
-pub(crate) struct Hazards(HashMap<vk::Buffer, (Ranges, Ranges)>);
-impl Hazards {
-    pub fn conflicts(&self, s: &Span, write: bool) -> bool {
-        self.0.get(&s.buffer.handle).is_some_and(|(r, w)| {
-            w.overlaps(s.offset, s.offset + s.len)
-                || write && r.overlaps(s.offset, s.offset + s.len)
-        })
-    }
-    pub fn record(&mut self, s: &Span, write: bool) {
-        let (r, w) = self.0.entry(s.buffer.handle).or_default();
-        (if write { w } else { r }).insert(s.offset, s.offset + s.len);
-    }
-    pub fn clear(&mut self) {
-        self.0.clear()
     }
 }

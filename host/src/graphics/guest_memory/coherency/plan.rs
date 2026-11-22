@@ -151,7 +151,10 @@ impl Resources {
             }
         }
         coalesce(&mut writes);
-        self.coherence.check_planes(&reads, &writes, &images)?;
+        self.coherence
+            .authority
+            .lock()?
+            .check_planes(&reads, &writes, &images)?;
         let guards = publication::scopes(
             writes
                 .iter()
@@ -159,15 +162,19 @@ impl Resources {
                 .chain(images.keys().map(|p| (*p, PAGE_SIZE))),
         )?;
         let mut armed = Vec::new();
+        let mut authority_pending = false;
         let mut staged = Staging::new(device);
         let prepare = (|| {
             let mut memory = locked_space(space)?;
+            self.coherence.authority.begin(&memory, &writes, &images)?;
+            authority_pending = true;
             let arming = platform::frame_trace::Span::begin(
                 "nvn_input_guards",
                 format_args!("spans={}", guards.len()),
             );
             for span in &guards {
-                for gap in self.coherence.guards.gaps(span.clone()) {
+                let gaps: Vec<_> = self.coherence.authority.lock()?.guards.gaps(span.clone());
+                for gap in gaps {
                     let mut lo = gap.start;
                     while lo < gap.end {
                         let map = memory.query(GuestAddr::new(lo)).map_err(mem)?;
@@ -264,37 +271,22 @@ impl Resources {
         let receipt = match submit {
             Ok(receipt) => receipt,
             Err(e) => {
-                Coherence::release_unsubmitted(&*locked_space(space)?, &armed)?;
+                if authority_pending {
+                    self.coherence
+                        .authority
+                        .rollback(&*locked_space(space)?, &armed)?;
+                }
                 return Err(e);
             }
         };
-        for (span, generation) in armed {
-            self.coherence.guards.set(span, generation);
-        }
-        for span in guards {
-            self.coherence
-                .versions
-                .set(span, WriteReceipt(receipt.clone()));
-        }
-        for r in writes {
-            self.coherence.raw.set(r.range, Backing(r.pool));
-        }
-        for (page, recorded) in images {
-            let row = self.coherence.images.entry(page).or_default();
-            for image in recorded {
-                if !row
-                    .iter()
-                    .any(|previous| previous.read.key == image.read.key)
-                {
-                    row.push(image);
-                }
-            }
-        }
+        self.coherence
+            .authority
+            .commit(armed, guards, &receipt, writes, images)?;
         Ok(receipt)
     }
 }
 
-impl Coherence {
+impl State {
     fn check_planes(
         &self,
         reads: &Reads,

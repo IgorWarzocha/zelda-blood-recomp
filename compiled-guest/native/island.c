@@ -100,11 +100,14 @@ static __attribute__((noinline)) void leave_frame(CgFrame *frame, CgFrame *saved
     if (cg_base == frame) cg_base = saved_base;
 }
 
-static void enter(CgCall *call, int fused_dispatch) {
+static void enter(CgCall *call, int fused_dispatch, CgLeaseService service,
+                  CgRecorderService recorder) {
     Cpu *c = call->cpu;
     const uint64_t pc = c->pc, lr = c->x[30];
     volatile RtGuestJump *saved_jumps = c->guest_jumps;
-    CgFrame frame = {.call = call, .previous = cg_frame, .fused_dispatch = fused_dispatch};
+    CgFrame frame = {.call = call, .previous = cg_frame,
+                     .fused_dispatch = fused_dispatch, .lease_service = service,
+                     .recorder_service = recorder};
     fegetenv(&frame.caller_fp);
     CgFrame *saved_base = cg_base;
     cg_frame = &frame;
@@ -128,8 +131,12 @@ static void enter(CgCall *call, int fused_dispatch) {
 
 // Existing consumers keep the original callback protocol. Updated Rust loaders
 // negotiate the fused callback by selecting the additional entry symbol.
-void cg_enter(CgCall *call) { enter(call, 0); }
-void cg_enter_fused(CgCall *call) { enter(call, 1); }
+void cg_enter(CgCall *call) { enter(call, 0, NULL, NULL); }
+void cg_enter_fused(CgCall *call) { enter(call, 1, NULL, NULL); }
+void cg_enter_leased(CgCall *call, CgLeaseService service) { enter(call, 1, service, NULL); }
+void cg_enter_recorded(CgCall *call, CgLeaseService service, CgRecorderService recorder) {
+    enter(call, 1, service, recorder);
+}
 
 void rt_guest_jump_link(Cpu *c, volatile RtGuestJump *jump, jmp_buf *host, uint64_t pc) {
     volatile RtGuestJump *volatile *link = &c->guest_jumps;

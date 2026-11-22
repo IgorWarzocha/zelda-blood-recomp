@@ -5,6 +5,9 @@ use crate::graphics::guest_memory::{Resources, TextureBinding};
 use crate::graphics::guest_shaders::Range;
 use std::sync::{Arc, OnceLock};
 
+mod read;
+pub(super) mod scalar;
+pub(super) use read::GraphicsRead;
 pub(super) mod shading_rate;
 use shading_rate::RateImage;
 
@@ -154,6 +157,12 @@ impl Graphics {
 
     pub fn record(&mut self, call: &Call<'_>, name: &str) -> Result<bool, BootFault> {
         let x = call.cpu.x;
+        if let Some(kind) = scalar::Kind::named(name) {
+            kind.decode(&x)
+                .map_err(super::arguments::Invalid::fault)?
+                .apply(self);
+            return Ok(true);
+        }
         let float = |index: usize| f32::from_bits(call.cpu.v[index] as u32);
         match name {
             "nvnCommandBufferSetViewport" => {
@@ -170,14 +179,7 @@ impl Graphics {
                 }
                 self.viewport = Some(floats(call, x[3])?);
             }
-            "nvnCommandBufferSetScissor" => {
-                self.scissor = Some(
-                    x[1..5]
-                        .try_into()
-                        .map(|a: [u64; 4]| a.map(|n| n as i32))
-                        .unwrap(),
-                )
-            }
+
             "nvnCommandBufferSetScissors" => {
                 if x[1] != 0 || x[2] != 1 {
                     return Err(fault("NVN multiple scissors require Vulkan multiViewport"));
@@ -197,18 +199,11 @@ impl Graphics {
                     f32::from_le_bytes(raw[4..].try_into().unwrap()),
                 ]);
             }
-            "nvnCommandBufferSetRenderEnable" => {
-                self.render_enable = Some(x[1] as u8 != 0);
-                self.condition = Some(None);
-            }
+
             "nvnCommandBufferSetRenderEnableConditional" => {
                 self.condition = Some(Some(super::predicate::Condition::new(x[1] as u32, x[2])?));
             }
-            "nvnCommandBufferSetRasterizerDiscard" => self.raster_discard = Some(x[1] as u8 != 0),
-            "nvnCommandBufferSetDepthClamp" => self.depth_clamp = Some(x[1] as u8 != 0),
-            "nvnCommandBufferSetShadingRatePaletteMode" => {
-                self.rate_viewport = Some(x[1] as u32 == 1)
-            }
+
             "nvnCommandBufferShadingRateImagePalette" => self.set_palette(call)?,
             "nvnCommandBufferSetDepthBounds" => {
                 self.depth_bounds = Some(if x[1] as u8 != 0 {
@@ -221,12 +216,7 @@ impl Graphics {
                     None
                 });
             }
-            "nvnCommandBufferSetPrimitiveRestart" => {
-                self.restart = Some((x[1] as u8 != 0).then_some(x[2] as u32))
-            }
-            "nvnCommandBufferSetGeometryProcessingMode" => {
-                self.geometry_mode = Some(count(x[1], 2)? as u32)
-            }
+
             "nvnCommandBufferBindBlendState" => {
                 let blend = u64::from_le_bytes(call.read_array(x[1])?);
                 self.blend[(blend & 7) as usize] = Some(blend);
@@ -255,17 +245,11 @@ impl Graphics {
                 self.alpha_to_coverage = Some(state[2] != 0);
             }
             "nvnCommandBufferSetBlendColor" => self.blend_color = Some(floats(call, x[1])?),
-            "nvnCommandBufferSetSampleMask" => self.sample_mask = Some(x[1] as u32),
+
             "nvnCommandBufferSetAlphaRef" => self.alpha_ref = Some(float(0)),
             "nvnCommandBufferSetLineWidth" => self.line_width = Some(positive(float(0))?),
             "nvnCommandBufferSetPointSize" => self.point_size = Some(positive(float(0))?),
-            "nvnCommandBufferSetPatchSize" => {
-                let size = count(x[1], 32)? as u32;
-                if size == 0 {
-                    return Err(fault("NVN tessellation patch must contain vertices"));
-                }
-                self.patch_size = Some(size);
-            }
+
             "nvnCommandBufferSetPolygonOffsetClamp" => {
                 self.depth_bias = Some([float(1), float(2), float(0)])
             }
@@ -316,29 +300,19 @@ impl Graphics {
                 }
                 self.streams = Some(streams);
             }
-            "nvnCommandBufferBindVertexBuffer" | "nvnCommandBufferBindVertexBuffers" => {
+            "nvnCommandBufferBindVertexBuffers" => {
                 let first = count(x[1], 16)?;
-                if name.ends_with('s') {
-                    let count = count(x[2], 16 - first)?;
-                    if count != 0 {
-                        for (slot, bytes) in self.vertices[first..]
-                            .iter_mut()
-                            .zip(call.read(x[3], count * 16)?.chunks_exact(16))
-                        {
-                            *slot = Some(Range {
-                                address: u64::from_le_bytes(bytes[..8].try_into().unwrap()),
-                                size: u64::from_le_bytes(bytes[8..].try_into().unwrap()),
-                            });
-                        }
+                let count = count(x[2], 16 - first)?;
+                if count != 0 {
+                    for (slot, bytes) in self.vertices[first..]
+                        .iter_mut()
+                        .zip(call.read(x[3], count * 16)?.chunks_exact(16))
+                    {
+                        *slot = Some(Range {
+                            address: u64::from_le_bytes(bytes[..8].try_into().unwrap()),
+                            size: u64::from_le_bytes(bytes[8..].try_into().unwrap()),
+                        });
                     }
-                } else {
-                    *self
-                        .vertices
-                        .get_mut(first)
-                        .ok_or_else(|| fault("invalid NVN vertex buffer slot"))? = Some(Range {
-                        address: x[2],
-                        size: x[3],
-                    });
                 }
             }
             _ => return Ok(false),

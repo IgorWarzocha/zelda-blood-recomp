@@ -3,6 +3,7 @@ use super::*;
 mod bounds;
 mod load;
 mod outlined;
+mod qualified;
 mod vector;
 pub(super) use outlined::Load;
 
@@ -12,6 +13,9 @@ impl Gen {
     }
 
     pub(super) fn native_cbuf_typed(&mut self, bank: u32, byte: u32, site: u32, bytes: u32) -> u32 {
+        if let Some(value) = self.native_qualified_cbuf(bank, byte, bytes) {
+            return value;
+        }
         if let Some(value) = self.native_outlined_cbuf(bank, byte, site, bytes) {
             return value;
         }

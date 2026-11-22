@@ -52,6 +52,11 @@ impl SceneHdr {
 }
 
 impl SceneOrigin {
+    /// The camera is consumed by the scene marker before its ordinary draw.
+    pub fn mapping_witnesses(&self) -> impl Iterator<Item = crate::MapWitness> + '_ {
+        self.camera.mapping_witnesses()
+    }
+
     pub fn refers_to(&self, query: &impl crate::ResourceQuery) -> bool {
         query.surface(self.hdr.surface())
             || query.surface(self.depth.surface())

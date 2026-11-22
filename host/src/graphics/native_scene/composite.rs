@@ -286,7 +286,9 @@ fn replace_stage(
         };
         *view = replacement.clone();
     }
-    Ok(edited.map(DescriptorMaterial::new))
+    edited
+        .map(|rows| original.with_replaced_descriptors(rows).map_err(fault))
+        .transpose()
 }
 
 fn make_targets(

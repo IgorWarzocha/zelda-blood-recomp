@@ -422,6 +422,7 @@ impl Job {
                 graphics: &self.record.graphics,
             },
             true,
+            self.record.identity,
         )?;
         permit.driver_completed();
         Ok(Install::Created(pipeline))

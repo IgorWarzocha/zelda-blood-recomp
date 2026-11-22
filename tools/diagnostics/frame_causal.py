@@ -9,6 +9,11 @@ import json
 import re
 from pathlib import Path
 
+if __package__:
+    from . import _execution_plans
+else:
+    import _execution_plans
+
 
 def number(detail, key, default=None):
     match = re.search(rf"\b{key}=([0-9]+)\b", detail)
@@ -315,7 +320,9 @@ def analyze(path):
     if whole and boundaries:
         print(f"Whole-run overview: {len(boundaries) - 1} guest intervals, {(boundaries[-1][0] - boundaries[0][0]) / 1e9:.3f} seconds; filtered queue/frame edges, not per-SVC detail.")
     if display_boundaries:
-        report_guest_display(guest_display(display_boundaries, header, footer))
+        display = guest_display(display_boundaries, header, footer)
+        report_guest_display(display)
+        _execution_plans.report(_execution_plans.summarize(events, display_boundaries, display))
     print(f"Per {scope} interval; CPU/queue envelopes overlap and MUST NOT be added.")
     if outcomes:
         print("WSI outcomes:", dict(outcomes))
@@ -379,7 +386,7 @@ def collect(out, phase):
     lines = output.getvalue().splitlines()
     # Keep recurring health/frame facts; the standalone entry retains exact edges.
     summary = [line for line in lines if (
-        line.startswith(("Whole-run", "Guest display:", "GPU owner", "Per ", "frame interval", "WSI outcomes:", "Phase ", "Observed waits", "INCOMPLETE:", "GPU envelopes"))
+        line.startswith(("Whole-run", "Guest display:", "Execution plans:", "GPU owner", "Per ", "frame interval", "WSI outcomes:", "Phase ", "Observed waits", "INCOMPLETE:", "GPU envelopes"))
         or re.match(r"^[0-9]+ [0-9.]+ ", line)
     )]
     return [f"Private frame-causal evidence: {path}"] + summary
@@ -388,8 +395,18 @@ def collect(out, phase):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("trace", type=Path)
-    parser.add_argument("--compare-display", type=Path, metavar="CANDIDATE",
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--compare-display", type=Path, metavar="CANDIDATE",
                         help="compare full display windows, or their shared initial displayed intervals")
+    mode.add_argument("--execution-plans", action="store_true",
+                        help="emit exact-display execution-plan coverage and qualified counter deltas")
     args = parser.parse_args()
-    raise SystemExit(compare_display(args.trace, args.compare_display) if args.compare_display
-                     else analyze(args.trace))
+    if args.execution_plans:
+        header, footer, events = read_capture(args.trace)
+        boundaries = [boundary for time, _, kind, detail in events
+                      if (boundary := guest_boundary(kind, detail, time))]
+        display = guest_display(boundaries, header, footer)
+        print(json.dumps(_execution_plans.summarize(events, boundaries, display), indent=2))
+    else:
+        raise SystemExit(compare_display(args.trace, args.compare_display) if args.compare_display
+                         else analyze(args.trace))

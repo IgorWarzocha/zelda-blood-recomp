@@ -8,122 +8,32 @@ use super::{
     *,
 };
 use crate::graphics::guest_memory::DescriptorWitness;
+use crate::graphics::native_backend::Preparation as Device;
 use nvn::{
-    BindingLayout, Descriptor, DescriptorMaterial, DescriptorValue, Device, PhysicalSlice,
-    PhysicalUse, Pipeline, Sampler,
+    BindingLayout, Descriptor, DescriptorMaterial, DescriptorValue, PhysicalSlice, PhysicalUse,
+    Pipeline, Sampler,
 };
 use std::collections::VecDeque;
+mod constants;
+mod inputs;
+pub(super) use inputs::PacketInputs;
 mod fade;
 mod mappings;
 mod material;
 mod qualification;
+pub(super) use qualification::Program as QualificationProgram;
 mod root_data;
 use mappings::resident_uses;
 pub(super) use material::Material;
 
-#[derive(Default)]
-pub(super) struct StableCache {
-    pub directories: super::descriptors::Directories,
-    pub native_rows: NativeRows,
-    constants: VecDeque<([u8; 32], PhysicalSlice)>,
-    samplers: VecDeque<([u8; 44], Sampler)>,
-    compute: HashMap<[u8; 32], Vec<InstalledCompute>>,
-    installed_compute: VecDeque<([u8; 32], Arc<[BindingLayout]>)>,
-}
-
-#[derive(Default)]
-pub(super) struct NativeRows {
-    pub classified: u64,
-    pub lent: u64,
-    pub expanded: u64,
-}
-
-struct InstalledCompute {
-    layout: Arc<[BindingLayout]>,
-    pipeline: Pipeline,
-    startup: bool,
-}
-
-impl StableCache {
-    pub(super) fn compute_pipeline(
-        &mut self,
-        device: &Device,
-        artifact: &n::Artifact,
-        stage_layout: &Arc<[BindingLayout]>,
-        stage: nvn::graphics::DeviceShaderStage<'_>,
-    ) -> Result<Pipeline, BootFault> {
-        let identity = artifact.fingerprint;
-        if let Some(installed) = self.compute.get_mut(&identity).and_then(|entries| {
-            entries.iter_mut().find(|entry| {
-                Arc::ptr_eq(&entry.layout, stage_layout) || &entry.layout == stage_layout
-            })
-        }) {
-            if std::mem::take(&mut installed.startup) {
-                eprintln!(
-                    "native.startup compute PSO consumed artifact={}",
-                    super::startup::hex(identity)
-                );
-            }
-            return Ok(installed.pipeline.clone());
-        }
-        let pipeline = device
-            .compute_artifact(&stage, stage_layout, &artifact.fingerprint)
-            .map_err(fault)?;
-        self.publish_compute(identity, Arc::clone(stage_layout), pipeline.clone(), false);
-        Ok(pipeline)
-    }
-
-    pub(super) fn publish_compute(
-        &mut self,
-        identity: [u8; 32],
-        layout: Arc<[BindingLayout]>,
-        pipeline: Pipeline,
-        startup: bool,
-    ) {
-        let entries = self.compute.entry(identity).or_default();
-        if entries.iter().any(|entry| entry.layout == layout) {
-            return;
-        }
-        entries.push(InstalledCompute {
-            layout: Arc::clone(&layout),
-            pipeline,
-            startup,
-        });
-        self.installed_compute.push_back((identity, layout));
-        if self.installed_compute.len() > CACHE_ENTRIES {
-            let (identity, layout) = self.installed_compute.pop_front().unwrap();
-            let entries = self.compute.get_mut(&identity).unwrap();
-            entries.retain(|entry| !Arc::ptr_eq(&entry.layout, &layout));
-            if entries.is_empty() {
-                self.compute.remove(&identity);
-            }
-        }
-    }
-}
-const CACHE_ENTRIES: usize = 256;
-
-fn cached<K: Eq, V: Clone>(
-    cache: &mut VecDeque<(K, V)>,
-    key: K,
-    create: impl FnOnce() -> Result<V, BootFault>,
-) -> Result<V, BootFault> {
-    let entry = if let Some(index) = cache.iter().position(|(candidate, _)| *candidate == key) {
-        cache.remove(index).unwrap()
-    } else {
-        (key, create()?)
-    };
-    let value = entry.1.clone();
-    cache.push_front(entry);
-    if cache.len() > CACHE_ENTRIES {
-        cache.pop_back();
-    }
-    Ok(value)
-}
+mod cache;
+pub(super) use cache::{NativeCache, NativeRows, StableCache};
 
 pub(crate) struct StagePacket {
     pub null_checks: Arc<[nvn::NullCheck]>,
     pub artifact: Arc<n::Artifact>,
     graphics_request: Option<[u8; 32]>,
+    pub rate_selector: nvn::graphics::rate_palette::Selector,
     pub root: u64,
     pub uses: Arc<[PhysicalUse]>,
     pub layout: Arc<[BindingLayout]>,
@@ -133,7 +43,7 @@ pub(crate) struct StagePacket {
     pub indirect_first_group: Option<PhysicalSlice>,
     pub subgroup32: bool,
     pub holes: Vec<nvn::MapVacancy>,
-    has_guest_mappings: bool,
+    mappings: Box<[nvn::MapWitness]>,
     witnesses: Arc<[DescriptorWitness]>,
     pub pointers: Option<Arc<crate::graphics::guest_memory::PointerWitness>>,
     pub(super) scene: Option<Box<scene::Original>>,
@@ -181,28 +91,44 @@ impl StagePacket {
 
 impl Recipe {
     pub(super) fn packet(
-        &mut self,
-        cache: &mut StableCache,
+        &self,
+        cache: &NativeCache,
         device: &mut Device,
-        records: &nvn::RecordingPool,
+        records: Option<&nvn::RecordingPool>,
     ) -> Result<Arc<StagePacket>, BootFault> {
         let revision = device.mapping_revision();
-        if let Some((bound, packet)) = &self.resident
-            && (*bound == revision || !packet.has_guest_mappings)
-            && packet.holes.iter().all(nvn::MapVacancy::current)
-        {
-            return Ok(Arc::clone(packet));
+        let mut resident = self.resident.lock().map_err(fault)?;
+        if let Some((bound, packet)) = &mut *resident {
+            let current =
+                *bound == revision || packet.mappings.iter().all(nvn::MapWitness::current);
+            let holes = packet.holes.iter().all(nvn::MapVacancy::current);
+            if *bound != revision {
+                platform::frame_trace::event(
+                    "nvn_stage_mapping_revision",
+                    format_args!(
+                        "packet={} previous={bound} revision={revision} current={current} holes={holes} owners={}",
+                        Arc::as_ptr(packet) as usize,
+                        packet.mappings.len(),
+                    ),
+                );
+            }
+            if current && holes {
+                *bound = revision;
+                return Ok(Arc::clone(packet));
+            }
         }
-        let packet = Arc::new(self.materialize(cache, device, records)?);
-        self.resident = Some((revision, Arc::clone(&packet)));
+        let packet = Arc::new(PacketInputs::from(self).materialize(cache, device, records)?);
+        *resident = Some((revision, Arc::clone(&packet)));
         Ok(packet)
     }
+}
 
-    fn materialize(
+impl PacketInputs<'_> {
+    pub(in crate::graphics::guest_shaders) fn materialize(
         &self,
-        cache: &mut StableCache,
+        cache: &NativeCache,
         device: &mut Device,
-        records: &nvn::RecordingPool,
+        records: Option<&nvn::RecordingPool>,
     ) -> Result<StagePacket, BootFault> {
         let mut uses = Vec::new();
         let mut guest_ranges = HashMap::new();
@@ -210,42 +136,45 @@ impl Recipe {
         let mut constants = [n::ConstantBank::default(); n::CBUF_COUNT];
         let mut indirect_driver = None;
         let mut embedded = Vec::new();
-        let mut has_guest_mappings = !self.windows.is_empty();
         let diagnostic_source = device
             .scene_window_trace_enabled()
             .then(|| self.source.identity());
+        let scene_stage = self.source.scene_postprocess_stage().map_err(fault)?;
         let mut fade_operand = None;
         for (slot, bank) in self.banks.banks.iter().enumerate() {
             let slice = match bank {
                 Bank::Empty => continue,
                 Bank::Guest(range) if range.address == 0 || range.size == 0 => continue,
                 Bank::Guest(range) => {
-                    has_guest_mappings = true;
-                    let mut parts = resident_uses(
-                        device,
-                        &mut guest_ranges,
-                        &mut uses,
-                        *range,
-                        false,
-                        &mut holes,
-                    )?;
-                    let Some((part, position)) = parts.next() else {
+                    let Some(slice) = constants::binding(device, slot, *range, &mut holes)? else {
                         continue;
                     };
                     // A user uniform reads zero past its *declared* end.
-                    // Shortening it to a resident prefix would hide faults.
-                    if part != *range || parts.next().is_some() {
-                        return Err(fault(("fragmented NVN shader constant bank", slot, range)));
-                    }
-                    let slice = &uses[position].range;
+                    // Its ABI and mapping incarnation stay full even when only
+                    // a compiler-proven prefix needs visibility and alias order.
                     constants[slot] = constant(slice.address(), slice.size())?;
-                    if slot == 7 && diagnostic_source == Some(nvn::scene::FADE_FRAGMENT) {
+                    let fade_fragment =
+                        slot == 7 && diagnostic_source == Some(nvn::scene::FADE_FRAGMENT);
+                    if fade_fragment {
                         fade_operand =
                             slice.slice(0, 44).ok().map(|data| nvn::scene::FadeOperand {
                                 guest: range.address,
                                 data,
                             });
                     }
+                    let bytes = constants::read_prefix(
+                        &self.artifact.interface.constants,
+                        slot,
+                        slice.size(),
+                        scene_stage.is_some() || fade_fragment,
+                    );
+                    // Do not put a clipped bank in guest_ranges. Another bank
+                    // or global window can need its own larger original owner.
+                    uses.push(PhysicalUse {
+                        range: slice.slice(0, bytes).map_err(fault)?,
+                        write: false,
+                    });
+                    cache.constant_reads.record(slice.size(), bytes);
                     continue;
                 }
                 Bank::Bytes(bytes) if slot == 0 && self.driver_patch.is_some() => {
@@ -263,14 +192,7 @@ impl Recipe {
                     continue;
                 }
                 Bank::Source { offset, len } => {
-                    cached(&mut cache.constants, self.source.identity(), || {
-                        let data = self
-                            .source
-                            .code()
-                            .get(*offset..offset + len)
-                            .ok_or_else(|| fault("source constant-bank span"))?;
-                        device.constant(data).map_err(fault)
-                    })?
+                    cache.constant(self.source, *offset, *len, device)?
                 }
             };
             constants[slot] = constant(slice.address(), slice.size())?;
@@ -280,7 +202,7 @@ impl Recipe {
             });
         }
         let mut windows = Vec::with_capacity(self.windows.len());
-        for window in &self.windows {
+        for window in self.windows {
             for (range, index) in resident_uses(
                 device,
                 &mut guest_ranges,
@@ -299,21 +221,19 @@ impl Recipe {
         let mut null_checks = Vec::new();
         let image = self.material.lookup(
             self.runtime_directory,
-            &mut cache.directories,
+            &cache.directories,
             device,
             &mut uses,
             &mut null_checks,
         )?;
-        has_guest_mappings |= !null_checks.is_empty();
         let stage = graphics::stage_flags(self.artifact.stage);
         let (fault_address, tagged) = device.fault_lane(&self.source.identity()).map_err(fault)?;
-        let scene_stage = self.source.scene_postprocess_stage().map_err(fault)?;
         let fade_vertex = diagnostic_source == Some(nvn::scene::FADE_VERTEX);
         let layout = root_data::Roots::new(
             roots::state(constants, (0, 0), image, fault_address, self.words),
             embedded,
             windows,
-            self.hint_pointers.clone(),
+            self.hint_pointers.to_vec(),
         );
         let capacity = layout.capacity();
         let async_work = scene_stage.is_none()
@@ -329,7 +249,7 @@ impl Recipe {
             .prepare_shader_data(
                 capacity,
                 self.patch_first_group,
-                async_work.then_some(records),
+                async_work.then_some(records).flatten(),
                 move |address| {
                     let (bytes, state, spans) = layout.pack(address)?;
                     if let Some(scene) = publish_scene {
@@ -401,21 +321,33 @@ impl Recipe {
         });
         holes.sort_unstable_by_key(nvn::MapVacancy::identity);
         holes.dedup_by_key(|h| h.identity());
+        let mut mappings: Vec<_> = uses
+            .iter()
+            .flat_map(|usage| usage.range.mapping_witnesses())
+            .chain(
+                null_checks
+                    .iter()
+                    .flat_map(|check| check.mapping_witnesses()),
+            )
+            .collect();
+        mappings.sort_unstable_by_key(nvn::MapWitness::identity);
+        mappings.dedup_by_key(|witness| witness.identity());
         Ok(StagePacket {
             null_checks: null_checks.into(),
             holes,
-            artifact: Arc::clone(&self.artifact),
+            artifact: Arc::clone(self.artifact),
             graphics_request: self.graphics_request,
+            rate_selector: self.rate_selector,
             root: address,
             uses: uses.into(),
-            layout: self.layout.clone(),
+            layout: Arc::clone(self.layout),
             materials,
             qualifiers,
             indirect_driver,
             indirect_first_group,
             subgroup32: device.caps().subgroup32_stages.contains(stage),
-            has_guest_mappings,
-            witnesses: Arc::clone(&self.witnesses),
+            mappings: mappings.into_boxed_slice(),
+            witnesses: Arc::clone(self.witnesses),
             pointers: self.pointer_witness.clone(),
             scene,
             scene_origin_reader,

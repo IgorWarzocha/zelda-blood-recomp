@@ -1,14 +1,22 @@
 //! One material owns its typed native descriptors and immutable lookup directory.
 use super::super::descriptors::{Descriptors, Directories};
 use super::*;
-use std::sync::OnceLock;
+use std::sync::{Mutex, OnceLock};
+mod charge;
+mod executable;
+mod footprint;
 mod shared_sampled;
 
 pub(in crate::graphics::guest_shaders) struct Material {
     pub(in crate::graphics::guest_shaders) descriptors: Descriptors<CheckedView>,
     qualify: Option<Arc<qualification::Plan>>,
     native: [OnceLock<Native>; 2],
+    native_build: [Mutex<()>; 2],
+    inputs: OnceLock<()>,
     directory: [OnceLock<Lookup>; 2],
+    directory_build: [Mutex<()>; 2],
+    executables: executable::Executables,
+    metadata_revision: std::sync::atomic::AtomicUsize,
 }
 
 pub(super) struct Native {
@@ -28,24 +36,71 @@ impl Material {
         analysis: &n::Analysis,
         words: &[Option<u32>],
     ) -> Self {
-        let qualify = qualification::Plan::compile(&descriptors, analysis, words).map(Arc::new);
+        Self::new_prepared(descriptors, &qualification::Program::new(analysis), words)
+    }
+
+    pub(in crate::graphics::guest_shaders) fn new_prepared(
+        descriptors: Descriptors<CheckedView>,
+        program: &qualification::Program,
+        words: &[Option<u32>],
+    ) -> Self {
+        let qualify = program.bind(&descriptors, words).map(Arc::new);
         Self {
             descriptors,
             qualify,
             native: Default::default(),
+            native_build: Default::default(),
+            inputs: Default::default(),
             directory: Default::default(),
+            directory_build: Default::default(),
+            executables: Default::default(),
+            metadata_revision: Default::default(),
         }
+    }
+
+    /// Preserve the ordered guest acquisition cut before native packet jobs.
+    pub(in crate::graphics::guest_shaders) fn admit_inputs(
+        &self,
+        device: &Device,
+    ) -> Result<(), BootFault> {
+        if self.inputs.get().is_none() {
+            for group in &self.descriptors.images {
+                let catalogue = group.elements.catalogue();
+                if catalogue.is_some_and(|rows| rows.admitted_inputs.get().is_some()) {
+                    continue;
+                }
+                for (view, _) in group.elements.values() {
+                    if let CheckedView::Image(image) = view {
+                        image.admit_preparation(device)?;
+                    }
+                }
+                if let Some(rows) = catalogue {
+                    let _ = rows.admitted_inputs.set(());
+                }
+            }
+            let _ = self.inputs.set(());
+        }
+        Ok(())
     }
 
     pub(super) fn lookup(
         &self,
         runtime: bool,
-        directories: &mut Directories,
+        directories: &Mutex<Directories>,
         device: &mut Device,
         uses: &mut Vec<PhysicalUse>,
         checks: &mut Vec<nvn::NullCheck>,
     ) -> Result<(u64, u32), BootFault> {
         let cell = &self.directory[usize::from(runtime)];
+        let build = cell
+            .get()
+            .is_none()
+            .then(|| {
+                self.directory_build[usize::from(runtime)]
+                    .lock()
+                    .map_err(fault)
+            })
+            .transpose()?;
         if cell.get().is_none() {
             let (headers, map) = self.descriptors.directory_map(runtime)?;
             let mut guards = Vec::new();
@@ -61,7 +116,7 @@ impl Material {
                 first += group.elements.len();
             }
             let lookup = if guards.is_empty() {
-                let resident = directories.upload(map, device)?;
+                let resident = directories.lock().map_err(fault)?.upload(map, device)?;
                 Lookup {
                     resident,
                     template: Vec::new(),
@@ -74,8 +129,11 @@ impl Material {
                     guards,
                 }
             };
-            let _ = cell.set(lookup);
+            if cell.set(lookup).is_ok() {
+                self.metadata_changed();
+            }
         }
+        drop(build);
         let lookup = cell.get().unwrap();
         let slice = if let Some(slice) = &lookup.resident {
             slice.clone()
@@ -103,11 +161,17 @@ impl Material {
 
     pub(super) fn native(
         &self,
-        cache: &mut StableCache,
+        cache: &NativeCache,
         device: &mut Device,
         defer: bool,
     ) -> Result<&Native, BootFault> {
         let native = &self.native[usize::from(defer)];
+        if let Some(entries) = native.get() {
+            return Ok(entries);
+        }
+        let _build = self.native_build[usize::from(defer)]
+            .lock()
+            .map_err(fault)?;
         if let Some(entries) = native.get() {
             return Ok(entries);
         }
@@ -128,7 +192,7 @@ impl Material {
                     first,
                     self.qualify.as_ref().unwrap().fixed_keys(index),
                     &mut descriptors,
-                    &mut cache.native_rows,
+                    &cache.native_rows,
                     device,
                 )?
             {
@@ -148,13 +212,15 @@ impl Material {
                             CheckedView::Image(image) => {
                                 if !write && deferred.as_ref().is_some_and(|eligible| eligible(key))
                                 {
-                                    if image.prepare_ordered_sampled(device)? {
+                                    if image.prepare_ordered_detached(device)? {
                                         DescriptorValue::DeferredSampled(image.clone())
                                     } else {
-                                        DescriptorValue::OrderedSampled(image.realize(device)?)
+                                        DescriptorValue::OrderedSampled(
+                                            image.realize_prepared(device)?,
+                                        )
                                     }
                                 } else {
-                                    DescriptorValue::Texture(image.realize(device)?)
+                                    DescriptorValue::Texture(image.realize_prepared(device)?)
                                 }
                             }
                             CheckedView::NullSlot(_) => DescriptorValue::NullSampledImage,
@@ -163,46 +229,34 @@ impl Material {
                 ));
             }
             first += group.elements.len();
-            cache.native_rows.expanded += group.elements.len() as u64;
+            cache.native_rows.expanded(group.elements.len());
         }
-        if let Some((binding, rows)) = &self.descriptors.samplers {
+        let mut samplers = Vec::new();
+        if let Some((binding, rows)) = &self.descriptors.samplers
+            && !rows.entries.is_empty()
+        {
             if rows.native.get().is_none() {
-                let samplers = rows
+                let values = rows
                     .entries
                     .values()
-                    .map(|&params| {
-                        cached(&mut cache.samplers, params, || {
-                            let info = sampler::native(&params, device.caps())?;
-                            device.sampler(&info).map_err(fault)
-                        })
-                    })
+                    .map(|&params| cache.sampler(params, device))
                     .collect::<Result<Arc<[Sampler]>, _>>()?;
-                let _ = rows.native.set(samplers);
+                let array = nvn::SamplerArray::new(values).map_err(fault)?;
+                let _ = rows.native.set(array);
             }
-            for (element, sampler) in rows.native.get().unwrap().iter().enumerate() {
-                descriptors.push((
-                    first + element,
-                    Descriptor {
-                        write: false,
-                        binding: *binding,
-                        element: element as u32,
-                        value: DescriptorValue::Sampler(sampler.clone()),
-                    },
-                ));
-            }
-            cache.native_rows.expanded += rows.entries.len() as u64;
+            samplers.push(
+                nvn::SamplerGroup::new(*binding, first, rows.native.get().unwrap().clone())
+                    .map_err(fault)?,
+            );
         }
-        let installed = if descriptors.is_empty() && groups.is_empty() {
+        let installed = if descriptors.is_empty() && groups.is_empty() && samplers.is_empty() {
             Native {
                 materials: Arc::default(),
                 selector: None,
             }
         } else {
-            let material = if groups.is_empty() {
-                DescriptorMaterial::new(descriptors.into_iter().map(|(_, row)| row).collect())
-            } else {
-                DescriptorMaterial::with_sampled_groups(descriptors, groups).map_err(fault)?
-            };
+            let material = DescriptorMaterial::with_binding_arrays(descriptors, groups, samplers)
+                .map_err(fault)?;
             let selector = self
                 .qualify
                 .as_ref()
@@ -212,6 +266,8 @@ impl Material {
                 selector,
             }
         };
-        Ok(native.get_or_init(|| installed))
+        let installed = native.get_or_init(|| installed);
+        self.metadata_changed();
+        Ok(installed)
     }
 }

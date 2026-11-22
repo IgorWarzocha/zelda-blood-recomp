@@ -5,7 +5,8 @@ mod input;
 mod record;
 
 use crate::{
-    Device, Error, PhysicalSlice, Submission, TextureInfo, TextureView, TextureViewInfo,
+    Device, Error, PhysicalSlice, Preparation, Submission, TextureInfo, TextureView,
+    TextureViewInfo,
     allocation::{Buffer, Span},
     context::Context,
 };
@@ -27,6 +28,12 @@ pub(crate) use record::SceneOp;
 pub const FRAME_SLOTS: usize = SLOTS;
 
 impl Device {
+    pub fn scene_scratch(&self, bytes: u64) -> Result<PhysicalSlice, Error> {
+        self.preparation.scene_scratch(bytes)
+    }
+}
+
+impl Preparation {
     /// Scene-companion writable storage without a guest pool, host mapping,
     /// or upload. The consumer initializes only the data it actually needs.
     pub fn scene_scratch(&self, bytes: u64) -> Result<PhysicalSlice, Error> {
@@ -148,7 +155,7 @@ impl Scene {
         Ok(Self {
             owner: Arc::new(Shared {
                 context,
-                fault_bank: device.fault.buffer.clone(),
+                fault_bank: device.preparation.0.fault.buffer.clone(),
                 input,
                 history: Mutex::new(History {
                     gpu,

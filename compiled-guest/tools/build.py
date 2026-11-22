@@ -187,7 +187,7 @@ def main():
         run([args.clang, *flags, '-Wall', '-Wextra', '-Werror', '-c', source, '-o', obj])
         objects.append(obj)
     exports = work / 'exports.map'
-    exports.write_text('{ global: cg_enter; cg_enter_fused; cg_describe; cg_fiber_new; cg_fiber_finalize; '
+    exports.write_text('{ global: cg_enter; cg_enter_fused; cg_enter_leased; cg_enter_recorded; cg_describe; cg_fiber_new; cg_fiber_finalize; '
                        'cg_patch_table; cg_configure_patches; '
                        'cg_fiber_unref; cg_fiber_claim; cg_fiber_release; '
                        'cg_fiber_status; cg_fiber_current; local: *; };\n')

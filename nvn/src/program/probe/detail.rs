@@ -5,24 +5,68 @@ use ash::vk;
 use std::sync::Arc;
 
 const MAX_OPS: usize = 64;
+const MAX_QUERY_OPS: usize = 256;
 
-/// Only the small compute/tiling packets, never the UI draw lists or a
-/// program with guest timestamps or a one-shot scene operation.
-pub(super) fn eligible(p: &Compiled, indirect_detail: bool) -> bool {
-    let (mut dispatches, mut indirect, mut tiles) = (0, 0, false);
+/// Query detail borrows the original query leases and replaces one body.
+/// One-shot scenes cannot be recorded a second time.
+pub(super) fn eligible(
+    p: &Compiled,
+    indirect_detail: bool,
+    compute_detail: bool,
+    draw_detail: bool,
+    query_detail: bool,
+) -> bool {
+    let (mut dispatches, mut indirect, mut draws, mut tiles) = (0, 0, 0, false);
+    let mut query_outputs = false;
+    let mut shared_readonly_draws = 0;
+    let limit = if query_detail { MAX_QUERY_OPS } else { MAX_OPS };
     for (i, op) in p.ops().enumerate() {
-        if i >= MAX_OPS {
+        if i >= limit {
             return false;
         }
         match op {
-            Op::Timestamp(_) | Op::Scene(_) => return false,
+            Op::Scene(_) => return false,
+            Op::Timestamp(_) | Op::SampleReport(..) | Op::SampleBoundary(..) => {
+                if !query_detail {
+                    return false;
+                }
+                query_outputs = true;
+            }
             Op::TileTransfer(_) => tiles = true,
+            Op::Launch(l) if l.kind() == "draw" => {
+                draws += 1;
+                // This opt-in sample follows retained physical roles, not a
+                // shader or scene identity. Physical STORE bits are deliberately
+                // irrelevant, so before/after store policies select the same class.
+                if query_detail
+                    && shared_readonly_draws < 8
+                    && l.image_uses().iter().any(|use_| {
+                        !use_.guest_write
+                            && use_.access.intersects(
+                                vk::AccessFlags2::COLOR_ATTACHMENT_READ
+                                    | vk::AccessFlags2::DEPTH_STENCIL_ATTACHMENT_READ,
+                            )
+                            && use_.access.intersects(
+                                vk::AccessFlags2::SHADER_SAMPLED_READ
+                                    | vk::AccessFlags2::SHADER_STORAGE_READ,
+                            )
+                    })
+                {
+                    shared_readonly_draws += 1;
+                }
+            }
             Op::Launch(l) if l.kind() == "dispatch" => dispatches += 1,
             Op::Launch(l) if l.kind() == "dispatch_indirect" => indirect += 1,
             _ => {}
         }
     }
-    if indirect_detail {
+    if query_detail {
+        draws >= 32 && shared_readonly_draws >= 8 && query_outputs
+    } else if draw_detail {
+        draws != 0
+    } else if compute_detail {
+        dispatches + indirect != 0
+    } else if indirect_detail {
         indirect >= 4
     } else {
         dispatches >= 8 && tiles
@@ -33,6 +77,7 @@ pub(super) fn eligible(p: &Compiled, indirect_detail: bool) -> bool {
 pub(in crate::program) struct Marks {
     pool: vk::QueryPool,
     count: u32,
+    split_outputs: bool,
 }
 
 impl Marks {
@@ -41,7 +86,31 @@ impl Marks {
         self.mark(ctx, cmd, 0);
     }
 
-    pub fn mark(self, ctx: &Context, cmd: vk::CommandBuffer, at: u32) {
+    fn stride(self) -> u32 {
+        if self.split_outputs { 3 } else { 2 }
+    }
+
+    pub fn after_outputs(self, ctx: &Context, cmd: vk::CommandBuffer, op: u32) {
+        if self.split_outputs {
+            self.mark(ctx, cmd, self.stride() * op + 1);
+        }
+    }
+
+    pub fn ready(self, ctx: &Context, cmd: vk::CommandBuffer, op: u32) {
+        self.mark(ctx, cmd, self.stride() * op + self.stride() - 1);
+    }
+
+    pub fn end(self, ctx: &Context, cmd: vk::CommandBuffer, op: u32) {
+        self.mark(ctx, cmd, self.stride() * (op + 1));
+    }
+
+    pub fn finish(self, ctx: &Context, cmd: vk::CommandBuffer) {
+        if self.split_outputs {
+            self.mark(ctx, cmd, self.count - 1);
+        }
+    }
+
+    fn mark(self, ctx: &Context, cmd: vk::CommandBuffer, at: u32) {
         unsafe {
             ctx.vk
                 .cmd_write_timestamp2(cmd, vk::PipelineStageFlags2::ALL_COMMANDS, self.pool, at);
@@ -56,10 +125,11 @@ pub(super) struct Detail {
     labels: Vec<(&'static str, String)>,
     pub slot: usize,
     pub cmd: vk::CommandBuffer,
+    body: Option<stream::Recorded>,
 }
 
 impl Detail {
-    pub fn record(p: &Compiled, slot: usize) -> Result<Self, Error> {
+    pub fn record(p: &Compiled, slot: usize, query_detail: bool) -> Result<Self, Error> {
         let ctx = &p.ctx;
         let labels = p
             .ops()
@@ -72,7 +142,8 @@ impl Detail {
                 (kind(op), meta)
             })
             .collect::<Vec<_>>();
-        let count = 2 * labels.len() as u32 + 1;
+        let stride = if query_detail { 3 } else { 2 };
+        let count = stride * labels.len() as u32 + 1 + u32::from(query_detail);
         let pool = unsafe {
             ctx.vk.create_command_pool(
                 &vk::CommandPoolCreateInfo::default().queue_family_index(ctx.family),
@@ -85,10 +156,12 @@ impl Detail {
             marks: Marks {
                 pool: vk::QueryPool::null(),
                 count,
+                split_outputs: query_detail,
             },
             labels,
             slot,
             cmd: vk::CommandBuffer::null(),
+            body: None,
         };
         unsafe {
             detail.cmd = ctx.vk.allocate_command_buffers(
@@ -104,7 +177,14 @@ impl Detail {
                 None,
             )?;
         }
-        stream::record(ctx, p.streams(), detail.cmd, None, Some(detail.marks))?;
+        detail.body = Some(stream::record(
+            ctx,
+            p.streams(),
+            detail.cmd,
+            &p.encoding()?.timestamps,
+            Some(detail.marks),
+            Some(&p.encoding()?.samples.slots),
+        )?);
         Ok(detail)
     }
 
@@ -127,12 +207,67 @@ impl Detail {
         let mask = u64::MAX >> (64 - bits);
         let ns = |a: u64, b: u64| ((b.wrapping_sub(a) & mask) as f64 * period).round() as u64;
         for (i, (kind, meta)) in self.labels.iter().enumerate() {
-            let [begin, ready, end] = [ticks[2 * i], ticks[2 * i + 1], ticks[2 * i + 2]];
+            let at = self.marks.stride() as usize * i;
+            let begin = ticks[at];
+            let ready = ticks[at + self.marks.stride() as usize - 1];
+            let end = ticks[at + self.marks.stride() as usize];
+            if self.marks.split_outputs {
+                eprintln!(
+                    "nvn.gpu_op batch={batch} slot={} op={i} kind={kind} phase={phase} owner={owner} ticks_begin={begin} ticks_outputs={} ticks_ready={ready} ticks_end={end} period_ns={period} valid_bits={bits} prefix_ns={} outputs_ns={} dependency_ns={} op_ns={} scope=all_commands_envelope {meta}",
+                    self.slot,
+                    ticks[at + 1],
+                    ns(begin, ready),
+                    ns(begin, ticks[at + 1]),
+                    ns(ticks[at + 1], ready),
+                    ns(ready, end),
+                );
+            } else {
+                eprintln!(
+                    "nvn.gpu_op batch={batch} slot={} op={i} kind={kind} phase={phase} owner={owner} ticks_begin={begin} ticks_ready={ready} ticks_end={end} period_ns={period} valid_bits={bits} prefix_ns={} op_ns={} scope=all_commands_envelope {meta}",
+                    self.slot,
+                    ns(begin, ready),
+                    ns(ready, end),
+                );
+            }
+        }
+        if self.marks.split_outputs {
+            let end = ticks[ticks.len() - 1];
+            let begin = ticks[ticks.len() - 2];
             eprintln!(
-                "nvn.gpu_op batch={batch} slot={} op={i} kind={kind} phase={phase} owner={owner} ticks_begin={begin} ticks_ready={ready} ticks_end={end} period_ns={period} valid_bits={bits} prefix_ns={} op_ns={} scope=all_commands_envelope {meta}",
+                "nvn.gpu_tail batch={batch} slot={} phase={phase} owner={owner} ticks_begin={begin} ticks_end={end} period_ns={period} valid_bits={bits} ns={} scope=all_commands_envelope",
                 self.slot,
-                ns(begin, ready),
-                ns(ready, end),
+                ns(begin, end),
+            );
+        }
+        // The replacement retains its private helper tables and the original
+        // guest query leases. Report its work, not an assumed helper expansion.
+        if let Some(body) = &self.body {
+            eprintln!(
+                "nvn.gpu_detail batch={batch} slot={} phase={phase} owner={owner} guest_queries={} render_scopes={} render_continued={} color_store_none={} depth_store_none={} stencil_store_none={} cut_target={} cut_image={} cut_buffer={} cut_query_output={} cut_command={} cut_finish={} cut_store_policy={} sample_reports={} timestamp_outputs={} sample_resets={} query_flushes={} report_chunks={} report_query_copies={} report_query_values={} max_report_steps={} report_chunk_splits={} report_reduction_splits={} substitution=original_query_leases",
+                self.slot,
+                body.samples.slots.len(),
+                body.rendering_work[0],
+                body.rendering_work[1],
+                body.rendering_work[6],
+                body.rendering_work[7],
+                body.rendering_work[8],
+                body.rendering_cuts[0],
+                body.rendering_cuts[1],
+                body.rendering_cuts[2],
+                body.rendering_cuts[3],
+                body.rendering_cuts[4],
+                body.rendering_cuts[5],
+                body.rendering_cuts[6],
+                body.query_work[0],
+                body.query_work[1],
+                body.query_work[2],
+                body.query_work[3],
+                body.report_work[0],
+                body.report_work[1],
+                body.report_work[2],
+                body.report_work[4],
+                body.report_work[5],
+                body.report_work[6],
             );
         }
     }

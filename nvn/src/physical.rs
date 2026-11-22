@@ -1,6 +1,8 @@
 //! Retained device addresses. A guest-derived address carries its original mapping incarnation.
 use crate::{Device, Error, Pool, Recorder, allocation::Span, map::Owners};
-use std::{collections::BTreeMap, sync::Arc};
+use std::sync::Arc;
+mod allocation;
+pub use allocation::AllocationWitness;
 struct Origin {
     va: u64,
     offset: u64,
@@ -16,6 +18,30 @@ pub struct PhysicalSlice {
     prepared: Option<Arc<crate::program::shader_data::Receipt>>,
 }
 impl PhysicalSlice {
+    pub(crate) fn bound(guest: u64, span: Span, owners: Owners, revision: u64) -> Self {
+        Self {
+            origin: Some(Arc::new(Origin {
+                va: guest,
+                offset: span.offset,
+                revision,
+                owners,
+            })),
+            span,
+            private_data: false,
+            writable: true,
+            prepared: None,
+        }
+    }
+
+    /// All original mapping owners survive even when this slice narrows the
+    /// physical read footprint of a larger declared guest binding.
+    pub fn mapping_witnesses(&self) -> impl Iterator<Item = crate::MapWitness> + '_ {
+        self.origin
+            .iter()
+            .flat_map(|origin| origin.owners.rows())
+            .map(|mapping| crate::MapWitness(Arc::clone(mapping)))
+    }
+
     pub(crate) fn referred_by(&self, query: &impl crate::ResourceQuery) -> bool {
         query.physical(self.address(), self.size())
             || self.origin.as_ref().is_some_and(|origin| {
@@ -28,13 +54,26 @@ impl PhysicalSlice {
     }
 
     pub(crate) fn private(span: Span, writable: bool) -> Self {
+        Self::prepared(span, writable, None)
+    }
+
+    pub(crate) fn prepared(
+        span: Span,
+        writable: bool,
+        prepared: Option<Arc<crate::program::shader_data::Receipt>>,
+    ) -> Self {
         Self {
             span,
             origin: None,
             private_data: true,
             writable,
-            prepared: None,
+            prepared,
         }
+    }
+    pub(crate) fn same_range(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.span.buffer, &other.span.buffer)
+            && self.span.offset == other.span.offset
+            && self.span.len == other.span.len
     }
     pub fn address(&self) -> u64 {
         self.span.buffer.address + self.span.offset
@@ -100,60 +139,27 @@ impl Pool {
 }
 impl Device {
     pub fn binding_tail(&self, guest: u64) -> Result<PhysicalSlice, Error> {
-        let (row, span) = self.maps.tail(guest)?;
-        Ok(self.bound(guest, span, Owners::One(row)))
+        self.preparation.binding_tail(guest)
     }
 
-    fn bound(&self, guest: u64, span: Span, owners: Owners) -> PhysicalSlice {
-        let origin = Arc::new(Origin {
-            va: guest,
-            offset: span.offset,
-            revision: self.maps.revision,
-            owners,
-        });
-        PhysicalSlice {
-            span,
-            origin: Some(origin),
-            private_data: false,
-            writable: true,
-            prepared: None,
-        }
-    }
     pub fn mapping_revision(&self) -> u64 {
-        self.maps.revision
+        self.maps.revision()
     }
-    /// Resident pieces of a declared shader aperture, with lifetime receipts
-    /// for the holes. An aperture does not prove the guest will access it.
+
     pub fn binding_parts(
         &mut self,
         guest: u64,
         size: u64,
         missing: &mut Vec<crate::MapVacancy>,
     ) -> Result<Vec<(u64, PhysicalSlice)>, Error> {
-        Ok(self
-            .maps
-            .covered(guest, size, missing)?
-            .into_iter()
-            .map(|r| (r.guest, self.bound(r.guest, r.span, r.owners)))
-            .collect())
+        self.preparation.binding_parts(guest, size, missing)
     }
+
     pub fn binding(&self, guest: u64, size: u64) -> Result<PhysicalSlice, Error> {
-        if size != 0 {
-            let (row, span) = self.maps.tail(guest)?;
-            if size <= span.len {
-                return Ok(self.bound(guest, span.slice(0, size), Owners::One(row)));
-            }
-        }
-        let mut used = BTreeMap::new();
-        let spans = self.maps.resolve(guest, size, &mut used)?;
-        let [span]: [Span; 1] = spans.try_into().map_err(|_| Error::DiscontiguousBinding)?;
-        Ok(self.bound(guest, span, Owners::Run(used.into_values().collect())))
+        self.preparation.binding(guest, size)
     }
     pub fn constant(&self, bytes: &[u8]) -> Result<PhysicalSlice, Error> {
-        Ok(PhysicalSlice::private(
-            self.shader_data.capture(self.context(), bytes)?,
-            false,
-        ))
+        self.preparation.constant(bytes)
     }
     pub fn prepare_shader_data(
         &self,
@@ -162,17 +168,8 @@ impl Device {
         pool: Option<&crate::RecordingPool>,
         produce: impl FnOnce(u64) -> Result<Vec<u8>, Error> + Send + 'static,
     ) -> Result<PhysicalSlice, Error> {
-        let span = self.shader_data.reserve(self.context(), len)?;
-        let prepared = if let Some(pool) = pool {
-            pool.data(span.clone(), produce)?
-        } else {
-            crate::program::shader_data::initialize(&span, produce)?;
-            None
-        };
-        Ok(PhysicalSlice {
-            prepared,
-            ..PhysicalSlice::private(span, writable)
-        })
+        self.preparation
+            .prepare_shader_data(len, writable, pool, produce)
     }
     pub fn capture_upload<E>(
         &self,
@@ -180,23 +177,18 @@ impl Device {
         error: impl Fn(Error) -> E,
         fill: impl for<'a> FnOnce(&'a mut [std::mem::MaybeUninit<u8>]) -> Result<&'a [u8], E>,
     ) -> Result<PhysicalSlice, E> {
-        self.uploads
-            .fill(self.context(), len, error, fill)
-            .map(|s| PhysicalSlice::private(s, false))
+        self.preparation.capture_upload(len, error, fill)
     }
     pub fn private_data(&self, bytes: &[u8]) -> Result<PhysicalSlice, Error> {
-        Ok(PhysicalSlice::private(
-            self.shader_data.capture(self.context(), bytes)?,
-            true,
-        ))
+        self.preparation.private_data(bytes)
     }
     /// Device verdict address and whether an explicitly requested source
     /// should emit its packet ranges.
     pub fn fault_lane(&self, source: &[u8; 32]) -> Result<(u64, bool), Error> {
-        self.fault.lane(source)
+        self.preparation.fault_lane(source)
     }
     pub fn trace_fault_source(&self, source: &[u8; 32]) -> bool {
-        self.fault.traced(source)
+        self.preparation.trace_fault_source(source)
     }
     pub fn begin_read_physical_ranges(
         &mut self,
@@ -233,6 +225,7 @@ impl Recorder<'_> {
         let dst = destination.slice(0, bytes.len() as u64)?;
         self.attach(&dst, false, true, true)?;
         self.ops.push(crate::commands::Op::Copy {
+            origin: crate::commands::CopyOrigin::Upload,
             src: self.uploads.capture(self.ctx, bytes)?,
             dst: dst.span,
         });
@@ -271,7 +264,7 @@ impl Recorder<'_> {
         }
         if let Some(origin) = &s.origin {
             for m in origin.owners.rows() {
-                if origin.revision != self.maps.revision && !self.maps.current(m) {
+                if origin.revision != self.revision && !m.current() {
                     return Err(Error::StaleMapping);
                 }
                 self.used.entry(m.start).or_insert_with(|| m.clone());
@@ -301,6 +294,7 @@ impl Recorder<'_> {
         self.ops.push(crate::commands::Op::Copy {
             src: src.span,
             dst: dst.span,
+            origin: crate::commands::CopyOrigin::Operand,
         });
         Ok(())
     }
