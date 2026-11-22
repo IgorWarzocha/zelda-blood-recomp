@@ -6,6 +6,8 @@
 
 # Selection and retirement contracts
 
+- Mapped invalidation requests CPU cache visibility, not a GPU fence or a CPU byte copy. With the native page broker active, retain the original GPU authority and guards until a real CPU reader/store admits its exact operand. SDK/HLE nonfaulting accesses must admit before acquiring their owner locks; only an unavailable guard mechanism uses eager mapped invalidation. Flush still captures only CPU-owned holes, and pool retirement keeps its original observation/cut.
+
 - Preserve selection order: descending base, then ascending size and object order. A removal or replacement changes only the live directory and cannot mutate an admitted page.
 - Pointer history must prove incarnation membership in the current admission snapshot. An old snapshot keeping a Weak incarnation alive does not prove that the incarnation exists in a later snapshot.
 - Compare a historical selection with the current directory before subscribing its reuse watch. Reuse against a snapshot older than watch registration must compare that snapshot's captured choices. Watch registration and live mutation share one narrow lock, so no change can fall between comparison and subscription. Bound/prune dead weak watchers without keeping retired resources alive.

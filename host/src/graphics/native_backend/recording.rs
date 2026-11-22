@@ -9,6 +9,7 @@ pub(super) fn invoke(
     name: &str,
     can_retry: bool,
 ) -> Result<Option<Deferred>, BootFault> {
+    cpu_inputs::prepare_recorder(cpu, name)?;
     if name == "nvnDeviceFinalizeCommandHandle" {
         let handle = cpu.x[1];
         let retired = with_owner_marked(

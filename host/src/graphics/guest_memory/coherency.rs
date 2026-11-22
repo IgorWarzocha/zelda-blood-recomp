@@ -282,6 +282,28 @@ impl Resources {
         }
     }
 
+    /// Cache invalidation does not consume bytes or complete a GPU producer.
+    /// Native accesses fault through the original page guard; SDK/HLE operands
+    /// are admitted at their actual CPU reader before taking owner locks.
+    pub(super) fn invalidate_cpu_range(
+        &self,
+        call: &mut Call<'_>,
+        address: u64,
+        bytes: u64,
+    ) -> Result<(), BootFault> {
+        let lazy =
+            crate::active::with_space(|memory| Ok(memory.cpu_guard().is_some())).map_err(mem)?;
+        platform::frame_trace::event(
+            "nvn_mapped_invalidate",
+            format_args!("address={address} bytes={bytes} lazy={lazy}"),
+        );
+        if !lazy {
+            // A host without native page guards must retain eager visibility.
+            self.observe(call, [(address, bytes)], false)?;
+        }
+        Ok(())
+    }
+
     #[track_caller]
     pub(super) fn observe<const N: usize>(
         &self,

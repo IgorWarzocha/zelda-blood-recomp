@@ -1,7 +1,7 @@
 //! Host SDK entry for the native NVN device. This route cannot admit legacy commands.
 mod abi;
 mod cpu_inputs;
-pub(crate) use cpu_inputs::{admit_cpu_ranges, admit_cpu_write_ranges};
+pub(crate) use cpu_inputs::{admit_cpu_ranges, admit_cpu_write_ranges, admit_svc_cpu_ranges};
 mod devices;
 mod operand;
 mod preparation;
@@ -248,6 +248,9 @@ pub(super) fn invoke(owner: Owner, name: &str, cpu: &mut cpu::Cpu) -> Result<(),
 }
 
 fn invoke_checked(owner: Owner, name: &str, cpu: &mut cpu::Cpu) -> Result<(), BootFault> {
+    if !matches!(owner, Owner::Recorder | Owner::Unsupported) {
+        cpu_inputs::prepare_sdk(cpu, name)?;
+    }
     if matches!(
         owner,
         Owner::Device | Owner::Sampler | Owner::StateObject | Owner::ResourceAbi
