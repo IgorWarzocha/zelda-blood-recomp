@@ -61,7 +61,7 @@ pub(crate) struct Image {
     pub encoded: std::sync::OnceLock<crate::astc::Plane>,
     pub ctx: Arc<Context>,
     pub handle: vk::Image,
-    memory: allocation::Memory,
+    _memory: allocation::Memory,
     allocation_bytes: u64,
     pub extent: vk::Extent3D,
     pub format: vk::Format,
@@ -203,12 +203,12 @@ impl Image {
             info = info.push_next(&mut list);
         }
         let handle = unsafe { ctx.vk.create_image(&info, None) }?;
-        let r = unsafe { ctx.vk.get_image_memory_requirements(handle) };
+        let request = allocation::Request::image(ctx, handle);
+        let bytes = request.requirements.size;
         let memory = match allocation::allocate(
             ctx,
-            r,
+            request,
             vk::MemoryPropertyFlags::DEVICE_LOCAL,
-            false,
             std::panic::Location::caller(),
         ) {
             Ok(memory) => memory,
@@ -217,10 +217,9 @@ impl Image {
                 return Err(e);
             }
         };
-        if let Err(e) = unsafe { ctx.vk.bind_image_memory(handle, memory.raw, 0) } {
+        if let Err(e) = unsafe { ctx.vk.bind_image_memory(handle, memory.raw, memory.offset) } {
             unsafe {
                 ctx.vk.destroy_image(handle, None);
-                ctx.vk.free_memory(memory.raw, None)
             };
             return Err(e.into());
         }
@@ -229,8 +228,8 @@ impl Image {
             views: Default::default(),
             ctx: ctx.clone(),
             handle,
-            memory,
-            allocation_bytes: r.size,
+            _memory: memory,
+            allocation_bytes: bytes,
             extent,
             astc,
             encoded: Default::default(),
@@ -255,7 +254,6 @@ impl Drop for Image {
     fn drop(&mut self) {
         unsafe {
             self.ctx.vk.destroy_image(self.handle, None);
-            self.ctx.vk.free_memory(self.memory.raw, None)
         }
     }
 }

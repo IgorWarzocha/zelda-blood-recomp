@@ -3,7 +3,6 @@ use crate::{
     allocation::{Buffer, Span},
     context::Context,
 };
-use ash::vk;
 use std::mem::MaybeUninit;
 use std::{
     collections::VecDeque,
@@ -309,19 +308,12 @@ impl Uploads {
             } else {
                 Buffer::new(ctx, size, true)
             }?;
-            let dest = unsafe {
-                ctx.vk.map_memory(
-                    buffer.memory.raw,
-                    0,
-                    buffer.size,
-                    vk::MemoryMapFlags::empty(),
-                )
-            }?;
+            let dest = buffer.memory.mapped()?;
             assert!(
                 buffer
                     .arena
                     .set(Mapped {
-                        pointer: NonNull::new(dest.cast()).expect("successful memory mapping"),
+                        pointer: dest,
                         transfer_source: !self.shader_data,
                         epoch: RwLock::new(0),
                     })

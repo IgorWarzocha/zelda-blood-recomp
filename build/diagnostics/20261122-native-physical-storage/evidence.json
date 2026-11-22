@@ -1,0 +1,84 @@
+{
+  "status": "implemented; formatting clean; combined build and runtime validation pending",
+  "base_commit": "9a2ffafa95c7f74f2c0cbe9f23b91d1e6ac67f71",
+  "source_capture": "20261122T172922.179452Z-performance",
+  "capture_code_commit": "fbfd96774c98b8e05df481eaf0de70f22d6a7b5d",
+  "device": "AMD Radeon RX 9070 XT (RADV GFX1201)",
+  "trace_scope": {
+    "recorded_span_ns": 16200693738,
+    "allocation_events": 1446,
+    "sites": [
+      {
+        "site": "nvn/src/upload_arena.rs:308:17",
+        "calls": 975,
+        "requested_bytes": 15990784,
+        "memory_types": {
+          "3": 975
+        },
+        "sum_call_wall_ns": 222823696
+      },
+      {
+        "site": "nvn/src/timestamp/storage.rs:14:19",
+        "calls": 470,
+        "requested_bytes": 240640,
+        "memory_types": {
+          "0": 470
+        },
+        "sum_call_wall_ns": 106283162
+      },
+      {
+        "site": "nvn/src/texture.rs:89:23",
+        "calls": 1,
+        "requested_bytes": 3276800,
+        "memory_types": {
+          "0": 1
+        },
+        "sum_call_wall_ns": 287724
+      }
+    ],
+    "interpretation": "All allocation events retained in this trace window. Summed call wall time can overlap across threads and is not a serial frame cost or measured GPU bandwidth."
+  },
+  "observed_placement": {
+    "raw_pools": "device-local memory types 0 and 3; type 3 supports coherent host mapping",
+    "shader_data": "device-local coherent host-visible memory type 3",
+    "readback": "host-visible coherent cached system memory type 5"
+  },
+  "mechanism": {
+    "pool_key": [
+      "actual memory type",
+      "buffer versus optimal image",
+      "bounded page class",
+      "size class prevents a tiny survivor pinning a large-resource block"
+    ],
+    "eligibility": "Driver required or preferred dedicated requests, large resources, unsuitable alignment, and budget/allocation fallback use exact dedicated allocations. Small buffers/images borrow disjoint aligned regions.",
+    "page_targets_bytes": {
+      "resource_at_most_64KiB": 1048576,
+      "resource_at_most_1MiB": 4194304,
+      "larger_resource": 16777216
+    },
+    "page_limit": "Reduced on small actual heaps; new local blocks preserve the current device-budget desktop reserve.",
+    "idle_cache_cap_bytes": 33554432,
+    "mapping": "One persistent coherent map per original block; all buffer pointers include their bind offset. Noncoherent host access is rejected.",
+    "lifetime": "Region return belongs to original Buffer/Image destruction; command, observer and view ownership remains unchanged. Blocks retain independent RetainedDevice leases, avoiding Context cycles.",
+    "accounting": "Physical allocation witnesses identify shared blocks; live reserved, leased, free and idle bytes remain distinct from driver allocation/map call counts."
+  },
+  "source_proven_savings": [
+    "Repeated small resource allocation can lend original device memory without another vkAllocateMemory.",
+    "Repeated mapped resource creation can lend one original block mapping without vkMapMemory/vkUnmapMemory per resource.",
+    "Actual resource handles, scopes, byte authority and physical completion remain independent."
+  ],
+  "unmeasured": [
+    "After-change allocation/map call reduction",
+    "After-change live reserved versus leased memory",
+    "GPU throughput and frame-rate effect"
+  ],
+  "primary_sources": [
+    "https://docs.vulkan.org/guide/latest/memory_allocation.html",
+    "https://gpuopen.com/learn/vulkan-device-memory/",
+    "https://gpuopen-librariesandsdks.github.io/VulkanMemoryAllocator/html/usage_patterns.html",
+    "https://docs.vulkan.org/refpages/latest/refpages/source/VkMemoryDedicatedRequirements.html",
+    "https://docs.vulkan.org/refpages/latest/refpages/source/vkBindBufferMemory.html",
+    "https://docs.vulkan.org/refpages/latest/refpages/source/vkBindImageMemory.html",
+    "https://docs.vulkan.org/refpages/latest/refpages/source/VkPhysicalDeviceLimits.html"
+  ]
+}
