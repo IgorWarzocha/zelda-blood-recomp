@@ -6,6 +6,7 @@ mod guest_memory;
 mod guest_shaders;
 pub(crate) mod native_backend;
 pub(crate) mod native_guard;
+pub(crate) use native_backend::{admit_cpu_ranges, admit_cpu_write_ranges};
 mod native_scene;
 mod native_window;
 mod progress;

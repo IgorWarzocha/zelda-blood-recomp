@@ -9,3 +9,9 @@
 - Drop filesystem guards before accessing guest memory or kernel scheduling.
   Filesystem callbacks already release the guest virtual core through their host
   registry classification; backend concurrency does not change that boundary.
+- Admit actual guarded CPU source bytes and output stores through the native
+  publication owner before accessing AddressSpace, with no filesystem or kernel
+  guard held. Keep output capacity checks permission-only; EOF and short results
+  must not observe untouched output bytes. A guarded path-string chunk falls
+  back to reached-byte reads, preserving NUL and first-fault precedence. Never
+  replay a filesystem operation or a possibly partial guest store after waiting.
