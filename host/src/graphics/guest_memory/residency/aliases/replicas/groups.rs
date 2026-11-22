@@ -155,7 +155,11 @@ impl Replicas {
                 return false;
             };
             if current.readers.len() >= 32 && current.readers.len().is_power_of_two() {
-                current.readers.retain(|r| r.strong_count() != 0);
+                // A material may still own an already-false leaf flag. Such
+                // a flag needs no further invalidation subscription here.
+                current
+                    .readers
+                    .retain(|r| r.upgrade().is_some_and(|flag| flag.load(Ordering::Relaxed)));
             }
             current.readers.push(Arc::downgrade(&ready));
         }
