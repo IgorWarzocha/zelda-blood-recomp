@@ -3,6 +3,8 @@
 use super::*;
 use crate::generated::Shape;
 use native_vk::graphics::GraphicsHeapSnapshot;
+mod identity;
+pub(crate) use identity::GeneratedIdentity;
 
 impl Launch {
     fn generated_heap(&self) -> Option<&GraphicsHeapSnapshot> {

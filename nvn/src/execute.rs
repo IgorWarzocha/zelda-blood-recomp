@@ -7,6 +7,7 @@ use std::sync::Arc;
 mod buffers;
 mod diagnostic;
 mod generated;
+pub(crate) use generated::GeneratedIdentity;
 mod images;
 pub(crate) mod plan;
 pub use plan::LaunchPlan;

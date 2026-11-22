@@ -7,6 +7,7 @@ use std::sync::Arc;
 mod encode;
 mod generated;
 mod vertex_input;
+pub(crate) use vertex_input::VertexDeclaration;
 pub use vertex_input::VertexInput;
 #[derive(Clone)]
 pub enum DrawArgs {

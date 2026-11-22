@@ -8,6 +8,26 @@ pub struct VertexInput {
     attributes: Box<[vk::VertexInputAttributeDescription2EXT<'static>]>,
 }
 
+/// Scalar declaration copied into recorded command state. It owns no device
+/// resources and can qualify an equal declaration from a different host owner.
+pub(crate) struct VertexDeclaration {
+    bindings: Box<[(u32, u32, vk::VertexInputRate, u32)]>,
+    attributes: Box<[(u32, u32, vk::Format, u32)]>,
+}
+
+impl VertexDeclaration {
+    pub(crate) fn matches(&self, input: &VertexInput) -> bool {
+        self.bindings.iter().copied().eq(input
+            .bindings
+            .iter()
+            .map(|b| (b.binding, b.stride, b.input_rate, b.divisor)))
+            && self.attributes.iter().copied().eq(input
+                .attributes
+                .iter()
+                .map(|a| (a.location, a.binding, a.format, a.offset)))
+    }
+}
+
 // These structs' pNext fields are null and never exposed to a mutating caller.
 unsafe impl Send for VertexInput {}
 unsafe impl Sync for VertexInput {}
@@ -58,6 +78,21 @@ impl VertexInput {
                 })
                 .collect(),
         })
+    }
+
+    pub(crate) fn declaration(&self) -> VertexDeclaration {
+        VertexDeclaration {
+            bindings: self
+                .bindings
+                .iter()
+                .map(|b| (b.binding, b.stride, b.input_rate, b.divisor))
+                .collect(),
+            attributes: self
+                .attributes
+                .iter()
+                .map(|a| (a.location, a.binding, a.format, a.offset))
+                .collect(),
+        }
     }
 
     pub(super) fn same_declaration(&self, other: &Self) -> bool {
