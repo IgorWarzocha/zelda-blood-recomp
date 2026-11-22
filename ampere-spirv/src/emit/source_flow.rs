@@ -137,8 +137,11 @@ impl SourceFlow {
                 .is_some_and(|(nodes, _)| shared_continuation(nodes, barriers, &mut HashSet::new()))
         {
             self.0 = None;
-            // An invalid enclosing plan does not revoke independent intervals.
-            // Their exact original PCs remain usable in the fallback dispatcher.
+            // Forward scopes have no fallback-dispatch emitter. Independent
+            // closed intervals retain their exact original PCs without the
+            // invalidated enclosing native plan.
+            self.1
+                .retain(|_, island| !matches!(island.body, IslandBody::Forward));
         }
     }
 
