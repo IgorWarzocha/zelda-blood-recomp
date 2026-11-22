@@ -31,6 +31,17 @@ Measure actual traffic and completed work alongside clocks and activity,
 separately from allocated capacity. Keep source-supported memory-path
 improvements through flat or slightly slower local frame results.
 
+## Keep independent work moving
+
+Treat the frame as a presentation and measurement boundary. Determine execution
+readiness from actual operation, resource and version dependencies. Keep CPU
+preparation ahead of device execution within bounded lifetimes. Let completed
+ordered prefixes leave preparation while later jobs continue, and let the
+submission owner batch work that is already available. An unfinished unrelated
+job or arbitrary group size must not hold earlier ready products. Avoid creating
+a CPU/GPU handshake for each object. Preserve command order, real observation
+dependencies, first-fault precedence and storage retirement.
+
 ## Work at subsystem scope
 
 Use the existing real captures to choose broad architecture passes across

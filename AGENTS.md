@@ -55,6 +55,13 @@ correctness and benchmark wins are not game acceptance.
   observation boundaries that keep ready resident work from executing. Report
   sustained useful device work, avoidable traffic and genuine completions;
   capacity occupancy and activity counters describe different parts of the path.
+- Discover readiness at actual operation and resource dependencies. A completion
+  signal reports prior work; it is not permission to start preparing a whole
+  frame. Keep independent draw, compute and upload preparation moving with
+  bounded retained inputs. Publish each ready prefix in original command order,
+  and batch available work at the submission owner. Do not hold early products
+  until a full frame, unrelated job group or arbitrary publication threshold is
+  ready. Preserve real guest ordering, first faults and storage reuse limits.
 - Trust already validated resources for the lifetime and scope established by
   their owners. Make cached reuse the default. Validate new or changed inputs at
   the boundary that admits them, then carry the owner, stable identity and result

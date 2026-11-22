@@ -51,11 +51,15 @@ rather than rescanning materials at every draw.
 
 Carry exact ranges, access intent, subresources, generations and physical identity through every layer. Canonicalise compatible declarations for one operation before updating hazards. Preserve real holes, overlapping aliases and outstanding readers. A read-only handle can alias a writer. Unknown access retains the authoritative path.
 
+Schedule readiness at actual operation and resource dependencies. Completion signals describe prior work; they do not request permission to prepare an entire frame. Keep independent draw, compute and upload preparation moving within bounded retained lifetimes. Stream each completed prefix in original command order while later jobs run, then batch available work at the submission owner. Avoid group-wide joins or arbitrary publication thresholds that hold earlier ready products, and avoid an extra CPU/GPU handshake per object. Preserve real ordering, first faults and storage reuse dependencies.
+
+When moving a host operation onto the GPU, carry both its physical storage and original logical guest mapping through native admission. Physical buffer access alone may be invisible to the CPU coherency owner. Verify that actual writers arm the corresponding guest guards and that real CPU observers acquire those exact producers.
+
 Keep recording readiness, queue acceptance, physical completion, fault validation, CPU publication and guest-visible completion separate. GPU consumers should use device dependencies where valid. CPU observers need their actual producer made visible and complete. Native guest access must retain its coherency guard.
 
 A cache-invalidation request can leave GPU-owned pages guarded when every actual CPU observer participates in canonical publication. Cover host SDK, SVC, I/O and media reads and partial stores as well as native faults. Admit the actual operands outside reentrant state and memory locks, retain completed side effects across waits, and preserve permission and first-fault precedence. Background consumers retain an explicit publication owner instead of borrowing an active guest context. Keep an eager path for a concrete unsupported observer or guard mechanism; do not infer coverage from native page guards alone.
 
-For a small result the CPU must read, try recording its copy with the GPU producer. Count late readback submissions and time spent waiting for publication separately: removing a queue trip does not make the producer finish sooner.
+For a small result with an already established CPU consumer, consider coalescing its required copy or release with the producer. Do not attach speculative host visibility or readback to every writer. Count actual observer bytes, direct mapped copies and staged readbacks separately; removing a queue trip does not make the producer finish sooner.
 
 When a native guest store faults on a page with pending GPU results, compare its exact byte range with the pending ranges through the canonical backing. A disjoint store can proceed through a checked store path while the page stays guarded. Keep overlapping or unproven accesses on the coherency path. Compare publications and wait time per completed submission.
 
