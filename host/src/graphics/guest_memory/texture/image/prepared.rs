@@ -93,6 +93,13 @@ impl PreparedTextureView {
 }
 
 impl nvn::SampledImage for PreparedTextureView {
+    fn ready_view(&self) -> Option<nvn::TextureView> {
+        if self.usage != TextureUsage::Sampled {
+            return None;
+        }
+        self.realized.get().cloned()
+    }
+
     fn storage(&self) -> nvn::ImageStorage {
         nvn::ImageStorage {
             pool: self.binding.owner.pool.serial,
