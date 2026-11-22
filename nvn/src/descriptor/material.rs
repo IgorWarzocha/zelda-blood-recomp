@@ -18,6 +18,7 @@ mod linked;
 mod plan;
 mod predicate;
 pub(super) mod products;
+mod resolve;
 mod sampled;
 mod samplers;
 pub use arrays::{SampledArray, SampledBinding, SampledPage};
@@ -29,11 +30,18 @@ pub use samplers::{SamplerArray, SamplerGroup};
 /// preparation from retained inputs without reading guest CPU memory or
 /// changing the accepted byte ledger.
 pub trait SampledImage: Send + Sync {
+    /// Lend the original successfully realized view without input acquisition,
+    /// allocation, upload or a new descriptor interpretation. Absence is mutable
+    /// readiness, never a permanent failure of the captured recipe.
+    fn ready_view(&self) -> Option<TextureView> {
+        None
+    }
     fn realize(&self, device: &mut Device) -> Result<TextureView, Error>;
     fn storage(&self) -> crate::ImageStorage;
 }
 
 /// One resolved logical material, for use by the same operation's encoder.
+#[derive(Clone)]
 pub struct MaterialBinding {
     pub(crate) source: DescriptorMaterial,
     pub(crate) resolved: DescriptorMaterial,
@@ -99,8 +107,9 @@ impl DescriptorMaterial {
         self.0.ordered.as_ref().map_or(0, |o| o.count)
     }
 
-    /// Ordered selection may lend only existing immutable sampled views under
-    /// a GPU predicate. Realizing a deferred image can fault on a skipped body.
+    /// Without an operation-local selected receipt, every possible ordered
+    /// row needs an immutable proof. Selected ready products take resolve_ready
+    /// and actual native binding instead of warming a deferred catalogue.
     pub(crate) fn predicate_ready(&self) -> Result<(), &'static str> {
         if self.deferred_count() != 0 {
             return Err("deferred-material");
@@ -162,116 +171,6 @@ impl DescriptorMaterial {
 
     pub(crate) fn sparse(&self, binding: u32) -> bool {
         self.0.sparse.contains(&binding)
-    }
-
-    pub fn resolve(
-        &self,
-        device: &mut Device,
-        selected: Option<&[usize]>,
-    ) -> Result<MaterialBinding, Error> {
-        let plan = self
-            .0
-            .ordered
-            .as_ref()
-            .ok_or(Error::Invalid("material does not need ordered linking"))?;
-        if selected.is_some_and(|slots| {
-            slots.windows(2).any(|w| w[0] >= w[1])
-                || slots.last().is_some_and(|&i| i >= plan.logical_count)
-        }) {
-            return Err(Error::Invalid("invalid ordered material slots"));
-        }
-        let key: Vec<_> = match selected {
-            Some(slots) => slots
-                .iter()
-                .copied()
-                .filter(|&i| plan.optional(i))
-                .collect(),
-            None => {
-                let mut all = Vec::with_capacity(plan.count);
-                all.extend_from_slice(&plan.slots);
-                all.extend(plan.groups.iter().flat_map(SampledGroup::slots));
-                all.sort_unstable();
-                all
-            }
-        };
-        let omitted_deferred = plan.deferred
-            - key
-                .iter()
-                .filter(|&&i| {
-                    self.concrete(i)
-                        .is_some_and(|d| matches!(d.value, DescriptorValue::DeferredSampled(_)))
-                        || plan
-                            .group(i)
-                            .and_then(|group| group.lookup(i))
-                            .is_some_and(|(_, row)| matches!(row, SampledRow::Captured(_)))
-                })
-                .count();
-        let mut cache = plan
-            .resolved
-            .lock()
-            .map_err(|_| Error::Invalid("ordered descriptor cache poisoned"))?;
-        let (resolved, reused) = if let Some(hit) = cache.get(&key) {
-            (DescriptorMaterial(hit), true)
-        } else {
-            let mut left = plan.counts.clone();
-            let mut ordinals = plan.mandatory.clone();
-            ordinals.extend_from_slice(&key);
-            ordinals.sort_unstable();
-            let descriptors = ordinals
-                .iter()
-                .map(|&i| {
-                    let Some(d) = self.concrete(i) else {
-                        let group = plan
-                            .group(i)
-                            .ok_or(Error::Invalid("missing shared sampled group"))?;
-                        *left.get_mut(&group.binding()).unwrap() -= 1;
-                        return group.resolve(i, device);
-                    };
-                    match &d.value {
-                        DescriptorValue::DeferredSampled(image) if !d.write => {
-                            *left.get_mut(&d.binding).unwrap() -= 1;
-                            Ok(Descriptor {
-                                value: DescriptorValue::Texture(image.realize(device)?),
-                                ..d.clone()
-                            })
-                        }
-                        DescriptorValue::OrderedSampled(view) if !d.write => {
-                            *left.get_mut(&d.binding).unwrap() -= 1;
-                            Ok(Descriptor {
-                                value: DescriptorValue::Texture(view.clone()),
-                                ..d.clone()
-                            })
-                        }
-                        DescriptorValue::DeferredSampled(_)
-                        | DescriptorValue::OrderedSampled(_) => {
-                            Err(Error::Invalid("ordered writable descriptor"))
-                        }
-                        _ => Ok(d.clone()),
-                    }
-                })
-                .collect::<Result<_, _>>()?;
-            let sparse = left
-                .into_iter()
-                .filter_map(|(binding, n)| (n != 0).then_some(binding))
-                .collect();
-            let material = Self::build(
-                descriptors,
-                sparse,
-                Some(ordinals.into_boxed_slice()),
-                Vec::new(),
-                self.0.samplers.to_vec(),
-                self.0.arrays.to_vec(),
-                Some(self.0.heap_arrays.clone()),
-            );
-            cache.insert(key, &material.0);
-            (material, false)
-        };
-        Ok(MaterialBinding {
-            source: self.clone(),
-            resolved,
-            omitted_deferred,
-            reused,
-        })
     }
 
     /// Concrete rows. Original complete arrays remain in their typed groups.

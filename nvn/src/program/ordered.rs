@@ -80,6 +80,7 @@ pub struct AliasTransfer<'a> {
     pub to_raw: bool,
 }
 
+#[derive(Clone)]
 pub struct LaunchMaterials {
     pub at: usize,
     pub bindings: Vec<MaterialBinding>,
@@ -176,6 +177,7 @@ impl Device {
         }
         if !program._bridges.is_empty()
             || !program._launches.is_empty()
+                && (program.gate.is_none() || program._launches.len() != launches.len())
             || !program.tail.is_empty()
             || transfers
                 .last()
@@ -217,10 +219,17 @@ impl Device {
     ) -> Result<Fragment, Error> {
         let replacements = launches
             .iter()
-            .map(|choice| {
+            .enumerate()
+            .map(|(index, choice)| {
                 let Op::Launch(launch) = &program.source.ops[choice.at] else {
                     return Err(Error::Invalid("ordered material is not a launch"));
                 };
+                if let Some(Op::Launch(bound)) = program._launches.get(index) {
+                    if !bound.matches_materials(launch, &choice.bindings) {
+                        return Err(Error::Invalid("predicate material selection changed"));
+                    }
+                    return Ok(Op::Launch(bound.clone()));
+                }
                 launch.bind_materials(&choice.bindings).map(Op::Launch)
             })
             .collect::<Result<Vec<_>, _>>()?;

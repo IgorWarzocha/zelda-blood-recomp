@@ -1,9 +1,78 @@
 //! Qualify original render bodies whose guest writes are covered by a device gate.
-use super::Program;
-use crate::{Device, commands::Op};
+use super::{Compiled, Product, Program};
+use crate::{Device, LaunchMaterials, commands::Op};
 use std::sync::Arc;
 
 pub(super) fn admit(program: &Program, device: &Device) -> Result<(), &'static str> {
+    shape(program, device)?;
+    for op in &program.0.source.ops {
+        if let Op::Launch(launch) = op {
+            launch.predicate_ready()?;
+        }
+    }
+    Ok(())
+}
+
+/// Own the exact successful operation-local selection, without asking an
+/// unused captured catalogue row to become ready.
+pub(super) fn selected(
+    program: &Program,
+    device: &Device,
+    choices: &[LaunchMaterials],
+) -> Result<crate::PredicateDraw, &'static str> {
+    shape(program, device)?;
+    let body = &program.0;
+    if !body
+        .source
+        .metadata()
+        .late_launches
+        .iter()
+        .copied()
+        .eq(choices.iter().map(|choice| choice.at))
+    {
+        return Err("draw-selected-positions");
+    }
+    let launches = choices
+        .iter()
+        .map(|choice| {
+            let Op::Launch(launch) = &body.source.ops[choice.at] else {
+                return Err("draw-selected-operation");
+            };
+            let bound = launch
+                .bind_materials(&choice.bindings)
+                .map_err(|_| "draw-selected-binding")?;
+            bound.predicate_ready()?;
+            Ok(Op::Launch(bound))
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    if launches.is_empty() {
+        return Ok(crate::PredicateDraw(program.clone()));
+    }
+    let mut selected = Compiled::unencoded(
+        body.source.clone(),
+        body.ctx.clone(),
+        body.checked.load(std::sync::atomic::Ordering::Relaxed),
+        Product::Linking(Box::default()),
+    );
+    let product = Arc::get_mut(&mut selected.0).unwrap();
+    product._launches = launches;
+    // Retain the original logical source and its mapping/retirement identity;
+    // these replacements own native bindings, not a new byte authority.
+    product.gate_original = Some(program.clone());
+    Ok(crate::PredicateDraw(selected))
+}
+
+pub(super) fn lend_launches(launches: &[Op]) -> Vec<Op> {
+    launches
+        .iter()
+        .map(|op| match op {
+            Op::Launch(launch) => Op::Launch(launch.clone()),
+            _ => unreachable!("ordered replacements are launches"),
+        })
+        .collect()
+}
+
+fn shape(program: &Program, device: &Device) -> Result<(), &'static str> {
     let body = &program.0;
     if !Arc::ptr_eq(&body.ctx, device.context()) || body.validate(&device.maps).is_err() {
         return Err("draw-mapping");
@@ -31,9 +100,7 @@ pub(super) fn admit(program: &Program, device: &Device) -> Result<(), &'static s
             // unconditional load-op clear. Launch::encode gates the actual
             // graphics invocation, including its shader storage writes.
             Op::Clear(_) => {}
-            Op::Launch(launch) if launch.draw().is_some() => {
-                launch.predicate_ready()?;
-            }
+            Op::Launch(launch) if launch.draw().is_some() => {}
             other => return Err(unsupported(other)),
         }
     }

@@ -116,6 +116,16 @@ impl Program {
         Ok(crate::PredicateDraw(self.clone()))
     }
 
+    /// Qualify the original draw using its exact ordered material selection.
+    /// The returned body retains those native bindings through physical issue.
+    pub fn predicate_draw_selected(
+        &self,
+        device: &crate::Device,
+        launches: &[crate::LaunchMaterials],
+    ) -> Result<crate::PredicateDraw, &'static str> {
+        predicate::selected(self, device, launches)
+    }
+
     pub(crate) fn predicate_diagnostics(
         &self,
         out: &mut Vec<Arc<crate::predicate::diagnostic::Snapshot>>,
@@ -155,8 +165,9 @@ impl Program {
             Product::Linking(Box::default()),
         );
         let product = Arc::get_mut(&mut gated.0).unwrap();
+        product._launches = predicate::lend_launches(&self.0._launches);
         product.gate = Some(gate);
-        product.gate_original = Some(self.clone());
+        product.gate_original = Some(self.0.gate_original.as_ref().unwrap_or(self).clone());
         gated
     }
 }

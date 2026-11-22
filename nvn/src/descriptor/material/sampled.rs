@@ -11,7 +11,7 @@ impl SampledRow {
     pub fn view(&self, device: &mut Device) -> Result<TextureView, Error> {
         match self {
             Self::Ready(view) => Ok(view.clone()),
-            Self::Captured(image) => image.realize(device),
+            Self::Captured(image) => image.ready_view().map_or_else(|| image.realize(device), Ok),
         }
     }
 
@@ -126,13 +126,6 @@ impl SampledGroup {
                 SampledRow::Captured(image) => DescriptorValue::DeferredSampled(image.clone()),
             },
         ))
-    }
-
-    pub(super) fn resolve(&self, slot: usize, device: &mut Device) -> Result<Descriptor, Error> {
-        let (i, row) = self
-            .lookup(slot)
-            .ok_or(Error::Invalid("unknown sampled slot"))?;
-        Ok(self.descriptor(i, DescriptorValue::Texture(row.view(device)?)))
     }
 
     fn descriptor(&self, i: usize, value: DescriptorValue) -> Descriptor {
