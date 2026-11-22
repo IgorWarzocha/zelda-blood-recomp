@@ -40,6 +40,7 @@ pub(in crate::gpu) struct Logical {
     pub(in crate::gpu) conditional_rendering: bool,
     pub(in crate::gpu) task: bool,
     pub(in crate::gpu) primitive_rate_mesh: bool,
+    pub(in crate::gpu) generated_commands: Option<crate::graphics::GeneratedCommandsCaps>,
     pub(in crate::gpu) draw_indirect_count: bool,
     pub(in crate::gpu) draw_indirect_first_instance: bool,
     pub(in crate::gpu) index_type_uint8: bool,
