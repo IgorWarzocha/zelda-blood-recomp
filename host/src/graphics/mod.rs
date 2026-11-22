@@ -14,6 +14,7 @@ use access::state;
 mod procs;
 pub(crate) use guest_commands::Worker as NativeQueueWorker;
 pub(crate) use guest_shaders::startup_shader_worker;
+pub(crate) use native_backend::admit_host_cpu_ranges;
 pub(crate) use progress::Progress;
 mod sdk;
 mod table;

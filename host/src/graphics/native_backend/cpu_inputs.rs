@@ -30,6 +30,37 @@ pub(crate) fn admit_cpu_write_ranges(
     admit_cpu_access(cpu, &[], ranges)
 }
 
+/// Background CPU consumers have no active guest registers or virtual core.
+/// Call before taking their owner; the caller retains and revalidates its own
+/// operand configuration before consuming bytes. Publication uses the same
+/// GPU authority and receipt engine as native faults and SDK inputs.
+#[track_caller]
+pub(crate) fn admit_host_cpu_ranges(
+    space: &crate::map::SharedSpace,
+    native: &SharedDevice,
+    ranges: &[(u64, u64)],
+    writes: bool,
+) -> Result<(), BootFault> {
+    if ranges.is_empty() {
+        return Ok(());
+    }
+    let wanted = {
+        let memory = space
+            .lock()
+            .map_err(|_| BootFault::Poisoned { what: "memory" })?;
+        if writes {
+            wanted_ranges_in(&memory, &[], ranges)
+        } else {
+            wanted_ranges_in(&memory, ranges, &[])
+        }
+    };
+    if wanted.is_empty() {
+        return Ok(());
+    }
+    trace(&wanted);
+    publish(space, native, wanted)
+}
+
 /// SVC routing publishes completed registers before its existing checkpoint.
 #[track_caller]
 pub(crate) fn admit_svc_cpu_ranges(
@@ -73,30 +104,36 @@ fn wanted_ranges(
     if reads.is_empty() && writes.is_empty() {
         return Ok(Vec::new());
     }
-    active::with_space(|memory| {
-        let mut wanted = Vec::new();
-        if let Some(guard) = memory.cpu_guard() {
-            for (ranges, write) in [(reads, false), (writes, true)] {
-                for &(address, bytes) in ranges {
-                    if bytes == 0 || address.checked_add(bytes).is_none() {
-                        continue;
-                    }
-                    let at = memory::GuestAddr::new(address);
-                    // Invalid operands retain the original consumer's fault order.
-                    let accessible = if write {
-                        memory.writable(at, bytes)
-                    } else {
-                        memory.readable(at, bytes)
-                    };
-                    if accessible && guard.overlaps(address, bytes) {
-                        wanted.push((address, bytes));
-                    }
+    active::with_space(|memory| Ok(wanted_ranges_in(memory, reads, writes)))
+        .map_err(|detail| BootFault::Memory { detail })
+}
+
+fn wanted_ranges_in(
+    memory: &memory::AddressSpace,
+    reads: &[(u64, u64)],
+    writes: &[(u64, u64)],
+) -> Vec<(u64, u64)> {
+    let mut wanted = Vec::new();
+    if let Some(guard) = memory.cpu_guard() {
+        for (ranges, write) in [(reads, false), (writes, true)] {
+            for &(address, bytes) in ranges {
+                if bytes == 0 || address.checked_add(bytes).is_none() {
+                    continue;
+                }
+                let at = memory::GuestAddr::new(address);
+                // Invalid operands retain the original consumer's fault order.
+                let accessible = if write {
+                    memory.writable(at, bytes)
+                } else {
+                    memory.readable(at, bytes)
+                };
+                if accessible && guard.overlaps(address, bytes) {
+                    wanted.push((address, bytes));
                 }
             }
         }
-        Ok(wanted)
-    })
-    .map_err(|detail| BootFault::Memory { detail })
+    }
+    wanted
 }
 
 fn owners() -> (

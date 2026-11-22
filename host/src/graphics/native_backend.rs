@@ -1,7 +1,9 @@
 //! Host SDK entry for the native NVN device. This route cannot admit legacy commands.
 mod abi;
 mod cpu_inputs;
-pub(crate) use cpu_inputs::{admit_cpu_ranges, admit_cpu_write_ranges, admit_svc_cpu_ranges};
+pub(crate) use cpu_inputs::{
+    admit_cpu_ranges, admit_cpu_write_ranges, admit_host_cpu_ranges, admit_svc_cpu_ranges,
+};
 mod devices;
 mod operand;
 mod preparation;
