@@ -82,14 +82,6 @@ impl AliasBatch<'_> {
     pub fn submit(&self, device: &mut nvn::Device) -> Result<nvn::Submission, BootFault> {
         self.programs.submit(device).map_err(fault)
     }
-
-    pub fn submit_seeded(
-        &self,
-        device: &mut nvn::Device,
-        seed: Option<nvn::Program>,
-    ) -> Result<nvn::Submission, BootFault> {
-        self.programs.submit_seeded(device, seed).map_err(fault)
-    }
 }
 
 impl Resources {
