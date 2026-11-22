@@ -83,7 +83,7 @@ impl Action {
         };
         // Liveness and current logical permission are admission facts even when
         // the immutable command lends its original native program.
-        let storage = word.signal_storage(space)?;
+        let storage = word.signal_storage(device, space)?;
         if let Some(program) = native.get() {
             return Ok(program.clone());
         }

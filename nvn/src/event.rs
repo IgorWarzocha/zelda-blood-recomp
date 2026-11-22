@@ -35,6 +35,14 @@ impl Device {
         if !Arc::ptr_eq(&destination.span.buffer.ctx, self.context()) {
             return Err(Error::WrongDevice);
         }
+        // Native buffer hazards alone do not describe CPU-visible guest writes.
+        // Keep the original mapping in the source footprint so host authority
+        // arms the exact destination before this operation can execute.
+        if destination.mapping_witnesses().next().is_none() {
+            return Err(Error::Invalid(
+                "event signal requires an original guest mapping",
+            ));
+        }
         let engine = match &self.events {
             Some(engine) => engine.clone(),
             None => {
