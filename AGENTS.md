@@ -47,6 +47,14 @@ correctness and benchmark wins are not game acceptance.
   quantify device service sensitivity; use the result to remove the handoffs
   and host work that leave the hardware waiting. Measure actual completions and
   useful device work, keeping current, averaged, core and memory readings distinct.
+- Improve useful GPU memory execution alongside frame throughput as equally
+  important objectives. High VRAM occupancy with low automatic memory clocks
+  and activity while the frame target is missed requires a pipeline investigation.
+  Follow resident bytes through physical placement, representation, dependency
+  ordering and their actual device consumers. Remove host preparation and
+  observation boundaries that keep ready resident work from executing. Report
+  sustained useful device work, avoidable traffic and genuine completions;
+  capacity occupancy and activity counters describe different parts of the path.
 - Trust already validated resources for the lifetime and scope established by
   their owners. Make cached reuse the default. Validate new or changed inputs at
   the boundary that admits them, then carry the owner, stable identity and result

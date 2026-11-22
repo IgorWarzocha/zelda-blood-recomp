@@ -3,6 +3,13 @@ name: optimise-gpu-dataflow
 description: "Use for GPU submission gaps, repeated uploads or readbacks, broad hazards, resource residency and physical retirement."
 ---
 
+When useful hardware utilisation is an explicit objective, pursue sustained GPU
+memory execution alongside user-visible throughput. Trace resident data through
+physical placement, representation, dependencies and actual device consumers.
+High allocation occupancy with low automatic memory activity while the target
+is missed calls for architectural investigation. Report removed avoidable
+traffic and useful device work separately from capacity, clocks and activity.
+
 While the workload remains below its target, treat the current architecture as provisional. Retain changes that demonstrably remove transfers, repeated host work or residency constraints even if one run is slightly slower. Count those savings as architectural progress while reporting actual completion rate separately. Keep genuine work and a usable rendered result; reverse for an invalid mechanism or persistent obstruction, not a small local FPS movement alone.
 
 Scope the pass across resource production, residency, dependency planning and native consumption. Use delayed draws, copies and presentations to identify the recurring class, then remove its related host work and handoffs together. Retain GPU products end-to-end and move all compatible consumers to them in the same batch. Validate the assembled dataflow; individual edits need separate experiments only for a material uncertainty or regression. A gap before enqueue belongs to supply; a queued gap needs dependency or execution evidence. Completion envelopes are not GPU busy time.

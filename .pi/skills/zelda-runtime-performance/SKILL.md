@@ -20,6 +20,17 @@ and keep progressing. Reverse or redesign an invalid saving, unusable output
 or persistent obstruction. Do not preserve an obstructive design merely because
 its current low-FPS benchmark is marginally better.
 
+## Make resident memory useful
+
+Treat useful GPU memory execution and displayed FPS as equally important
+parallel objectives. When the target is missed while VRAM is occupied and
+automatic memory activity remains low, follow the actual resident data through
+placement, layout, copies, dependencies and issued consumers. Replace the
+ownership and submission boundaries that prevent sustained device work.
+Measure actual traffic and completed work alongside clocks and activity,
+separately from allocated capacity. Keep source-supported memory-path
+improvements through flat or slightly slower local frame results.
+
 ## Work at subsystem scope
 
 Use the existing real captures to choose broad architecture passes across
