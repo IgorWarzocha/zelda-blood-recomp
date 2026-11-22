@@ -366,6 +366,7 @@ fn unsupported() -> BootFault {
     }
 }
 
+#[track_caller]
 pub(super) fn publish_native_cpu_range(address: u64, size: u64) -> Result<(), BootFault> {
     let (space, device) =
         active::with_rest(|rest| (rest.space.clone(), rest.native_graphics.clone()));
