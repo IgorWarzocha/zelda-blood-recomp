@@ -15,10 +15,7 @@ pub(super) fn visit(op: &Op, mut add: impl FnMut(&Span, Scope)) {
         Op::Compare(comparison) => {
             for operand in &comparison.operands {
                 if let crate::PredicateOperand::Device(slice) = operand {
-                    add(
-                        &slice.span,
-                        Scope::new(P::COMPUTE_SHADER, A::SHADER_STORAGE_READ, false),
-                    );
+                    add(&slice.span, comparison.read_scope());
                 }
             }
         }

@@ -43,7 +43,7 @@ pub use descriptor::{
 mod pipeline;
 mod predicate;
 mod preparation;
-pub use predicate::{PredicateDraw, PredicateOperand};
+pub use predicate::{PredicateDraw, PredicateLineage, PredicateOperand};
 pub use preparation::Preparation;
 mod upload_arena;
 pub use map::{MapVacancy, MapWitness};

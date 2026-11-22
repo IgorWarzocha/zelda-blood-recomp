@@ -67,20 +67,27 @@ impl Device {
             }
         }
         let programs = samples.programs.len();
-        let receipt = match self.enqueue(Cow::Owned(buffers), None, shaders, timestamps) {
-            Ok(receipt) => receipt,
-            Err(error) => {
-                self.probe.discard_lineage();
-                if matches!(error, Error::Vulkan(vk::Result::ERROR_DEVICE_LOST)) {
-                    self.pending
-                        .extend(samples.programs.into_iter().map(|p| (u64::MAX, p)));
-                    if let Some(sample) = probe {
-                        self.probe.retain(u64::MAX, sample);
-                    }
-                }
-                return Err(error);
+        let mut diagnostics = Vec::new();
+        if self.preparation.0.fault.tracing() {
+            for program in &samples.programs {
+                program.predicate_diagnostics(&mut diagnostics);
             }
-        };
+        }
+        let receipt =
+            match self.enqueue(Cow::Owned(buffers), None, shaders, timestamps, diagnostics) {
+                Ok(receipt) => receipt,
+                Err(error) => {
+                    self.probe.discard_lineage();
+                    if matches!(error, Error::Vulkan(vk::Result::ERROR_DEVICE_LOST)) {
+                        self.pending
+                            .extend(samples.programs.into_iter().map(|p| (u64::MAX, p)));
+                        if let Some(sample) = probe {
+                            self.probe.retain(u64::MAX, sample);
+                        }
+                    }
+                    return Err(error);
+                }
+            };
         if let Some(sample) = probe {
             self.probe.retain(receipt.value, sample);
         }

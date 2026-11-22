@@ -116,6 +116,33 @@ impl Program {
         Ok(crate::PredicateDraw(self.clone()))
     }
 
+    pub(crate) fn predicate_diagnostics(
+        &self,
+        out: &mut Vec<Arc<crate::predicate::diagnostic::Snapshot>>,
+    ) {
+        for op in self.0.ops() {
+            if let Op::Compare(comparison) = op
+                && let Some(snapshot) = &comparison.diagnostic
+            {
+                out.push(snapshot.clone());
+            }
+        }
+    }
+
+    pub(crate) fn diagnostic_sources(&self) -> Vec<[u8; 32]> {
+        let mut keys = Vec::new();
+        for op in &self.0.source.ops {
+            if let Op::Launch(launch) = op {
+                for key in launch.diagnostic_sources() {
+                    if !keys.contains(key) {
+                        keys.push(*key);
+                    }
+                }
+            }
+        }
+        keys
+    }
+
     pub fn predicates_image_writes(&self) -> bool {
         self.0.gate.is_some()
     }

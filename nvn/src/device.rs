@@ -152,12 +152,13 @@ impl Device {
             ),
             false,
             false,
+            Vec::new(),
         )
     }
     pub(crate) fn after_external_copy(&mut self) -> Result<Submission, Error> {
         // The original renderer has submitted the guest image read on this exact
         // queue. Fence that prefix for guest texture reuse, not compositor WSI.
-        self.enqueue(Cow::Borrowed(&[]), None, false, false)
+        self.enqueue(Cow::Borrowed(&[]), None, false, false, Vec::new())
     }
     /// Capture the last shader verdict ordered before this WSI blit. Keep this
     /// receipt with the frame; a later lookup would include unrelated producers.
@@ -178,6 +179,7 @@ impl Device {
         wait: Option<vk::SemaphoreSubmitInfo>,
         shaders: bool,
         timestamps: bool,
+        diagnostics: Vec<Arc<crate::predicate::diagnostic::Snapshot>>,
     ) -> Result<Submission, Error> {
         let value = self
             .submitted
@@ -188,8 +190,15 @@ impl Device {
         if !self.pending.is_empty() && value.is_multiple_of(16) {
             self.retire()?;
         }
-        let snapshot = if shaders {
-            let slot = self.faults.prepare(&self.preparation.0.fault)?;
+        let snapshot = if shaders || !diagnostics.is_empty() {
+            let slot = self
+                .faults
+                .prepare(&self.preparation.0.fault, diagnostics)?;
+            if let Some(command) = slot.diagnostic_command() {
+                buffers
+                    .to_mut()
+                    .push(vk::CommandBufferSubmitInfo::default().command_buffer(command));
+            }
             buffers
                 .to_mut()
                 .push(vk::CommandBufferSubmitInfo::default().command_buffer(slot.command()));

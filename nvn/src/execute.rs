@@ -139,6 +139,13 @@ impl Launch {
         self.resources.attachment_stores()
     }
 
+    pub(crate) fn diagnostic_sources(&self) -> &[[u8; 32]] {
+        self.packet
+            .diagnostic_sources
+            .as_deref()
+            .unwrap_or_default()
+    }
+
     pub(crate) fn draw(&self) -> Option<&Draw> {
         match &self.action {
             Action::Draw(draw) => Some(draw),
