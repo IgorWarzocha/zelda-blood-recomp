@@ -42,6 +42,23 @@ job or arbitrary group size must not hold earlier ready products. Avoid creating
 a CPU/GPU handshake for each object. Preserve command order, real observation
 dependencies, first-fault precedence and storage retirement.
 
+## Challenge self-imposed capacity
+
+Separate queue and buffer upper bounds from publication thresholds and real
+resource dependencies. Audit occupancy, backpressure, eviction and the invariant
+each limit protects. Increase related host-policy capacities as one coherent
+pass when they constrain useful overlap or retained reuse. Keep early ready work
+publishable without filling the enlarged queue. Size preparation credits,
+retained products and downstream issue capacity together, respecting actual
+memory budgets, guest ordering and physical retirement.
+
+Preserve predicate decisions and resource admission across transport fragments.
+A smaller published prefix must not create a new host observation, release or
+submission for each piece. Retain the governing producer and generation proof
+until a real mutation invalidates it. Distinguish a capacity stall from an
+artificial one-operation preparation window or a semantic cut before choosing
+the change.
+
 ## Work at subsystem scope
 
 Use the existing real captures to choose broad architecture passes across

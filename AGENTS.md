@@ -62,6 +62,16 @@ correctness and benchmark wins are not game acceptance.
   and batch available work at the submission owner. Do not hold early products
   until a full frame, unrelated job group or arbitrary publication threshold is
   ready. Preserve real guest ordering, first faults and storage reuse limits.
+- Treat queue and buffer sizes as host policies unless a real hardware, guest
+  ordering or resource-lifetime constraint establishes the bound. Distinguish
+  capacity limits, fill-to-publish thresholds and semantic dependency cuts.
+  Increase related capacities together when they constrain useful overlap or
+  retained reuse, following occupancy, backpressure, eviction and actual memory
+  budgets. Keep ready work publishable before a queue fills. Carry predicate
+  decisions and resource proofs across transport fragments so finer readiness
+  does not recreate CPU observation or submission for every piece. Size shared
+  admission credits and downstream retention together, and preserve physical
+  retirement independently of logical eviction.
 - Trust already validated resources for the lifetime and scope established by
   their owners. Make cached reuse the default. Validate new or changed inputs at
   the boundary that admits them, then carry the owner, stable identity and result
