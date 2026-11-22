@@ -10,7 +10,7 @@ pub(super) extern "C" fn poll(cpu: *mut cpu::Cpu) {
             return finish(cpu, error(Errno::Inval));
         }
         let mut bytes = vec![0; count as usize * 8];
-        if count != 0 && (!writable(address, bytes.len()) || !read(address, &mut bytes)) {
+        if count != 0 && (!writable(address, bytes.len()) || !read(address, &mut bytes, cpu)?) {
             return finish(cpu, error(Errno::Fault));
         }
         let fds = bytes
@@ -43,7 +43,11 @@ pub(super) extern "C" fn poll(cpu: *mut cpu::Cpu) {
             return finish(cpu, error(Errno::Fault));
         }
         for (index, fd) in operation.fds().iter().enumerate() {
-            if !write(address + index as u64 * 8 + 6, &fd.revents.to_le_bytes()) {
+            if !write(
+                address + index as u64 * 8 + 6,
+                &fd.revents.to_le_bytes(),
+                cpu,
+            )? {
                 return finish(cpu, error(Errno::Fault));
             }
         }

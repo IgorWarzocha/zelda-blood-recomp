@@ -55,7 +55,7 @@ fn read_value(cpu: &mut cpu::Cpu, event: bool) -> Result<u64, BootFault> {
     }
     match transfer(cpu, None)? {
         Ok(value) => {
-            if !write(address, &value.to_le_bytes()) {
+            if !write(address, &value.to_le_bytes(), cpu)? {
                 return finish(cpu, error(Errno::Fault));
             }
             Ok(if event { 0 } else { 8 })
@@ -75,7 +75,7 @@ fn write_value(cpu: &mut cpu::Cpu, event: bool) -> Result<u64, BootFault> {
             return finish(cpu, error(Errno::Inval));
         }
         let mut bytes = [0; 8];
-        if !read(cpu.x[1], &mut bytes) {
+        if !read(cpu.x[1], &mut bytes, cpu)? {
             return finish(cpu, error(Errno::Fault));
         }
         u64::from_le_bytes(bytes)

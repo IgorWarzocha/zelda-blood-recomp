@@ -17,7 +17,7 @@ pub(super) extern "C" fn get_errno(cpu: *mut cpu::Cpu) {
     run(cpu, |cpu| {
         let address = errno_address(cpu)?;
         let mut bytes = [0; 4];
-        if !read(address, &mut bytes) {
+        if !read(address, &mut bytes, cpu)? {
             return Err(BootFault::Memory {
                 detail: memory::Error::Unreadable {
                     addr: address,
@@ -33,7 +33,7 @@ pub(super) extern "C" fn set_errno(cpu: *mut cpu::Cpu) {
     run(cpu, |cpu| {
         let value = cpu.x[0] as u32;
         let address = errno_address(cpu)?;
-        if !write(address, &value.to_le_bytes()) {
+        if !write(address, &value.to_le_bytes(), cpu)? {
             return Err(BootFault::Memory {
                 detail: memory::Error::NotWritable {
                     addr: address,
@@ -78,7 +78,7 @@ pub(super) extern "C" fn environment(cpu: *mut cpu::Cpu) {
         let mut identifier = [0; ipc::offline_network::ENVIRONMENT_IDENTIFIER_LEN];
         let result = ipc::offline_network::environment_identifier(Some(&mut identifier));
         // This failure path clears only valid output, never inventing an environment.
-        write(cpu.x[0], &identifier);
+        let _ = write(cpu.x[0], &identifier, cpu)?;
         Ok(u64::from(result.0))
     });
 }
