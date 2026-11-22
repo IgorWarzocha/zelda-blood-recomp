@@ -29,6 +29,10 @@ impl TexturePageSource {
 }
 
 impl TexturePage {
+    pub(in crate::graphics) fn first(&self) -> u32 {
+        self.first
+    }
+
     pub(in crate::graphics) fn key(&self) -> TexturePageKey {
         TexturePageKey {
             owner: Arc::as_ptr(&self.slots) as usize,

@@ -27,6 +27,7 @@ pub(super) struct Pages {
     rows_built: u64,
     rows_lent: u64,
     expired: u64,
+    next_cleanup: u64,
 }
 
 impl Pages {
@@ -36,10 +37,6 @@ impl Pages {
         request: ViewRequest,
         records: &nvn::RecordingPool,
     ) -> Result<(Vec<products::Group>, usize), BootFault> {
-        let before = self.entries.len();
-        self.entries.retain(|_, entry| entry.source.alive());
-        self.expired += (before - self.entries.len()) as u64;
-        self.order.retain(|key| self.entries.contains_key(key));
         let array = request == ViewRequest::SampledArray2D;
         let cold: Vec<_> = pages
             .iter()
@@ -103,6 +100,15 @@ impl Pages {
         // Optional source metadata only. Original pages and already-admitted
         // catalogues own their exact rows independently of this nomination.
         const MAX_PAGES: usize = 4096;
+        // Scan only after another working set of new pages, or at capacity.
+        // Exact weak source identity makes an unpruned dead entry ineligible.
+        if self.entries.len() > MAX_PAGES || self.built >= self.next_cleanup {
+            let before = self.entries.len();
+            self.entries.retain(|_, entry| entry.source.alive());
+            self.expired += (before - self.entries.len()) as u64;
+            self.order.retain(|key| self.entries.contains_key(key));
+            self.next_cleanup = self.built + self.entries.len().max(64) as u64;
+        }
         while self.order.len() > MAX_PAGES {
             self.entries.remove(&self.order.pop_front().unwrap());
         }

@@ -34,9 +34,10 @@ impl Catalogue {
     }
 
     pub fn view(&self, id: u32, request: ViewRequest) -> Result<Candidate, BootFault> {
-        self.pages
-            .iter()
-            .find_map(|page| page.texture(id))
+        let index = self.pages.partition_point(|page| page.first() <= id);
+        index
+            .checked_sub(1)
+            .and_then(|at| self.pages[at].texture(id))
             .map_or(Ok(None), |texture| checked_image(&texture, request))
     }
 
