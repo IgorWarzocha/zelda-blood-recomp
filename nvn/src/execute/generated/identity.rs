@@ -1,7 +1,10 @@
 //! Weak object incarnations and scalar command state qualify a retained primary
 //! template without keeping a Context or mutable draw resources in its cache key.
 use super::*;
-use crate::{draw::VertexDeclaration, output::AttachmentStores, rate::RateIdentity, texture::View};
+use crate::{
+    TextureView, draw::VertexDeclaration, output::AttachmentStores, rate::RateIdentity,
+    texture::View,
+};
 use native_vk::graphics::GraphicsHeapIdentity;
 use std::sync::Weak;
 
