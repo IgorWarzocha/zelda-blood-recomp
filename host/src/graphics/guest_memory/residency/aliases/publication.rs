@@ -3,7 +3,7 @@ use super::*;
 impl Resources {
     /// An actual CPU consumer selects its visibility work. Raw acquisition and
     /// the host release are ordered together, with no speculative writer suffix.
-    pub(in crate::graphics::guest_memory) fn prepare_host_read(
+    pub(in crate::graphics) fn prepare_host_read(
         &mut self,
         device: &mut nvn::Device,
         spans: &[nvn::PhysicalSlice],

@@ -48,7 +48,13 @@ impl Call<'_> {
                     match resources.read_operand::<N>(&space, at)? {
                         Sample::Value(bytes) => return Ok(bytes),
                         Sample::Wait(receipt) => Err(receipt),
-                        Sample::Unavailable => Ok(resources
+                        Sample::Device(span) if span.has_raw_host_mapping() => {
+                            // This is an actual CPU read, not a GPU preview. The
+                            // exact release is waited outside both owners, then
+                            // the original logical operand is requalified.
+                            Err(resources.prepare_host_read(device, std::slice::from_ref(&span))?)
+                        }
+                        Sample::Device(_) | Sample::Unavailable => Ok(resources
                             .begin_cpu_range(device, &space, address, N as u64)?
                             .ok_or_else(|| fault("guarded NVN CPU operand has no producer"))?),
                     }
