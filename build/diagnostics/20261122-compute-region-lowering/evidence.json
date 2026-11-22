@@ -1,0 +1,72 @@
+{
+  "schema": 1,
+  "source_revision": "678bdd01e44a6df985e4df942df4d8076860d9de",
+  "isolated_base_revision": "2bea65816f636a7fbd8165297435ca7a7c3b7382",
+  "capture": "20261122T160537.017109Z-performance",
+  "selection": "Ten exact compute variants joined from the two matched completed GPU programs in the stock-policy capture.",
+  "mechanism": [
+    "Confine proved private cyclic or nested reconvergence-token bodies to their original local PC cases when no following collective exists.",
+    "Retain independently proved closed local regions when another source region still needs the outer dispatcher.",
+    "Revoke only intervals intersecting an injected shared barrier; preserve all original side-effect, entry, exit, token, and fault checks.",
+    "Prefer existing complete native region plans before introducing local PC fallback."
+  ],
+  "validation": {
+    "scope": "existing exact-record typed native compiler worker and maintained SPIR-V optimizer input/output validator; Vulkan 1.4 and exact captured device flags",
+    "actual_variants": 10,
+    "canonical_captured_cache_key_matches": 10,
+    "complete_typed_interface_and_program_matches_except_flow": 10,
+    "validated_input_and_output": 10,
+    "byte_identical_spirv": 7,
+    "changed_spirv": 3,
+    "candidate_compiler": "ef32900792a01d494330f6ba9e2824e64a580534efedf38d52843cf176dacb27",
+    "captured_compiler": "ec7dccf66d33ef263d59cbb8eb4028f6b9b9e004d36803113931617ac9ac9407",
+    "cpu_limit_percent": 75,
+    "available_cpus": 16,
+    "cpu_equivalents": 12,
+    "build_command": [
+      "cargo",
+      "build",
+      "--release",
+      "-p",
+      "shader-prep",
+      "--bin",
+      "prepare-shaders",
+      "-p",
+      "ampere-spirv",
+      "--bin",
+      "ampere-spirv"
+    ],
+    "public_evidence": "Aggregates only. Captured source, exact specializations, source identities, per-module coverage and emitted binaries remain private."
+  },
+  "changed_module_aggregate": {
+    "spirv_bytes_before": 1234952,
+    "spirv_bytes_after": 1218536,
+    "sum_largest_entry_function_dynamic_switch_cases_before": 592,
+    "sum_largest_entry_function_dynamic_switch_cases_after": 494,
+    "largest_entry_function_dynamic_switch_before": 251,
+    "largest_entry_function_dynamic_switch_after": 235
+  },
+  "interpretation": [
+    "The submitted shaders and their exact canonical specializations are established by capture and cache-key equality. Static CFG evidence shows smaller PC domains for the retained search paths; it does not measure their dynamic iteration counts.",
+    "The source capture timestamps enclose complete programs, not individual launches. This compiler validation does not establish GPU time saved or an FPS improvement.",
+    "Compiler identity changes normally. Combined integration must prepare current-identity outputs before game acceptance; old binaries or keys are not substituted."
+  ],
+  "primary_references": [
+    {
+      "url": "https://registry.khronos.org/SPIR-V/specs/unified1/SPIRV.html",
+      "sections": [
+        "2.11 Structured Control Flow",
+        "2.23 Uniformity"
+      ],
+      "relevance": "Structured entry/merge/loop legality and dynamic-instance participation constrain region recovery."
+    },
+    {
+      "url": "https://docs.vulkan.org/guide/latest/extensions/VK_KHR_shader_subgroup_uniform_control_flow.html",
+      "relevance": "Core Vulkan does not automatically promise subgroup reconvergence at arbitrary merges; this pass retains original participation-sensitive operations and screens convergent barriers instead of assuming extra guarantees."
+    },
+    {
+      "url": "https://gpuopen.com/learn/rdna-performance-guide/",
+      "relevance": "Actual device cost and register pressure require hardware evidence; static shader size or flow tags alone are not execution timing."
+    }
+  ]
+}
