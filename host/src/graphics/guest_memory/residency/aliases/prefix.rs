@@ -106,6 +106,20 @@ impl AliasPrefix {
         })
     }
 
+    /// Project this operation once under its original capture loan. The seed
+    /// already has its final Source identity in this same ordered cut.
+    pub(in crate::graphics::guest_memory) fn project_input(
+        &mut self,
+        accepted: &Aliases,
+        points: &[AliasPoint],
+        loan: &mut WordLoan<'_>,
+    ) {
+        let cut = Cut::new(accepted, std::mem::take(&mut self.state));
+        cut.project_words(points.iter(), loan, self.audit.is_some());
+        loan.finish_operation();
+        self.state = cut.detach();
+    }
+
     /// Optional selection is read-only with respect to the ordered body effects.
     /// A writer anywhere in this original body denies a pre-body selector proof.
     /// The ordinary full-material alternative still has to be already ready.
@@ -116,9 +130,9 @@ impl AliasPrefix {
         points: &[AliasPoint],
         images: &mut LinkImages<'_>,
         loan: &mut WordLoan<'_>,
-    ) -> Result<Option<Choices>, BootFault> {
+    ) -> Result<Result<Choices, &'static str>, BootFault> {
         let cut = Cut::new(accepted, std::mem::take(&mut self.state));
-        let result: Result<Option<Choices>, BootFault> = (|| {
+        let result: Result<Result<Choices, &'static str>, BootFault> = (|| {
             let raw: Vec<_> = program
                 .access_points()
                 .iter()
@@ -141,11 +155,10 @@ impl AliasPrefix {
                 );
                 loan.finish_operation();
                 let mut prepared = if let Some(slots) = slots {
-                    let Some(prepared) = point.link_ready(slots, images, &mut chosen.selection)?
-                    else {
-                        return Ok(None);
-                    };
-                    Some(prepared)
+                    match point.link_ready(slots, images, &mut chosen.selection)? {
+                        Ok(prepared) => Some(prepared),
+                        Err(reason) => return Ok(Err(reason)),
+                    }
                 } else {
                     None
                 };
@@ -159,7 +172,7 @@ impl AliasPrefix {
                 }
                 chosen.points.push(prepared);
             }
-            Ok(Some(chosen))
+            Ok(Ok(chosen))
         })();
         self.state = cut.detach();
         result

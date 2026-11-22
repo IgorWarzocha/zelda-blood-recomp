@@ -69,6 +69,12 @@ struct Operands {
 }
 
 impl AliasPoint {
+    pub(in crate::graphics::guest_memory) fn has_word_selectors(&self) -> bool {
+        self.materials
+            .iter()
+            .any(|material| material.qualifier.is_some())
+    }
+
     pub(in crate::graphics::guest_memory) fn touches(&self, surfaces: &HashSet<u64>) -> bool {
         self.images
             .iter()

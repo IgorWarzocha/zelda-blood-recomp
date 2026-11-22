@@ -23,10 +23,15 @@ impl AliasPoint {
         selected: Vec<Option<Vec<usize>>>,
         images: &mut LinkImages<'_>,
         stats: &mut Stats,
-    ) -> Result<Option<Prepared>, BootFault> {
+    ) -> Result<Result<Prepared, &'static str>, BootFault> {
         let mut prepared = Stats::default();
+        let mut unavailable = "selected-material-cold";
         let result = self.link_with(selected, images, &mut prepared, |material, selected| {
-            material.resolve_ready(selected).map_err(fault)
+            let binding = material.resolve_ready(selected).map_err(fault)?;
+            if binding.is_none() && selected.is_none() {
+                unavailable = "selected-input-unavailable";
+            }
+            Ok(binding)
         })?;
         if result.is_some() {
             stats.selected += prepared.selected;
@@ -38,7 +43,7 @@ impl AliasPoint {
             stats.resolved_materials += prepared.resolved_materials;
             stats.full_materials += prepared.full_materials;
         }
-        Ok(result)
+        Ok(result.ok_or(unavailable))
     }
 
     fn link_with(

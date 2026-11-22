@@ -30,7 +30,9 @@ impl Resources {
                 preparation.aliases = None;
                 self.import_guarded_images(device, program.texture_import_candidates())?;
             }
-            let input = self.capture_issue_input(device, space, program, &preparation.inputs)?;
+            let (mut input, capture_loan) =
+                self.capture_issue_input(device, space, program, &preparation.inputs)?;
+            self.project_issue_input(device, preparation, &mut input, capture_loan)?;
             self.append_issue_input(device, space, preparation, program, input, None)?;
             preparation.prepared += 1;
         }
