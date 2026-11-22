@@ -21,22 +21,17 @@ impl Cursor {
 
 pub(super) struct Output<'a> {
     publisher: Option<&'a mut dyn Publisher>,
-    started: bool,
 }
 
 impl<'a> Output<'a> {
     pub(super) fn new(publisher: &'a mut dyn Publisher) -> Self {
         Self {
             publisher: Some(publisher),
-            started: false,
         }
     }
 
     pub(super) fn disabled() -> Self {
-        Self {
-            publisher: None,
-            started: false,
-        }
+        Self { publisher: None }
     }
 
     pub(super) fn enabled(&self) -> bool {
@@ -49,14 +44,10 @@ impl<'a> Output<'a> {
         cursor: &mut Cursor,
         owner: &mut Realize<'_>,
     ) -> Result<(), BootFault> {
-        if self.enabled()
-            && ((!self.started && native.programs.len() > cursor.programs)
-                || native.programs.len() - cursor.programs + native.points.len() - cursor.points
-                    >= 32)
-        {
-            self.drain(native, cursor, owner)?;
-        }
-        Ok(())
+        // Sealed sources already own their operands and queue positions.
+        // Publish that ready prefix now; the issue accumulator owns physical
+        // batching and can combine all immediately available compatible work.
+        self.drain(native, cursor, owner)
     }
 
     pub(super) fn drain(
@@ -93,7 +84,6 @@ impl<'a> Output<'a> {
         if let Some(publisher) = self.publisher.as_mut()
             && (!native.programs.is_empty() || !native.points.is_empty())
         {
-            self.started |= !native.programs.is_empty();
             publisher.publish(owner, native)?;
         }
         Ok(())

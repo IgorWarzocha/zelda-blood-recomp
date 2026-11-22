@@ -1,0 +1,141 @@
+{
+  "mechanism": "Incremental ordered draw preparation and immediate sealed-prefix publication",
+  "base_source": "8a36092bbb5fdf092ff87e43fe03e954769f66fc",
+  "source_ownership": {
+    "capture": "Each captured DrawInvocation immediately retains one bounded StagePackets job on the existing recording pool. Later capture continues while the original-order front is polled.",
+    "backpressure": "At most 32 draw invocations or 128 queued entries. Capacity waits free space; semantic cuts drain the original prefix. Neither capacity nor a full window grants permission to begin independent work.",
+    "failure": "Every admitted job is finished under its retained material/accounting owners. An earlier packet, capture or recording failure suppresses the later recorded suffix and keeps first-fault precedence.",
+    "publication": "Every sealed native prefix enters its original reservation immediately. Existing issue accumulation owns compatible physical grouping and physical completion.",
+    "unchanged_boundaries": [
+      "original draw and point order",
+      "guest barriers and actual observations",
+      "native recording seal",
+      "resource generation and physical last-use owners",
+      "shader compiler identity and serialized request ABI"
+    ]
+  },
+  "prior_real_input_opportunity": {
+    "baseline_run": "20261122T172922.179452Z-performance",
+    "window": {
+      "first_ns": 71772162732556,
+      "last_ns": 71788145688360,
+      "completed_displays": 45
+    },
+    "prefix_events": 4957,
+    "prefix_program_histogram": {
+      "0": 277,
+      "1": 495,
+      "2": 90,
+      "3": 45,
+      "4": 45,
+      "5": 62,
+      "7": 31,
+      "13": 5,
+      "16": 37,
+      "17": 86,
+      "18": 3,
+      "19": 69,
+      "20": 148,
+      "21": 599,
+      "22": 2778,
+      "23": 7,
+      "24": 45,
+      "25": 52,
+      "27": 38,
+      "29": 12,
+      "30": 33
+    },
+    "prefix_programs_plus_points_histogram": {
+      "1": 97,
+      "2": 180,
+      "3": 225,
+      "4": 180,
+      "5": 242,
+      "6": 45,
+      "7": 28,
+      "9": 45,
+      "13": 3,
+      "21": 5,
+      "25": 75,
+      "32": 604,
+      "33": 3088,
+      "34": 140
+    },
+    "stage_windows": 2730,
+    "stage_map_envelope": {
+      "count": 2730,
+      "sum_ms": 534.299345,
+      "median_us": 104.4415,
+      "p95_us": 619.828,
+      "max_us": 12356.902
+    },
+    "first_lane_finished_before_map_return": {
+      "count": 2730,
+      "sum_ms": 292.887146,
+      "median_us": 55.2505,
+      "p95_us": 342.325,
+      "max_us": 11616.611
+    },
+    "rows_per_stage_window": [
+      8,
+      12,
+      14,
+      16,
+      18,
+      20,
+      24,
+      25,
+      26,
+      28,
+      29,
+      31,
+      32,
+      34,
+      36,
+      38,
+      40,
+      42,
+      44,
+      46,
+      48,
+      52,
+      60,
+      61,
+      64,
+      65,
+      66,
+      67,
+      68,
+      69,
+      71,
+      73
+    ],
+    "boundary": "Prior matched forest trace establishes exercised ownership. First-lane-to-return interval is a source-correlated waiting opportunity, not a guaranteed device saving or current-batch speedup. No new game run was performed."
+  },
+  "validation": {
+    "rustfmt": "passed",
+    "git_diff_check": "passed",
+    "build": "pending assembled parent gate",
+    "game": "pending assembled parent gate",
+    "no_isolated_benchmark": true
+  },
+  "reporting": {
+    "nvn_draw_window": "Admitted and successfully recorded draws, ready-front records, actual capacity/cut waits, peak in-flight draws and unrecorded suffix. These are CPU preparation/recording counts, not device completions.",
+    "first_prefix_latency": "Join original nvn_submit_realize spans to first nvn_prefix_accepted within that reservation occurrence. Do not merge reused pointer identities across occurrence boundaries.",
+    "physical_grouping": "Report actual issue/driver submissions and genuine display completion over one agreed matched window. Prefix publication is not a driver submission."
+  },
+  "primary_sources": [
+    {
+      "url": "https://gpuopen.com/learn/rdna-performance-guide/",
+      "relevance": "Parallel command preparation and coarse enough native batches; per-submit CPU/device cost remains at the issue boundary."
+    },
+    {
+      "url": "https://docs.vulkan.org/spec/latest/chapters/cmdbuffers.html",
+      "relevance": "Command-buffer execution may overlap without dependencies; submission has overhead and resource lifetime remains tied to actual pending execution."
+    },
+    {
+      "url": "https://docs.vulkan.org/samples/latest/samples/extensions/timeline_semaphore/README.html",
+      "relevance": "Dependency values represent producer completion, allowing the host to admit work independently of a whole-frame handshake."
+    }
+  ]
+}
