@@ -26,3 +26,9 @@ dependency and its releasing producer. Many prepared fragments can all be
 waiting on the same guest event. If notification is already prompt, follow
 the producer's late signal rather than adding recorders or polling the suffix.
 
+Carry the waiting consumer with its original physical receipt. A predicate
+producer, predicate readback, scene slot and event signal can all wait on a
+submission, but require different changes. The preceding issue-cut reason
+identifies where work was submitted, not necessarily who now needs completion.
+Join actual block origins before changing queue policy. An earlier preparation
+finish is only a temporal bound until it is tied to the releasing dependency.

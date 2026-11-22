@@ -7,6 +7,23 @@ Follow an actual workload input through analysis, emission, optimisation and exe
 
 For GPU time, start with the expensive executed dispatch in the run's `shader-dispatches-private.json`. For translation coverage, scan retained native sources with `tools/scan_suspicious_shaders.py`; after changing a lowering, inspect other captured users of that instruction, not just the motivating shader. Match the variant and compiler ID to preparation receipts. Static expansion is not GPU time. Match execution scope to guest BAR and HMMA sites and trace the scratch edge before removing a barrier.
 
+Inspect backend expansion as well as source IR. Match driver statistics and
+native assembly to the original emitted source and specialization, including
+actual wave size, register allocation, scalar spills and scratch use. An outlined
+helper or DontInline hint does not guarantee a native call boundary. Shared
+mutable lookup-cache state can keep values live across many inlined accesses,
+including cold fallbacks behind exact immutable resource hints. Check whether
+those hinted misses can use a complete stateless search while unhinted accesses
+retain their own adaptive path. Keep each dynamic address, width, permission,
+alignment and fault check at its original access.
+
+Check memory-order amplification against the exact guest ordering class and
+shader stage. Per-access visibility and whole-memory fences are different
+products. Before changing either, establish the module's actual memory model,
+enabled device capability and legal source/target scope. A compute-only lowering
+does not establish graphics legality, and broad graphics fences need their real
+constraint rather than an inherited conservative policy.
+
 Remove work before expansion. Construct reporting outputs after fixed-point convergence, not on discarded transient visits. Express exact Boolean and word operations directly. Intern literals by type, width and raw bits. Unused results do not make faultable operand reads unobservable. Preserve floating-point rounding, denormals, signed zero, NaNs and instruction-specific saturation.
 
 Recover general control-flow classes instead of recognising shader hashes. Preserve every legal entry, dominance, joins and exits. End shared regions at predicate changes, faults, ordering and participation boundaries. Uniformity and subgroup size need proof in the exact execution scope, not a device-wide assumption. Join looped ballots, reservations and stores by dynamic iteration as well as subgroup; each lane's last hit can belong to a different vote.

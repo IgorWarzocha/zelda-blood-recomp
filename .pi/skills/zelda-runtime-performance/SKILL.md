@@ -126,13 +126,24 @@ when its mechanism is resolved. Keep run numbers and raw receipts with captures.
   producer reaches its signal sooner with visibility and write history intact.
 - **Remaining frame dependencies.** Preparation lends already admitted shared
   GPU-only surfaces under the original mapping and external-initializer epochs.
-  Native views can then be constructed without the broad Device owner, while
-  ordered alias and byte authority remain intact. Recheck actual cold-owner
-  coverage before treating image acquisition as a remaining bottleneck. When
+  Each exact full native view now lends its original live View, effect products
+  and heap singleton through the Surface owner. Ordered alias and byte authority
+  remain separate. Recheck actual cold-owner coverage and downstream plan rebuilds
+  before treating image acquisition as a remaining bottleneck. When
   preparation finishes earlier but full frames remain flat, join the initial
   admission and final releasing signal to their current producers. Preserve
   exact ticket and event identities; a nearby preparation end is only a temporal
   bound until its dependency is established.
+- **Negotiated recorder coverage.** The integer-only recorder entry uses the
+  sealed registry's original names and callback identities. Cold ABI negotiation
+  and admitted slots do not establish execution. Require actual completed setters
+  and decline deltas inside the same displayed interval, then compare ordinary
+  callback and floating-environment work. Classify missing current owners,
+  deferred operands, copy-on-write sharing and exhausted capacity separately.
+  Retain exact recorder incarnation, live scheduling horizon and completed-call
+  checkpoint semantics. A fallback must occur before effects, and a completed
+  mutation cannot be replayed after a checkpoint. Retain the prior normal guest
+  artifact until the candidate has executed in the real game.
 - **GPU descriptor ownership.** Original sampler arrays and direct view/sampler
   owners now lend completed immutable native tables through material selection
   and execution. Sparse sampled selections retain their separate original
@@ -167,8 +178,15 @@ when its mechanism is resolved. Keep run numbers and raw receipts with captures.
   and distinguish output resolution, dependencies, draw actions and final tail.
   Endpoint marks perturb scheduling. A previous sample of different bodies does
   not supply before-change per-operation timing.
-- **Executed shader path.** Join the exact optimized product to the issued
-  operation and follow the guard edge that selects its normal arm. A large
+- **Executed shader path.** Capture executable statistics at the actual NVN
+  device-pipeline create, selected by the original bounded recipe identities.
+  A legacy compiler hook may never observe current pipelines. Join captured
+  runtime pipeline ID and stage artifacts to completed timed operations before
+  attributing register pressure or generated-code size. Zero scratch bytes do
+  not rule out scalar-register spills into vector-register lanes. Static native
+  instruction counts remain distinct from dynamically executed instructions.
+  Join the exact optimized product to the issued operation and follow the guard
+  edge that selects its normal arm. A large
   dispatcher may be a complete cold fallback placed first by the optimizer.
   If the reached path genuinely falls back, recover the unsupported general
   control-flow class while preserving token, barrier, memory and fault behavior.
