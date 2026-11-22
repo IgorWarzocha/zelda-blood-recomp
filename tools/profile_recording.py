@@ -6,10 +6,14 @@ import select
 import signal
 import hashlib
 import shutil
-from pathlib import Path
 import subprocess
 import threading
 import time
+
+
+# Live game address spaces can outlast perf's 500 ms map synthesis default.
+# Keep task/MMAP synthesis enabled; the caller still owns the total edge budget.
+TARGET_MAP_TIMEOUT_MS = 1500
 
 
 class Recording:
@@ -23,33 +27,43 @@ class Recording:
         self.fds = []
         self.log = None
         pages = "64" if not privileged else "4096" if name.startswith("futex") else "1024"
-        self.command = (["sudo", "-n"] if privileged else []) + ["perf", "record", *arguments,
+        map_timeout = ["--proc-map-timeout", str(TARGET_MAP_TIMEOUT_MS)] if "-p" in arguments else []
+        self.command = (["sudo", "-n"] if privileged else []) + ["perf", "record", *arguments, *map_timeout,
                         "-k", "mono", "-N", "-B", "-m", pages, "-D", "-1",
                         "--control", f"fifo:{self.ctl},{self.ack}", "-o", str(self.data)]
 
-    def start(self):
+    def start(self, *, deadline=None):
         self.evidence["command"] = self.command
         for path in (self.ctl, self.ack):
             os.mkfifo(path, 0o600)
             self.fds.append(os.open(path, os.O_RDWR | os.O_NONBLOCK))
         self.log = (self.output / (self.name + "-record.err")).open("x")
         self.process = subprocess.Popen(self.command, stdout=self.log, stderr=self.log)
-        self.control("ping")
+        self.control("ping", deadline=deadline)
 
-    def control(self, command):
+    def control(self, command, *, deadline=None):
+        cutoff = time.monotonic() + 20
+        if deadline is not None:
+            cutoff = min(cutoff, deadline)
+        if time.monotonic() >= cutoff:
+            raise TimeoutError(f"{self.name}: no time left for perf {command} ACK")
         os.write(self.fds[0], (command + "\n").encode())
-        deadline, answer, expected = time.monotonic() + 20, b"", b"ack\n\0"
+        answer, expected = b"", b"ack\n\0"
         # Linux evlist__ctlfd_ack writes sizeof("ack\n"), including NUL.
         while len(answer) < len(expected):
             if self.process.poll() is not None:
                 raise RuntimeError(f"{self.name}: perf exited {self.process.returncode} before {command} ACK")
-            if time.monotonic() >= deadline:
+            remaining = cutoff - time.monotonic()
+            if remaining <= 0:
                 raise TimeoutError(f"{self.name}: perf {command} ACK timeout")
-            if select.select([self.fds[1]], [], [], 0.1)[0]:
+            if select.select([self.fds[1]], [], [], min(0.1, remaining))[0]:
                 answer += os.read(self.fds[1], len(expected) - len(answer))
         if answer != expected:
             raise RuntimeError(f"{self.name}: unexpected ACK {answer!r}")
-        self.evidence[command + "_ack_ns"] = time.monotonic_ns()
+        ack_ns = time.monotonic_ns()
+        if ack_ns / 1e9 >= cutoff:
+            raise TimeoutError(f"{self.name}: perf {command} ACK arrived after deadline")
+        self.evidence[command + "_ack_ns"] = ack_ns
         self.save()
 
     def close(self):

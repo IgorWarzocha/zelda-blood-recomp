@@ -13,6 +13,9 @@ import time
 from profile_recording import Pressure, Recording, decoder_configuration, export_recordings
 
 
+LOAD_EDGE_SLACK_SECONDS = 2
+
+
 def load_edge(run, pid):
     """Only the runner's third authenticated A press defines the Load cut."""
     try:
@@ -253,7 +256,7 @@ def main():
                 if load_mode:
                     if (edge := load_edge(run, args.pid)) is not None:
                         ready_at = edge / 1e9 + args.after_load
-                        if time.monotonic() - ready_at > 2:
+                        if time.monotonic() - ready_at > LOAD_EDGE_SLACK_SECONDS:
                             raise RuntimeError("missed the requested Load window; refusing a late arm")
                         evidence["load_ns"] = edge
                         save()
@@ -262,6 +265,7 @@ def main():
                     if checkpoints.exists() and '"stage": "first-guest-present"' in checkpoints.read_text():
                         ready_at = time.monotonic() + args.after_present
             time.sleep(0.05)
+        attach_deadline = ready_at + LOAD_EDGE_SLACK_SECONDS if load_mode else None
         if load_mode:
             # Synthesize existing tasks/maps at the measured phase. The normal
             # ping and enable acknowledgements still precede the causal trigger.
@@ -269,25 +273,28 @@ def main():
             if current_start != process_start_ticks:
                 raise RuntimeError("host incarnation changed before sampling attachment")
             evidence["attach_begin_ns"] = time.monotonic_ns()
+            evidence["attach_deadline_ns"] = round(attach_deadline * 1e9)
             for recording in recordings:
-                recording.start()
+                recording.start(deadline=attach_deadline)
             evidence["attach_ready_ns"] = time.monotonic_ns()
             save()
-            if time.monotonic() - ready_at > 2:
-                raise RuntimeError("perf attachment missed the requested Load window")
         # Keep the independent loaded-owner receipt for exact direct-IP
         # attribution even when the selected DWARF unwinder cannot recover callers.
         from profile_maps import capture as capture_maps
         evidence["maps_at_trigger"] = capture_maps(args.pid, output)
         save()
+        if load_mode and evidence["maps_at_trigger"]["status"] != "captured":
+            raise RuntimeError("live map receipt unavailable at the requested Load window")
         if pressure and not args.whole_run:
             pressure.start()
         # Enable scheduler and wait evidence before CPU sampling and the trigger.
         if not args.whole_run:
             for recording in reversed(recordings):
-                recording.control("enable")
+                recording.control("enable", deadline=attach_deadline)
         if not load_mode:
             time.sleep(0.1)
+        if load_mode and time.monotonic() >= attach_deadline:
+            raise RuntimeError("profiler missed the requested Load window before trigger")
         trigger.touch(exist_ok=False)
         evidence.update(trigger_ns=time.monotonic_ns(), status="triggered")
         save()
