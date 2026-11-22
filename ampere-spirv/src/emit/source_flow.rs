@@ -60,14 +60,14 @@ impl SourceFlow {
             if !recovered.is_empty() {
                 let mut local = islands.clone();
                 local.extend(recovered);
-                // Retain local recovery only when the complete source proof
-                // eliminates the enclosing whole-function dispatcher.
-                if let Some(plan) =
-                    flow::plan(&guest.words, instructions, Some(calls), &local, true)
-                {
-                    structured = Some(plan);
-                    islands = local;
+                structured = flow::plan(&guest.words, instructions, Some(calls), &local, true);
+                if structured.is_none() {
+                    // Closed intervals keep their original PC cases and exact
+                    // successor even when another region still needs dispatch.
+                    // Forward scopes require the complete native region plan.
+                    local.retain(|_, island| !matches!(island.body, IslandBody::Forward));
                 }
+                islands = local;
             }
         }
         let qualified = if structured.is_none() && guest.stage == Stage::Fragment {
@@ -108,21 +108,21 @@ impl SourceFlow {
         // A store outside a loop can make a later load inject a subgroup
         // barrier inside it. Source-only independence does not cover that
         // convergent operation, so retain dispatch for this recovered class.
-        let local_barrier = self.1.iter().any(|(&start, island)| {
-            matches!(island.body, IslandBody::Closed | IslandBody::Forward)
-                && (barriers.0.intersects(start, island.end - 1)
+        let before = self.1.len();
+        self.1.retain(|&start, island| {
+            !matches!(island.body, IslandBody::Closed | IslandBody::Forward)
+                || !(barriers.0.intersects(start, island.end - 1)
                     || barriers.1.intersects(start, island.end - 1))
         });
-        if local_barrier
+        if self.1.len() != before
             || self
                 .0
                 .as_ref()
                 .is_some_and(|(nodes, _)| shared_continuation(nodes, barriers, &mut HashSet::new()))
         {
             self.0 = None;
-            self.1.retain(|_, island| {
-                !matches!(island.body, IslandBody::Closed | IslandBody::Forward)
-            });
+            // An invalid enclosing plan does not revoke independent intervals.
+            // Their exact original PCs remain usable in the fallback dispatcher.
         }
     }
 

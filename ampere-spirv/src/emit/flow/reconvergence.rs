@@ -214,7 +214,7 @@ pub(in crate::emit) fn prove(
         {
             continue;
         }
-        let Some((mut island, private_nested)) =
+        let Some((mut island, private_body)) =
             confined_body(words, instructions, start, outer, compute)
         else {
             continue;
@@ -227,8 +227,8 @@ pub(in crate::emit) fn prove(
         *straight &= compute;
         if *straight || reaches_collective(instructions, &islands, end) {
             islands.insert(start, island);
-        } else if compute && private_nested {
-            // A private nested token body already proves one entry, one exact
+        } else if compute && private_body {
+            // A private cyclic or nested body already proves one entry, one exact
             // outer BSYNC exit and no observable lane ordering. Its original
             // PC cases can stay local even without a following collective.
             // Do not strand the surrounding source in that same large switch.
