@@ -1,6 +1,6 @@
 //! Host application environment, not fabricated remote service replies.
 
-use super::{memory as mem, run, state};
+use super::{memory as mem, run, run_with_cpu, state};
 use ipc::system::{Oe, desired_language};
 
 macro_rules! query {
@@ -45,10 +45,10 @@ pub(super) extern "C" fn language(cpu: *mut cpu::Cpu) {
 }
 
 pub(super) extern "C" fn display_version(cpu: *mut cpu::Cpu) {
-    run(cpu, false, |a| {
+    run_with_cpu(cpu, false, |cpu, a| {
         let configured = std::env::var("TOTK_DISPLAY_VERSION").ok();
         let bytes = state(|_| Oe::display_version(a[0] != 0, configured.as_deref()))?;
-        mem::write(a[0], &bytes)?;
+        mem::write(cpu, a[0], &bytes)?;
         Ok(0)
     });
 }
@@ -95,23 +95,23 @@ notification!(performance_enabled, 2);
 notification!(graphics_enabled, 3);
 
 pub(super) extern "C" fn launch_parameter(cpu: *mut cpu::Cpu) {
-    run(cpu, false, |a| {
+    run_with_cpu(cpu, false, |cpu, a| {
         // Direct host launch has no system-applet launch parameter.
         if a[0] != 0 {
-            mem::write(a[0], &0u64.to_le_bytes())?;
+            mem::write(cpu, a[0], &0u64.to_le_bytes())?;
         }
         Ok(0)
     });
 }
 pub(super) extern "C" fn try_pop(cpu: *mut cpu::Cpu) {
-    run(cpu, false, |a| {
+    run_with_cpu(cpu, false, |cpu, a| {
         if a[0] != 0 {
             mem::writable(a[0], 4)?;
         }
         let message = state(|s| Ok(s.notifications.try_pop()))?;
         if let Some(message) = message {
             if a[0] != 0 {
-                mem::write(a[0], &message.to_le_bytes())?;
+                mem::write(cpu, a[0], &message.to_le_bytes())?;
             }
             Ok(1)
         } else {
@@ -146,7 +146,7 @@ pub(super) extern "C" fn pop(cpu: *mut cpu::Cpu) {
     }
 }
 pub(super) extern "C" fn get_balance(cpu: *mut cpu::Cpu) {
-    run(cpu, true, |a| {
+    run_with_cpu(cpu, true, |cpu, a| {
         for addr in [a[0], a[1]] {
             if addr != 0 {
                 mem::writable(addr, 4)?;
@@ -155,7 +155,7 @@ pub(super) extern "C" fn get_balance(cpu: *mut cpu::Cpu) {
         let balance = state(|s| Ok(s.oe()?.balance()))?;
         for (addr, value) in [a[0], a[1]].into_iter().zip(balance) {
             if addr != 0 {
-                mem::write(addr, &value.to_le_bytes())?;
+                mem::write(cpu, addr, &value.to_le_bytes())?;
             }
         }
         Ok(0)

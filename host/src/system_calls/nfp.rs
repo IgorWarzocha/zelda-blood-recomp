@@ -1,6 +1,6 @@
 //! NFC state and a genuine, initially clear availability event.
 
-use super::{memory as mem, run, state};
+use super::{memory as mem, run, run_with_cpu, state};
 use crate::{active, fault::BootFault};
 
 macro_rules! query {
@@ -17,9 +17,9 @@ query!(device_state, |s| Ok(s.nfp.device_state()));
 query!(no_device, |s| Ok(u64::from(s.nfp.no_device().0)));
 
 pub(super) extern "C" fn list(cpu: *mut cpu::Cpu) {
-    run(cpu, false, |a| {
+    run_with_cpu(cpu, false, |cpu, a| {
         if a[1] != 0 {
-            mem::write(a[1], &0i32.to_le_bytes())?;
+            mem::write(cpu, a[1], &0i32.to_le_bytes())?;
         }
         Ok(u64::from(ipc::system::NFP_DEVICE_NOT_FOUND.0))
     });

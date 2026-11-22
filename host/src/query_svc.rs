@@ -33,6 +33,7 @@ pub(crate) fn answer(regs: &mut Registers) -> Result<(), BootFault> {
         info.attr = memory::MemoryAttr::NONE;
     }
     if info_out != 0 {
+        crate::graphics::admit_svc_cpu_ranges(regs.pc, &[(info_out, 0x28)], true)?;
         active::with_space(|space| space.write(GuestAddr::new(info_out), &record(&info)))
             .map_err(|detail| BootFault::Memory { detail })?;
     }

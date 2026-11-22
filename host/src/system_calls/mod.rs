@@ -98,6 +98,14 @@ fn account<T>(
 }
 
 fn run(cpu: *mut cpu::Cpu, void: bool, op: impl FnOnce([u64; 8]) -> Result<u64, BootFault>) {
+    run_with_cpu(cpu, void, |_, args| op(args));
+}
+
+fn run_with_cpu(
+    cpu: *mut cpu::Cpu,
+    void: bool,
+    op: impl FnOnce(&mut cpu::Cpu, [u64; 8]) -> Result<u64, BootFault>,
+) {
     if cpu.is_null() {
         return;
     }
@@ -108,7 +116,7 @@ fn run(cpu: *mut cpu::Cpu, void: bool, op: impl FnOnce([u64; 8]) -> Result<u64, 
     }
     let mut args = [0; 8];
     args.copy_from_slice(&cpu.x[..8]);
-    match op(args) {
+    match op(cpu, args) {
         Ok(value) => {
             if !void {
                 cpu.x[0] = value;
