@@ -115,9 +115,9 @@
   "validation": {
     "rustfmt": "passed",
     "git_diff_check": "passed",
-    "build": "passed combined source 1a8e0eb4",
+    "build": "passed combined source fbec3da2",
     "game": "Completed bounded forest run with root-observed recognisable scene",
-    "capture": "20261122T204516.603112Z-performance",
+    "capture": "20261122T220018.658538Z-performance",
     "process_exit": 0,
     "no_isolated_per_commit_benchmark": true,
     "receipt": "../20261122-resident-work-execution/evidence.json"

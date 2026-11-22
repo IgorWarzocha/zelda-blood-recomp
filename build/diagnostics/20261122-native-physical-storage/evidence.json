@@ -145,11 +145,11 @@
     }
   },
   "validation": {
-    "source": "1a8e0eb47ed79e475e9d1d50a07c7ae6953c054e",
-    "capture": "20261122T204516.603112Z-performance",
+    "source": "fbec3da25951eac29f77e58d15df35f57862807f",
+    "capture": "20261122T220018.658538Z-performance",
     "build": "passed",
     "process_exit": 0,
-    "scene": "Root observed recognisable forest without gross corruption at window-143.png.",
+    "scene": "Root observed recognisable forest without gross corruption at window-201.png.",
     "receipt": "../20261122-resident-work-execution/evidence.json"
   },
   "matched_allocation_calls": [

@@ -1,0 +1,958 @@
+{
+  "scope": "Native selected materials, physical ownership and unchanged compiler products across five assembled runs; final corrected normal forest gate",
+  "display_window_method": "The original first genuine completion boundary is retained for each run; 22 complete intervals are shared across all five runs. Traced-window FPS is separate from normal pretrace performance.",
+  "current_identity": {
+    "source_commit": "fbec3da25951eac29f77e58d15df35f57862807f",
+    "host_sha256": "632029273714c3baccfb19e8f8c46835d25014b46e38c129a09dd9d85eff752e",
+    "compiler": "b6ebf490a70ddc4e5b0aeae961f5dabf3db1c82a83b932243b3695a2e88f273b"
+  },
+  "runs": [
+    {
+      "run": "20261122T172922.179452Z-performance",
+      "window": {
+        "available_intervals": 45,
+        "first_ns": 71772162732556,
+        "last_ns": 71779842961997,
+        "seconds": 7.680229441,
+        "fps": 2.8644977560898885,
+        "displays": 22
+      },
+      "observed_compiler_ids": [
+        "7b0f07dc8f96bda4dc62e46173300dcd2688300da10931138995adbdd8bc7b4b"
+      ],
+      "allocation": {
+        "allocation_calls": 703,
+        "allocation_calls_per_display": 31.954545454545453,
+        "allocation_requested_bytes": 11191296,
+        "allocation_by_site": [
+          {
+            "site": "nvn/src/texture.rs",
+            "calls": 1,
+            "reserved_bytes": 3276800,
+            "sum_call_wall_ns": 287724,
+            "sum_cpu_ns": 288940,
+            "memory_types": {
+              "0": 1
+            },
+            "successful_calls": 1
+          },
+          {
+            "site": "nvn/src/timestamp/storage.rs",
+            "calls": 226,
+            "reserved_bytes": 115712,
+            "sum_call_wall_ns": 49430151,
+            "sum_cpu_ns": 49109638,
+            "memory_types": {
+              "0": 226
+            },
+            "successful_calls": 226
+          },
+          {
+            "site": "nvn/src/upload_arena.rs",
+            "calls": 476,
+            "reserved_bytes": 7798784,
+            "sum_call_wall_ns": 105967784,
+            "sum_cpu_ns": 100214728,
+            "memory_types": {
+              "3": 476
+            },
+            "successful_calls": 476
+          }
+        ],
+        "map_calls_recorded": 0,
+        "map_calls_per_display_recorded": 0.0,
+        "map_recording_available": false,
+        "sum_allocation_call_wall_ns": 155685659,
+        "sum_map_call_wall_ns": 0,
+        "allocator_snapshot_count": 0,
+        "allocator_counter_stream_monotonic": true,
+        "allocator_snapshot_coverage_ns": null,
+        "gauges": {},
+        "snapshot_counter_deltas": {},
+        "bounds": "Driver call events are fully contained in the common true-display window. Map events were newly introduced by this pass; absent baseline records are not measured zero calls. Counters cover their reported snapshot stamps, not the full display window. Concurrent call wall/CPU sums are not a serial frame-time cost. Reserved, leased, free and idle gauges are different from GPU bandwidth and logical directory bytes."
+      },
+      "ordered_material": {
+        "events": 9251,
+        "full_events": 0,
+        "ordered_slots": 653490479,
+        "deferred_slots": 196869968,
+        "omitted_slots": 653458256,
+        "omitted_deferred_slots": 196837745,
+        "resolved_materials": 11966,
+        "reused_materials": 7769,
+        "full_materials": 0,
+        "full_event_consumed_rows": 0,
+        "full_event_consumed_deferred": 0,
+        "consumed_rows": 32223,
+        "consumed_deferred_rows": 32223
+      },
+      "ordered_encoding": {
+        "events": 9251,
+        "reused_true": 0,
+        "launches": 10741,
+        "bridges": 10154
+      },
+      "retirement": {
+        "physical/worker": {
+          "events": 281,
+          "programs": 5453,
+          "drop_wall_ns": 92686887
+        },
+        "issued/worker": {
+          "events": 1768,
+          "programs": 13993,
+          "drop_wall_ns": 4300607
+        },
+        "physical/memory-pressure": {
+          "events": 39,
+          "programs": 3205,
+          "drop_wall_ns": 81540061
+        },
+        "issued/memory-pressure": {
+          "events": 155,
+          "programs": 29319,
+          "drop_wall_ns": 1536254
+        }
+      },
+      "predicate_values": {
+        "sample_count": 0,
+        "counter_reset_or_reordered_segments": 0,
+        "segments": []
+      },
+      "consumer_admission": {},
+      "ordered_retention": {
+        "sample_count": 0,
+        "coverage_ns": null,
+        "sampled_causes": {},
+        "gauges": {},
+        "refusal_counter_monotonic_in_trace_order": null,
+        "refusal_delta": null,
+        "refusal_observed_range": null
+      },
+      "upload_sum_of_observed_segment_deltas": {}
+    },
+    {
+      "run": "20261122T185953.297845Z-performance",
+      "window": {
+        "available_intervals": 28,
+        "first_ns": 76869361785714,
+        "last_ns": 76881442672262,
+        "seconds": 12.080886548,
+        "fps": 1.8210584059861168,
+        "displays": 22
+      },
+      "observed_compiler_ids": [
+        "b6ebf490a70ddc4e5b0aeae961f5dabf3db1c82a83b932243b3695a2e88f273b"
+      ],
+      "allocation": {
+        "allocation_calls": 0,
+        "allocation_calls_per_display": 0.0,
+        "allocation_requested_bytes": 0,
+        "allocation_by_site": [],
+        "map_calls_recorded": 0,
+        "map_calls_per_display_recorded": 0.0,
+        "map_recording_available": true,
+        "sum_allocation_call_wall_ns": 0,
+        "sum_map_call_wall_ns": 0,
+        "allocator_snapshot_count": 2,
+        "allocator_counter_stream_monotonic": true,
+        "allocator_snapshot_coverage_ns": [
+          76869967233672,
+          76876217678366
+        ],
+        "gauges": {
+          "live_blocks": {
+            "first": 719,
+            "last": 719,
+            "min": 719,
+            "max": 719
+          },
+          "reserved_bytes": {
+            "first": 12780097264,
+            "last": 12780097264,
+            "min": 12780097264,
+            "max": 12780097264
+          },
+          "live_leases": {
+            "first": 9696,
+            "last": 9698,
+            "min": 9696,
+            "max": 9698
+          },
+          "leased_bytes": {
+            "first": 12626209392,
+            "last": 12626225808,
+            "min": 12626209392,
+            "max": 12626225808
+          },
+          "free_bytes": {
+            "first": 153887872,
+            "last": 153871456,
+            "min": 153871456,
+            "max": 153887872
+          },
+          "idle_bytes": {
+            "first": 1048576,
+            "last": 1048576,
+            "min": 1048576,
+            "max": 1048576
+          }
+        },
+        "snapshot_counter_deltas": {
+          "requests": 256,
+          "pooled_leases": 256,
+          "reused_leases": 256,
+          "dedicated_leases": 0,
+          "allocation_calls": 0,
+          "map_calls": 0
+        },
+        "bounds": "Driver call events are fully contained in the common true-display window. Map events were newly introduced by this pass; absent baseline records are not measured zero calls. Counters cover their reported snapshot stamps, not the full display window. Concurrent call wall/CPU sums are not a serial frame-time cost. Reserved, leased, free and idle gauges are different from GPU bandwidth and logical directory bytes."
+      },
+      "ordered_material": {
+        "events": 9213,
+        "full_events": 0,
+        "ordered_slots": 627228416,
+        "deferred_slots": 183597358,
+        "omitted_slots": 627195932,
+        "omitted_deferred_slots": 183564874,
+        "resolved_materials": 12091,
+        "reused_materials": 7815,
+        "full_materials": 0,
+        "full_event_consumed_rows": 0,
+        "full_event_consumed_deferred": 0,
+        "consumed_rows": 32484,
+        "consumed_deferred_rows": 32484
+      },
+      "ordered_encoding": {
+        "events": 9213,
+        "reused_true": 0,
+        "launches": 10828,
+        "bridges": 11063
+      },
+      "retirement": {
+        "physical/worker": {
+          "events": 2811,
+          "programs": 49318,
+          "drop_wall_ns": 188459405
+        },
+        "issued/worker": {
+          "events": 25481,
+          "programs": 48774,
+          "drop_wall_ns": 75571070
+        },
+        "physical/memory-pressure": {
+          "events": 1,
+          "programs": 19,
+          "drop_wall_ns": 520496
+        }
+      },
+      "predicate_values": {
+        "sample_count": 0,
+        "counter_reset_or_reordered_segments": 0,
+        "segments": []
+      },
+      "consumer_admission": {},
+      "ordered_retention": {
+        "sample_count": 0,
+        "coverage_ns": null,
+        "sampled_causes": {},
+        "gauges": {},
+        "refusal_counter_monotonic_in_trace_order": null,
+        "refusal_delta": null,
+        "refusal_observed_range": null
+      },
+      "upload_sum_of_observed_segment_deltas": {}
+    },
+    {
+      "run": "20261122T204516.603112Z-performance",
+      "window": {
+        "available_intervals": 30,
+        "first_ns": 83192037356919,
+        "last_ns": 83203657029524,
+        "seconds": 11.619672605,
+        "fps": 1.8933407805770102,
+        "displays": 22
+      },
+      "observed_compiler_ids": [
+        "b6ebf490a70ddc4e5b0aeae961f5dabf3db1c82a83b932243b3695a2e88f273b"
+      ],
+      "allocation": {
+        "allocation_calls": 9,
+        "allocation_calls_per_display": 0.4090909090909091,
+        "allocation_requested_bytes": 12582912,
+        "allocation_by_site": [
+          {
+            "site": "nvn/src/upload_arena.rs",
+            "calls": 9,
+            "reserved_bytes": 12582912,
+            "sum_call_wall_ns": 328742,
+            "sum_cpu_ns": 338080,
+            "memory_types": {
+              "3": 9
+            },
+            "successful_calls": 9
+          }
+        ],
+        "map_calls_recorded": 9,
+        "map_calls_per_display_recorded": 0.4090909090909091,
+        "map_recording_available": true,
+        "sum_allocation_call_wall_ns": 328742,
+        "sum_map_call_wall_ns": 131023,
+        "allocator_snapshot_count": 1,
+        "allocator_counter_stream_monotonic": true,
+        "allocator_snapshot_coverage_ns": [
+          83202781169330,
+          83202781169330
+        ],
+        "gauges": {
+          "live_blocks": {
+            "first": 767,
+            "last": 767,
+            "min": 767,
+            "max": 767
+          },
+          "reserved_bytes": {
+            "first": 13057089264,
+            "last": 13057089264,
+            "min": 13057089264,
+            "max": 13057089264
+          },
+          "live_leases": {
+            "first": 8590,
+            "last": 8590,
+            "min": 8590,
+            "max": 8590
+          },
+          "leased_bytes": {
+            "first": 12902016736,
+            "last": 12902016736,
+            "min": 12902016736,
+            "max": 12902016736
+          },
+          "free_bytes": {
+            "first": 155072528,
+            "last": 155072528,
+            "min": 155072528,
+            "max": 155072528
+          },
+          "idle_bytes": {
+            "first": 4194304,
+            "last": 4194304,
+            "min": 4194304,
+            "max": 4194304
+          }
+        },
+        "snapshot_counter_deltas": {},
+        "bounds": "Driver call events are fully contained in the common true-display window. Map events were newly introduced by this pass; absent baseline records are not measured zero calls. Counters cover their reported snapshot stamps, not the full display window. Concurrent call wall/CPU sums are not a serial frame-time cost. Reserved, leased, free and idle gauges are different from GPU bandwidth and logical directory bytes."
+      },
+      "ordered_material": {
+        "events": 9227,
+        "full_events": 0,
+        "ordered_slots": 654709215,
+        "deferred_slots": 191076846,
+        "omitted_slots": 654676347,
+        "omitted_deferred_slots": 191043978,
+        "resolved_materials": 12255,
+        "reused_materials": 7885,
+        "full_materials": 0,
+        "full_event_consumed_rows": 0,
+        "full_event_consumed_deferred": 0,
+        "consumed_rows": 32868,
+        "consumed_deferred_rows": 32868
+      },
+      "ordered_encoding": {
+        "events": 9227,
+        "reused_true": 0,
+        "launches": 10956,
+        "bridges": 11129
+      },
+      "retirement": {
+        "physical/worker": {
+          "events": 2005,
+          "programs": 34975,
+          "drop_wall_ns": 183439018
+        },
+        "issued/worker": {
+          "events": 16372,
+          "programs": 33427,
+          "drop_wall_ns": 55923243
+        },
+        "issued/memory-pressure": {
+          "events": 88,
+          "programs": 9812,
+          "drop_wall_ns": 4501744
+        },
+        "physical/memory-pressure": {
+          "events": 2,
+          "programs": 44,
+          "drop_wall_ns": 448004
+        }
+      },
+      "predicate_values": {
+        "sample_count": 7,
+        "counter_reset_or_reordered_segments": 1,
+        "segments": [
+          {
+            "sample_count": 7,
+            "coverage_ns": [
+              83193069831921,
+              83202456142741
+            ],
+            "counter_deltas": {
+              "values": 6144,
+              "pages_created": 0,
+              "page_reuses": 207
+            },
+            "gauges": {
+              "words_per_page": {
+                "first": 16384,
+                "last": 16384,
+                "min": 16384,
+                "max": 16384
+              },
+              "cached_pages": {
+                "first": 1,
+                "last": 1,
+                "min": 1,
+                "max": 1
+              },
+              "cached_page_bytes": {
+                "first": 65536,
+                "last": 65536,
+                "min": 65536,
+                "max": 65536
+              }
+            }
+          }
+        ]
+      },
+      "consumer_admission": {
+        "rows": 108759,
+        "queued_jobs": 53946,
+        "deferred_inline_jobs": 0
+      },
+      "ordered_retention": {
+        "sample_count": 0,
+        "coverage_ns": null,
+        "sampled_causes": {},
+        "gauges": {},
+        "refusal_counter_monotonic_in_trace_order": null,
+        "refusal_delta": null,
+        "refusal_observed_range": null
+      },
+      "upload_sum_of_observed_segment_deltas": {
+        "requests": 208384,
+        "requested_bytes": 448612622,
+        "created_pages": 129,
+        "recycled_pages": 427,
+        "current_resets": 536,
+        "retired_evictions": 0
+      }
+    },
+    {
+      "run": "20261122T213715.861547Z-performance",
+      "window": {
+        "available_intervals": 22,
+        "first_ns": 86306441244507,
+        "last_ns": 86322157596825,
+        "seconds": 15.716352318,
+        "fps": 1.3998159086064337,
+        "displays": 22
+      },
+      "observed_compiler_ids": [
+        "b6ebf490a70ddc4e5b0aeae961f5dabf3db1c82a83b932243b3695a2e88f273b"
+      ],
+      "allocation": {
+        "allocation_calls": 139,
+        "allocation_calls_per_display": 6.318181818181818,
+        "allocation_requested_bytes": 22872064,
+        "allocation_by_site": [
+          {
+            "site": "nvn/src/upload_arena.rs",
+            "calls": 139,
+            "reserved_bytes": 22872064,
+            "sum_call_wall_ns": 40760900,
+            "sum_cpu_ns": 40426624,
+            "memory_types": {
+              "3": 139
+            },
+            "successful_calls": 139
+          }
+        ],
+        "map_calls_recorded": 139,
+        "map_calls_per_display_recorded": 6.318181818181818,
+        "map_recording_available": true,
+        "sum_allocation_call_wall_ns": 40760900,
+        "sum_map_call_wall_ns": 2149698,
+        "allocator_snapshot_count": 1,
+        "allocator_counter_stream_monotonic": true,
+        "allocator_snapshot_coverage_ns": [
+          86312916700399,
+          86312916700399
+        ],
+        "gauges": {
+          "live_blocks": {
+            "first": 3339,
+            "last": 3339,
+            "min": 3339,
+            "max": 3339
+          },
+          "reserved_bytes": {
+            "first": 20471530912,
+            "last": 20471530912,
+            "min": 20471530912,
+            "max": 20471530912
+          },
+          "live_leases": {
+            "first": 14886,
+            "last": 14886,
+            "min": 14886,
+            "max": 14886
+          },
+          "leased_bytes": {
+            "first": 20241786320,
+            "last": 20241786320,
+            "min": 20241786320,
+            "max": 20241786320
+          },
+          "free_bytes": {
+            "first": 229744592,
+            "last": 229744592,
+            "min": 229744592,
+            "max": 229744592
+          },
+          "idle_bytes": {
+            "first": 0,
+            "last": 0,
+            "min": 0,
+            "max": 0
+          }
+        },
+        "snapshot_counter_deltas": {},
+        "bounds": "Driver call events are fully contained in the common true-display window. Map events were newly introduced by this pass; absent baseline records are not measured zero calls. Counters cover their reported snapshot stamps, not the full display window. Concurrent call wall/CPU sums are not a serial frame-time cost. Reserved, leased, free and idle gauges are different from GPU bandwidth and logical directory bytes."
+      },
+      "ordered_material": {
+        "events": 12241,
+        "full_events": 42,
+        "ordered_slots": 678818502,
+        "deferred_slots": 213899046,
+        "omitted_slots": 676535153,
+        "omitted_deferred_slots": 213150391,
+        "resolved_materials": 15088,
+        "reused_materials": 9569,
+        "full_materials": 51,
+        "full_event_consumed_rows": 2244832,
+        "full_event_consumed_deferred": 710138,
+        "consumed_rows": 2283349,
+        "consumed_deferred_rows": 748655
+      },
+      "ordered_encoding": {
+        "events": 12241,
+        "reused_true": 0,
+        "launches": 13744,
+        "bridges": 21458
+      },
+      "retirement": {
+        "physical/memory-pressure": {
+          "events": 92,
+          "programs": 12010,
+          "drop_wall_ns": 226972263
+        },
+        "physical/worker": {
+          "events": 537,
+          "programs": 9139,
+          "drop_wall_ns": 65934697
+        },
+        "issued/worker": {
+          "events": 1872,
+          "programs": 7204,
+          "drop_wall_ns": 8034588
+        },
+        "issued/memory-pressure": {
+          "events": 197,
+          "programs": 36219,
+          "drop_wall_ns": 15829788
+        }
+      },
+      "predicate_values": {
+        "sample_count": 20,
+        "counter_reset_or_reordered_segments": 1,
+        "segments": [
+          {
+            "sample_count": 20,
+            "coverage_ns": [
+              86306856181796,
+              86322061424078
+            ],
+            "counter_deltas": {
+              "values": 19456,
+              "pages_created": 0,
+              "page_reuses": 48
+            },
+            "gauges": {
+              "words_per_page": {
+                "first": 16384,
+                "last": 16384,
+                "min": 16384,
+                "max": 16384
+              },
+              "cached_pages": {
+                "first": 1,
+                "last": 1,
+                "min": 1,
+                "max": 1
+              },
+              "cached_page_bytes": {
+                "first": 65536,
+                "last": 65536,
+                "min": 65536,
+                "max": 65536
+              }
+            }
+          }
+        ]
+      },
+      "consumer_admission": {
+        "rows": 108265,
+        "queued_jobs": 53698,
+        "deferred_inline_jobs": 0
+      },
+      "ordered_retention": {
+        "sample_count": 0,
+        "coverage_ns": null,
+        "sampled_causes": {},
+        "gauges": {},
+        "refusal_counter_monotonic_in_trace_order": null,
+        "refusal_delta": null,
+        "refusal_observed_range": null
+      },
+      "upload_sum_of_observed_segment_deltas": {
+        "requests": 204288,
+        "requested_bytes": 433456656,
+        "created_pages": 139,
+        "recycled_pages": 403,
+        "current_resets": 129,
+        "retired_evictions": 0
+      }
+    },
+    {
+      "run": "20261122T220018.658538Z-performance",
+      "window": {
+        "first_ns": 87695536979782,
+        "last_ns": 87706213693595,
+        "displays": 22,
+        "seconds": 10.676713813,
+        "fps": 2.060559118219759,
+        "available_intervals": 32
+      },
+      "observed_compiler_ids": [
+        "b6ebf490a70ddc4e5b0aeae961f5dabf3db1c82a83b932243b3695a2e88f273b"
+      ],
+      "allocation": {
+        "allocation_calls": 7,
+        "allocation_calls_per_display": 0.3181818181818182,
+        "allocation_requested_bytes": 7340032,
+        "allocation_by_site": [
+          {
+            "site": "nvn/src/upload_arena.rs",
+            "calls": 7,
+            "reserved_bytes": 7340032,
+            "sum_call_wall_ns": 276703,
+            "sum_cpu_ns": 273830,
+            "memory_types": {
+              "3": 7
+            },
+            "successful_calls": 7
+          }
+        ],
+        "map_calls_recorded": 7,
+        "map_calls_per_display_recorded": 0.3181818181818182,
+        "map_recording_available": true,
+        "sum_allocation_call_wall_ns": 276703,
+        "sum_map_call_wall_ns": 110422,
+        "allocator_snapshot_count": 1,
+        "allocator_counter_stream_monotonic": true,
+        "allocator_snapshot_coverage_ns": [
+          87700978974832,
+          87700978974832
+        ],
+        "gauges": {
+          "live_blocks": {
+            "first": 765,
+            "last": 765,
+            "min": 765,
+            "max": 765
+          },
+          "reserved_bytes": {
+            "first": 13027139312,
+            "last": 13027139312,
+            "min": 13027139312,
+            "max": 13027139312
+          },
+          "live_leases": {
+            "first": 8576,
+            "last": 8576,
+            "min": 8576,
+            "max": 8576
+          },
+          "leased_bytes": {
+            "first": 12858356512,
+            "last": 12858356512,
+            "min": 12858356512,
+            "max": 12858356512
+          },
+          "free_bytes": {
+            "first": 168782800,
+            "last": 168782800,
+            "min": 168782800,
+            "max": 168782800
+          },
+          "idle_bytes": {
+            "first": 0,
+            "last": 0,
+            "min": 0,
+            "max": 0
+          }
+        },
+        "snapshot_counter_deltas": {},
+        "bounds": "Driver call events are fully contained in the common true-display window. Map events were newly introduced by this pass; absent baseline records are not measured zero calls. Counters cover their reported snapshot stamps, not the full display window. Concurrent call wall/CPU sums are not a serial frame-time cost. Reserved, leased, free and idle gauges are different from GPU bandwidth and logical directory bytes."
+      },
+      "ordered_material": {
+        "events": 12291,
+        "full_events": 0,
+        "ordered_slots": 838309412,
+        "deferred_slots": 247919034,
+        "omitted_slots": 838268030,
+        "omitted_deferred_slots": 247877652,
+        "resolved_materials": 15123,
+        "reused_materials": 9642,
+        "full_materials": 0,
+        "full_event_consumed_rows": 0,
+        "full_event_consumed_deferred": 0,
+        "consumed_rows": 41382,
+        "consumed_deferred_rows": 41382
+      },
+      "ordered_encoding": {
+        "events": 12291,
+        "reused_true": 0,
+        "launches": 13794,
+        "bridges": 10931
+      },
+      "retirement": {
+        "physical/memory-pressure": {
+          "events": 53,
+          "programs": 11494,
+          "drop_wall_ns": 177420092
+        },
+        "physical/worker": {
+          "events": 603,
+          "programs": 10177,
+          "drop_wall_ns": 42706626
+        },
+        "issued/worker": {
+          "events": 1840,
+          "programs": 5408,
+          "drop_wall_ns": 6338727
+        },
+        "issued/memory-pressure": {
+          "events": 137,
+          "programs": 37731,
+          "drop_wall_ns": 17179584
+        }
+      },
+      "predicate_values": {
+        "sample_count": 20,
+        "counter_reset_or_reordered_segments": 1,
+        "segments": [
+          {
+            "sample_count": 20,
+            "coverage_ns": [
+              87695921539743,
+              87706089701918
+            ],
+            "counter_deltas": {
+              "values": 19456,
+              "pages_created": 0,
+              "page_reuses": 51
+            },
+            "gauges": {
+              "words_per_page": {
+                "first": 16384,
+                "last": 16384,
+                "min": 16384,
+                "max": 16384
+              },
+              "cached_pages": {
+                "first": 1,
+                "last": 1,
+                "min": 1,
+                "max": 1
+              },
+              "cached_page_bytes": {
+                "first": 65536,
+                "last": 65536,
+                "min": 65536,
+                "max": 65536
+              }
+            }
+          }
+        ]
+      },
+      "consumer_admission": {
+        "rows": 107485,
+        "queued_jobs": 53308,
+        "deferred_inline_jobs": 0
+      },
+      "ordered_retention": {
+        "sample_count": 0,
+        "coverage_ns": null,
+        "sampled_causes": {},
+        "gauges": {},
+        "refusal_counter_monotonic_in_trace_order": null,
+        "refusal_delta": null,
+        "refusal_observed_range": null
+      },
+      "upload_sum_of_observed_segment_deltas": {
+        "requests": 203264,
+        "requested_bytes": 434635764,
+        "created_pages": 125,
+        "recycled_pages": 419,
+        "current_resets": 144,
+        "retired_evictions": 0
+      },
+      "resident_heap_sampled": {
+        "samples": 45,
+        "coverage_ns": [
+          87695917173613,
+          87706048168467
+        ],
+        "delta": {
+          "generic_rows": 97627,
+          "ordinal_publications": 124534,
+          "binding_array_rows_built": 78539
+        },
+        "end_gauges": {
+          "array_bytes": 28302080,
+          "heap_storage_bytes": 75497472,
+          "array_metadata_bytes": 55684056
+        }
+      }
+    }
+  ],
+  "typed_fragment_reuse": {
+    "original_typed_inputs": 4,
+    "original_validation_passed": true,
+    "live_selected_exact_fragments": 4,
+    "compiler_exact": true,
+    "observed_compilers": [
+      "b6ebf490a70ddc4e5b0aeae961f5dabf3db1c82a83b932243b3695a2e88f273b"
+    ],
+    "startup_summaries": [
+      {
+        "kind": "compute",
+        "observed": 141,
+        "selected": 131,
+        "cache_hits": 131,
+        "compiled": 0,
+        "installed": 131,
+        "failed": 0,
+        "unsupported": 0,
+        "missing": 0
+      },
+      {
+        "kind": "background",
+        "cache_hits": 1078783,
+        "compiled": 0,
+        "failed": 0,
+        "unsupported": 0
+      }
+    ],
+    "worker_rebuilt_or_rerun": false,
+    "boundary": "Original source/request/specialization/artifact joins were checked privately. Live product selection is not per-shader device completion or execution of every internal branch."
+  },
+  "selected_memory_obstruction": {
+    "prior_native_generic_rows": 84761,
+    "current_native_generic_rows": 2133171,
+    "prior_ordinal_publications": 118907,
+    "current_ordinal_publications": 1011144,
+    "prior_binding_array_rows_built": 73302,
+    "current_binding_array_rows_built": 65571,
+    "native_leased_growth_bytes": 7339769584,
+    "native_reserved_growth_bytes": 7414441648,
+    "full_material_events": 42,
+    "full_materials": 51,
+    "full_event_consumed_rows": 2244832,
+    "all_consumed_rows": 2283349,
+    "full_event_consumed_fraction": 0.9831313566169692,
+    "full_event_consumed_deferred_rows": 710138,
+    "exact_issue_owner_join": "All 42 full-material events occur in ordinary incremental append. Successful GPU conditional acceptance has zero full materials. The captured selector byte-loan handoff was lost during incremental ownership migration.",
+    "source_mechanism": "Required resolve(None) enumerates every optional row. Captured rows call original realization, which publishes native images/views to original texture owners and successful view cells. Those owners can retain the newly realized images after a temporary selected binding drops.",
+    "limits": "The run did not enable the live-image census, so no exact per-image byte attribution is available. Only 22.9 MB of driver allocations occur inside this display window; the much larger leased-storage increase already existed before capture. Generic descriptor-row counts measure processed rows, not image bytes or memory bandwidth.",
+    "capture": "20261122T213715.861547Z-performance"
+  },
+  "ownership_inspection": {
+    "native_retirement_contract": "Native enqueue continues to poll completed timeline values every 16 timeline submissions while physical programs remain pending. Original physical programs are released only after their real timeline completion.",
+    "obstruction_physical_retirement": {
+      "events": 629,
+      "program_owners": 21149,
+      "memory_pressure_events": 92,
+      "memory_pressure_program_owners": 12010
+    },
+    "corrected_physical_retirement": {
+      "events": 656,
+      "program_owners": 21671,
+      "memory_pressure_events": 53,
+      "memory_pressure_program_owners": 11494
+    },
+    "selected_graph": "No new strong cycle was found in the inspected selected Compiled \u2192 original Program/source and resolved Material \u2192 view edges. Original texture owners retain successful realization, which explains why unnecessary full expansion can outlive its temporary selected material.",
+    "predicate_pages": "In the final covered counter span, 19,456 original predicate values use 51 page reuses, zero new pages and one cached 64 KiB page. This arena gauge is not the total of active physical leases."
+  },
+  "followup": {
+    "native_commit": "161aa487f80c7138959f5032b51b97bca6a65d80",
+    "native_change": "Missing selected ordinals may only lend an existing successful full resolved product through a weak nomination on the original material; missing or expired proof declines without reconstructing keys or preparing rows.",
+    "direct_captured_loan_fix": "The host/input restoration is present in the final combined source and measured in the fifth run.",
+    "validation": "Native weak-proof change integrated with the restored host/input captured-byte handoff in source fbec3da25951eac29f77e58d15df35f57862807f. Combined host build and normal forest run completed successfully with exit 0; root accepted the scene. Compiler identity remains exact and all four original validated fragment products were selected live. No independent game or shader-worker rerun."
+  },
+  "primary_references": [
+    "https://docs.vulkan.org/refpages/latest/refpages/source/vkCmdBeginConditionalRenderingEXT.html",
+    "https://docs.vulkan.org/spec/latest/chapters/descriptorsets.html"
+  ],
+  "boundaries": [
+    "All reported driver-call events are contained within the stated common display windows. Snapshot counters have their own narrower coverage stamps.",
+    "Allocation calls, mapped bytes, native leased/reserved/idle storage, logical rows and memory bandwidth are distinct measures.",
+    "A missing instrumentation event in an older run is uninstrumented, not zero work.",
+    "Retirement drop durations can overlap worker execution and do not sum to serial frame time. The released program count is not a byte count.",
+    "The pretrace normal frame rates are owned by the root capture receipt. This receipt does not substitute diagnostic traced FPS for normal performance.",
+    "No private source keys, request tokens, artifact keys, guest addresses, process identities or raw logs are included.",
+    "Resident heap generic/ordinal counters are deltas between sampled endpoints inside the shared display window, not an event count for every row over the entire window. Their explicit final coverage is included."
+  ],
+  "corrected_outcome": {
+    "capture": "20261122T220018.658538Z-performance",
+    "normal_pretrace_fps": 2.2934175,
+    "normal_completed_displays": 67,
+    "normal_interval_seconds_reported": 29.214,
+    "forest_target_fps": 60,
+    "target_achieved": false,
+    "game_exit_code": 0,
+    "scene": "Root accepted the final forest image as recognizable and usable; this observation is separate from performance counters.",
+    "full_materials": 0,
+    "consumed_material_rows": 41382,
+    "generic_rows_observed_delta": 97627,
+    "native_leased_bytes": 12858356512,
+    "native_reserved_bytes": 13027139312,
+    "native_live_blocks": 765,
+    "native_live_leases": 8576,
+    "native_idle_bytes": 0,
+    "native_leased_reduction_from_obstruction_bytes": 7383429808,
+    "native_reserved_reduction_from_obstruction_bytes": 7444391600,
+    "native_allocation_calls": 7,
+    "native_map_calls": 7,
+    "native_allocation_bytes": 7340032,
+    "gpu_predicate_gates_obstruction": 19840,
+    "gpu_predicate_gates_corrected": 19923,
+    "queue_submissions_obstruction": 8750,
+    "queue_submissions_corrected": 8829,
+    "source_and_capture_conclusion": "Restoring the original captured selector-byte loan eliminates full-catalogue resolution and its corresponding active-memory amplification while retaining the successful GPU predicate route. The native complete-product witness independently prevents optional missing-selection admission from preparing a fresh full catalogue.",
+    "attribution_boundary": "The combined source/capture comparison establishes disappearance of full expansion and the active storage increase. It does not provide individual image allocation sizes or an isolated FPS attribution for each source commit."
+  }
+}

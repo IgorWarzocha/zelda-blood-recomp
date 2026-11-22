@@ -1,0 +1,1005 @@
+{
+  "scope": "Five completed source/executable-attested desktop captures. Preparation, material, projection and upload comparisons use the same 22 original displayed completion intervals in each run. Normal FPS and residency use the separate pretrace input-complete+77..107s window from the integrating owner. These are assembled-batch outcomes, not isolated per-edit speedups.",
+  "runs": {
+    "baseline": {
+      "run": "20261122T172922.179452Z-performance",
+      "source": {
+        "revision": "fbfd96774c98b8e05df481eaf0de70f22d6a7b5d",
+        "tracked_dirty": false,
+        "tracked_diff_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        "untracked_content_unattested": false
+      },
+      "host_sha256": "0df5f035b9e0511337c5181a29b19df491a67c4de30942cfdfe372658cb3fd40",
+      "display_intervals": 22,
+      "display_interval_ns": [
+        71772162732556,
+        71779842961997
+      ],
+      "traced_display_fps": 2.8644977560898885,
+      "normal": {
+        "frames": 84,
+        "seconds": 29.565273478,
+        "fps": 2.8411710807446364,
+        "telemetry_samples": 68,
+        "memory_clock_mhz_median": 456.0,
+        "memory_busy_percent_median": 3.0,
+        "vram_used_bytes_median": null,
+        "gtt_used_bytes_median": null
+      },
+      "preparation_user_samples": 848,
+      "preparation_nominal_cpu_ms_per_display": 193.69575148469622,
+      "capture_only_footprint_wall_ms_per_display": 24.722275227272725,
+      "counter_coverage": {
+        "stage": {
+          "first_ns": 71772352466578,
+          "last_ns": 71779815727670,
+          "fraction_of_display_window": 0.971749756870317
+        },
+        "resident_heap": {
+          "first_ns": 71772429113752,
+          "last_ns": 71779787524710,
+          "fraction_of_display_window": 0.958097803526284
+        }
+      },
+      "stage_deltas": {
+        "material_builds": 9072,
+        "native_material_expanded_rows": 86089,
+        "directory_upload_bytes": 23485296,
+        "directory_row_upload_bytes": 21347536,
+        "directory_row_lent_bytes": 3023755648,
+        "material_evictions": 5692,
+        "material_evicted_storage_live_bytes": 84049920,
+        "native_binding_product_builds": null,
+        "native_binding_product_layout_checks": null,
+        "native_binding_product_compositions": null,
+        "native_binding_product_fallbacks": null,
+        "native_binding_product_refusals": null,
+        "typed_layout_builds": null,
+        "typed_layout_qualifications": null,
+        "typed_layout_lends": null,
+        "typed_layout_qualified_rows": null,
+        "graphics_layout_builds": null,
+        "graphics_layout_lends": null,
+        "graphics_layout_evictions": null,
+        "graphics_layout_refusals": null
+      },
+      "end_gauges": {
+        "material_entries": 30100,
+        "material_cache_private_bytes": 199238903,
+        "material_cache_shared_bytes": 40118694,
+        "material_cache_index_bytes": 29073568,
+        "material_cache_storage_bytes": 39010304,
+        "graphics_layout_retained_bytes": null,
+        "directory_row_payload_bytes": 7811504,
+        "directory_row_bound_bytes": 8008608,
+        "native_binding_product_retained_host_bytes": null
+      },
+      "heap_deltas": {
+        "generic_rows": 89953,
+        "generic_arrays": 15861,
+        "ordinal_publications": 125287,
+        "ordinal_lends": 1926619,
+        "binding_array_rows_built": 80564,
+        "binding_array_rows_lent": 1863130,
+        "heap_bind_lends": 24585
+      },
+      "draw_windows": {
+        "events": 0,
+        "sums": {
+          "admitted": null,
+          "recorded": null,
+          "ready_recorded": null,
+          "capacity_waits": null,
+          "cut_waits": null,
+          "unrecorded": null,
+          "conditionals": null,
+          "conditional_failures": null
+        },
+        "peak_inflight": null,
+        "availability": "No instrumented window events in this source; not zero work."
+      },
+      "ordered_material": {
+        "events": 9251,
+        "counts": {
+          "ordered_slots": 653490479,
+          "deferred_slots": 196869968,
+          "omitted_slots": 653458256,
+          "omitted_deferred_slots": 196837745,
+          "full_materials": 0,
+          "resolved_materials": 11966,
+          "reused_materials": 7769
+        },
+        "consumed_rows": 32223,
+        "selected_deferred_rows": 32223
+      },
+      "word_projection": {
+        "events": 0,
+        "availability": "No retained events; not evidence of zero work."
+      },
+      "word_projection_spans": {
+        "spans": 0,
+        "availability": "No fully contained retained spans; not evidence of zero work."
+      },
+      "input_capture_spans": {
+        "spans": 0,
+        "availability": "No fully contained retained spans; not evidence of zero work."
+      },
+      "upload_owners": [],
+      "unattributed_libc_samples": 202
+    },
+    "initial": {
+      "run": "20261122T185953.297845Z-performance",
+      "source": {
+        "revision": "e1a7a7e4b90a5b51fe38cea14d173994abb12b20",
+        "tracked_dirty": false,
+        "tracked_diff_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        "untracked_content_unattested": false
+      },
+      "host_sha256": "04e8dd1be23f158fe1d399b53d6f80dcb07bfed44e6aa10b1784bb618b765e09",
+      "display_intervals": 22,
+      "display_interval_ns": [
+        76869361785714,
+        76881442672262
+      ],
+      "traced_display_fps": 1.8210584059861168,
+      "normal": {
+        "frames": 59,
+        "seconds": 29.305845755,
+        "fps": 2.0132502058888284,
+        "telemetry_samples": 68,
+        "memory_clock_mhz_median": 96.0,
+        "memory_busy_percent_median": 3.0,
+        "vram_used_bytes_median": null,
+        "gtt_used_bytes_median": null
+      },
+      "preparation_user_samples": 783,
+      "preparation_nominal_cpu_ms_per_display": 178.8487894015532,
+      "capture_only_footprint_wall_ms_per_display": null,
+      "counter_coverage": {
+        "stage": {
+          "first_ns": 76869440878641,
+          "last_ns": 76881083899992,
+          "fraction_of_display_window": 0.9637555410142902
+        },
+        "resident_heap": {
+          "first_ns": 76869457405918,
+          "last_ns": 76881280281670,
+          "fraction_of_display_window": 0.9786430577776832
+        }
+      },
+      "stage_deltas": {
+        "material_builds": 9101,
+        "native_material_expanded_rows": 85991,
+        "directory_upload_bytes": 21591888,
+        "directory_row_upload_bytes": 19456720,
+        "directory_row_lent_bytes": 2909525072,
+        "material_evictions": 5665,
+        "material_evicted_storage_live_bytes": 352321536,
+        "native_binding_product_builds": 8956,
+        "native_binding_product_layout_checks": 14842,
+        "native_binding_product_compositions": 18385,
+        "native_binding_product_fallbacks": 3804,
+        "native_binding_product_refusals": 0,
+        "typed_layout_builds": 31092,
+        "typed_layout_qualifications": 21308,
+        "typed_layout_lends": 881,
+        "typed_layout_qualified_rows": 98333,
+        "graphics_layout_builds": null,
+        "graphics_layout_lends": null,
+        "graphics_layout_evictions": null,
+        "graphics_layout_refusals": null
+      },
+      "end_gauges": {
+        "material_entries": 34377,
+        "material_cache_private_bytes": 199296768,
+        "material_cache_shared_bytes": 39150730,
+        "material_cache_index_bytes": 29981024,
+        "material_cache_storage_bytes": 56623104,
+        "graphics_layout_retained_bytes": null,
+        "directory_row_payload_bytes": 8126304,
+        "directory_row_bound_bytes": 8339136,
+        "native_binding_product_retained_host_bytes": 7262956
+      },
+      "heap_deltas": {
+        "generic_rows": 85432,
+        "generic_arrays": 14085,
+        "ordinal_publications": 120213,
+        "ordinal_lends": 1770182,
+        "binding_array_rows_built": 73978,
+        "binding_array_rows_lent": 1715559,
+        "heap_bind_lends": 14275
+      },
+      "draw_windows": {
+        "events": 19938,
+        "sums": {
+          "admitted": 53662,
+          "recorded": 53662,
+          "ready_recorded": 31754,
+          "capacity_waits": 6,
+          "cut_waits": 21902,
+          "unrecorded": 0,
+          "conditionals": 0,
+          "conditional_failures": 0
+        },
+        "peak_inflight": 32
+      },
+      "ordered_material": {
+        "events": 9213,
+        "counts": {
+          "ordered_slots": 627228416,
+          "deferred_slots": 183597358,
+          "omitted_slots": 627195932,
+          "omitted_deferred_slots": 183564874,
+          "full_materials": 0,
+          "resolved_materials": 12091,
+          "reused_materials": 7815
+        },
+        "consumed_rows": 32484,
+        "selected_deferred_rows": 32484
+      },
+      "word_projection": {
+        "events": 0,
+        "availability": "No retained events; not evidence of zero work."
+      },
+      "word_projection_spans": {
+        "spans": 0,
+        "availability": "No fully contained retained spans; not evidence of zero work."
+      },
+      "input_capture_spans": {
+        "spans": 0,
+        "availability": "No fully contained retained spans; not evidence of zero work."
+      },
+      "upload_owners": [],
+      "unattributed_libc_samples": 130
+    },
+    "capacity": {
+      "run": "20261122T204516.603112Z-performance",
+      "source": {
+        "revision": "1a8e0eb47ed79e475e9d1d50a07c7ae6953c054e",
+        "tracked_dirty": false,
+        "tracked_diff_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        "untracked_content_unattested": false
+      },
+      "host_sha256": "e0f28e42091545119959e5a77eb18c242f9ccdb34309bdf9314590c736348358",
+      "display_intervals": 22,
+      "display_interval_ns": [
+        83192037356919,
+        83203657029524
+      ],
+      "traced_display_fps": 1.8933407805770102,
+      "normal": {
+        "frames": 64,
+        "seconds": 29.398136786,
+        "fps": 2.177008715412132,
+        "telemetry_samples": 68,
+        "memory_clock_mhz_median": 96.0,
+        "memory_busy_percent_median": 3.0,
+        "vram_used_bytes_median": 14344871936.0,
+        "gtt_used_bytes_median": 965632000.0
+      },
+      "preparation_user_samples": 835,
+      "preparation_nominal_cpu_ms_per_display": 190.7263590680676,
+      "capture_only_footprint_wall_ms_per_display": 64.20765,
+      "counter_coverage": {
+        "stage": {
+          "first_ns": 83192195886278,
+          "last_ns": 83203259956673,
+          "fraction_of_display_window": 0.9521843490012858
+        },
+        "resident_heap": {
+          "first_ns": 83192053720995,
+          "last_ns": 83203269749845,
+          "fraction_of_display_window": 0.9652620371742393
+        }
+      },
+      "stage_deltas": {
+        "material_builds": 9088,
+        "native_material_expanded_rows": 85540,
+        "directory_upload_bytes": 22181040,
+        "directory_row_upload_bytes": 20061824,
+        "directory_row_lent_bytes": 3011129936,
+        "material_evictions": 0,
+        "material_evicted_storage_live_bytes": 356515840,
+        "native_binding_product_builds": 8920,
+        "native_binding_product_layout_checks": 1526,
+        "native_binding_product_compositions": 10823,
+        "native_binding_product_fallbacks": 122,
+        "native_binding_product_refusals": 0,
+        "typed_layout_builds": 3331,
+        "typed_layout_qualifications": 1577,
+        "typed_layout_lends": 20413,
+        "typed_layout_qualified_rows": 12672,
+        "graphics_layout_builds": 1609,
+        "graphics_layout_lends": 51814,
+        "graphics_layout_evictions": 584,
+        "graphics_layout_refusals": 0
+      },
+      "end_gauges": {
+        "material_entries": 72499,
+        "material_cache_private_bytes": 401694588,
+        "material_cache_shared_bytes": 71822432,
+        "material_cache_index_bytes": 54311168,
+        "material_cache_storage_bytes": 97517568,
+        "graphics_layout_retained_bytes": 65667168,
+        "directory_row_payload_bytes": 64986320,
+        "directory_row_bound_bytes": 66886144,
+        "native_binding_product_retained_host_bytes": 13932524
+      },
+      "heap_deltas": {
+        "generic_rows": 84761,
+        "generic_arrays": 14092,
+        "ordinal_publications": 118907,
+        "ordinal_lends": 1721420,
+        "binding_array_rows_built": 73302,
+        "binding_array_rows_lent": 1667077,
+        "heap_bind_lends": 13828
+      },
+      "draw_windows": {
+        "events": 109,
+        "sums": {
+          "admitted": 54022,
+          "recorded": 54022,
+          "ready_recorded": 51944,
+          "capacity_waits": 0,
+          "cut_waits": 2078,
+          "unrecorded": 0,
+          "conditionals": 19824,
+          "conditional_failures": 0
+        },
+        "peak_inflight": 50
+      },
+      "ordered_material": {
+        "events": 9227,
+        "counts": {
+          "ordered_slots": 654709215,
+          "deferred_slots": 191076846,
+          "omitted_slots": 654676347,
+          "omitted_deferred_slots": 191043978,
+          "full_materials": 0,
+          "resolved_materials": 12255,
+          "reused_materials": 7885
+        },
+        "consumed_rows": 32868,
+        "selected_deferred_rows": 32868
+      },
+      "word_projection": {
+        "events": 0,
+        "availability": "No retained events; not evidence of zero work."
+      },
+      "word_projection_spans": {
+        "spans": 0,
+        "availability": "No fully contained retained spans; not evidence of zero work."
+      },
+      "input_capture_spans": {
+        "spans": 0,
+        "availability": "No fully contained retained spans; not evidence of zero work."
+      },
+      "upload_owners": [
+        {
+          "shader_data": true,
+          "events": 573,
+          "interval_ns": [
+            83192038592143,
+            83203287355416
+          ],
+          "coverage": 0.9680791925376283,
+          "end": {
+            "requests": 1357568,
+            "requested_bytes": 3587190596,
+            "created_pages": 1212,
+            "recycled_pages": 3401,
+            "current_resets": 2,
+            "retired_evictions": 0,
+            "current_bytes": 10420224,
+            "current_used": 6434352,
+            "retired_bytes": 228982784,
+            "retired_pages": 1199,
+            "retired_limit": 268435456
+          },
+          "delta": {
+            "requests": 146432,
+            "requested_bytes": 398198296,
+            "created_pages": 129,
+            "recycled_pages": 395,
+            "current_resets": 0,
+            "retired_evictions": 0,
+            "current_bytes": 0,
+            "current_used": -536752,
+            "retired_bytes": 11403264,
+            "retired_pages": 129,
+            "retired_limit": 0
+          }
+        },
+        {
+          "shader_data": false,
+          "events": 167,
+          "interval_ns": [
+            83192051191706,
+            83203640312423
+          ],
+          "coverage": 0.9973706756602717,
+          "end": {
+            "requests": 564480,
+            "requested_bytes": 9840105973,
+            "created_pages": 29,
+            "recycled_pages": 382,
+            "current_resets": 6240,
+            "retired_evictions": 9,
+            "current_bytes": 1048576,
+            "current_used": 682040,
+            "retired_bytes": 212506432,
+            "retired_pages": 18,
+            "retired_limit": 268435456
+          },
+          "delta": {
+            "requests": 42496,
+            "requested_bytes": 45052190,
+            "created_pages": 0,
+            "recycled_pages": 32,
+            "current_resets": 468,
+            "retired_evictions": 0,
+            "current_bytes": 0,
+            "current_used": -340936,
+            "retired_bytes": 0,
+            "retired_pages": 0,
+            "retired_limit": 0
+          }
+        },
+        {
+          "shader_data": true,
+          "events": 77,
+          "interval_ns": [
+            83192235674492,
+            83203561687926
+          ],
+          "coverage": 0.9747274143616028,
+          "end": {
+            "requests": 177152,
+            "requested_bytes": 47104328,
+            "created_pages": 2,
+            "recycled_pages": 0,
+            "current_resets": 3794,
+            "retired_evictions": 0,
+            "current_bytes": 1048576,
+            "current_used": 90248,
+            "retired_bytes": 1048576,
+            "retired_pages": 1,
+            "retired_limit": 268435456
+          },
+          "delta": {
+            "requests": 19456,
+            "requested_bytes": 5362136,
+            "created_pages": 0,
+            "recycled_pages": 0,
+            "current_resets": 68,
+            "retired_evictions": 0,
+            "current_bytes": 0,
+            "current_used": -56576,
+            "retired_bytes": 0,
+            "retired_pages": 0,
+            "retired_limit": 0
+          }
+        }
+      ],
+      "unattributed_libc_samples": 130
+    },
+    "selected": {
+      "run": "20261122T213715.861547Z-performance",
+      "source": {
+        "revision": "3e8f70f49dd9a8ff0404c8a29a8142186085863f",
+        "tracked_dirty": false,
+        "tracked_diff_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        "untracked_content_unattested": false
+      },
+      "host_sha256": "69d2139c4908a6e37bfbf90657c79ad2efa1232df01c1b83910802a773b85f54",
+      "display_intervals": 22,
+      "display_interval_ns": [
+        86306441244507,
+        86322157596825
+      ],
+      "traced_display_fps": 1.3998159086064337,
+      "normal": {
+        "frames": 43,
+        "seconds": 29.5011969,
+        "fps": 1.45756798091131,
+        "telemetry_samples": 68,
+        "memory_clock_mhz_median": 96.0,
+        "memory_busy_percent_median": 3.0,
+        "vram_used_bytes_median": 16716906496.0,
+        "gtt_used_bytes_median": 5537458176.0
+      },
+      "preparation_user_samples": 797,
+      "preparation_nominal_cpu_ms_per_display": 182.04659661946096,
+      "capture_only_footprint_wall_ms_per_display": 54.318209045454545,
+      "counter_coverage": {
+        "stage": {
+          "first_ns": 86306703302108,
+          "last_ns": 86321631917566,
+          "fraction_of_display_window": 0.9498778823443782
+        },
+        "resident_heap": {
+          "first_ns": 86306723937017,
+          "last_ns": 86321671603289,
+          "fraction_of_display_window": 0.9510900474584283
+        }
+      },
+      "stage_deltas": {
+        "material_builds": 8968,
+        "native_material_expanded_rows": 84485,
+        "directory_upload_bytes": 19449072,
+        "directory_row_upload_bytes": 17353072,
+        "directory_row_lent_bytes": 2446834512,
+        "material_evictions": 0,
+        "material_evicted_storage_live_bytes": 234881024,
+        "native_binding_product_builds": 10032,
+        "native_binding_product_layout_checks": 1442,
+        "native_binding_product_compositions": 11606,
+        "native_binding_product_fallbacks": 62,
+        "native_binding_product_refusals": 0,
+        "typed_layout_builds": 3281,
+        "typed_layout_qualifications": 1557,
+        "typed_layout_lends": 10111,
+        "typed_layout_qualified_rows": 12504,
+        "graphics_layout_builds": 1586,
+        "graphics_layout_lends": 51329,
+        "graphics_layout_evictions": 374,
+        "graphics_layout_refusals": 0
+      },
+      "end_gauges": {
+        "material_entries": 56195,
+        "material_cache_private_bytes": 312137280,
+        "material_cache_shared_bytes": 57100494,
+        "material_cache_index_bytes": 30927552,
+        "material_cache_storage_bytes": 74252288,
+        "graphics_layout_retained_bytes": 53592864,
+        "directory_row_payload_bytes": 63962816,
+        "directory_row_bound_bytes": 66959696,
+        "native_binding_product_retained_host_bytes": 11184488
+      },
+      "heap_deltas": {
+        "generic_rows": 2133171,
+        "generic_arrays": 16383,
+        "ordinal_publications": 1011144,
+        "ordinal_lends": 2872973,
+        "binding_array_rows_built": 65571,
+        "binding_array_rows_lent": 1667916,
+        "heap_bind_lends": 12551
+      },
+      "draw_windows": {
+        "events": 110,
+        "sums": {
+          "admitted": 53698,
+          "recorded": 53698,
+          "ready_recorded": 51621,
+          "capacity_waits": 0,
+          "cut_waits": 2077,
+          "unrecorded": 0,
+          "conditionals": 19922,
+          "conditional_failures": 0
+        },
+        "peak_inflight": 98
+      },
+      "ordered_material": {
+        "events": 12241,
+        "counts": {
+          "ordered_slots": 678818502,
+          "deferred_slots": 213899046,
+          "omitted_slots": 676535153,
+          "omitted_deferred_slots": 213150391,
+          "full_materials": 51,
+          "resolved_materials": 15088,
+          "reused_materials": 9569
+        },
+        "consumed_rows": 2283349,
+        "selected_deferred_rows": 748655
+      },
+      "word_projection": {
+        "events": 0,
+        "availability": "No retained events; not evidence of zero work."
+      },
+      "word_projection_spans": {
+        "spans": 0,
+        "availability": "No fully contained retained spans; not evidence of zero work."
+      },
+      "input_capture_spans": {
+        "spans": 0,
+        "availability": "No fully contained retained spans; not evidence of zero work."
+      },
+      "upload_owners": [
+        {
+          "shader_data": true,
+          "events": 570,
+          "interval_ns": [
+            86306601103449,
+            86321669752089
+          ],
+          "coverage": 0.958787913066941,
+          "end": {
+            "requests": 1071360,
+            "requested_bytes": 2808415868,
+            "created_pages": 960,
+            "recycled_pages": 2634,
+            "current_resets": 0,
+            "retired_evictions": 0,
+            "current_bytes": 10420224,
+            "current_used": 4486208,
+            "retired_bytes": 203620352,
+            "retired_pages": 947,
+            "retired_limit": 268435456
+          },
+          "delta": {
+            "requests": 145664,
+            "requested_bytes": 391360456,
+            "created_pages": 139,
+            "recycled_pages": 377,
+            "current_resets": 0,
+            "retired_evictions": 0,
+            "current_bytes": 1048576,
+            "current_used": 225504,
+            "retired_bytes": 21823488,
+            "retired_pages": 138,
+            "retired_limit": 0
+          }
+        },
+        {
+          "shader_data": false,
+          "events": 154,
+          "interval_ns": [
+            86306605477016,
+            86322134994363
+          ],
+          "coverage": 0.9881120652413717,
+          "end": {
+            "requests": 431872,
+            "requested_bytes": 9191039309,
+            "created_pages": 20,
+            "recycled_pages": 353,
+            "current_resets": 3002,
+            "retired_evictions": 9,
+            "current_bytes": 1048576,
+            "current_used": 491520,
+            "retired_bytes": 167390080,
+            "retired_pages": 9,
+            "retired_limit": 268435456
+          },
+          "delta": {
+            "requests": 39168,
+            "requested_bytes": 36721800,
+            "created_pages": 0,
+            "recycled_pages": 26,
+            "current_resets": 94,
+            "retired_evictions": 0,
+            "current_bytes": 0,
+            "current_used": 182784,
+            "retired_bytes": 0,
+            "retired_pages": 0,
+            "retired_limit": 0
+          }
+        },
+        {
+          "shader_data": true,
+          "events": 77,
+          "interval_ns": [
+            86306752298689,
+            86322068180780
+          ],
+          "coverage": 0.9745188820600986,
+          "end": {
+            "requests": 139520,
+            "requested_bytes": 36697608,
+            "created_pages": 2,
+            "recycled_pages": 1,
+            "current_resets": 3069,
+            "retired_evictions": 0,
+            "current_bytes": 1048576,
+            "current_used": 291720,
+            "retired_bytes": 1048576,
+            "retired_pages": 1,
+            "retired_limit": 268435456
+          },
+          "delta": {
+            "requests": 19456,
+            "requested_bytes": 5374400,
+            "created_pages": 0,
+            "recycled_pages": 0,
+            "current_resets": 35,
+            "retired_evictions": 0,
+            "current_bytes": 0,
+            "current_used": 139776,
+            "retired_bytes": 0,
+            "retired_pages": 0,
+            "retired_limit": 0
+          }
+        }
+      ],
+      "unattributed_libc_samples": 134
+    },
+    "corrected": {
+      "run": "20261122T220018.658538Z-performance",
+      "source": {
+        "revision": "fbec3da25951eac29f77e58d15df35f57862807f",
+        "tracked_dirty": false,
+        "tracked_diff_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        "untracked_content_unattested": false
+      },
+      "host_sha256": "632029273714c3baccfb19e8f8c46835d25014b46e38c129a09dd9d85eff752e",
+      "display_intervals": 22,
+      "display_interval_ns": [
+        87695536979782,
+        87706213693595
+      ],
+      "traced_display_fps": 2.060559118219759,
+      "normal": {
+        "frames": 67,
+        "seconds": 29.214044087,
+        "fps": 2.29341750154387,
+        "telemetry_samples": 68,
+        "memory_clock_mhz_median": 456.0,
+        "memory_busy_percent_median": 3.0,
+        "vram_used_bytes_median": 14340446208.0,
+        "gtt_used_bytes_median": 926474240.0
+      },
+      "preparation_user_samples": 842,
+      "preparation_nominal_cpu_ms_per_display": 192.3252626770215,
+      "capture_only_footprint_wall_ms_per_display": 61.417071,
+      "counter_coverage": {
+        "stage": {
+          "first_ns": 87695842055412,
+          "last_ns": 87706042290501,
+          "fraction_of_display_window": 0.9553721554829129
+        },
+        "resident_heap": {
+          "first_ns": 87695917173613,
+          "last_ns": 87706048168467,
+          "fraction_of_display_window": 0.9488869919566889
+        }
+      },
+      "stage_deltas": {
+        "material_builds": 9050,
+        "native_material_expanded_rows": 85351,
+        "directory_upload_bytes": 23446560,
+        "directory_row_upload_bytes": 21325408,
+        "directory_row_lent_bytes": 3032432992,
+        "material_evictions": 16551,
+        "material_evicted_storage_live_bytes": 444596224,
+        "native_binding_product_builds": 10149,
+        "native_binding_product_layout_checks": 1514,
+        "native_binding_product_compositions": 11409,
+        "native_binding_product_fallbacks": 50,
+        "native_binding_product_refusals": 0,
+        "typed_layout_builds": 3461,
+        "typed_layout_qualifications": 1687,
+        "typed_layout_lends": 9772,
+        "typed_layout_qualified_rows": 13735,
+        "graphics_layout_builds": 1755,
+        "graphics_layout_lends": 51157,
+        "graphics_layout_evictions": 687,
+        "graphics_layout_refusals": 205
+      },
+      "end_gauges": {
+        "material_entries": 59499,
+        "material_cache_private_bytes": 408599952,
+        "material_cache_shared_bytes": 74520333,
+        "material_cache_index_bytes": 53750560,
+        "material_cache_storage_bytes": 103809024,
+        "graphics_layout_retained_bytes": 67108864,
+        "directory_row_payload_bytes": 65032352,
+        "directory_row_bound_bytes": 66825184,
+        "native_binding_product_retained_host_bytes": 14541056
+      },
+      "heap_deltas": {
+        "generic_rows": 97627,
+        "generic_arrays": 16124,
+        "ordinal_publications": 124534,
+        "ordinal_lends": 1930708,
+        "binding_array_rows_built": 78539,
+        "binding_array_rows_lent": 1861793,
+        "heap_bind_lends": 12246
+      },
+      "draw_windows": {
+        "events": 99,
+        "sums": {
+          "admitted": 53308,
+          "recorded": 53308,
+          "ready_recorded": 51247,
+          "capacity_waits": 2,
+          "cut_waits": 2059,
+          "unrecorded": 0,
+          "conditionals": 19845,
+          "conditional_failures": 0
+        },
+        "peak_inflight": 128
+      },
+      "ordered_material": {
+        "events": 12291,
+        "counts": {
+          "ordered_slots": 838309412,
+          "deferred_slots": 247919034,
+          "omitted_slots": 838268030,
+          "omitted_deferred_slots": 247877652,
+          "full_materials": 0,
+          "resolved_materials": 15123,
+          "reused_materials": 9642
+        },
+        "consumed_rows": 41382,
+        "selected_deferred_rows": 41382
+      },
+      "word_projection": {
+        "events": 12291,
+        "sums": {
+          "cpu_attempts": 13588,
+          "cpu_completed": 13588,
+          "fragments": 81096,
+          "bytes": 324384
+        },
+        "exhausted_events": 0
+      },
+      "word_projection_spans": {
+        "spans": 42341,
+        "aggregate_wall_ns": 249981568,
+        "aggregate_wall_ms_per_display": 11.362798545454545,
+        "unpaired_ends": 0,
+        "unpaired_begins": 0
+      },
+      "input_capture_spans": {
+        "spans": 0,
+        "availability": "No fully contained retained spans; not evidence of zero work."
+      },
+      "upload_owners": [
+        {
+          "shader_data": false,
+          "events": 153,
+          "interval_ns": [
+            87695656749450,
+            87706195139744
+          ],
+          "coverage": 0.9870443732572867,
+          "end": {
+            "requests": 515840,
+            "requested_bytes": 9114525913,
+            "created_pages": 19,
+            "recycled_pages": 331,
+            "current_resets": 3140,
+            "retired_evictions": 9,
+            "current_bytes": 1048576,
+            "current_used": 505976,
+            "retired_bytes": 165311360,
+            "retired_pages": 8,
+            "retired_limit": 268435456
+          },
+          "delta": {
+            "requests": 38912,
+            "requested_bytes": 36692476,
+            "created_pages": 0,
+            "recycled_pages": 25,
+            "current_resets": 116,
+            "retired_evictions": 0,
+            "current_bytes": 0,
+            "current_used": 346484,
+            "retired_bytes": 0,
+            "retired_pages": 0,
+            "retired_limit": 0
+          }
+        },
+        {
+          "shader_data": true,
+          "events": 567,
+          "interval_ns": [
+            87695695934685,
+            87706057554484
+          ],
+          "coverage": 0.9704877343798107,
+          "end": {
+            "requests": 1408768,
+            "requested_bytes": 3714322588,
+            "created_pages": 1260,
+            "recycled_pages": 3534,
+            "current_resets": 5,
+            "retired_evictions": 0,
+            "current_bytes": 10420224,
+            "current_used": 6019792,
+            "retired_bytes": 229179392,
+            "retired_pages": 1247,
+            "retired_limit": 268435456
+          },
+          "delta": {
+            "requests": 144896,
+            "requested_bytes": 392583880,
+            "created_pages": 125,
+            "recycled_pages": 394,
+            "current_resets": 1,
+            "retired_evictions": 0,
+            "current_bytes": 0,
+            "current_used": 692944,
+            "retired_bytes": 9175040,
+            "retired_pages": 125,
+            "retired_limit": 0
+          }
+        },
+        {
+          "shader_data": true,
+          "events": 77,
+          "interval_ns": [
+            87695856745568,
+            87706128719101
+          ],
+          "coverage": 0.9620913057061447,
+          "end": {
+            "requests": 185856,
+            "requested_bytes": 49540392,
+            "created_pages": 2,
+            "recycled_pages": 4,
+            "current_resets": 3073,
+            "retired_evictions": 0,
+            "current_bytes": 1048576,
+            "current_used": 307848,
+            "retired_bytes": 1048576,
+            "retired_pages": 1,
+            "retired_limit": 268435456
+          },
+          "delta": {
+            "requests": 19456,
+            "requested_bytes": 5359408,
+            "created_pages": 0,
+            "recycled_pages": 0,
+            "current_resets": 27,
+            "retired_evictions": 0,
+            "current_bytes": 0,
+            "current_used": 193064,
+            "retired_bytes": 0,
+            "retired_pages": 0,
+            "retired_limit": 0
+          }
+        }
+      ],
+      "unattributed_libc_samples": 120
+    }
+  },
+  "final_mechanism_receipt": {
+    "original_capture_proof": {
+      "events": 12291,
+      "cpu_attempts": 13588,
+      "cpu_completed": 13588,
+      "fragments": 81096,
+      "bytes": 324384,
+      "exhausted_events": 0
+    },
+    "projection_span_work": {
+      "spans": 42341,
+      "aggregate_wall_ns": 249981568,
+      "aggregate_wall_ms_per_display": 11.362798545454545,
+      "unpaired_ends": 0,
+      "unpaired_begins": 0
+    },
+    "full_materials": 0,
+    "ordinary_selected_consumed_rows": 4719,
+    "gpu_accepted_selected_consumed_rows": 36663,
+    "total_consumed_rows": 41382,
+    "material_partition_source": "full-selection-owner-private.json, produced by the host issue owner; totals independently agree with the original ordered-material events.",
+    "input_lifetime": "The actual CPU capture loan projects only its operation after that seed enters the ordered word plane. The guard ends before material/native work; OperationInput moves the same original Source/offset fragments through later consumers. Ordered source replacement invalidates prior fragments.",
+    "image_lifetime": "ready_view remains an allocation-free loan. Preventing unintended full-catalogue resolution avoids warming and retaining unused native image views in their original texture owners.",
+    "image_attribution_limit": "The corrected batch removes the full-expansion class and recovers residency. Saved captures do not assign every recovered byte to an individual image/material."
+  },
+  "remaining_pressure": {
+    "material_metadata_charge_bytes": 536870845,
+    "material_metadata_limit_bytes": 536870912,
+    "material_evictions": 16551,
+    "graphics_layout_retained_bytes": 67108864,
+    "graphics_layout_refusals": 205,
+    "native_binding_product_refusals": 0,
+    "interpretation": "Retention pressure is real, but current data do not distinguish recurring useful owners from changed inputs for every eviction. No further budget increase or source change was made."
+  },
+  "limits": [
+    "Counters use first/last cumulative snapshots inside the exact completion interval; coverage is explicit. Missing earlier telemetry is unavailable, not zero.",
+    "Nominal 199 Hz CPU sampling estimates user CPU work, not serial latency. Sparse saved chains leave libc samples unattributed.",
+    "Material footprint inventories are capture-only; their wall duration is not normal-path work and cannot be subtracted mechanically from sampled CPU.",
+    "Referenced native image storage is not included in material metadata charges. Directory row loans are not uploads. Cumulative evicted backing is churn, not live VRAM.",
+    "Transfer-upload arena counters include seeds and other uploads. Exact nvn_input_bytes and input-capture-duration events were absent from whole capture.",
+    "Memory clock and activity are different from capacity occupancy. Final median memory busy remains 3%; the 60 FPS target is not achieved."
+  ],
+  "validation": {
+    "completed_exit": 0,
+    "scene": "Integrating owner accepted the saved final forest image as recognisable without gross corruption.",
+    "analysis_only": "No independent build, test or additional run was performed for this receipt."
+  }
+}

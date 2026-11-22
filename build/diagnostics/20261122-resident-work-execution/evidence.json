@@ -1,26 +1,28 @@
 {
-  "status": "Capacity and resident-work batch completed the bounded forest run. The 60 FPS and sustained-memory-activity targets remain unmet.",
-  "validated_source": "1a8e0eb47ed79e475e9d1d50a07c7ae6953c054e",
-  "capture": "20261122T204516.603112Z-performance",
+  "status": "The complete capacity, resident-work and retained selected-input batch built and completed the bounded forest run with a recognisable scene. The full-catalogue memory regression is corrected. The 60 FPS and sustained useful memory-activity targets remain unmet.",
+  "validated_source": "fbec3da25951eac29f77e58d15df35f57862807f",
+  "capture": "20261122T220018.658538Z-performance",
   "build": {
     "status": "passed",
-    "seconds": 56.73405975601054,
+    "seconds": 57.051144303011824,
     "jobs": 12,
     "process_exit": 0,
-    "compiler_id": "b6ebf490a70ddc4e5b0aeae961f5dabf3db1c82a83b932243b3695a2e88f273b"
+    "compiler_id": "b6ebf490a70ddc4e5b0aeae961f5dabf3db1c82a83b932243b3695a2e88f273b",
+    "host_sha256": "632029273714c3baccfb19e8f8c46835d25014b46e38c129a09dd9d85eff752e"
   },
   "scene": {
     "observer": "integrating agent",
-    "source_revision": "1a8e0eb47ed79e475e9d1d50a07c7ae6953c054e",
-    "image": "window-143.png",
-    "image_sha256": "ff1875acbaba7b59aaf8ae0c886b8011aadc1094ae199fc3a634dfd6d9789a8f",
+    "source_revision": "fbec3da25951eac29f77e58d15df35f57862807f",
+    "image": "window-201.png",
+    "image_sha256": "0aa636970520c915553d254a846285bcc7dc301c9bc6bb8c57fb8a35634515b1",
     "scene": "Kokiri Forest",
-    "assessment": "Recognisable Link and NPC, forest foliage, terrain, buildings, fairy, HUD and map. No gross image corruption in this checkpoint.",
+    "assessment": "Recognisable Link and NPC, forest foliage, terrain, buildings, fairies, HUD and map. No gross image corruption in this checkpoint.",
     "limits": "One downscaled existing game-window image. No FPS, audio, responsiveness, physical scanout or full visual equivalence claim."
   },
   "normal_measurement_scope": "Original genuine guest-present completion counters in each run input-complete +77..107 second window, before causal tracing. Telemetry uses those actual completion endpoints. Memory activity is an activity counter, not measured fraction of peak bandwidth. No scanout, movement or audio claim.",
   "normal_runs": [
     {
+      "label": "Earlier baseline",
       "capture": "20261122T172922.179452Z-performance",
       "source": "fbfd96774c98b8e05df481eaf0de70f22d6a7b5d",
       "host_sha256": "0df5f035b9e0511337c5181a29b19df491a67c4de30942cfdfe372658cb3fd40",
@@ -35,6 +37,8 @@
       },
       "telemetry": {
         "samples": 68,
+        "memory_capacity_bytes": null,
+        "samples_with_errors": 0,
         "performance_levels": [
           "auto"
         ],
@@ -71,13 +75,17 @@
           "median": 26.0,
           "max": 106.0
         },
-        "memory_capacity_bytes": null,
         "vram_used_bytes": null,
         "gtt_used_bytes": null,
-        "samples_with_errors": 0
+        "sample_read_duration_ns": {
+          "min": 1579122,
+          "median": 4319205.0,
+          "max": 12567396
+        }
       }
     },
     {
+      "label": "Initial resident-work pass",
       "capture": "20261122T185953.297845Z-performance",
       "source": "e1a7a7e4b90a5b51fe38cea14d173994abb12b20",
       "host_sha256": "04e8dd1be23f158fe1d399b53d6f80dcb07bfed44e6aa10b1784bb618b765e09",
@@ -92,6 +100,8 @@
       },
       "telemetry": {
         "samples": 68,
+        "memory_capacity_bytes": null,
+        "samples_with_errors": 0,
         "performance_levels": [
           "auto"
         ],
@@ -128,13 +138,17 @@
           "median": 20.0,
           "max": 67.0
         },
-        "memory_capacity_bytes": null,
         "vram_used_bytes": null,
         "gtt_used_bytes": null,
-        "samples_with_errors": 0
+        "sample_read_duration_ns": {
+          "min": 1655778,
+          "median": 3082225.0,
+          "max": 6894498
+        }
       }
     },
     {
+      "label": "Capacity and predicate pass",
       "capture": "20261122T204516.603112Z-performance",
       "source": "1a8e0eb47ed79e475e9d1d50a07c7ae6953c054e",
       "host_sha256": "e0f28e42091545119959e5a77eb18c242f9ccdb34309bdf9314590c736348358",
@@ -149,6 +163,12 @@
       },
       "telemetry": {
         "samples": 68,
+        "memory_capacity_bytes": {
+          "vram": 17095983104,
+          "visible_vram": 17095983104,
+          "gtt": 16781811712
+        },
+        "samples_with_errors": 0,
         "performance_levels": [
           "auto"
         ],
@@ -185,11 +205,6 @@
           "median": 22.5,
           "max": 114.0
         },
-        "memory_capacity_bytes": {
-          "vram": 17095983104,
-          "visible_vram": 17095983104,
-          "gtt": 16781811712
-        },
         "vram_used_bytes": {
           "min": 14293180416,
           "median": 14344871936.0,
@@ -200,37 +215,207 @@
           "median": 965632000.0,
           "max": 978223104
         },
-        "samples_with_errors": 0
+        "sample_read_duration_ns": {
+          "min": 1775071,
+          "median": 3748678.0,
+          "max": 8579488
+        }
+      }
+    },
+    {
+      "label": "Initial selected-input pass with lost projection",
+      "capture": "20261122T213715.861547Z-performance",
+      "source": "3e8f70f49dd9a8ff0404c8a29a8142186085863f",
+      "host_sha256": "69d2139c4908a6e37bfbf90657c79ad2efa1232df01c1b83910802a773b85f54",
+      "completed_displays": 43,
+      "seconds": 29.5011969,
+      "fps": 1.45756798091131,
+      "completion_endpoints": {
+        "first_sequence": 3380,
+        "first_elapsed_ns": 133435389408,
+        "last_sequence": 3423,
+        "last_elapsed_ns": 162936586308
+      },
+      "telemetry": {
+        "samples": 68,
+        "memory_capacity_bytes": {
+          "vram": 17095983104,
+          "visible_vram": 17095983104,
+          "gtt": 16781811712
+        },
+        "samples_with_errors": 0,
+        "performance_levels": [
+          "auto"
+        ],
+        "power_caps_w": [
+          272.0
+        ],
+        "memory_clock_mhz": {
+          "min": 96.0,
+          "median": 96.0,
+          "max": 875.0
+        },
+        "graphics_clock_mhz": {
+          "min": 0.0,
+          "median": 1866.5,
+          "max": 3258.0
+        },
+        "memory_busy_percent": {
+          "min": 0,
+          "median": 3.0,
+          "max": 8
+        },
+        "gpu_busy_percent": {
+          "min": 9,
+          "median": 44.0,
+          "max": 75
+        },
+        "average_umc_percent": {
+          "min": 0,
+          "median": 1.0,
+          "max": 15
+        },
+        "power_w": {
+          "min": 10.0,
+          "median": 23.5,
+          "max": 118.0
+        },
+        "vram_used_bytes": {
+          "min": 16696086528,
+          "median": 16716906496.0,
+          "max": 16735625216
+        },
+        "gtt_used_bytes": {
+          "min": 4454019072,
+          "median": 5537458176.0,
+          "max": 6076141568
+        },
+        "sample_read_duration_ns": {
+          "min": 1808579,
+          "median": 4241830.0,
+          "max": 15161131
+        }
+      }
+    },
+    {
+      "label": "Corrected complete batch",
+      "capture": "20261122T220018.658538Z-performance",
+      "source": "fbec3da25951eac29f77e58d15df35f57862807f",
+      "host_sha256": "632029273714c3baccfb19e8f8c46835d25014b46e38c129a09dd9d85eff752e",
+      "completed_displays": 67,
+      "seconds": 29.214044087,
+      "fps": 2.29341750154387,
+      "completion_endpoints": {
+        "first_sequence": 3359,
+        "first_elapsed_ns": 134827191994,
+        "last_sequence": 3426,
+        "last_elapsed_ns": 164041236081
+      },
+      "telemetry": {
+        "samples": 68,
+        "memory_capacity_bytes": {
+          "vram": 17095983104,
+          "visible_vram": 17095983104,
+          "gtt": 16781811712
+        },
+        "samples_with_errors": 0,
+        "performance_levels": [
+          "auto"
+        ],
+        "power_caps_w": [
+          272.0
+        ],
+        "memory_clock_mhz": {
+          "min": 96.0,
+          "median": 456.0,
+          "max": 1258.0
+        },
+        "graphics_clock_mhz": {
+          "min": 41.0,
+          "median": 1879.0,
+          "max": 3247.0
+        },
+        "memory_busy_percent": {
+          "min": 0,
+          "median": 3.0,
+          "max": 6
+        },
+        "gpu_busy_percent": {
+          "min": 14,
+          "median": 49.0,
+          "max": 75
+        },
+        "average_umc_percent": {
+          "min": 0,
+          "median": 0.0,
+          "max": 24
+        },
+        "power_w": {
+          "min": 13.0,
+          "median": 26.5,
+          "max": 116.0
+        },
+        "vram_used_bytes": {
+          "min": 14178267136,
+          "median": 14340446208.0,
+          "max": 14393098240
+        },
+        "gtt_used_bytes": {
+          "min": 926474240,
+          "median": 926474240.0,
+          "max": 926523392
+        },
+        "sample_read_duration_ns": {
+          "min": 1650749,
+          "median": 3824578.5,
+          "max": 9161064
+        }
       }
     }
   ],
   "common_work_windows": {
     "scope": "Original displayed=true scope=guest capture_start/guest_present_complete payload completed_ns. Same number of completed display intervals in each run. TSV record timestamps are not completion endpoints.",
-    "displays": 28,
+    "displays": 22,
     "runs": [
       {
         "run": "20261122T172922.179452Z-performance",
         "available_intervals": 45,
         "first_ns": 71772162732556,
-        "last_ns": 71782094395322,
-        "seconds": 9.931662766,
-        "fps": 2.819266084613248
+        "last_ns": 71779842961997,
+        "seconds": 7.680229441,
+        "fps": 2.8644977560898885
       },
       {
         "run": "20261122T185953.297845Z-performance",
         "available_intervals": 28,
         "first_ns": 76869361785714,
-        "last_ns": 76884837739781,
-        "seconds": 15.475954067,
-        "fps": 1.809258406866529
+        "last_ns": 76881442672262,
+        "seconds": 12.080886548,
+        "fps": 1.8210584059861168
       },
       {
         "run": "20261122T204516.603112Z-performance",
         "available_intervals": 30,
         "first_ns": 83192037356919,
-        "last_ns": 83206846984831,
-        "seconds": 14.809627912,
-        "fps": 1.8906619508861569
+        "last_ns": 83203657029524,
+        "seconds": 11.619672605,
+        "fps": 1.8933407805770102
+      },
+      {
+        "run": "20261122T213715.861547Z-performance",
+        "available_intervals": 22,
+        "first_ns": 86306441244507,
+        "last_ns": 86322157596825,
+        "seconds": 15.716352318,
+        "fps": 1.3998159086064337
+      },
+      {
+        "run": "20261122T220018.658538Z-performance",
+        "available_intervals": 32,
+        "first_ns": 87695536979782,
+        "last_ns": 87706213693595,
+        "seconds": 10.676713813,
+        "fps": 2.060559118219759
       }
     ]
   },
@@ -346,7 +531,10 @@
     "Pool physical device allocations and persistent coherent maps under actual Buffer/Image lifetime, retaining explicit dedicated and pressure fallbacks.",
     "Execute event writes and eligible predicates on the native queue. Preserve original mapped guest effects and perform host visibility only for actual CPU observers.",
     "Give independently live predicate results distinct four-byte leases from pooled 64 KiB pages, preserving replay and physical retirement.",
-    "Resolve sampler ordinal and policy together from the original immutable row."
+    "Resolve sampler ordinal and policy together from the original immutable row.",
+    "Prepare one retained alias and input cut incrementally. Carry exact operation-local selected material products through native predicate qualification and final physical linking instead of replaying an accumulated prefix.",
+    "Project selector chains once under their original CPU capture guard, retain immutable Source/offset fragments in the operation input, and release the guard before material realization or native work.",
+    "A missing optional selection may borrow an already successful complete material through a weak original-owner witness. It cannot reconstruct a full catalogue or create another strong retention chain."
   ],
   "continuation_fix": "A partially observed CPU predicate now retains its original Batch list/point, Condition, first operand and pending readback. Fresh classification cannot bypass that continuation. The temporary fresh-read diagnostic was removed after it reproduced the same failure without mismatches. The normal combined run completed with the correction.",
   "capacity_result": {
@@ -356,30 +544,139 @@
     "draw_capacity": 128,
     "draw_capacity_waits": 0,
     "ready_limit_issue_cuts": 0,
-    "shared_preparation_deferred_inline_jobs": 0
+    "shared_preparation_deferred_inline_jobs": 0,
+    "capture": "20261122T204516.603112Z-performance",
+    "completed_display_intervals": 28
   },
   "remaining_boundary": {
-    "render_predicate_issue_cuts": 14937,
-    "deferred_material_declines": 14649,
-    "draw_transfer_declines": 288,
-    "meaning": "The capacity bounds are no longer the observed blocker. The remaining CPU predicate route still divides device supply. A follow-up must use actual selected material ownership rather than requiring every unused catalogue alternative to be ready."
+    "completed_display_intervals": 22,
+    "gpu_predicate_gates": 19923,
+    "render_predicate_issue_cuts": 242,
+    "draw_transfer_declines": 179,
+    "new_cpu_authority_declines": 63,
+    "selected_material_cold_declines": 0,
+    "selected_input_unavailable_declines": 0,
+    "queue_submissions": 8829,
+    "largest_issue_cut_counts": {
+      "wait-event": 503,
+      "render-predicate": 242,
+      "prefix-unavailable": 233,
+      "scene-marker": 132,
+      "ready-limit": 88,
+      "reservation-end": 65,
+      "recording-pending": 6
+    },
+    "meaning": "The false selected-material boundary and whole-catalogue expansion are removed. Preparation, issue work, physical programmes and remaining genuine observation/capacity cuts still prevent the throughput target. Cut counts alone do not establish their critical-path wall time."
   },
   "boundaries": [
     "One normal throughput window per source, before detailed causal tracing. These are genuine presentation completions, not physical scanout or statistically isolated patch speedups.",
-    "The aggregate final source remains slower than the older baseline despite measured work removal. The intermediate-to-capacity improvement does not establish the 60 FPS goal.",
-    "Memory activity counters are device-wide and are not measured percentages of peak delivered bandwidth. High VRAM occupancy is distinct from useful memory traffic.",
-    "Detailed CPU sampling includes capture-only material inventory work. Its inclusive CPU estimates must not be presented as normal runtime cost.",
-    "Allocation/map call reductions, metadata reuse, submission counts and clocks measure different mechanisms and are not interchangeable.",
+    "The corrected source is 2.293 FPS versus 2.177 for the earlier capacity pass and 2.841 for the older baseline. The complete architecture is still below the older baseline and far below 60 FPS despite measured work removal.",
+    "Median automatic memory clock recovers to 456 MHz, but median device-wide memory busy remains 3%. These counters are not measured percentages of peak delivered bandwidth. High residency is distinct from useful memory traffic.",
+    "The final five-run work comparison uses 22 completed-display intervals. Earlier capacity-native and capacity-preparation receipts retain their original 28-display scope; do not mix those denominators.",
+    "Incremental nvn_issue spans now expose preparation, conditional admission, accepted effects and final linking as separate non-overlapping spans. Old narrow issue-span sums are not fully like-for-like.",
+    "Detailed CPU sampling includes capture-only material inventory work. Its inclusive CPU estimates must not be presented as normal runtime cost. Existing selector-projection telemetry is newly included only in the bounded trace.",
+    "Allocation/map reductions, metadata reuse, physical retirement, submission counts, residency, clocks and activity measure different mechanisms and are not interchangeable.",
     "Scene inspection verifies recognisable content at one checkpoint. Audio, movement responsiveness and full visual equivalence were not established."
   ],
   "receipts": {
-    "native": "capacity-native.json",
-    "preparation": "capacity-preparation.json"
+    "capacity_native_28_displays": "capacity-native.json",
+    "capacity_preparation_28_displays": "capacity-preparation.json",
+    "final_native_22_displays": "selected-native.json",
+    "final_preparation_22_displays": "selected-preparation.json",
+    "final_issue_22_displays": "selected-issue.json",
+    "host_memory_pressure": "memory-pressure.json"
   },
   "primary_sources": [
     "https://gpuopen.com/learn/rdna-performance-guide/",
     "https://docs.vulkan.org/samples/latest/samples/performance/command_buffer_usage/README.html",
     "https://docs.vulkan.org/samples/latest/samples/performance/wait_idle/README.html",
-    "https://docs.vulkan.org/guide/latest/memory_allocation.html"
-  ]
+    "https://docs.vulkan.org/guide/latest/memory_allocation.html",
+    "https://docs.kernel.org/gpu/amdgpu/thermal.html"
+  ],
+  "final_draw_window": {
+    "completed_display_intervals": 22,
+    "recorded_draws": 53308,
+    "early_ready_draws": 51247,
+    "early_ready_fraction": 0.9613378854956104,
+    "draw_capacity_waits": 2,
+    "cut_waits": 2059,
+    "peak_inflight": 128,
+    "draw_capacity": 128
+  },
+  "selected_input_correction": {
+    "scope": "The same 22 completed display intervals; initial selected-input capture213715 versus corrected capture220018. Full-catalogue ownership was joined to ordinary incremental append, not successful GPU conditional admission.",
+    "regressed_source": "3e8f70f49dd9a8ff0404c8a29a8142186085863f",
+    "cause": "The incremental input migration dropped the original CPU capture guard before WordLoan, disabling selector projection in ordinary append.51 full material resolutions expanded unrelated catalogues. Texture realization can retain native images under their original State and prepared-view owners beyond temporary material lifetime.",
+    "direct_correction": "Carry the actual capture loan through seed insertion and project only the original operation once. Move its immutable source fragments into OperationInput before releasing the guard. Selection and effect admission consume that same product.",
+    "preventive_native_contract": "Missing optional selection only lends an existing weakly nominated complete product; no full key construction, catalogue traversal, new realization or extra strong retention. This is separate from the direct ordinary-append correction.",
+    "before_after": {
+      "full_materials": [
+        51,
+        0
+      ],
+      "consumed_ordered_rows": [
+        2283349,
+        41382
+      ],
+      "generic_native_heap_rows": [
+        2133171,
+        97627
+      ],
+      "ordinal_publications": [
+        1011144,
+        124534
+      ],
+      "gpu_predicate_gates": [
+        19840,
+        19923
+      ],
+      "render_predicate_issue_cuts": [
+        430,
+        242
+      ],
+      "queue_submissions": [
+        8750,
+        8829
+      ],
+      "image_replica_copies": [
+        20188,
+        10164
+      ],
+      "native_pool_leased_bytes": [
+        20241786320,
+        12858356512
+      ],
+      "native_pool_reserved_bytes": [
+        20471530912,
+        13027139312
+      ],
+      "native_pool_blocks": [
+        3339,
+        765
+      ]
+    },
+    "native_storage_boundary": "Pool values are sampled gauges across participating native memory types, not VRAM-only residency, transferred bytes or a per-image allocation census.",
+    "retirement": "Existing physical retirement remained active during the regression; idle block storage and the single 64 KiB predicate page did not explain the growth.",
+    "restored_projection": {
+      "completed_display_intervals": 22,
+      "aggregate_events": 12291,
+      "cpu_read_attempts": 13588,
+      "cpu_reads_completed": 13588,
+      "retained_fragments": 81096,
+      "retained_bytes": 324384,
+      "exhausted_budgets": 0,
+      "contained_projection_spans": 42341,
+      "summed_projection_wall_ns": 249981568,
+      "boundary": "Newly allowlisted existing aggregate and span kinds in the bounded diagnostic window; not normal-window CPU attribution."
+    }
+  },
+  "remaining_preparation_pressure": {
+    "material_metadata_charge_bytes": 536870845,
+    "material_metadata_limit_bytes": 536870912,
+    "material_evictions": 16551,
+    "graphics_layout_retained_bytes": 67108864,
+    "graphics_layout_refusals": 205,
+    "native_binding_product_refusals": 0,
+    "interpretation": "Retention pressure is real, but current data do not distinguish recurring useful owners from changed inputs for every eviction. No further budget increase or source change was made."
+  }
 }
