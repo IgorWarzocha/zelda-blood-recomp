@@ -283,16 +283,20 @@ impl Window {
         owner: &mut Realize<'_>,
     ) -> Result<(), BootFault> {
         if result.is_err() {
-            // No later draw escapes the original failure. Its admitted jobs
-            // still finish under their own inputs before this reservation closes.
-            for entry in self.entries.drain(..) {
-                if let Entry::Draw { mut packets, .. } = entry {
-                    let _ = packets.finish(owner.shaders, owner.device);
-                }
-            }
-            self.draws = 0;
+            self.finish_unrecorded(owner);
         }
         result
+    }
+
+    pub(super) fn finish_unrecorded(&mut self, owner: &mut Realize<'_>) {
+        // No later draw escapes the original failure. Its admitted jobs still
+        // finish under their own inputs before this reservation closes.
+        for entry in self.entries.drain(..) {
+            if let Entry::Draw { mut packets, .. } = entry {
+                let _ = packets.finish(owner.shaders, owner.device);
+            }
+        }
+        self.draws = 0;
     }
 }
 
