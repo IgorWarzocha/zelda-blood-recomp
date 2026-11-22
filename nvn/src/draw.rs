@@ -5,6 +5,7 @@ use crate::{
 use ash::vk;
 use std::sync::Arc;
 mod encode;
+mod generated;
 mod vertex_input;
 pub use vertex_input::VertexInput;
 #[derive(Clone)]
