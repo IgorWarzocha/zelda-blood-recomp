@@ -59,6 +59,8 @@ Carry predicate decisions, resource admission and completion ownership across tr
 
 Distinguish capacity bounds, fill-to-publish thresholds and semantic dependency cuts. Audit retained bytes, occupancy, backpressure and eviction alongside each limit's invariant. Increase related host-policy capacities as one coherent pass when they constrain useful overlap or reuse, preserving real hardware, ordering and lifetime limits. Publish ready work at any occupancy. Size shared credits and downstream retention together, keeping live cache bytes, idle storage and outstanding device use separate.
 
+Look for implicit capacity of one in shared mutable scratch, results or staging storage. A deep queue can still serialise around that singleton. Give independently live operations distinct slices from bounded pooled storage, share immutable executable products, and recycle only after actual last use. Preserve exact write, read and replay dependencies rather than removing their barriers.
+
 When moving a host operation onto the GPU, carry both its physical storage and original logical guest mapping through native admission. Physical buffer access alone may be invisible to the CPU coherency owner. Verify that actual writers arm the corresponding guest guards and that real CPU observers acquire those exact producers.
 
 Keep recording readiness, queue acceptance, physical completion, fault validation, CPU publication and guest-visible completion separate. GPU consumers should use device dependencies where valid. CPU observers need their actual producer made visible and complete. Native guest access must retain its coherency guard.

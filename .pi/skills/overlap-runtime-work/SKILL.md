@@ -15,6 +15,8 @@ Split admission, execution and publication. Under the authoritative owner, retur
 
 Accepted work finishes or cancels exactly once. Keep a completed service result while reacquiring execution rights. Never repeat its side effect merely to resume the guest.
 
+Bind a partially executed consumer to its original request occurrence and retained operands. Resume that continuation before trying a newly available fast path or fresh readiness classification. A completed first observation, pending readback or accepted side effect belongs to that occurrence until its decision finishes or is cancelled. Reclassifying the request must not abandon partial state or let a later request inherit it.
+
 For repeated admission, retain a required request's place across retries so newly arriving work cannot starve it. Notify on permit return or priority changes, close the lost-wake race under the owner lock, and grant admission only after a fresh authoritative poll. Bound cancellation and external-pressure rechecks.
 
 Pending needs a live progress route. Subscribe before the final readiness check or otherwise close the lost-wake race. An arbitrary try-lock miss is not pending work unless unlock can trigger retry. A notification grants attention, not completion or visibility. Avoid callbacks under wake locks that they can re-enter.
