@@ -33,6 +33,7 @@ fn private(m: &Arc<Material>) -> usize {
     let mut bytes = arc(m)
         + size_of_val(m.descriptors.as_ref())
         + size_of_val(m.binding_ids.as_ref())
+        + predicate::reserved_bytes(m.binding_ids.len())
         + size_of_val(m.samplers.as_ref())
         + size_of_val(m.arrays.as_ref())
         + size_of_val(m.heap_arrays.as_ref())

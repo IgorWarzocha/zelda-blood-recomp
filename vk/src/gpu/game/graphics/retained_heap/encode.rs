@@ -64,6 +64,20 @@ impl RetainedDevice {
         address: u64,
         size: u64,
     ) -> Result<HeapDescriptor, Error> {
+        self.validate_heap_buffer(kind, address, size)?;
+        self.encode_heap_resource(
+            kind,
+            &ResourceInfo::new(kind, &AddressRange { address, size }),
+        )
+    }
+
+    /// Qualify immutable buffer operands without creating descriptor bytes.
+    pub fn validate_heap_buffer(
+        &self,
+        kind: vk::DescriptorType,
+        address: u64,
+        size: u64,
+    ) -> Result<(), Error> {
         let limits = &self.owner.logical.limits;
         let (alignment, limit) = match kind {
             vk::DescriptorType::UNIFORM_BUFFER => (
@@ -84,10 +98,7 @@ impl RetainedDevice {
         {
             return Err(Error::Memory);
         }
-        self.encode_heap_resource(
-            kind,
-            &ResourceInfo::new(kind, &AddressRange { address, size }),
-        )
+        Ok(())
     }
 
     /// # Safety

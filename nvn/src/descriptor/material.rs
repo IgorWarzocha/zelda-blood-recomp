@@ -16,6 +16,7 @@ mod heap;
 mod inputs;
 mod linked;
 mod plan;
+mod predicate;
 pub(super) mod products;
 mod sampled;
 mod samplers;
@@ -63,6 +64,7 @@ struct Material {
     logical_count: usize,
     products: products::Products,
     measurement: std::sync::OnceLock<charge::Measurement>,
+    predicate: std::sync::OnceLock<Result<predicate::Proof, &'static str>>,
     samplers: Box<[SamplerGroup]>,
     arrays: Box<[SampledBinding]>,
     heap_arrays: heap::Arrays,
@@ -83,6 +85,7 @@ struct Ordered {
     logical_count: usize,
     count: usize,
     deferred: usize,
+    read_only: bool,
     mandatory_surfaces: Arc<[Surface]>,
     resolved: Mutex<linked::Selections>,
 }
@@ -94,6 +97,23 @@ impl DescriptorMaterial {
 
     pub fn ordered_count(&self) -> usize {
         self.0.ordered.as_ref().map_or(0, |o| o.count)
+    }
+
+    /// Ordered selection may lend only existing immutable sampled views under
+    /// a GPU predicate. Realizing a deferred image can fault on a skipped body.
+    pub(crate) fn predicate_ready(&self) -> Result<(), &'static str> {
+        if self.deferred_count() != 0 {
+            return Err("deferred-material");
+        }
+        if self
+            .0
+            .ordered
+            .as_ref()
+            .is_some_and(|ordered| !ordered.read_only)
+        {
+            return Err("writable-ordered-material");
+        }
+        Ok(())
     }
 
     pub fn texture_identity(&self, ordinal: usize) -> Option<u64> {

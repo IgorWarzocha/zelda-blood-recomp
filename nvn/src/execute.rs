@@ -32,6 +32,7 @@ pub(crate) struct Launch {
     action: Action,
     resources: plan::Invocation,
     plan: Option<plan::WeakPlan>,
+    predicate: std::sync::OnceLock<Result<(), &'static str>>,
 }
 impl Launch {
     pub(crate) fn kind(&self) -> &'static str {
@@ -63,6 +64,17 @@ impl Launch {
         self.packet.materials.iter().any(|m| m.ordered_count() != 0)
     }
 
+    pub(crate) fn predicate_ready(&self) -> Result<(), &'static str> {
+        if !self.needs_materials() {
+            // The original invocation already owns its checked native binding.
+            return Ok(());
+        }
+        *self.predicate.get_or_init(|| {
+            self.pipeline
+                .predicate_materials(&self.packet.materials, self.action.binding_layouts())
+        })
+    }
+
     pub(crate) fn bind_materials(&self, resolved: &[MaterialBinding]) -> Result<Arc<Self>, Error> {
         let mut choices = resolved.iter();
         let mut packet = self.packet.clone();
@@ -92,6 +104,7 @@ impl Launch {
         Ok(Arc::new(Self {
             resources,
             plan: self.plan.clone(),
+            predicate: Default::default(),
             samples: self.samples.clone(),
             pipeline: self.pipeline.clone(),
             packet,
@@ -280,6 +293,7 @@ impl Recorder<'_> {
         self.ops.push(Op::Launch(Arc::new(Launch {
             resources,
             plan: plan.map(LaunchPlan::downgrade),
+            predicate: Default::default(),
             samples: samples.cloned(),
             pipeline: p.clone(),
             packet: packet.clone(),

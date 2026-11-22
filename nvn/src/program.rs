@@ -7,6 +7,7 @@ mod fusion;
 mod images;
 mod ordered;
 mod outputs;
+mod predicate;
 mod preparation;
 pub(crate) mod probe;
 mod raw;
@@ -111,34 +112,7 @@ impl Program {
         &self,
         device: &crate::Device,
     ) -> Result<crate::PredicateDraw, &'static str> {
-        if !Arc::ptr_eq(&self.0.ctx, device.context()) || self.0.validate(&device.maps).is_err() {
-            return Err("draw-mapping");
-        }
-        if !self.0.source.can_group() {
-            return Err("draw-grouping");
-        }
-        if self.has_ordered_launches() {
-            return Err("ordered-material");
-        }
-        if !self.0.uploads_ready().is_ok_and(|ready| ready) {
-            return Err("draw-upload");
-        }
-        match &self.0.source.ops[..] {
-            [Op::Clear(_)] => {}
-            [Op::Launch(launch)] if launch.draw().is_some() => {
-                if launch.shader_storage_writes() {
-                    return Err("draw-storage");
-                }
-            }
-            _ => return Err("draw-shape"),
-        }
-        if self
-            .texture_writes()
-            .iter()
-            .any(|a| a.surface.last_write_value().is_none())
-        {
-            return Err("uninitialized-target");
-        }
+        predicate::admit(self, device)?;
         Ok(crate::PredicateDraw(self.clone()))
     }
 
