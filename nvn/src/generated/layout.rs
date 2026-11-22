@@ -10,6 +10,8 @@ use std::{
     sync::{Arc, Mutex, Weak, atomic::Ordering::Relaxed},
 };
 
+const MAX_IDLE_BYTES: u64 = 64 << 20;
+
 pub(super) struct Layout {
     pub shape: Shape,
     pub handle: u64,
@@ -143,16 +145,33 @@ impl Layout {
             .iter()
             .enumerate()
             .filter(|(_, slot)| slot.capacity >= count && slot.pipeline.ptr_eq(&owner))
-            .min_by_key(|(_, slot)| {
-                let matched = slot.native.as_deref().is_some_and(|native| prefer(native));
-                (!matched, slot.capacity)
+            .map(|(index, slot)| {
+                let rank = match slot.native.as_deref() {
+                    Some(native) if prefer(native) => 0,
+                    None => 1,
+                    Some(_) => 2,
+                };
+                (rank, slot.capacity, index)
             })
-            .map(|(index, _)| index);
-        if let Some(index) = reuse {
-            let slot = slots.swap_remove(index);
-            self.stats.idle_bytes.fetch_sub(slot.bytes(), Relaxed);
-            self.stats.reused.fetch_add(1, Relaxed);
-            return Ok(slot);
+            .min();
+        if let Some((rank, _, index)) = reuse {
+            // An execution slot is not the one mutable owner of every fixed
+            // state variant. Preserve a different retained body while the
+            // shared budget has room for another similarly charged slot.
+            // Final retirement admission still uses the returned slot charge.
+            let preserve = rank == 2
+                && self
+                    .stats
+                    .idle_bytes
+                    .load(Relaxed)
+                    .checked_add(slots[index].bytes())
+                    .is_some_and(|bytes| bytes <= MAX_IDLE_BYTES);
+            if !preserve {
+                let slot = slots.swap_remove(index);
+                self.stats.idle_bytes.fetch_sub(slot.bytes(), Relaxed);
+                self.stats.reused.fetch_add(1, Relaxed);
+                return Ok(slot);
+            }
         }
         drop(slots);
         let ctx: &Arc<Context> = &pipeline.0.ctx;
@@ -203,12 +222,13 @@ impl Layout {
     }
     pub fn recycle(&self, slot: Slot) {
         let bytes = slot.bytes();
-        const MAX_IDLE: u64 = 64 << 20;
         let admitted = self
             .stats
             .idle_bytes
             .fetch_update(Relaxed, Relaxed, |current| {
-                current.checked_add(bytes).filter(|next| *next <= MAX_IDLE)
+                current
+                    .checked_add(bytes)
+                    .filter(|next| *next <= MAX_IDLE_BYTES)
             })
             .is_ok();
         if admitted {
