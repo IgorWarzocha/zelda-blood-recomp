@@ -122,7 +122,7 @@ impl AliasPrefix {
 
     /// Optional selection is read-only with respect to the ordered body effects.
     /// A writer anywhere in this original body denies a pre-body selector proof.
-    /// The ordinary full-material alternative still has to be already ready.
+    /// A missing selection may only borrow an existing complete product.
     pub(in crate::graphics::guest_memory) fn select_ready(
         &mut self,
         accepted: &Aliases,
