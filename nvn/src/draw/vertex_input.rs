@@ -60,6 +60,35 @@ impl VertexInput {
         })
     }
 
+    pub(super) fn same_declaration(&self, other: &Self) -> bool {
+        std::ptr::eq(self, other)
+            || self.bindings.len() == other.bindings.len()
+                && self.attributes.len() == other.attributes.len()
+                && self
+                    .bindings
+                    .iter()
+                    .zip(other.bindings.iter())
+                    .all(|(a, b)| {
+                        (a.binding, a.stride, a.input_rate, a.divisor)
+                            == (b.binding, b.stride, b.input_rate, b.divisor)
+                    })
+                && self
+                    .attributes
+                    .iter()
+                    .zip(other.attributes.iter())
+                    .all(|(a, b)| {
+                        (a.location, a.binding, a.format, a.offset)
+                            == (b.location, b.binding, b.format, b.offset)
+                    })
+    }
+
+    pub(super) fn stride(&self, binding: u32) -> Option<u32> {
+        self.bindings
+            .iter()
+            .find(|row| row.binding == binding)
+            .map(|row| row.stride)
+    }
+
     pub(super) fn encode(&self, ctx: &Context, cmd: vk::CommandBuffer) {
         let input = ctx
             .renderer

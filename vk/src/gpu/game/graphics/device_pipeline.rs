@@ -176,6 +176,7 @@ pub unsafe fn create_device_graphics(
         DYNAMIC_RECTANGLES[0],
         DYNAMIC_RECTANGLES[1],
         vk::DynamicState::VERTEX_INPUT_EXT,
+        vk::DynamicState::VERTEX_INPUT_BINDING_STRIDE,
     ];
     let dynamic = if options.dynamic_vertex_input {
         &dynamic_vertex[..]
