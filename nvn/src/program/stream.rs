@@ -23,6 +23,7 @@ pub(super) struct Stream<'a> {
     pub source: &'a Source,
     pub bridges: &'a [(usize, Vec<Op>)],
     pub launches: &'a [Op],
+    pub gate: Option<&'a crate::predicate::Engine>,
 }
 
 pub(super) struct Recorded {
@@ -159,6 +160,7 @@ pub(super) fn record<'a>(
                     &mut summary.published_reads,
                     &mut summary.buffer_work,
                     &mut samples,
+                    stream.gate,
                     || {
                         if let Some(marks) = marks {
                             marks.ready(ctx, cmd, mark_index);
@@ -287,7 +289,7 @@ impl Summary {
                     self.has_shaders = true;
                 }
                 Op::Copy { origin, .. } => self.copy_work[*origin as usize] += 1,
-                Op::Fill { .. } | Op::HostRead(_) | Op::HostRaw(_) => {}
+                Op::Compare(_) | Op::Fill { .. } | Op::HostRead(_) | Op::HostRaw(_) => {}
                 Op::InitializeImage(image) => {
                     writes
                         .entry(image.0.handle)

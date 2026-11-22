@@ -49,6 +49,7 @@ impl Cut<'_> {
         &mut self,
         raw: &[nvn::PhysicalAccess],
         images: impl Iterator<Item = &'a Access> + Clone,
+        predicate: bool,
         writers: Option<&replicas::WriterProof>,
         source_visits: &mut [u64; 4],
     ) -> Result<SealedCopies, BootFault> {
@@ -69,7 +70,7 @@ impl Cut<'_> {
                 });
             }
         }
-        for access in images.clone().filter(|a| a.read) {
+        for access in images.clone().filter(|a| a.read || predicate && a.write) {
             let image = &access.image;
             if self.pending.replicas.has(image) {
                 self.saved_probes += image.geometry.ranges.len();

@@ -10,6 +10,7 @@ pub(super) struct Fragment {
     pub source: Arc<Source>,
     pub bridges: Vec<(usize, Vec<Op>)>,
     pub launches: Vec<Op>,
+    pub gate: Option<Arc<crate::predicate::Engine>>,
 }
 
 impl Fragment {
@@ -18,6 +19,7 @@ impl Fragment {
             source: &self.source,
             bridges: &self.bridges,
             launches: &self.launches,
+            gate: self.gate.as_deref(),
         }
     }
 
@@ -211,9 +213,7 @@ impl<'a> OrderedBatch<'a> {
         let begin = platform::frame_trace::configured().then(platform::frame_trace::now_ns);
         let program = Compiled::build_streams(
             device.context(),
-            first.source,
-            first.bridges,
-            first.launches,
+            first,
             tail,
             device.maps.revision(),
             device.timestamps.as_ref().map(|clock| &clock.engine),

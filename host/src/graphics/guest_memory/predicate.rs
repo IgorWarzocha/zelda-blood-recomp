@@ -19,6 +19,42 @@ struct CpuWord {
     physical: u64,
 }
 
+pub(in crate::graphics) enum Ordered {
+    Cpu([u64; 2]),
+    Device(DeviceWords),
+}
+
+#[derive(Clone, Copy)]
+enum Word {
+    Immediate(u64),
+    Raw(CpuWord),
+}
+
+#[derive(Clone, Copy)]
+pub(in crate::graphics) struct DeviceWords([Word; 2]);
+
+impl DeviceWords {
+    pub(in crate::graphics) fn bind(
+        self,
+        device: &nvn::Device,
+        address: u64,
+    ) -> Option<[nvn::PredicateOperand; 2]> {
+        use nvn::PredicateOperand::{Device, Immediate};
+        let operand = |word, va| match word {
+            Word::Immediate(value) => Some(Immediate(value)),
+            Word::Raw(word) => {
+                let span = device.binding(va, 8).ok()?;
+                (span.address() == word.physical).then_some(Device(span))
+            }
+        };
+        let [first, second] = self.0;
+        Some([
+            operand(first, address)?,
+            operand(second, address.checked_add(16)?)?,
+        ])
+    }
+}
+
 #[derive(Default)]
 pub(in crate::graphics) struct PredicatePrefix {
     // The device lock holds mappings fixed for one drive. A new physical
@@ -29,6 +65,8 @@ pub(in crate::graphics) struct PredicatePrefix {
     // Ordinary CPU words can change between predicates and are never cached.
     sampled: [Option<u64>; 2],
     checked: usize,
+    raw: [bool; 2],
+    unknown_alias: bool,
     attempted: u64,
     cpu_backed: u64,
     independent: u64,
@@ -50,59 +88,83 @@ impl Drop for PredicatePrefix {
 }
 
 impl PredicatePrefix {
-    pub(in crate::graphics) fn independent_words(
+    pub(in crate::graphics) fn classify(
         &mut self,
         resources: &Resources,
         space: &SharedSpace,
         address: u64,
         tail: Option<u64>,
         programs: &[nvn::Program],
-    ) -> Option<[u64; 2]> {
+    ) -> Option<Ordered> {
         self.attempted += 1;
         if self.key != Some((address, tail)) {
             self.checked = 0;
             self.sampled = [None; 2];
             self.key = Some((address, tail));
             self.words = resources.cpu_pair(address);
+            self.raw = [false; 2];
+            self.unknown_alias = false;
         }
         let words = self.words?;
         self.cpu_backed += 1;
+        if self.unknown_alias {
+            return None;
+        }
         for program in &programs[self.checked..] {
-            if words
-                .iter()
-                .any(|w| program.writes_raw(w.physical, w.physical + 8))
-            {
-                return None;
+            for (index, word) in words.iter().enumerate() {
+                self.raw[index] |= program.writes_raw(word.physical, word.physical + 8);
             }
             for access in program.texture_writes() {
                 // Whole storage is a conservative bound for tiled image writes.
                 // Fragmented virtual storage or an unknown owner takes the cut.
-                let image = resources.scene_image_key(&access.surface).ok()??;
-                if words.iter().any(|w| {
-                    w.serial == image.generation
-                        && w.offset < image.offset + image.size
-                        && image.offset < w.offset + 8
-                }) {
+                if resources
+                    .scene_image_key(&access.surface)
+                    .ok()
+                    .flatten()
+                    .is_none_or(|image| {
+                        words.iter().any(|w| {
+                            w.serial == image.generation
+                                && w.offset < image.offset + image.size
+                                && image.offset < w.offset + 8
+                        })
+                    })
+                {
+                    self.unknown_alias = true;
                     return None;
                 }
             }
         }
         self.checked = programs.len();
-        self.independent += 1;
+        self.independent += u64::from(self.raw == [false; 2]);
         let mem = space.lock().ok()?;
-        let mut out = [0; 2];
-        for ((word, dst), saved) in words.into_iter().zip(&mut out).zip(&mut self.sampled) {
-            *dst = match *saved {
+        let mut operand = |index: usize| {
+            let word = words[index];
+            let saved = &mut self.sampled[index];
+            let value = match *saved {
                 Some(v) => v,
                 None => match resources.read_cpu_word(&mem, word.at).ok()? {
-                    Operand::Sampled(v) => { *saved = Some(v); v }
+                    Operand::Sampled(v) => {
+                        *saved = Some(v);
+                        v
+                    }
                     Operand::Ready(v) => v,
+                    Operand::Wait(_) => return Some(Word::Raw(word)),
                     _ => return None,
                 },
             };
-        }
-        self.joined += 1;
-        Some(out)
+            Some(if self.raw[index] {
+                Word::Raw(word)
+            } else {
+                Word::Immediate(value)
+            })
+        };
+        Some(match [operand(0)?, operand(1)?] {
+            [Word::Immediate(a), Word::Immediate(b)] => {
+                self.joined += 1;
+                Ordered::Cpu([a, b])
+            }
+            words => Ordered::Device(DeviceWords(words)),
+        })
     }
 }
 

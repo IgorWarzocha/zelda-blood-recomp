@@ -53,9 +53,14 @@ enum Placement {
     RawArena(bool),
     CpuVisibleLocal,
     AstcBlocks,
+    Predicate,
 }
 
 impl Buffer {
+    pub(crate) fn predicate(ctx: &Arc<Context>) -> Result<Arc<Self>, Error> {
+        Self::create(ctx, 4, Placement::Predicate)
+    }
+
     #[track_caller]
     pub fn new(ctx: &Arc<Context>, size: u64, host: bool) -> Result<Arc<Self>, Error> {
         let placement = if host {
@@ -116,7 +121,7 @@ impl Buffer {
         if size == 0 {
             return Err(Error::Invalid("empty allocation"));
         }
-        let usage = vk::BufferUsageFlags::TRANSFER_SRC
+        let mut usage = vk::BufferUsageFlags::TRANSFER_SRC
             | vk::BufferUsageFlags::SHADER_DEVICE_ADDRESS
             | vk::BufferUsageFlags::UNIFORM_BUFFER
             | vk::BufferUsageFlags::UNIFORM_TEXEL_BUFFER
@@ -126,6 +131,9 @@ impl Buffer {
             | vk::BufferUsageFlags::INDIRECT_BUFFER
             | vk::BufferUsageFlags::VERTEX_BUFFER
             | vk::BufferUsageFlags::INDEX_BUFFER;
+        if placement == Placement::Predicate {
+            usage |= vk::BufferUsageFlags::CONDITIONAL_RENDERING_EXT;
+        }
         let info = vk::BufferCreateInfo::default()
             .size(size)
             .usage(usage)

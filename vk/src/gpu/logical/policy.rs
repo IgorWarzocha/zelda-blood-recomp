@@ -2,6 +2,22 @@
 use crate::Error;
 use ash::vk;
 
+pub(super) fn fsr(
+    loaded: &super::Loaded,
+    adapter: &super::Adapter,
+) -> Result<(fsr::features::Requirements, bool), Error> {
+    let requirements =
+        unsafe { fsr::features::Requirements::query(loaded.instance(), adapter.physical) }
+            .map_err(|err| {
+                eprintln!("vk: FSR capability query: {err}");
+                Error::Device
+            })?;
+    let missing = fsr::missing(&requirements.facts);
+    let enabled = missing.is_none();
+    eprintln!("vk: FSR 4.1.1 enabled={enabled} missing={missing:?}");
+    Ok((requirements, enabled))
+}
+
 pub(super) fn select<'a>(
     features: vk::PhysicalDeviceFeatures2<'a>,
     enabled: bool,

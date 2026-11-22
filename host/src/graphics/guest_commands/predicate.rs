@@ -2,7 +2,7 @@ use super::{
     BootFault, add, fault,
     schedule::{Block, Gpu},
 };
-use crate::graphics::guest_memory::Operand;
+use crate::graphics::guest_memory::{DeviceWords, Operand};
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(super) struct Condition {
@@ -11,19 +11,53 @@ pub(super) struct Condition {
 }
 
 impl Condition {
-    pub(super) fn independent(
-        &self,
-        prefix: &mut crate::graphics::guest_memory::PredicatePrefix,
-        gpu: &Gpu<'_>,
-        tail: Option<u64>,
-        pending: &[nvn::Program],
-    ) -> Option<bool> {
-        let [first, second] =
-            prefix.independent_words(gpu.resources, gpu.space, self.address, tail, pending)?;
-        Some(self.compare(first, second))
+    pub(super) fn try_device(
+        self,
+        gpu: &mut Gpu<'_>,
+        words: DeviceWords,
+        body: &nvn::Program,
+    ) -> Option<[nvn::Program; 2]> {
+        let mut attempt = || {
+            if !gpu.device.caps().conditional_rendering {
+                return Err("capability");
+            }
+            let body = body
+                .prepared()
+                .map_err(|_| "draw-preparation-error")?
+                .ok_or("draw-preparation-pending")?;
+            let operands = words
+                .bind(gpu.device, self.address)
+                .ok_or("operand-mapping")?;
+            let draw = gpu
+                .resources
+                .qualify_gpu_gated_draw(gpu.device, &body)?;
+            gpu.device
+                .predicate_programs(draw, operands, self.not_equal)
+                .map_err(|error| {
+                    platform::frame_trace::event(
+                        "nvn_predicate_device",
+                        format_args!("detail={error:?} test={self:?}"),
+                    );
+                    "encoding"
+                })
+        };
+        match attempt() {
+            Ok(programs) => Some(programs),
+            Err(error) => {
+                platform::frame_trace::event(
+                    "nvn_predicate_device",
+                    format_args!("fallback={error:?} test={self:?}"),
+                );
+                None
+            }
+        }
     }
 
-    fn compare(&self, first: u64, second: u64) -> bool {
+    pub(super) fn address(self) -> u64 {
+        self.address
+    }
+
+    pub(super) fn compare(&self, first: u64, second: u64) -> bool {
         let enabled = (first != second) == self.not_equal;
         platform::frame_trace::event("nvn_render_gate", format_args!("enabled={enabled}"));
         enabled
@@ -47,9 +81,63 @@ impl Condition {
 pub(super) struct Cursor {
     first: Option<u64>,
     read: Option<nvn::Readback>,
+    last_block: Option<u64>,
 }
 
 impl Cursor {
+    pub fn trace_cpu(
+        &mut self,
+        queue: u32,
+        test: Condition,
+        decision: &Result<bool, Block>,
+        bodies: &[nvn::Program],
+        points: usize,
+    ) {
+        if !platform::frame_trace::event_enabled("nvn_predicate_consumer") {
+            return;
+        }
+        let programs = bodies.len();
+        match decision {
+            Ok(run) => platform::frame_trace::event(
+                "nvn_predicate_consumer",
+                format_args!(
+                    "queue={queue} test={test:?} run={run} programs={programs} trailing_points={points}"
+                ),
+            ),
+            Err(Block::Physical(receipt, origin))
+                if self.last_block.replace(receipt.value()) != Some(receipt.value()) =>
+            {
+                platform::frame_trace::event(
+                    "nvn_predicate_consumer",
+                    format_args!(
+                        "queue={queue} test={test:?} wait={} origin={origin} programs={programs} trailing_points={points} native_ops={} buffer_writers={} texture_writers={} late_selection={}",
+                        receipt.value(),
+                        bodies
+                            .iter()
+                            .map(nvn::Program::native_commands)
+                            .sum::<usize>(),
+                        bodies
+                            .iter()
+                            .filter(|p| p.needs_linking())
+                            .flat_map(nvn::Program::buffer_accesses)
+                            .filter(|r| r.write)
+                            .count(),
+                        bodies
+                            .iter()
+                            .filter(|p| p.needs_linking())
+                            .flat_map(nvn::Program::texture_writes)
+                            .count(),
+                        bodies
+                            .iter()
+                            .filter(|p| p.needs_linking())
+                            .any(nvn::Program::has_ordered_launches)
+                    ),
+                );
+            }
+            _ => {}
+        }
+    }
+
     pub fn observe(
         &mut self,
         test: Condition,
@@ -86,6 +174,7 @@ impl Cursor {
                 }
             };
             if let Some(first) = self.first.take() {
+                self.last_block = None;
                 return Ok(Ok(test.compare(first, value)));
             }
             self.first = Some(value);

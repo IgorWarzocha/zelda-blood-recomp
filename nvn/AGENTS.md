@@ -18,6 +18,11 @@
 
 # Queries and observations
 
+- Compare the two original 64-bit render operands on the native queue. Scope Vulkan
+  predication to the draw or explicit attachment clear; load-op clears, transfers,
+  report writes and queue control are not predicated. Order shared scratch reuse
+  after its last conditional read. LOAD/STORE and alias acquisition retain the old
+  bytes of a skipped attachment writer; a gate cannot establish first CPU authority.
 - Keep counter reset/report and timestamp operations semantic until physical recording. Sample each timestamp at its original operation position, before destination synchronization. Begin and end an occlusion query within the same rendering instance, or both outside rendering; private raster work must not contribute to guest counts.
 - Allocate distinct query leases for each source occurrence and reset them outside rendering before use. Repeated appearances of one Source cannot share writable query slots. Query result copies, precise count reduction and timestamp conversion still wait for real query completion.
 - Materialize reports through owned bounded ReportBatch chunks at the existing observer or physical-completion cut. Copy only exact issued query slots, coalescing contiguous slots in the same pool without sweeping holes. Retain the original timestamp/query leases, counter owners, destinations and immutable command table through physical completion. A semantic report alone does not require ending rendering, and batching never changes the original logical write responsibility or publishes unfinished output. Counter-only streams without a timestamp engine keep their exact fill/reduction path.

@@ -31,6 +31,7 @@ impl CopyOrigin {
 }
 
 pub(crate) enum Op {
+    Compare(Arc<crate::predicate::Comparison>),
     Timestamp(crate::timestamp::Report),
     Scene(Arc<crate::scene::SceneOp>),
     TileTransfer(Arc<crate::tiling::Transfer>),

@@ -224,6 +224,7 @@ impl Device {
         }
         program.validate(&self.maps)?;
         let key = if transfers.is_empty()
+            && program.gate.is_none()
             && !program.source.metadata().has_scene
             && let super::Product::Linking(cache) = &program.product
         {
@@ -277,6 +278,7 @@ impl Device {
             source: program.source.clone(),
             bridges: parts,
             launches: replacements,
+            gate: program.gate.clone(),
         })
     }
 }

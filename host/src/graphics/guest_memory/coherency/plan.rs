@@ -95,6 +95,44 @@ impl Plans {
 }
 
 impl Resources {
+    pub(in crate::graphics) fn qualify_gpu_gated_draw(
+        &mut self,
+        device: &nvn::Device,
+        program: &nvn::Program,
+    ) -> Result<nvn::PredicateDraw, &'static str> {
+        let draw = program.predicate_draw(device)?;
+        if self.has_pending_image_import(program) {
+            return Err("guarded-image-import");
+        }
+        let plan = self
+            .coherence
+            .plans
+            .select(&self.pools, &self.images, program)
+            .map_err(|_| "alias-plan")?;
+        // A possibly skipped action cannot establish first CPU authority.
+        // Exact existing raw-backed coverage keeps its guarded backing owner;
+        // future publication still waits for this actual writer's verdict.
+        if !plan.images.is_empty() {
+            return Err("converted-cpu-write");
+        }
+        if !plan.writes.is_empty()
+            && !self.coherence.authority.lock().is_ok_and(|state| {
+                plan.writes
+                    .iter()
+                    .all(|write| state.raw.covers(&write.range, &Backing(write.pool.clone())))
+            })
+        {
+            return Err("new-cpu-authority");
+        }
+        if !self.aliases.preserves_gated_writes(&plan.aliases) {
+            return Err("image-authority");
+        }
+        if !plan.reads.is_empty() {
+            return Err("cpu-visible-read");
+        }
+        Ok(draw)
+    }
+
     pub(in crate::graphics) fn submit_on(
         &mut self,
         device: &mut nvn::Device,
@@ -290,7 +328,7 @@ impl State {
     fn check_planes(
         &self,
         reads: &Reads,
-        writes: &Writes,
+        writes: &[CpuSpan],
         images: &ImageWrites,
     ) -> Result<(), BootFault> {
         if self.images.is_empty() && images.is_empty() {

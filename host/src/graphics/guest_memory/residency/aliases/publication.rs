@@ -53,7 +53,7 @@ impl Resources {
         }
         let mut cut = self.aliases.cut();
         let mut bridges = Vec::new();
-        cut.operation::<false>(&raw, images.iter(), None, &mut [0; 4])?
+        cut.operation::<false>(&raw, images.iter(), false, None, &mut [0; 4])?
             .append(0, &mut bridges)?;
         if bridges.is_empty() {
             self.aliases.replicas = cut.finish().replicas;
@@ -83,6 +83,30 @@ impl Resources {
 }
 
 impl Aliases {
+    pub(in crate::graphics::guest_memory) fn preserves_gated_writes(
+        &self,
+        points: &[AliasPoint],
+    ) -> bool {
+        points.iter().all(|point| {
+            point.writers.is_some()
+                && point.operands(None).filter(|a| a.write).all(|a| {
+                    // LOAD/STORE leaves existing bytes intact if Vulkan skips the
+                    // draw. Never move authority for an originally uncovered run.
+                    self.replicas.owns(&a.image)
+                        || a.image.geometry.ranges.iter().all(|range| {
+                            let mut end = range.start;
+                            for (part, _) in self.current.overlaps(range.clone()) {
+                                if part.start != end {
+                                    return false;
+                                }
+                                end = part.end;
+                            }
+                            end == range.end
+                        })
+                })
+        })
+    }
+
     pub(in crate::graphics::guest_memory) fn host_releases(
         &self,
         range: Range<u64>,

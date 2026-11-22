@@ -408,5 +408,6 @@ fn kind(op: &Op) -> &'static str {
         Op::Barrier(_) => "barrier",
         Op::HostRead(_) => "host_read",
         Op::HostRaw(_) => "host_raw",
+        Op::Compare(_) => "compare",
     }
 }

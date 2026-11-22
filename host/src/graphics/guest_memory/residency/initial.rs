@@ -53,6 +53,19 @@ impl Pending {
 }
 
 impl Resources {
+    pub(in crate::graphics::guest_memory) fn has_pending_image_import(
+        &self,
+        program: &nvn::Program,
+    ) -> bool {
+        let pending = &self.images.1;
+        pending.any.load(Ordering::Acquire)
+            && pending.sources.lock().map_or(true, |sources| {
+                program
+                    .texture_import_candidates()
+                    .any(|image| sources.contains_key(&image.identity()))
+            })
+    }
+
     pub(in crate::graphics::guest_memory) fn import_guarded_images<'a>(
         &mut self,
         device: &mut nvn::Device,

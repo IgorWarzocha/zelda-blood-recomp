@@ -228,12 +228,18 @@ impl Clear {
         }
     }
 
-    pub fn encode(&self, cmd: vk::CommandBuffer) {
+    pub fn encode(&self, cmd: vk::CommandBuffer, gate: Option<&crate::predicate::Engine>) {
         let image = &self.view.surface().0;
+        // A load-op clear executes even when conditional rendering disables
+        // draws. Only the explicit clear-attachments command is predicated.
         let attachment = vk::RenderingAttachmentInfo::default()
             .image_view(self.view.0.handle)
             .image_layout(vk::ImageLayout::GENERAL)
-            .load_op(vk::AttachmentLoadOp::CLEAR)
+            .load_op(if gate.is_some() {
+                vk::AttachmentLoadOp::LOAD
+            } else {
+                vk::AttachmentLoadOp::CLEAR
+            })
             .store_op(vk::AttachmentStoreOp::STORE)
             .clear_value(self.value);
         let mut rendering = vk::RenderingInfo::default()
@@ -250,6 +256,22 @@ impl Clear {
         }
         unsafe {
             image.ctx.vk.cmd_begin_rendering(cmd, &rendering);
+            if let Some(gate) = gate {
+                let attachment = [vk::ClearAttachment::default()
+                    .aspect_mask(self.aspects)
+                    .color_attachment(0)
+                    .clear_value(self.value)];
+                let bounds = [vk::ClearRect::default()
+                    .rect(self.area)
+                    .base_array_layer(0)
+                    .layer_count(self.layers)];
+                gate.draw(cmd, || {
+                    image
+                        .ctx
+                        .vk
+                        .cmd_clear_attachments(cmd, &attachment, &bounds)
+                });
+            }
             image.ctx.vk.cmd_end_rendering(cmd)
         }
     }

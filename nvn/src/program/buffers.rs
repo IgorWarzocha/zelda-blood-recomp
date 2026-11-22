@@ -12,6 +12,16 @@ pub(super) fn visit(op: &Op, mut add: impl FnMut(&Span, Scope)) {
     let read = Scope::new(P::COPY, A::TRANSFER_READ, false);
     let write = Scope::new(P::COPY, A::TRANSFER_WRITE, true);
     match op {
+        Op::Compare(comparison) => {
+            for operand in &comparison.operands {
+                if let crate::PredicateOperand::Device(slice) = operand {
+                    add(
+                        &slice.span,
+                        Scope::new(P::COMPUTE_SHADER, A::SHADER_STORAGE_READ, false),
+                    );
+                }
+            }
+        }
         Op::Launch(launch) => {
             for use_ in launch.buffer_uses() {
                 add(&use_.span, use_.scope);

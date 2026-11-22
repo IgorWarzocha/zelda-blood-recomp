@@ -11,6 +11,11 @@
   an unavailable next prefix flushes immediately instead of waiting to batch.
   Incremental predicate proofs belong to that same unsubmitted prefix and SDK
   owner interval, and restart when the physical queue tail changes.
+- A native render gate lends the same unsubmitted prefix's exact raw operand
+  proof and a prepared body with no CPU control point. Append the ordered
+  comparison and its consumer together. Leave a branch that needs CPU
+  observation, deferred material selection, or new CPU write authority on the
+  exact SDK predicate path.
 
 - The issue worker releases the SDK device owner at an existing completed
   physical cut, retaining the original queue/list/point/program continuation.

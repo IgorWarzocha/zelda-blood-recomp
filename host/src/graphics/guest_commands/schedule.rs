@@ -2,7 +2,7 @@
 //! Keep the cursor over sealed Vulkan programs and sparse ordering points.
 use super::{BootFault, GuestDevice, Point, State, fault, list::Native, queue::Queue, sync::Issue};
 use crate::graphics::{
-    guest_memory::Resources,
+    guest_memory::{OrderedPredicate, Resources},
     native_scene::{self, Materialize},
 };
 use crate::map::SharedSpace;
@@ -116,21 +116,54 @@ impl Batch {
                         points,
                         scene_window_reference,
                     } => {
-                        let independent = (!native.is_empty())
+                        let operands = (!native.is_empty())
                             .then(|| {
-                                test.independent(
-                                    &mut native.prefix,
-                                    gpu,
+                                native.prefix.classify(
+                                    gpu.resources,
+                                    gpu.space,
+                                    test.address(),
                                     queue.tail.as_ref().map(nvn::Submission::value),
                                     &native.programs,
                                 )
                             })
                             .flatten();
-                        let decision = if let Some(enabled) = independent {
-                            Ok(enabled)
-                        } else {
-                            flush(queue, gpu, native, "render-predicate")?;
-                            self.predicate.observe(*test, gpu)?
+                        let decision = match operands {
+                            Some(OrderedPredicate::Cpu([a, b])) => Ok(test.compare(a, b)),
+                            Some(OrderedPredicate::Device(words))
+                                if *programs == 1
+                                    && *points == 0
+                                    && !scene_window_reference
+                                    && let Some(gated) = test.try_device(
+                                        gpu,
+                                        words,
+                                        &list.programs[self.program],
+                                    ) =>
+                            {
+                                platform::frame_trace::event(
+                                    "nvn_predicate_device",
+                                    format_args!(
+                                        "queue={} test={test:?} prefix={}",
+                                        queue.identity,
+                                        native.programs.len()
+                                    ),
+                                );
+                                native.push_gate(gated);
+                                self.program += 1;
+                                self.point += 1;
+                                continue;
+                            }
+                            _ => {
+                                flush(queue, gpu, native, "render-predicate")?;
+                                let decision = self.predicate.observe(*test, gpu)?;
+                                self.predicate.trace_cpu(
+                                    queue.identity,
+                                    *test,
+                                    &decision,
+                                    &list.programs[self.program..self.program + programs],
+                                    *points,
+                                );
+                                decision
+                            }
                         };
                         match decision {
                             Ok(run) => {

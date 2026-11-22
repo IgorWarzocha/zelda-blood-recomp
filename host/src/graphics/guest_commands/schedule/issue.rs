@@ -13,6 +13,7 @@ pub(super) struct Ready {
     ends: Vec<Issue>,
     owners: Vec<Arc<Native>>,
     owned_programs: usize,
+    gpu_gates: usize,
 }
 
 impl Ready {
@@ -22,6 +23,11 @@ impl Ready {
 
     pub fn push(&mut self, program: nvn::Program) {
         self.programs.push(program);
+    }
+
+    pub fn push_gate(&mut self, pair: [nvn::Program; 2]) {
+        self.programs.extend(pair);
+        self.gpu_gates += 1;
     }
 
     pub fn completed(
@@ -109,12 +115,13 @@ pub(super) fn flush(
     platform::frame_trace::event(
         "nvn_issue_cut",
         format_args!(
-            "cause={cause} queue_identity={} batch={} programs={} fragment_ends={} retained_lists={}",
+            "cause={cause} queue_identity={} batch={} programs={} fragment_ends={} retained_lists={} gpu_gates={}",
             queue.identity,
             receipt.value(),
             batch.programs.len(),
             batch.ends.len(),
             batch.owners.len(),
+            batch.gpu_gates,
         ),
     );
     queue.tail = Some(receipt);
@@ -122,6 +129,7 @@ pub(super) fn flush(
         gpu.publish(&end, queue.tail.clone())?;
     }
     batch.programs.clear();
+    batch.gpu_gates = 0;
     batch.prefix = PredicatePrefix::default();
     gpu.device.release_issue_owners(
         std::mem::take(&mut batch.owned_programs),

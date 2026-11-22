@@ -37,6 +37,7 @@ pub(in crate::gpu) struct Logical {
     pub(in crate::gpu) view_2d: bool,
     pub(in crate::gpu) provoking_last: bool,
     pub(in crate::gpu) mesh: Option<ash::ext::mesh_shader::Device>,
+    pub(in crate::gpu) conditional_rendering: bool,
     pub(in crate::gpu) task: bool,
     pub(in crate::gpu) primitive_rate_mesh: bool,
     pub(in crate::gpu) draw_indirect_count: bool,

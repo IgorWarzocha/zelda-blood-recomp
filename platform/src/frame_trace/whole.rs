@@ -174,6 +174,8 @@ pub(super) fn event(kind: &str) -> bool {
             | "nvn_submit_detached_summary"
             | "nvn_prefix_accepted"
             | "nvn_prefix_block"
+            | "nvn_predicate_consumer"
+            | "nvn_predicate_device"
             | "nvn_issue_receipt"
             | "nvn_event"
             | "nvn_cpu_signal"

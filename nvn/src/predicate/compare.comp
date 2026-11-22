@@ -1,0 +1,23 @@
+#version 460
+#extension GL_EXT_buffer_reference : require
+#extension GL_EXT_shader_explicit_arithmetic_types_int64 : require
+layout(local_size_x = 1) in;
+layout(buffer_reference, std430, buffer_reference_align = 8) readonly buffer Word {
+    uint64_t value;
+};
+layout(buffer_reference, std430, buffer_reference_align = 4) writeonly buffer Verdict {
+    uint value;
+};
+layout(push_constant) uniform Operands {
+    uint64_t first;
+    uint64_t second;
+    Verdict result;
+    uint mask;
+} p;
+void main() {
+    uint64_t first = p.first;
+    uint64_t second = p.second;
+    if ((p.mask & 1u) != 0u) first = Word(first).value;
+    if ((p.mask & 2u) != 0u) second = Word(second).value;
+    p.result.value = uint((first != second) == ((p.mask & 4u) != 0u));
+}

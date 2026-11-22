@@ -30,17 +30,7 @@ impl Logical {
         let has = |name: &std::ffi::CStr| {
             available.iter().any(|extension| unsafe { std::ffi::CStr::from_ptr(extension.extension_name.as_ptr()) } == name)
         };
-        let mut fsr_requirements =
-            unsafe { fsr::features::Requirements::query(loaded.instance(), adapter.physical) }
-                .map_err(|err| {
-                    eprintln!("vk: FSR capability query: {err}");
-                    Error::Device
-                })?;
-        let fsr_enabled = fsr::missing(&fsr_requirements.facts).is_none();
-        eprintln!(
-            "vk: FSR 4.1.1 enabled={fsr_enabled} missing={:?}",
-            fsr::missing(&fsr_requirements.facts)
-        );
+        let (mut fsr_requirements, fsr_enabled) = policy::fsr(loaded, adapter)?;
         let (mut fault_features, fault_reporting, masked_fault_reporting, lost_on_masked) =
             super::device_fault::query(loaded, adapter.physical, has(super::device_fault::NAME));
         if !masked_fault_reporting {
@@ -69,6 +59,8 @@ impl Logical {
         let mut supported11 = vk::PhysicalDeviceVulkan11Features::default();
         let mut supported12 = vk::PhysicalDeviceVulkan12Features::default();
         let mut supported13 = vk::PhysicalDeviceVulkan13Features::default();
+        let mut conditional = vk::PhysicalDeviceConditionalRenderingFeaturesEXT::default();
+        let has_conditional = has(ash::ext::conditional_rendering::NAME);
         let has_maintenance5 = has(ash::khr::maintenance5::NAME);
         let mut maintenance5_query = vk::PhysicalDeviceMaintenance5FeaturesKHR::default();
         let mut maintenance8 = unsafe {
@@ -111,6 +103,7 @@ impl Logical {
         query = policy::select(query, has_index8, &mut index8);
         query = policy::select(query, has_feedback, &mut feedback);
         query = policy::select(query, has_robustness2, &mut robustness2);
+        query = policy::select(query, has_conditional, &mut conditional);
         unsafe {
             loaded
                 .instance()
@@ -119,6 +112,8 @@ impl Logical {
         let queried_core = query.features;
         let floats = float_controls::contracts(loaded, adapter, supported12.shader_float16 != 0);
         let shader_int64 = queried_core.shader_int64 != 0;
+        let conditional_rendering = has_conditional && conditional.conditional_rendering != 0;
+        conditional.inherited_conditional_rendering = vk::FALSE;
         let maintenance5_enabled = has_maintenance5 && maintenance5_query.maintenance5 != 0;
         let properties::Properties {
             subgroup,
@@ -227,6 +222,7 @@ impl Logical {
             (calibrated_timestamps, ash::ext::calibrated_timestamps::NAME),
             (provoking_last, ash::ext::provoking_vertex::NAME),
             (mesh_enabled, ash::ext::mesh_shader::NAME),
+            (conditional_rendering, ash::ext::conditional_rendering::NAME),
             (depth_clip_control, ash::ext::depth_clip_control::NAME),
             (adapter.view_2d, ash::ext::image_2d_view_of_3d::NAME),
             (native_graphics, super::descriptor_heap::NAME),
@@ -298,6 +294,7 @@ impl Logical {
         features = policy::select(features, dynamic_vertex_input, &mut vertex_input);
         features = policy::select(features, fault_reporting, &mut fault_features);
         features = policy::select(features, capture_request.is_some(), &mut capture_features);
+        features = policy::select(features, conditional_rendering, &mut conditional);
         let mut heap_features = super::descriptor_heap::Features::default();
         heap_features.descriptor_heap = native_graphics.into();
         let mut library_features = vk::PhysicalDeviceGraphicsPipelineLibraryFeaturesEXT::default()
@@ -453,6 +450,7 @@ impl Logical {
             view_2d: adapter.view_2d,
             provoking_last,
             mesh,
+            conditional_rendering,
             task,
             primitive_rate_mesh,
             draw_indirect_count: supported12.draw_indirect_count != 0,

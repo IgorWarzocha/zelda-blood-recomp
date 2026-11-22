@@ -152,6 +152,7 @@ impl Launch {
         cmd: vk::CommandBuffer,
         continue_rendering: bool,
         same_resident_heap: bool,
+        gate: Option<&crate::predicate::Engine>,
         before_draw: impl FnOnce() -> Result<(), Error>,
     ) -> Result<(), Error> {
         let p = &self.pipeline.0;
@@ -198,7 +199,12 @@ impl Launch {
                         d.begin(&p.ctx, cmd, self.attachment_stores());
                     }
                     before_draw()?;
-                    d.encode(&p.ctx, cmd, p.dynamic_vertex_input);
+                    let draw = || d.encode(&p.ctx, cmd, p.dynamic_vertex_input);
+                    if let Some(gate) = gate {
+                        gate.draw(cmd, draw);
+                    } else {
+                        draw();
+                    }
                 }
             }
         }

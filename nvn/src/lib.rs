@@ -39,7 +39,9 @@ pub use descriptor::{
     ShaderPacket, TextureInput, TextureInputOrigin, TextureQualifier,
 };
 mod pipeline;
+mod predicate;
 mod preparation;
+pub use predicate::{PredicateDraw, PredicateOperand};
 pub use preparation::Preparation;
 mod upload_arena;
 pub use map::{MapVacancy, MapWitness};

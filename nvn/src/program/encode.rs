@@ -17,6 +17,7 @@ pub(super) fn record_op<'a>(
     published_reads: &mut u64,
     buffer_work: &mut [u64; 4],
     samples: &mut crate::samples::Recording,
+    gate: Option<&crate::predicate::Engine>,
     before_execute: impl FnOnce(),
 ) -> Result<(), Error> {
     let uses = buffers::uses(op);
@@ -46,7 +47,7 @@ pub(super) fn record_op<'a>(
         before_execute();
         let heap = l.resident_heap_identity();
         let same_heap = continue_rendering && rendering.same_heap(heap);
-        l.encode(cmd, continue_rendering, same_heap, || {
+        l.encode(cmd, continue_rendering, same_heap, gate, || {
             samples.begin_draw(cmd, l.samples.as_ref())
         })?;
         samples.end_draw(cmd);
@@ -57,6 +58,7 @@ pub(super) fn record_op<'a>(
     }
     before_execute();
     match op {
+        Op::Compare(comparison) => comparison.record(cmd),
         Op::SampleBoundary(..) | Op::SampleReport(..) => {
             unreachable!("semantic output is scheduled")
         }
@@ -107,7 +109,7 @@ pub(super) fn record_op<'a>(
             let (stages, access) = c.destination();
             s.0.barrier(cmd, false, stages, access);
             images.write(s.0.handle);
-            c.encode(cmd);
+            c.encode(cmd, gate);
         }
         Op::ClearTexture(c) => {
             c.encode(cmd);

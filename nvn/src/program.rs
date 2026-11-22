@@ -86,9 +86,10 @@ impl Program {
     }
     /// Retaining the weak owner prevents identity reuse without retaining the GPU resources.
     pub fn lifetime_key(&self) -> (u64, std::sync::Weak<dyn Send + Sync>) {
+        let owner = self.0.gate_original.as_ref().unwrap_or(self);
         (
-            Arc::as_ptr(&self.0) as usize as u64,
-            Arc::downgrade(&self.0) as std::sync::Weak<dyn Send + Sync>,
+            Arc::as_ptr(&owner.0) as usize as u64,
+            Arc::downgrade(&owner.0) as std::sync::Weak<dyn Send + Sync>,
         )
     }
     pub fn buffer_accesses(&self) -> &[crate::BufferAccess] {
@@ -100,6 +101,62 @@ impl Program {
 
     pub fn needs_linking(&self) -> bool {
         matches!(self.0.product, Product::Linking(_))
+    }
+
+    pub fn has_ordered_launches(&self) -> bool {
+        !self.0.source.metadata().late_launches.is_empty()
+    }
+
+    pub fn predicate_draw(
+        &self,
+        device: &crate::Device,
+    ) -> Result<crate::PredicateDraw, &'static str> {
+        if !Arc::ptr_eq(&self.0.ctx, device.context()) || self.0.validate(&device.maps).is_err() {
+            return Err("draw-mapping");
+        }
+        if !self.0.source.can_group() {
+            return Err("draw-grouping");
+        }
+        if self.has_ordered_launches() {
+            return Err("ordered-material");
+        }
+        if !self.0.uploads_ready().is_ok_and(|ready| ready) {
+            return Err("draw-upload");
+        }
+        match &self.0.source.ops[..] {
+            [Op::Clear(_)] => {}
+            [Op::Launch(launch)] if launch.draw().is_some() => {
+                if launch.shader_storage_writes() {
+                    return Err("draw-storage");
+                }
+            }
+            _ => return Err("draw-shape"),
+        }
+        if self
+            .texture_writes()
+            .iter()
+            .any(|a| a.surface.last_write_value().is_none())
+        {
+            return Err("uninitialized-target");
+        }
+        Ok(crate::PredicateDraw(self.clone()))
+    }
+
+    pub fn predicates_image_writes(&self) -> bool {
+        self.0.gate.is_some()
+    }
+
+    pub(crate) fn with_gpu_gate(&self, gate: Arc<crate::predicate::Engine>) -> Self {
+        let mut gated = Compiled::unencoded(
+            self.0.source.clone(),
+            self.0.ctx.clone(),
+            self.0.checked.load(Ordering::Relaxed),
+            Product::Linking(Box::default()),
+        );
+        let product = Arc::get_mut(&mut gated.0).unwrap();
+        product.gate = Some(gate);
+        product.gate_original = Some(self.clone());
+        gated
     }
 }
 
@@ -113,6 +170,8 @@ pub(crate) struct Compiled {
     source: Arc<Source>,
     _bridges: Vec<(usize, Vec<Op>)>,
     _launches: Vec<Op>,
+    gate: Option<Arc<crate::predicate::Engine>>,
+    gate_original: Option<Program>,
     tail: Box<[fusion::Fragment]>,
     product: Product,
     pub ctx: Arc<Context>,
@@ -263,6 +322,8 @@ impl Compiled {
             source,
             _bridges: Vec::new(),
             _launches: Vec::new(),
+            gate: None,
+            gate_original: None,
             tail: Box::default(),
             product,
             ctx,
@@ -280,9 +341,12 @@ impl Compiled {
     ) -> Result<Program, Error> {
         Self::build_streams(
             ctx,
-            source,
-            bridges,
-            replacements,
+            fusion::Fragment {
+                source,
+                bridges,
+                launches: replacements,
+                gate: None,
+            },
             Box::default(),
             revision,
             clock,
@@ -291,13 +355,17 @@ impl Compiled {
 
     fn build_streams(
         ctx: &Arc<Context>,
-        source: Arc<Source>,
-        bridges: Vec<(usize, Vec<Op>)>,
-        replacements: Vec<Op>,
+        first: fusion::Fragment,
         tail: Box<[fusion::Fragment]>,
         revision: u64,
         clock: Option<&Arc<crate::timestamp::Engine>>,
     ) -> Result<Program, Error> {
+        let fusion::Fragment {
+            source,
+            bridges,
+            launches: replacements,
+            gate,
+        } = first;
         let timestamps = timestamps::Batches::new(
             std::iter::once(&*source).chain(tail.iter().map(|fragment| &*fragment.source)),
             clock,
@@ -307,6 +375,7 @@ impl Compiled {
             source: &source,
             bridges: &bridges,
             launches: &replacements,
+            gate: gate.as_deref(),
         };
         let streams = std::iter::once(stream).chain(tail.iter().map(|f| f.stream()));
         let recorded =
@@ -321,6 +390,8 @@ impl Compiled {
             source,
             _bridges: bridges,
             _launches: replacements,
+            gate,
+            gate_original: None,
             tail,
             product: Product::Ready(Encoding {
                 samples: recorded.samples,
@@ -352,6 +423,7 @@ impl Compiled {
             source: &self.source,
             bridges: &self._bridges,
             launches: &self._launches,
+            gate: self.gate.as_deref(),
         })
         .chain(self.tail.iter().map(|fragment| fragment.stream()))
     }

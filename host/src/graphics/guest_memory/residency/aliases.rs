@@ -275,6 +275,7 @@ impl Aliases {
                     cut.operation::<true>(
                         &point.raw,
                         operands,
+                        programs[index].predicates_image_writes(),
                         point.writers.as_ref(),
                         &mut audit.source_visits,
                     )?
@@ -282,6 +283,7 @@ impl Aliases {
                     cut.operation::<false>(
                         &point.raw,
                         operands,
+                        programs[index].predicates_image_writes(),
                         point.writers.as_ref(),
                         &mut [0; 4],
                     )?
