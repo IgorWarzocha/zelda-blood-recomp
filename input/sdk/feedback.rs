@@ -37,38 +37,9 @@ impl Vibration {
     ) -> Result<u64, Error> {
         match op {
             Operation::VibrationHandles => {
-                let style = a[3] as u32;
-                if style.count_ones() != 1 {
-                    return Err(Error::InvalidArgument("hid: invalid vibration style set"));
-                }
-                let rows = [
-                    (0, 2, 3),
-                    (1, 2, 4),
-                    (2, 2, 5),
-                    (3, 1, 6),
-                    (4, 1, 0x10007),
-                    (5, 1, 8),
-                    (10, 1, 0xd),
-                    (8, 2, 4),
-                    (30, 2, 0x21),
-                    (29, 2, 0x20),
-                ];
-                let (_, count, base) = rows
-                    .into_iter()
-                    .find(|(bit, _, _)| style >> bit & 1 != 0)
-                    .unwrap_or((0, 0, 0));
-                return wire::handles(
-                    memory,
-                    a[0],
-                    a[1] as i32,
-                    a[2],
-                    base,
-                    if envset::get("RUMBLE").as_deref() == Some("0") {
-                        0
-                    } else {
-                        count
-                    },
-                );
+                let (base, count) = handle_shape(a[3] as u32)
+                    .ok_or(Error::InvalidArgument("hid: invalid vibration style set"))?;
+                return wire::handles(memory, a[0], a[1] as i32, a[2], base, count);
             }
             Operation::VibrationInitialize => {
                 side(wire::word(memory, a[0])?);
@@ -206,4 +177,35 @@ fn light(frequency: f32) -> f32 {
     } else {
         0.0
     }
+}
+
+// One shape owner for execution and before-owner guest-memory admission.
+pub(super) fn handle_shape(style: u32) -> Option<(u32, u32)> {
+    if style.count_ones() != 1 {
+        return None;
+    }
+    let rows = [
+        (0, 2, 3),
+        (1, 2, 4),
+        (2, 2, 5),
+        (3, 1, 6),
+        (4, 1, 0x10007),
+        (5, 1, 8),
+        (10, 1, 0xd),
+        (8, 2, 4),
+        (30, 2, 0x21),
+        (29, 2, 0x20),
+    ];
+    let (_, count, base) = rows
+        .into_iter()
+        .find(|(bit, _, _)| style >> bit & 1 != 0)
+        .unwrap_or((0, 0, 0));
+    Some((
+        base,
+        if envset::get("RUMBLE").as_deref() == Some("0") {
+            0
+        } else {
+            count
+        },
+    ))
 }

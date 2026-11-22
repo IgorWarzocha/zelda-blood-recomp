@@ -7,6 +7,7 @@ use crate::{Sampler, envset};
 
 mod extra;
 mod feedback;
+mod operands;
 mod sensors;
 mod wire;
 
