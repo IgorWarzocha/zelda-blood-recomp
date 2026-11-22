@@ -46,15 +46,10 @@ impl Resources {
         else {
             return Ok(Sample::Unavailable);
         };
-        let version = &state
-            .versions
-            .at(page)
-            .ok_or_else(|| fault("missing guarded operand receipt"))?
-            .0;
-        if !version.completed().map_err(fault)? {
-            return Ok(Sample::Wait(version.clone()));
-        }
-        if version.value() != release.value() && !release.completed().map_err(fault)? {
+        // The page receipt is for publishing the entire page. An unrelated
+        // write elsewhere on that guarded page cannot invalidate this exact
+        // release: every overlapping alias/writer removes it before commit.
+        if !release.completed().map_err(fault)? {
             return Ok(Sample::Wait(release));
         }
         let mut value = [0; N];
