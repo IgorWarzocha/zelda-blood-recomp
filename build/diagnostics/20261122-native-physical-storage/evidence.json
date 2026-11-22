@@ -1,5 +1,5 @@
 {
-  "status": "implemented; formatting clean; combined build and runtime validation pending",
+  "status": "Implemented and exercised by the combined build and completed forest capture; work removal and player-visible throughput are reported separately.",
   "base_commit": "9a2ffafa95c7f74f2c0cbe9f23b91d1e6ac67f71",
   "source_capture": "20261122T172922.179452Z-performance",
   "capture_code_commit": "fbfd96774c98b8e05df481eaf0de70f22d6a7b5d",
@@ -57,10 +57,11 @@
       "larger_resource": 16777216
     },
     "page_limit": "Reduced on small actual heaps and shrunk through bounded size classes when reported remaining local budget is smaller. Existing regions remain reusable at any occupancy. The existing explicit preflight guard and driver allocation failure retain their original authority.",
-    "idle_cache_cap_bytes": 33554432,
+    "idle_cache_cap_bytes": 134217728,
     "mapping": "One persistent coherent map per original block; all buffer pointers include their bind offset. Noncoherent host access is rejected.",
     "lifetime": "Region return belongs to original Buffer/Image destruction; command, observer and view ownership remains unchanged. Blocks retain independent RetainedDevice leases, avoiding Context cycles.",
-    "accounting": "Physical allocation witnesses identify shared blocks; live reserved, leased, free and idle bytes remain distinct from driver allocation/map call counts."
+    "accounting": "Physical allocation witnesses identify shared blocks; live reserved, leased, free and idle bytes remain distinct from driver allocation/map call counts.",
+    "idle_blocks_per_class": 4
   },
   "source_proven_savings": [
     "Repeated small resource allocation can lend original device memory without another vkAllocateMemory.",
@@ -68,9 +69,9 @@
     "Actual resource handles, scopes, byte authority and physical completion remain independent."
   ],
   "unmeasured": [
-    "After-change allocation/map call reduction",
-    "After-change live reserved versus leased memory",
-    "GPU throughput and frame-rate effect"
+    "Per-operation device-time speedup",
+    "Delivered memory bandwidth",
+    "Per-edit frame-rate attribution"
   ],
   "primary_sources": [
     "https://docs.vulkan.org/guide/latest/memory_allocation.html",
@@ -82,7 +83,7 @@
     "https://docs.vulkan.org/refpages/latest/refpages/source/VkPhysicalDeviceLimits.html"
   ],
   "sampler_consumer_pass": {
-    "status": "implemented; combined real-input emission and runtime validation pending",
+    "status": "Four exact prior typed inputs validated, with unchanged interfaces and metadata, valid generated SPIR-V and exact compiler-qualified live product selection in the combined run.",
     "old_work": "Runtime-policy samplers resolved descriptor ordinal and policy through separate directory lookups. Recent-handle reuse retained ordinal only, so policy searched again on a hit.",
     "new_work": "One matched immutable row produces ordinal and policy together. Recent-handle reuse lends both. Uncached consumers also use one lookup. Legacy singleton admission checks its row binding once.",
     "invariants": [
@@ -101,7 +102,77 @@
         "after": 0
       }
     },
-    "search_count_scope": "Runtime-map-policy sampler lookup only. No per-frame savings, cache-hit rate, GPU timing or register-pressure benefit is asserted before the combined gate.",
-    "existing_validation_inputs": "Four exact retained fragment typed requests already joined to consumed artifacts in the 172922 capture are available for the shared-build emitter gate."
-  }
+    "search_count_scope": "Source-proven runtime-map-policy lookup reduction. Live product selection is established, but per-sampler device execution, timing, hit rate and register-pressure speedup are not claimed.",
+    "existing_validation_inputs": "Four exact retained fragment typed requests already joined to consumed artifacts in the 172922 capture are available for the shared-build emitter gate.",
+    "validation": {
+      "compiler": "b6ebf490a70ddc4e5b0aeae961f5dabf3db1c82a83b932243b3695a2e88f273b",
+      "compiler_exact": true,
+      "original_variants": 4,
+      "previously_validated_variants": 4,
+      "selected_exact_fragments": 4,
+      "live_selection_marker_counts": [
+        1,
+        1,
+        2,
+        1
+      ],
+      "startup_summaries": [
+        {
+          "kind": "compute",
+          "observed": 141,
+          "selected": 131,
+          "cache_hits": 131,
+          "compiled": 0,
+          "installed": 131,
+          "failed": 0,
+          "unsupported": 0,
+          "missing": 0
+        },
+        {
+          "kind": "background",
+          "cache_hits": 1048325,
+          "compiled": 0,
+          "failed": 0,
+          "unsupported": 0
+        }
+      ],
+      "bounds": [
+        "The original four request/source/specialization inputs were validated by the earlier attested worker; this step does not rebuild or rerun it.",
+        "Reuse is qualified by exact compiler identity and source/artifact/stage consumption markers from this live capture.",
+        "Startup consumption proves runtime product selection, not per-shader device submission/completion or execution of every internal branch.",
+        "Capture source/binary attestation is owned by the run manifest, separate from this compiler/product join."
+      ]
+    }
+  },
+  "validation": {
+    "source": "1a8e0eb47ed79e475e9d1d50a07c7ae6953c054e",
+    "capture": "20261122T204516.603112Z-performance",
+    "build": "passed",
+    "process_exit": 0,
+    "scene": "Root observed recognisable forest without gross corruption at window-143.png.",
+    "receipt": "../20261122-resident-work-execution/evidence.json"
+  },
+  "matched_allocation_calls": [
+    {
+      "capture": "20261122T172922.179452Z-performance",
+      "displays": 28,
+      "calls": 893,
+      "map_calls": null,
+      "allocation_call_wall_ns": 198258839
+    },
+    {
+      "capture": "20261122T185953.297845Z-performance",
+      "displays": 28,
+      "calls": 0,
+      "map_calls": 0,
+      "allocation_call_wall_ns": 0
+    },
+    {
+      "capture": "20261122T204516.603112Z-performance",
+      "displays": 28,
+      "calls": 11,
+      "map_calls": 11,
+      "allocation_call_wall_ns": 408083
+    }
+  ]
 }

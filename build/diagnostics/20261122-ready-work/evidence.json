@@ -3,7 +3,7 @@
   "base_source": "8a36092bbb5fdf092ff87e43fe03e954769f66fc",
   "source_ownership": {
     "capture": "Each captured DrawInvocation immediately retains one bounded StagePackets job on the existing recording pool. Later capture continues while the original-order front is polled.",
-    "backpressure": "At most 32 draw invocations or 128 queued entries. Capacity waits free space; semantic cuts drain the original prefix. Neither capacity nor a full window grants permission to begin independent work.",
+    "backpressure": "At most 128 draw invocations or 512 queued entries. Ordinary and conditional draws share the same original-order window. Ready work is published before the window fills; semantic cuts retain their real dependencies.",
     "failure": "Every admitted job is finished under its retained material/accounting owners. An earlier packet, capture or recording failure suppresses the later recorded suffix and keeps first-fault precedence.",
     "publication": "Every sealed native prefix enters its original reservation immediately. Existing issue accumulation owns compatible physical grouping and physical completion.",
     "unchanged_boundaries": [
@@ -115,9 +115,12 @@
   "validation": {
     "rustfmt": "passed",
     "git_diff_check": "passed",
-    "build": "pending assembled parent gate",
-    "game": "pending assembled parent gate",
-    "no_isolated_benchmark": true
+    "build": "passed combined source 1a8e0eb4",
+    "game": "Completed bounded forest run with root-observed recognisable scene",
+    "capture": "20261122T204516.603112Z-performance",
+    "process_exit": 0,
+    "no_isolated_per_commit_benchmark": true,
+    "receipt": "../20261122-resident-work-execution/evidence.json"
   },
   "reporting": {
     "nvn_draw_window": "Admitted and successfully recorded draws, ready-front records, actual capacity/cut waits, peak in-flight draws and unrecorded suffix. These are CPU preparation/recording counts, not device completions.",
@@ -137,5 +140,51 @@
       "url": "https://docs.vulkan.org/samples/latest/samples/extensions/timeline_semaphore/README.html",
       "relevance": "Dependency values represent producer completion, allowing the host to admit work independently of a whole-frame handshake."
     }
-  ]
+  ],
+  "matched_draw_windows": {
+    "baseline": {
+      "events": 0,
+      "sums": {
+        "admitted": null,
+        "recorded": null,
+        "ready_recorded": null,
+        "capacity_waits": null,
+        "cut_waits": null,
+        "unrecorded": null,
+        "conditionals": null,
+        "conditional_failures": null
+      },
+      "peak_inflight": null,
+      "availability": "No instrumented window events in this source; not zero work."
+    },
+    "intermediate": {
+      "events": 25378,
+      "sums": {
+        "admitted": 68335,
+        "recorded": 68335,
+        "ready_recorded": 40452,
+        "capacity_waits": 10,
+        "cut_waits": 27873,
+        "unrecorded": 0,
+        "conditionals": 0,
+        "conditional_failures": 0
+      },
+      "peak_inflight": 32
+    },
+    "final": {
+      "events": 133,
+      "sums": {
+        "admitted": 68490,
+        "recorded": 68490,
+        "ready_recorded": 65866,
+        "capacity_waits": 0,
+        "cut_waits": 2624,
+        "unrecorded": 0,
+        "conditionals": 25233,
+        "conditional_failures": 0
+      },
+      "peak_inflight": 50
+    }
+  },
+  "observed_boundaries": "Early-ready recording improved from 59.2 to 96.2 percent. Actual capacity waits fell to zero. The remaining predominant issue cut is the CPU predicate material fallback, not a full preparation queue."
 }
