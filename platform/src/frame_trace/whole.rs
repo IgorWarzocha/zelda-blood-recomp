@@ -194,6 +194,7 @@ pub(super) fn event(kind: &str) -> bool {
             | "nvn_retirement"
             | "nvn_predicate_prefix"
             | "nvn_cpu_observation_origin"
+            | "nvn_cpu_operand_admission"
             | "nvn_cpu_readback"
             | "nvn_cpu_direct_raw"
             | "nvn_graphics_pso"
