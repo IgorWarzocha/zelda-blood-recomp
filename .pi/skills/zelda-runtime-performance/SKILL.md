@@ -8,8 +8,22 @@ which producers, dependencies and repeated work distinguish a slow display.
 Use `tools/AGENTS.md` for execution and capture boundaries. Load an applicable
 machine-routing skill before offloading builds or accessing another machine.
 
+## Work at subsystem scope
+
+Use the existing real captures to choose broad architecture passes across
+preparation, GPU residency, submission and generated code. Delegate complete
+ownership paths and implement related waste removal in parallel. Source and
+ownership evidence can justify a class-wide change without a separate hotspot
+or benchmark for each member. Integrate compatible passes, then use one matched
+forest run to validate the assembled result. Split a run only to resolve a
+material design uncertainty or isolate an observed regression. Keep the combined
+result distinct from individual patch attribution.
+
 ## Find the actual cost
 
+- Keep capture-only census and reporting costs separate from the normal runtime.
+  In particular, material-footprint census under `nvn_stage_preparation` tracing
+  is probe overhead, not evidence of normal-game frame cost.
 - Use official `perf` CPU samples before attributing high process CPU to native
   guest execution. Attribute each thread by its actual role and direct instruction
   owner. Numeric guest-N threads, guest-page-mate publication workers and
@@ -38,7 +52,9 @@ machine-routing skill before offloading builds or accessing another machine.
   overlap and lost-event counts before joining tickets to stacks. Parent tool
   round trips and manually relayed paths previously missed the entire window.
 - If a driver or libc leaf hides its caller, resolve the direct IP against the
-  captured loaded ELF identity before choosing an optimisation. Check exported
+  captured loaded ELF identity before attributing that cost to a particular
+  owner. Unresolved attribution does not block independently justified changes
+  to the established architecture or waste class. Check exported
   callchains and the installed perf unwinder support before collecting again.
   Preserve decoder failures such as overlapping-module errors with the capture;
   empty chains do not prove stack truncation, and a resolved leaf does not prove

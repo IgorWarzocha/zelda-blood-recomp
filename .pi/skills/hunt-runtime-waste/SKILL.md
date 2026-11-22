@@ -3,10 +3,14 @@ name: hunt-runtime-waste
 description: "Use for runtime performance investigation, implementation, review and integration."
 ---
 
-Use a representative delayed result to locate the bottleneck, then widen the
-trace to the class of operations that share it. Name the real completion
-event. Submitted work, decoded pictures and host redraws are not displayed
-guest frames.
+Default to a broad, coherent pass over a subsystem and its producer/consumer
+handoffs. Use representative captures to choose the architecture and waste
+class, then remove related replay, copying, redundant validation, fallback and
+serialisation together. Existing measurements and source/ownership proofs can
+justify related changes without profiling every site first. Assign agents
+end-to-end ownership scopes and implement compatible passes in parallel.
+Name the real completion event: submitted work, decoded pictures and host
+redraws are not displayed guest frames.
 
 Find the first unexplained delay. Join request or frame identities across
 preparation, enqueue, execution and publication. Separate CPU service, waiting
@@ -15,9 +19,10 @@ Nested wall spans cannot be added as CPU time. Resolve guest-worker samples to
 generated guest instructions, ABI transitions, SDK work and scheduler machinery
 before treating them as game-computation cost. Thread names do not establish
 that distinction, and CPU summed across workers is not a serial latency floor.
-Resolve substantial unidentified
-sampled-instruction buckets against the exact executable and loaded-library
-mappings before choosing a transformation. Capture mapping and build identities
+Resolve unidentified sampled-instruction buckets against the exact executable
+and loaded-library mappings when that attribution would change the design.
+Keep unresolved cost unattributed while proceeding with independently justified
+changes to the same waste class. Capture mapping and build identities
 after late libraries load. A stripped driver, allocator or destructor can
 dominate while named project functions show scattered small costs. Distinguish
 the sampled instruction from unreliable unwind tails, and qualify partial
@@ -64,11 +69,14 @@ is incomplete. Binding alone is not proof of use.
 
 Follow the implicated boundary into an applicable skill for proof reuse, GPU dataflow, concurrency or generated code.
 
-Rank interventions by how much work or waiting they could remove from a real
-frame. If the bottleneck spans owners, change the handoffs as part of one
-experiment. Target a semantic class, not a scene, address or shader hash.
-Source evidence can justify trying a credible mechanism before profiling every
-branch. Measure uncertainties that change which intervention to try.
+Rank coherent architecture changes by how much work or waiting they can remove
+from a real frame. Include the related producers, representations, consumers
+and ownership handoffs in the implementation batch. Target general semantic
+classes; a scene, address or shader hash is only evidence of an exercised case.
+Measure uncertainties that change the design, rather than requiring a new
+benchmark between compatible edits. Keep commits at useful ownership or rollback
+boundaries and validate the assembled batch once. Use separate experiments when
+they resolve a material uncertainty or a regression exposed by that result.
 
 Before expanding prediction or a cache, join actual cold requests to the exact missing identity. A seen program can miss because a live resource count changed executable shape. Find the changing key field first; prediction hits and compiled candidates are not installed or executed work.
 
@@ -79,11 +87,11 @@ Compare operations and bytes per equivalent completed frame or guest job.
 Also check the next owner for equivalent work displaced by the change. Match
 scene, cache state and loaded product identity. Keep diagnostics separate
 from acceptance, especially when instrumentation changes the execution path.
-Repeated substantial subsystem reductions with little displayed-FPS improvement
-call for reassessing the central architecture and critical path. Stop the queue
-of isolated tweaks, map one whole frame across owners, separate immutable
-command structure from changing operands, and replace the repeated preparation
-passes together. A retained plan must bypass the superseded work rather than
+When subsystem reductions leave displayed FPS nearly unchanged, reassess the
+central architecture and critical path. Keep the pass broad: separate immutable
+command structure from changing operands and replace repeated preparation
+across owners together. A profile is direction and validation, not a quota
+limiting implementation to one observed function. A retained plan must bypass the superseded work rather than
 wrap it in another cache. Keep measured work reductions and their evidence,
 but do not count them as progress towards 60 FPS while throughput stays flat.
 Reidentify the actual releasing producer and its CPU after each dependency

@@ -3,7 +3,7 @@ name: shape-recompiled-code
 description: "Use for inflated generated IR, native fallback, repeated dispatch or state exchange, and redundant compiler products."
 ---
 
-Follow an actual workload input through analysis, emission, optimisation and execution. Find the first stage that loses a useful semantic fact. Count the structures causing expansion, not just total instructions.
+Follow real workload inputs through analysis, emission, optimisation and execution to locate lost semantic facts. Then fix the general lowering and all related fallback/re-expansion sites in a coherent compiler pass. Preserve exact local proofs even when another region still needs dispatch; keep ordering, faults and participation boundaries explicit. Use the retained real source corpus to validate the assembled pass, and combine compatible runtime ABI changes before the full game gate. Do not require per-edit benchmarks. Count structures causing expansion, not just total instructions; keep unmeasured per-shader cost uncertain.
 
 For GPU time, start with the expensive executed dispatch in the run's `shader-dispatches-private.json`. For translation coverage, scan retained native sources with `tools/scan_suspicious_shaders.py`; after changing a lowering, inspect other captured users of that instruction, not just the motivating shader. Match the variant and compiler ID to preparation receipts. Static expansion is not GPU time. Match execution scope to guest BAR and HMMA sites and trace the scratch edge before removing a barrier.
 

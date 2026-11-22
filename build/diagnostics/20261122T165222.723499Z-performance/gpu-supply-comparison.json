@@ -1,9 +1,9 @@
 {
   "schema": "zelda-gpu-supply-comparison-v1",
-  "goal": "Keep useful GPU work resident and supplied; the60FPSforest target is not met.",
+  "goal": "Keep useful GPU work resident and supplied; the 60 FPS forest target is not met.",
   "hardware": {
-    "cpu": "AMD Ryzen7 5800X3D",
-    "gpu": "AMD Radeon RX9070XT",
+    "cpu": "AMD Ryzen 7 5800X3D",
+    "gpu": "AMD Radeon RX 9070 XT",
     "power_policy": "auto",
     "quality": "FSR Quality",
     "anisotropy": "16x"
@@ -33,7 +33,7 @@
         "Talk prompt and HUD visible"
       ],
       "limits": [
-        "One endpoint image; no continuous movement, audible output, scanout or60FPS claim"
+        "One endpoint image; no continuous movement, audible output, scanout or 60 FPS claim"
       ]
     }
   },
@@ -257,13 +257,13 @@
   "scope_and_limits": [
     "Same existing profile, input pulse route, quality settings and automatic clocks. No cache deletion.",
     "Normal completion counters precede the bounded causal trace. One comparison is not a statistical confidence interval or per-patch FPS attribution.",
-    "Descriptor counters use the same47-display prefix; transfer totals use full48/49-display windows and are also normalised per display.",
+    "Descriptor counters use the same 47-display prefix; transfer totals use full 48/49-display windows and are also normalised per display.",
     "User-mode sampling estimates CPU work, not serial frame wall time. Unresolved libc samples remain unattributed.",
     "Material footprint census runs only while nvn_stage_preparation tracing is enabled; it is capture overhead, not normal-game cost.",
-    "Original154829 had all23raw pools device-local. Both160126and165222 had one19087360-byte system-backed pool. Its exact hot-use identity was not present in the retained trace.",
+    "Original 154829 had all 23 raw pools device-local. Both 160126 and 165222 had one 19087360-byte system-backed pool. Its exact hot-use identity was not present in the retained trace.",
     "No guarded host-admission events occurred in the measured forest interval. The real route and build validate integration, not every possible GPU-owned HLE operand.",
     "Memory occupancy, clock rate and controller activity are distinct. Utilisation counters here are not measured peak-bandwidth fractions.",
-    "Endpoint rendering and genuine completion are checked. Movement, audible output, scanout and60FPSare not acceptance claims."
+    "Endpoint rendering and genuine completion are checked. Movement, audible output, scanout and 60 FPS are not acceptance claims."
   ],
   "sources": [
     "https://gpuopen.com/learn/rdna-performance-guide/",
