@@ -18,16 +18,10 @@
 - Never wait for SharedSpace or GPU completion while holding the authority owner. Express queue dependencies through original ordered producers and physical receipts; byte visibility still requires its actual coherency boundary.
 - An admitted CPU publication owns its submitted readback/direct-release receipts and exact page generations. Readiness polling may lend those receipts to the queue worker without publishing bytes. Complete decoding outside the SDK owner only after all original receipts and fault verdicts are ready; commit still compares current generation, writer and host-release authority. A stale publication cannot overwrite a later writer or release its guard.
 - GPU-readable words do not require host visibility. Predicate preview lends the original raw device operand directly; only an actual CPU consumer records an exact host release or readback, after any required alias acquisition. An existing SDK sample uses its current exact host-release receipt. The page receipt protects whole-page CPU publication and must not block a disjoint word. Every overlapping raw or image writer revokes the exact release before admission publishes its replacement. Sampling does not release the page guard.
-- Optional predicate input admission captures only committed CPU-owned holes
-  under the original SDK-owner interval. Retain the admitted Plan, Pool owners,
-  immutable bytes and original native/canonical source stamps until normal issue.
-  Submit these seeds before the pending device prefix, so a preceding real GPU
-  writer still wins in command order. Do not reread a captured body's canonical
-  inputs or qualify them under a replacement mapping. Only original capture
-  stamps may enter reuse metadata; later CPU stores revoke their applicability
-  through the existing source epochs. Guards, alias deltas and completion still
-  commit through the ordinary accepted submission. No captured input grants new
-  raw or converted-image write authority to a possibly skipped body.
+- An issue input cut captures committed CPU-owned holes once under its original SDK-owner interval, retaining the original Plan, Pool owners, immutable bytes and native/canonical source stamps. Exclude earlier pending raw writes and every converted-image CPU part by their exact original guest ranges. Neither a guarded page envelope nor a later mapping grants a new byte source.
+- Place each accepted CPU seed immediately before its operation in the same physical sequence and retained word-selection cut. Its original captured payload and stamp must agree; later captures cannot move before earlier GPU readers or overwrite pending GPU-produced bytes. Reuse an unchanged source already seeded in this cut without recapturing it.
+- Seed admission is separate from body-effect admission. A successfully captured CPU-owned seed grants no new GPU write authority to a possibly skipped body. Capture failure stays under the original condition; admit the body's raw/image writers only when that original operation is accepted.
+- Arm guards and commit source stamps, alias deltas and original writer receipts through one final accepted submission. Guarded image imports are a real boundary before starting or extending the retained cut; do not hide standalone submissions or reacquire source bytes inside its final flush.
 - Pool remapping and retirement keep metadata protection. Revoke native plan links in the original pool-lifetime transaction, while mappings still allow images to be matched against their admitted backing, then remove storage. Cached plans cannot extend a guest pool lifetime. Already admitted physical consumers retain independent leases through completion.
 
 # Avoid

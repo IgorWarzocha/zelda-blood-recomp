@@ -18,7 +18,28 @@ impl Coherence {
         debug_assert_eq!(base, pool.address);
         let gaps: Vec<_> = self.authority.lock()?.raw.gaps(range);
         for gap in gaps {
-            self.capture_gap(space, pool, gap, force, observation, staged)?;
+            self.capture_gap(space, pool, gap, force, observation, staged, None)?;
+        }
+        Ok(())
+    }
+
+    pub(super) fn capture_pending(
+        &self,
+        space: &mut memory::AddressSpace,
+        pool: &Arc<Pool>,
+        range: Range<u64>,
+        observation: &mut CpuWriteObservation,
+        staged: &mut Staging,
+        pending: &plan::IssueInputs,
+    ) -> Result<(), BootFault> {
+        if pool.source.is_none() {
+            return Ok(());
+        }
+        let gaps = self.authority.lock()?.raw.gaps(range);
+        for gap in gaps {
+            for hole in pending.gaps(gap) {
+                self.capture_gap(space, pool, hole, false, observation, staged, Some(pending))?;
+            }
         }
         Ok(())
     }
@@ -31,10 +52,17 @@ impl Coherence {
         force: bool,
         observation: &mut CpuWriteObservation,
         staged: &mut Staging,
+        pending: Option<&plan::IssueInputs>,
     ) -> Result<(), BootFault> {
         let bytes = range.end - range.start;
         let key = (pool.serial, range.start, bytes);
-        let old = self.stamps.get(&key).filter(|_| !force);
+        let old = if force {
+            None
+        } else if let Some(stamp) = pending.and_then(|pending| pending.stamp(&key)) {
+            stamp.as_ref()
+        } else {
+            self.stamps.get(&key)
+        };
         if let Some(stamp) = old
             && space
                 .cpu_source_unchanged_observed(stamp, observation)
@@ -53,8 +81,24 @@ impl Coherence {
         {
             // A range can cross memory mappings. Only its representable
             // children can have a source witness; unreadable bytes still fault.
-            self.capture_gap(space, pool, range.start..mid, force, observation, staged)?;
-            return self.capture_gap(space, pool, mid..range.end, force, observation, staged);
+            self.capture_gap(
+                space,
+                pool,
+                range.start..mid,
+                force,
+                observation,
+                staged,
+                pending,
+            )?;
+            return self.capture_gap(
+                space,
+                pool,
+                mid..range.end,
+                force,
+                observation,
+                staged,
+                pending,
+            );
         }
         if let Some(stamp) = old {
             Self::changed(
