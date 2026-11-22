@@ -6,29 +6,38 @@ use std::sync::Arc;
 
 const MAX_OPS: usize = 64;
 const MAX_QUERY_OPS: usize = 256;
+const MAX_DRAW_OPS: usize = 640;
 
-/// Query detail borrows the original query leases and replaces one body.
+/// Draw detail can include query-bearing bodies; both draw modes borrow the
+/// original leases. Only query-draw selects for the shared-read-only class.
 /// One-shot scenes cannot be recorded a second time.
-pub(super) fn eligible(
+pub(super) fn score(
     p: &Compiled,
     indirect_detail: bool,
     compute_detail: bool,
     draw_detail: bool,
     query_detail: bool,
-) -> bool {
+) -> Option<usize> {
     let (mut dispatches, mut indirect, mut draws, mut tiles) = (0, 0, 0, false);
     let mut query_outputs = false;
     let mut shared_readonly_draws = 0;
-    let limit = if query_detail { MAX_QUERY_OPS } else { MAX_OPS };
+    let query_leases = query_detail || draw_detail;
+    let limit = if draw_detail {
+        MAX_DRAW_OPS
+    } else if query_detail {
+        MAX_QUERY_OPS
+    } else {
+        MAX_OPS
+    };
     for (i, op) in p.ops().enumerate() {
         if i >= limit {
-            return false;
+            return None;
         }
         match op {
-            Op::Scene(_) => return false,
+            Op::Scene(_) => return None,
             Op::Timestamp(_) | Op::SampleReport(..) | Op::SampleBoundary(..) => {
-                if !query_detail {
-                    return false;
+                if !query_leases {
+                    return None;
                 }
                 query_outputs = true;
             }
@@ -60,7 +69,7 @@ pub(super) fn eligible(
             _ => {}
         }
     }
-    if query_detail {
+    let eligible = if query_detail {
         draws >= 32 && shared_readonly_draws >= 8 && query_outputs
     } else if draw_detail {
         draws != 0
@@ -70,7 +79,8 @@ pub(super) fn eligible(
         indirect >= 4
     } else {
         dispatches >= 8 && tiles
-    }
+    };
+    eligible.then_some(draws)
 }
 
 #[derive(Clone, Copy)]
@@ -129,7 +139,7 @@ pub(super) struct Detail {
 }
 
 impl Detail {
-    pub fn record(p: &Compiled, slot: usize, query_detail: bool) -> Result<Self, Error> {
+    pub fn record(p: &Compiled, slot: usize, split_outputs: bool) -> Result<Self, Error> {
         let ctx = &p.ctx;
         let labels = p
             .ops()
@@ -142,8 +152,8 @@ impl Detail {
                 (kind(op), meta)
             })
             .collect::<Vec<_>>();
-        let stride = if query_detail { 3 } else { 2 };
-        let count = stride * labels.len() as u32 + 1 + u32::from(query_detail);
+        let stride = if split_outputs { 3 } else { 2 };
+        let count = stride * labels.len() as u32 + 1 + u32::from(split_outputs);
         let pool = unsafe {
             ctx.vk.create_command_pool(
                 &vk::CommandPoolCreateInfo::default().queue_family_index(ctx.family),
@@ -156,7 +166,7 @@ impl Detail {
             marks: Marks {
                 pool: vk::QueryPool::null(),
                 count,
-                split_outputs: query_detail,
+                split_outputs,
             },
             labels,
             slot,

@@ -14,6 +14,7 @@ use stamps::{Cache, MAX_PENDING, MAX_PENDING_MARKS, Stamps};
 
 const MAX_MARKS: usize = 4096;
 const MAX_DETAILED: usize = 4;
+const DRAW_DETAIL_SPACING: usize = 24;
 
 #[derive(Default)]
 pub(crate) struct Probe {
@@ -22,6 +23,7 @@ pub(crate) struct Probe {
     remaining: usize,
     phased: bool,
     detailed_remaining: usize,
+    draw_detail_at: usize,
     launches_remaining: usize,
     indirect_detail: bool,
     compute_detail: bool,
@@ -61,6 +63,7 @@ impl Probe {
             self.sampled_generation = generation;
             self.planes.gap();
             self.remaining = MAX_MARKS;
+            self.draw_detail_at = MAX_MARKS;
             self.launches_remaining = launches::LIMIT;
             // The route controller uses generation 1 for verified Options.
             self.detailed_remaining = if self.query_detail {
@@ -96,20 +99,34 @@ impl Probe {
             ctx.renderer.trace_clock();
         }
         self.remaining -= count;
-        let detail_slot = (self.detailed_remaining != 0)
+        let detail_slot = (self.detailed_remaining != 0
+            && (!self.draw_detail || self.remaining <= self.draw_detail_at))
             .then(|| {
-                lists.iter().position(|p| {
-                    detail::eligible(
+                let eligible = lists.iter().enumerate().filter_map(|(slot, p)| {
+                    detail::score(
                         &p.0,
                         self.indirect_detail,
                         self.compute_detail,
                         self.draw_detail,
                         self.query_detail,
                     )
-                })
+                    .map(|score| (score, std::cmp::Reverse(slot)))
+                });
+                if self.draw_detail {
+                    eligible.max()
+                } else {
+                    eligible.into_iter().next()
+                }
             })
             .flatten()
-            .map(|slot| (slot, self.query_detail));
+            .map(|(_, std::cmp::Reverse(slot))| {
+                // Spread the draw census over the existing program marks
+                // instead of spending the entire budget on the first pass.
+                if self.draw_detail {
+                    self.draw_detail_at = self.remaining.saturating_sub(DRAW_DETAIL_SPACING);
+                }
+                (slot, self.query_detail || self.draw_detail)
+            });
         self.detailed_remaining -= usize::from(detail_slot.is_some());
         let stamps = self.cache.acquire(ctx, capacity)?;
         let planes = if self.phased && generation == 1 {
