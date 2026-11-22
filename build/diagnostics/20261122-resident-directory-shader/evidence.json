@@ -1,0 +1,61 @@
+{
+  "schema": 1,
+  "source_revision": "fbd69485d0201e967edca9f877aa22f1a7b457ae",
+  "shader_commits": [
+    "68a703465230b67417e8153b50b5ebf5012781c8",
+    "fbd69485d0201e967edca9f877aa22f1a7b457ae"
+  ],
+  "capture_for_source_consumption": "20261122T160537.017109Z-performance",
+  "input_selection": "Complete retained native pipeline records identify actual typed fragment requests; their original sources were consumed in the capture. Source and specialization bytes are preserved without fabricated inputs or resource defaults.",
+  "physical_directory": {
+    "prefix_words": [
+      "ROWS magic",
+      "zero discriminator",
+      "format version",
+      "binding group count"
+    ],
+    "binding_header_words": [
+      "binding",
+      "live row count",
+      "row address low",
+      "row address high"
+    ],
+    "row_words": [
+      "guest handle",
+      "reserved",
+      "descriptor ordinal",
+      "sampler policy"
+    ],
+    "root_count": "prefix plus binding headers only; row storage has independent immutable ownership",
+    "format_version": 1,
+    "legacy_header_reader_preserved": true,
+    "flat_and_null_maps_preserved": true,
+    "lifetime": "Header and all referenced row slices accompany the submitted program through physical completion."
+  },
+  "compatibility": {
+    "serialized_request_and_artifact_abi": 1,
+    "schema_unchanged": true,
+    "compiler_identity": "7b0f07dc8f96bda4dc62e46173300dcd2688300da10931138995adbdd8bc7b4b",
+    "reason": "The disjoint physical-header version owns the new table representation. Normal emission identity rotation selects new SPIR-V without rejecting the unchanged retained typed request inventory."
+  },
+  "real_input_gate": {
+    "fragment_variants": 4,
+    "mixed_runtime_and_fixed_image_variants": 3,
+    "preserved_source_and_specialization": 4,
+    "native_spirv_input_and_output_validation_passed": 4,
+    "resident_marker_in_optimized_spirv": 4,
+    "runtime_array_in_optimized_spirv": 4,
+    "physical_pointer_load_path_in_optimized_spirv": 4,
+    "spirv_bytes_sum": 1537896,
+    "cpu_limit_percent": 75,
+    "available_cpus": 16,
+    "cpu_equivalents": 12,
+    "target": "maintained native optimizer, Vulkan 1.4, recorded exact device flags",
+    "scope": "Typed compiler validation only. The combined host/shader game gate owns visual correctness, real directory consumption and FPS."
+  },
+  "interpretation": [
+    "The retained request and source-consumption join establishes real workload inputs, not an exact sampled-GPU-artifact fingerprint comparison.",
+    "Presence of the resident marker, runtime arrays and pointer path in optimized SPIR-V establishes emitted coverage; it does not establish runtime GPU savings.",
+    "Public evidence contains aggregates only. Exact request keys, source identities, input bytes and emitted modules remain private."
+  ]
+}
