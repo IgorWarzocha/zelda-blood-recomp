@@ -1,0 +1,424 @@
+{
+  "schema_version": 1,
+  "run": "20261122T160537.017109Z-performance",
+  "source_revision": "e85336ac5d78222110737b4873a1d5ba63003c3e",
+  "executable_sha256": "10c5cff51b4e2bafffc1e32ded073e6c2ceffdca3b564a57ea401f5c98f08c4f",
+  "native_guest_sha256": "7d58669d0b430a7210ab2c3b5870000d3f2fe1d362d0edd4ca56bf3ab18b03f7",
+  "purpose": "Diagnose hardware throughput and submission supply under one bounded stock all-clock/gating change. This is not ordinary timing acceptance or a memory-clock-only experiment.",
+  "match": "Same process, clean executable, native NVN, warmed private profile, FSR Quality, 1080p75 headless Gamescope, three Load pulses at the existing 32-second route, no later input, 75 percent CPU budget.",
+  "scene": {
+    "checkpoint": "window-201.png",
+    "observed_scene": "Kokiri Forest. Link faces an NPC with a Talk prompt. Terrain, foliage, trees, forest structures and HUD render in the actual game window. Position matches the baseline and first candidate endpoint observations.",
+    "method": "Integrator inspected one downscaled capture of the actual game window.",
+    "phase_scene_evidence": "No independent retained screenshots inside auto and profile_peak measurement windows. Scene continuity is inferred from unchanged profile/inputs, no later input, continuous presentation and this endpoint observation.",
+    "not_established": [
+      "interactive movement",
+      "audio synchronisation",
+      "scanout pacing",
+      "60 FPS gameplay"
+    ]
+  },
+  "policy": {
+    "phases": [
+      {
+        "name": "auto",
+        "begin_wall_ns": 1795363670024082796,
+        "end_wall_ns": 1795363700024163419
+      },
+      {
+        "name": "profile_peak",
+        "begin_wall_ns": 1795363700067536555,
+        "end_wall_ns": 1795363730024161413
+      }
+    ],
+    "auto_seconds": 30.000080623,
+    "profile_peak_seconds": 29.956624858,
+    "original_mode": "auto",
+    "final_mode": "auto",
+    "restored": true,
+    "power_cap_watts": 272,
+    "workload_profile_unchanged": true,
+    "power_cap_unchanged": true,
+    "changes": "Only power_dpm_force_performance_level: auto to profile_peak to auto; no OverDrive, voltage, power-cap or workload-profile writes."
+  },
+  "clock_units": {
+    "raw_pp_dpm_mclk": "Driver-reported memory controller states in MHz, with active-state marker; separate from graphics clock.",
+    "hwmon_freq1_input": "Graphics/compute clock, raw Hz; summaries divide by 1000000.",
+    "hwmon_freq2_input": "Memory clock, raw Hz; summaries divide by 1000000.",
+    "firmware_current_uclk_mhz": "CurrClock UCLK field, retained separately from firmware averaged memory-clock field.",
+    "firmware_average_uclk_mhz": "Firmware AverageMemclkFrequencyPreDs/PostDs field; not substituted for hwmon/current UCLK."
+  },
+  "clock_wall_minus_monotonic_ns": {
+    "n": 140,
+    "minimum": 1795297348061596037,
+    "median": 1.7952973480615962e+18,
+    "maximum": 1795297348061598367,
+    "mean": 1.7952973480615962e+18
+  },
+  "whole_display_trace": {
+    "guest_intervals": 98,
+    "displayed": 98,
+    "not_displayed": 0,
+    "unknown": 0,
+    "seconds": 31.889744107,
+    "guest_completion_hz": 3.0730883155154696,
+    "displayed_fps": 3.0730883155154696,
+    "full_window": true,
+    "uninterrupted": {
+      "intervals": 98,
+      "seconds": 31.889744107,
+      "displayed_fps": 3.0730883155154696
+    },
+    "planned": {
+      "whole": true,
+      "duration_ns": 32000000000,
+      "whole_on_trigger": "true",
+      "frames": null
+    },
+    "display_limits": [],
+    "display_issues": []
+  },
+  "phases": {
+    "auto": {
+      "stable_window_monotonic_ns": [
+        66322962486636,
+        66350962567259
+      ],
+      "matched_display_monotonic_ns": [
+        66336109817097,
+        66350732604340
+      ],
+      "displayed_intervals": 43,
+      "display_seconds": 14.622787243,
+      "displayed_fps": 2.9406158542438146,
+      "display_interval_ms": {
+        "n": 43,
+        "minimum": 231.909284,
+        "median": 329.440364,
+        "maximum": 463.492555,
+        "mean": 340.0648196046512
+      },
+      "matched_sensor_samples": 35,
+      "graphics_clock_mhz": {
+        "minimum": 0.0,
+        "median": 1876.0,
+        "maximum": 2953.0
+      },
+      "memory_clock_mhz": {
+        "minimum": 96.0,
+        "median": 96.0,
+        "maximum": 1258.0
+      },
+      "firmware_current_uclk_mhz": {
+        "minimum": 96.0,
+        "median": 96.0,
+        "maximum": 1258.0
+      },
+      "firmware_average_uclk_mhz": {
+        "minimum": 57.0,
+        "median": 193.0,
+        "maximum": 2266.0
+      },
+      "memory_clock_sample_counts": {
+        "96": 19,
+        "875": 2,
+        "772": 4,
+        "456": 8,
+        "1258": 1,
+        "1124": 1
+      },
+      "socket_power_watts": {
+        "minimum": 11.0,
+        "median": 26.0,
+        "maximum": 71.0
+      },
+      "throttle_status_asic": {
+        "minimum": 0.0,
+        "median": 0.0,
+        "maximum": 0.0
+      },
+      "independent_throttle_status": {
+        "minimum": 0.0,
+        "median": 0.0,
+        "maximum": 0.0
+      },
+      "drm": {
+        "samples": 29,
+        "first_monotonic_ns": 66336225817480,
+        "last_monotonic_ns": 66350306159932,
+        "seconds": 14.080342452,
+        "gfx_engine_delta_ms": 5365.365536,
+        "gfx_engine_fraction": 0.3810536252431767,
+        "scope": "Game process gfx engine counters, unique clients deduplicated; physical interval is inside this mode's completed display interval. Engine active time is not shader occupancy."
+      },
+      "native": {
+        "acknowledged_phase_monotonic_ns": 66336161756727,
+        "joined_programs": 2835,
+        "joined_range_monotonic_ns": [
+          66336177286633,
+          66339549803524
+        ],
+        "full_display_intervals": 7,
+        "operation_counts_in_full_intervals": {
+          "draw": 15348,
+          "dispatch": 896,
+          "dispatch_indirect": 91,
+          "detile": 3317,
+          "retile": 382,
+          "copy": 17281
+        },
+        "programs_in_full_intervals": 2460,
+        "sum_program_envelopes_ms": 832.56688,
+        "envelope_ms_per_display": 118.9381257142857,
+        "program_category_total_ms": {
+          "draw": 315.11436,
+          "draw+copy": 147.61632,
+          "dispatch+dispatch_indirect+copy": 70.80912,
+          "dispatch": 67.8334,
+          "dispatch_indirect+copy": 59.02228,
+          "draw+dispatch+detile+retile": 54.93972,
+          "copy": 34.65996,
+          "draw+dispatch": 31.00552,
+          "draw+detile+retile": 22.3224,
+          "other": 16.72872,
+          "dispatch+detile+retile": 5.91984,
+          "draw+detile+retile+copy": 5.82356,
+          "dispatch+retile": 0.77168
+        },
+        "gap_count": 1073,
+        "measured_native_gap_ms": 1983.72742,
+        "gap_before_enqueue_ms": 1865.423577,
+        "full_display_interval_monotonic_ns": [
+          66336570085866,
+          66339421367666
+        ]
+      },
+      "query_coverage": {
+        "admitted_batches": 1260,
+        "admitted_programs": 2835,
+        "admitted_endpoint_marks": 4095,
+        "physically_retired_program_results": 2835
+      }
+    },
+    "profile_peak": {
+      "stable_window_monotonic_ns": [
+        66353005940395,
+        66380962565253
+      ],
+      "matched_display_monotonic_ns": [
+        66353225408155,
+        66367999561204
+      ],
+      "displayed_intervals": 47,
+      "display_seconds": 14.774153049,
+      "displayed_fps": 3.1812314278943545,
+      "display_interval_ms": {
+        "n": 47,
+        "minimum": 219.446258,
+        "median": 300.354435,
+        "maximum": 481.023437,
+        "mean": 314.34368189361703
+      },
+      "matched_sensor_samples": 34,
+      "graphics_clock_mhz": {
+        "minimum": 2490.0,
+        "median": 2511.0,
+        "maximum": 2529.0
+      },
+      "memory_clock_mhz": {
+        "minimum": 1258.0,
+        "median": 1258.0,
+        "maximum": 1258.0
+      },
+      "firmware_current_uclk_mhz": {
+        "minimum": 1258.0,
+        "median": 1258.0,
+        "maximum": 1258.0
+      },
+      "firmware_average_uclk_mhz": {
+        "minimum": 2505.0,
+        "median": 2505.0,
+        "maximum": 2517.0
+      },
+      "memory_clock_sample_counts": {
+        "1258": 34
+      },
+      "socket_power_watts": {
+        "minimum": 135.0,
+        "median": 137.0,
+        "maximum": 184.0
+      },
+      "throttle_status_asic": {
+        "minimum": 0.0,
+        "median": 0.0,
+        "maximum": 0.0
+      },
+      "independent_throttle_status": {
+        "minimum": 0.0,
+        "median": 0.0,
+        "maximum": 0.0
+      },
+      "drm": {
+        "samples": 30,
+        "first_monotonic_ns": 66353323945276,
+        "last_monotonic_ns": 66367906898278,
+        "seconds": 14.582953002,
+        "gfx_engine_delta_ms": 3652.676125,
+        "gfx_engine_fraction": 0.2504757523732709,
+        "scope": "Game process gfx engine counters, unique clients deduplicated; physical interval is inside this mode's completed display interval. Engine active time is not shader occupancy."
+      },
+      "native": {
+        "acknowledged_phase_monotonic_ns": 66353072925532,
+        "joined_programs": 2859,
+        "joined_range_monotonic_ns": [
+          66353073069103,
+          66356199759023
+        ],
+        "full_display_intervals": 7,
+        "operation_counts_in_full_intervals": {
+          "draw": 15137,
+          "dispatch": 896,
+          "dispatch_indirect": 91,
+          "detile": 3097,
+          "retile": 376,
+          "copy": 17617
+        },
+        "programs_in_full_intervals": 2524,
+        "sum_program_envelopes_ms": 502.45716,
+        "envelope_ms_per_display": 71.77959428571428,
+        "program_category_total_ms": {
+          "draw": 191.43532,
+          "draw+copy": 71.06236,
+          "dispatch+dispatch_indirect+copy": 43.23724,
+          "draw+dispatch+detile+retile": 41.45388,
+          "dispatch": 39.14152,
+          "dispatch_indirect+copy": 35.6318,
+          "draw+detile+retile": 26.24204,
+          "copy": 23.79668,
+          "draw+dispatch": 13.0808,
+          "other": 8.6184,
+          "draw+detile+retile+copy": 4.65064,
+          "dispatch+detile+retile": 3.17696,
+          "dispatch+retile": 0.92952
+        },
+        "gap_count": 1101,
+        "measured_native_gap_ms": 2262.38116,
+        "gap_before_enqueue_ms": 2166.804825,
+        "full_display_interval_monotonic_ns": [
+          66353225408155,
+          66356058957657
+        ]
+      },
+      "query_coverage": {
+        "admitted_batches": 1237,
+        "admitted_programs": 2859,
+        "admitted_endpoint_marks": 4096,
+        "physically_retired_program_results": 2859
+      }
+    }
+  },
+  "same_signature_pairs": 19,
+  "matching_signature_scope": "Complete native programmes with identical operation/encoding counts, original stage artifact identities, draw/workgroup arguments and recorded image formats/extents; at least two observations per mode. Current resource contents are not identical. Raw identities are omitted.",
+  "matched_program_examples": [
+    {
+      "ops": {
+        "barrier": 2,
+        "copy": 2,
+        "dispatch": 1,
+        "dispatch_indirect": 2
+      },
+      "auto_ns": {
+        "n": 4,
+        "minimum": 9852960,
+        "median": 10119520.0,
+        "maximum": 10840360,
+        "mean": 10233090
+      },
+      "profile_peak_ns": {
+        "n": 4,
+        "minimum": 5964280,
+        "median": 6206980.0,
+        "maximum": 6329520,
+        "mean": 6176940
+      },
+      "auto_over_peak": 1.6303451920257517
+    },
+    {
+      "ops": {
+        "barrier": 7,
+        "copy": 7,
+        "dispatch_indirect": 7
+      },
+      "auto_ns": {
+        "n": 2,
+        "minimum": 5065320,
+        "median": 5100320.0,
+        "maximum": 5135320,
+        "mean": 5100320
+      },
+      "profile_peak_ns": {
+        "n": 2,
+        "minimum": 2393160,
+        "median": 2421040.0,
+        "maximum": 2448920,
+        "mean": 2421040
+      },
+      "auto_over_peak": 2.1066649043386314
+    },
+    {
+      "ops": {
+        "barrier": 7,
+        "copy": 7,
+        "dispatch_indirect": 7
+      },
+      "auto_ns": {
+        "n": 2,
+        "minimum": 5007720,
+        "median": 5009580.0,
+        "maximum": 5011440,
+        "mean": 5009580
+      },
+      "profile_peak_ns": {
+        "n": 2,
+        "minimum": 2457240,
+        "median": 2460560.0,
+        "maximum": 2463880,
+        "mean": 2460560
+      },
+      "auto_over_peak": 2.0359511655883216
+    }
+  ],
+  "query_coverage": {
+    "endpoint_budget_per_generation": 4096,
+    "launch_identity_budget_per_generation": 8192,
+    "launch_identity_budget_exhausted_both_modes": true,
+    "native_unavailable_batches": 0,
+    "query_pressure_skips": 0,
+    "query_peak_pending_batches": 24,
+    "query_peak_pending_marks": 202,
+    "retirement": "Every admitted programme reported its physical endpoint results before runner exit. No query lease was completed from a software receipt."
+  },
+  "exit_code": 0,
+  "limitations": [
+    "Sequential same-run intervals share scene, executable and profile, not identical guest memory contents.",
+    "Native endpoint stamps perturb programme overlap; envelopes include dependencies, not shader occupancy.",
+    "DRM engine counters include all game-process clients, deduplicated by client ID, not whole-device sensors.",
+    "profile_peak changes SCLK, MCLK, PCIe clocks and gating; this does not isolate memory clock."
+  ],
+  "sources": [
+    {
+      "url": "https://docs.kernel.org/gpu/amdgpu/thermal.html#power-dpm-force-performance-level",
+      "supports": "profile_peak selects highest mclk/sclk/pcie levels and disables clock/power gating; hwmon frequency units are Hz."
+    },
+    {
+      "url": "https://kernel.googlesource.com/pub/scm/linux/kernel/git/next/linux-next/+/967f7ddb25301104c7e47e12ff79bdaaa5acc8cd/drivers/gpu/drm/amd/pm/swsmu/smu14/smu_v14_0_2_ppt.c",
+      "supports": "SMU14 GPU metrics current_uclk and average_uclk_frequency are populated from distinct firmware fields; current_gfxclk uses averaged gfxclk."
+    },
+    {
+      "url": "https://docs.vulkan.org/spec/latest/chapters/synchronization.html",
+      "supports": "Execution/memory dependencies and physical completion remain explicit; a timestamp envelope does not establish shader occupancy."
+    }
+  ],
+  "observed_displayed_fps_change_percent": 8.18248916475406,
+  "decision": "Peak stock clocks/gating reduced sampled native programme envelopes by about 40 percent, while displayed FPS increased about 8 percent. Measured native gaps stayed predominantly before the next queue enqueue (94.0 percent auto, 95.8 percent peak). Faster GPU completion exposes the remaining host supply gap. Prioritise GPU residency and producer/consumer handoffs while preserving true CPU-read visibility and physical completion; this does not establish memory-clock-only causation or 60 FPS."
+}

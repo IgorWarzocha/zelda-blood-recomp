@@ -170,9 +170,16 @@ when its mechanism is resolved. Keep run numbers and raw receipts with captures.
   dynamic handling. Join the resulting native rates to issued draws and actual
   palette occupancy before attributing pixel savings. Declared alternatives
   alone cannot establish dynamic output or executed shading density. Read
-  graphics/memory clocks and power during the same display
-  interval. Aggregate activity and program envelopes do not establish shader
-  occupancy or the cost of one helper inside a mixed program.
+  graphics/memory clocks and power during the same display interval. Keep
+  raw memory-state, hwmon and firmware current/average clock fields distinct.
+  For an authorised bounded stock-policy comparison, retain the original mode,
+  cap and workload profile, restore them, and state every clock/gating domain
+  changed. Give each mode its own native query budget and join completed display
+  intervals, exact programme signatures, engine-counter deltas and submission
+  gaps. Faster device envelopes can leave command supply late; use that result
+  to choose the producer/consumer handoff to remove. Aggregate activity and
+  program envelopes do not establish shader occupancy or the cost of one helper
+  inside a mixed program.
 - **Attachment and query execution.** Canonical image effects now retain a
   whole-rendering-scope STORE/NONE policy. An unwritten aspect keeps LOAD and its
   real attachment reads; a later writer ends that scope before it executes.
