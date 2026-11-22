@@ -28,6 +28,22 @@ impl<'a> WordLoan<'a> {
         }
     }
 
+    /// Continue with the original immutable source fragments after the capture
+    /// guard has ended. Ordered writes select a different Source identity.
+    pub fn with_projection(owner: Option<&'a SharedSpace>, projection: Projection) -> Self {
+        let mut loan = Self::new(owner, None);
+        loan.projection = projection;
+        loan
+    }
+
+    /// Keep the captured fragments, never the address-space guard, across
+    /// descriptor realization or later native work.
+    pub fn into_projection(mut self) -> Projection {
+        self.projecting = false;
+        self.finish_operation();
+        self.projection
+    }
+
     pub fn start_projection(&mut self) -> bool {
         self.projecting = self.from_capture;
         self.projecting

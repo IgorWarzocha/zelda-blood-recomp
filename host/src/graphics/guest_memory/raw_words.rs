@@ -20,6 +20,7 @@ mod projection;
 mod small;
 pub(in crate::graphics::guest_memory) use loan::WordLoan;
 use memo::Memo;
+pub(in crate::graphics::guest_memory) use projection::Projection;
 pub(in crate::graphics::guest_memory) use small::{SmallSeed, SmallSeeds};
 
 #[derive(Default)]

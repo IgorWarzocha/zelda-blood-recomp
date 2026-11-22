@@ -1,6 +1,6 @@
 //! CPU inputs belong to their operation's ordered cut, not the eventual flush.
 use super::*;
-use crate::graphics::guest_memory::raw_words::SeedRange;
+use crate::graphics::guest_memory::raw_words::{Projection, SeedRange};
 
 #[derive(Default)]
 pub(in crate::graphics) struct IssueInputs {
@@ -21,6 +21,7 @@ pub(in crate::graphics) struct OperationInput {
     original: nvn::Program,
     pub(super) plan: Arc<Plan>,
     seed: Option<seed::Seed>,
+    words: Projection,
     counts: Option<(u64, u64, usize)>,
 }
 
@@ -35,6 +36,19 @@ impl OperationInput {
 
     pub(in crate::graphics::guest_memory) fn matches(&self, program: &nvn::Program) -> bool {
         self.original.lifetime_key().0 == program.lifetime_key().0
+    }
+
+    /// Lend this input's original captured fragments by move. The caller
+    /// returns the loan if a later consumer still needs this operation.
+    pub(in crate::graphics::guest_memory) fn word_loan<'a>(
+        &mut self,
+        space: &'a SharedSpace,
+    ) -> WordLoan<'a> {
+        WordLoan::with_projection(Some(space), std::mem::take(&mut self.words))
+    }
+
+    pub(in crate::graphics::guest_memory) fn retain_words(&mut self, loan: WordLoan<'_>) {
+        self.words = loan.into_projection();
     }
 
     pub(in crate::graphics) fn record_seed(
@@ -105,13 +119,13 @@ impl IssueInputs {
 impl Resources {
     /// The issue owner has already established any guarded-image import cut.
     /// No submission, input recapture or authority mutation occurs here.
-    pub(in crate::graphics) fn capture_issue_input(
+    pub(in crate::graphics::guest_memory) fn capture_issue_input<'a>(
         &mut self,
         device: &nvn::Device,
-        space: &SharedSpace,
+        space: &'a SharedSpace,
         program: &nvn::Program,
         pending: &IssueInputs,
-    ) -> Result<OperationInput, BootFault> {
+    ) -> Result<(OperationInput, WordLoan<'a>), BootFault> {
         let plan = self
             .coherence
             .plans
@@ -130,16 +144,21 @@ impl Resources {
             &plan.images,
         )?;
         let mut staged = Staging::new(device);
-        if !plan.reads.is_empty() {
+        let needs_loan = !plan.reads.is_empty()
+            || plan
+                .aliases
+                .iter()
+                .any(residency::AliasPoint::has_word_selectors);
+        let mut memory = needs_loan.then(|| locked_space(space)).transpose()?;
+        if let Some(memory) = memory.as_deref_mut() {
             let _capture = platform::frame_trace::Span::begin(
                 "nvn_input_capture",
                 format_args!("reads={}", plan.reads.len()),
             );
-            let mut memory = locked_space(space)?;
             let mut observation = memory.cpu_write_observation();
             for (pool, range) in &plan.reads {
                 self.coherence.capture_pending(
-                    &mut memory,
+                    memory,
                     pool,
                     range.clone(),
                     &mut observation,
@@ -150,12 +169,16 @@ impl Resources {
         }
         let counts = Some((staged.copied(), staged.reused_bytes, staged.runs.len()));
         let seed = self.coherence.seed(device, space, staged)?;
-        Ok(OperationInput {
-            original: program.clone(),
-            plan,
-            seed,
-            counts,
-        })
+        Ok((
+            OperationInput {
+                original: program.clone(),
+                plan,
+                seed,
+                words: Projection::default(),
+                counts,
+            },
+            WordLoan::new(Some(space), memory),
+        ))
     }
 
     /// Inputs and selection were already admitted in original order. Arm CPU
