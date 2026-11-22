@@ -68,6 +68,10 @@ pub(super) struct Cut<'a> {
     accepted: &'a Aliases,
     pending: Pending,
     saved_probes: usize,
+    read_group_hits: usize,
+    read_group_rows: usize,
+    read_groups_built: usize,
+    read_group_declines: usize,
     producer_hits: usize,
     producer_misses: usize,
     producer_ranges_saved: usize,
@@ -154,6 +158,10 @@ impl Aliases {
                 ..Default::default()
             },
             saved_probes: 0,
+            read_group_hits: 0,
+            read_group_rows: 0,
+            read_groups_built: 0,
+            read_group_declines: 0,
             producer_hits: 0,
             producer_misses: 0,
             producer_ranges_saved: 0,
@@ -270,8 +278,8 @@ impl Aliases {
                 let prepared = reachable
                     .map(|slots| point.link(slots, device, &mut images, &mut selection))
                     .transpose()?;
-                let slices = prepared.as_ref().map(|p| point.slices(p));
-                let operands = point.operands(slices.as_deref());
+                let groups = prepared.as_ref().map(|p| point.selected_groups(p));
+                let operands = point.groups(groups.as_deref());
                 let copies = if let Some(audit) = &mut audit {
                     cut.operation::<true>(
                         raw.guest_physical(),
@@ -344,9 +352,13 @@ impl Aliases {
         platform::frame_trace::event(
             "nvn_alias",
             format_args!(
-                "programs={} saved_range_visits={} producer_hits={} producer_misses={} producer_ranges_saved={} producer_ranges_written={} write_journal_geometries={} writer_proof_hits={} writer_checks={} authority_splice_calls={} authority_splice_removed={} authority_splice_inserted={} authority_splice_retained={} raw_plane_reuses={} raw_plane_updates={} raw_write_records={} raw_check_wall_ns={} raw_invalidate_wall_ns={} raw_journal_wall_ns={} raw_mutation_wall_ns={} mirror_source_ranges={} mirror_ranges={} image_replica_copies={} image_replica_ranges={} mirror_splice_calls={} mirror_splice_removed={} mirror_splice_inserted={} mirror_splice_retained={}",
+                "programs={} saved_range_visits={} ready_group_hits={} ready_group_rows={} ready_groups_built={} ready_group_declines={} producer_hits={} producer_misses={} producer_ranges_saved={} producer_ranges_written={} write_journal_geometries={} writer_proof_hits={} writer_checks={} authority_splice_calls={} authority_splice_removed={} authority_splice_inserted={} authority_splice_retained={} raw_plane_reuses={} raw_plane_updates={} raw_write_records={} raw_check_wall_ns={} raw_invalidate_wall_ns={} raw_journal_wall_ns={} raw_mutation_wall_ns={} mirror_source_ranges={} mirror_ranges={} image_replica_copies={} image_replica_ranges={} mirror_splice_calls={} mirror_splice_removed={} mirror_splice_inserted={} mirror_splice_retained={}",
                 programs.len(),
                 cut.saved_probes,
+                cut.read_group_hits,
+                cut.read_group_rows,
+                cut.read_groups_built,
+                cut.read_group_declines,
                 cut.producer_hits,
                 cut.producer_misses,
                 cut.producer_ranges_saved,

@@ -1,5 +1,7 @@
 use super::*;
 use std::collections::BTreeSet;
+use std::sync::atomic::{AtomicBool, Ordering};
+mod groups;
 
 struct Ready {
     geometry: Weak<AliasGeometry>,
@@ -10,6 +12,7 @@ struct Ready {
     /// A foreign read acquisition must revoke this through `mirrored` before
     /// admitting its replica, so a retained producer has no stale read aliases.
     producer: bool,
+    readers: Vec<Weak<AtomicBool>>,
 }
 
 /// The image already represents these bytes; this does not grant raw authority.
@@ -21,6 +24,7 @@ pub(super) struct Replicas {
     /// maximum envelope length of its range in each populated size class.
     starts: BTreeMap<u32, BTreeSet<(u64, usize)>>,
     admissions: u64,
+    groups: groups::Groups,
 }
 
 fn class(r: &Range<u64>) -> u32 {
@@ -68,6 +72,7 @@ impl Replicas {
             surface: image.surface.identity(),
             bounds: span,
             producer: false,
+            readers: Vec::new(),
         });
         self.admissions += 1;
         if self.admissions >= self.ready.len().max(4096) as u64 {
@@ -128,7 +133,11 @@ impl Replicas {
     }
 
     fn remove(&mut self, id: usize) {
-        let span = self.ready.remove(&id).unwrap().bounds;
+        let removed = self.ready.remove(&id).unwrap();
+        for reader in removed.readers.iter().filter_map(Weak::upgrade) {
+            reader.store(false, Ordering::Relaxed);
+        }
+        let span = removed.bounds;
         let class = class(&span);
         let starts = self.starts.get_mut(&class).unwrap();
         starts.remove(&(span.start, id));

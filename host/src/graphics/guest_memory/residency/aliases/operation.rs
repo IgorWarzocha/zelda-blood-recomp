@@ -49,7 +49,7 @@ impl Cut<'_> {
         &mut self,
         raw: impl Iterator<Item = nvn::PhysicalAccess>,
         raw_writes: impl Iterator<Item = nvn::PhysicalAccess> + Clone,
-        images: impl Iterator<Item = &'a Access> + Clone,
+        images: impl Iterator<Item = rows::Group<'a>> + Clone,
         predicate: bool,
         writers: Option<&replicas::WriterProof>,
         source_visits: &mut [u64; 4],
@@ -59,7 +59,10 @@ impl Cut<'_> {
             self.writer_proof_hits += 1;
         } else {
             self.writer_checks += 1;
-            replicas::check_writers(raw_writes.clone(), images.clone())?;
+            replicas::check_writers(
+                raw_writes.clone(),
+                images.clone().flat_map(rows::Group::all),
+            )?;
         }
         for bytes in raw {
             let span = bytes.address..bytes.address + bytes.size;
@@ -71,40 +74,48 @@ impl Cut<'_> {
                 });
             }
         }
-        for access in images.clone().filter(|a| a.read || predicate && a.write) {
-            let image = &access.image;
-            if self.pending.replicas.has(image) {
-                self.saved_probes += image.geometry.ranges.len();
+        for group in images.clone() {
+            if self.pending.replicas.group_ready(group) {
+                self.saved_probes += group.range_visits();
+                self.read_group_hits += 1;
+                self.read_group_rows += group.len();
                 continue;
             }
-            self.accepted.current.visible_ranges(
-                &self.pending.current,
-                &image.geometry.ranges,
-                |part, source| {
-                    match source {
-                        OwnerPlane::Image(prior)
-                            if prior.surface.identity() == image.surface.identity() =>
-                        {
-                            return;
+            for access in group.all().filter(|a| a.read || predicate && a.write) {
+                let image = &access.image;
+                if self.pending.replicas.has(image) {
+                    self.saved_probes += image.geometry.ranges.len();
+                    continue;
+                }
+                self.accepted.current.visible_ranges(
+                    &self.pending.current,
+                    &image.geometry.ranges,
+                    |part, source| {
+                        match source {
+                            OwnerPlane::Image(prior)
+                                if prior.surface.identity() == image.surface.identity() =>
+                            {
+                                return;
+                            }
+                            OwnerPlane::Mirrored(prior) if prior.matches(&image.surface) => return,
+                            OwnerPlane::Image(prior) => {
+                                work.raw(prior, part.clone());
+                            }
+                            _ => {}
                         }
-                        OwnerPlane::Mirrored(prior) if prior.matches(&image.surface) => return,
-                        OwnerPlane::Image(prior) => {
-                            work.raw(prior, part.clone());
+                        if AUDIT {
+                            let index = match source {
+                                OwnerPlane::CpuSeed => 0,
+                                OwnerPlane::Raw => 1,
+                                OwnerPlane::Image(_) => 2,
+                                OwnerPlane::Mirrored(_) => 3,
+                            };
+                            source_visits[index] += part.end - part.start;
                         }
-                        _ => {}
-                    }
-                    if AUDIT {
-                        let index = match source {
-                            OwnerPlane::CpuSeed => 0,
-                            OwnerPlane::Raw => 1,
-                            OwnerPlane::Image(_) => 2,
-                            OwnerPlane::Mirrored(_) => 3,
-                        };
-                        source_visits[index] += part.end - part.start;
-                    }
-                    work.image(image, part);
-                },
-            );
+                        work.image(image, part);
+                    },
+                );
+            }
         }
         // Both transfer directions see the original operation cut. Publish
         // their replicas before applying the ordinary operation's writes.
@@ -132,14 +143,26 @@ impl Cut<'_> {
             self.mirror_splice_inserted += splice.inserted;
             self.mirror_splice_retained += splice.retained;
         }
-        for access in images.clone().filter(|a| a.read || a.write) {
-            self.pending.replicas.admit(&access.image);
+        for group in images.clone() {
+            if self.pending.replicas.group_ready(group) {
+                continue;
+            }
+            for access in group.all().filter(|a| a.read || a.write) {
+                self.pending.replicas.admit(&access.image);
+            }
+            if group.read_only() {
+                if self.pending.replicas.admit_group(group) {
+                    self.read_groups_built += 1;
+                } else {
+                    self.read_group_declines += 1;
+                }
+            }
         }
         for bytes in raw_writes {
             let range = bytes.address..bytes.address + bytes.size;
             self.write_raw_plane(range, OwnerPlane::Raw);
         }
-        for access in images.filter(|a| a.write) {
+        for access in images.flat_map(rows::Group::writes) {
             let retained = self.pending.replicas.owns(&access.image);
             let bounds = replicas::bounds(&access.image);
             self.pending.words.invalidate(bounds.clone());

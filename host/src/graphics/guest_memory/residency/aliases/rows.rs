@@ -5,6 +5,7 @@ use std::mem::{size_of, size_of_val};
 pub(super) struct Segment {
     all: Box<[Access]>,
     writers: Box<[usize]>,
+    range_visits: usize,
 }
 
 impl Segment {
@@ -14,9 +15,15 @@ impl Segment {
             .enumerate()
             .filter_map(|(i, access)| access.write.then_some(i))
             .collect();
+        let range_visits = all
+            .iter()
+            .filter(|a| a.read)
+            .map(|a| a.image.geometry.ranges.len())
+            .sum();
         Self {
             all: all.into_boxed_slice(),
             writers,
+            range_visits,
         }
     }
 
@@ -66,15 +73,21 @@ impl Segment {
 pub(super) struct Rows {
     segments: Box<[Arc<Segment>]>,
     len: usize,
+    read_only: bool,
+    range_visits: usize,
 }
 
 impl Rows {
     pub fn new(mut segments: Vec<Arc<Segment>>) -> Self {
         segments.sort_unstable_by_key(|segment| segment.surface());
         let len = segments.iter().map(|s| s.len()).sum();
+        let read_only = segments.iter().all(|s| s.writers.is_empty());
+        let range_visits = segments.iter().map(|s| s.range_visits).sum();
         Self {
             segments: segments.into_boxed_slice(),
             len,
+            read_only,
+            range_visits,
         }
     }
 
@@ -96,14 +109,71 @@ impl Rows {
         self.segments.iter().flat_map(|s| s.writes())
     }
 
-    pub fn slices(&self) -> impl Iterator<Item = &[Access]> {
-        self.segments.iter().map(|s| s.all.as_ref())
-    }
-
-    pub fn surface(&self, id: u64) -> impl Iterator<Item = &[Access]> {
+    pub fn surface(&self, id: u64) -> impl Iterator<Item = &Arc<Segment>> {
         let first = self.segments.partition_point(|s| s.surface() < id);
         let tail = &self.segments[first..];
         let count = tail.partition_point(|s| s.surface() == id);
-        tail[..count].iter().map(|s| s.all.as_ref())
+        tail[..count].iter()
+    }
+}
+
+/// Keep the original immutable effect owner through ordered selection. A full
+/// material can lend one readiness certificate for all of its selected images.
+#[derive(Clone, Copy)]
+pub(super) enum Group<'a> {
+    Material(&'a Arc<Rows>),
+    Segment(&'a Arc<Segment>),
+}
+
+impl<'a> Group<'a> {
+    pub fn identity(self) -> usize {
+        match self {
+            Self::Material(rows) => Arc::as_ptr(rows) as usize,
+            Self::Segment(segment) => Arc::as_ptr(segment) as usize,
+        }
+    }
+
+    pub fn lifetime(self) -> Weak<dyn Send + Sync> {
+        let owner: Arc<dyn Send + Sync> = match self {
+            Self::Material(rows) => rows.clone(),
+            Self::Segment(segment) => segment.clone(),
+        };
+        Arc::downgrade(&owner)
+    }
+
+    fn segments(self) -> &'a [Arc<Segment>] {
+        match self {
+            Self::Material(rows) => &rows.segments,
+            Self::Segment(segment) => std::slice::from_ref(segment),
+        }
+    }
+
+    pub fn all(self) -> impl Iterator<Item = &'a Access> + Clone {
+        self.segments().iter().flat_map(|s| s.accesses())
+    }
+
+    pub fn writes(self) -> impl Iterator<Item = &'a Access> + Clone {
+        self.segments().iter().flat_map(|s| s.writes())
+    }
+
+    pub fn read_only(self) -> bool {
+        match self {
+            Self::Material(rows) => rows.read_only,
+            Self::Segment(segment) => segment.writers.is_empty(),
+        }
+    }
+
+    pub fn len(self) -> usize {
+        match self {
+            Self::Material(rows) => rows.len,
+            Self::Segment(segment) => segment.len(),
+        }
+    }
+
+    pub fn range_visits(self) -> usize {
+        match self {
+            Self::Material(rows) => rows.range_visits,
+            Self::Segment(segment) => segment.range_visits,
+        }
     }
 }
