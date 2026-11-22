@@ -9,11 +9,20 @@ pub(crate) use identity::GeneratedIdentity;
 impl Launch {
     fn generated_heap(&self) -> Option<&GraphicsHeapSnapshot> {
         match self.resources.bound()?.as_ref() {
-            Bound::Heap(heap) if heap.snapshot.resident_heap_identity().is_some() => {
+            Bound::Heap(heap)
+                if heap.snapshot.resident_heap_identity().is_some()
+                    || heap.snapshot.descriptor_free() =>
+            {
                 Some(&heap.snapshot)
             }
             _ => None,
         }
+    }
+
+    fn generated_roots(&self) -> Option<&[u8]> {
+        let heap = self.generated_heap()?;
+        heap.resident_table_roots()
+            .or_else(|| heap.descriptor_free().then_some(&[][..]))
     }
 
     pub(crate) fn generated_pipeline(&self) -> &Pipeline {
@@ -24,10 +33,7 @@ impl Launch {
         self.generated.get_or_init(|| {
             let draw = self.draw().ok_or("unsupported_args")?;
             let kind = draw.generated_kind(self.pipeline.0.dynamic_vertex_input)?;
-            let roots = self
-                .generated_heap()
-                .and_then(GraphicsHeapSnapshot::resident_table_roots)
-                .ok_or("resident_heap")?;
+            let roots = self.generated_roots().ok_or("resident_heap")?;
             Ok(Shape {
                 stages: self.pipeline.0.stages,
                 push_bytes: (64 + roots.len()).try_into().map_err(|_| "push_bounds")?,
@@ -72,9 +78,8 @@ impl Launch {
             .draw()
             .ok_or(Error::Invalid("generated non-draw launch"))?;
         let roots = self
-            .generated_heap()
-            .and_then(GraphicsHeapSnapshot::resident_table_roots)
-            .ok_or(Error::Invalid("generated launch has no resident heap"))?;
+            .generated_roots()
+            .ok_or(Error::Invalid("generated launch has no heap qualification"))?;
         for root in self.packet.roots {
             out.extend_from_slice(&root.to_ne_bytes());
         }
@@ -106,7 +111,7 @@ impl Launch {
         }
         unsafe {
             p.ctx.vk.cmd_bind_pipeline(cmd, p.point, pipeline);
-            if !heap.bind_resident_heap(cmd, same_resident_heap) {
+            if !heap.descriptor_free() && !heap.bind_resident_heap(cmd, same_resident_heap) {
                 return Err(Error::Invalid("generated resident heap was lost"));
             }
         }

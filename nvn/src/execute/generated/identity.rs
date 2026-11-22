@@ -11,7 +11,7 @@ use std::sync::Weak;
 pub(crate) struct GeneratedIdentity {
     pipeline: Weak<crate::pipeline::Installed>,
     shape: Shape,
-    heap: GraphicsHeapIdentity,
+    heap: Option<GraphicsHeapIdentity>,
     colors: Box<[Option<Weak<View>>]>,
     depth: Option<Weak<View>>,
     stencil: Option<Weak<View>>,
@@ -41,7 +41,7 @@ impl GeneratedIdentity {
         Some(Self {
             pipeline: Arc::downgrade(&launch.pipeline.0),
             shape,
-            heap: launch.generated_heap()?.resident_identity()?,
+            heap: launch.generated_heap()?.resident_identity(),
             colors: draw.colors.iter().map(weak_view).collect(),
             depth: weak_view(&draw.depth),
             stencil: weak_view(&draw.stencil),
@@ -67,7 +67,9 @@ impl GeneratedIdentity {
         let Some(heap) = launch.generated_heap() else {
             return false;
         };
-        self.heap.matches(heap)
+        self.heap
+            .as_ref()
+            .map_or_else(|| heap.descriptor_free(), |identity| identity.matches(heap))
             && self.area == draw.area
             && self.viewport == viewport(&draw.viewport)
             && self.scissor == draw.scissor

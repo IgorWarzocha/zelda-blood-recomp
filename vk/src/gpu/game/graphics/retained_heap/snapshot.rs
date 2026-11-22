@@ -240,6 +240,12 @@ impl GraphicsHeapSnapshot {
             .map(|indexed| GraphicsHeapIdentity(indexed.weak_heap()))
     }
 
+    /// The compiled shader schema consumes no descriptors, so no resource or
+    /// sampler heap binding is required. Stage BDA roots still remain live.
+    pub fn descriptor_free(&self) -> bool {
+        self.plan.0.bindings.is_empty()
+    }
+
     /// Immutable ordinal-table addresses consumed after the stage BDA roots.
     /// The snapshot owns the original tables through all generated executions.
     pub fn resident_table_roots(&self) -> Option<&[u8]> {
