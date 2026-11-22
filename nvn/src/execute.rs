@@ -98,11 +98,11 @@ impl Launch {
             action: self.action.clone(),
         }))
     }
-    pub(crate) fn local_accesses(&self) -> &Arc<[crate::TextureAccess]> {
+    pub(crate) fn local_accesses(&self) -> &Arc<crate::TextureEffects> {
         self.resources.accesses()
     }
     pub(crate) fn local_footprint(&self, f: &mut crate::image_footprint::ImageFootprint) {
-        for access in self.resources.accesses().iter() {
+        for access in self.resources.accesses().accesses() {
             f.add(
                 &access.surface,
                 access.region,
@@ -114,6 +114,10 @@ impl Launch {
     }
     pub(crate) fn buffer_uses(&self) -> &[crate::hazards::Use] {
         self.resources.buffers()
+    }
+
+    pub(crate) fn physical_accesses(&self) -> crate::PhysicalAccesses {
+        crate::PhysicalAccesses::launch(self.resources.buffers())
     }
     pub(crate) fn image_uses(&self) -> &[ImageUse] {
         self.resources.images()
@@ -147,15 +151,20 @@ impl Launch {
         }
     }
 
-    pub fn encode(
+    pub(crate) fn encode(
         &self,
         cmd: vk::CommandBuffer,
         continue_rendering: bool,
         same_resident_heap: bool,
+        prior: Option<&Self>,
         gate: Option<&crate::predicate::Engine>,
         before_draw: impl FnOnce() -> Result<(), Error>,
-    ) -> Result<(), Error> {
+    ) -> Result<[u64; 6], Error> {
         let p = &self.pipeline.0;
+        let prior = prior
+            .filter(|prior| Arc::ptr_eq(p, &prior.pipeline.0))
+            .and_then(Self::draw);
+        let mut reused = [0; 6];
         if p.heap.is_some()
             && !matches!(
                 self.resources.bound().map(Arc::as_ref),
@@ -166,10 +175,15 @@ impl Launch {
                 "unresolved descriptor heap at native encoding",
             ));
         }
-        let handle = self
-            .pipeline
-            .executable()?
-            .ok_or(Error::Invalid("unresolved executable at native encoding"))?;
+        let handle = if prior.is_none() {
+            Some(
+                self.pipeline
+                    .executable()?
+                    .ok_or(Error::Invalid("unresolved executable at native encoding"))?,
+            )
+        } else {
+            None
+        };
         let vk = &p.ctx.vk;
         if let Action::Draw(d) = &self.action
             && !continue_rendering
@@ -178,7 +192,11 @@ impl Launch {
             rate.convert(cmd)
         }
         unsafe {
-            vk.cmd_bind_pipeline(cmd, p.point, handle);
+            if let Some(handle) = handle {
+                vk.cmd_bind_pipeline(cmd, p.point, handle);
+            } else {
+                reused[0] = 1;
+            }
             let roots = &*self.packet.roots.as_ptr().cast::<[u8; 64]>();
             match self.resources.bound().map(Arc::as_ref) {
                 Some(Bound::Heap(heap)) => heap.snapshot.bind(cmd, roots, same_resident_heap),
@@ -199,7 +217,14 @@ impl Launch {
                         d.begin(&p.ctx, cmd, self.attachment_stores());
                     }
                     before_draw()?;
-                    let draw = || d.encode(&p.ctx, cmd, p.dynamic_vertex_input);
+                    let mut draw = || {
+                        reused[1..].copy_from_slice(&d.encode(
+                            &p.ctx,
+                            cmd,
+                            p.dynamic_vertex_input,
+                            prior,
+                        ))
+                    };
                     if let Some(gate) = gate {
                         gate.draw(cmd, draw);
                     } else {
@@ -208,7 +233,7 @@ impl Launch {
                 }
             }
         }
-        Ok(())
+        Ok(reused)
     }
 }
 impl Recorder<'_> {
@@ -230,16 +255,10 @@ impl Recorder<'_> {
         for check in packet.null_checks.iter() {
             check.record(self)?;
         }
-        for u in packet.uses.iter() {
-            self.attach(&u.range, true, u.write, false)?
-        }
-        for stage in packet.materials.iter() {
-            for u in stage.buffers() {
-                self.attach(&u.range, true, u.write, false)?
-            }
-        }
+        let mut capture = buffers::Capture::default();
+        capture.packet(self, packet, p.0.stages)?;
         match &action {
-            Action::Indirect(s) => self.attach(s, true, false, false)?,
+            Action::Indirect(s) => capture.indirect(self, s)?,
             Action::Draw(d) => {
                 d.check()?;
                 if p.0.dynamic_vertex_input && d.vertex_input.is_none() {
@@ -248,9 +267,7 @@ impl Recorder<'_> {
                     ));
                 }
                 p.0.output.as_ref().unwrap().check(d, &p.0)?;
-                for s in d.inputs() {
-                    self.attach(s, true, false, false)?
-                }
+                capture.draw(self, d)?;
                 if d.targets()
                     .any(|v| !Arc::ptr_eq(self.ctx, &v.surface().0.ctx))
                 {
@@ -259,7 +276,7 @@ impl Recorder<'_> {
             }
             _ => {}
         }
-        let resources = LaunchPlan::prepare(plan, p, packet, &action)?;
+        let resources = LaunchPlan::prepare(plan, p, packet, &action, capture)?;
         self.ops.push(Op::Launch(Arc::new(Launch {
             resources,
             plan: plan.map(LaunchPlan::downgrade),

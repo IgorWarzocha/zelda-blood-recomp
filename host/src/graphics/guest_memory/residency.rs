@@ -10,7 +10,10 @@ use nvn::guest_layout::{self, Layout, TexDesc};
 use std::{
     collections::{BTreeMap, HashMap},
     ops::Range,
-    sync::{Arc, Mutex, Weak},
+    sync::{
+        Arc, Mutex, Weak,
+        atomic::{AtomicU64, Ordering},
+    },
 };
 mod alias_geometry;
 mod aliases;
@@ -25,7 +28,7 @@ pub(super) use packing::Packing;
 pub(in crate::graphics) use storage_identity::SceneImageKey;
 
 #[derive(Clone, Default)]
-pub(super) struct Registry(Arc<Mutex<Entries>>, Arc<initial::Pending>);
+pub(super) struct Registry(Arc<Mutex<Entries>>, Arc<initial::Pending>, Arc<AtomicU64>);
 
 #[derive(Default)]
 pub(super) struct Entries {
@@ -97,6 +100,10 @@ pub(super) struct ImagePage {
 }
 
 impl Registry {
+    pub(super) fn install_epoch(&self) -> u64 {
+        self.2.load(Ordering::Acquire)
+    }
+
     pub(super) fn entries(&self) -> Result<std::sync::MutexGuard<'_, Entries>, BootFault> {
         self.0.lock().map_err(fault)
     }
@@ -139,6 +146,7 @@ impl Registry {
                 aliases: Default::default(),
             },
         );
+        self.2.store(set.installs, Ordering::Release);
         Ok(())
     }
 

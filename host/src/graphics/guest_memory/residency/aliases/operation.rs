@@ -47,7 +47,8 @@ impl Cut<'_> {
 
     pub(super) fn operation<'a, const AUDIT: bool>(
         &mut self,
-        raw: &[nvn::PhysicalAccess],
+        raw: impl Iterator<Item = nvn::PhysicalAccess>,
+        raw_writes: impl Iterator<Item = nvn::PhysicalAccess> + Clone,
         images: impl Iterator<Item = &'a Access> + Clone,
         predicate: bool,
         writers: Option<&replicas::WriterProof>,
@@ -58,7 +59,7 @@ impl Cut<'_> {
             self.writer_proof_hits += 1;
         } else {
             self.writer_checks += 1;
-            replicas::check_writers(raw, images.clone())?;
+            replicas::check_writers(raw_writes.clone(), images.clone())?;
         }
         for bytes in raw {
             let span = bytes.address..bytes.address + bytes.size;
@@ -134,7 +135,7 @@ impl Cut<'_> {
         for access in images.clone().filter(|a| a.read || a.write) {
             self.pending.replicas.admit(&access.image);
         }
-        for bytes in raw.iter().filter(|bytes| bytes.write) {
+        for bytes in raw_writes {
             let range = bytes.address..bytes.address + bytes.size;
             self.write_raw_plane(range, OwnerPlane::Raw);
         }

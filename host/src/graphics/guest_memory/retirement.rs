@@ -91,17 +91,21 @@ impl Resources {
 
     /// Revoke caches at the original storage transition, not on every replay.
     /// The native owner indexes contain only weak plan links, never List owners.
-    pub(super) fn retire_launch_plans(&self, pool: &Pool) -> Result<(), BootFault> {
-        let surfaces = {
-            let query = self.pool_use(pool)?;
-            query
+    pub(super) fn retire_launch_plans(&mut self, pool: &Pool) -> Result<(), BootFault> {
+        let (surfaces, affected) = {
+            let mut query = self.pool_use(pool)?;
+            let surfaces = query
                 .images
                 .owners
                 .values()
                 .filter(|owner| query.same_backing(&owner.pool, owner.storage, owner.layout.size))
                 .filter_map(|owner| owner.surface.upgrade())
-                .collect::<Vec<_>>()
+                .collect::<Vec<_>>();
+            let affected = surfaces.iter().map(nvn::Surface::identity).collect();
+            query.images.retire_alias_effects(&affected);
+            (surfaces, affected)
         };
+        self.coherence.retire_image_plans(&affected);
         pool.retire_launch_plans();
         for surface in surfaces {
             surface.retire_launch_plans();

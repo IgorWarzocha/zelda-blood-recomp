@@ -1,6 +1,9 @@
 use super::super::pool::Pools;
 use super::*;
-use std::{collections::HashMap, sync::Weak};
+use std::{
+    collections::{HashMap, HashSet},
+    sync::Weak,
+};
 
 type Reads = Vec<(Arc<Pool>, Range<u64>)>;
 type Writes = Vec<CpuSpan>;
@@ -13,6 +16,7 @@ struct Plan {
     images: ImageWrites,
     aliases: Vec<residency::AliasPoint>,
     map_revision: Option<u64>,
+    image_epoch: Option<u64>,
     pools: Vec<u64>,
 }
 
@@ -27,6 +31,13 @@ impl Plans {
         self.entries.retain(|_, p| !p.pools.contains(&serial));
     }
 
+    pub(super) fn retire_images(&mut self, surfaces: &HashSet<u64>) {
+        if !surfaces.is_empty() {
+            self.entries
+                .retain(|_, p| !p.aliases.iter().any(|point| point.touches(surfaces)));
+        }
+    }
+
     fn select(
         &mut self,
         pools: &Pools,
@@ -37,10 +48,14 @@ impl Plans {
         let revision = pools.descriptor_map_revision();
         if let Some(plan) = self.entries.get(&key)
             && plan.map_revision.is_none_or(|r| r == revision)
+            && plan
+                .image_epoch
+                .is_none_or(|epoch| epoch == images.install_epoch())
         {
             return Ok(plan.clone());
         }
         self.inserted = self.inserted.wrapping_add(1);
+        let image_epoch = images.install_epoch();
         if self.inserted % 128 == 0 {
             self.entries.retain(|_, p| p.lifetime.strong_count() != 0);
         }
@@ -51,6 +66,7 @@ impl Plans {
             images: BTreeMap::new(),
             aliases: Vec::new(),
             map_revision: None,
+            image_epoch: None,
             pools: Vec::new(),
         };
         for access in program.buffer_accesses() {
@@ -80,9 +96,10 @@ impl Plans {
         )? {
             plan.map_revision = Some(revision);
         }
-        let (aliases, virtual_alias) = images.alias_points(pools, program)?;
-        plan.aliases = aliases;
-        if virtual_alias {
+        let aliases = images.alias_points(pools, program)?;
+        plan.aliases = aliases.points;
+        plan.image_epoch = aliases.missing.then_some(image_epoch);
+        if aliases.mapped {
             plan.map_revision = Some(revision);
         }
         coalesce(&mut plan.writes);

@@ -158,14 +158,14 @@ pub(super) fn geometry_intersects(image: &AliasGeometry, span: &Range<u64>) -> b
 pub(super) struct WriterProof(());
 
 pub(super) fn check_writers<'a>(
-    raw: &[nvn::PhysicalAccess],
+    raw: impl Iterator<Item = nvn::PhysicalAccess> + Clone,
     images: impl Iterator<Item = &'a Access>,
 ) -> Result<WriterProof, BootFault> {
     let mut prior: Vec<&Image> = Vec::new();
     for access in images.filter(|a| a.write) {
         let image = &access.image;
         if raw
-            .iter()
+            .clone()
             .filter(|r| r.write)
             .any(|r| intersects(image, &(r.address..r.address + r.size)))
         {

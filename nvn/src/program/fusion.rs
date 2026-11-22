@@ -261,11 +261,7 @@ impl LinkedBatch<'_> {
     fn accepted(&self, receipt: &Submission) {
         if platform::frame_trace::configured() {
             let physical = self.programs.len();
-            let first_use = self
-                .programs
-                .iter()
-                .filter(|p| p.0.encoding().unwrap().first_linked_use())
-                .count();
+            let mut first_use = 0;
             let [read_acquires_removed, image_releases] =
                 self.programs
                     .iter()
@@ -274,6 +270,7 @@ impl LinkedBatch<'_> {
                         [reads + r, releases + w]
                     });
             let mut rendering = [0u64; 9];
+            let mut draw_commands_removed = [0u64; 6];
             let mut cuts = [0u64; 7];
             let mut query = [0u64; 5];
             let mut reports = [0u64; 7];
@@ -281,6 +278,15 @@ impl LinkedBatch<'_> {
             let mut copies = [0u64; 5];
             for program in self.programs.iter() {
                 let encoding = program.0.encoding().unwrap();
+                if encoding.first_linked_use() {
+                    first_use += 1;
+                    for (sum, value) in draw_commands_removed
+                        .iter_mut()
+                        .zip(encoding.draw_commands_removed)
+                    {
+                        *sum += value;
+                    }
+                }
                 for (sum, value) in rendering.iter_mut().zip(encoding.rendering_work) {
                     *sum += value;
                 }
@@ -308,10 +314,11 @@ impl LinkedBatch<'_> {
                     }
                 }
             }
+            let [pipeline, viewport, scissor, vertex_input, vertex, index] = draw_commands_removed;
             platform::frame_trace::event(
                 "nvn_ordered_batch",
                 format_args!(
-                    "batch={} logical={} physical={physical} linked={} reused={} recorded={} fused_members={} first_use={first_use} repeat_use={} shader_read_acquires_removed={read_acquires_removed} shader_read_releases={image_releases} source_linkable={} source_preencoded={} timestamp_sources={} scene_sources={} window_sources={} oversize_sources={} linked_preencoded={} grouped_recordings={} max_group_members={} fused_timestamp_sources={} record_wall_ns={} render_scopes={} render_continued={} image_scoped_acquires={} attachment_acquires_removed={} rate_conversions={} rate_reused={} color_store_none={} depth_store_none={} stencil_store_none={} cut_target={} cut_image={} cut_buffer={} cut_query_output={} cut_command={} cut_finish={} cut_store_policy={} sample_reports={} timestamp_outputs={} sample_resets={} query_flushes={} max_pending_outputs={} report_chunks={} report_query_copies={} report_query_values={} report_table_bytes={} max_report_steps={} report_chunk_splits={} report_reduction_splits={} guest_barriers={} primitive_barriers={} fragment_barriers={} indirect_barriers={} cache_barriers={} deferred_barriers={} dependency_barriers={} barrier_scope_ends={} unknown_barriers={} tiled_actions={} tiled_flushes={} barrier_readonly_crossings={} copy_guest={} copy_uniform={} copy_operand={} copy_upload={} copy_helper={}",
+                    "batch={} logical={} physical={physical} linked={} reused={} recorded={} fused_members={} first_use={first_use} repeat_use={} shader_read_acquires_removed={read_acquires_removed} shader_read_releases={image_releases} source_linkable={} source_preencoded={} timestamp_sources={} scene_sources={} window_sources={} oversize_sources={} linked_preencoded={} grouped_recordings={} max_group_members={} fused_timestamp_sources={} record_wall_ns={} render_scopes={} render_continued={} image_scoped_acquires={} attachment_acquires_removed={} rate_conversions={} rate_reused={} color_store_none={} depth_store_none={} stencil_store_none={} cut_target={} cut_image={} cut_buffer={} cut_query_output={} cut_command={} cut_finish={} cut_store_policy={} sample_reports={} timestamp_outputs={} sample_resets={} query_flushes={} max_pending_outputs={} report_chunks={} report_query_copies={} report_query_values={} report_table_bytes={} max_report_steps={} report_chunk_splits={} report_reduction_splits={} guest_barriers={} primitive_barriers={} fragment_barriers={} indirect_barriers={} cache_barriers={} deferred_barriers={} dependency_barriers={} barrier_scope_ends={} unknown_barriers={} tiled_actions={} tiled_flushes={} barrier_readonly_crossings={} copy_guest={} copy_uniform={} copy_operand={} copy_upload={} copy_helper={} pipeline_removed={pipeline} viewport_removed={viewport} scissor_removed={scissor} vertex_input_removed={vertex_input} vertex_bind_removed={vertex} index_bind_removed={index}",
                     receipt.value(),
                     self.logical,
                     self.stats.linked,

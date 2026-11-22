@@ -1,8 +1,8 @@
 use super::fusion::{Fragment, Linked};
 use crate::{
     DescriptorMaterial, Device, Error, MaterialBinding, PhysicalAccesses, PhysicalSlice, Program,
-    Surface, TextureAccess, allocation::Span, commands::Op, image_footprint::ImageFootprint,
-    tiling,
+    Surface, TextureAccess, TextureEffects, allocation::Span, commands::Op,
+    image_footprint::ImageFootprint, tiling,
 };
 use std::{
     collections::{HashSet, VecDeque},
@@ -66,7 +66,7 @@ pub(crate) fn note(
 pub struct AccessPoint {
     pub index: usize,
     pub physical: PhysicalAccesses,
-    pub images: Arc<[TextureAccess]>,
+    pub images: Option<Arc<TextureEffects>>,
     pub materials: Arc<[DescriptorMaterial]>,
     pub qualifiers: Arc<[Arc<dyn crate::TextureQualifier>]>,
 }
@@ -339,10 +339,12 @@ pub(super) fn collect(
     for (index, op) in ops.iter().enumerate() {
         has_scene |= matches!(op, Op::Scene(_));
         let images = if let Op::Launch(launch) = op {
-            launch.local_accesses().clone()
+            let product = launch.local_accesses();
+            (!product.accesses().is_empty()).then(|| product.clone())
         } else {
             step.op(op);
-            step.take().into()
+            let rows = step.take();
+            (!rows.is_empty()).then(|| Arc::new(TextureEffects::new(rows)))
         };
         let materials = match op {
             Op::Launch(launch) => {
@@ -361,17 +363,22 @@ pub(super) fn collect(
         };
         let begin = cursor;
         while raw.get(cursor).is_some_and(|row| row.index == index) {
-            let access = raw[cursor].access;
-            if access.write {
-                publication
-                    .raw_writers
-                    .insert(access.address, access.address + access.size);
-            }
             cursor += 1;
         }
-        let physical = PhysicalAccesses::view(raw, begin..cursor);
-        operation_views += usize::from(!physical.is_empty());
-        if physical.is_empty() && images.is_empty() && materials.is_none() {
+        let physical = match op {
+            Op::Launch(launch) => {
+                debug_assert_eq!(begin, cursor);
+                launch.physical_accesses()
+            }
+            _ => PhysicalAccesses::view(raw, begin..cursor),
+        };
+        for access in physical.iter().filter(|access| access.write) {
+            publication
+                .raw_writers
+                .insert(access.address, access.address + access.size);
+        }
+        operation_views += usize::from(begin != cursor);
+        if physical.is_empty() && images.is_none() && materials.is_none() {
             continue;
         }
         // Publication needs membership at surface granularity and geometry
@@ -396,7 +403,7 @@ pub(super) fn collect(
                 writes.add(&access.surface, access.region, false, true, false);
             }
         }
-        for access in images.iter() {
+        for access in images.iter().flat_map(|effects| effects.accesses()) {
             if local.insert(access.surface.identity()) {
                 publication.local.push(access.surface.clone());
             }

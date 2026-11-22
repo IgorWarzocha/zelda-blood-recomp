@@ -1,7 +1,7 @@
 //! Attachment order belongs to one rendering instance. End it only when a
 //! changed target or a real dependency requires a command outside rendering.
 use super::images::Images;
-use crate::{Draw, TextureView, context::Context, execute::Launch, output::AttachmentStores};
+use crate::{TextureView, context::Context, execute::Launch};
 use ash::vk;
 
 #[derive(Clone, Copy)]
@@ -17,12 +17,13 @@ pub(super) enum Cut {
 
 #[derive(Default)]
 pub(super) struct Rendering<'a> {
-    current: Option<(&'a Draw, AttachmentStores)>,
+    current: Option<&'a Launch>,
     heap: Option<usize>,
     // Instances, continued draws, scoped acquires, removed attachment acquires,
     // rate conversions/reuse, then color/depth/stencil NONE store operations.
     pub(crate) work: [u64; 9],
     pub(crate) cuts: [u64; 7],
+    pub(crate) draw_commands_removed: [u64; 6],
 }
 
 fn view(a: &Option<TextureView>, b: &Option<TextureView>) -> bool {
@@ -35,9 +36,11 @@ impl<'a> Rendering<'a> {
     }
 
     pub(super) fn continuation(&self, launch: &Launch, images: &Images) -> Result<(), Cut> {
-        let (Some((prior, stores)), Some(next)) = (self.current, launch.draw()) else {
+        let (Some(prior), Some(next)) = (self.current, launch.draw()) else {
             return Err(Cut::Target);
         };
+        let stores = prior.attachment_stores();
+        let prior = prior.draw().unwrap();
         let same_rate = match (&prior.rate, &next.rate) {
             (None, None) => true,
             (Some(a), Some(b)) => a.same_plan(b),
@@ -79,11 +82,15 @@ impl<'a> Rendering<'a> {
         heap.is_some() && self.heap == heap
     }
 
+    pub(super) fn prior_draw(&self) -> Option<&'a Launch> {
+        self.current
+    }
+
     pub(super) fn accept(&mut self, launch: &'a Launch, continued: bool, heap: Option<usize>) {
         let draw = launch.draw().unwrap();
         let stores = launch.attachment_stores();
         self.heap = heap;
-        self.current = Some((draw, stores));
+        self.current = Some(launch);
         self.work[usize::from(continued)] += 1;
         if draw.rate.is_some() {
             self.work[4 + usize::from(continued)] += 1;

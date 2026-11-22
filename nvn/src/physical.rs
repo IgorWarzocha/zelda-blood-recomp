@@ -238,6 +238,29 @@ impl Recorder<'_> {
         write: bool,
         overwrite: bool,
     ) -> Result<(), Error> {
+        self.admit_physical(s, read, write, overwrite)?;
+        if !s.private_data {
+            crate::program::note(
+                self.physical,
+                self.ops.len(),
+                &s.span,
+                read,
+                write,
+                overwrite,
+            );
+        }
+        Ok(())
+    }
+
+    /// Mapping, permissions and uploads are qualified on the original slice.
+    /// Launches publish their physical byte effects from their canonical uses.
+    pub(crate) fn admit_physical(
+        &mut self,
+        s: &PhysicalSlice,
+        read: bool,
+        write: bool,
+        overwrite: bool,
+    ) -> Result<(), Error> {
         if !Arc::ptr_eq(self.ctx, &s.span.buffer.ctx) {
             return Err(Error::WrongDevice);
         }
@@ -251,16 +274,6 @@ impl Recorder<'_> {
                 .any(|prior| Arc::ptr_eq(prior, prepared))
         {
             self.prepared_uploads.push(prepared.clone());
-        }
-        if !s.private_data {
-            crate::program::note(
-                self.physical,
-                self.ops.len(),
-                &s.span,
-                read,
-                write,
-                overwrite,
-            );
         }
         if let Some(origin) = &s.origin {
             for m in origin.owners.rows() {

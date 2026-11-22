@@ -90,6 +90,10 @@ impl Coherence {
         self.plans.retire(serial);
     }
 
+    pub(super) fn retire_image_plans(&mut self, surfaces: &std::collections::HashSet<u64>) {
+        self.plans.retire_images(surfaces);
+    }
+
     fn commit_seed(&mut self, stamps: Vec<(SourceRange, Option<Arc<CpuSourceStamp>>)>) {
         for (key, stamp) in stamps {
             if let Some(stamp) = stamp {

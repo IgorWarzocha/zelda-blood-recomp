@@ -2,8 +2,9 @@
 //! Keep guest loads and ordinals unchanged while linking the reachable views.
 use super::*;
 use crate::graphics::guest_memory::raw_words::{WordLoan, WordMiss};
+use std::collections::HashSet;
 
-use super::rows::Rows;
+use super::rows::{Rows, Segment};
 
 pub(super) struct Bound {
     pub material: nvn::DescriptorMaterial,
@@ -13,8 +14,8 @@ pub(super) struct Bound {
 
 pub(in crate::graphics::guest_memory) struct AliasPoint {
     pub(super) index: usize,
-    pub(super) raw: Vec<nvn::PhysicalAccess>,
-    pub(super) images: Vec<Access>,
+    pub(super) source_point: usize,
+    pub(super) images: Arc<[Arc<Segment>]>,
     pub(super) materials: Vec<Bound>,
     pub(super) writers: Option<replicas::WriterProof>,
 }
@@ -42,12 +43,13 @@ impl<'a> LinkImages<'a> {
         match self.rows.entry(material.identity()) {
             Entry::Occupied(rows) => Ok(rows.get().clone()),
             Entry::Vacant(slot) => {
-                let (rows, _) = self
+                let rows = self
                     .registry
                     .0
                     .lock()
                     .map_err(fault)?
-                    .material(self.pools, material)?;
+                    .material(self.pools, material)?
+                    .accesses;
                 Ok(slot.insert(rows).clone())
             }
         }
@@ -66,18 +68,28 @@ struct Operands {
 }
 
 impl AliasPoint {
-    fn writable_word(&self, at: u64) -> bool {
+    pub(in crate::graphics::guest_memory) fn touches(&self, surfaces: &HashSet<u64>) -> bool {
+        self.images
+            .iter()
+            .any(|segment| surfaces.contains(&segment.surface()))
+            || self
+                .materials
+                .iter()
+                .filter_map(|m| m.rows.as_ref())
+                .any(|rows| rows.touches(surfaces))
+    }
+
+    fn writable_word(&self, raw: &nvn::PhysicalAccesses, at: u64) -> bool {
         let Some(end) = at.checked_add(4) else {
             return true;
         };
         let span = at..end;
-        self.raw
-            .iter()
-            .any(|r| r.write && overlap(&(r.address..r.address + r.size), &span))
+        raw.guest_writes()
+            .any(|r| overlap(&(r.address..r.address + r.size), &span))
             || self
                 .images
                 .iter()
-                .filter(|a| a.write)
+                .flat_map(|s| s.writes())
                 .chain(
                     self.materials
                         .iter()
@@ -89,6 +101,7 @@ impl AliasPoint {
 
     pub(super) fn selected(
         &self,
+        raw: &nvn::PhysicalAccesses,
         mut read: impl FnMut(nvn::TextureInput, &[u8; 32], &mut Stats) -> Option<u32>,
         stats: &mut Stats,
     ) -> Option<Vec<Option<Vec<usize>>>> {
@@ -108,7 +121,7 @@ impl AliasPoint {
                         // before the first invocation reads it. A pre-op value is not a
                         // proof in that case, even if the raw producer is known.
                         let allowed = qualifier.select(&mut |input| {
-                            if self.writable_word(input.physical) {
+                            if self.writable_word(raw, input.physical) {
                                 stats.writer_conflicts += 1;
                                 None
                             } else {
@@ -217,7 +230,7 @@ impl AliasPoint {
             .filter_map(|m| m.rows.as_ref())
             .flat_map(|rows| rows.all())
             .chain(selected.unwrap_or_default().iter().flat_map(|r| r.iter()))
-            .chain(&self.images)
+            .chain(self.images.iter().flat_map(|s| s.accesses()))
     }
 }
 
@@ -308,11 +321,13 @@ impl Cut<'_> {
     pub(super) fn select(
         &self,
         point: &AliasPoint,
+        raw: &nvn::PhysicalAccesses,
         loan: &mut WordLoan<'_>,
         stats: &mut Stats,
         audit: bool,
     ) -> Option<Vec<Option<Vec<usize>>>> {
         point.selected(
+            raw,
             |input, source, stats| {
                 let at = input.physical;
                 let proof = match self

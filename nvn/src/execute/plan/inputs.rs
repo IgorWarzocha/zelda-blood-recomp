@@ -1,7 +1,6 @@
 //! Exact buffer effects are invocation operands. Keep their canonical union,
 //! not a historical cache of mutable ranges or duplicate physical-slice leases.
 use super::*;
-use crate::hazards::Uses;
 
 pub(super) struct Inputs {
     pub uses: Arc<[crate::hazards::Use]>,
@@ -9,16 +8,10 @@ pub(super) struct Inputs {
 }
 
 impl Inputs {
-    pub fn new(p: &Pipeline, packet: &ShaderPacket, action: &Action) -> Self {
-        let mut uses = Uses::default();
-        let mut shader_writes = false;
-        let mut operands = 0;
-        buffers::visit(p, packet, action, |slice, scope| {
-            operands += 1;
-            shader_writes |= scope.write;
-            uses.add(&slice.span, scope);
-        });
-        let uses: Arc<[_]> = uses.finish().into();
+    pub fn new(capture: buffers::Capture) -> Self {
+        let operands = capture.operands;
+        let shader_writes = capture.shader_writes;
+        let uses: Arc<[_]> = capture.finish().into();
         stats::input_effects(operands, uses.len());
         Self {
             uses,

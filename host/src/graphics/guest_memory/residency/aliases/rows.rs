@@ -21,7 +21,7 @@ impl Segment {
     }
 
     pub fn split(mut all: Vec<Access>) -> Arc<[Arc<Self>]> {
-        all.sort_unstable_by_key(|a| a.image.surface.identity());
+        all.sort_by_key(|a| a.image.surface.identity());
         let mut groups = Vec::new();
         let mut current = Vec::new();
         let mut surface = None;
@@ -39,12 +39,20 @@ impl Segment {
         groups.into()
     }
 
-    fn surface(&self) -> u64 {
+    pub(super) fn surface(&self) -> u64 {
         self.all[0].image.surface.identity()
     }
 
     pub fn len(&self) -> usize {
         self.all.len()
+    }
+
+    pub(super) fn accesses(&self) -> &[Access] {
+        &self.all
+    }
+
+    pub(super) fn writes(&self) -> impl Iterator<Item = &Access> + Clone {
+        self.writers.iter().map(|&i| &self.all[i])
     }
 
     pub fn bytes(&self) -> usize {
@@ -74,14 +82,18 @@ impl Rows {
         self.len
     }
 
+    pub(super) fn touches(&self, surfaces: &std::collections::HashSet<u64>) -> bool {
+        self.segments
+            .iter()
+            .any(|segment| surfaces.contains(&segment.surface()))
+    }
+
     pub fn all(&self) -> impl Iterator<Item = &Access> + Clone {
         self.segments.iter().flat_map(|s| s.all.iter())
     }
 
     pub fn writers(&self) -> impl Iterator<Item = &Access> {
-        self.segments
-            .iter()
-            .flat_map(|s| s.writers.iter().map(move |&i| &s.all[i]))
+        self.segments.iter().flat_map(|s| s.writes())
     }
 
     pub fn slices(&self) -> impl Iterator<Item = &[Access]> {

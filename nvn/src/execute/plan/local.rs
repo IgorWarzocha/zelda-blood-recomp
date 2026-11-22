@@ -1,7 +1,7 @@
 //! Attachment/rate effects depend on exact target views, area and write roles.
 use super::*;
 use crate::{
-    TextureView,
+    TextureEffects, TextureView,
     image_footprint::ImageFootprint,
     output::{Output, Roles},
 };
@@ -9,7 +9,7 @@ use ash::vk;
 
 pub(super) struct Local {
     draw: Option<Targets>,
-    pub accesses: Arc<[TextureAccess]>,
+    pub accesses: Arc<TextureEffects>,
 }
 
 struct Targets {
@@ -62,7 +62,7 @@ impl Local {
         };
         Self {
             draw,
-            accesses: accesses.finish().into(),
+            accesses: Arc::new(TextureEffects::new(accesses.finish())),
         }
     }
 
@@ -98,12 +98,15 @@ impl Local {
     }
 
     pub fn refers_to(&self, query: &impl ResourceQuery) -> bool {
-        self.accesses.iter().any(|a| query.surface(&a.surface))
+        self.accesses
+            .accesses()
+            .iter()
+            .any(|a| query.surface(&a.surface))
     }
 
     pub fn bytes(&self) -> usize {
         std::mem::size_of::<Self>()
-            + std::mem::size_of_val(self.accesses.as_ref())
+            + self.accesses.retained_metadata_bytes()
             + self.draw.as_ref().map_or(0, |d| {
                 std::mem::size_of_val(d.colors.as_ref()) + d.roles.bytes()
             })

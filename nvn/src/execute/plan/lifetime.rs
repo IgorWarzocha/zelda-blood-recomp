@@ -107,7 +107,7 @@ impl<'a> Watch<'a> {
 
 impl Local {
     fn watch_into(&self, watch: &mut Watch<'_>) -> Option<()> {
-        for access in self.accesses.iter() {
+        for access in self.accesses.accesses() {
             watch.image(&access.surface)?;
         }
         Some(())

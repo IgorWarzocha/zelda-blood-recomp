@@ -117,12 +117,12 @@ impl Resources {
         work: nvn::Program,
     ) -> Result<(), BootFault> {
         self.import_guarded_images(device, work.texture_surfaces())?;
-        let (points, _) = self.images.alias_points(&self.pools, &work)?;
+        let plan = self.images.alias_points(&self.pools, &work)?;
         let programs = [work];
         let batch = self.aliases.prepare(
             device,
             &programs,
-            std::iter::once(&*points),
+            std::iter::once(&*plan.points),
             LinkImages::new(&self.images, &self.pools),
             &[],
             WordLoan::new(self.space.as_ref(), None),
@@ -264,7 +264,8 @@ impl Aliases {
             let mut bridges = Vec::new();
             let mut launches = Vec::new();
             for point in points {
-                let reachable = cut.select(point, &mut loan, &mut selection, audit.is_some());
+                let raw = &programs[index].access_points()[point.source_point].physical;
+                let reachable = cut.select(point, raw, &mut loan, &mut selection, audit.is_some());
                 loan.finish_operation();
                 let prepared = reachable
                     .map(|slots| point.link(slots, device, &mut images, &mut selection))
@@ -273,7 +274,8 @@ impl Aliases {
                 let operands = point.operands(slices.as_deref());
                 let copies = if let Some(audit) = &mut audit {
                     cut.operation::<true>(
-                        &point.raw,
+                        raw.guest_physical(),
+                        raw.guest_writes(),
                         operands,
                         programs[index].predicates_image_writes(),
                         point.writers.as_ref(),
@@ -281,7 +283,8 @@ impl Aliases {
                     )?
                 } else {
                     cut.operation::<false>(
-                        &point.raw,
+                        raw.guest_physical(),
+                        raw.guest_writes(),
                         operands,
                         programs[index].predicates_image_writes(),
                         point.writers.as_ref(),
@@ -297,7 +300,7 @@ impl Aliases {
                     });
                 }
                 if let Some(producer) = programs[index].raw_producer(point.index) {
-                    for r in point.raw.iter().filter(|r| r.write) {
+                    for r in raw.guest_writes() {
                         cut.pending.words.record(
                             &cut.accepted.words,
                             &producer,

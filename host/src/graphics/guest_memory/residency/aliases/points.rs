@@ -3,36 +3,44 @@
 use super::*;
 use selection::Bound;
 
+pub(in crate::graphics::guest_memory) struct AliasGeometryPlan {
+    pub points: Vec<AliasPoint>,
+    pub mapped: bool,
+    pub missing: bool,
+}
+
 impl Registry {
     pub(in crate::graphics::guest_memory) fn alias_points(
         &self,
         pools: &Pools,
         program: &nvn::Program,
-    ) -> Result<(Vec<AliasPoint>, bool), BootFault> {
+    ) -> Result<AliasGeometryPlan, BootFault> {
         let mut rows = Vec::new();
         let mut virtual_owner = false;
+        let mut missing = false;
         let mut entries = self.0.lock().map_err(fault)?;
-        for point in program.access_points() {
+        for (source_point, point) in program.access_points().iter().enumerate() {
             let mut writers_complete = true;
-            let raw: Vec<_> = point.physical.guest_physical().collect();
-            let mut images = Vec::new();
-            for texture in point.images.iter() {
-                writers_complete &=
-                    !texture.write || entries.owners.contains_key(&texture.surface.identity());
-                virtual_owner |= entries.collect_use(pools, texture, &mut images)?;
-            }
+            let images = if let Some(effects) = &point.images {
+                let product = entries.effect_rows(pools, effects, false)?;
+                writers_complete &= !product.missing_writer;
+                virtual_owner |= product.mapped;
+                missing |= product.missing;
+                product.segments
+            } else {
+                Arc::default()
+            };
             let mut materials = Vec::new();
             for dir in point
                 .materials
                 .iter()
                 .filter(|dir| dir.texture_accesses().len() != 0 || dir.ordered_count() != 0)
             {
-                writers_complete &= dir
-                    .texture_writes()
-                    .all(|w| entries.owners.contains_key(&w.surface.identity()));
-                let (rows, mapped) = entries.material(pools, dir)?;
-                virtual_owner |= mapped;
-                if rows.is_some() || dir.ordered_count() != 0 {
+                let product = entries.material(pools, dir)?;
+                virtual_owner |= product.mapped;
+                missing |= product.missing;
+                writers_complete &= !product.missing_writer;
+                if product.accesses.is_some() || dir.ordered_count() != 0 {
                     let qualifier = point
                         .qualifiers
                         .iter()
@@ -48,15 +56,15 @@ impl Registry {
                         .cloned();
                     materials.push(Bound {
                         material: dir.clone(),
-                        rows,
+                        rows: product.accesses,
                         qualifier,
                     });
                 }
             }
-            if !raw.is_empty() || !images.is_empty() || !materials.is_empty() {
-                let mut point = AliasPoint {
+            if !point.physical.is_empty() || !images.is_empty() || !materials.is_empty() {
+                let mut derived = AliasPoint {
                     index: point.index,
-                    raw,
+                    source_point,
                     images,
                     materials,
                     writers: None,
@@ -68,12 +76,19 @@ impl Registry {
                 // A failed full proof is not a fault until the actual subset
                 // reaches issue; keep that existing operation-time check.
                 if writers_complete {
-                    point.writers = replicas::check_writers(&point.raw, point.operands(None)).ok();
+                    // Prove a superset, independent of current registration.
+                    // The ordered cut still consumes only live guest bytes.
+                    derived.writers =
+                        replicas::check_writers(point.physical.iter(), derived.operands(None)).ok();
                 }
-                rows.push(point);
+                rows.push(derived);
             }
         }
-        Ok((rows, virtual_owner))
+        Ok(AliasGeometryPlan {
+            points: rows,
+            mapped: virtual_owner,
+            missing,
+        })
     }
 }
 

@@ -43,10 +43,14 @@ impl Recording {
 pub(crate) fn ops_refer(ops: &[Op], query: &impl ResourceQuery) -> bool {
     ops.iter().any(|op| {
         if let Op::Launch(launch) = op
-            && launch
-                .materials()
+            && (launch
+                .physical_accesses()
                 .iter()
-                .any(|material| query.material(material))
+                .any(|r| query.physical(r.address, r.size))
+                || launch
+                    .materials()
+                    .iter()
+                    .any(|material| query.material(material)))
         {
             return true;
         }

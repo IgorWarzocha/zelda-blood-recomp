@@ -1,23 +1,33 @@
 //! Alias geometry follows original immutable effect owners, not material combinations.
 use super::rows::{Rows, Segment};
 use super::*;
+use std::collections::HashSet;
 use std::mem::{size_of, size_of_val};
 
 const EFFECT_METADATA_LIMIT: usize = 16 * 1024 * 1024;
 
 struct Resolved {
     source: Weak<dyn Send + Sync>,
-    accesses: Option<Arc<Rows>>,
+    product: MaterialRows,
     map: Option<u64>,
     missing_at: Option<u64>,
 }
 
 #[derive(Clone)]
-struct EffectRows {
-    segments: Arc<[Arc<Segment>]>,
-    mapped: bool,
-    missing: bool,
+pub(super) struct EffectRows {
+    pub segments: Arc<[Arc<Segment>]>,
+    pub mapped: bool,
+    pub missing: bool,
+    pub missing_writer: bool,
     rows: usize,
+}
+
+#[derive(Clone)]
+pub(super) struct MaterialRows {
+    pub accesses: Option<Arc<Rows>>,
+    pub mapped: bool,
+    pub missing: bool,
+    pub missing_writer: bool,
 }
 
 struct ResolvedEffect {
@@ -92,11 +102,43 @@ impl MaterialPlans {
 }
 
 impl Entries {
+    pub(in crate::graphics::guest_memory) fn retire_alias_effects(
+        &mut self,
+        surfaces: &HashSet<u64>,
+    ) {
+        if surfaces.is_empty() {
+            return;
+        }
+        self.materials.entries.retain(|_, known| {
+            !known
+                .product
+                .accesses
+                .as_ref()
+                .is_some_and(|rows| rows.touches(surfaces))
+        });
+        let effects = &mut self.materials.effects;
+        let mut reclaimed = 0;
+        effects.entries.retain(|_, known| {
+            if known
+                .product
+                .segments
+                .iter()
+                .any(|segment| surfaces.contains(&segment.surface()))
+            {
+                reclaimed += known.charge;
+                false
+            } else {
+                true
+            }
+        });
+        effects.bytes -= reclaimed;
+    }
+
     pub(super) fn material(
         &mut self,
         pools: &Pools,
         source: &nvn::DescriptorMaterial,
-    ) -> Result<(Option<Arc<Rows>>, bool), BootFault> {
+    ) -> Result<MaterialRows, BootFault> {
         self.materials.report();
         self.materials.requests += 1;
         if self.materials.requests % 128 == 0 {
@@ -112,10 +154,10 @@ impl Entries {
                 .is_none_or(|r| r == pools.descriptor_map_revision())
             && known.missing_at.is_none_or(|n| n == self.installs)
         {
-            let rows = known.accesses.clone();
+            let product = known.product.clone();
             self.materials.lent += 1;
-            self.materials.saved_rows += rows.as_ref().map_or(0, |r| r.len() as u64);
-            return Ok((rows, known.map.is_some()));
+            self.materials.saved_rows += product.accesses.as_ref().map_or(0, |r| r.len() as u64);
+            return Ok(product);
         }
         // Ordered sampled alternatives have no geometry authority yet. Only
         // their already-realised writer profile is admitted before selection.
@@ -123,28 +165,36 @@ impl Entries {
         let mut segments = Vec::new();
         let mut mapped = false;
         let mut missing = false;
+        let mut missing_writer = false;
         for effects in source.texture_effects() {
             let product = self.effect_rows(pools, effects, writers_only)?;
             mapped |= product.mapped;
             missing |= product.missing;
+            missing_writer |= product.missing_writer;
             segments.extend(product.segments.iter().cloned());
         }
         let rows = (!segments.is_empty()).then(|| Arc::new(Rows::new(segments)));
         self.materials.installed += 1;
         self.materials.composed_rows += rows.as_ref().map_or(0, |r| r.len() as u64);
+        let product = MaterialRows {
+            accesses: rows,
+            mapped,
+            missing,
+            missing_writer,
+        };
         self.materials.entries.insert(
             id,
             Resolved {
                 source: source.lifetime_key().1,
-                accesses: rows.clone(),
+                product: product.clone(),
                 map: mapped.then(|| pools.descriptor_map_revision()),
                 missing_at: missing.then_some(self.installs),
             },
         );
-        Ok((rows, mapped))
+        Ok(product)
     }
 
-    fn effect_rows(
+    pub(super) fn effect_rows(
         &mut self,
         pools: &Pools,
         source: &Arc<nvn::TextureEffects>,
@@ -171,6 +221,7 @@ impl Entries {
         let mut accesses = Vec::new();
         let mut mapped = false;
         let mut missing = false;
+        let mut missing_writer = false;
         for access in source
             .accesses()
             .iter()
@@ -178,7 +229,10 @@ impl Entries {
         {
             match self.collect_existing(pools, access, &mut accesses)? {
                 Some(virtual_owner) => mapped |= virtual_owner,
-                None => missing = true,
+                None => {
+                    missing = true;
+                    missing_writer |= access.write;
+                }
             }
         }
         let rows = accesses.len();
@@ -191,6 +245,7 @@ impl Entries {
             segments,
             mapped,
             missing,
+            missing_writer,
             rows,
         };
         let effects = &mut self.materials.effects;

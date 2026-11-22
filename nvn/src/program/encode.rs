@@ -47,9 +47,15 @@ pub(super) fn record_op<'a>(
         before_execute();
         let heap = l.resident_heap_identity();
         let same_heap = continue_rendering && rendering.same_heap(heap);
-        l.encode(cmd, continue_rendering, same_heap, gate, || {
+        // This proof ends with the rendering instance, which excludes every
+        // graphics helper and any dependency requiring an intervening command.
+        let prior = rendering.prior_draw().filter(|_| continue_rendering);
+        let reused = l.encode(cmd, continue_rendering, same_heap, prior, gate, || {
             samples.begin_draw(cmd, l.samples.as_ref())
         })?;
+        for (sum, value) in rendering.draw_commands_removed.iter_mut().zip(reused) {
+            *sum += value;
+        }
         samples.end_draw(cmd);
         if l.draw().is_some() {
             rendering.accept(l, continue_rendering, heap);

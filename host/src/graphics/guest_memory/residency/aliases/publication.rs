@@ -24,16 +24,13 @@ impl Resources {
         read: impl FnOnce(&mut nvn::Device, &[nvn::Program]) -> Result<T, BootFault>,
     ) -> Result<T, BootFault> {
         self.import_guarded_images(device, image.iter().map(|(s, _)| *s))?;
-        let raw = raw
-            .iter()
-            .map(|s| nvn::PhysicalAccess {
-                address: s.address(),
-                size: s.size(),
-                read: true,
-                write: false,
-                overwrite: false,
-            })
-            .collect::<Vec<_>>();
+        let raw = raw.iter().map(|s| nvn::PhysicalAccess {
+            address: s.address(),
+            size: s.size(),
+            read: true,
+            write: false,
+            overwrite: false,
+        });
         let mut images = Vec::new();
         if let Some((surface, regions)) = image {
             let mut entries = self.images.0.lock().map_err(fault)?;
@@ -53,8 +50,15 @@ impl Resources {
         }
         let mut cut = self.aliases.cut();
         let mut bridges = Vec::new();
-        cut.operation::<false>(&raw, images.iter(), false, None, &mut [0; 4])?
-            .append(0, &mut bridges)?;
+        cut.operation::<false>(
+            raw,
+            std::iter::empty(),
+            images.iter(),
+            false,
+            None,
+            &mut [0; 4],
+        )?
+        .append(0, &mut bridges)?;
         if bridges.is_empty() {
             self.aliases.replicas = cut.finish().replicas;
             return read(device, &[]);

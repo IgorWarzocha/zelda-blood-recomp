@@ -1,5 +1,6 @@
 //! Operation ranges borrow the original immutable physical row book.
 use super::ordered::{PhysicalAccess, Positioned};
+use crate::hazards::Use;
 use std::{
     ops::{Deref, Range},
     sync::Arc,
@@ -45,9 +46,14 @@ impl Drop for Rows {
 /// live guest membership on the same original rows, without copying a second
 /// vector or cloning one registration receipt per copied interval.
 #[derive(Default)]
-pub struct PhysicalAccesses {
-    rows: Option<Arc<Rows>>,
-    range: Range<usize>,
+pub struct PhysicalAccesses(Owner);
+
+#[derive(Default)]
+enum Owner {
+    #[default]
+    Empty,
+    Recording(Arc<Rows>, Range<usize>),
+    Launch(Arc<[Use]>),
 }
 
 impl PhysicalAccesses {
@@ -56,34 +62,80 @@ impl PhysicalAccesses {
         if range.is_empty() {
             Self::default()
         } else {
-            Self {
-                rows: Some(rows.clone()),
-                range,
-            }
+            Self(Owner::Recording(rows.clone(), range))
+        }
+    }
+
+    pub(crate) fn launch(uses: &Arc<[Use]>) -> Self {
+        if uses.is_empty() {
+            Self::default()
+        } else {
+            Self(Owner::Launch(uses.clone()))
         }
     }
 
     fn rows(&self) -> &[Positioned] {
-        self.rows
-            .as_ref()
-            .map_or(&[], |rows| &rows[self.range.clone()])
+        match &self.0 {
+            Owner::Recording(rows, range) => &rows[range.clone()],
+            _ => &[],
+        }
     }
 
-    pub fn iter(&self) -> impl ExactSizeIterator<Item = &PhysicalAccess> {
-        self.rows().iter().map(|row| &row.access)
+    fn uses(&self) -> &[Use] {
+        match &self.0 {
+            Owner::Launch(uses) => uses,
+            _ => &[],
+        }
+    }
+
+    pub fn iter(&self) -> impl Iterator<Item = PhysicalAccess> + Clone + '_ {
+        self.rows().iter().map(|row| row.access).chain(
+            self.uses()
+                .iter()
+                .filter_map(|u| u.span.buffer.guest_origin.get().map(|_| launch_access(u))),
+        )
     }
 
     pub fn is_empty(&self) -> bool {
-        self.range.is_empty()
+        self.iter().next().is_none()
     }
 
-    pub fn guest_physical(&self) -> impl Iterator<Item = PhysicalAccess> + '_ {
-        self.rows().iter().filter_map(|row| {
+    pub fn guest_physical(&self) -> impl Iterator<Item = PhysicalAccess> + Clone + '_ {
+        self.guest(false)
+    }
+
+    pub fn guest_writes(&self) -> impl Iterator<Item = PhysicalAccess> + Clone + '_ {
+        self.guest(true)
+    }
+
+    fn guest(&self, writers: bool) -> impl Iterator<Item = PhysicalAccess> + Clone + '_ {
+        let recording = self.rows().iter().filter_map(move |row| {
             let value = row.access;
+            if writers && !value.write {
+                return None;
+            }
             row.origin
                 .as_ref()
                 .filter(|origin| origin.contains(value.address, value.size))
                 .map(|_| value)
-        })
+        });
+        recording.chain(self.uses().iter().filter_map(move |u| {
+            if writers && !u.scope.write {
+                return None;
+            }
+            let origin = u.span.buffer.guest_origin.get()?;
+            let value = launch_access(u);
+            origin.contains(value.address, value.size).then_some(value)
+        }))
+    }
+}
+
+fn launch_access(u: &Use) -> PhysicalAccess {
+    PhysicalAccess {
+        address: u.span.buffer.address + u.span.offset,
+        size: u.span.len,
+        read: true,
+        write: u.scope.write,
+        overwrite: false,
     }
 }

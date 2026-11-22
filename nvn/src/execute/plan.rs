@@ -1,7 +1,7 @@
 //! A sealed draw site owns resource shape; roots, arguments and query effects
 //! belong to each invocation. Ordered sampled choices are bound at their byte cut.
 use super::{Action, ImageUse, Pipeline, ShaderPacket, buffers, images};
-use crate::{DescriptorMaterial, Error, ResourceQuery, TextureAccess, descriptor::Bound};
+use crate::{DescriptorMaterial, Error, ResourceQuery, TextureEffects, descriptor::Bound};
 use std::{
     collections::VecDeque,
     sync::{Arc, Mutex, Weak},
@@ -95,6 +95,7 @@ impl LaunchPlan {
         p: &Pipeline,
         packet: &ShaderPacket,
         action: &Action,
+        capture: buffers::Capture,
     ) -> Result<Invocation, Error> {
         stats::request(plan.is_some());
         let local = if let Some(plan) = plan {
@@ -130,7 +131,7 @@ impl LaunchPlan {
         };
         // Exact current buffer operands belong to this invocation. Its packet
         // and action retain their admitted slices through physical completion.
-        let inputs = Arc::new(Inputs::new(p, packet, action));
+        let inputs = Arc::new(Inputs::new(capture));
         let binding = if packet.materials.iter().any(|m| m.ordered_count() != 0) {
             stats::deferred();
             None
@@ -288,10 +289,10 @@ impl Invocation {
             )?),
         })
     }
-    pub(super) fn accesses(&self) -> &Arc<[TextureAccess]> {
+    pub(super) fn accesses(&self) -> &Arc<TextureEffects> {
         &self.local.accesses
     }
-    pub(super) fn buffers(&self) -> &[crate::hazards::Use] {
+    pub(super) fn buffers(&self) -> &Arc<[crate::hazards::Use]> {
         &self.inputs.uses
     }
     pub(super) fn images(&self) -> &[ImageUse] {
