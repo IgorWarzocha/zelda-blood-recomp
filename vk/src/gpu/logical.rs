@@ -61,7 +61,7 @@ impl Logical {
         let mut supported11 = vk::PhysicalDeviceVulkan11Features::default();
         let mut supported12 = vk::PhysicalDeviceVulkan12Features::default();
         let mut supported13 = vk::PhysicalDeviceVulkan13Features::default();
-        let mut conditional = vk::PhysicalDeviceConditionalRenderingFeaturesEXT::default();
+        let mut conditional_query = vk::PhysicalDeviceConditionalRenderingFeaturesEXT::default();
         let has_conditional = has(ash::ext::conditional_rendering::NAME);
         let has_maintenance5 = has(ash::khr::maintenance5::NAME);
         let mut maintenance5_query = vk::PhysicalDeviceMaintenance5FeaturesKHR::default();
@@ -105,7 +105,7 @@ impl Logical {
         query = policy::select(query, has_index8, &mut index8);
         query = policy::select(query, has_feedback, &mut feedback);
         query = policy::select(query, has_robustness2, &mut robustness2);
-        query = policy::select(query, has_conditional, &mut conditional);
+        query = policy::select(query, has_conditional, &mut conditional_query);
         unsafe {
             loaded
                 .instance()
@@ -114,8 +114,11 @@ impl Logical {
         let queried_core = query.features;
         let floats = float_controls::contracts(loaded, adapter, supported12.shader_float16 != 0);
         let shader_int64 = queried_core.shader_int64 != 0;
-        let conditional_rendering = has_conditional && conditional.conditional_rendering != 0;
-        conditional.inherited_conditional_rendering = vk::FALSE;
+        let conditional_rendering = has_conditional && conditional_query.conditional_rendering != 0;
+        // The queried node links to the complete support chain. Request a clean
+        // node so attaching conditional rendering cannot also enable that chain.
+        let mut conditional = vk::PhysicalDeviceConditionalRenderingFeaturesEXT::default()
+            .conditional_rendering(conditional_rendering);
         let maintenance5_enabled = has_maintenance5 && maintenance5_query.maintenance5 != 0;
         let properties::Properties {
             subgroup,
