@@ -87,7 +87,11 @@ impl Replicas {
             else {
                 return false;
             };
-            current.readers.retain(|r| r.strong_count() != 0);
+            // Amortise stale-link cleanup. Scanning every live subscriber on
+            // every admission would recreate a quadratic material walk here.
+            if current.readers.len() >= 32 && current.readers.len().is_power_of_two() {
+                current.readers.retain(|r| r.strong_count() != 0);
+            }
             current.readers.push(Arc::downgrade(&ready));
         }
         self.groups.insert(group, ready);
