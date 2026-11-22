@@ -33,6 +33,8 @@
 
 # Avoid diagnostic work becoming runtime work
 
+- Source-selected diagnostics retain the exact guest Source identity on its original StagePacket and carry it through current native packet assembly. Normal packets carry no diagnostic collection. Do not infer source attribution from optional texture qualifiers, equal layouts, artifact hashes or mutable cache contents at issue.
+
 - Allocation diagnostics borrow existing owners only during active capture, sample at the existing bounded cadence, count shared identities once, and report sample age. They never realize, validate or retain products. Distinguish cache-owned bytes, backing still owned by in-flight users, payload bytes and conservative container charge.
 - Keep miss/revisit history bounded and resource-free. Key-field subreasons may overlap; absent history is not evidence of a newly compiled source. Enable recipe eviction history only for an unresolved reuse-distance question, then remove its hashing from normal causal runs. Post-eviction scalar equality says nothing about later descriptor or pointer eligibility.
 - Compare template, scalar and material totals by their original request ordinal and report the sampled interval's coverage inside the accepted display window. Separate planned invocations from all-stage material work, and work counts from CPU/GPU time and displayed FPS.

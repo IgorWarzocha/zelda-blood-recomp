@@ -29,6 +29,7 @@ mod cache;
 pub(super) use cache::{NativeCache, NativeRows, StableCache};
 
 pub(crate) struct StagePacket {
+    pub diagnostic_sources: Option<Arc<[[u8; 32]]>>,
     pub null_checks: Arc<[nvn::NullCheck]>,
     pub artifact: Arc<n::Artifact>,
     graphics_request: Option<[u8; 32]>,
@@ -76,6 +77,7 @@ impl StagePacket {
         let mut roots = [0; n::STAGE_COUNT];
         roots[self.artifact.stage.native_index()] = self.root;
         nvn::ShaderPacket {
+            diagnostic_sources: self.diagnostic_sources.clone(),
             null_checks: self.null_checks.clone(),
             roots,
             uses: Arc::clone(&self.uses),
@@ -353,6 +355,7 @@ impl PacketInputs<'_> {
         holes.sort_unstable_by_key(nvn::MapVacancy::identity);
         holes.dedup_by_key(|h| h.identity());
         Ok(StagePacket {
+            diagnostic_sources: tagged.then(|| Arc::from([self.source.identity()])),
             null_checks: null_checks.into(),
             holes,
             artifact: Arc::clone(self.artifact),

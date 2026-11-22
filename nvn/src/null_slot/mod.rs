@@ -78,6 +78,7 @@ impl Preparation {
         Ok(NullCheck {
             pipeline,
             packet: ShaderPacket {
+                diagnostic_sources: None,
                 roots,
                 uses: Arc::from([
                     PhysicalUse {
