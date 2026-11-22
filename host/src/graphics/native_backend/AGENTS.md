@@ -6,3 +6,10 @@
 - Texture commands and registered descriptors retain the exact TextureBinding incarnation. Wrapper finalization and initialization from an owned builder without packaged data need no preparation-wide barrier. The package decision and initialization consume the same captured builder bytes; actual packaged CPU publication/upload keeps its required lease.
 - Fences, waits, predicates, CPU readers and events observe the correct reserved logical end and physical/fault receipt. Semantic query/report helpers may move only within the native recorder's exact consumer boundary; they cannot escape the completion observed here. Preserve sticky preparation failures instead of acknowledging empty or skipped work.
 - Shutdown joins accepted preparation before stopping queue issue or page publication. Retain original inputs while any worker can read them, and carry the original resource/fault/completion owners through failed submission and teardown.
+- The negotiated recorder service builds its dense operation table from the
+  sealed registry's exact catalogue names and original function pointers.
+  Catalogue procedures are registered under their bare NVN names; a separate
+  bootstrap label does not define a namespace for those slots. Preserve
+  observer/blocking exclusions and retain the original call counter. Publish a
+  bounded cold admission summary, then use actual service completion and decline
+  deltas to establish coverage; ABI negotiation alone proves no setter ran.

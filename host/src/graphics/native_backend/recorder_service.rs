@@ -20,23 +20,34 @@ impl Operations {
         let calls = registry.retained_calls()?;
         let mut slots = Vec::new();
         slots.resize_with(calls.len(), || None);
+        let mut candidates = 0;
+        let mut policy_declines = 0;
+        let mut identity_declines = 0;
+        let mut admitted = 0;
         for original in calls {
-            if original.is_observer() || original.is_blocking() {
-                continue;
-            }
-            let Some(name) = original.name().strip_prefix("nvn:") else {
-                continue;
-            };
+            // register_procs installs each catalogue's original bare name.
+            // The bootstrap's separate prefixed name is not its namespace.
+            let name = original.name();
             let Some(operation) = guest_commands::ScalarOperation::named(name) else {
                 continue;
             };
+            candidates += 1;
+            if original.is_observer() || original.is_blocking() {
+                policy_declines += 1;
+                continue;
+            }
             // The name chooses a candidate only. The actual immutable callback
             // must be the original SDK procedure, not an observer or redirect.
-            let expected = crate::graphics::procs::GROUPS
+            let Some(expected) = crate::graphics::procs::GROUPS
                 .iter()
                 .flat_map(|g| g.iter())
-                .find_map(|(n, f)| (*n == name).then_some(*f))?;
+                .find_map(|(n, f)| (*n == name).then_some(*f))
+            else {
+                identity_declines += 1;
+                continue;
+            };
             if !std::ptr::fn_addr_eq(original.function(), expected) {
+                identity_declines += 1;
                 continue;
             }
             let index = HostFnAddr::try_from_guest(original.address()).ok()?.index() as usize;
@@ -44,7 +55,12 @@ impl Operations {
                 original,
                 operation,
             });
+            admitted += 1;
         }
+        eprintln!(
+            "native.recorder_operations slots={} candidates={candidates} admitted={admitted} policy_declines={policy_declines} identity_declines={identity_declines}",
+            slots.len(),
+        );
         Some(Self {
             registry,
             slots: slots.into_boxed_slice(),
