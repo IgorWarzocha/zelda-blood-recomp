@@ -14,6 +14,7 @@ mod event;
 mod execute;
 pub use execute::LaunchPlan;
 mod fault;
+mod generated;
 mod rate;
 mod region;
 pub use rate::RateBinding;

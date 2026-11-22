@@ -11,6 +11,7 @@ pub(crate) struct Context {
     pub allocations: crate::allocation::Allocator,
     pub artifacts: std::sync::OnceLock<native_vk::graphics::DeviceArtifacts>,
     pub heap_plans: crate::descriptor::HeapPlans,
+    pub generated: Option<crate::generated::Engine>,
     pub mesh: Option<ash::ext::mesh_shader::Device>,
     pub timestamps: Option<crate::timestamp::Support>,
     pub vk: ash::Device,
@@ -36,6 +37,7 @@ impl Context {
             allocations: Default::default(),
             artifacts: Default::default(),
             heap_plans: Default::default(),
+            generated: crate::generated::Engine::load(&lease),
             timestamps: crate::timestamp::Support::load(
                 lease.entry(),
                 &instance,
