@@ -51,6 +51,8 @@ aspect. Keep its real read stages and access, retain STORE for writers, and end
 rendering before a policy change. Carry the proof with the admitted binding
 rather than rescanning materials at every draw.
 
+Qualify optional device paths from the actual selected inputs. A catalogue containing deferred alternatives does not make already-ready selected rows unavailable. Retain the exact chosen binding and dependency product through physical consumption. Extend an owned ordered cut only with newly admitted operations instead of replaying the accumulated prefix at every condition. Exclude pending writes from fresh CPU seed reads. If a declined optional body leaves independently valid preparation, give that work genuine submission and completion ownership.
+
 Carry exact ranges, access intent, subresources, generations and physical identity through every layer. Canonicalise compatible declarations for one operation before updating hazards. Preserve real holes, overlapping aliases and outstanding readers. A read-only handle can alias a writer. Unknown access retains the authoritative path.
 
 Schedule readiness at actual operation and resource dependencies. Completion signals describe prior work; they do not request permission to prepare an entire frame. Keep independent draw, compute and upload preparation moving within bounded retained lifetimes. Stream each completed prefix in original command order while later jobs run, then batch available work at the submission owner. Avoid group-wide joins or arbitrary publication thresholds that hold earlier ready products, and avoid an extra CPU/GPU handshake per object. Preserve real ordering, first faults and storage reuse dependencies.
