@@ -144,7 +144,7 @@ pub(super) extern "C" fn create(cpu: *mut cpu::Cpu) {
 pub(super) extern "C" fn request(cpu: *mut cpu::Cpu) {
     run(cpu, |cpu| {
         let key = cpu.x[0];
-        let token = u32::from_le_bytes(video::read(cpu.x[1], 4)?.try_into().unwrap());
+        let token = u32::from_le_bytes(video::read(cpu.x[1], 4, cpu)?.try_into().unwrap());
         let (address, id) = event_for(cpu, key)?;
         clear(cpu, address)?;
         let ready = state(|state| {
@@ -184,7 +184,7 @@ pub(super) extern "C" fn cancel(cpu: *mut cpu::Cpu) {
 
 pub(super) extern "C" fn try_point(cpu: *mut cpu::Cpu) {
     run(cpu, |cpu| {
-        let token = u32::from_le_bytes(video::read(cpu.x[0], 4)?.try_into().unwrap());
+        let token = u32::from_le_bytes(video::read(cpu.x[0], 4, cpu)?.try_into().unwrap());
         state(|state| token_ready(state, token).map(u64::from))
     });
 }

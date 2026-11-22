@@ -104,7 +104,8 @@ pub(super) fn state<T>(
     body(&mut state)
 }
 
-pub(super) fn read(address: u64, size: usize) -> Result<Vec<u8>, BootFault> {
+pub(super) fn read(address: u64, size: usize, cpu: &mut cpu::Cpu) -> Result<Vec<u8>, BootFault> {
+    crate::graphics::admit_cpu_ranges(cpu, &[(address, size as u64)])?;
     active::with_space(|space| {
         if !space.readable(GuestAddr::new(address), size as u64) {
             return Err(memory::Error::Unreadable {
@@ -119,12 +120,18 @@ pub(super) fn read(address: u64, size: usize) -> Result<Vec<u8>, BootFault> {
     .map_err(|detail| BootFault::Memory { detail })
 }
 
-pub(super) fn write(address: u64, bytes: &[u8]) -> Result<(), BootFault> {
+pub(super) fn write(address: u64, bytes: &[u8], cpu: &mut cpu::Cpu) -> Result<(), BootFault> {
+    crate::graphics::admit_cpu_write_ranges(cpu, &[(address, bytes.len() as u64)])?;
+    store(address, bytes)
+}
+
+// The NV12 output owner admits its exact clipped stores before serializing a delivery.
+pub(super) fn store(address: u64, bytes: &[u8]) -> Result<(), BootFault> {
     active::with_space(|space| space.write(GuestAddr::new(address), bytes))
         .map_err(|detail| BootFault::Memory { detail })
 }
 
-pub(super) fn arg(cpu: &cpu::Cpu, index: usize) -> Result<u64, BootFault> {
+pub(super) fn arg(cpu: &mut cpu::Cpu, index: usize) -> Result<u64, BootFault> {
     if index < 8 {
         return Ok(cpu.x[index]);
     }
@@ -132,7 +139,9 @@ pub(super) fn arg(cpu: &cpu::Cpu, index: usize) -> Result<u64, BootFault> {
         .sp
         .checked_add(((index - 8) * 8) as u64)
         .ok_or_else(|| fault("codec argument stack overflow"))?;
-    Ok(u64::from_le_bytes(read(address, 8)?.try_into().unwrap()))
+    Ok(u64::from_le_bytes(
+        read(address, 8, cpu)?.try_into().unwrap(),
+    ))
 }
 
 pub(super) fn run(cpu: *mut cpu::Cpu, body: impl FnOnce(&mut cpu::Cpu) -> Result<u64, BootFault>) {

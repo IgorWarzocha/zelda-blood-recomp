@@ -191,7 +191,7 @@ pub(super) extern "C" fn submit(cpu: *mut cpu::Cpu) {
             return Err(fault("codec: packet exceeds 64 MiB limit"));
         }
         let data = if size != 0 {
-            read(address, size)?
+            read(address, size, cpu)?
         } else {
             Vec::new()
         };
@@ -249,7 +249,7 @@ pub(super) extern "C" fn submit(cpu: *mut cpu::Cpu) {
         );
         let code = result(submitted)?;
         if code == 0 && out != 0 {
-            write(out, &u64::from(sequence).to_le_bytes())?;
+            write(out, &u64::from(sequence).to_le_bytes(), cpu)?;
         }
         for event in wakes {
             signal(event)?;
@@ -328,9 +328,9 @@ pub(super) extern "C" fn acquire(cpu: *mut cpu::Cpu) {
             Err(audio::Error::NotReady) => return Ok(u64::from(NOT_READY)),
             Err(error) => return Err(fault(error)),
         };
-        write(out, &index.to_le_bytes())?;
+        write(out, &index.to_le_bytes(), cpu)?;
         if fence != 0 {
-            write(fence, &token.to_le_bytes())?;
+            write(fence, &token.to_le_bytes(), cpu)?;
         }
         for event in wakes {
             signal(event)?;

@@ -3,7 +3,7 @@
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
-use super::video::{fault, write};
+use super::video::{fault, store};
 use super::video_audit::{self, Phase};
 use super::video_progress::{Pictures, Region};
 use crate::fault::BootFault;
@@ -18,7 +18,7 @@ pub(super) struct Output {
 }
 
 impl Output {
-    pub(super) fn copy(&self, a: &[u64]) -> Result<u64, BootFault> {
+    pub(super) fn copy(&self, a: &[u64], cpu: &mut cpu::Cpu) -> Result<u64, BootFault> {
         let Self {
             decoder,
             movie_source,
@@ -28,17 +28,41 @@ impl Output {
             audit,
         } = self;
         let decoder = *decoder;
-        // Serialise deliveries only for this decoder incarnation. Metadata
-        // and other decoders never need this output owner.
-        let mut pictures = pictures
-            .lock()
-            .map_err(|_| fault("video picture progress lock poisoned"))?;
         let width = slot.width as usize;
         let height = slot.height as usize;
         let x = (a[2] as u16 as usize).min(width);
         let y = (a[3] as u16 as usize).min(height);
         let cols = (a[4] as u16 as usize).min(width - x);
         let rows = (a[5] as u16 as usize).min(height - y);
+        let chroma_stride = 2 * width.div_ceil(2);
+        let planes = [
+            Plane {
+                source: &slot.nv12,
+                offset: y * width + x,
+                stride: width,
+                cols,
+                rows,
+                destination: a[6],
+                pitch: a[7],
+                size: a[8],
+            },
+            Plane {
+                source: &slot.nv12,
+                offset: width * height + (y / 2) * chroma_stride + 2 * (x / 2),
+                stride: chroma_stride,
+                cols: 2 * cols.div_ceil(2),
+                rows: rows.div_ceil(2),
+                destination: a[9],
+                pitch: a[10],
+                size: a[11],
+            },
+        ];
+        admit(&planes, cpu)?;
+        // Serialise deliveries only after physical visibility waits. The
+        // original stores still check guards and never replay a partial copy.
+        let mut pictures = pictures
+            .lock()
+            .map_err(|_| fault("video picture progress lock poisoned"))?;
         let sample = video_audit::begin(audit, Phase::CopyNv12, decoder)?;
         let timing = sample.map(|_| Instant::now());
         let mut luma = (0usize, 0usize);
@@ -51,27 +75,8 @@ impl Output {
                     slot.sequence, slot.pts_ns
                 ),
             );
-            luma = copy_rows(
-                &slot.nv12,
-                y * width + x,
-                width,
-                cols,
-                rows,
-                a[6],
-                a[7],
-                a[8],
-            )?;
-            let chroma_stride = 2 * width.div_ceil(2);
-            chroma = copy_rows(
-                &slot.nv12,
-                width * height + (y / 2) * chroma_stride + 2 * (x / 2),
-                chroma_stride,
-                2 * cols.div_ceil(2),
-                rows.div_ceil(2),
-                a[9],
-                a[10],
-                a[11],
-            )?;
+            luma = planes[0].copy(store)?;
+            chroma = planes[1].copy(store)?;
             Ok(())
         })();
         // Stop before private-file IO, progress classification or audit waits.
@@ -131,8 +136,8 @@ impl Output {
     }
 }
 
-fn copy_rows(
-    source: &[u8],
+struct Plane<'a> {
+    source: &'a [u8],
     offset: usize,
     stride: usize,
     cols: usize,
@@ -140,51 +145,91 @@ fn copy_rows(
     destination: u64,
     pitch: u64,
     size: u64,
-) -> Result<(usize, usize), BootFault> {
-    if destination == 0 {
-        return Ok((0, 0));
-    }
-    let count = (cols as u64).min(pitch) as usize;
-    if rows == 0 || count == 0 {
-        return Ok((0, 0));
-    }
-    if stride == count && pitch == count as u64 {
-        // Whole packed rows are one actual guest write, not thousands of
-        // address-space lock/store calls. Do not include padding or a partial
-        // row beyond the supplied plane size; strided crops keep the row path.
-        let complete_rows = (rows as u64).min(size / count as u64) as usize;
-        if complete_rows == 0 {
+}
+
+// Describe the reached stores using the same clipping and source validation as
+// copying. A failed preview stops there; only the real copy reports that error
+// after its original prefix of stores. Never publish padding or unused capacity.
+fn admit(planes: &[Plane<'_>], cpu: &mut cpu::Cpu) -> Result<(), BootFault> {
+    let mut ranges = Vec::with_capacity(2);
+    crate::active::with_space(|space| {
+        for plane in planes {
+            let reached = plane.copy(|address, bytes| {
+                let bytes = bytes.len() as u64;
+                if !space.writable(memory::GuestAddr::new(address), bytes) {
+                    return Err(fault("codec plane destination is not writable"));
+                }
+                ranges.push((address, bytes));
+                Ok(())
+            });
+            if reached.is_err() {
+                break;
+            }
+        }
+    });
+    crate::graphics::admit_cpu_write_ranges(cpu, &ranges)
+}
+
+impl Plane<'_> {
+    fn copy(
+        &self,
+        mut write: impl FnMut(u64, &[u8]) -> Result<(), BootFault>,
+    ) -> Result<(usize, usize), BootFault> {
+        let Self {
+            source,
+            offset,
+            stride,
+            cols,
+            rows,
+            destination,
+            pitch,
+            size,
+        } = *self;
+        if destination == 0 {
             return Ok((0, 0));
         }
-        let length = complete_rows
-            .checked_mul(count)
-            .ok_or_else(|| fault("codec plane copy size wraps"))?;
-        let end = offset
-            .checked_add(length)
-            .ok_or_else(|| fault("codec plane source range wraps"))?;
-        let bytes = source
-            .get(offset..end)
-            .ok_or_else(|| fault("codec: decoded NV12 plane is truncated"))?;
-        write(destination, bytes)?;
-        return Ok((count, complete_rows));
-    }
-    let mut copied_rows = 0;
-    for row in 0..rows {
-        let at = (row as u64)
-            .checked_mul(pitch)
-            .ok_or_else(|| fault("codec plane offset wraps"))?;
-        if at.checked_add(count as u64).is_none_or(|end| end > size) {
-            break;
+        let count = (cols as u64).min(pitch) as usize;
+        if rows == 0 || count == 0 {
+            return Ok((0, 0));
         }
-        let address = destination
-            .checked_add(at)
-            .ok_or_else(|| fault("codec plane address wraps"))?;
-        let src = offset + row * stride;
-        let bytes = source
-            .get(src..src + count)
-            .ok_or_else(|| fault("codec: decoded NV12 plane is truncated"))?;
-        write(address, bytes)?;
-        copied_rows += 1;
+        if stride == count && pitch == count as u64 {
+            // Whole packed rows are one actual guest write, not thousands of
+            // address-space lock/store calls. Do not include padding or a partial
+            // row beyond the supplied plane size; strided crops keep the row path.
+            let complete_rows = (rows as u64).min(size / count as u64) as usize;
+            if complete_rows == 0 {
+                return Ok((0, 0));
+            }
+            let length = complete_rows
+                .checked_mul(count)
+                .ok_or_else(|| fault("codec plane copy size wraps"))?;
+            let end = offset
+                .checked_add(length)
+                .ok_or_else(|| fault("codec plane source range wraps"))?;
+            let bytes = source
+                .get(offset..end)
+                .ok_or_else(|| fault("codec: decoded NV12 plane is truncated"))?;
+            write(destination, bytes)?;
+            return Ok((count, complete_rows));
+        }
+        let mut copied_rows = 0;
+        for row in 0..rows {
+            let at = (row as u64)
+                .checked_mul(pitch)
+                .ok_or_else(|| fault("codec plane offset wraps"))?;
+            if at.checked_add(count as u64).is_none_or(|end| end > size) {
+                break;
+            }
+            let address = destination
+                .checked_add(at)
+                .ok_or_else(|| fault("codec plane address wraps"))?;
+            let src = offset + row * stride;
+            let bytes = source
+                .get(src..src + count)
+                .ok_or_else(|| fault("codec: decoded NV12 plane is truncated"))?;
+            write(address, bytes)?;
+            copied_rows += 1;
+        }
+        Ok((count, copied_rows))
     }
-    Ok((count, copied_rows))
 }
