@@ -347,6 +347,11 @@ fn label(p: &Compiled) -> String {
                     .into_iter()
                     .zip(encoding.copy_work),
             )
+            .chain(
+                ["detile_runs", "detile_grouped"]
+                    .into_iter()
+                    .zip(encoding.detile_work),
+            )
         {
             if count != 0 {
                 ops.insert(name, count as usize);

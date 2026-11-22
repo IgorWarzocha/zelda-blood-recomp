@@ -1,9 +1,11 @@
 //! GPU-only transfers between a proven image region and its raw NVN alias.
+mod detile_run;
 mod packed;
 mod record;
 mod region;
 mod workspace;
 
+pub(crate) use detile_run::DetileRun;
 pub use region::Region;
 pub(crate) use workspace::{Cache, Workspace};
 
@@ -23,6 +25,7 @@ pub(crate) struct Transfer {
     image: Surface,
     raw: Arc<Buffer>,
     hazard: Range<u64>,
+    copy_alignment: u64,
     packed_end: u64,
     _mask: Option<Span>,
     chunks: Vec<Dispatch>,
@@ -340,6 +343,7 @@ impl Recorder<'_> {
             image: image.clone(),
             raw: buffer.clone(),
             hazard: aligned..end,
+            copy_alignment: u64::from(b.bytes) * 4,
             packed_end: 0,
             _mask: masks,
             chunks,
@@ -354,7 +358,7 @@ impl Recorder<'_> {
             transfer.packed_end = u64::from(transfer.chunks[0].size);
             if let Some(Op::TileTransfer(last)) = self.ops.last_mut()
                 && let Some(last) = Arc::get_mut(last)
-                && last.append_full(&mut transfer, u64::from(b.bytes))
+                && last.append_full(&mut transfer)
             {
                 return Ok(());
             }

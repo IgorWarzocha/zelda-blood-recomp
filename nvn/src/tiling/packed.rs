@@ -6,7 +6,7 @@ use std::sync::Arc;
 use vk::{AccessFlags2 as A, PipelineStageFlags2 as P};
 
 impl Transfer {
-    pub(super) fn append_full(&mut self, next: &mut Self, block: u64) -> bool {
+    pub(super) fn append_full(&mut self, next: &mut Self) -> bool {
         if self.packed_end == 0
             || !Arc::ptr_eq(&self.image.0, &next.image.0)
             || !Arc::ptr_eq(&self.raw, &next.raw)
@@ -20,7 +20,7 @@ impl Transfer {
         }
         // Both the storage-word address and the Vulkan texel-block offset
         // must be aligned, including non-power-of-two texel sizes.
-        let at = self.packed_end.next_multiple_of(4 * block);
+        let at = self.packed_end.next_multiple_of(next.copy_alignment);
         let end = at + u64::from(c.size);
         if end.next_multiple_of(4) > SCRATCH {
             return false;

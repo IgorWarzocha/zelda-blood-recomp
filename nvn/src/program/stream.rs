@@ -17,6 +17,7 @@ use crate::{
 };
 use ash::vk;
 use std::{collections::HashMap, sync::Arc};
+mod tiling;
 
 #[derive(Clone, Copy)]
 pub(super) struct Stream<'a> {
@@ -36,6 +37,7 @@ pub(super) struct Recorded {
     pub reports: Vec<outputs::ReportBatch>,
     pub dependency_work: [u64; 12],
     pub copy_work: [u64; 5],
+    pub detile_work: [u64; 2],
     pub buffer_work: [u64; 4],
     pub writes: Vec<Surface>,
     pub has_shaders: bool,
@@ -49,6 +51,7 @@ pub(super) struct Recorded {
 struct Summary {
     query_owners: Vec<crate::Samples>,
     copy_work: [u64; 5],
+    detile_work: [u64; 2],
     buffer_work: [u64; 4],
     writes: HashMap<vk::Image, Surface>,
     published_reads: u64,
@@ -111,7 +114,8 @@ pub(super) fn record<'a>(
     samples.reset(cmd);
     for (source, stream) in streams.enumerate() {
         let timestamps = timestamps.for_source(source);
-        for op in stream.ops() {
+        let mut ops = stream.ops().peekable();
+        while let Some(op) = ops.next() {
             let semantic = matches!(
                 op,
                 Op::Timestamp(_) | Op::SampleReport(..) | Op::SampleBoundary(..)
@@ -151,6 +155,18 @@ pub(super) fn record<'a>(
                     marks.after_outputs(ctx, cmd, mark_index);
                 }
                 dependencies.before(op, ctx, cmd, &mut rendering);
+                // Per-operation endpoint samples deliberately cut the run.
+                // Ordinary physical program stamps preserve the grouped path.
+                if marks.is_none()
+                    && let Some(run) = tiling::select(op, &mut ops, &outputs)
+                {
+                    rendering.end(ctx, cmd, Cut::Command);
+                    summary.detile_work[0] += 1;
+                    summary.detile_work[1] += run.len() as u64;
+                    tiling::record(run, cmd, &mut seen, &mut images);
+                    dependencies.record(op);
+                    continue;
+                }
                 record_op(
                     ctx,
                     cmd,
@@ -214,6 +230,7 @@ pub(super) fn record<'a>(
         reports: outputs.reports,
         dependency_work: dependencies.work,
         copy_work: summary.copy_work,
+        detile_work: summary.detile_work,
         buffer_work: summary.buffer_work,
         writes: summary.writes.into_values().collect(),
         has_shaders: summary.has_shaders,

@@ -10,7 +10,11 @@ const CW: A = A::TRANSFER_WRITE;
 const SR: A = A::SHADER_STORAGE_READ;
 const SW: A = A::SHADER_STORAGE_WRITE;
 
-fn buffer(handle: vk::Buffer, offset: u64, size: u64) -> vk::BufferMemoryBarrier2<'static> {
+pub(super) fn buffer(
+    handle: vk::Buffer,
+    offset: u64,
+    size: u64,
+) -> vk::BufferMemoryBarrier2<'static> {
     vk::BufferMemoryBarrier2::default()
         .buffer(handle)
         .offset(offset)
@@ -20,6 +24,29 @@ fn buffer(handle: vk::Buffer, offset: u64, size: u64) -> vk::BufferMemoryBarrier
 }
 
 impl Transfer {
+    pub(super) fn raw_barrier(&self) -> vk::BufferMemoryBarrier2<'static> {
+        let range = &self.hazard;
+        buffer(self.raw.handle, range.start, range.end - range.start)
+    }
+
+    pub(super) fn image_barrier(&self) -> vk::ImageMemoryBarrier2<'static> {
+        let region = self.chunks[0].region;
+        vk::ImageMemoryBarrier2::default()
+            .image(self.image.0.handle)
+            .subresource_range(
+                vk::ImageSubresourceRange::default()
+                    .aspect_mask(region.aspects)
+                    .base_mip_level(region.level)
+                    .level_count(1)
+                    .base_array_layer(region.layer)
+                    .layer_count(1),
+            )
+            .old_layout(L::GENERAL)
+            .new_layout(L::GENERAL)
+            .src_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
+            .dst_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
+    }
+
     pub fn record(&self, cmd: vk::CommandBuffer) {
         if self.packed_end != 0 && self.chunks.len() > 1 {
             return self.record_full(cmd);
@@ -36,21 +63,7 @@ impl Transfer {
         } else {
             CW
         };
-        let first = self.chunks[0].region;
-        let image = vk::ImageMemoryBarrier2::default()
-            .image(img.handle)
-            .subresource_range(
-                vk::ImageSubresourceRange::default()
-                    .aspect_mask(first.aspects)
-                    .base_mip_level(first.level)
-                    .level_count(1)
-                    .base_array_layer(first.layer)
-                    .layer_count(1),
-            )
-            .old_layout(L::GENERAL)
-            .new_layout(L::GENERAL)
-            .src_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
-            .dst_queue_family_index(vk::QUEUE_FAMILY_IGNORED);
+        let image = self.image_barrier();
         let before_image = [image
             .src_stage_mask(ALL)
             .src_access_mask(general)
@@ -58,8 +71,7 @@ impl Transfer {
             .dst_access_mask(image_access)];
         // This range orders device accesses. It grants no raw ownership and
         // does not change the exact transfer mask or publication footprint.
-        let range = &self.hazard;
-        let raw = buffer(self.raw.handle, range.start, range.end - range.start);
+        let raw = self.raw_barrier();
         let before_raw = [raw
             .src_stage_mask(ALL)
             .src_access_mask(general)
