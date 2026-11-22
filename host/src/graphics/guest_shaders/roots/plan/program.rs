@@ -16,13 +16,14 @@ pub(in crate::graphics::guest_shaders) struct Program {
     bounds: Box<[Bound]>,
     roots: Box<[Root]>,
     source_unknown: u32,
+    covered: [u64; 2],
     candidates: candidates::Program,
 }
 
 impl Program {
     pub fn new(analysis: &n::Analysis, banks: &[Shape; n::CBUF_COUNT]) -> Self {
         let access = analysis.global_access & ACCESS;
-        let bounds = (0..usize::from(analysis.program.driver.uniform_buffers))
+        let bounds: Box<[_]> = (0..usize::from(analysis.program.driver.uniform_buffers))
             .filter(|_| access & n::ACCESS_READ != 0)
             .map(|i| Bound::Uniform(i, n::ACCESS_READ))
             .chain(
@@ -32,7 +33,7 @@ impl Program {
             )
             .collect();
         let mut represented = analysis.unresolved_global_access & ACCESS;
-        let roots = analysis
+        let mut roots: Vec<_> = analysis
             .indexed_global_roots
             .iter()
             .enumerate()
@@ -61,10 +62,28 @@ impl Program {
                 })
             })
             .collect();
+        let source_unknown = (analysis.unresolved_global_access | access & !represented) & access;
+        let bound_access = bounds.iter().fold(ACCESS, |access, bound| {
+            access
+                & match *bound {
+                    Bound::Uniform(_, permission) | Bound::Storage(_, permission) => permission,
+                }
+        });
+        let mut counts = Counts::default();
+        roots.retain(|root| {
+            let emitted = analysis.indexed_global_roots[root.index].access & ACCESS;
+            if emitted & !(source_unknown & bound_access) == 0 {
+                counts.covered(root.permission);
+                false
+            } else {
+                true
+            }
+        });
         Self {
             bounds,
-            roots,
-            source_unknown: (analysis.unresolved_global_access | access & !represented) & access,
+            roots: roots.into_boxed_slice(),
+            source_unknown,
+            covered: counts.covered,
             candidates: candidates::Program::new(analysis, banks),
         }
     }
@@ -95,10 +114,19 @@ impl Program {
             Launch::Compute(groups) => (groups, analysis.program.local_size),
             _ => ([0; 3], [0; 3]),
         };
-        let mut evaluator = program.evaluator(groups, local);
+        let mut evaluator = None;
         let mut windows = Vec::new();
-        let mut counts = Counts::default();
+        let mut counts = Counts {
+            covered: self.covered,
+            ..Default::default()
+        };
+        let bound_access = common_bound_access(&bound);
         for root in &self.roots {
+            let emitted = analysis.indexed_global_roots[root.index].access & ACCESS;
+            if emitted & !((self.source_unknown | counts.fallback()) & bound_access) == 0 {
+                counts.covered(root.permission);
+                continue;
+            }
             let result = root.span.and_then(|span| {
                 admit_range(
                     &analysis.indexed_global_roots[root.index],
@@ -107,7 +135,7 @@ impl Program {
                     source,
                     launch,
                     &bound,
-                    &mut evaluator,
+                    evaluator.get_or_insert_with(|| program.evaluator(groups, local)),
                     &mut windows,
                 )
             });
