@@ -220,6 +220,26 @@ impl GraphicsHeapSnapshot {
         self.indexed.as_ref().map(|indexed| indexed.identity())
     }
 
+    /// Immutable ordinal-table addresses consumed after the stage BDA roots.
+    /// The snapshot owns the original tables through all generated executions.
+    pub fn resident_table_roots(&self) -> Option<&[u8]> {
+        self.indexed.as_ref().map(|indexed| indexed.table_roots())
+    }
+
+    /// Bind a resident heap once for a generated region. Per-draw roots are
+    /// supplied by the region's PUSH_DATA tokens from the original snapshots.
+    ///
+    /// # Safety
+    /// The recording, device, selected-row and lifetime requirements of `bind`
+    /// apply. `same_heap` requires this exact physical heap still to be bound.
+    pub unsafe fn bind_resident_heap(&self, command: vk::CommandBuffer, same_heap: bool) -> bool {
+        let Some(indexed) = &self.indexed else {
+            return false;
+        };
+        unsafe { indexed.bind_heap(command, same_heap) };
+        true
+    }
+
     /// # Safety
     /// `command` must be recording on this device for a compatible pipeline.
     /// Execution must only access supplied rows, with live descriptor target
