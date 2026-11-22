@@ -20,6 +20,27 @@ impl EventWord {
         self.address
     }
 
+    pub fn physical(&self) -> Result<nvn::PhysicalSlice, BootFault> {
+        self.check_live()?;
+        self.pool.cpu_slice(self.address, 4)
+    }
+
+    pub fn signal_storage(&self, space: &SharedSpace) -> Result<nvn::PhysicalSlice, BootFault> {
+        self.check_live()?;
+        let memory = space
+            .lock()
+            .map_err(|_| BootFault::Poisoned { what: "memory" })?;
+        if !memory.writable(GuestAddr::new(self.address), 4) {
+            return Err(BootFault::Memory {
+                detail: memory::Error::NotWritable {
+                    addr: self.address,
+                    size: 4,
+                },
+            });
+        }
+        self.pool.cpu_slice(self.address, 4)
+    }
+
     pub fn check_live(&self) -> Result<(), BootFault> {
         if self.pool.is_live() {
             Ok(())

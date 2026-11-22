@@ -308,7 +308,11 @@ impl Summary {
                     self.has_shaders = true;
                 }
                 Op::Copy { origin, .. } => self.copy_work[*origin as usize] += 1,
-                Op::Compare(_) | Op::Fill { .. } | Op::HostRead(_) | Op::HostRaw(_) => {}
+                Op::Compare(_)
+                | Op::EventSignal(_)
+                | Op::Fill { .. }
+                | Op::HostRead(_)
+                | Op::HostRaw(_) => {}
                 Op::InitializeImage(image) => {
                     writes
                         .entry(image.0.handle)

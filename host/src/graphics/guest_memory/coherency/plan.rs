@@ -188,7 +188,7 @@ impl Resources {
                 WordLoan::new(Some(space), None),
             )?;
             let receipt = aliases.submit(device)?;
-            self.aliases.commit(aliases);
+            self.aliases.commit(aliases, &receipt);
             return Ok(receipt);
         }
         let capture = platform::frame_trace::Span::begin(
@@ -307,15 +307,8 @@ impl Resources {
                 format_args!("programs={}", programs.len()),
             );
             let work = seed.as_ref().map(|s| s.record(device)).transpose()?;
-            let mut host_writes = Vec::new();
-            for write in &writes {
-                if write.pool.has_mapped_raw() {
-                    host_writes.push(write.pool.cpu_slice(write.range.start, write.size())?);
-                }
-            }
-            let receipt = self
-                .aliases
-                .submit_observed(device, aliases, work, &host_writes)?;
+            let receipt = aliases.submit_seeded(device, work)?;
+            self.aliases.commit(aliases, &receipt);
             if let Some(seed) = seed {
                 seed.trace_video(&receipt);
                 self.coherence.commit_seed(seed.stamps);

@@ -4,6 +4,7 @@ use super::*;
 pub(in crate::graphics) enum Sample<const N: usize> {
     Value([u8; N]),
     Wait(nvn::Submission),
+    Device(nvn::PhysicalSlice),
     Unavailable,
 }
 
@@ -36,15 +37,18 @@ impl Resources {
         let Some((range, owner)) = state.raw.overlaps(at..end).next() else {
             return Ok(Sample::Unavailable);
         };
-        if range != (at..end) || !owner.0.has_mapped_raw() {
+        if range != (at..end) {
             return Ok(Sample::Unavailable);
         }
         let slice = owner.0.cpu_slice(at, N as u64)?;
+        if !slice.has_raw_host_mapping() {
+            return Ok(Sample::Device(slice));
+        }
         let Some(release) = self
             .aliases
             .host_release(slice.address()..slice.address() + slice.size())
         else {
-            return Ok(Sample::Unavailable);
+            return Ok(Sample::Device(slice));
         };
         // The page receipt is for publishing the entire page. An unrelated
         // write elsewhere on that guarded page cannot invalidate this exact

@@ -11,6 +11,16 @@ pub(in crate::graphics) enum Operand {
     Device(nvn::Readback),
 }
 
+// GPU-readable is distinct from already host-visible. A preview can lend the
+// device word; only an actual CPU predicate consumer records its publication.
+enum CpuOperand {
+    Ready(u64),
+    Sampled(u64),
+    Publish(u64),
+    Wait(nvn::Submission),
+    Device(nvn::PhysicalSlice),
+}
+
 #[derive(Clone, Copy)]
 struct CpuWord {
     at: u64,
@@ -143,12 +153,12 @@ impl PredicatePrefix {
             let value = match *saved {
                 Some(v) => v,
                 None => match resources.read_cpu_word(&mem, word.at).ok()? {
-                    Operand::Sampled(v) => {
+                    CpuOperand::Sampled(v) => {
                         *saved = Some(v);
                         v
                     }
-                    Operand::Ready(v) => v,
-                    Operand::Wait(_) => return Some(Word::Raw(word)),
+                    CpuOperand::Ready(v) => v,
+                    CpuOperand::Wait(_) | CpuOperand::Device(_) => return Some(Word::Raw(word)),
                     _ => return None,
                 },
             };
@@ -188,7 +198,7 @@ impl Resources {
         Some([word(address)?, word(address.checked_add(16)?)?])
     }
 
-    fn read_cpu_word(&self, mem: &memory::AddressSpace, at: u64) -> Result<Operand, BootFault> {
+    fn read_cpu_word(&self, mem: &memory::AddressSpace, at: u64) -> Result<CpuOperand, BootFault> {
         let va = GuestAddr::new(at);
         let mut word = [0; 8];
         if !mem.readable(va, 8) {
@@ -200,15 +210,16 @@ impl Resources {
             mem.canonical_read(va, &mut word)
         } else if mem.cpu_guard().is_some_and(|g| g.overlaps(at, 8)) {
             return Ok(match self.sample_raw::<8>(mem, at)? {
-                Sample::Value(value) => Operand::Sampled(u64::from_le_bytes(value)),
-                Sample::Wait(receipt) => Operand::Wait(receipt),
-                Sample::Unavailable => Operand::Publish(at),
+                Sample::Value(value) => CpuOperand::Sampled(u64::from_le_bytes(value)),
+                Sample::Wait(receipt) => CpuOperand::Wait(receipt),
+                Sample::Unavailable => CpuOperand::Publish(at),
+                Sample::Device(slice) => CpuOperand::Device(slice),
             });
         } else {
             mem.read(va, &mut word)
         }
         .map_err(|detail| BootFault::Memory { detail })?;
-        Ok(Operand::Ready(u64::from_le_bytes(word)))
+        Ok(CpuOperand::Ready(u64::from_le_bytes(word)))
     }
 
     pub(in crate::graphics) fn predicate_operand(
@@ -225,10 +236,35 @@ impl Resources {
             }
         });
         if let Some(at) = cpu {
-            let mem = space
-                .lock()
-                .map_err(|_| BootFault::Poisoned { what: "memory" })?;
-            return self.read_cpu_word(&mem, at);
+            let observed = {
+                let mem = space
+                    .lock()
+                    .map_err(|_| BootFault::Poisoned { what: "memory" })?;
+                self.read_cpu_word(&mem, at)?
+            };
+            return Ok(match observed {
+                CpuOperand::Ready(value) => Operand::Ready(value),
+                CpuOperand::Sampled(value) => Operand::Sampled(value),
+                CpuOperand::Publish(address) => Operand::Publish(address),
+                CpuOperand::Wait(receipt) => Operand::Wait(receipt),
+                CpuOperand::Device(span) => {
+                    if span.has_raw_host_mapping() {
+                        Operand::Wait(self.prepare_host_read(device, std::slice::from_ref(&span))?)
+                    } else {
+                        let sources = [nvn::ReadResource::Buffer(span.clone())];
+                        Operand::Device(self.with_texel_read(
+                            device,
+                            std::slice::from_ref(&span),
+                            None,
+                            |device, prefix| {
+                                device
+                                    .begin_read_resources_after(prefix, &sources)
+                                    .map_err(fault)
+                            },
+                        )?)
+                    }
+                }
+            });
         }
         let span = device.binding(address, 8).map_err(fault)?;
         self.prepare_texel_read(device, std::slice::from_ref(&span), None)?;

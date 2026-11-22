@@ -3,11 +3,11 @@
 - The serial preparation worker owns reusable render/shader caches until it joins. SDK shader installation retains the original source book. A queue incarnation owns its independent context cell; only that worker mutates it, after all lists succeed and before closing the reservation. Per-job demand still yields optional inventory while idle.
 - A sealed call tree containing contextual launches, plain GPU barriers, engine points and state-only calls can append to the caller's recording. Launch count and call nesting alone do not create an observation cut. Preserve explicit points, conditional branches, native-program boundaries, incoming-context qualification and the bounded recording seal while composing the original source order.
 - A bounded draw window captures attachments, physical operands, pointer/descriptor receipts and texture inputs in original guest order, then lends owned StageInvocations to packet jobs. Retained StageTemplates already own the source preparation program and executable typing; supported draws do not nominate source plans again. Completed draws, semantic sample operations and plain barriers return to their original recording positions, with the same seal limit and real ordering points. Preserve an earlier packet failure over a later capture failure. Inlined call trees share the window; join every admitted job before closing its reservation or releasing source owners.
-- SDK native chunks retain sealed logical NVN sources until ordered issue chooses physical grouping. Chunk sealing and list composition preserve command order and original mapped owners without forcing one Vulkan command buffer per small chunk. Events, fences, CPU operands and engine observation points retain their actual queue cuts.
+- SDK native chunks retain sealed logical NVN sources until ordered issue chooses physical grouping. Chunk sealing and list composition preserve command order and original mapped owners without forcing one Vulkan command buffer per small chunk. Fences, CPU operands and engine observation points retain their actual queue cuts. Recorded event signals are native word operations and need no CPU completion cut.
 - Issue owns one bounded accumulator across immediately available Native
   prefixes. Retain every original fragment end and admitted Native owner until
   the real physical receipt is published. Existing observers, guest byte reads,
-  predicates, events, fences, scene cuts and pool retirement retain their cuts;
+  predicates, event waits, fences, scene cuts and pool retirement retain their cuts;
   an unavailable next prefix flushes immediately instead of waiting to batch.
   Incremental predicate proofs belong to that same unsubmitted prefix and SDK
   owner interval, and restart when the physical queue tail changes.
@@ -84,3 +84,6 @@
   the only full Context consumers. The superseded recursive encode_parts/draw
   batching path is removed. Draw and compute preparation do not reconstruct
   complete bindings or re-enter global recipe selection and planning nomination.
+
+- Command-buffer event SET and ADD retain one native operation under the original Action and EventWord pool incarnation. Append it at the original point; do not wait for the queue on the host to mutate its word. The device release precedes a real atomic word operation, and the admitted program owns its physical slice until completion. Current logical write permission and original pool liveness remain admission checks. An invalid later operand cannot overtake an earlier producer fault.
+- An event wait can consume an exact known device producer only while the original word remains guarded raw authority and its value receipt has not been overwritten, copied, published to CPU ownership or retired. Compare EQUAL or signed wraparound GEQUAL against that qualified result and enqueue a native wait on its original receipt. This grants no CPU visibility or host success before completion. Unknown values and external CPU mutations retain the actual condition/publication path; an unsatisfied producer retains a live physical or guest-word progress route.

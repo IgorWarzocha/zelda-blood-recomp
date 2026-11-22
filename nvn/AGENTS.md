@@ -19,6 +19,9 @@
 
 # Queries and observations
 
+- Command-buffer event words are retained native atomic operations, with an explicit device release of the preceding prefix. SET and ADD both execute; a known logical result cannot replace the physical write. Queue waits use the original accepted producer receipt without a host completion wait. Keep actual CPU visibility and shader-fault publication separate. Native event programs remain ordinary mapped/physical owners and participate in alias, buffer hazard, retirement and completion paths.
+- Host raw releases belong to actual CPU observations. Record exact mapped slices with any required alias-acquisition prefix and keep their physical receipt; GPU-only consumers require no HOST dependency. Do not append a release or predicted readback copy to every writer submission. Direct mapped CPU reads still need the exact accepted release and completed producer under the canonical publication checks.
+
 - Compare the two original 64-bit render operands on the native queue. Scope Vulkan
   predication to the draw or explicit attachment clear; load-op clears, transfers,
   report writes and queue control are not predicated. Order shared scratch reuse

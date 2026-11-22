@@ -1,0 +1,180 @@
+//! Capture exact CPU consumers before recording their visibility work.
+use super::*;
+
+impl Resources {
+    pub(in crate::graphics::guest_memory::coherency) fn begin_publication(
+        &mut self,
+        device: &mut nvn::Device,
+        address: u64,
+        size: u64,
+    ) -> Result<Option<PagePublication>, BootFault> {
+        let scopes = scopes([(address, size)])?;
+        self.begin_scopes(device, scopes)
+    }
+
+    pub(in crate::graphics::guest_memory::coherency) fn begin_scopes(
+        &mut self,
+        device: &mut nvn::Device,
+        scopes: Vec<Range<u64>>,
+    ) -> Result<Option<PagePublication>, BootFault> {
+        let authority = self.coherence.authority.clone();
+        let state = authority.lock()?;
+        let mut pages = Vec::new();
+        let mut buffers: Vec<CpuSpan> = Vec::new();
+        let mut offset = 0usize;
+        let mut direct = true;
+        let mut direct_sources = Vec::new();
+        let single_page = matches!(scopes.as_slice(), [r] if r.end - r.start == PAGE_SIZE);
+        for (address, generation) in scopes
+            .iter()
+            .flat_map(|s| state.guards.overlaps(s.clone()))
+            .flat_map(|(span, generation)| {
+                span.step_by(PAGE_SIZE as usize)
+                    .map(move |a| (a, *generation))
+            })
+        {
+            let submission = state
+                .versions
+                .at(address)
+                .ok_or_else(|| fault("missing NVN page receipt"))?
+                .clone();
+            let mut patches = Vec::new();
+            let mut mapped = Vec::new();
+            direct &= state.images.get(&address).is_none_or(Vec::is_empty);
+            for (range, owner) in state.raw.overlaps(address..address + PAGE_SIZE) {
+                if direct && owner.0.direct_publication(single_page) {
+                    let span = owner.0.cpu_slice(range.start, range.end - range.start)?;
+                    mapped.push(((range.start - address) as usize, span));
+                } else {
+                    direct = false;
+                }
+                append_read(
+                    &owner.0,
+                    range,
+                    address,
+                    &mut patches,
+                    &mut offset,
+                    &mut buffers,
+                )?;
+            }
+            direct &= !mapped.is_empty();
+            direct_sources.push(mapped);
+            pages.push(PendingPage {
+                address,
+                generation,
+                submission,
+                patches,
+                direct: Vec::new(),
+            });
+        }
+        if pages.is_empty() {
+            return Ok(None);
+        }
+        if direct {
+            // No authority or address-space owner crosses the GPU release.
+            drop(state);
+            let missing = direct_sources
+                .iter()
+                .flatten()
+                .filter_map(|(_, span)| {
+                    self.aliases
+                        .host_release(span.address()..span.address() + span.size())
+                        .is_none()
+                        .then(|| span.clone())
+                })
+                .collect::<Vec<_>>();
+            if !missing.is_empty() {
+                self.prepare_host_read(device, &missing)?;
+            }
+            for (page, sources) in pages.iter_mut().zip(direct_sources) {
+                for (at, span) in sources {
+                    let release = self
+                        .aliases
+                        .host_release(span.address()..span.address() + span.size())
+                        .ok_or_else(|| fault("CPU read has no accepted host release"))?;
+                    page.direct.push(DirectPatch { at, span, release });
+                }
+            }
+            return Ok(Some(PagePublication {
+                pages,
+                readback: None,
+                scope: scopes,
+                codecs: Vec::new(),
+            }));
+        }
+        let spans = buffers
+            .into_iter()
+            .map(|r| r.pool.cpu_slice(r.range.start, r.size()))
+            .collect::<Result<Vec<_>, _>>()?;
+        let mut sources = spans
+            .iter()
+            .cloned()
+            .map(nvn::ReadResource::Buffer)
+            .collect::<Vec<_>>();
+        let mut image_offsets = HashMap::<RegionKey, usize>::new();
+        let raw_bytes = offset;
+        let mut native_offset = offset;
+        let mut codecs = Vec::new();
+        for page in &mut pages {
+            for image in state.images.get(&page.address).into_iter().flatten() {
+                let base = match image_offsets.entry(image.read.key) {
+                    std::collections::hash_map::Entry::Occupied(known) => *known.get(),
+                    std::collections::hash_map::Entry::Vacant(slot) => {
+                        sources.push(nvn::ReadResource::Texture {
+                            surface: image.read.surface.clone(),
+                            region: image.read.region,
+                        });
+                        let base = offset;
+                        offset = advance(offset, image.read.bytes)?;
+                        let packing = image.read.packing;
+                        let native_end =
+                            advance(native_offset, packing.native_bytes(image.read.bytes))?;
+                        codecs.push((native_offset..native_end, packing));
+                        native_offset = native_end;
+                        slot.insert(base);
+                        base
+                    }
+                };
+                for part in &*image.parts {
+                    let source = base + part.packed;
+                    let bytes = (part.cpu.end - part.cpu.start) as usize;
+                    let at = (part.cpu.start - page.address) as usize;
+                    page.patches.push((at, source..source + bytes));
+                }
+            }
+        }
+        drop(state);
+        let readback = if sources.is_empty() {
+            None
+        } else {
+            Some(
+                self.with_texel_read(device, &spans, None, |device, prefix| {
+                    device
+                        .begin_read_resources_after(prefix, &sources)
+                        .map_err(fault)
+                })?,
+            )
+        };
+        if platform::frame_trace::event_enabled("nvn_cpu_readback") {
+            platform::frame_trace::event(
+                "nvn_cpu_readback",
+                format_args!(
+                    "first_page={} first_patch={:?} pages={} sources={} raw_bytes={raw_bytes} image_bytes={} newest_producer={} readback_batch={} producer_copy=false",
+                    pages[0].address,
+                    pages[0].patches.first().map(|(at, r)| (*at, r.len())),
+                    pages.len(),
+                    sources.len(),
+                    native_offset - raw_bytes,
+                    pages.iter().map(|p| p.submission.0.value()).max().unwrap(),
+                    readback.as_ref().map_or(0, |read| read.receipt().value()),
+                ),
+            );
+        }
+        Ok(Some(PagePublication {
+            pages,
+            readback,
+            scope: scopes,
+            codecs,
+        }))
+    }
+}

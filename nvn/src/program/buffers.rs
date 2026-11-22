@@ -22,6 +22,19 @@ pub(super) fn visit(op: &Op, mut add: impl FnMut(&Span, Scope)) {
                 }
             }
         }
+        Op::EventSignal(signal) => add(
+            &signal.destination,
+            Scope::new(
+                P::COMPUTE_SHADER,
+                A::SHADER_STORAGE_WRITE
+                    | if signal.add {
+                        A::SHADER_STORAGE_READ
+                    } else {
+                        A::empty()
+                    },
+                true,
+            ),
+        ),
         Op::Launch(launch) => {
             for use_ in launch.buffer_uses() {
                 add(&use_.span, use_.scope);

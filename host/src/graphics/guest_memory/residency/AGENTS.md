@@ -15,8 +15,8 @@
 - Bulk interval updates keep untouched hole nodes in place and reconstruct only intersections and equal-owner boundary neighbours. Preserve all surviving fragments. An envelope selects candidates; it never grants access to gaps between written runs.
 - Remove CPU visibility only for exact written intersections. Subtract sorted image runs from each observed interval once, retaining unwritten holes and boundary fragments. Owner-plane equality never replaces write-history or visibility invalidation.
 - A queue cut may retain Raw or CpuSeed authority only with positive complete coverage in the accepted ledger and no pending-overlay intersection. Physical retirement removes that ledger authority. Every retained-plane write still invalidates word producers and replicas.
-- Record every raw write in the exact journal used for CPU visibility and observed-result refresh, and seal that journal before submission. Equal physical ownership is not evidence that a write can be omitted.
-- One accepted submission may bulk-publish exact coalesced Raw host-release spans and page-guard scopes under the original authority owner. Keep the original receipt, independent guard generations and every unmodified hole.
+- Record every raw write in the exact journal used to revoke CPU visibility, and seal that journal before submission. Equal physical ownership is not evidence that a write can be omitted.
+- An actual CPU observer may bulk-publish exact coalesced raw host-release spans after ordered alias acquisition. GPU writer submission only publishes its real byte authority and guard scopes. Keep the original receipts, independent guard generations and every unmodified hole; no eager writer suffix or speculative readback book substitutes for a CPU consumer.
 - Seal each operation's alias-transfer footprint once. Preserve raw-to-image group order, sparse holes and original source image identities. Bulk publication for the same owner must not reorder different producers or writes.
 
 # Avoid

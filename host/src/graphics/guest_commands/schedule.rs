@@ -7,6 +7,7 @@ use crate::graphics::{
 };
 use crate::map::SharedSpace;
 use std::{collections::VecDeque, sync::Arc};
+mod events;
 mod issue;
 use issue::{Ready, flush, ready_prefix};
 mod retirement;
@@ -253,38 +254,7 @@ impl Batch {
                         }
                         None
                     }
-                    Point::Event(action) => {
-                        let cause = match action {
-                            super::events::Action::Signal { .. } => "signal-event",
-                            super::events::Action::Wait { .. } => "wait-event",
-                        };
-                        flush(queue, gpu, native, cause)?;
-                        // A signal publishes prior work. A wait only gates the
-                        // suffix: the prefix is already submitted in order, and
-                        // EventWord returns Publish if the word itself is guarded.
-                        if matches!(action, super::events::Action::Signal { .. })
-                            && let Some(tail) = &queue.tail
-                            && !tail.completed().map_err(fault)?
-                        {
-                            Some(Block::Physical(tail.clone(), "signal-event"))
-                        } else {
-                            match action.observe(
-                                queue.identity,
-                                queue.tail.as_ref().map(nvn::Submission::value),
-                                gpu.space,
-                                gpu.resources,
-                            )? {
-                                Some(true) => {
-                                    if matches!(action, super::events::Action::Signal { .. }) {
-                                        gpu.wake.notify();
-                                    }
-                                    None
-                                }
-                                Some(false) => Some(Block::GuestWord(action.word().address())),
-                                None => Some(Block::Publish(action.word().address())),
-                            }
-                        }
-                    }
+                    Point::Event(action) => events::advance(action, queue, gpu, native)?,
                     Point::Scene(marker) => {
                         flush(queue, gpu, native, "scene-marker")?;
                         let Some(scene) = gpu.scene.as_mut() else {

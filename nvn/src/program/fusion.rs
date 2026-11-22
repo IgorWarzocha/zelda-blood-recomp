@@ -1,6 +1,6 @@
 //! Physical grouping of already linked fragments within one issue cut.
 use super::{Compiled, Product, Source, stream::Stream};
-use crate::{Device, Error, PhysicalSlice, Program, Readback, Submission, commands::Op};
+use crate::{Device, Error, Program, Submission, commands::Op};
 use std::{borrow::Cow, sync::Arc};
 
 const MAX_FRAGMENTS: usize = 32;
@@ -393,22 +393,20 @@ impl LinkedBatch<'_> {
         Ok(receipt)
     }
 
-    pub fn submit_observed(
+    pub fn submit_seeded(
         &self,
         device: &mut Device,
         seed: Option<Program>,
-        sources: &[&[PhysicalSlice]],
-        host_writes: &[PhysicalSlice],
-    ) -> Result<(Submission, Vec<Readback>), Error> {
-        let result = if let Some(seed) = seed {
+    ) -> Result<Submission, Error> {
+        let receipt = if let Some(seed) = seed {
             let mut seeded = Vec::with_capacity(self.programs.len() + 1);
             seeded.push(seed);
             seeded.extend_from_slice(&self.programs);
-            device.submit_observed(&seeded, sources, host_writes)?
+            device.submit(&seeded)?
         } else {
-            device.submit_observed(&self.programs, sources, host_writes)?
+            device.submit(&self.programs)?
         };
-        self.accepted(&result.0);
-        Ok(result)
+        self.accepted(&receipt);
+        Ok(receipt)
     }
 }

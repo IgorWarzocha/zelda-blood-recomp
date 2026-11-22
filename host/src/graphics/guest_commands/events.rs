@@ -1,9 +1,11 @@
-//! CPU event operations use the guest's actual atomic storage word.
+//! CPU calls use canonical atomic storage; recorded signals retain native words.
 use super::{BootFault, Call, GuestDevice, State, add, fault};
 use crate::{
     active,
     graphics::{guest_memory::EventWord, native_backend::publish_native_cpu_range},
 };
+
+use std::sync::{Arc, OnceLock};
 
 pub(super) struct Event {
     pool: u64,
@@ -22,6 +24,7 @@ pub(super) enum Action {
         word: EventWord,
         add: bool,
         value: u32,
+        native: Arc<OnceLock<nvn::Program>>,
     },
 }
 
@@ -47,13 +50,13 @@ impl Action {
                     x[4],
                 )));
             }
-            // Release the original atomic word after the preceding prefix is
-            // complete. This backend uses one physical graphics/compute queue;
-            // the earlier NVN release locations conservatively share its tail.
+            // The original word is updated by a native queue operation. The
+            // command owner retains its qualified program through every replay.
             Ok(Self::Signal {
                 word,
                 add: mode(x[2])?,
                 value: x[5] as u32,
+                native: Arc::new(OnceLock::new()),
             })
         }
     }
@@ -64,7 +67,32 @@ impl Action {
         }
     }
 
-    pub(super) fn observe(
+    pub(super) fn signal_program(
+        &self,
+        device: &mut nvn::Device,
+        space: &crate::map::SharedSpace,
+    ) -> Result<nvn::Program, BootFault> {
+        let Self::Signal {
+            word,
+            add,
+            value,
+            native,
+        } = self
+        else {
+            unreachable!("event wait is not a signal")
+        };
+        // Liveness and current logical permission are admission facts even when
+        // the immutable command lends its original native program.
+        let storage = word.signal_storage(space)?;
+        if let Some(program) = native.get() {
+            return Ok(program.clone());
+        }
+        let program = device.event_signal(&storage, *add, *value).map_err(fault)?;
+        let _ = native.set(program.clone());
+        Ok(program)
+    }
+
+    pub(super) fn observe_wait(
         &self,
         queue: u32,
         tail: Option<u64>,
@@ -79,11 +107,11 @@ impl Action {
                     current == *value
                 }
             }),
-            Self::Signal { word, add, value } => word.signal(space, *add, *value)?.map(|()| true),
+            Self::Signal { .. } => unreachable!("recorded signals execute on the device"),
         };
         let (value, mode) = match self {
             Self::Wait { value, wrap, .. } => (*value, *wrap),
-            Self::Signal { value, add, .. } => (*value, *add),
+            Self::Signal { .. } => unreachable!("recorded signals execute on the device"),
         };
         platform::frame_trace::event(
             "nvn_event",

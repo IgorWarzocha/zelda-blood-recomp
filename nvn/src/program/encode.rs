@@ -153,6 +153,7 @@ pub(super) fn record_op<'a>(
                     .cmd_copy_buffer(cmd, src.buffer.handle, dst.buffer.handle, &region)
             }
         }
+        Op::EventSignal(signal) => signal.record(cmd),
         Op::Fill { dst, word } => unsafe {
             ctx.vk
                 .cmd_fill_buffer(cmd, dst.buffer.handle, dst.offset, dst.len, *word)

@@ -10,6 +10,7 @@ mod clear;
 mod commands;
 mod context;
 mod descriptor;
+mod event;
 mod execute;
 pub use execute::LaunchPlan;
 mod fault;

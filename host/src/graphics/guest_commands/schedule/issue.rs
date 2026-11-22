@@ -21,6 +21,10 @@ impl Ready {
         self.programs.is_empty()
     }
 
+    pub fn full(&self) -> bool {
+        self.programs.len() >= MAX_PROGRAMS
+    }
+
     pub fn push(&mut self, program: nvn::Program) {
         self.programs.push(program);
     }

@@ -431,5 +431,6 @@ fn kind(op: &Op) -> &'static str {
         Op::HostRead(_) => "host_read",
         Op::HostRaw(_) => "host_raw",
         Op::Compare(_) => "compare",
+        Op::EventSignal(_) => "event_signal",
     }
 }

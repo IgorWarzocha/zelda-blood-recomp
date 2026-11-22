@@ -1,6 +1,38 @@
 use super::*;
 
 impl Resources {
+    /// An actual CPU consumer selects its visibility work. Raw acquisition and
+    /// the host release are ordered together, with no speculative writer suffix.
+    pub(in crate::graphics::guest_memory) fn prepare_host_read(
+        &mut self,
+        device: &mut nvn::Device,
+        spans: &[nvn::PhysicalSlice],
+    ) -> Result<nvn::Submission, BootFault> {
+        let receipt = self.with_texel_read(device, spans, None, |device, prefix| {
+            device.release_host_raw_after(prefix, spans).map_err(fault)
+        })?;
+        let mut ranges = spans
+            .iter()
+            .map(|span| span.address()..span.address() + span.size())
+            .collect();
+        writes::coalesce(&mut ranges);
+        self.aliases
+            .host_visible
+            .set_disjoint(&ranges, HostVisible(receipt.clone()));
+        if platform::frame_trace::event_enabled("nvn_cpu_host_release") {
+            platform::frame_trace::event(
+                "nvn_cpu_host_release",
+                format_args!(
+                    "batch={} ranges={} bytes={}",
+                    receipt.value(),
+                    spans.len(),
+                    spans.iter().map(nvn::PhysicalSlice::size).sum::<u64>()
+                ),
+            );
+        }
+        Ok(receipt)
+    }
+
     /// Only an actual SDK CPU read asks for a standalone copy before readback.
     pub fn prepare_texel_read(
         &mut self,
@@ -82,12 +114,19 @@ impl Resources {
             .map_err(fault)?;
         let accepted = read(device, &[work])?;
         let pending = cut.finish();
-        self.aliases.accept(pending);
+        self.aliases.accept(pending, None);
         Ok(accepted)
     }
 }
 
 impl Aliases {
+    pub(in crate::graphics::guest_memory) fn event_producer(
+        &self,
+        address: u64,
+    ) -> Option<(u32, nvn::Submission)> {
+        self.words.event_producer(address)
+    }
+
     pub(in crate::graphics::guest_memory) fn preserves_gated_writes(
         &self,
         points: &[AliasPoint],
@@ -110,15 +149,6 @@ impl Aliases {
                         })
                 })
         })
-    }
-
-    pub(in crate::graphics::guest_memory) fn host_releases(
-        &self,
-        range: Range<u64>,
-    ) -> impl Iterator<Item = (Range<u64>, &nvn::Submission)> {
-        self.host_visible
-            .overlaps(range)
-            .map(|(part, r)| (part, &r.0))
     }
 
     pub(in crate::graphics::guest_memory) fn discard_host_release(

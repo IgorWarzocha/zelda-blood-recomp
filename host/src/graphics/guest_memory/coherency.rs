@@ -4,6 +4,7 @@ mod authority;
 pub(super) use authority::Authority;
 use authority::State;
 mod capture;
+mod events;
 mod image_seed;
 mod operand;
 pub(in crate::graphics) use operand::Sample;

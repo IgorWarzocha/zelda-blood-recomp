@@ -4,7 +4,6 @@ use crate::graphics::guest_memory::raw_words::{SeedRange, WordLoan, Words};
 mod copies;
 use copies::{Copies, SealedCopies};
 mod material;
-mod observed;
 mod operation;
 mod planes;
 mod points;
@@ -45,7 +44,6 @@ enum OwnerPlane {
 pub(in crate::graphics::guest_memory) struct Aliases {
     current: Planes,
     host_visible: Intervals<HostVisible>,
-    observed: observed::Observed,
     replicas: replicas::Replicas,
     words: Words,
     reported: u8,
@@ -58,12 +56,7 @@ pub(super) struct Pending {
     image_writes: writes::Journal,
     raw_writes: writes::RawJournal,
     words: Words,
-}
-
-impl Pending {
-    fn wrote(&self, range: &Range<u64>) -> bool {
-        self.raw_writes.overlaps(range) || self.current.overlaps(range.clone()).next().is_some()
-    }
+    events: [usize; 3],
 }
 
 pub(super) struct Cut<'a> {
@@ -114,6 +107,14 @@ impl AliasBatch<'_> {
     pub fn submit(&self, device: &mut nvn::Device) -> Result<nvn::Submission, BootFault> {
         self.programs.submit(device).map_err(fault)
     }
+
+    pub fn submit_seeded(
+        &self,
+        device: &mut nvn::Device,
+        seed: Option<nvn::Program>,
+    ) -> Result<nvn::Submission, BootFault> {
+        self.programs.submit_seeded(device, seed).map_err(fault)
+    }
 }
 
 impl Resources {
@@ -133,8 +134,8 @@ impl Resources {
             &[],
             WordLoan::new(self.space.as_ref(), None),
         )?;
-        batch.submit(device)?;
-        self.aliases.commit(batch);
+        let receipt = batch.submit(device)?;
+        self.aliases.commit(batch, &receipt);
         Ok(())
     }
 }
@@ -188,8 +189,20 @@ impl Aliases {
         }
     }
 
-    pub fn commit(&mut self, batch: AliasBatch<'_>) {
-        self.accept(batch.pending);
+    pub fn commit(&mut self, batch: AliasBatch<'_>, receipt: &nvn::Submission) {
+        if batch.pending.events[0] != 0
+            && platform::frame_trace::event_enabled("nvn_event_device_issue")
+        {
+            let [signals, adds, known] = batch.pending.events;
+            platform::frame_trace::event(
+                "nvn_event_device_issue",
+                format_args!(
+                    "batch={} signals={signals} adds={adds} known={known}",
+                    receipt.value()
+                ),
+            );
+        }
+        self.accept(batch.pending, Some(receipt));
         if batch.bridges != 0 && self.reported < 4 {
             self.reported += 1;
             eprintln!(
@@ -199,26 +212,20 @@ impl Aliases {
         }
     }
 
-    fn accept(&mut self, pending: Pending) {
-        self.observed.invalidate(&pending.current);
+    fn accept(&mut self, pending: Pending, receipt: Option<&nvn::Submission>) {
         self.host_visible.remove_overlaps(&pending.current);
-        pending
-            .raw_writes
-            .invalidate(&mut self.observed, &mut self.host_visible);
+        pending.raw_writes.invalidate(&mut self.host_visible);
         // The producer plane can stay the same while its contents change.
         // Invalidate those writes even when no byte-ledger update was needed.
-        pending
-            .image_writes
-            .invalidate(&mut self.observed, &mut self.host_visible);
+        pending.image_writes.invalidate(&mut self.host_visible);
         self.current.commit(pending.current);
-        self.words.commit(pending.words);
+        self.words.commit(pending.words, receipt);
         self.replicas = pending.replicas;
     }
 
     pub fn retire(&mut self, range: Range<u64>) {
         self.host_visible.remove(range.clone());
         self.words.retire(range.clone());
-        self.observed.forget(&range);
         self.replicas.invalidate(&range, None);
         self.current.remove(range);
     }
@@ -244,7 +251,6 @@ impl Aliases {
     fn write_raw_plane(&mut self, range: Range<u64>, plane: OwnerPlane) {
         self.host_visible.remove(range.clone());
         self.words.invalidate(range.clone());
-        self.observed.forget(&range);
         self.replicas.invalidate(&range, None);
         self.current.set(range, plane);
     }
@@ -292,6 +298,17 @@ impl Aliases {
                     &mut selection,
                     audit.is_some(),
                 );
+                let producer = programs[index].raw_producer(point.index);
+                let event_value = producer.as_ref().and_then(|producer| {
+                    cut.accepted
+                        .words
+                        .event_result(&cut.pending.words, &mut loan, producer)
+                });
+                if let Some(nvn::RawProducer::Event { add, .. }) = &producer {
+                    cut.pending.events[0] += 1;
+                    cut.pending.events[1] += usize::from(*add);
+                    cut.pending.events[2] += usize::from(event_value.is_some());
+                }
                 loan.finish_operation();
                 let prepared = reachable
                     .map(|slots| point.link(slots, device, &mut images, &mut selection))
@@ -325,12 +342,13 @@ impl Aliases {
                         bindings: prepared.bindings,
                     });
                 }
-                if let Some(producer) = programs[index].raw_producer(point.index) {
+                if let Some(producer) = producer {
                     for r in writes() {
                         cut.pending.words.record(
                             &cut.accepted.words,
                             &producer,
                             r.address..r.address + r.size,
+                            event_value,
                         );
                     }
                 }
