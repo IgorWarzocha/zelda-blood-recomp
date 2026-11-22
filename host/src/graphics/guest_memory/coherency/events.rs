@@ -4,6 +4,40 @@
 use super::*;
 
 impl Resources {
+    /// Cold, bounded diagnostics borrow current authority without publishing or
+    /// sampling guarded bytes. A retained proof here is descriptive, not qualified.
+    pub(in crate::graphics) fn event_wait_diagnostic(
+        &self,
+        space: &SharedSpace,
+        word: &EventWord,
+    ) -> Result<String, BootFault> {
+        let slice = word.physical()?;
+        let address = word.address();
+        let memory = space
+            .lock()
+            .map_err(|_| BootFault::Poisoned { what: "memory" })?;
+        let guarded = memory
+            .cpu_guard()
+            .is_some_and(|guard| guard.overlaps(address, 4));
+        let state = self.coherence.authority.lock()?;
+        let raw = state
+            .raw
+            .overlaps(address..address + 4)
+            .next()
+            .map(|(range, owner)| (range, owner.0.serial));
+        let retained = self
+            .aliases
+            .event_producer(slice.address())
+            .map(|(value, receipt)| (value, receipt.value()));
+        Ok(format!(
+            "physical={} pool={} guarded={guarded} guard_generation={:?} cpu_writer={:?} raw_owner={raw:?} retained_event={retained:?}",
+            slice.address(),
+            word.backing_serial(),
+            state.guards.at(address),
+            state.versions.at(address).map(|receipt| receipt.0.value()),
+        ))
+    }
+
     pub(in crate::graphics) fn event_producer(
         &self,
         space: &SharedSpace,

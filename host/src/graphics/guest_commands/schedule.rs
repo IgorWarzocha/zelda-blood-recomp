@@ -8,6 +8,7 @@ use crate::graphics::{
 use crate::map::SharedSpace;
 use std::{collections::VecDeque, sync::Arc};
 mod events;
+pub(super) use events::DelayedWait;
 mod issue;
 use issue::{Ready, flush, ready_prefix};
 mod retirement;

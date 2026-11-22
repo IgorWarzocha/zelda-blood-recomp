@@ -28,6 +28,7 @@ pub(super) struct Queue {
     pub(super) engine: u8,
     pub(super) work: VecDeque<Work>,
     pub(super) waiting_word: bool,
+    pub(super) event_wait: schedule::DelayedWait,
 }
 
 /// A weak original context owner distinguishes queue incarnations without
@@ -164,6 +165,7 @@ pub(super) fn invoke(
                     engine: 0,
                     work: VecDeque::new(),
                     waiting_word: false,
+                    event_wait: schedule::DelayedWait::default(),
                 },
             );
             call.cpu.x[0] = 1;

@@ -98,14 +98,15 @@ impl Action {
         tail: Option<u64>,
         space: &crate::map::SharedSpace,
         owner: &crate::graphics::guest_memory::Resources,
-    ) -> Result<Option<bool>, BootFault> {
+    ) -> Result<Option<(u32, bool)>, BootFault> {
         let result = match self {
             Self::Wait { word, wrap, value } => word.read(space, owner)?.map(|current| {
-                if *wrap {
+                let ready = if *wrap {
                     current.wrapping_sub(*value) as i32 >= 0
                 } else {
                     current == *value
-                }
+                };
+                (current, ready)
             }),
             Self::Signal { .. } => unreachable!("recorded signals execute on the device"),
         };
@@ -113,10 +114,11 @@ impl Action {
             Self::Wait { value, wrap, .. } => (*value, *wrap),
             Self::Signal { .. } => unreachable!("recorded signals execute on the device"),
         };
+        let ready = result.map(|(_, ready)| ready);
         platform::frame_trace::event(
             "nvn_event",
             format_args!(
-                "word={} signal={} ready={result:?} queue_identity={queue} tail={tail:?} value={value} mode={mode}",
+                "word={} signal={} ready={ready:?} queue_identity={queue} tail={tail:?} value={value} mode={mode}",
                 self.word().address(),
                 matches!(self, Self::Signal { .. })
             ),
