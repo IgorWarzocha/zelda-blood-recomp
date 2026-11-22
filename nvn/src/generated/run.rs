@@ -102,7 +102,7 @@ impl Run {
         // Implicit preprocessing observes these exact records and current
         // graphics/predicate state, without an extra host round trip or queue cut.
         unsafe { (self.layout.api.execute)(command, vk::FALSE, &info) };
-        self.layout.stats.executed.fetch_add(1, Relaxed);
+        self.layout.stats.recorded.fetch_add(1, Relaxed);
         self.layout
             .stats
             .sequences
