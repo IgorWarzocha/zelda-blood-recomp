@@ -137,6 +137,8 @@ pub struct Movie {
     pub(crate) format_sent: bool,
     pub(crate) t0: u64,
     pub(crate) pts0: i64,
+    /// Presentation time of the last frame handed or dropped. Valid while `t0` is set.
+    pub(crate) last_pts: i64,
     pub(crate) vp9: Option<crate::vp9_decode::Engine>,
 }
 
@@ -181,6 +183,7 @@ impl Movie {
             format_sent: false,
             t0: 0,
             pts0: 0,
+            last_pts: 0,
             vp9: None,
         }
     }

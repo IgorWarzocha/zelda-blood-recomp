@@ -1,4 +1,8 @@
 //! Present pacing. `release_due` and `movie_tick`.
+//!
+//! The clock starts at the first handed frame. Flush and stop clear it. A
+//! presentation time that runs backwards, or jumps by more than a second, is a
+//! seek or a loop that did not flush: the clock starts again at that frame.
 
 use crate::Error;
 use crate::movie::{FLAG_EOS, Movie, MovieHost, Ready, Stats};
@@ -47,17 +51,21 @@ fn release_due(movie: &mut Movie, now: u64, pace: bool) {
         movie.stats.handed += count;
         return;
     }
+    reanchor_on_jump(movie, now);
     while movie.decoded.len() > 1
         && movie.t0 != 0
         && movie.decoded[0].flags & FLAG_EOS == 0
         && movie.decoded[1].flags & FLAG_EOS == 0
+        && !pace_jump(movie.decoded[0].time_us, movie.decoded[1].time_us)
     {
         let due = due_at(movie, &movie.decoded[0]);
         let next = due_at(movie, &movie.decoded[1]);
         if now < next || now.saturating_sub(due) <= (next - due) * 3 / 2 {
             break;
         }
-        movie.held[movie.decoded[0].index as usize] = false;
+        let dropped = movie.decoded[0];
+        movie.held[dropped.index as usize] = false;
+        movie.last_pts = dropped.time_us;
         movie.stats.dropped += 1;
         movie.decoded.pop_front();
     }
@@ -70,10 +78,26 @@ fn release_due(movie: &mut Movie, now: u64, pace: bool) {
         if now < due_at(movie, &frame) {
             return;
         }
+        movie.last_pts = frame.time_us;
     }
     movie.decoded.pop_front();
     movie.ready.push_back(frame);
     movie.stats.handed += 1;
+}
+
+/// Longest gap between consecutive frames that is still one run, in microseconds.
+const MAX_SAME_RUN_GAP_US: i64 = 1_000_000;
+
+fn reanchor_on_jump(movie: &mut Movie, now: u64) {
+    let head = movie.decoded[0];
+    if movie.t0 != 0 && head.flags & FLAG_EOS == 0 && pace_jump(movie.last_pts, head.time_us) {
+        movie.t0 = now;
+        movie.pts0 = head.time_us;
+    }
+}
+
+fn pace_jump(prev_pts: i64, pts: i64) -> bool {
+    pts < prev_pts || pts.saturating_sub(prev_pts) > MAX_SAME_RUN_GAP_US
 }
 
 fn due_at(movie: &Movie, frame: &Ready) -> u64 {

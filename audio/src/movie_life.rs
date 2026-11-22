@@ -81,6 +81,7 @@ impl Movie {
         self.eos_in = false;
         self.t0 = 0;
         self.pts0 = 0;
+        self.last_pts = 0;
     }
 
     fn release_buffers(&mut self) {
