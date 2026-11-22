@@ -225,6 +225,14 @@ impl Indexed {
     pub(super) fn identity(&self) -> usize {
         Arc::as_ptr(&self.heap) as usize
     }
+    pub(super) fn weak_heap(&self) -> std::sync::Weak<ResidentHeap> {
+        Arc::downgrade(&self.heap)
+    }
+
+    pub(super) fn matches_heap(&self, original: &std::sync::Weak<ResidentHeap>) -> bool {
+        original.as_ptr() == Arc::as_ptr(&self.heap)
+    }
+
     pub(super) fn table_roots(&self) -> &[u8] {
         &self.roots
     }

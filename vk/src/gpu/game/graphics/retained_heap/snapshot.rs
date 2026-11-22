@@ -24,6 +24,19 @@ pub struct GraphicsHeapSnapshot {
     indexed: Option<super::indexed::Indexed>,
 }
 
+/// A cache key for one physical resident heap, without owning its device or
+/// resources. The weak allocation witness prevents recycled-address matches.
+pub struct GraphicsHeapIdentity(std::sync::Weak<super::resident::ResidentHeap>);
+
+impl GraphicsHeapIdentity {
+    pub fn matches(&self, snapshot: &GraphicsHeapSnapshot) -> bool {
+        snapshot
+            .indexed
+            .as_ref()
+            .is_some_and(|indexed| indexed.matches_heap(&self.0))
+    }
+}
+
 struct Placement<'a> {
     binding: &'a Binding,
     offset: u32,
@@ -218,6 +231,13 @@ impl GraphicsHeapSnapshot {
     /// A stable physical heap only. It carries no current descriptor admission.
     pub fn resident_heap_identity(&self) -> Option<usize> {
         self.indexed.as_ref().map(|indexed| indexed.identity())
+    }
+
+    /// Nominate this original heap without retaining a device/resource cycle.
+    pub fn resident_identity(&self) -> Option<GraphicsHeapIdentity> {
+        self.indexed
+            .as_ref()
+            .map(|indexed| GraphicsHeapIdentity(indexed.weak_heap()))
     }
 
     /// Immutable ordinal-table addresses consumed after the stage BDA roots.

@@ -9,7 +9,8 @@ mod retained_present;
 pub use retained_device::{GeneratedCommandsCaps, GpuCaps, RetainedDevice};
 pub use retained_heap::{
     GraphicsHeapArray, GraphicsHeapArrayOwner, GraphicsHeapBindingArray,
-    GraphicsHeapBindingProduct, GraphicsHeapPlan, GraphicsHeapSnapshot, HeapDescriptor,
+    GraphicsHeapBindingProduct, GraphicsHeapIdentity, GraphicsHeapPlan, GraphicsHeapSnapshot,
+    HeapDescriptor,
 };
 mod astc;
 pub use astc::ASTC_TABLES;

@@ -14,3 +14,5 @@
 - Keep these C ABI declarations aligned with the primary Vulkan descriptor-heap specification. Pipeline creation receives the actual mapping through its stage pNext chain. Shader bytecode ownership does not permit reusing a native pipeline compiled with another mapping.
 
 - A generated draw region binds its exact resident heap once and consumes each original snapshot's immutable ordinal-table addresses through PUSH_DATA tokens. The sequence data changes root addresses only; it does not requalify descriptors or extend their eligibility. Every launch retains its material, snapshot and target owners through physical completion. A heap bind without push data is valid only while the region supplies the complete stage and table roots.
+
+- A retained command-template key may keep GraphicsHeapIdentity as a weak allocation witness. It grants only identity with a currently held snapshot on that same original physical heap. Keep native table/target ownership and physical retirement with current consumers; the key must not retain the device through a cache cycle.
