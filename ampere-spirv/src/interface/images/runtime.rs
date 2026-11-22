@@ -26,6 +26,33 @@ impl ImageMapGroup {
     }
 }
 
+/// Resident directory ABI: one prefix record followed by one pointer/count
+/// record per binding. The root count covers these headers only. Original row
+/// storage retains handle, reserved, ordinal and sampler-policy words.
+/// A valid legacy header has first >= groups > 0, so the zero second prefix
+/// word makes the layouts disjoint even for an arbitrary binding number.
+#[derive(Clone, Copy, Debug)]
+pub struct ImageMapSlice {
+    pub binding: u32,
+    pub count: u32,
+    pub address: u64,
+}
+impl ImageMapSlice {
+    pub const MAGIC: u32 = 0x524f_5753;
+    pub const VERSION: u32 = 1;
+    pub fn prefix(groups: u32) -> [u32; 4] {
+        [Self::MAGIC, 0, Self::VERSION, groups]
+    }
+    pub fn words(self) -> [u32; 4] {
+        [
+            self.binding,
+            self.count,
+            self.address as u32,
+            (self.address >> 32) as u32,
+        ]
+    }
+}
+
 impl ImageBinding {
     pub fn runtime_array(&self, enabled: bool) -> bool {
         enabled

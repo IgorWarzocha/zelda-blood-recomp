@@ -129,7 +129,7 @@ impl Resources {
                         if pool.cpu().is_some() && pool.native.is_some() && x[2] != 0 {
                             let start = pool.range(offset + x[1], x[2])?;
                             if name.contains("Invalidate") {
-                                self.observe(call, [(start, x[2])], false)?;
+                                self.invalidate_cpu_range(call, start, x[2])?;
                             } else {
                                 self.coherence.upload(
                                     &mut self.aliases,

@@ -26,7 +26,7 @@ impl Registry {
                 writers_complete &= !product.missing_writer;
                 virtual_owner |= product.mapped;
                 missing |= product.missing;
-                product.segments
+                product.effect.segments.clone()
             } else {
                 Arc::default()
             };

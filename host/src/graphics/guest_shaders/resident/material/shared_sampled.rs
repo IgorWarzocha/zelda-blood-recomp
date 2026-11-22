@@ -1,6 +1,6 @@
 //! Prepare ordered readiness once at the catalogue's first admitted use.
 use super::*;
-use crate::graphics::guest_shaders::descriptors::Group;
+use crate::graphics::guest_shaders::descriptors::{Group, RowPage};
 use nvn::{SampledGroup, SampledRow, SampledRows};
 
 pub(super) fn lend(
@@ -49,25 +49,18 @@ pub(super) fn lend(
         native.clone()
     } else {
         let mut rows = Vec::with_capacity(keys.len());
-        let mut required = fixed.iter().copied().peekable();
-        for (i, (checked, _)) in group.elements.values().enumerate() {
-            let CheckedView::Image(image) = checked else {
-                return Err(fault("null slot in shared sampled catalogue"));
-            };
-            let row = if required.next_if_eq(&i).is_some() {
-                // Fixed or guarded alternatives establish the original eager
-                // import cut before publishing any shared readiness.
-                let view = image.realize_prepared(device)?;
-                descriptors.push((first + i, eager(binding, i, view.clone())));
-                SampledRow::Ready(view)
-            } else if image.prepare_ordered_detached(device)? {
-                SampledRow::Captured(image.clone())
-            } else {
-                SampledRow::Ready(image.realize_prepared(device)?)
-            };
-            rows.push(row);
+        for page in &catalogue.entries.pages {
+            append_page(
+                page,
+                binding,
+                first,
+                &fixed,
+                &mut rows,
+                descriptors,
+                stats,
+                device,
+            )?;
         }
-        stats.classified(rows.len());
         let packed = catalogue.packed_owner();
         catalogue
             .publish_native(|| Arc::new(SampledRows::new(rows, packed.clone(), &packed.arrays)))
@@ -86,4 +79,65 @@ fn eager(binding: u32, element: usize, view: nvn::TextureView) -> Descriptor {
         write: false,
         value: DescriptorValue::Texture(view),
     }
+}
+
+// A new directory may reuse an unchanged page's original input admission and
+// native alternatives. A required fixed row still realizes at this invocation.
+fn append_page(
+    page: &RowPage<CheckedView>,
+    binding: u32,
+    first: usize,
+    fixed: &[usize],
+    rows: &mut Vec<SampledRow>,
+    descriptors: &mut Vec<(usize, Descriptor)>,
+    stats: &NativeRows,
+    device: &mut Device,
+) -> Result<(), BootFault> {
+    let base = rows.len();
+    let end = base + page.entries.len();
+    let fixed = &fixed[fixed.partition_point(|i| *i < base)..fixed.partition_point(|i| *i < end)];
+    let _build = page
+        .native
+        .get()
+        .is_none()
+        .then(|| page.native_build.lock().map_err(fault))
+        .transpose()?;
+    if let Some(native) = page.native.get() {
+        for &i in fixed {
+            let view = match &native[i - base] {
+                SampledRow::Ready(view) => view.clone(),
+                SampledRow::Captured(_) => {
+                    let CheckedView::Image(image) = &page.entries[i - base].1.0 else {
+                        return Err(fault("null slot in retained sampled page"));
+                    };
+                    image.realize_prepared(device)?
+                }
+            };
+            descriptors.push((first + i, eager(binding, i, view)));
+        }
+        rows.extend_from_slice(native);
+        return Ok(());
+    }
+    let mut native = Vec::with_capacity(page.entries.len());
+    let mut required = fixed.iter().copied().peekable();
+    for (local, (_, (checked, _))) in page.entries.iter().enumerate() {
+        let i = base + local;
+        let CheckedView::Image(image) = checked else {
+            return Err(fault("null slot in shared sampled page"));
+        };
+        let row = if required.next_if_eq(&i).is_some() {
+            let view = image.realize_prepared(device)?;
+            descriptors.push((first + i, eager(binding, i, view.clone())));
+            SampledRow::Ready(view)
+        } else if image.prepare_ordered_detached(device)? {
+            SampledRow::Captured(image.clone())
+        } else {
+            SampledRow::Ready(image.realize_prepared(device)?)
+        };
+        native.push(row);
+    }
+    stats.classified(native.len());
+    let native = page.native.get_or_init(|| native.into());
+    rows.extend_from_slice(native);
+    Ok(())
 }

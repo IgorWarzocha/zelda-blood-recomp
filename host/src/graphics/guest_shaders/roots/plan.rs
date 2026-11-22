@@ -17,12 +17,19 @@ enum Failure {
 #[derive(Default)]
 struct Counts {
     exact: [u64; 2],
+    covered: [u64; 2],
     authority: u32,
     expression: u32,
     boundary: u32,
 }
 
 impl Counts {
+    fn covered(&mut self, permission: u32) {
+        for (i, bit) in [n::ACCESS_READ, n::ACCESS_WRITE].into_iter().enumerate() {
+            self.covered[i] += u64::from(permission & bit != 0);
+        }
+    }
+
     fn failed(&mut self, failure: Failure, access: u32) {
         match failure {
             Failure::Authority => self.authority |= access,
@@ -68,23 +75,31 @@ pub(in crate::graphics::guest_shaders) fn windows(
         Launch::Compute(groups) => (groups, info.local_size),
         _ => ([0; 3], [0; 3]),
     };
-    let mut evaluator = program.evaluator(groups, local);
+    let mut evaluator = None;
     let mut windows = Vec::new();
     let mut counts = Counts::default();
-    let mut represented = analysis.unresolved_global_access & ACCESS;
+    let represented = analysis.indexed_global_roots.iter().fold(
+        analysis.unresolved_global_access & ACCESS,
+        |accesses, root| accesses | root.access & access,
+    );
+    let source_unknown = (analysis.unresolved_global_access | access & !represented) & access;
+    let bound_access = common_bound_access(&bound);
     for root in &analysis.indexed_global_roots {
         let permission = root.access & access;
         if permission == 0 {
             continue;
         }
-        represented |= permission;
+        if root.access & ACCESS & !((source_unknown | counts.fallback()) & bound_access) == 0 {
+            counts.covered(permission);
+            continue;
+        }
         match admit(
             root,
             banks,
             source,
             launch,
             &bound,
-            &mut evaluator,
+            evaluator.get_or_insert_with(|| program.evaluator(groups, local)),
             &mut windows,
         ) {
             Ok(()) => {
@@ -97,7 +112,6 @@ pub(in crate::graphics::guest_shaders) fn windows(
     }
     // Only the converged indexed analysis proves coverage. The older roots
     // are may-candidates, including consumers whose other producers are unknown.
-    let source_unknown = (analysis.unresolved_global_access | access & !represented) & access;
     let fallback = source_unknown | counts.fallback();
     windows.extend(bound.iter().filter_map(|window| {
         let access = window.access & fallback;
@@ -107,6 +121,15 @@ pub(in crate::graphics::guest_shaders) fn windows(
     let windows = coalesce(windows);
     trace(source, source_unknown, fallback, &counts, &bound, &windows);
     windows
+}
+
+/// Refinement cannot add an interval when fallback already covers every bound
+/// it is allowed to choose, with all of the permissions it would emit. Uniform
+/// READ bounds must not cover a WRITE refinement merely by containing its bytes.
+fn common_bound_access(bound: &[Window]) -> u32 {
+    bound
+        .iter()
+        .fold(ACCESS, |access, window| access & window.access)
 }
 
 fn admit(
@@ -272,10 +295,12 @@ fn trace(
     platform::frame_trace::event(
         "nvn_global_access_plan",
         format_args!(
-            "scope=global_access_plan source={} exact_read_roots={} exact_write_roots={} read_fallback={} write_fallback={} source_unknown_access={source_unknown} queued_authority_access={} queued_expression_access={} queued_boundary_access={} declared_read_bytes={} declared_write_bytes={} planned_read_bytes={} planned_write_bytes={} planned_windows={}",
+            "scope=global_access_plan source={} exact_read_roots={} exact_write_roots={} covered_read_roots={} covered_write_roots={} read_fallback={} write_fallback={} source_unknown_access={source_unknown} queued_authority_access={} queued_expression_access={} queued_boundary_access={} declared_read_bytes={} declared_write_bytes={} planned_read_bytes={} planned_write_bytes={} planned_windows={}",
             super::super::startup::hex(source.identity()),
             counts.exact[0],
             counts.exact[1],
+            counts.covered[0],
+            counts.covered[1],
             u8::from(fallback & n::ACCESS_READ != 0),
             u8::from(fallback & n::ACCESS_WRITE != 0),
             counts.authority,

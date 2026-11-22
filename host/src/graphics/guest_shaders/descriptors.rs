@@ -8,7 +8,7 @@ mod rows;
 pub(super) use directory_map::Directories;
 use directory_map::{Block, DirectoryMap};
 use rows::Rows;
-pub(super) use rows::{CatalogueRows, PackedRows, SamplerRows};
+pub(super) use rows::{CatalogueRows, PackedRows, RowPage, SamplerRows};
 
 const TIC_MASK: u32 = (1 << 20) - 1;
 
@@ -345,6 +345,7 @@ impl<V: Clone> Descriptors<V> {
     pub fn directory_map(&self, runtime: bool) -> Result<(usize, DirectoryMap), BootFault> {
         let mut blocks = Vec::new();
         let mut headers = 0;
+        let mut groups = Vec::new();
         if runtime {
             // Groups are assigned bindings in insertion order; the sampler
             // follows every image. Both the header and the entries use it.
@@ -358,28 +359,11 @@ impl<V: Clone> Descriptors<V> {
                         .iter()
                         .map(|(binding, rows)| (*binding, rows.entries.len() as u32)),
                 );
-            let total = counts
+            counts
                 .clone()
                 .try_fold(headers as u32, |n, (_, count)| n.checked_add(count))
                 .ok_or_else(|| fault("NVN image directory overflow"))?;
-            let mut first = headers as u32;
-            let mut words = Vec::with_capacity(headers * 16);
-            for (binding, count) in counts {
-                let end = first + count;
-                words.extend(
-                    n::ImageMapGroup {
-                        binding,
-                        first,
-                        end,
-                        total,
-                    }
-                    .words()
-                    .into_iter()
-                    .flat_map(u32::to_le_bytes),
-                );
-                first = end;
-            }
-            blocks.push(Block::Inline(words));
+            groups.extend(counts);
         }
         for group in &self.images {
             blocks.push(group.elements.block(group.declaration.binding));
@@ -387,6 +371,6 @@ impl<V: Clone> Descriptors<V> {
         if let Some((binding, samplers)) = &self.samplers {
             blocks.push(samplers.block(*binding));
         }
-        Ok((headers, DirectoryMap::new(blocks)))
+        Ok((headers, DirectoryMap::new(blocks, groups)))
     }
 }

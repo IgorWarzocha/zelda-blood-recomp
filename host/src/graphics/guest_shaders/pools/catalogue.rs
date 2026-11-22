@@ -1,10 +1,10 @@
 //! Opaque uses borrow typed membership from the original registered directory.
 use super::super::descriptors::SamplerRows;
 use super::*;
-use crate::graphics::guest_memory::{DescriptorCached, DescriptorWitness};
+use crate::graphics::guest_memory::{DescriptorCached, DescriptorWitness, TexturePage};
 use std::{collections::VecDeque, sync::OnceLock};
 
-mod preparation;
+mod pages;
 mod products;
 
 pub(in crate::graphics::guest_shaders) struct WideGroup {
@@ -13,33 +13,32 @@ pub(in crate::graphics::guest_shaders) struct WideGroup {
 }
 
 pub(super) struct Catalogue {
-    rows: Arc<Vec<(u32, DescriptorTexture)>>,
+    pages: Vec<TexturePage>,
     wide: [OnceLock<Arc<[WideGroup]>>; 2],
 }
 
 impl Catalogue {
     fn new(resources: &Resources, pool: &DescriptorPool) -> Result<Self, BootFault> {
-        // The admitted registry walks ascending logical pages and physical
-        // slots. Their mapped logical IDs are unique and already ordered.
-        let rows = resources.texture_descriptors(pool)?;
-        debug_assert!(rows.windows(2).all(|pair| pair[0].0 < pair[1].0));
         Ok(Self {
-            rows: Arc::new(rows),
+            pages: resources.texture_pages(pool)?,
             wide: Default::default(),
         })
     }
 
     pub fn ids(&self) -> Vec<u32> {
-        self.rows.iter().map(|(id, _)| *id).collect()
+        self.pages
+            .iter()
+            .flat_map(TexturePage::textures)
+            .map(|(id, _)| id)
+            .collect()
     }
 
     pub fn view(&self, id: u32, request: ViewRequest) -> Result<Candidate, BootFault> {
-        self.rows
-            .binary_search_by_key(&id, |(id, _)| *id)
-            .ok()
-            .map_or(Ok(None), |index| {
-                checked_image(&self.rows[index].1, request)
-            })
+        let index = self.pages.partition_point(|page| page.first() <= id);
+        index
+            .checked_sub(1)
+            .and_then(|at| self.pages[at].texture(id))
+            .map_or(Ok(None), |texture| checked_image(&texture, request))
     }
 
     fn wide(
@@ -47,36 +46,14 @@ impl Catalogue {
         request: ViewRequest,
         records: &nvn::RecordingPool,
         products: &mut products::Products,
+        pages: &mut pages::Pages,
     ) -> Result<(Arc<[WideGroup]>, usize), BootFault> {
         let array = request == ViewRequest::SampledArray2D;
         let wide = &self.wide[usize::from(array)];
         if let Some(groups) = wide.get() {
             return Ok((groups.clone(), 0));
         }
-        preparation::prepare(&self.rows, request, records)?;
-        // The first accepted row of each class fixes its relative group order
-        // and the declared auxiliary format, just as the slot walk did.
-        let mut groups = Vec::<products::Group>::new();
-        let mut checked = 0;
-        for (id, texture) in self.rows.iter() {
-            let Some((class, view)) = checked_image(texture, request)? else {
-                continue;
-            };
-            if array && !(class.shape == n::ImageShape::D2 && class.arrayed) {
-                continue;
-            }
-            let index = groups
-                .iter()
-                .position(|other| {
-                    other.class.group(n::ImageKind::Sampled) == class.group(n::ImageKind::Sampled)
-                })
-                .unwrap_or_else(|| {
-                    groups.push(products::Group::new(class));
-                    groups.len() - 1
-                });
-            groups[index].push(*id, view, n::ACCESS_READ);
-            checked += 1;
-        }
+        let (groups, checked) = pages.compose(&self.pages, request, records)?;
         let groups = groups
             .into_iter()
             .map(|group| WideGroup {
@@ -93,6 +70,7 @@ pub(in crate::graphics::guest_shaders) struct Catalogues {
     entries: VecDeque<([u64; 3], DescriptorCached<Arc<Catalogue>>)>,
     samplers: VecDeque<([u64; 3], DescriptorCached<Arc<SamplerRows>>)>,
     products: products::Products,
+    pages: pages::Pages,
     sampled_rows: u64,
     lent_rows: u64,
 }
@@ -124,7 +102,13 @@ impl Catalogues {
             return Ok(hit);
         }
         let catalogue = Arc::new(Catalogue::new(resources, pool)?);
-        if catalogue.rows.len() > 65_536 {
+        if catalogue
+            .pages
+            .iter()
+            .map(TexturePage::capacity)
+            .sum::<usize>()
+            > 65_536
+        {
             return Ok(catalogue);
         }
         self.entries.retain(|(old, _)| old[0] != key[0]);
@@ -142,7 +126,8 @@ impl Catalogues {
         request: ViewRequest,
         records: &nvn::RecordingPool,
     ) -> Result<Arc<[WideGroup]>, BootFault> {
-        let (groups, checked) = catalogue.wide(request, records, &mut self.products)?;
+        let (groups, checked) =
+            catalogue.wide(request, records, &mut self.products, &mut self.pages)?;
         self.sampled_rows += checked as u64;
         Ok(groups)
     }
@@ -179,7 +164,13 @@ impl Catalogues {
     }
 
     pub fn product_totals(&self) -> impl std::fmt::Display + '_ {
-        &self.products
+        struct Totals<'a>(&'a products::Products, &'a pages::Pages);
+        impl std::fmt::Display for Totals<'_> {
+            fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                write!(f, "{} {}", self.0, self.1)
+            }
+        }
+        Totals(&self.products, &self.pages)
     }
 
     pub fn row_totals(&self) -> (u64, u64) {

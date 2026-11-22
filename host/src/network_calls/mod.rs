@@ -94,14 +94,20 @@ fn writable(address: u64, size: usize) -> bool {
             .unwrap_or(false)
 }
 
-fn read(address: u64, bytes: &mut [u8]) -> bool {
-    readable(address, bytes.len())
-        && active::with_space(|space| space.read(GuestAddr::new(address), bytes)).is_ok()
+fn read(address: u64, bytes: &mut [u8], cpu: &mut cpu::Cpu) -> Result<bool, BootFault> {
+    if !readable(address, bytes.len()) {
+        return Ok(false);
+    }
+    crate::graphics::admit_cpu_ranges(cpu, &[(address, bytes.len() as u64)])?;
+    Ok(active::with_space(|space| space.read(GuestAddr::new(address), bytes)).is_ok())
 }
 
-fn write(address: u64, bytes: &[u8]) -> bool {
-    writable(address, bytes.len())
-        && active::with_space(|space| space.write(GuestAddr::new(address), bytes)).is_ok()
+fn write(address: u64, bytes: &[u8], cpu: &mut cpu::Cpu) -> Result<bool, BootFault> {
+    if !writable(address, bytes.len()) {
+        return Ok(false);
+    }
+    crate::graphics::admit_cpu_write_ranges(cpu, &[(address, bytes.len() as u64)])?;
+    Ok(active::with_space(|space| space.write(GuestAddr::new(address), bytes)).is_ok())
 }
 
 fn error(errno: Errno) -> IoResult {
@@ -122,7 +128,7 @@ fn errno_address(cpu: &mut cpu::Cpu) -> Result<u64, BootFault> {
 fn finish(cpu: &mut cpu::Cpu, result: IoResult) -> Result<u64, BootFault> {
     if let Some(errno) = result.errno {
         let address = errno_address(cpu)?;
-        if !write(address, &errno.to_le_bytes()) {
+        if !write(address, &errno.to_le_bytes(), cpu)? {
             return Err(BootFault::Memory {
                 detail: memory::Error::NotWritable {
                     addr: address,

@@ -16,7 +16,7 @@ pub(super) extern "C" fn getaddrinfo(cpu: *mut cpu::Cpu) {
     run(cpu, |cpu| {
         let mut output = None;
         let result = shared().network.getaddrinfo(GuestMut::Mapped(&mut output));
-        if !write(cpu.x[3], &0u64.to_le_bytes()) {
+        if !write(cpu.x[3], &0u64.to_le_bytes(), cpu)? {
             return Ok(AI_FAULT as u64);
         }
         Ok(result as u64)

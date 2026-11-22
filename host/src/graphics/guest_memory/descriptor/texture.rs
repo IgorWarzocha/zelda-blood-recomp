@@ -76,15 +76,6 @@ impl DescriptorTexture {
         Ok(cell.get_or_init(|| view).clone())
     }
 
-    pub(in crate::graphics) fn sampled_ready(&self, array: bool) -> bool {
-        self.descriptor_target() == 10
-            || if array {
-                self.0.views.array.get().is_some()
-            } else {
-                self.0.views.sampled.get().is_some()
-            }
-    }
-
     pub(in crate::graphics) fn totals() -> (u64, u64) {
         (
             BUILDS.load(Ordering::Relaxed),

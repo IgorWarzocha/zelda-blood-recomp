@@ -179,6 +179,7 @@ impl Resources {
         self.coherence.canonical_operand(address, size)
     }
 
+    #[track_caller]
     pub(in crate::graphics) fn begin_cpu_fault(
         &mut self,
         device: &mut nvn::Device,
@@ -205,9 +206,20 @@ impl Resources {
             }
         }
         let bytes = end - address;
+        trace_cpu_observation(
+            if page.write {
+                "native_write_fault"
+            } else {
+                "native_read_fault"
+            },
+            std::panic::Location::caller(),
+            address,
+            bytes,
+        );
         Ok((self.begin_publication(device, address, bytes)?, bytes))
     }
 
+    #[track_caller]
     pub(in crate::graphics) fn begin_cpu_range(
         &mut self,
         device: &mut nvn::Device,
@@ -215,6 +227,12 @@ impl Resources {
         address: u64,
         size: u64,
     ) -> Result<Option<PagePublication>, BootFault> {
+        trace_cpu_observation(
+            "native_range",
+            std::panic::Location::caller(),
+            address,
+            size,
+        );
         self.begin_publication(device, address, size)
     }
 
@@ -264,6 +282,29 @@ impl Resources {
         }
     }
 
+    /// Cache invalidation does not consume bytes or complete a GPU producer.
+    /// Native accesses fault through the original page guard; SDK/HLE operands
+    /// are admitted at their actual CPU reader before taking owner locks.
+    pub(super) fn invalidate_cpu_range(
+        &self,
+        call: &mut Call<'_>,
+        address: u64,
+        bytes: u64,
+    ) -> Result<(), BootFault> {
+        let lazy =
+            crate::active::with_space(|memory| Ok(memory.cpu_guard().is_some())).map_err(mem)?;
+        platform::frame_trace::event(
+            "nvn_mapped_invalidate",
+            format_args!("address={address} bytes={bytes} lazy={lazy}"),
+        );
+        if !lazy {
+            // A host without native page guards must retain eager visibility.
+            self.observe(call, [(address, bytes)], false)?;
+        }
+        Ok(())
+    }
+
+    #[track_caller]
     pub(super) fn observe<const N: usize>(
         &self,
         call: &mut Call<'_>,
@@ -273,12 +314,14 @@ impl Resources {
         self.observe_spans(call, ranges, retry)
     }
 
+    #[track_caller]
     pub(super) fn observe_spans(
         &self,
         call: &mut Call<'_>,
         ranges: impl IntoIterator<Item = (u64, u64)>,
         retry: bool,
     ) -> Result<bool, BootFault> {
+        let origin = std::panic::Location::caller();
         let wanted = publication::scopes(ranges)?;
         if {
             let state = self.coherence.authority.lock()?;
@@ -291,6 +334,9 @@ impl Resources {
         let (space, owner) =
             active::with_rest(|rest| (rest.space.clone(), rest.native_graphics.clone()));
         let publish = move || {
+            for scope in &wanted {
+                trace_cpu_observation("sdk_observe", origin, scope.start, scope.end - scope.start);
+            }
             let work = {
                 let mut guest = lock_device(&owner)?;
                 let GuestDevice {
@@ -309,5 +355,19 @@ impl Resources {
             call.defer_host(move || publish().map(|()| None))?;
         }
         Ok(true)
+    }
+}
+
+fn trace_cpu_observation(
+    kind: &str,
+    caller: &'static std::panic::Location<'static>,
+    address: u64,
+    bytes: u64,
+) {
+    if platform::frame_trace::event_enabled("nvn_cpu_observation_origin") {
+        platform::frame_trace::event(
+            "nvn_cpu_observation_origin",
+            format_args!("kind={kind} caller={caller} address={address} bytes={bytes}"),
+        );
     }
 }

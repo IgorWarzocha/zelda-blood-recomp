@@ -6,7 +6,9 @@ use copies::{Copies, SealedCopies};
 mod material;
 mod observed;
 mod operation;
+mod planes;
 mod points;
+use planes::Planes;
 mod preflight;
 mod publication;
 mod rows;
@@ -33,7 +35,7 @@ impl PartialEq for Image {
 enum OwnerPlane {
     Raw,
     CpuSeed,
-    Image(Image),
+    Image(Arc<Image>),
     /// The raw pool already has these bytes. The image identity only avoids
     /// a redundant upload; it is no longer the producer keeping them alive.
     Mirrored(nvn::WeakSurface),
@@ -41,7 +43,7 @@ enum OwnerPlane {
 
 #[derive(Default)]
 pub(in crate::graphics::guest_memory) struct Aliases {
-    current: Intervals<OwnerPlane>,
+    current: Planes,
     host_visible: Intervals<HostVisible>,
     observed: observed::Observed,
     replicas: replicas::Replicas,
@@ -51,7 +53,7 @@ pub(in crate::graphics::guest_memory) struct Aliases {
 
 #[derive(Default)]
 pub(super) struct Pending {
-    current: Intervals<OwnerPlane>,
+    current: Planes,
     replicas: replicas::Replicas,
     image_writes: writes::Journal,
     raw_writes: writes::RawJournal,
@@ -68,6 +70,10 @@ pub(super) struct Cut<'a> {
     accepted: &'a Aliases,
     pending: Pending,
     saved_probes: usize,
+    read_group_hits: usize,
+    read_group_rows: usize,
+    read_groups_built: usize,
+    read_group_declines: usize,
     producer_hits: usize,
     producer_misses: usize,
     producer_ranges_saved: usize,
@@ -154,6 +160,10 @@ impl Aliases {
                 ..Default::default()
             },
             saved_probes: 0,
+            read_group_hits: 0,
+            read_group_rows: 0,
+            read_groups_built: 0,
+            read_group_declines: 0,
             producer_hits: 0,
             producer_misses: 0,
             producer_ranges_saved: 0,
@@ -259,23 +269,39 @@ impl Aliases {
         let mut selected = nvn::OrderedBatch::new(programs);
         let mut bridge_count = 0;
         let mut bytes = 0;
+        let mut raw_operands = Vec::new();
         for (index, points) in points.enumerate() {
             let mut selection = selection::Stats::default();
             let mut bridges = Vec::new();
             let mut launches = Vec::new();
             for point in points {
-                let raw = &programs[index].access_points()[point.source_point].physical;
-                let reachable = cut.select(point, raw, &mut loan, &mut selection, audit.is_some());
+                // Live guest registration is qualified on the original rows
+                // once for this operation under the issue owner. All consumers
+                // below share that same cut; no registration receipts are cloned.
+                raw_operands.clear();
+                raw_operands.extend(
+                    programs[index].access_points()[point.source_point]
+                        .physical
+                        .guest_physical(),
+                );
+                let writes = || raw_operands.iter().copied().filter(|r| r.write);
+                let reachable = cut.select(
+                    point,
+                    &raw_operands,
+                    &mut loan,
+                    &mut selection,
+                    audit.is_some(),
+                );
                 loan.finish_operation();
                 let prepared = reachable
                     .map(|slots| point.link(slots, device, &mut images, &mut selection))
                     .transpose()?;
-                let slices = prepared.as_ref().map(|p| point.slices(p));
-                let operands = point.operands(slices.as_deref());
+                let groups = prepared.as_ref().map(|p| point.selected_groups(p));
+                let operands = point.groups(groups.as_deref());
                 let copies = if let Some(audit) = &mut audit {
                     cut.operation::<true>(
-                        raw.guest_physical(),
-                        raw.guest_writes(),
+                        raw_operands.iter().copied(),
+                        writes(),
                         operands,
                         programs[index].predicates_image_writes(),
                         point.writers.as_ref(),
@@ -283,8 +309,8 @@ impl Aliases {
                     )?
                 } else {
                     cut.operation::<false>(
-                        raw.guest_physical(),
-                        raw.guest_writes(),
+                        raw_operands.iter().copied(),
+                        writes(),
                         operands,
                         programs[index].predicates_image_writes(),
                         point.writers.as_ref(),
@@ -300,7 +326,7 @@ impl Aliases {
                     });
                 }
                 if let Some(producer) = programs[index].raw_producer(point.index) {
-                    for r in raw.guest_writes() {
+                    for r in writes() {
                         cut.pending.words.record(
                             &cut.accepted.words,
                             &producer,
@@ -344,9 +370,14 @@ impl Aliases {
         platform::frame_trace::event(
             "nvn_alias",
             format_args!(
-                "programs={} saved_range_visits={} producer_hits={} producer_misses={} producer_ranges_saved={} producer_ranges_written={} write_journal_geometries={} writer_proof_hits={} writer_checks={} authority_splice_calls={} authority_splice_removed={} authority_splice_inserted={} authority_splice_retained={} raw_plane_reuses={} raw_plane_updates={} raw_write_records={} raw_check_wall_ns={} raw_invalidate_wall_ns={} raw_journal_wall_ns={} raw_mutation_wall_ns={} mirror_source_ranges={} mirror_ranges={} image_replica_copies={} image_replica_ranges={} mirror_splice_calls={} mirror_splice_removed={} mirror_splice_inserted={} mirror_splice_retained={}",
+                "programs={} saved_range_visits={} ready_group_hits={} ready_group_rows={} ready_groups_built={} ready_group_declines={} ready_group_cache_bytes={} producer_hits={} producer_misses={} producer_ranges_saved={} producer_ranges_written={} write_journal_geometries={} writer_proof_hits={} writer_checks={} authority_splice_calls={} authority_splice_removed={} authority_splice_inserted={} authority_splice_retained={} raw_plane_reuses={} raw_plane_updates={} raw_write_records={} raw_check_wall_ns={} raw_invalidate_wall_ns={} raw_journal_wall_ns={} raw_mutation_wall_ns={} mirror_source_ranges={} mirror_ranges={} image_replica_copies={} image_replica_ranges={} mirror_splice_calls={} mirror_splice_removed={} mirror_splice_inserted={} mirror_splice_retained={}",
                 programs.len(),
                 cut.saved_probes,
+                cut.read_group_hits,
+                cut.read_group_rows,
+                cut.read_groups_built,
+                cut.read_group_declines,
+                cut.pending.replicas.group_cache_bytes(),
                 cut.producer_hits,
                 cut.producer_misses,
                 cut.producer_ranges_saved,

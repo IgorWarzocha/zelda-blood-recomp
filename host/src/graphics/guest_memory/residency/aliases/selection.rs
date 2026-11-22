@@ -4,7 +4,7 @@ use super::*;
 use crate::graphics::guest_memory::raw_words::{WordLoan, WordMiss};
 use std::collections::HashSet;
 
-use super::rows::{Rows, Segment};
+use super::rows::{Group, Rows, Segment};
 
 pub(super) struct Bound {
     pub material: nvn::DescriptorMaterial,
@@ -79,12 +79,13 @@ impl AliasPoint {
                 .any(|rows| rows.touches(surfaces))
     }
 
-    fn writable_word(&self, raw: &nvn::PhysicalAccesses, at: u64) -> bool {
+    fn writable_word(&self, raw: &[nvn::PhysicalAccess], at: u64) -> bool {
         let Some(end) = at.checked_add(4) else {
             return true;
         };
         let span = at..end;
-        raw.guest_writes()
+        raw.iter()
+            .filter(|r| r.write)
             .any(|r| overlap(&(r.address..r.address + r.size), &span))
             || self
                 .images
@@ -101,7 +102,7 @@ impl AliasPoint {
 
     pub(super) fn selected(
         &self,
-        raw: &nvn::PhysicalAccesses,
+        raw: &[nvn::PhysicalAccess],
         mut read: impl FnMut(nvn::TextureInput, &[u8; 32], &mut Stats) -> Option<u32>,
         stats: &mut Stats,
     ) -> Option<Vec<Option<Vec<usize>>>> {
@@ -193,34 +194,32 @@ impl AliasPoint {
         Ok(Prepared { groups, bindings })
     }
 
-    pub(super) fn slices<'a>(&'a self, prepared: &'a Prepared) -> Vec<&'a [Access]> {
-        let mut slices = Vec::new();
+    pub(super) fn selected_groups<'a>(&'a self, prepared: &'a Prepared) -> Vec<Group<'a>> {
+        let mut groups = Vec::new();
         for (group, choice) in self.materials.iter().zip(&prepared.groups) {
             let rows = if choice.late {
                 &choice.replacement
             } else {
                 &group.rows
             };
-            let Some(rows) = rows else {
-                continue;
-            };
+            let Some(rows) = rows else { continue };
             if let Some(ids) = &choice.surfaces {
-                slices.extend(
+                groups.extend(
                     ids.iter()
                         .flat_map(|&id| rows.surface(id))
-                        .filter(|r| !r.is_empty()),
+                        .map(Group::Segment),
                 );
             } else {
-                slices.extend(rows.slices());
+                groups.push(Group::Material(rows));
             }
         }
-        slices
+        groups
     }
 
-    pub(super) fn operands<'p>(
+    pub(super) fn groups<'p>(
         &'p self,
-        selected: Option<&'p [&'p [Access]]>,
-    ) -> impl Iterator<Item = &'p Access> + Clone {
+        selected: Option<&'p [Group<'p>]>,
+    ) -> impl Iterator<Item = Group<'p>> + Clone {
         let full = if selected.is_none() {
             self.materials.as_slice()
         } else {
@@ -228,9 +227,16 @@ impl AliasPoint {
         };
         full.iter()
             .filter_map(|m| m.rows.as_ref())
-            .flat_map(|rows| rows.all())
-            .chain(selected.unwrap_or_default().iter().flat_map(|r| r.iter()))
-            .chain(self.images.iter().flat_map(|s| s.accesses()))
+            .map(Group::Material)
+            .chain(selected.unwrap_or_default().iter().copied())
+            .chain(self.images.iter().map(Group::Segment))
+    }
+
+    pub(super) fn operands<'p>(
+        &'p self,
+        selected: Option<&'p [Group<'p>]>,
+    ) -> impl Iterator<Item = &'p Access> + Clone {
+        self.groups(selected).flat_map(Group::all)
     }
 }
 
@@ -321,7 +327,7 @@ impl Cut<'_> {
     pub(super) fn select(
         &self,
         point: &AliasPoint,
-        raw: &nvn::PhysicalAccesses,
+        raw: &[nvn::PhysicalAccess],
         loan: &mut WordLoan<'_>,
         stats: &mut Stats,
         audit: bool,

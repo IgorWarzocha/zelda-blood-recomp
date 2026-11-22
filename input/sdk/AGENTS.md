@@ -1,0 +1,1 @@
+- CPU operand descriptions share the execution layout/handle-shape owners. They are pre-owner visibility requests only, never retained permissions or replacement reads. Preserve original operation mutation and error order; the host admits reads, describes reached writes under a short state loan, drops all owners before publication, and executes the operation exactly once.

@@ -5,8 +5,8 @@ use memory::AddressSpace;
 
 #[derive(Default)]
 pub(super) struct State {
-    mouse: bool,
-    keyboard: bool,
+    pub(super) mouse: bool,
+    pub(super) keyboard: bool,
     touch_sampling: i64,
     vibration: feedback::Vibration,
     sensors: sensors::Sensors,

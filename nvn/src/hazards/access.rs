@@ -39,17 +39,64 @@ pub(crate) struct Uses(HashMap<vk::Buffer, (Arc<Buffer>, Vec<(u64, u64, Scope)>)
 impl Uses {
     pub(crate) fn add(&mut self, span: &Span, scope: Scope) {
         if span.len != 0 {
-            self.0
+            let ranges = &mut self
+                .0
                 .entry(span.buffer.handle)
                 .or_insert_with(|| (span.buffer.clone(), Vec::new()))
-                .1
-                .push((span.offset, span.offset + span.len, scope));
+                .1;
+            let end = span.offset + span.len;
+            if let Some((a, b, old)) = ranges.last_mut()
+                && *old == scope
+                && span.offset <= *b
+                && *a <= end
+            {
+                *a = (*a).min(span.offset);
+                *b = (*b).max(end);
+            } else {
+                ranges.push((span.offset, end, scope));
+            }
         }
     }
 
     pub(crate) fn finish(self) -> Vec<Use> {
         let mut result = Vec::<Use>::new();
-        for (_, (buffer, ranges)) in self.0 {
+        for (_, (buffer, mut ranges)) in self.0 {
+            // Original immutable metadata commonly contributes one scope to an
+            // allocation. Preserve its exact union without reconstructing two
+            // edges per range and 128 per-bit reference counts on every use.
+            if let Some(&(_, _, scope)) = ranges.first()
+                && ranges.iter().all(|range| range.2 == scope)
+            {
+                if scope.stages.is_empty() {
+                    continue;
+                }
+                ranges.sort_unstable_by_key(|&(start, _, _)| start);
+                let (mut start, mut end, _) = ranges[0];
+                for &(next, next_end, _) in &ranges[1..] {
+                    if next <= end {
+                        end = end.max(next_end);
+                    } else {
+                        result.push(Use {
+                            span: Span {
+                                buffer: buffer.clone(),
+                                offset: start,
+                                len: end - start,
+                            },
+                            scope,
+                        });
+                        (start, end) = (next, next_end);
+                    }
+                }
+                result.push(Use {
+                    span: Span {
+                        buffer,
+                        offset: start,
+                        len: end - start,
+                    },
+                    scope,
+                });
+                continue;
+            }
             let mut edges = Vec::with_capacity(ranges.len() * 2);
             for (a, b, scope) in ranges {
                 edges.push((a, true, scope));

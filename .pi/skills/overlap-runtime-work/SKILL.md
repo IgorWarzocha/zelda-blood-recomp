@@ -5,6 +5,12 @@ description: "Use when independent runtime work is serialised by discovery, lock
 
 Distinguish known work blocked by ownership, unknown work awaiting discovery, completed work awaiting publication, and workers losing time to contention. For an apparent single-core limit, check per-thread CPU masks and sampled CPU time over the same workload interval. Separate physical affinity, process quotas, guest virtual cores and serial dependencies. More threads only help when useful independent jobs can reach them.
 
+Once a serial ownership boundary is established, change the related discovery,
+admission, execution and publication path together. Give parallel agents whole
+handoff scopes, integrate compatible changes and validate the combined useful
+throughput. Separate experiments are for design uncertainty or a real regression,
+not a prerequisite for each lock or queue edit.
+
 Split admission, execution and publication. Under the authoritative owner, return ready, pending on a named prerequisite, or accepted owned work. Retain the exact request, generation and resources. Release broad locks and scarce virtual cores during slow work, then revalidate mutable facts at publication.
 
 Accepted work finishes or cancels exactly once. Keep a completed service result while reacquiring execution rights. Never repeat its side effect merely to resume the guest.

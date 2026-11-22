@@ -199,6 +199,18 @@ impl Gen {
         handle: u32,
         word: u32,
     ) {
+        self.native_search_image_rows(directory, Some(binding), first, end, handle, word);
+    }
+
+    pub(super) fn native_search_image_rows(
+        &mut self,
+        directory: u32,
+        binding: Option<u32>,
+        first: u32,
+        end: u32,
+        handle: u32,
+        word: u32,
+    ) {
         let n = self.native.as_ref().unwrap();
         let (lo, hi, result, ty) = (n.lo, n.hi, n.cb_result, n.uint64);
         self.module.store(lo, first);
@@ -232,7 +244,13 @@ impl Gen {
         self.module.selection_merge(checked);
         self.module.branch_cond(equal, found, search);
         self.module.label_id(found);
-        let element = self.native_selected_image_word(address, binding, word);
+        let element = if let Some(binding) = binding {
+            self.native_selected_image_word(address, binding, word)
+        } else {
+            let offset = self.native_u64(u64::from(word) * 4);
+            let at = self.native_add(address, offset);
+            self.native_metadata32(at)
+        };
         self.module.store(result, element);
         self.module.store(lo, high);
         self.module.branch(checked);

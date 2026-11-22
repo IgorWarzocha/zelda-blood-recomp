@@ -3,10 +3,12 @@ use super::{pool::Pool, *};
 use std::{collections::BTreeMap, sync::Arc};
 mod book;
 mod cache;
+mod pages;
 mod receipt;
 mod texture;
 pub(in crate::graphics) use cache::{Cached, Scope};
 pub(super) use cache::{Generation, Stamp as GenerationStamp};
+pub(in crate::graphics) use pages::{TexturePage, TexturePageKey, TexturePageSource};
 pub(in crate::graphics) use receipt::{DescriptorIdentity, DescriptorStamp, DescriptorWitness};
 pub(in crate::graphics) use texture::DescriptorTexture;
 
@@ -247,16 +249,6 @@ impl ReadOwners {
                     },
                 )
             })
-    }
-
-    /// Registered physical slots map to unique ascending logical descriptor IDs.
-    pub(in crate::graphics) fn texture_descriptors(
-        &self,
-        pool: &DescriptorPool,
-    ) -> Vec<(u32, DescriptorTexture)> {
-        self.registered_slots(pool)
-            .filter_map(|(i, slot)| DescriptorTexture::from_slot(slot).map(|texture| (i, texture)))
-            .collect()
     }
 
     pub(in crate::graphics) fn sampler_descriptors(

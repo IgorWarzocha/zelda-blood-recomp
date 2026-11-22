@@ -17,7 +17,7 @@ pub(super) fn writable(addr: u64, size: u64) -> Result<()> {
     .map_err(fault)
 }
 
-pub(super) fn read(addr: u64, size: usize) -> Result<Vec<u8>> {
+pub(super) fn read(cpu: &mut cpu::Cpu, addr: u64, size: usize) -> Result<Vec<u8>> {
     if size > 256 * 1024 * 1024 {
         return Err(fault(memory::Error::Host {
             what: "filesystem write staging exceeds 256 MiB limit",
@@ -25,6 +25,7 @@ pub(super) fn read(addr: u64, size: usize) -> Result<Vec<u8>> {
             size: size as u64,
         }));
     }
+    crate::graphics::admit_cpu_ranges(cpu, &[(addr, size as u64)])?;
     active::with_space(|space| {
         if !space.readable(GuestAddr::new(addr), size as u64) {
             return Err(memory::Error::Unreadable {
@@ -47,11 +48,14 @@ pub(super) fn read(addr: u64, size: usize) -> Result<Vec<u8>> {
     .map_err(fault)
 }
 
-pub(super) fn write(addr: u64, bytes: &[u8]) -> Result<()> {
+pub(super) fn write(cpu: &mut cpu::Cpu, addr: u64, bytes: &[u8]) -> Result<()> {
+    // Admit only this actual store, after the filesystem owner has been dropped.
+    // Validation-only capacities must not publish bytes that a short read omits.
+    crate::graphics::admit_cpu_write_ranges(cpu, &[(addr, bytes.len() as u64)])?;
     active::with_space(|space| space.write(GuestAddr::new(addr), bytes)).map_err(fault)
 }
 
-pub(super) fn string(addr: u64) -> Result<String> {
+pub(super) fn string(cpu: &mut cpu::Cpu, addr: u64) -> Result<String> {
     // Guest filesystem paths are read repeatedly during scene loading. Fetch
     // readable runs instead of allocating and locking the address space for
     // each byte. Never probe across a guest page or the path-length boundary.
@@ -65,7 +69,11 @@ pub(super) fn string(addr: u64) -> Result<String> {
         let page_left = (memory::PAGE_SIZE - (at & (memory::PAGE_SIZE - 1))) as usize;
         let want = chunk.len().min(page_left).min(fs::host::PATH_CAP - offset);
         let bulk = active::with_space(|space| {
-            if !space.readable(GuestAddr::new(at), want as u64) {
+            if !space.readable(GuestAddr::new(at), want as u64)
+                || space
+                    .cpu_guard()
+                    .is_some_and(|guard| guard.overlaps(at, want as u64))
+            {
                 return Ok(false);
             }
             space.read(GuestAddr::new(at), &mut chunk[..want])?;
@@ -81,12 +89,13 @@ pub(super) fn string(addr: u64) -> Result<String> {
             bytes.extend_from_slice(&chunk[..want]);
         } else {
             // The readable prefix may still end in NUL before a protection
-            // boundary. Retain exact first-fault and terminator precedence.
+            // boundary. A guarded chunk uses the same reached-byte path: never
+            // publish an unseen suffix beyond NUL. Retain first-fault precedence.
             for index in 0..want {
                 let current = at
                     .checked_add(index as u64)
                     .ok_or(Error::Guest(fs::FsResult::INVALID_PATH))?;
-                let byte = read(current, 1)?[0];
+                let byte = read(cpu, current, 1)?[0];
                 if byte == 0 {
                     return String::from_utf8(bytes)
                         .map_err(|_| Error::Guest(fs::FsResult::INVALID_PATH));
@@ -99,8 +108,8 @@ pub(super) fn string(addr: u64) -> Result<String> {
     Err(Error::Guest(fs::FsResult::INVALID_PATH))
 }
 
-pub(super) fn uid(addr: u64) -> Result<fs::AccountUid> {
-    let bytes = read(addr, 16)?;
+pub(super) fn uid(cpu: &mut cpu::Cpu, addr: u64) -> Result<fs::AccountUid> {
+    let bytes = read(cpu, addr, 16)?;
     Ok(fs::AccountUid {
         low: u64::from_le_bytes(bytes[..8].try_into().unwrap()),
         high: u64::from_le_bytes(bytes[8..].try_into().unwrap()),

@@ -22,3 +22,5 @@
   operand and COW declines retain their original no-effects fallback. Classify
   those causes at the existing checks with plain counters, not extra clocks or
   atomic increments; publish their aggregates only after host FP is restored.
+
+- Nonfaulting SDK CPU pointer reads and partial writes admit their bounded operands before taking recorder/device owners. Mapped invalidation retains GPU authority; actual CPU consumers use the same original page-publication engine. Keep the CPU-argument schema aligned with new ABI readers/writers, including views, array elements and shader control/code. Never repair a guarded read by replaying an SDK operation after it has mutated state. Register-only recorder acceleration needs no CPU publication.

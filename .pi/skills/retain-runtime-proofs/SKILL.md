@@ -10,6 +10,12 @@ consumers should use that result without rehashing bytes, rebuilding dependency
 graphs or rescanning metadata. A repeated check needs a named dependency that
 could have changed and a reason the existing owner or generation cannot detect it.
 
+Apply this to the complete chain of compatible consumers once a repeated-work
+class is established. Retain the source product, its derived metadata and its
+physical-use recipe together where their lifetimes match; remove superseded
+rebuilds throughout that chain in one coherent batch. A profile need not sample
+every equivalent call site before the ownership proof can be applied.
+
 Use the existing ownership contract. Identify a new fact's exact object
 incarnation, range and invalidating transitions only when adding a new validity
 domain. Keep immutable identity, mutation history, current permission, CPU

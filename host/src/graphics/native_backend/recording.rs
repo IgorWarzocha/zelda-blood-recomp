@@ -1,5 +1,5 @@
 //! Lookup retains an exact recorder; unrelated SDK buffers never share its lock.
-use super::{Call, Deferred, Owners, guest_commands, with_owner_marked};
+use super::{Call, Deferred, Owners, cpu_inputs, guest_commands, with_owner_marked};
 use crate::fault::BootFault;
 use std::sync::Mutex;
 
@@ -9,6 +9,7 @@ pub(super) fn invoke(
     name: &str,
     can_retry: bool,
 ) -> Result<Option<Deferred>, BootFault> {
+    cpu_inputs::prepare_recorder(cpu, name)?;
     if name == "nvnDeviceFinalizeCommandHandle" {
         let handle = cpu.x[1];
         let retired = with_owner_marked(

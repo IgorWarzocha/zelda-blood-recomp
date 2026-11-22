@@ -8,7 +8,7 @@ use super::video_output::Output;
 pub(super) extern "C" fn initialize(cpu: *mut cpu::Cpu) {
     run(cpu, |cpu| {
         let pool = cpu.x[0];
-        let preference = read(cpu.x[3], 12)?;
+        let preference = read(cpu.x[3], 12, cpu)?;
         let width = u16::from_le_bytes(preference[8..10].try_into().unwrap())
             .checked_add(1)
             .ok_or_else(|| fault("codec: pool width overflows"))?;
@@ -19,11 +19,13 @@ pub(super) extern "C" fn initialize(cpu: *mut cpu::Cpu) {
             pool.checked_add(0x20)
                 .ok_or_else(|| fault("codec pool address wraps"))?,
             &width.to_le_bytes(),
+            cpu,
         )?;
         write(
             pool.checked_add(0x22)
                 .ok_or_else(|| fault("codec pool address wraps"))?,
             &height.to_le_bytes(),
+            cpu,
         )?;
         state(|state| {
             state.pools.insert(pool);
@@ -34,7 +36,7 @@ pub(super) extern "C" fn initialize(cpu: *mut cpu::Cpu) {
 
 pub(super) extern "C" fn initialize_nomode(cpu: *mut cpu::Cpu) {
     run(cpu, |cpu| {
-        write(cpu.x[0], &[0; 24])?;
+        write(cpu.x[0], &[0; 24], cpu)?;
         state(|state| {
             state.pools.insert(cpu.x[0]);
             Ok(0)
@@ -62,8 +64,8 @@ pub(super) extern "C" fn finalize(cpu: *mut cpu::Cpu) {
 pub(super) extern "C" fn calculate(cpu: *mut cpu::Cpu) {
     run(cpu, |cpu| {
         // Compressed work and image storage live in the owned host decoder.
-        write(cpu.x[0], &0x1000u64.to_le_bytes())?;
-        write(cpu.x[1], &0x1000u64.to_le_bytes())?;
+        write(cpu.x[0], &0x1000u64.to_le_bytes(), cpu)?;
+        write(cpu.x[1], &0x1000u64.to_le_bytes(), cpu)?;
         Ok(0)
     });
 }
@@ -93,14 +95,15 @@ pub(super) extern "C" fn properties(cpu: *mut cpu::Cpu) {
                 write(
                     cpu.x[index],
                     &if index & 1 == 0 { width } else { height }.to_le_bytes(),
+                    cpu,
                 )?;
             }
         }
         if cpu.x[4] != 0 {
-            write(cpu.x[4], &pts.to_le_bytes())?;
+            write(cpu.x[4], &pts.to_le_bytes(), cpu)?;
         }
         if cpu.x[5] != 0 {
-            write(cpu.x[5], &[u8::from(end)])?;
+            write(cpu.x[5], &[u8::from(end)], cpu)?;
         }
         Ok(0)
     });
@@ -150,7 +153,7 @@ pub(super) extern "C" fn read_nv12(cpu: *mut cpu::Cpu) {
             }))
         })?;
         match output {
-            Some(output) => output.copy(&a),
+            Some(output) => output.copy(&a, cpu),
             None => Ok(u64::from(NOT_READY)),
         }
     });

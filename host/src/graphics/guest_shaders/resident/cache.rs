@@ -26,6 +26,7 @@ pub(in crate::graphics::guest_shaders) struct NativeRows {
     classified: AtomicU64,
     lent: AtomicU64,
     expanded: AtomicU64,
+    complete: [AtomicU64; 6],
 }
 
 impl NativeRows {
@@ -37,6 +38,21 @@ impl NativeRows {
     }
     pub fn expanded(&self, rows: usize) {
         self.expanded.fetch_add(rows as u64, Ordering::Relaxed);
+    }
+    pub fn complete_page(&self, rows: usize) {
+        self.complete[0].fetch_add(1, Ordering::Relaxed);
+        self.complete[1].fetch_add(rows as u64, Ordering::Relaxed);
+    }
+    pub fn complete_build(&self, rows: usize) {
+        self.complete[2].fetch_add(1, Ordering::Relaxed);
+        self.complete[3].fetch_add(rows as u64, Ordering::Relaxed);
+    }
+    pub fn complete_lend(&self, rows: usize) {
+        self.complete[4].fetch_add(1, Ordering::Relaxed);
+        self.complete[5].fetch_add(rows as u64, Ordering::Relaxed);
+    }
+    pub fn complete_totals(&self) -> [u64; 6] {
+        std::array::from_fn(|i| self.complete[i].load(Ordering::Relaxed))
     }
     pub fn totals(&self) -> (u64, u64, u64) {
         (

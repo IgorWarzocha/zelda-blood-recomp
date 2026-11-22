@@ -11,8 +11,8 @@ mod material;
 pub(crate) use heap::{HeapPlan, HeapPlans, image_heap_descriptors};
 pub use material::DescriptorMaterial;
 pub use material::{
-    MaterialBinding, SampledArrayOwner, SampledGroup, SampledImage, SampledRow, SampledRows,
-    SamplerArray, SamplerGroup,
+    MaterialBinding, SampledArray, SampledArrayOwner, SampledBinding, SampledGroup, SampledImage,
+    SampledPage, SampledRow, SampledRows, SamplerArray, SamplerGroup,
 };
 
 #[derive(Clone)]

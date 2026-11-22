@@ -56,6 +56,23 @@ impl HeapPlan {
                     original: Some(d),
                 });
             }
+            for group in material.sampled_arrays() {
+                let b = schema
+                    .get(&group.binding())
+                    .ok_or(Error::Invalid("heap sampled array has absent binding"))?;
+                let count = u32::try_from(group.count())
+                    .map_err(|_| Error::Invalid("sampled array count overflow"))?;
+                if b.kind != vk::DescriptorType::SAMPLED_IMAGE
+                    || count > capacities[&group.binding()]
+                {
+                    return Err(Error::Invalid(
+                        "sampled array does not match live heap schema",
+                    ));
+                }
+                let array = group.heap(ctx)?;
+                occupy(&mut occupied, group.binding(), count, count, supplier)?;
+                original_groups.push((group.binding(), array));
+            }
             for group in material.sampler_groups() {
                 let b = schema
                     .get(&group.binding())

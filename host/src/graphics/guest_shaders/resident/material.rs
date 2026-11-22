@@ -3,6 +3,7 @@ use super::super::descriptors::{Descriptors, Directories};
 use super::*;
 use std::sync::{Mutex, OnceLock};
 mod charge;
+mod complete_sampled;
 mod executable;
 mod footprint;
 mod shared_sampled;
@@ -26,6 +27,7 @@ pub(super) struct Native {
 
 struct Lookup {
     resident: Option<PhysicalSlice>,
+    rows: Vec<PhysicalSlice>,
     template: Vec<u8>,
     guards: Vec<(u64, u64)>,
 }
@@ -69,9 +71,23 @@ impl Material {
                 if catalogue.is_some_and(|rows| rows.admitted_inputs.get().is_some()) {
                     continue;
                 }
-                for (view, _) in group.elements.values() {
-                    if let CheckedView::Image(image) = view {
-                        image.admit_preparation(device)?;
+                if let Some(rows) = catalogue {
+                    for page in &rows.entries.pages {
+                        if page.admitted_inputs.get().is_some() {
+                            continue;
+                        }
+                        for (_, (view, _)) in &page.entries {
+                            if let CheckedView::Image(image) = view {
+                                image.admit_preparation(device)?;
+                            }
+                        }
+                        let _ = page.admitted_inputs.set(());
+                    }
+                } else {
+                    for (view, _) in group.elements.values() {
+                        if let CheckedView::Image(image) = view {
+                            image.admit_preparation(device)?;
+                        }
                     }
                 }
                 if let Some(rows) = catalogue {
@@ -105,8 +121,10 @@ impl Material {
             let (headers, map) = self.descriptors.directory_map(runtime)?;
             let mut guards = Vec::new();
             let mut first = headers;
+            let mut segmented = runtime;
             for group in &self.descriptors.images {
                 if group.null {
+                    segmented = false;
                     for (i, (view, _)) in group.elements.values().enumerate() {
                         if let CheckedView::NullSlot(at) = view {
                             guards.push((*at, ((first + i) * 16 + 8) as u64));
@@ -116,15 +134,27 @@ impl Material {
                 first += group.elements.len();
             }
             let lookup = if guards.is_empty() {
-                let resident = directories.lock().map_err(fault)?.upload(map, device)?;
+                let mut directories = directories.lock().map_err(fault)?;
+                let split = if segmented {
+                    directories.upload_segmented(&map, device)?
+                } else {
+                    None
+                };
+                let (resident, rows) = if let Some((header, rows)) = split {
+                    (Some(header), rows)
+                } else {
+                    (directories.upload(map, device)?, Vec::new())
+                };
                 Lookup {
                     resident,
+                    rows,
                     template: Vec::new(),
                     guards,
                 }
             } else {
                 Lookup {
                     resident: None,
+                    rows: Vec::new(),
                     template: map.bytes(),
                     guards,
                 }
@@ -151,6 +181,12 @@ impl Material {
             }
             slice
         };
+        // Row buffers are ordinary immutable physical reads with their original
+        // upload receipts. The header contains addresses, never ownership.
+        uses.extend(lookup.rows.iter().cloned().map(|range| PhysicalUse {
+            range,
+            write: false,
+        }));
         let entry = (slice.address(), (slice.size() / 16) as u32);
         uses.push(PhysicalUse {
             range: slice,
@@ -177,6 +213,7 @@ impl Material {
         }
         let mut descriptors = Vec::new();
         let mut groups = Vec::new();
+        let mut arrays = Vec::new();
         let mut first = 0;
         for (index, group) in self.descriptors.images.iter().enumerate() {
             let spec = &group.declaration;
@@ -197,6 +234,15 @@ impl Material {
                 )?
             {
                 groups.push(shared);
+                first += group.elements.len();
+                continue;
+            }
+            if defer
+                && deferred.is_none()
+                && let Some(array) =
+                    complete_sampled::lend(group, first, &cache.native_rows, device)?
+            {
+                arrays.push(array);
                 first += group.elements.len();
                 continue;
             }
@@ -249,14 +295,19 @@ impl Material {
                     .map_err(fault)?,
             );
         }
-        let installed = if descriptors.is_empty() && groups.is_empty() && samplers.is_empty() {
+        let installed = if descriptors.is_empty()
+            && groups.is_empty()
+            && samplers.is_empty()
+            && arrays.is_empty()
+        {
             Native {
                 materials: Arc::default(),
                 selector: None,
             }
         } else {
-            let material = DescriptorMaterial::with_binding_arrays(descriptors, groups, samplers)
-                .map_err(fault)?;
+            let material =
+                DescriptorMaterial::with_complete_arrays(descriptors, groups, samplers, arrays)
+                    .map_err(fault)?;
             let selector = self
                 .qualify
                 .as_ref()

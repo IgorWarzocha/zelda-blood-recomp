@@ -21,6 +21,13 @@ impl DescriptorMaterial {
                 && other.0.ordered.is_none()
                 && self.0.sparse == other.0.sparse
                 && self.0.ordinals == other.0.ordinals
+                && self.0.arrays.len() == other.0.arrays.len()
+                && self
+                    .0
+                    .arrays
+                    .iter()
+                    .zip(other.0.arrays.iter())
+                    .all(|(a, b)| a.same(b))
                 && self.0.samplers.len() == other.0.samplers.len()
                 && self
                     .0

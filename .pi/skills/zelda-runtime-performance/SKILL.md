@@ -8,8 +8,34 @@ which producers, dependencies and repeated work distinguish a slow display.
 Use `tools/AGENTS.md` for execution and capture boundaries. Load an applicable
 machine-routing skill before offloading builds or accessing another machine.
 
+## Work towards the forest target
+
+Until a usable, recognisable forest sustains 60 FPS, treat the implementation
+as disposable. Keep demonstrated work removal and architecture improvements
+through flat or slightly slower individual runs, including 3.5 to 3.4 FPS.
+Immediate FPS improvement is not required to retain each useful change.
+Measure accumulated results and report removed work separately from achieved
+FPS. Preserve real execution, faults and completion; record local visual defects
+and keep progressing. Reverse or redesign an invalid saving, unusable output
+or persistent obstruction. Do not preserve an obstructive design merely because
+its current low-FPS benchmark is marginally better.
+
+## Work at subsystem scope
+
+Use the existing real captures to choose broad architecture passes across
+preparation, GPU residency, submission and generated code. Delegate complete
+ownership paths and implement related waste removal in parallel. Source and
+ownership evidence can justify a class-wide change without a separate hotspot
+or benchmark for each member. Integrate compatible passes, then use one matched
+forest run to validate the assembled result. Split a run only to resolve a
+material design uncertainty or isolate an observed regression. Keep the combined
+result distinct from individual patch attribution.
+
 ## Find the actual cost
 
+- Keep capture-only census and reporting costs separate from the normal runtime.
+  In particular, material-footprint census under `nvn_stage_preparation` tracing
+  is probe overhead, not evidence of normal-game frame cost.
 - Use official `perf` CPU samples before attributing high process CPU to native
   guest execution. Attribute each thread by its actual role and direct instruction
   owner. Numeric guest-N threads, guest-page-mate publication workers and
@@ -38,7 +64,9 @@ machine-routing skill before offloading builds or accessing another machine.
   overlap and lost-event counts before joining tickets to stacks. Parent tool
   round trips and manually relayed paths previously missed the entire window.
 - If a driver or libc leaf hides its caller, resolve the direct IP against the
-  captured loaded ELF identity before choosing an optimisation. Check exported
+  captured loaded ELF identity before attributing that cost to a particular
+  owner. Unresolved attribution does not block independently justified changes
+  to the established architecture or waste class. Check exported
   callchains and the installed perf unwinder support before collecting again.
   Preserve decoder failures such as overlapping-module errors with the capture;
   empty chains do not prove stack truncation, and a resolved leaf does not prove
@@ -170,9 +198,16 @@ when its mechanism is resolved. Keep run numbers and raw receipts with captures.
   dynamic handling. Join the resulting native rates to issued draws and actual
   palette occupancy before attributing pixel savings. Declared alternatives
   alone cannot establish dynamic output or executed shading density. Read
-  graphics/memory clocks and power during the same display
-  interval. Aggregate activity and program envelopes do not establish shader
-  occupancy or the cost of one helper inside a mixed program.
+  graphics/memory clocks and power during the same display interval. Keep
+  raw memory-state, hwmon and firmware current/average clock fields distinct.
+  For an authorised bounded stock-policy comparison, retain the original mode,
+  cap and workload profile, restore them, and state every clock/gating domain
+  changed. Give each mode its own native query budget and join completed display
+  intervals, exact programme signatures, engine-counter deltas and submission
+  gaps. Faster device envelopes can leave command supply late; use that result
+  to choose the producer/consumer handoff to remove. Aggregate activity and
+  program envelopes do not establish shader occupancy or the cost of one helper
+  inside a mixed program.
 - **Attachment and query execution.** Canonical image effects now retain a
   whole-rendering-scope STORE/NONE policy. An unwritten aspect keeps LOAD and its
   real attachment reads; a later writer ends that scope before it executes.

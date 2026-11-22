@@ -18,28 +18,7 @@ impl Sensors {
     ) -> Result<u64, Error> {
         match op {
             Operation::SensorHandles => {
-                let style = a[3] as u32;
-                let (base, count) = if style & 1 != 0 {
-                    (0x20003, 1)
-                } else if style & 2 != 0 {
-                    (0x20004, 1)
-                } else if style & 4 != 0 {
-                    (5, 2)
-                } else if style & 8 != 0 {
-                    (6, 1)
-                } else if style & 0x10 != 0 {
-                    (0x10007, 1)
-                } else if style & 0x20 != 0 {
-                    (0x20003, 1)
-                } else if style & 0xe80 != 0 {
-                    (0, 0)
-                } else if style & 0x100 != 0 {
-                    (0x20004, 1)
-                } else if style & 0x60000040 == 0x40 {
-                    (0x20003, 1)
-                } else {
-                    (0, 0)
-                };
+                let (base, count) = handle_shape(a[3] as u32);
                 return wire::handles(memory, a[0], a[1] as i32, a[2], base, count);
             }
             Operation::SensorStart => {
@@ -159,4 +138,28 @@ fn encode(sample: &MotionState) -> [u8; 96] {
     bytes[88..92].copy_from_slice(&sample.attributes.to_le_bytes());
     bytes[92..96].copy_from_slice(&sample.reserved.to_le_bytes());
     bytes
+}
+
+pub(super) fn handle_shape(style: u32) -> (u32, u32) {
+    if style & 1 != 0 {
+        (0x20003, 1)
+    } else if style & 2 != 0 {
+        (0x20004, 1)
+    } else if style & 4 != 0 {
+        (5, 2)
+    } else if style & 8 != 0 {
+        (6, 1)
+    } else if style & 0x10 != 0 {
+        (0x10007, 1)
+    } else if style & 0x20 != 0 {
+        (0x20003, 1)
+    } else if style & 0xe80 != 0 {
+        (0, 0)
+    } else if style & 0x100 != 0 {
+        (0x20004, 1)
+    } else if style & 0x60000040 == 0x40 {
+        (0x20003, 1)
+    } else {
+        (0, 0)
+    }
 }

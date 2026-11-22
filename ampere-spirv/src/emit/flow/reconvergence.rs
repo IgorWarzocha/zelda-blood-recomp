@@ -82,10 +82,11 @@ fn confined_body(
     start: usize,
     outer: Token,
     allow_nested: bool,
-) -> Option<Island> {
+) -> Option<(Island, bool)> {
     let mut split = None;
     let mut nested = Vec::<Token>::new();
     let mut local_order = true;
+    let mut private_dispatch = true;
     let mut complex = false;
     let mut straight = true;
     for at in start + 1..outer.sync {
@@ -94,6 +95,7 @@ fn confined_body(
         if barrier(inst, word) || (split.is_some() && collective(inst)) {
             return None;
         }
+        private_dispatch &= !collective(inst) && !observes_lane_order(inst, word);
         match *inst {
             Inst::Branch { target, guard } if word.opcode() == 0x947 && word.bits(32, 2) <= 1 => {
                 if let Some(split) = split {
@@ -146,13 +148,16 @@ fn confined_body(
     if complex && (!allow_nested || !local_order || !nested.is_empty()) {
         return None;
     }
-    Some(Island {
-        end: outer.sync + 1,
-        body: IslandBody::Guarded {
-            split: split?,
-            straight,
+    Some((
+        Island {
+            end: outer.sync + 1,
+            body: IslandBody::Guarded {
+                split: split?,
+                straight,
+            },
         },
-    })
+        complex && private_dispatch,
+    ))
 }
 
 fn reaches_collective(
@@ -183,6 +188,7 @@ pub(in crate::emit) fn prove(
     instructions: &[Inst],
     constant_targets: Option<&ConstantTargets>,
     compute: bool,
+    private_dispatch: bool,
 ) -> BTreeMap<usize, Island> {
     let mut incoming = BTreeMap::<usize, Vec<usize>>::new();
     for (from, inst) in instructions.iter().enumerate() {
@@ -211,7 +217,9 @@ pub(in crate::emit) fn prove(
         {
             continue;
         }
-        let Some(mut island) = confined_body(words, instructions, start, outer, compute) else {
+        let Some((mut island, private_body)) =
+            confined_body(words, instructions, start, outer, compute)
+        else {
             continue;
         };
         // A closed straight arm has no internal PC to dispatch. Its explicit
@@ -221,6 +229,16 @@ pub(in crate::emit) fn prove(
         };
         *straight &= compute;
         if *straight || reaches_collective(instructions, &islands, end) {
+            islands.insert(start, island);
+        } else if compute && private_body && private_dispatch {
+            // A private cyclic or nested body already proves one entry, one exact
+            // outer BSYNC exit and no observable lane ordering, including the
+            // prefix before its first split. Its original
+            // PC cases can stay local even without a following collective.
+            // Do not strand the surrounding source in that same large switch.
+            // Closed also requires the completed shared-barrier plan to keep
+            // this interval free of injected convergence-sensitive operations.
+            island.body = IslandBody::Closed;
             islands.insert(start, island);
         }
     }

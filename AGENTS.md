@@ -42,6 +42,11 @@ correctness and benchmark wins are not game acceptance.
   software emulation and CPU fallbacks rather than inheriting a reference emulator's
   historical ceiling. Trace the relevant working C or upstream boundary briefly,
   then implement and run; avoid exhaustive audits and isolated address patches.
+- Treat low graphics or memory clocks and power as signals to trace useful work
+  supply, residency and dependencies. A bounded clock-policy experiment can
+  quantify device service sensitivity; use the result to remove the handoffs
+  and host work that leave the hardware waiting. Measure actual completions and
+  useful device work, keeping current, averaged, core and memory readings distinct.
 - Trust already validated resources for the lifetime and scope established by
   their owners. Make cached reuse the default. Validate new or changed inputs at
   the boundary that admits them, then carry the owner, stable identity and result
@@ -52,11 +57,25 @@ correctness and benchmark wins are not game acceptance.
   and a reason the existing owner or generation cannot detect it. Remove the
   repeated work at its source rather than adding faster hashes or another cache.
   Combine AOT, JIT and background preparation to keep compilation off gameplay.
-- Carry diagnosis through to implementation and validation when the evidence
-  supports a safe change. Challenge existing structure while working in it:
-  remove redundant work, amortise necessary checks, and fix adjacent defects
-  without waiting for separate assignments. Coordinate active ownership and
-  finish coherent in-scope improvements without starting an unrelated audit.
+- Until the forest sustains 60 FPS with a usable, recognisable rendered scene,
+  treat the existing implementation as disposable. Keep general changes that
+  demonstrably remove work, transfers, repeated qualification or architectural
+  constraints even when an individual run is flat or slightly slower, such as
+  3.5 to 3.4 FPS. Immediate FPS gain is not an admission test for each change.
+  Count removed work as architectural progress and report achieved FPS separately.
+  Replace obstructive designs freely; preserve real guest work, completion and
+  faults rather than defending the current code. Record local visual defects
+  while continuing. Reverse or redesign for an invalid saving, unusable output,
+  or a persistent failure that blocks progress; a small local FPS decline alone
+  is insufficient. Judge the accumulating architecture against the final target.
+- Default to broad, coherent subsystem passes for performance work. Use captures
+  to choose the architecture and waste class, then remove related replay, copies,
+  redundant checks, fallback and serial handoffs across its owners together.
+  Source and ownership evidence can justify related changes without a separate
+  measured hotspot for every site. Give agents end-to-end ownership scopes and
+  implement compatible passes in parallel. Preserve semantics and named
+  invalidation boundaries; do not wait for one isolated tweak to be benchmarked
+  before continuing the same class of work. Finish the implementation batch.
 - Separate recording, submission, physical completion and CPU-visible results.
   Express dependencies through queue ordering, barriers and resource ownership,
   not global completion. Keep resources alive until actual completion. Preserve CPU
@@ -83,10 +102,12 @@ correctness and benchmark wins are not game acceptance.
   workloads and scoped builds. Validate bug fixes in the game; benchmark performance
   changes only when measurement informs a decision. Keep module benchmarks runnable
   as repo scripts. Coordinate short uncontended CPU/GPU windows directly with peers.
-- Commit coherent experiments separately; validate compatible changes together
-  in the game, not once per commit or counter. Reuse a suitable baseline.
-  Split a run out only when its result would change the implementation or
-  isolate a regression the combined run exposed.
+- Commit at coherent ownership, migration or rollback boundaries. Integrate
+  compatible subsystem passes and validate the assembled batch in the game,
+  reusing a suitable baseline. A commit, counter or individual edit does not
+  require its own benchmark. Split a run only to decide a material design
+  uncertainty or isolate a regression found in the combined result. Report
+  measured batch effects without inventing per-change speedup attribution.
 - Whole-game acceptance belongs to the integrating agent. While movie throughput
   remains below target, use short movie runs; do not routinely load the forest.
   Run forest gameplay when the change specifically needs it or for whole-game

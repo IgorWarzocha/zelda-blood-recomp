@@ -59,7 +59,8 @@ impl Resources {
 pub(in crate::graphics) use coherency::{PagePublication, Sample};
 pub(super) use descriptor::{
     Cached as DescriptorCached, DescriptorIdentity, DescriptorPool, DescriptorStamp,
-    DescriptorTexture, DescriptorWitness, Scope as DescriptorScope,
+    DescriptorTexture, DescriptorWitness, Scope as DescriptorScope, TexturePage, TexturePageKey,
+    TexturePageSource,
 };
 pub(in crate::graphics) use pool::BufferDirectory;
 pub(super) use pool::EventWord;

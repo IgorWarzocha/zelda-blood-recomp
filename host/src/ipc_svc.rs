@@ -64,30 +64,7 @@ fn transfer(regs: &mut Registers) -> Result<(), BootFault> {
 }
 
 fn connect(regs: &mut Registers) -> Result<(), BootFault> {
-    let addr = regs.x[1];
-    let name = active::with_space(|space| {
-        let mut name = Vec::new();
-        for offset in 0..ipc::PORT_NAME_LEN {
-            let at = addr
-                .checked_add(offset as u64)
-                .filter(|&at| at < ADDRESS_LIMIT)
-                .ok_or(memory::Error::Unreadable {
-                    addr,
-                    size: ipc::PORT_NAME_LEN as u64,
-                })?;
-            let mut byte = [0];
-            space.read(GuestAddr::new(at), &mut byte)?;
-            if byte[0] == 0 {
-                return Ok(name);
-            }
-            name.push(byte[0]);
-        }
-        Err(memory::Error::Unreadable {
-            addr,
-            size: ipc::PORT_NAME_LEN as u64,
-        })
-    })
-    .map_err(|detail| BootFault::Memory { detail })?;
+    let name = port_name(regs.pc, regs.x[1])?;
     let name = std::str::from_utf8(&name).map_err(|_| BootFault::Ipc {
         detail: ipc::Error::Malformed("port name is not UTF-8"),
     })?;
@@ -97,14 +74,45 @@ fn connect(regs: &mut Registers) -> Result<(), BootFault> {
     Ok(())
 }
 
+fn port_name(pc: u64, addr: u64) -> Result<Vec<u8>, BootFault> {
+    let invalid = || BootFault::Memory {
+        detail: memory::Error::Unreadable {
+            addr,
+            size: ipc::PORT_NAME_LEN as u64,
+        },
+    };
+    let mut name = Vec::new();
+    for offset in 0..ipc::PORT_NAME_LEN {
+        let at = addr
+            .checked_add(offset as u64)
+            .filter(|&at| at < ADDRESS_LIMIT)
+            .ok_or_else(invalid)?;
+        // Only reached bytes are observed. NUL before another page or an
+        // invalid suffix retains its original first-fault precedence.
+        crate::graphics::admit_svc_cpu_ranges(pc, &[(at, 1)], false)?;
+        let byte = active::with_space(|space| {
+            let mut byte = [0];
+            space.read(GuestAddr::new(at), &mut byte)?;
+            Ok(byte[0])
+        })
+        .map_err(|detail| BootFault::Memory { detail })?;
+        if byte == 0 {
+            return Ok(name);
+        }
+        name.push(byte);
+    }
+    Err(invalid())
+}
+
 fn send(regs: &mut Registers, addr: u64, handle: ipc::Handle) -> Result<(), BootFault> {
     let mut message = [0; ipc::IPC_MSG_BYTES];
-    active::with_space(|space| {
-        validate_writable(space, addr, message.len() as u64)?;
-        space.read(GuestAddr::new(addr), &mut message)
-    })
-    .map_err(|detail| BootFault::Memory { detail })?;
+    active::with_space(|space| validate_writable(space, addr, message.len() as u64))
+        .map_err(|detail| BootFault::Memory { detail })?;
+    crate::graphics::admit_svc_cpu_ranges(regs.pc, &[(addr, message.len() as u64)], false)?;
+    active::with_space(|space| space.read(GuestAddr::new(addr), &mut message))
+        .map_err(|detail| BootFault::Memory { detail })?;
     let result = send_sync(handle, &mut message, regs.pc)?;
+    crate::graphics::admit_svc_cpu_ranges(regs.pc, &[(addr, message.len() as u64)], true)?;
     active::with_space(|space| space.write(GuestAddr::new(addr), &message))
         .map_err(|detail| BootFault::Memory { detail })?;
     regs.x[0] = u64::from(result.0);

@@ -8,6 +8,7 @@ impl DescriptorMaterial {
             None,
             Vec::new(),
             Vec::new(),
+            Vec::new(),
             None,
         )
     }
@@ -24,11 +25,37 @@ impl DescriptorMaterial {
         groups: Vec<SampledGroup>,
         samplers: Vec<SamplerGroup>,
     ) -> Result<Self, Error> {
+        Self::with_complete_arrays(descriptors, groups, samplers, Vec::new())
+    }
+
+    pub fn with_complete_arrays(
+        descriptors: Vec<(usize, Descriptor)>,
+        groups: Vec<SampledGroup>,
+        samplers: Vec<SamplerGroup>,
+        arrays: Vec<SampledBinding>,
+    ) -> Result<Self, Error> {
         let count = groups
             .iter()
             .try_fold(descriptors.len(), |n, group| n.checked_add(group.count()))
             .and_then(|n| samplers.iter().try_fold(n, |n, g| n.checked_add(g.count())))
+            .and_then(|n| arrays.iter().try_fold(n, |n, g| n.checked_add(g.count())))
             .ok_or(Error::Invalid("sampled material count overflow"))?;
+        if arrays
+            .windows(2)
+            .any(|w| w[0].range().end > w[1].range().start)
+            || arrays.last().is_some_and(|a| a.range().end > count)
+            || arrays.iter().any(|array| {
+                let r = array.range();
+                groups
+                    .iter()
+                    .map(SampledGroup::range)
+                    .chain(samplers.iter().map(SamplerGroup::range))
+                    .any(|g| r.start < g.end && g.start < r.end)
+                    || descriptors.iter().any(|(i, _)| r.contains(i))
+            })
+        {
+            return Err(Error::Invalid("invalid complete sampled array placement"));
+        }
         if samplers
             .windows(2)
             .any(|w| w[0].range().end > w[1].range().start)
@@ -70,6 +97,7 @@ impl DescriptorMaterial {
             Some(ordinals.into_boxed_slice()),
             groups,
             samplers,
+            arrays,
             None,
         ))
     }
@@ -77,11 +105,12 @@ impl DescriptorMaterial {
     /// Replace concrete image operands while preserving original sampler arrays
     /// and the already-qualified ordinal interpretation.
     pub fn with_replaced_descriptors(&self, descriptors: Vec<Descriptor>) -> Result<Self, Error> {
-        if self
-            .0
-            .ordered
-            .as_ref()
-            .is_some_and(|ordered| !ordered.groups.is_empty())
+        if !self.0.arrays.is_empty()
+            || self
+                .0
+                .ordered
+                .as_ref()
+                .is_some_and(|ordered| !ordered.groups.is_empty())
             || descriptors.len() != self.0.descriptors.len()
             || descriptors
                 .iter()
@@ -98,6 +127,7 @@ impl DescriptorMaterial {
             self.0.ordinals.clone(),
             Vec::new(),
             self.0.samplers.to_vec(),
+            Vec::new(),
             None,
         ))
     }
@@ -108,6 +138,7 @@ impl DescriptorMaterial {
         ordinals: Option<Box<[usize]>>,
         groups: Vec<SampledGroup>,
         samplers: Vec<SamplerGroup>,
+        arrays: Vec<SampledBinding>,
         heap_arrays: Option<heap::Arrays>,
     ) -> Self {
         let heap_arrays = heap_arrays.unwrap_or_else(|| heap::collect(&groups));
@@ -170,7 +201,8 @@ impl DescriptorMaterial {
                 mandatory,
                 logical_count: descriptors.len()
                     + shared
-                    + samplers.iter().map(SamplerGroup::count).sum::<usize>(),
+                    + samplers.iter().map(SamplerGroup::count).sum::<usize>()
+                    + arrays.iter().map(SampledBinding::count).sum::<usize>(),
                 count: slots.len() + shared,
                 slots,
                 counts,
@@ -192,6 +224,7 @@ impl DescriptorMaterial {
         Self(Arc::new(Material {
             descriptors: descriptors.into_boxed_slice(),
             samplers: samplers.into_boxed_slice(),
+            arrays: arrays.into_boxed_slice(),
             heap_arrays,
             textures,
             surfaces: surfaces

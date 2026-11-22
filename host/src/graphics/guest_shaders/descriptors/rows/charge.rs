@@ -8,7 +8,7 @@ impl<V> CatalogueRows<V> {
     pub(in crate::graphics::guest_shaders) fn retained_bytes(&self) -> usize {
         size_of::<Self>()
             + ARC
-            + tree::<u32, (V, u32)>(self.entries.len())
+            + self.entries.pages.capacity() * size_of::<Arc<RowPage<V>>>()
             + std::mem::size_of_val(self.native_publication.as_ref())
             + ARC
     }

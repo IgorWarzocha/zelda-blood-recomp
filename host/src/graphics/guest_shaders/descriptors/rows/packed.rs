@@ -89,6 +89,22 @@ impl PackedRows {
         self.keys.len() * 16
     }
 
+    /// The resident layout qualifies binding once in its group header. Its
+    /// original scalar rows are shared across bindings and physical image views.
+    pub(in crate::graphics::guest_shaders::descriptors) fn resident_bytes(&self) -> Vec<u8> {
+        let mut bytes = Vec::with_capacity(self.len());
+        for (i, &guest_handle) in self.keys.iter().enumerate() {
+            let entry = n::ImageMapEntry {
+                guest_handle,
+                binding: 0,
+                element: i as u32,
+                sampler_policy: self.policies.as_ref().map_or(0, |p| p[i]),
+            };
+            bytes.extend(entry.words().into_iter().flat_map(u32::to_le_bytes));
+        }
+        bytes
+    }
+
     pub(in crate::graphics::guest_shaders::descriptors) fn bytes(&self, binding: u32) -> Arc<[u8]> {
         let mut values = self.values.lock().unwrap();
         let entry = values

@@ -3,6 +3,8 @@
 //! Registers carry the SVC ABI; memory stays in the shared guest map. No lock
 //! words, handle lists, or thread-local buffers are copied into kernel shadows.
 
+mod operands;
+
 use kernel::{Registers, SvcHandled, SvcOwner, SvcStep};
 
 use crate::active;
@@ -18,6 +20,7 @@ pub(crate) fn execute(cpu: *mut cpu::Cpu, pc: u64, imm: u32) -> Result<(), BootF
     let mut regs = Registers { x: [0; 31], pc };
     // SAFETY: the native callback exclusively owns this thread's register file.
     let cpu = unsafe { &mut *cpu };
+    operands::prepare(cpu, imm)?;
     regs.x.copy_from_slice(&cpu.x[..31]);
     let args = [regs.x[0], regs.x[1], regs.x[2], regs.x[3]];
     let lr = regs.x[30];

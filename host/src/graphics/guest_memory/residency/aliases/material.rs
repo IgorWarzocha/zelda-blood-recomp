@@ -1,5 +1,5 @@
 //! Alias geometry follows original immutable effect owners, not material combinations.
-use super::rows::{Rows, Segment};
+use super::rows::{Effect, Rows, Segment};
 use super::*;
 use std::collections::HashSet;
 use std::mem::{size_of, size_of_val};
@@ -15,11 +15,10 @@ struct Resolved {
 
 #[derive(Clone)]
 pub(super) struct EffectRows {
-    pub segments: Arc<[Arc<Segment>]>,
+    pub effect: Arc<Effect>,
     pub mapped: bool,
     pub missing: bool,
     pub missing_writer: bool,
-    rows: usize,
 }
 
 #[derive(Clone)]
@@ -121,6 +120,7 @@ impl Entries {
         effects.entries.retain(|_, known| {
             if known
                 .product
+                .effect
                 .segments
                 .iter()
                 .any(|segment| surfaces.contains(&segment.surface()))
@@ -141,12 +141,6 @@ impl Entries {
     ) -> Result<MaterialRows, BootFault> {
         self.materials.report();
         self.materials.requests += 1;
-        if self.materials.requests % 128 == 0 {
-            self.materials
-                .entries
-                .retain(|_, known| known.source.strong_count() != 0);
-            self.materials.effects.prune();
-        }
         let id = source.identity();
         if let Some(known) = self.materials.entries.get(&id)
             && known
@@ -159,10 +153,18 @@ impl Entries {
             self.materials.saved_rows += product.accesses.as_ref().map_or(0, |r| r.len() as u64);
             return Ok(product);
         }
+        // Unchanged lookups borrow their products without rescanning every
+        // other nomination. Housekeeping follows actual product admissions.
+        if self.materials.installed.is_multiple_of(128) {
+            self.materials
+                .entries
+                .retain(|_, known| known.source.strong_count() != 0);
+            self.materials.effects.prune();
+        }
         // Ordered sampled alternatives have no geometry authority yet. Only
         // their already-realised writer profile is admitted before selection.
         let writers_only = source.ordered_count() != 0;
-        let mut segments = Vec::new();
+        let mut products = Vec::new();
         let mut mapped = false;
         let mut missing = false;
         let mut missing_writer = false;
@@ -171,9 +173,11 @@ impl Entries {
             mapped |= product.mapped;
             missing |= product.missing;
             missing_writer |= product.missing_writer;
-            segments.extend(product.segments.iter().cloned());
+            if product.effect.len() != 0 {
+                products.push(product.effect);
+            }
         }
-        let rows = (!segments.is_empty()).then(|| Arc::new(Rows::new(segments)));
+        let rows = (!products.is_empty()).then(|| Arc::new(Rows::new(products)));
         self.materials.installed += 1;
         self.materials.composed_rows += rows.as_ref().map_or(0, |r| r.len() as u64);
         let product = MaterialRows {
@@ -212,7 +216,7 @@ impl Entries {
         {
             let product = known.product.clone();
             self.materials.effects.lends += 1;
-            self.materials.effects.lent_rows += product.rows as u64;
+            self.materials.effects.lent_rows += product.effect.len() as u64;
             return Ok(product);
         }
         if let Some(old) = self.materials.effects.entries.remove(&key) {
@@ -240,13 +244,14 @@ impl Entries {
         let charge = size_of::<((usize, bool), ResolvedEffect)>()
             + 3 * size_of::<usize>()
             + size_of_val(segments.as_ref())
-            + segments.iter().map(|s| s.bytes()).sum::<usize>();
+            + segments.iter().map(|s| s.bytes()).sum::<usize>()
+            + size_of::<Effect>()
+            + 2 * size_of::<usize>();
         let product = EffectRows {
-            segments,
+            effect: Arc::new(Effect::new(segments)),
             mapped,
             missing,
             missing_writer,
-            rows,
         };
         let effects = &mut self.materials.effects;
         effects.builds += 1;

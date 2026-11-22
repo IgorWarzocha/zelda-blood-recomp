@@ -10,27 +10,65 @@ fn call(cpu: *mut cpu::Cpu, operation: Operation) {
     let Some(cpu) = (unsafe { cpu.as_mut() }) else {
         return;
     };
+    let args = [cpu.x[0], cpu.x[1], cpu.x[2], cpu.x[3]];
+    let reads = operation.cpu_read_ranges(args);
     let (media, space) = active::with_rest(|rest| (rest.media.clone(), rest.space.clone()));
-    let result = (|| {
-        let mut media = media
-            .lock()
-            .map_err(|_| "media lock poisoned".to_string())?;
-        let mut space = space
-            .lock()
-            .map_err(|_| "guest memory lock poisoned".to_string())?;
-        media
+    let result = loop {
+        let mut media = match media.lock() {
+            Ok(media) => media,
+            Err(_) => break Err("media lock poisoned".to_string()),
+        };
+        let mut space = match space.lock() {
+            Ok(space) => space,
+            Err(_) => break Err("guest memory lock poisoned".to_string()),
+        };
+        if guarded(&space, &reads, false) {
+            drop(space);
+            drop(media);
+            if let Err(error) = crate::graphics::admit_cpu_ranges(cpu, &reads) {
+                active::with_rest(|rest| rest.error = Some(error));
+                return;
+            }
+            continue;
+        }
+        let writes = media.npad.cpu_write_ranges(operation, args, &space);
+        if guarded(&space, &writes, true) {
+            drop(space);
+            drop(media);
+            if let Err(error) = crate::graphics::admit_cpu_write_ranges(cpu, &writes) {
+                active::with_rest(|rest| rest.error = Some(error));
+                return;
+            }
+            continue;
+        }
+        // Only pure operand description repeats after an outside-owner wait.
+        // The original operation executes once, with no gap for re-arming
+        // guards between its final checks and actual reads/writes.
+        break media
             .npad
-            .call(
-                operation,
-                [cpu.x[0], cpu.x[1], cpu.x[2], cpu.x[3]],
-                &mut space,
-            )
-            .map_err(|error| error.to_string())
-    })();
+            .call(operation, args, &mut space)
+            .map_err(|error| error.to_string());
+    };
     match result {
         Ok(value) => cpu.x[0] = value,
         Err(error) => super::fail(error),
     }
+}
+
+fn guarded(space: &memory::AddressSpace, ranges: &[(u64, u64)], writes: bool) -> bool {
+    ranges.iter().any(|&(address, bytes)| {
+        let allowed = if writes {
+            space.writable(GuestAddr::new(address), bytes)
+        } else {
+            space.readable(GuestAddr::new(address), bytes)
+        };
+        bytes != 0
+            && address.checked_add(bytes).is_some()
+            && allowed
+            && space
+                .cpu_guard()
+                .is_some_and(|guard| guard.overlaps(address, bytes))
+    })
 }
 
 macro_rules! wrapper {
@@ -88,6 +126,10 @@ pub(super) extern "C" fn ounce_vibration_mounted(cpu: *mut cpu::Cpu) {
     let pointer = cpu.x[0];
     if pointer == 0 {
         super::fail("nn::hid::IsOunceVibrationDeviceMounted: null handle".into());
+        return;
+    }
+    if let Err(error) = crate::graphics::admit_cpu_ranges(cpu, &[(pointer, 4)]) {
+        active::with_rest(|rest| rest.error = Some(error));
         return;
     }
     let handle = match active::with_space(|space| {

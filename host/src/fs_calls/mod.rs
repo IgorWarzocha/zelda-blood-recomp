@@ -45,7 +45,7 @@ fn files_read<T>(
     active::with_files_read(|fs| Ok(op(fs)))?.map_err(Error::from)
 }
 
-fn run(cpu: *mut cpu::Cpu, void: bool, op: impl FnOnce([u64; 8]) -> Result<u64>) {
+fn run(cpu: *mut cpu::Cpu, void: bool, op: impl FnOnce(&mut cpu::Cpu, [u64; 8]) -> Result<u64>) {
     if cpu.is_null() {
         return;
     }
@@ -56,7 +56,7 @@ fn run(cpu: *mut cpu::Cpu, void: bool, op: impl FnOnce([u64; 8]) -> Result<u64>)
     }
     let mut args = [0; 8];
     args.copy_from_slice(&cpu.x[..8]);
-    match op(args) {
+    match op(cpu, args) {
         Ok(value) => {
             if !void {
                 cpu.x[0] = value;
@@ -80,14 +80,20 @@ fn run(cpu: *mut cpu::Cpu, void: bool, op: impl FnOnce([u64; 8]) -> Result<u64>)
 }
 
 macro_rules! binding {
-    ($name:ident, $args:ident, $body:block) => {
+    ($name:ident, $cpu:ident, $args:ident, $body:block) => {
         pub(super) extern "C" fn $name(cpu: *mut cpu::Cpu) {
-            super::run(cpu, false, |$args| $body);
+            super::run(cpu, false, |$cpu, $args| {
+                let _ = &$cpu;
+                $body
+            });
         }
     };
-    (void $name:ident, $args:ident, $body:block) => {
+    (void $name:ident, $cpu:ident, $args:ident, $body:block) => {
         pub(super) extern "C" fn $name(cpu: *mut cpu::Cpu) {
-            super::run(cpu, true, |$args| $body);
+            super::run(cpu, true, |$cpu, $args| {
+                let _ = &$cpu;
+                $body
+            });
         }
     };
 }
