@@ -26,15 +26,39 @@ pub(crate) struct HeapPlans {
 
 pub(crate) struct HeapPlan {
     pub vk: GraphicsHeapPlan,
-    cache: Mutex<HashMap<Key, Weak<Bound>>>,
+    cache: Mutex<Bindings>,
     null_sampled: OnceLock<Result<HeapDescriptor, Error>>,
     null_array: OnceLock<native_vk::graphics::GraphicsHeapBindingArray>,
 }
 
-#[derive(Eq, PartialEq, Hash)]
+struct Bindings {
+    live: HashMap<Key, Weak<Bound>>,
+    prune_at: usize,
+}
+impl Default for Bindings {
+    fn default() -> Self {
+        Self {
+            live: HashMap::new(),
+            prune_at: 128,
+        }
+    }
+}
+
 struct Key {
     owners: [usize; 8],
-    layouts: Arc<[BindingLayout]>,
+    layouts: super::DescriptorLayout,
+}
+impl PartialEq for Key {
+    fn eq(&self, other: &Self) -> bool {
+        self.owners == other.owners && self.layouts.same_owner(&other.layouts)
+    }
+}
+impl Eq for Key {}
+impl std::hash::Hash for Key {
+    fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
+        std::hash::Hash::hash(&self.owners, state);
+        std::hash::Hash::hash(&self.layouts.identity(), state);
+    }
 }
 
 pub(crate) struct HeapBound {
@@ -90,11 +114,11 @@ impl HeapPlans {
 
 impl HeapPlan {
     pub fn bind(
-        &self,
-        ctx: &Context,
+        self: &Arc<Self>,
+        ctx: &Arc<Context>,
         schema: &BTreeMap<u32, BindingLayout>,
         materials: &Arc<[DescriptorMaterial]>,
-        layouts: &Arc<[BindingLayout]>,
+        layouts: &super::DescriptorLayout,
     ) -> Result<Arc<Bound>, Error> {
         let mut owners = [0; 8];
         if materials.len() > owners.len() {
@@ -107,24 +131,86 @@ impl HeapPlan {
             owners,
             layouts: layouts.clone(),
         };
-        let mut cache = self
-            .cache
-            .lock()
-            .map_err(|_| Error::Invalid("heap material cache poisoned"))?;
-        if let Some(bound) = cache.get(&key).and_then(Weak::upgrade) {
-            ctx.heap_plans.hits.fetch_add(1, Ordering::Relaxed);
-            return Ok(bound);
+        {
+            let cache = self
+                .cache
+                .lock()
+                .map_err(|_| Error::Invalid("heap material cache poisoned"))?;
+            if let Some(bound) = cache.live.get(&key).and_then(Weak::upgrade) {
+                ctx.heap_plans.hits.fetch_add(1, Ordering::Relaxed);
+                return Ok(bound);
+            }
         }
-        let snapshot = self.snapshot(ctx, schema, materials, layouts)?;
+        let live = layouts.qualify(self, schema)?;
+        // The original material serializes its own publication. This weak
+        // combination index never owns row admission or device allocation.
+        let snapshot = if let Some(snapshot) = self.compose(ctx, schema, materials, &live)? {
+            snapshot
+        } else {
+            super::material::products::fallback();
+            self.snapshot(ctx, schema, materials, &live)?
+        };
         let bound = Arc::new(Bound::Heap(HeapBound {
             snapshot,
             _materials: materials.clone(),
         }));
-        if cache.len() >= 128 && cache.len() % 64 == 0 {
-            cache.retain(|_, entry| entry.strong_count() != 0);
+        let mut cache = self
+            .cache
+            .lock()
+            .map_err(|_| Error::Invalid("heap material cache poisoned"))?;
+        // Reconcile a parallel publisher before retaining a duplicate wrapper.
+        if let Some(prior) = cache.live.get(&key).and_then(Weak::upgrade) {
+            return Ok(prior);
         }
-        cache.insert(key, Arc::downgrade(&bound));
+        cache.live.insert(key, Arc::downgrade(&bound));
+        if cache.live.len() >= cache.prune_at {
+            cache.live.retain(|_, entry| entry.strong_count() != 0);
+            cache.prune_at = cache.live.len().saturating_mul(2).max(128);
+        }
         Ok(bound)
+    }
+
+    fn compose(
+        &self,
+        ctx: &Arc<Context>,
+        schema: &BTreeMap<u32, BindingLayout>,
+        materials: &[DescriptorMaterial],
+        live: &Arc<super::layout::Qualified>,
+    ) -> Result<Option<GraphicsHeapSnapshot>, Error> {
+        if !self.vk.uses_resident_heap() {
+            return Ok(None);
+        }
+        // A binding split between materials must retain the original joint
+        // admission. It cannot be qualified as a complete independent product.
+        let mut supplied = std::collections::BTreeSet::new();
+        for material in materials {
+            for &binding in material.binding_ids() {
+                if !supplied.insert(binding) {
+                    return Ok(None);
+                }
+            }
+        }
+        if supplied.len() != schema.len() || supplied.iter().any(|b| !schema.contains_key(b)) {
+            return Ok(None);
+        }
+        let mut products = Vec::with_capacity(materials.len());
+        for material in materials {
+            if material.binding_ids().is_empty() {
+                continue;
+            }
+            let Some(product) = material.binding_product(ctx, self, schema, live)? else {
+                return Ok(None);
+            };
+            products.push(product);
+        }
+        let result = ctx
+            .renderer
+            .graphics_heap_composed_snapshot(&self.vk, &products)
+            .map_err(error)?;
+        if result.is_some() {
+            super::material::products::composed();
+        }
+        Ok(result)
     }
 
     fn encode<'a>(

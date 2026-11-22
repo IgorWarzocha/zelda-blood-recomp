@@ -31,7 +31,7 @@ pub(crate) struct RootWords {
 }
 
 pub(super) struct Recipe {
-    pub layout: Arc<[nvn::BindingLayout]>,
+    pub layout: nvn::DescriptorLayout,
     pub runtime_directory: bool,
     pub source: Arc<n::Source>,
     pub artifact: Arc<n::Artifact>,

@@ -43,7 +43,7 @@ pub(super) struct Invocation {
 pub(super) struct Binding {
     interface: Interface,
     materials: Arc<[DescriptorMaterial]>,
-    layouts: Option<Arc<[crate::BindingLayout]>>,
+    layouts: Option<crate::DescriptorLayout>,
     local: Arc<Local>,
     pub bound: Option<Arc<Bound>>,
     pub images: Arc<[ImageUse]>,
@@ -221,7 +221,7 @@ impl Binding {
         &self,
         p: &Pipeline,
         materials: &[DescriptorMaterial],
-        layouts: Option<&Arc<[crate::BindingLayout]>>,
+        layouts: Option<&crate::DescriptorLayout>,
         local: &Arc<Local>,
     ) -> Result<(), stats::BindingMiss> {
         use stats::BindingMiss as M;
@@ -231,7 +231,7 @@ impl Binding {
         if !Arc::ptr_eq(&self.local, local) {
             return Err(M::Targets);
         }
-        if self.layouts.as_deref() != layouts.map(|v| v.as_ref()) {
+        if self.layouts.as_ref() != layouts {
             return Err(M::Layout);
         }
         if self.materials.len() != materials.len()

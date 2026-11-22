@@ -108,7 +108,7 @@ impl Executables {
             + signature.bytes()
             + 2 * size_of::<usize>()
             + size_of::<StageLink>()
-            + std::mem::size_of_val(link.layout.as_ref());
+            + link.layout.metadata_bytes();
         // This index owns only type metadata. Artifacts remain under the compiler's
         // original byte budget; no row, descriptor scope or packet is held here.
         const LIMIT: usize = 256 * 1024;

@@ -190,6 +190,17 @@ impl RetainedDevice {
 }
 
 impl GraphicsHeapSnapshot {
+    pub(super) fn from_indexed(plan: GraphicsHeapPlan, indexed: super::indexed::Indexed) -> Self {
+        Self {
+            plan,
+            buffer: None,
+            resource: None,
+            sampler: None,
+            root: 0,
+            indexed: Some(indexed),
+        }
+    }
+
     /// Private invocation storage, including Vulkan requirement padding.
     /// Shared resident heaps and original catalogue tables have their own
     /// bounded owner budgets and are counted once by resident heap statistics.

@@ -7,9 +7,12 @@ use std::{
     sync::Arc,
 };
 mod heap;
+mod layout;
+pub use layout::DescriptorLayout;
 mod material;
 pub(crate) use heap::{HeapPlan, HeapPlans, image_heap_descriptors};
 pub use material::DescriptorMaterial;
+pub use material::products::binding_product_totals;
 pub use material::{
     MaterialBinding, SampledArray, SampledArrayOwner, SampledBinding, SampledGroup, SampledImage,
     SampledPage, SampledRow, SampledRows, SamplerArray, SamplerGroup,
@@ -146,7 +149,7 @@ impl Pipeline {
     pub(crate) fn bind(
         &self,
         materials: &Arc<[DescriptorMaterial]>,
-        draw_layout: Option<&Arc<[crate::BindingLayout]>>,
+        draw_layout: Option<&crate::DescriptorLayout>,
     ) -> Result<Option<Arc<Bound>>, Error> {
         let p = &self.0;
         if materials.iter().any(|stage| stage.ordered_count() != 0) {

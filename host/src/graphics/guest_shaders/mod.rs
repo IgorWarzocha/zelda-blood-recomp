@@ -72,7 +72,7 @@ struct Product {
 /// Exact live descriptor ABI and inventory link, independent of the material
 /// rows, root address, and borrowed native pipeline.
 struct StageLink {
-    layout: Arc<[nvn::BindingLayout]>,
+    layout: nvn::DescriptorLayout,
     graphics_request: Option<[u8; 32]>,
     runtime_directory: bool,
     rate_selector: nvn::graphics::rate_palette::Selector,

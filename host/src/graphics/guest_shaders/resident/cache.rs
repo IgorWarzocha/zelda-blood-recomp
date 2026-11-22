@@ -9,7 +9,7 @@ use std::sync::{
 pub(in crate::graphics::guest_shaders) struct StableCache {
     pub native: Arc<NativeCache>,
     compute: HashMap<[u8; 32], Vec<InstalledCompute>>,
-    installed_compute: VecDeque<([u8; 32], Arc<[BindingLayout]>)>,
+    installed_compute: VecDeque<([u8; 32], nvn::DescriptorLayout)>,
 }
 
 #[derive(Default)]
@@ -93,7 +93,7 @@ impl NativeCache {
 }
 
 struct InstalledCompute {
-    layout: Arc<[BindingLayout]>,
+    layout: nvn::DescriptorLayout,
     pipeline: Pipeline,
     startup: bool,
 }
@@ -103,13 +103,13 @@ impl StableCache {
         &mut self,
         device: &Device,
         artifact: &n::Artifact,
-        stage_layout: &Arc<[BindingLayout]>,
+        stage_layout: &nvn::DescriptorLayout,
         stage: nvn::graphics::DeviceShaderStage<'_>,
     ) -> Result<Pipeline, BootFault> {
         let identity = artifact.fingerprint;
         if let Some(installed) = self.compute.get_mut(&identity).and_then(|entries| {
             entries.iter_mut().find(|entry| {
-                Arc::ptr_eq(&entry.layout, stage_layout) || &entry.layout == stage_layout
+                entry.layout.same_owner(stage_layout) || &entry.layout == stage_layout
             })
         }) {
             if std::mem::take(&mut installed.startup) {
@@ -123,14 +123,14 @@ impl StableCache {
         let pipeline = device
             .compute_artifact(&stage, stage_layout, &artifact.fingerprint)
             .map_err(fault)?;
-        self.publish_compute(identity, Arc::clone(stage_layout), pipeline.clone(), false);
+        self.publish_compute(identity, stage_layout.clone(), pipeline.clone(), false);
         Ok(pipeline)
     }
 
     pub(in crate::graphics::guest_shaders) fn publish_compute(
         &mut self,
         identity: [u8; 32],
-        layout: Arc<[BindingLayout]>,
+        layout: nvn::DescriptorLayout,
         pipeline: Pipeline,
         startup: bool,
     ) {
@@ -139,7 +139,7 @@ impl StableCache {
             return;
         }
         entries.push(InstalledCompute {
-            layout: Arc::clone(&layout),
+            layout: layout.clone(),
             pipeline,
             startup,
         });
@@ -147,7 +147,7 @@ impl StableCache {
         if self.installed_compute.len() > CACHE_ENTRIES {
             let (identity, layout) = self.installed_compute.pop_front().unwrap();
             let entries = self.compute.get_mut(&identity).unwrap();
-            entries.retain(|entry| !Arc::ptr_eq(&entry.layout, &layout));
+            entries.retain(|entry| !entry.layout.same_owner(&layout));
             if entries.is_empty() {
                 self.compute.remove(&identity);
             }

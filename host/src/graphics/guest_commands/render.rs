@@ -71,7 +71,7 @@ struct Assembly {
     selector: nvn::graphics::rate_palette::Selector,
     stages: pipelines::StageSet<Arc<StagePacket>>,
     packet: ShaderPacket,
-    layouts: Arc<[BindingLayout]>,
+    layouts: nvn::DescriptorLayout,
     schema: Arc<[BindingLayout]>,
 }
 

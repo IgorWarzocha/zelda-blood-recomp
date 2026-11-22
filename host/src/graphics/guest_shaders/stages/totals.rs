@@ -47,6 +47,7 @@ impl Cache {
                 let (reused, bytes) = directories.totals();
                 (reused, bytes, directories.resident_totals().to_string())
             };
+            let binding_products = nvn::binding_product_totals();
             let (native_classified, native_lent, native_expanded) =
                 stable.native.native_rows.totals();
             let [
@@ -87,7 +88,7 @@ impl Cache {
             platform::frame_trace::event(
                 "nvn_stage_preparation",
                 format_args!(
-                    "previous_requests={} recipe_hits={} material_hits={selections} material_builds={builds} material_rows_built={rows} catalogue_classified_rows={classified} catalogue_lent_rows={lent} {catalogue_products} descriptor_view_builds={view_builds} descriptor_view_lends={view_lends} directory_reused={map_reused} directory_upload_bytes={map_bytes} {resident_directories} native_catalogue_classified_rows={native_classified} native_catalogue_lent_rows={native_lent} native_material_expanded_rows={native_expanded} native_complete_pages={complete_pages} native_complete_page_rows={complete_page_rows} native_complete_builds={complete_builds} native_complete_rows={complete_rows} native_complete_lends={complete_lends} native_complete_lent_rows={complete_lent_rows} material_link_hits={} material_link_builds={} material_slot_receipts={slot_receipts} material_directory_receipts={directory_receipts} material_exact_hits={exact_material_hits} material_directory_hits={directory_material_hits} {misses} {planning} {material_retention} {recipe_history} recipe_entries={recipe_entries} recipe_source_evictions={recipe_source_evictions} recipe_stage_evictions={recipe_stage_evictions} recipe_ubo_ignored_candidates={ubo_ignored} recipe_ubo_projected_hits={ubo_projected_hits}",
+                    "previous_requests={} recipe_hits={} material_hits={selections} material_builds={builds} material_rows_built={rows} catalogue_classified_rows={classified} catalogue_lent_rows={lent} {catalogue_products} descriptor_view_builds={view_builds} descriptor_view_lends={view_lends} directory_reused={map_reused} directory_upload_bytes={map_bytes} {resident_directories} {binding_products} native_catalogue_classified_rows={native_classified} native_catalogue_lent_rows={native_lent} native_material_expanded_rows={native_expanded} native_complete_pages={complete_pages} native_complete_page_rows={complete_page_rows} native_complete_builds={complete_builds} native_complete_rows={complete_rows} native_complete_lends={complete_lends} native_complete_lent_rows={complete_lent_rows} material_link_hits={} material_link_builds={} material_slot_receipts={slot_receipts} material_directory_receipts={directory_receipts} material_exact_hits={exact_material_hits} material_directory_hits={directory_material_hits} {misses} {planning} {material_retention} {recipe_history} recipe_entries={recipe_entries} recipe_source_evictions={recipe_source_evictions} recipe_stage_evictions={recipe_stage_evictions} recipe_ubo_ignored_candidates={ubo_ignored} recipe_ubo_projected_hits={ubo_projected_hits}",
                     self.requests - 1,
                     self.recipe_hits,
                     compilation.material_link_hits,

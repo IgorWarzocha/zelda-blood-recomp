@@ -16,6 +16,7 @@ mod heap;
 mod inputs;
 mod linked;
 mod plan;
+pub(super) mod products;
 mod sampled;
 mod samplers;
 pub use arrays::{SampledArray, SampledBinding, SampledPage};
@@ -58,6 +59,10 @@ pub struct DescriptorMaterial(Arc<Material>);
 
 struct Material {
     descriptors: Box<[Descriptor]>,
+    binding_ids: Box<[u32]>,
+    logical_count: usize,
+    products: products::Products,
+    measurement: std::sync::OnceLock<charge::Measurement>,
     samplers: Box<[SamplerGroup]>,
     arrays: Box<[SampledBinding]>,
     heap_arrays: heap::Arrays,
@@ -278,23 +283,7 @@ impl DescriptorMaterial {
     }
 
     pub fn descriptor_count(&self) -> usize {
-        self.0.ordered.as_ref().map_or_else(
-            || {
-                self.0
-                    .arrays
-                    .iter()
-                    .map(SampledBinding::count)
-                    .sum::<usize>()
-                    + self.0.descriptors.len()
-                    + self
-                        .0
-                        .samplers
-                        .iter()
-                        .map(SamplerGroup::count)
-                        .sum::<usize>()
-            },
-            |ordered| ordered.logical_count,
-        )
+        self.0.logical_count
     }
 
     pub(crate) fn diagnostic_descriptors(&self) -> impl Iterator<Item = Descriptor> + '_ {

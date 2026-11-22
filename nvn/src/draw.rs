@@ -46,7 +46,7 @@ pub struct Draw {
     pub vertices: Arc<[(u32, PhysicalSlice)]>,
     /// Exact occupancy before executable capacity canonicalization. Kept
     /// unchanged through ordered sparse descriptor resolution.
-    pub binding_layouts: Arc<[crate::BindingLayout]>,
+    pub binding_layouts: crate::DescriptorLayout,
     pub vertex_input: Option<Arc<VertexInput>>,
     pub index: Option<(PhysicalSlice, vk::IndexType)>,
     pub args: DrawArgs,

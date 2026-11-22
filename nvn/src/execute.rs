@@ -18,7 +18,7 @@ enum Action {
     Draw(Draw),
 }
 impl Action {
-    fn binding_layouts(&self) -> Option<&Arc<[crate::BindingLayout]>> {
+    fn binding_layouts(&self) -> Option<&crate::DescriptorLayout> {
         match self {
             Self::Draw(draw) => Some(&draw.binding_layouts),
             _ => None,

@@ -3,15 +3,15 @@ use super::*;
 
 pub(super) struct Structure {
     artifacts: pipelines::StageSet<Arc<shader::native::Artifact>>,
-    stages: pipelines::StageSet<Arc<[BindingLayout]>>,
+    stages: pipelines::StageSet<nvn::DescriptorLayout>,
     selector: nvn::graphics::rate_palette::Selector,
-    layouts: Arc<[BindingLayout]>,
+    layouts: nvn::DescriptorLayout,
     schema: Arc<[BindingLayout]>,
 }
 
 impl Structure {
     fn new(stages: &pipelines::StageSet<Arc<StagePacket>>, caps: &nvn::GpuCaps) -> Self {
-        let layouts: Arc<[_]> = stages
+        let layouts: nvn::DescriptorLayout = stages
             .iter()
             .flatten()
             .flat_map(|s| s.layout.iter().cloned())
@@ -33,7 +33,7 @@ impl Structure {
         self.artifacts.iter().zip(&self.stages).zip(stages).all(
             |((artifact, layout), stage)| match (artifact, layout, stage) {
                 (Some(a), Some(l), Some(s)) => {
-                    Arc::ptr_eq(a, &s.artifact) && (Arc::ptr_eq(l, &s.layout) || **l == *s.layout)
+                    Arc::ptr_eq(a, &s.artifact) && (l.same_owner(&s.layout) || l == &s.layout)
                 }
                 (None, None, None) => true,
                 _ => false,

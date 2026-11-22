@@ -15,26 +15,70 @@ impl HeapPlan {
         ctx: &Context,
         schema: &BTreeMap<u32, BindingLayout>,
         materials: &[DescriptorMaterial],
-        layouts: &[BindingLayout],
+        live: &super::super::layout::Qualified,
     ) -> Result<GraphicsHeapSnapshot, Error> {
-        let mut capacities = BTreeMap::new();
-        for row in layouts {
-            let b = schema
-                .get(&row.binding)
-                .ok_or(Error::Invalid("heap layout has absent binding"))?;
-            if b.kind != row.kind
-                || b.stages != row.stages
-                || b.runtime != row.runtime
-                || row.count == 0
-                || (!b.runtime && b.count != row.count)
-                || capacities.insert(row.binding, row.count).is_some()
-            {
-                return Err(Error::Invalid("heap live layout does not match schema"));
-            }
-        }
-        if capacities.len() != schema.len() {
-            return Err(Error::Invalid("heap live layout omitted schema binding"));
-        }
+        self.with_inputs(
+            ctx,
+            schema,
+            materials,
+            live,
+            &live.rows,
+            |extents, rows, arrays, complete, (written, capacity, addressed)| {
+                let snapshot = ctx
+                    .renderer
+                    .graphics_heap_snapshot(&self.vk, extents, rows, arrays, complete)
+                    .map_err(error)?;
+                ctx.heap_plans.note_snapshot(
+                    written,
+                    capacity,
+                    addressed,
+                    snapshot.allocation_bytes(),
+                );
+                Ok(snapshot)
+            },
+        )
+    }
+
+    pub(in crate::descriptor) fn product(
+        &self,
+        ctx: &Context,
+        schema: &BTreeMap<u32, BindingLayout>,
+        material: &DescriptorMaterial,
+        live: &super::super::layout::Qualified,
+        bindings: &[BindingLayout],
+    ) -> Result<Option<native_vk::graphics::GraphicsHeapBindingProduct>, Error> {
+        self.with_inputs(
+            ctx,
+            schema,
+            std::slice::from_ref(material),
+            live,
+            bindings,
+            |extents, rows, arrays, complete, _| {
+                ctx.renderer
+                    .graphics_heap_binding_product(&self.vk, extents, rows, arrays, complete)
+                    .map_err(error)
+            },
+        )
+    }
+
+    fn with_inputs<T>(
+        &self,
+        ctx: &Context,
+        schema: &BTreeMap<u32, BindingLayout>,
+        materials: &[DescriptorMaterial],
+        live: &super::super::layout::Qualified,
+        bindings: &[BindingLayout],
+        finish: impl FnOnce(
+            &[(u32, u32)],
+            &[(u32, u32, &HeapDescriptor)],
+            &[(u32, native_vk::graphics::GraphicsHeapArray)],
+            &[(u32, &GraphicsHeapBindingArray)],
+            (usize, u64, u64),
+        ) -> Result<T, Error>,
+    ) -> Result<T, Error> {
+        // The original DescriptorLayout already established schema/kind/count
+        // compatibility. This pass admits only a genuinely new material product.
+        let capacities = &live.bindings;
         let mut occupied = BTreeMap::<u32, (u32, u32, Option<usize>)>::new();
         let mut bytes = Vec::new();
         let mut original_groups = Vec::new();
@@ -43,7 +87,7 @@ impl HeapPlan {
                 let b = schema
                     .get(&d.binding)
                     .ok_or(Error::Invalid("heap descriptor has absent binding"))?;
-                if d.element >= capacities[&d.binding] {
+                if d.element >= capacities[&d.binding].count {
                     return Err(Error::Invalid(
                         "descriptor exceeds live heap binding capacity",
                     ));
@@ -63,7 +107,7 @@ impl HeapPlan {
                 let count = u32::try_from(group.count())
                     .map_err(|_| Error::Invalid("sampled array count overflow"))?;
                 if b.kind != vk::DescriptorType::SAMPLED_IMAGE
-                    || count > capacities[&group.binding()]
+                    || count > capacities[&group.binding()].count
                 {
                     return Err(Error::Invalid(
                         "sampled array does not match live heap schema",
@@ -79,7 +123,9 @@ impl HeapPlan {
                     .ok_or(Error::Invalid("heap sampler array has absent binding"))?;
                 let count = u32::try_from(group.count())
                     .map_err(|_| Error::Invalid("sampler array count overflow"))?;
-                if b.kind != vk::DescriptorType::SAMPLER || count > capacities[&group.binding()] {
+                if b.kind != vk::DescriptorType::SAMPLER
+                    || count > capacities[&group.binding()].count
+                {
                     return Err(Error::Invalid(
                         "sampler array does not match live heap schema",
                     ));
@@ -91,8 +137,9 @@ impl HeapPlan {
                 original_groups.push((group.binding(), array));
             }
         }
-        let mut extents = Vec::with_capacity(capacities.len());
-        for (binding, count) in &capacities {
+        let mut extents = Vec::with_capacity(bindings.len());
+        for row in bindings {
+            let (binding, count) = (&row.binding, &row.count);
             let b = &schema[binding];
             let sparse = materials.iter().any(|m| m.sparse(*binding));
             if sparse && (!b.runtime || b.kind != vk::DescriptorType::SAMPLED_IMAGE) {
@@ -116,7 +163,7 @@ impl HeapPlan {
             if resident
                 && written == array.count()
                 && end == array.count()
-                && capacities[&binding] == array.count()
+                && capacities[&binding].count == array.count()
             {
                 complete.push((binding, array));
                 complete_bindings.insert(binding);
@@ -134,7 +181,7 @@ impl HeapPlan {
         let mut rows = Vec::with_capacity(bytes.len());
         for row in &bytes {
             if resident
-                && capacities[&row.binding] == 1
+                && capacities[&row.binding].count == 1
                 && occupied[&row.binding].0 == 1
                 && row.element == 0
                 && let Some(descriptor) = row.original
@@ -158,7 +205,7 @@ impl HeapPlan {
                 let Some(supplier) = owner else { continue };
                 if let Some(array) = materials[*supplier].heap_array(
                     binding,
-                    capacities[&binding],
+                    capacities[&binding].count,
                     &ctx.renderer,
                     &self.vk,
                 )? {
@@ -166,17 +213,17 @@ impl HeapPlan {
                 }
             }
         }
-        let snapshot = ctx
-            .renderer
-            .graphics_heap_snapshot(&self.vk, &extents, &rows, &arrays, &complete)
-            .map_err(error)?;
-        ctx.heap_plans.note_snapshot(
-            occupied.values().map(|row| row.0 as usize).sum(),
-            capacities.values().map(|&n| u64::from(n)).sum(),
-            extents.iter().map(|r| u64::from(r.1)).sum(),
-            snapshot.allocation_bytes(),
-        );
-        Ok(snapshot)
+        finish(
+            &extents,
+            &rows,
+            &arrays,
+            &complete,
+            (
+                occupied.values().map(|row| row.0 as usize).sum(),
+                bindings.iter().map(|row| u64::from(row.count)).sum(),
+                extents.iter().map(|r| u64::from(r.1)).sum(),
+            ),
+        )
     }
 }
 fn occupy(

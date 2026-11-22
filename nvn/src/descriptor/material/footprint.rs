@@ -14,6 +14,7 @@ pub(super) fn material(value: &Arc<Material>, visit: &mut impl FnMut(usize, usiz
     let bytes = size_of::<Material>()
         + ARC
         + size_of_val(value.descriptors.as_ref())
+        + size_of_val(value.binding_ids.as_ref())
         + size_of_val(value.samplers.as_ref())
         + size_of_val(value.arrays.as_ref())
         + value.textures.segment_bytes()
@@ -29,6 +30,7 @@ pub(super) fn material(value: &Arc<Material>, visit: &mut impl FnMut(usize, usiz
     ) {
         return;
     }
+    value.products.visit_metadata(visit);
     value.textures.visit_metadata(visit);
     super::super::heap::visit_singletons(&value.descriptors, visit);
     for group in value.samplers.iter() {
