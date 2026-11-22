@@ -61,9 +61,9 @@ impl Resources {
         // The page receipt is for publishing the entire page. An unrelated
         // write elsewhere on that guarded page cannot invalidate this exact
         // release: every overlapping alias/writer removes it before commit.
-        if let Some(value) = release.observed(slice.address())? {
-            return Ok((Sample::Value(value), true));
-        }
+        // Diagnostic isolation: keep the exact release/guard qualification, but
+        // restore the original fresh mapped read instead of lending its value.
+        let retained = release.observed::<N>(slice.address())?;
         if !release.receipt().completed().map_err(fault)? {
             return Ok((Sample::Wait(release.receipt().clone()), false));
         }
@@ -71,6 +71,21 @@ impl Resources {
         // The device lock excludes admission between checking the exact raw
         // release and copying. Native CPU stores cannot pass the live guard.
         unsafe { slice.copy_host_raw(&mut value) }.map_err(fault)?;
+        if let Some(previous) = retained
+            && previous != value
+        {
+            use std::sync::atomic::{AtomicUsize, Ordering};
+            static REPORTS: AtomicUsize = AtomicUsize::new(0);
+            let report = REPORTS.fetch_add(1, Ordering::Relaxed);
+            if report < 32 {
+                eprintln!(
+                    "nvn.predicate_observation_mismatch report={report} cpu={at:x} physical={:x} bytes={N} release={} pool={} retained={previous:02x?} fresh={value:02x?}",
+                    slice.address(),
+                    release.receipt().value(),
+                    owner.0.serial,
+                );
+            }
+        }
         release.remember(slice.address(), &value)?;
         Ok((Sample::Value(value), false))
     }
