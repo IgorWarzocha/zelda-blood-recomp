@@ -38,6 +38,7 @@ impl SourceFlow {
                 instructions,
                 targets,
                 guest.stage == Stage::Compute,
+                false,
             )
         } else {
             BTreeMap::new()
@@ -61,14 +62,29 @@ impl SourceFlow {
                 let mut local = islands.clone();
                 local.extend(recovered);
                 structured = flow::plan(&guest.words, instructions, Some(calls), &local, true);
-                if structured.is_none() {
-                    // Closed intervals keep their original PC cases and exact
-                    // successor even when another region still needs dispatch.
-                    // Forward scopes require the complete native region plan.
-                    local.retain(|_, island| !matches!(island.body, IslandBody::Forward));
-                }
                 islands = local;
             }
+        }
+        if structured.is_none()
+            && guest.stage == Stage::Compute
+            && (calls.is_some() || targets.is_some())
+        {
+            // Keep a proved native region plan ahead of local PC loops. A
+            // private token interval must not replace already structured work.
+            islands.extend(flow::reconvergence_islands(
+                &guest.words,
+                instructions,
+                targets,
+                true,
+                true,
+            ));
+            structured = flow::plan(&guest.words, instructions, calls, &islands, true);
+        }
+        if structured.is_none() {
+            // Closed intervals retain their exact original PC cases even when
+            // another region still needs dispatch. Forward scopes require the
+            // complete native plan and have no fallback-dispatch emitter.
+            islands.retain(|_, island| !matches!(island.body, IslandBody::Forward));
         }
         let qualified = if structured.is_none() && guest.stage == Stage::Fragment {
             targets

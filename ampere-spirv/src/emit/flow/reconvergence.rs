@@ -188,6 +188,7 @@ pub(in crate::emit) fn prove(
     instructions: &[Inst],
     constant_targets: Option<&ConstantTargets>,
     compute: bool,
+    private_dispatch: bool,
 ) -> BTreeMap<usize, Island> {
     let mut incoming = BTreeMap::<usize, Vec<usize>>::new();
     for (from, inst) in instructions.iter().enumerate() {
@@ -229,7 +230,7 @@ pub(in crate::emit) fn prove(
         *straight &= compute;
         if *straight || reaches_collective(instructions, &islands, end) {
             islands.insert(start, island);
-        } else if compute && private_body {
+        } else if compute && private_body && private_dispatch {
             // A private cyclic or nested body already proves one entry, one exact
             // outer BSYNC exit and no observable lane ordering, including the
             // prefix before its first split. Its original
