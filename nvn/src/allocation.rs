@@ -42,6 +42,7 @@ pub(crate) struct Buffer {
     pub(crate) memory: Memory,
     pub size: u64,
     pub address: u64,
+    pub(crate) conditional: bool,
     host: bool,
     pub(crate) raw_host: Option<usize>,
     pub(crate) arena: std::sync::OnceLock<crate::upload_arena::Mapped>,
@@ -58,8 +59,8 @@ enum Placement {
 }
 
 impl Buffer {
-    pub(crate) fn predicate(ctx: &Arc<Context>) -> Result<Arc<Self>, Error> {
-        Self::create(ctx, 4, Placement::Predicate)
+    pub(crate) fn predicate(ctx: &Arc<Context>, size: u64) -> Result<Arc<Self>, Error> {
+        Self::create(ctx, size, Placement::Predicate)
     }
 
     #[track_caller]
@@ -252,6 +253,7 @@ impl Buffer {
                         &vk::BufferDeviceAddressInfo::default().buffer(handle),
                     )
                 },
+                conditional: placement == Placement::Predicate,
                 host,
                 raw_host,
                 arena: Default::default(),

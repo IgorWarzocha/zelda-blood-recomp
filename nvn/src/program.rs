@@ -147,7 +147,7 @@ impl Program {
         self.0.gate.is_some()
     }
 
-    pub(crate) fn with_gpu_gate(&self, gate: Arc<crate::predicate::Engine>) -> Self {
+    pub(crate) fn with_gpu_gate(&self, gate: Arc<crate::predicate::Gate>) -> Self {
         let mut gated = Compiled::unencoded(
             self.0.source.clone(),
             self.0.ctx.clone(),
@@ -171,7 +171,7 @@ pub(crate) struct Compiled {
     source: Arc<Source>,
     _bridges: Vec<(usize, Vec<Op>)>,
     _launches: Vec<Op>,
-    gate: Option<Arc<crate::predicate::Engine>>,
+    gate: Option<Arc<crate::predicate::Gate>>,
     gate_original: Option<Program>,
     tail: Box<[fusion::Fragment]>,
     product: Product,

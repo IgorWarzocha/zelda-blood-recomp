@@ -225,6 +225,14 @@ pub(crate) fn entry(uses: &[Use], caps: &crate::GpuCaps) -> Vec<vk::BufferMemory
     let readers = writers | P::VERTEX_ATTRIBUTE_INPUT | P::INDEX_INPUT | P::DRAW_INDIRECT;
     uses.iter()
         .map(|use_| {
+            // Only predicate pages can have outstanding conditional reads.
+            // Preserve replay ordering for the same word without adding that
+            // reader domain to unrelated guest buffer writers.
+            let readers = if use_.span.buffer.conditional {
+                readers | P::CONDITIONAL_RENDERING_EXT
+            } else {
+                readers
+            };
             barrier(
                 use_.span.buffer.handle,
                 use_.span.offset,

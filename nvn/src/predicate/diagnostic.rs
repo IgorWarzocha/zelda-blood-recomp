@@ -100,14 +100,14 @@ impl Snapshot {
         }
     }
 
-    pub(super) fn result(&self, cmd: vk::CommandBuffer, result: &Buffer) {
+    pub(super) fn result(&self, cmd: vk::CommandBuffer, result: &crate::allocation::Span) {
         unsafe {
             self.buffer.ctx.vk.cmd_copy_buffer(
                 cmd,
-                result.handle,
+                result.buffer.handle,
                 self.buffer.handle,
                 &[vk::BufferCopy {
-                    src_offset: 0,
+                    src_offset: result.offset,
                     dst_offset: 16,
                     size: 4,
                 }],

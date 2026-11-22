@@ -10,7 +10,7 @@ pub(super) struct Fragment {
     pub source: Arc<Source>,
     pub bridges: Vec<(usize, Vec<Op>)>,
     pub launches: Vec<Op>,
-    pub gate: Option<Arc<crate::predicate::Engine>>,
+    pub gate: Option<Arc<crate::predicate::Gate>>,
 }
 
 impl Fragment {

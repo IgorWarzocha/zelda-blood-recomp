@@ -24,7 +24,7 @@ pub(super) struct Stream<'a> {
     pub source: &'a Source,
     pub bridges: &'a [(usize, Vec<Op>)],
     pub launches: &'a [Op],
-    pub gate: Option<&'a crate::predicate::Engine>,
+    pub gate: Option<&'a crate::predicate::Gate>,
 }
 
 pub(super) struct Recorded {
@@ -251,6 +251,10 @@ impl Summary {
     fn collect(&mut self, stream: Stream<'_>, buffer_uses: &mut Uses) {
         let Self { writes, .. } = self;
         let source = stream.source;
+        if let Some(gate) = stream.gate {
+            let use_ = gate.read();
+            buffer_uses.add(&use_.span, use_.scope);
+        }
         for (seq, op) in stream.ops().enumerate() {
             if let Some(extent) = source.window_extent {
                 self.window_writes.record(extent, seq, op);

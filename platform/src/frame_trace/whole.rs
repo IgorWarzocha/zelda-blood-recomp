@@ -148,6 +148,7 @@ pub(super) fn event(kind: &str) -> bool {
             | "nvn_ordered_encoding"
             | "nvn_ordered_batch"
             | "nvn_ordered_material"
+            | "nvn_predicate_values"
             | "nvn_stage_preparation"
             | "nvn_material_retention"
             | "nvn_descriptor_residency"

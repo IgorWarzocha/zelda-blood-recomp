@@ -177,7 +177,7 @@ impl Launch {
         continue_rendering: bool,
         same_resident_heap: bool,
         prior: Option<&Self>,
-        gate: Option<&crate::predicate::Engine>,
+        gate: Option<&crate::predicate::Gate>,
         before_draw: impl FnOnce() -> Result<(), Error>,
     ) -> Result<[u64; 6], Error> {
         let p = &self.pipeline.0;

@@ -13,6 +13,7 @@ pub(super) fn visit(op: &Op, mut add: impl FnMut(&Span, Scope)) {
     let write = Scope::new(P::COPY, A::TRANSFER_WRITE, true);
     match op {
         Op::Compare(comparison) => {
+            add(comparison.result(), comparison.result_scope());
             for operand in &comparison.operands {
                 if let crate::PredicateOperand::Device(slice) = operand {
                     add(&slice.span, comparison.read_scope());
