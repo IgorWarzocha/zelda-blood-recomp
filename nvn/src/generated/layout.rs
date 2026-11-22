@@ -1,5 +1,8 @@
 //! Stable token layouts and exclusive returned slots retain the physical execution shape.
-use super::{DrawKind, Shape, Stats, abi, storage::Storage};
+use super::{
+    DrawKind, Shape, Stats, abi,
+    storage::{RECORD_OFFSET, Storage},
+};
 use crate::{Error, Pipeline, context::Context};
 use ash::vk;
 use std::{
@@ -16,15 +19,21 @@ pub(super) struct Layout {
     slots: Mutex<Vec<Slot>>,
 }
 pub(super) struct Slot {
+    // Native commands must die before the argument/preprocess addresses they name.
+    pub native: Option<Box<dyn std::any::Any + Send + Sync>>,
+    pub native_bytes: u64,
     pub stream: Storage,
     pub scratch: Option<Storage>,
     pub capacity: u32,
     pub previous: Vec<u8>,
+    pub previous_count: u32,
     pub pipeline: Weak<crate::pipeline::Installed>,
 }
 impl Slot {
     pub fn bytes(&self) -> u64 {
-        self.stream.size.saturating_mul(2) + self.scratch.as_ref().map_or(0, |s| s.size)
+        self.stream.size.saturating_mul(2)
+            + self.scratch.as_ref().map_or(0, |s| s.size)
+            + self.native_bytes
     }
 }
 impl Layout {
@@ -111,7 +120,12 @@ impl Layout {
             slots: Default::default(),
         }))
     }
-    pub fn lease(&self, pipeline: &Pipeline, count: u32) -> Result<Slot, Error> {
+    pub fn lease(
+        &self,
+        pipeline: &Pipeline,
+        count: u32,
+        prefer: impl Fn(&dyn std::any::Any) -> bool,
+    ) -> Result<Slot, Error> {
         let mut slots = self.slots.lock().unwrap();
         slots.retain(|slot| {
             let live = slot.pipeline.strong_count() != 0;
@@ -120,13 +134,15 @@ impl Layout {
             }
             live
         });
+        let owner = Arc::downgrade(&pipeline.0);
         let reuse = slots
             .iter()
             .enumerate()
-            .filter(|(_, slot)| {
-                slot.capacity >= count && slot.pipeline.ptr_eq(&Arc::downgrade(&pipeline.0))
+            .filter(|(_, slot)| slot.capacity >= count && slot.pipeline.ptr_eq(&owner))
+            .min_by_key(|(_, slot)| {
+                let matched = slot.native.as_deref().is_some_and(|native| prefer(native));
+                (!matched, slot.capacity)
             })
-            .min_by_key(|(_, slot)| slot.capacity)
             .map(|(index, _)| index);
         if let Some(index) = reuse {
             let slot = slots.swap_remove(index);
@@ -161,7 +177,7 @@ impl Layout {
         let required = requirements.memory_requirements;
         let stream = Storage::new(
             ctx,
-            u64::from(capacity) * u64::from(self.shape.stride()),
+            RECORD_OFFSET as u64 + u64::from(capacity) * u64::from(self.shape.stride()),
             None,
         )?;
         let scratch = if required.size == 0 {
@@ -171,10 +187,13 @@ impl Layout {
         };
         self.stats.allocated.fetch_add(1, Relaxed);
         Ok(Slot {
+            native: None,
+            native_bytes: 0,
             stream,
             scratch,
             capacity,
             previous: Vec::new(),
+            previous_count: 0,
             pipeline: Arc::downgrade(&pipeline.0),
         })
     }

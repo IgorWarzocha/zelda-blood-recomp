@@ -7,6 +7,9 @@ use crate::{
 use ash::vk;
 use std::sync::Arc;
 
+/// Keep the count independently writable and the first record 16-byte aligned.
+pub(super) const RECORD_OFFSET: usize = 16;
+
 pub(super) struct Storage {
     pub handle: vk::Buffer,
     pub address: u64,
@@ -85,13 +88,27 @@ impl Storage {
             }
         }
     }
+    pub(super) fn write_count(&mut self, count: u32) -> Result<(), Error> {
+        if self.size < RECORD_OFFSET as u64 {
+            return Err(Error::Invalid("generated count storage bounds"));
+        }
+        let mapped = self.memory.mapped()?;
+        unsafe { mapped.as_ptr().cast::<u32>().write_unaligned(count) };
+        Ok(())
+    }
     pub(super) fn write_changed(
         &mut self,
         bytes: &[u8],
         stride: usize,
         previous: &mut Vec<u8>,
     ) -> Result<usize, Error> {
-        if bytes.len() as u64 > self.size || stride == 0 || bytes.len() % stride != 0 {
+        if bytes
+            .len()
+            .checked_add(RECORD_OFFSET)
+            .is_none_or(|end| end as u64 > self.size)
+            || stride == 0
+            || bytes.len() % stride != 0
+        {
             return Err(Error::Invalid("generated argument storage bounds"));
         }
         let prior_len = previous.len();
@@ -107,7 +124,11 @@ impl Storage {
                 continue;
             }
             unsafe {
-                std::ptr::copy_nonoverlapping(record.as_ptr(), mapped.as_ptr().add(start), stride);
+                std::ptr::copy_nonoverlapping(
+                    record.as_ptr(),
+                    mapped.as_ptr().add(RECORD_OFFSET + start),
+                    stride,
+                );
             }
             previous[start..end].copy_from_slice(record);
             written += stride;

@@ -2,6 +2,7 @@
 use super::{
     Shape, abi,
     layout::{Layout, Slot},
+    storage::RECORD_OFFSET,
 };
 use crate::{Error, Pipeline, context::Context};
 use ash::vk;
@@ -25,6 +26,7 @@ impl Run {
         shape: &Shape,
         records: &[u8],
         count: u32,
+        prefer: impl Fn(&dyn std::any::Any) -> bool,
     ) -> Result<Option<Arc<Self>>, Error> {
         if !std::ptr::eq(ctx, pipeline.0.ctx.as_ref()) {
             return Err(Error::WrongDevice);
@@ -47,14 +49,19 @@ impl Run {
         let Some(layout) = engine.layout(shape)? else {
             return Ok(None);
         };
-        let mut slot = layout.lease(pipeline, count)?;
-        let written =
+        let mut slot = layout.lease(pipeline, count, prefer)?;
+        let mut written =
             slot.stream
                 .write_changed(records, shape.stride() as usize, &mut slot.previous)?;
+        if slot.previous_count != count {
+            slot.stream.write_count(count)?;
+            slot.previous_count = count;
+            written += 4;
+        }
         layout
             .stats
             .input_bytes
-            .fetch_add(records.len() as u64, Relaxed);
+            .fetch_add(records.len() as u64 + 4, Relaxed);
         layout
             .stats
             .written_bytes
@@ -75,6 +82,24 @@ impl Run {
         self.slot.as_ref().unwrap().stream.address
     }
 
+    /// Only a newly leased, uniquely owned invocation may replace its native
+    /// template. Returned slots have no outstanding physical consumers.
+    pub fn take_native<T: std::any::Any + Send + Sync>(&mut self) -> Option<Box<T>> {
+        let slot = self.slot.as_mut().unwrap();
+        slot.native_bytes = 0;
+        slot.native.take().and_then(|native| native.downcast().ok())
+    }
+
+    pub fn set_native<T: std::any::Any + Send + Sync>(
+        &mut self,
+        native: Box<T>,
+        estimated_bytes: u64,
+    ) {
+        let slot = self.slot.as_mut().unwrap();
+        slot.native = Some(native);
+        slot.native_bytes = estimated_bytes;
+    }
+
     /// The caller has installed matching graphics/heap state and all original
     /// resource dependencies. Primary only, without SIMULTANEOUS_USE. The same
     /// Run may remain retained across submissions of its one recorded command.
@@ -91,12 +116,12 @@ impl Run {
             stages: self.layout.shape.stages,
             execution_set: 0,
             layout: self.layout.handle,
-            indirect_address: slot.stream.address,
-            indirect_size: u64::from(self.count) * u64::from(self.layout.shape.stride()),
+            indirect_address: slot.stream.address + RECORD_OFFSET as u64,
+            indirect_size: slot.stream.size - RECORD_OFFSET as u64,
             preprocess_address: slot.scratch.as_ref().map_or(0, |s| s.address),
             preprocess_size: slot.scratch.as_ref().map_or(0, |s| s.size),
-            max_sequences: self.count,
-            sequence_count_address: 0,
+            max_sequences: slot.capacity,
+            sequence_count_address: slot.stream.address,
             max_draw_count: 1,
         };
         // Implicit preprocessing observes these exact records and current
