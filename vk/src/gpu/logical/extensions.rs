@@ -29,7 +29,10 @@ impl Enabled {
             (true, ash::khr::swapchain::NAME),
             (self.dynamic_texture_offsets, crate::gpu::maintenance8::NAME),
             (self.fault_reporting, crate::gpu::device_fault::NAME),
-            (self.maintenance5_enabled, ash::khr::maintenance5::NAME),
+            (
+                self.maintenance5_enabled || self.native_graphics,
+                ash::khr::maintenance5::NAME,
+            ),
             (self.shader_stencil_export, c"VK_EXT_shader_stencil_export"),
             (self.capture, ash::khr::pipeline_executable_properties::NAME),
             (self.memory_budget, ash::ext::memory_budget::NAME),

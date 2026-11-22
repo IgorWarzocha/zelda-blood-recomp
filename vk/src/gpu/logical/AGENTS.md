@@ -2,3 +2,4 @@
 - Logical.fsr certifies enablement. Merge prerequisites into the single core/1.2/1.3 feature chain and preserve unrelated capabilities.
 - Cache selected-device immutable properties and exact format qualification. Mutable budget, surface and fault state keep their actual observers; transient pNext links never enter retained metadata.
 - In float_controls.rs, qualify preserved F16 and F32 FTZ independently of matrix tiles and subgroup width. Revisit 32_BIT_ONLY independence before emitting F64, and carry the same qualified facts through compiler specialization and pipeline validation.
+- Enable EXT generated commands only with the descriptor-heap and buffer-address prerequisites. Retain queried token/stride/sequence/stage limits as the enabled-device receipt. Same-pipeline generated regions do not require optional execution-set pipeline switching or dynamic generated pipeline layouts.
