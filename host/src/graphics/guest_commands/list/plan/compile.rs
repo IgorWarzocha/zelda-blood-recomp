@@ -14,21 +14,17 @@ struct Compiler {
 }
 
 impl ExecutionPlan {
-    pub(in crate::graphics::guest_commands::list) fn compile(list: &List) -> Option<Arc<Self>> {
+    pub(in crate::graphics::guest_commands::list) fn compile(list: &List) -> Arc<Self> {
         let mut compiler = Compiler::default();
         compiler.append(list, &Arc::new(LocalOwners::default()));
-        if compiler.draws == 0 && compiler.other_launches == 0 {
-            // Static native lists already replay their retained Program owner.
-            return None;
-        }
-        Some(Arc::new(Self {
+        Arc::new(Self {
             steps: compiler.steps.into_boxed_slice(),
             outgoing: Outgoing::new(&list.patch),
             draws: compiler.draws,
             other_launches: compiler.other_launches,
             sample_operations: compiler.sample_operations,
             boundary_calls: compiler.boundary_calls,
-        }))
+        })
     }
 }
 

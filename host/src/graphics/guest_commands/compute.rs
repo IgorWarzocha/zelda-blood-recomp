@@ -1,10 +1,10 @@
 //! The compute launch consumes one installed packet and pipeline. Dispatch
 //! group dimensions stay device-side for indirect commands.
-use super::{BootFault, Call, bindings::Registers, fault, requirements::Requirements};
+use super::{BootFault, Call, fault, requirements::Requirements};
 use crate::graphics::native_backend::Preparation as Device;
 use crate::graphics::{
     guest_memory::ReadResources as Resources,
-    guest_shaders::{self, Launch, RootWords, StagePacket, StageRequest},
+    guest_shaders::{self, Launch, RootWords, StagePacket},
     native_scene::{Dispatch as SceneDispatch, Marker},
 };
 use nvn::Recording;
@@ -33,46 +33,6 @@ impl Dispatch {
             "nvnCommandBufferDispatchComputeIndirect" => Self::Indirect(x[1]),
             _ => return Ok(None),
         }))
-    }
-
-    pub fn encode(
-        self,
-        inputs: &Registers,
-        shaders: &mut guest_shaders::State,
-        resources: &Resources,
-        device: &mut Device,
-        recording: &mut Recording,
-        requirements: &mut Requirements,
-        scene_enabled: bool,
-        records: &nvn::RecordingPool,
-    ) -> Result<Option<Arc<Marker>>, BootFault> {
-        let stage = &inputs.stages[5];
-        let source = stage.source.as_ref().ok_or_else(|| {
-            fault("NVN dispatch has no compute program in its resolved queue state")
-        })?;
-        let launch = self.launch();
-        let prepared = shaders.prepare_packet(
-            device,
-            resources,
-            StageRequest {
-                source,
-                bindings: &stage.bindings,
-                launch,
-                graphics: None,
-                textures: inputs.patch.texture_pool.as_ref(),
-                samplers: inputs.patch.sampler_pool.as_ref(),
-                words: RootWords::default(),
-            },
-            records,
-        )?;
-        self.record_prepared(
-            prepared,
-            shaders,
-            device,
-            recording,
-            requirements,
-            scene_enabled,
-        )
     }
 
     fn launch(self) -> Launch {

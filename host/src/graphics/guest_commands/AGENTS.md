@@ -78,6 +78,9 @@
   when their exact inputs remain current; on a miss, all supported launch classes
   execute the sealed plan. Preserve symbolic-input validation, conditional clear
   failures, scene points, indirect argument ordering and physical completion.
-  Only opaque child calls and required outgoing publication materialise Context.
-  Supported draw and compute preparation do not reconstruct complete bindings
-  or re-enter global recipe selection and planning nomination.
+  Every sealed List uses the compiled plan on a variant miss, including native,
+  state-only and non-draw lists; unchanged complete native variants keep their
+  original fast reuse. Opaque child calls and required outgoing publication are
+  the only full Context consumers. The superseded recursive encode_parts/draw
+  batching path is removed. Draw and compute preparation do not reconstruct
+  complete bindings or re-enter global recipe selection and planning nomination.

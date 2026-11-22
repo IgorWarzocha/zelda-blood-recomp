@@ -1,8 +1,6 @@
 //! Sealed lists retain native chunks and context-sensitive launches, not a
 //! stream of SDK calls. An inherited suffix is realized once per compatible
 //! incoming state and reused by both CallCommands and queue submission.
-mod draws;
-mod encode;
 mod native;
 mod pending;
 mod plan;
@@ -126,7 +124,7 @@ pub(super) struct List {
     pub control: Option<u64>,
     pub patch: Context,
     parts: Arc<[Part]>,
-    plan: std::sync::OnceLock<Option<Arc<plan::ExecutionPlan>>>,
+    plan: std::sync::OnceLock<Arc<plan::ExecutionPlan>>,
     syncs: syncs::Sequence,
     state_only: Option<Option<u8>>,
     inline_launches: bool,
