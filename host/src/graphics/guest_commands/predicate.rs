@@ -83,6 +83,8 @@ pub(super) struct Cursor {
     first: Option<u64>,
     read: Option<nvn::Readback>,
     last_block: Option<u64>,
+    fresh_observations: u64,
+    retained_observation_hits: u64,
 }
 
 impl Cursor {
@@ -95,16 +97,22 @@ impl Cursor {
         points: usize,
     ) {
         if !platform::frame_trace::event_enabled("nvn_predicate_consumer") {
+            self.fresh_observations = 0;
+            self.retained_observation_hits = 0;
             return;
         }
         let programs = bodies.len();
         match decision {
-            Ok(run) => platform::frame_trace::event(
-                "nvn_predicate_consumer",
-                format_args!(
-                    "queue={queue} test={test:?} run={run} programs={programs} trailing_points={points}"
-                ),
-            ),
+            Ok(run) => {
+                let fresh_observations = std::mem::take(&mut self.fresh_observations);
+                let retained_observation_hits = std::mem::take(&mut self.retained_observation_hits);
+                platform::frame_trace::event(
+                    "nvn_predicate_consumer",
+                    format_args!(
+                        "queue={queue} test={test:?} run={run} programs={programs} trailing_points={points} fresh_observations={fresh_observations} retained_observation_hits={retained_observation_hits}"
+                    ),
+                );
+            }
             Err(Block::Physical(receipt, origin))
                 if self.last_block.replace(receipt.value()) != Some(receipt.value()) =>
             {
@@ -163,7 +171,12 @@ impl Cursor {
                     .resources
                     .predicate_operand(gpu.space, gpu.device, address)?
                 {
-                    Operand::Ready(word) | Operand::Sampled(word) => word,
+                    Operand::Ready(word) => word,
+                    Operand::Sampled { value, retained } => {
+                        self.fresh_observations += u64::from(!retained);
+                        self.retained_observation_hits += u64::from(retained);
+                        value
+                    }
                     Operand::Publish(at) => return Ok(Err(Block::Publish(at))),
                     Operand::Wait(receipt) => {
                         return Ok(Err(Block::Physical(receipt, "predicate-producer")));

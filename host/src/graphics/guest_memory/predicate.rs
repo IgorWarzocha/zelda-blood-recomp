@@ -5,7 +5,7 @@ use memory::GuestAddr;
 
 pub(in crate::graphics) enum Operand {
     Ready(u64),
-    Sampled(u64),
+    Sampled { value: u64, retained: bool },
     Publish(u64),
     Wait(nvn::Submission),
     Device(nvn::Readback),
@@ -15,7 +15,7 @@ pub(in crate::graphics) enum Operand {
 // device word; only an actual CPU predicate consumer records its publication.
 enum CpuOperand {
     Ready(u64),
-    Sampled(u64),
+    Sampled { value: u64, retained: bool },
     Publish(u64),
     Wait(nvn::Submission),
     Device(nvn::PhysicalSlice),
@@ -81,6 +81,8 @@ pub(in crate::graphics) struct PredicatePrefix {
     cpu_backed: u64,
     independent: u64,
     joined: u64,
+    fresh_observations: u64,
+    retained_observation_hits: u64,
 }
 
 impl Drop for PredicatePrefix {
@@ -89,8 +91,13 @@ impl Drop for PredicatePrefix {
             platform::frame_trace::event(
                 "nvn_predicate_prefix",
                 format_args!(
-                    "attempted={} cpu_backed={} independent={} joined={}",
-                    self.attempted, self.cpu_backed, self.independent, self.joined
+                    "attempted={} cpu_backed={} independent={} joined={} fresh_observations={} retained_observation_hits={}",
+                    self.attempted,
+                    self.cpu_backed,
+                    self.independent,
+                    self.joined,
+                    self.fresh_observations,
+                    self.retained_observation_hits
                 ),
             );
         }
@@ -153,9 +160,11 @@ impl PredicatePrefix {
             let value = match *saved {
                 Some(v) => v,
                 None => match resources.read_cpu_word(&mem, word.at).ok()? {
-                    CpuOperand::Sampled(v) => {
-                        *saved = Some(v);
-                        v
+                    CpuOperand::Sampled { value, retained } => {
+                        self.fresh_observations += u64::from(!retained);
+                        self.retained_observation_hits += u64::from(retained);
+                        *saved = Some(value);
+                        value
                     }
                     CpuOperand::Ready(v) => v,
                     CpuOperand::Wait(_) | CpuOperand::Device(_) => return Some(Word::Raw(word)),
@@ -209,8 +218,12 @@ impl Resources {
         if self.canonical_operand(at, 8) {
             mem.canonical_read(va, &mut word)
         } else if mem.cpu_guard().is_some_and(|g| g.overlaps(at, 8)) {
-            return Ok(match self.sample_predicate(mem, at)? {
-                Sample::Value(value) => CpuOperand::Sampled(u64::from_le_bytes(value)),
+            let (sample, retained) = self.sample_raw_observed(mem, at)?;
+            return Ok(match sample {
+                Sample::Value(value) => CpuOperand::Sampled {
+                    value: u64::from_le_bytes(value),
+                    retained,
+                },
                 Sample::Wait(receipt) => CpuOperand::Wait(receipt),
                 Sample::Unavailable => CpuOperand::Publish(at),
                 Sample::Device(slice) => CpuOperand::Device(slice),
@@ -244,7 +257,7 @@ impl Resources {
             };
             return Ok(match observed {
                 CpuOperand::Ready(value) => Operand::Ready(value),
-                CpuOperand::Sampled(value) => Operand::Sampled(value),
+                CpuOperand::Sampled { value, retained } => Operand::Sampled { value, retained },
                 CpuOperand::Publish(address) => Operand::Publish(address),
                 CpuOperand::Wait(receipt) => Operand::Wait(receipt),
                 CpuOperand::Device(span) => {

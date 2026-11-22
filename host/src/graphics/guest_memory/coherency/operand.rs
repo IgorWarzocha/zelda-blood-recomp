@@ -17,22 +17,7 @@ impl Resources {
         self.sample_raw_observed(mem, at).map(|(sample, _)| sample)
     }
 
-    pub(in crate::graphics) fn sample_predicate(
-        &self,
-        mem: &memory::AddressSpace,
-        at: u64,
-    ) -> Result<Sample<8>, BootFault> {
-        let (sample, retained) = self.sample_raw_observed(mem, at)?;
-        if matches!(sample, Sample::Value(_)) {
-            platform::frame_trace::event(
-                "nvn_predicate_observation",
-                format_args!("address={at} retained={retained}"),
-            );
-        }
-        Ok(sample)
-    }
-
-    fn sample_raw_observed<const N: usize>(
+    pub(in crate::graphics::guest_memory) fn sample_raw_observed<const N: usize>(
         &self,
         mem: &memory::AddressSpace,
         at: u64,
