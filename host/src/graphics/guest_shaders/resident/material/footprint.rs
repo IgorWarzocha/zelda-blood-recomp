@@ -14,21 +14,23 @@ impl Material {
             qualify.measure(out);
         }
         for native in self.native.iter().filter_map(OnceLock::get) {
-            out.private(
+            if out.private(
                 native.materials.as_ptr() as usize,
                 size_of_val(native.materials.as_ref()) + ARC,
-            );
-            for material in native.materials.iter() {
-                material.visit_metadata(&mut |id, bytes, opaque| out.native(id, bytes, opaque));
+            ) {
+                for material in native.materials.iter() {
+                    material.visit_metadata(&mut |id, bytes, opaque| out.native(id, bytes, opaque));
+                }
             }
             if let Some(selector) = &native.selector {
                 selector.measure(out);
             }
         }
         for lookup in self.directory.iter().filter_map(OnceLock::get) {
-            out.private +=
-                lookup.template.capacity() + lookup.guards.capacity() * size_of::<(u64, u64)>();
-            if let Some(slice) = &lookup.resident {
+            out.private += lookup.template.capacity()
+                + lookup.guards.capacity() * size_of::<(u64, u64)>()
+                + lookup.rows.capacity() * size_of::<PhysicalSlice>();
+            for slice in lookup.resident.iter().chain(lookup.rows.iter()) {
                 // Slice payload, not the physical upload arena's allocation size.
                 out.directory(slice.address(), slice.size());
             }

@@ -27,6 +27,7 @@ pub(super) struct Native {
 
 struct Lookup {
     resident: Option<PhysicalSlice>,
+    rows: Vec<PhysicalSlice>,
     template: Vec<u8>,
     guards: Vec<(u64, u64)>,
 }
@@ -120,8 +121,10 @@ impl Material {
             let (headers, map) = self.descriptors.directory_map(runtime)?;
             let mut guards = Vec::new();
             let mut first = headers;
+            let mut segmented = runtime;
             for group in &self.descriptors.images {
                 if group.null {
+                    segmented = false;
                     for (i, (view, _)) in group.elements.values().enumerate() {
                         if let CheckedView::NullSlot(at) = view {
                             guards.push((*at, ((first + i) * 16 + 8) as u64));
@@ -131,15 +134,27 @@ impl Material {
                 first += group.elements.len();
             }
             let lookup = if guards.is_empty() {
-                let resident = directories.lock().map_err(fault)?.upload(map, device)?;
+                let mut directories = directories.lock().map_err(fault)?;
+                let split = if segmented {
+                    directories.upload_segmented(&map, device)?
+                } else {
+                    None
+                };
+                let (resident, rows) = if let Some((header, rows)) = split {
+                    (Some(header), rows)
+                } else {
+                    (directories.upload(map, device)?, Vec::new())
+                };
                 Lookup {
                     resident,
+                    rows,
                     template: Vec::new(),
                     guards,
                 }
             } else {
                 Lookup {
                     resident: None,
+                    rows: Vec::new(),
                     template: map.bytes(),
                     guards,
                 }
@@ -166,6 +181,12 @@ impl Material {
             }
             slice
         };
+        // Row buffers are ordinary immutable physical reads with their original
+        // upload receipts. The header contains addresses, never ownership.
+        uses.extend(lookup.rows.iter().cloned().map(|range| PhysicalUse {
+            range,
+            write: false,
+        }));
         let entry = (slice.address(), (slice.size() / 16) as u32);
         uses.push(PhysicalUse {
             range: slice,

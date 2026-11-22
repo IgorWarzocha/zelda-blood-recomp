@@ -2,6 +2,11 @@ use super::Preparation;
 use crate::{Error, PhysicalSlice, Pool, allocation::Buffer};
 
 impl Preparation {
+    /// A retained physical product can only be lent to its original device.
+    pub fn owns_physical(&self, slice: &PhysicalSlice) -> bool {
+        std::sync::Arc::ptr_eq(self.context(), &slice.span.buffer.ctx)
+    }
+
     pub fn pool(&self, bytes: u64, cpu_visible: bool) -> Result<Pool, Error> {
         Buffer::pool(self.context(), bytes, cpu_visible).map(Pool)
     }

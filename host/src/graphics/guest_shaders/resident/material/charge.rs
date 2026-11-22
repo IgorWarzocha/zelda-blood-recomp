@@ -29,8 +29,9 @@ impl Material {
                     .map_or(0, |s| s.private_bytes(&self.descriptors));
         }
         for lookup in self.directory.iter().filter_map(OnceLock::get) {
-            bytes +=
-                lookup.template.capacity() + lookup.guards.capacity() * size_of::<(u64, u64)>();
+            bytes += lookup.template.capacity()
+                + lookup.guards.capacity() * size_of::<(u64, u64)>()
+                + lookup.rows.capacity() * size_of::<PhysicalSlice>();
         }
         bytes
     }
@@ -49,7 +50,7 @@ impl Material {
             .directory
             .iter()
             .filter_map(OnceLock::get)
-            .filter_map(|v| v.resident.as_ref())
+            .flat_map(|v| v.resident.iter().chain(v.rows.iter()))
         {
             let owner = slice.allocation_witness();
             if !storage
