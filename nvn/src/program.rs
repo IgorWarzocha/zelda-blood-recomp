@@ -203,7 +203,7 @@ pub(crate) struct Encoding {
     generated: Vec<Arc<crate::generated::Run>>,
     pub(crate) generated_work: [u64; 10],
     pub(crate) generated_refusals: [u64; 7],
-    pub(crate) native_work: [u64; 8],
+    pub(crate) native_work: [u64; 10],
     last_generated_use: AtomicU64,
     pub(crate) rendering_work: [u64; 9],
     pub(crate) rendering_cuts: [u64; 7],
@@ -218,8 +218,9 @@ pub(crate) struct Encoding {
     pub has_shaders: bool,
     scene: Vec<Arc<crate::scene::SceneOp>>,
     timestamps: timestamps::Batches,
-    slot: Option<storage::Slot>,
-    pub cmd: vk::CommandBuffer,
+    slots: Vec<storage::Slot>,
+    commands: Vec<vk::CommandBuffer>,
+    generated_commands: Vec<vk::CommandBuffer>,
     writes: Vec<Surface>,
     pub(crate) window_writes: window_trace::Writes,
     pub(crate) image_publication: [u64; 2],
@@ -227,14 +228,26 @@ pub(crate) struct Encoding {
 }
 impl Drop for Compiled {
     fn drop(&mut self) {
-        if let Product::Ready(encoding) = &mut self.product
-            && let Some(slot) = encoding.slot.take()
-        {
-            self.ctx.retire_program_storage(slot);
+        if let Product::Ready(encoding) = &mut self.product {
+            for slot in encoding.slots.drain(..) {
+                self.ctx.retire_program_storage(slot);
+            }
         }
     }
 }
 impl Encoding {
+    pub(crate) fn commands(&self) -> impl Iterator<Item = vk::CommandBuffer> + '_ {
+        self.commands.iter().copied()
+    }
+
+    pub(crate) fn command_count(&self) -> usize {
+        self.commands.len()
+    }
+
+    pub(crate) fn generated_commands(&self) -> impl Iterator<Item = vk::CommandBuffer> + '_ {
+        self.generated_commands.iter().copied()
+    }
+
     fn first_linked_use(&self) -> bool {
         !self.linked_used.swap(true, Ordering::Relaxed)
     }

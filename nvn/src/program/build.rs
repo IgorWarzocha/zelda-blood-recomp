@@ -101,8 +101,8 @@ impl Compiled {
             gate: gate.as_deref(),
         };
         let streams = std::iter::once(stream).chain(tail.iter().map(|f| f.stream()));
-        let (slot, cmd, recorded) =
-            regions::executable::record(ctx, streams, &timestamps, allow_generated)?;
+        let (commands, recorded) =
+            stream::record_owned(ctx, streams, &timestamps, allow_generated)?;
         Ok(Program(Arc::new(Self {
             source,
             _bridges: bridges,
@@ -130,8 +130,9 @@ impl Compiled {
                 has_shaders: recorded.has_shaders || !recorded.scene.is_empty(),
                 scene: recorded.scene,
                 timestamps,
-                cmd,
-                slot,
+                slots: commands.slots,
+                commands: commands.handles,
+                generated_commands: commands.generated,
                 writes: recorded.writes,
                 window_writes: recorded.window_writes,
                 image_publication: [recorded.published_reads, recorded.reader_releases],

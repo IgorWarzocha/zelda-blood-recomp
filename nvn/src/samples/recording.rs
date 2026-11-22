@@ -28,6 +28,7 @@ impl Effects {
 pub(crate) struct Recording {
     active: Option<Query>,
     next: usize,
+    ordinary_slots: usize,
     pending: BTreeMap<usize, (Samples, Vec<Query>)>,
     boundaries: HashMap<usize, Boundary>,
     effects: Effects,
@@ -54,6 +55,7 @@ impl Recording {
         Ok(Self {
             active: None,
             next: 0,
+            ordinary_slots: slots.len(),
             pending: Default::default(),
             boundaries: Default::default(),
             effects: Effects {
@@ -94,38 +96,20 @@ impl Recording {
         Ok(())
     }
 
-    /// No report or reset can occur inside a generated region. One precise
-    /// query therefore gives the original owner's sum over all its draws.
-    /// Keep every original lease alive for diagnostic replacement, but never
-    /// put an unissued extra slot into a result reduction.
-    pub(crate) fn begin_region(
-        &mut self,
-        cmd: vk::CommandBuffer,
-        owner: Option<&Samples>,
-        draws: usize,
-    ) -> Result<(), Error> {
-        if draws == 0 {
-            return Err(Error::Invalid("empty sample region"));
+    /// The retained primary issued this exact aggregate query at the current
+    /// logical position. Register its current semantic lease with the same
+    /// report/reset ledger as an ordinary draw, without resetting it here.
+    pub(crate) fn adopt_region(&mut self, query: Query) -> Result<(), Error> {
+        if self.active.is_some() {
+            return Err(Error::Invalid("generated query inside guest draw"));
         }
-        if let Some(owner) = owner {
-            let end = self
-                .next
-                .checked_add(draws)
-                .ok_or(Error::Invalid("sample region length"))?;
-            if !self
-                .effects
-                .slots
-                .get(self.next..end)
-                .is_some_and(|slots| slots.iter().all(|query| query.owner().same(owner)))
-            {
-                return Err(Error::Invalid("sample region owner order"));
-            }
-            self.begin_draw(cmd, Some(owner))?;
-            self.next = end;
-            Ok(())
-        } else {
-            self.begin_draw(cmd, None)
-        }
+        self.effects.slots.push(query.clone());
+        self.pending
+            .entry(query.owner().identity())
+            .or_insert_with(|| (query.owner().clone(), Vec::new()))
+            .1
+            .push(query);
+        Ok(())
     }
 
     pub(crate) fn end_draw(&mut self, cmd: vk::CommandBuffer) {
@@ -163,7 +147,7 @@ impl Recording {
     }
 
     pub(crate) fn finish(mut self) -> Result<Effects, Error> {
-        if self.active.is_some() || self.next != self.effects.slots.len() {
+        if self.active.is_some() || self.next != self.ordinary_slots {
             return Err(Error::Invalid("unfinished guest sample query sequence"));
         }
         self.effects

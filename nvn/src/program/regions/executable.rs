@@ -1,14 +1,13 @@
-//! A returned generated slot retains its primary command structure at stable
-//! argument/preprocess addresses. Current source owners stay on the invocation.
-use super::{identity::Identity, profile::Profile};
+//! Retain the actual generated draw primary independently of current semantic
+//! observations and input-admission commands. Only physically retired slots
+//! can expose their cached native body to another invocation.
+use super::{Region, identity::Identity};
 use crate::{
     Error,
     context::Context,
-    program::{
-        storage,
-        stream::{self, Prepared, Recorded, Stream},
-        timestamps,
-    },
+    execute::Launch,
+    predicate::Gate,
+    samples::query::{Query, RetainedQuery},
 };
 use ash::vk;
 use std::sync::Arc;
@@ -64,115 +63,124 @@ impl Drop for Command {
 struct Template {
     command: Command,
     identity: Identity,
-    profile: Profile,
+    query: Option<RetainedQuery>,
+}
+
+impl Template {
+    fn matches(&self, first: &Launch, gate: Option<&Gate>) -> bool {
+        self.identity.matches_inputs(first, gate)
+            && match (&self.query, &first.samples) {
+                (None, None) => true,
+                (Some(query), Some(owner)) => query.matches(owner),
+                _ => false,
+            }
+    }
+
+    fn bind_query(&self, first: &Launch) -> Result<Option<Query>, Error> {
+        self.query
+            .as_ref()
+            .map(|query| {
+                first
+                    .samples
+                    .as_ref()
+                    .and_then(|owner| query.bind(owner))
+                    .ok_or(Error::Invalid("retained query lost semantic owner"))
+            })
+            .transpose()
+    }
+}
+
+pub(in crate::program) struct Body {
+    pub command: vk::CommandBuffer,
+    pub query: Option<Query>,
+    pub reused: bool,
+    pub replaced: bool,
 }
 
 pub(in crate::program::regions) fn matches_slot(
     native: &dyn std::any::Any,
-    first: &crate::execute::Launch,
-    gate: Option<&crate::predicate::Gate>,
-    buffers: &[crate::hazards::Use],
-    images: &[crate::execute::ImageUse],
+    first: &Launch,
+    gate: Option<&Gate>,
 ) -> bool {
-    native.downcast_ref::<Template>().is_some_and(|template| {
-        template
-            .identity
-            .matches_inputs(first, gate, buffers, images)
-    })
+    native
+        .downcast_ref::<Template>()
+        .is_some_and(|template| template.matches(first, gate))
 }
 
-pub(in crate::program) fn record<'a>(
-    ctx: &Arc<Context>,
-    streams: impl Iterator<Item = Stream<'a>> + Clone,
-    timestamps: &timestamps::Batches,
-    allow_generated: bool,
-) -> Result<(Option<storage::Slot>, vk::CommandBuffer, Recorded), Error> {
-    let mut prepared = Prepared::new(ctx, streams.clone(), allow_generated)?;
-    // A whole physical region has no intermediate copy, report, reset, scene
-    // action or timestamp. Those operations retain their original recording.
-    // Recorded, reused, mixed operations, sample leases, semantic observations,
-    // no region, unsupported identity, changed template effects.
-    let mut native_work = [0; 8];
-    let candidate = if prepared.regions.selected.is_empty() {
-        native_work[5] = 1;
-        false
-    } else if prepared.one_time || !timestamps.is_empty() {
-        native_work[4] = 1;
-        false
-    } else if prepared.regions.selected.len() != 1
-        || !prepared
-            .regions
-            .selected
-            .get(&0)
-            .is_some_and(|region| region.len() == prepared.entries.len())
+pub(super) fn record(ctx: &Context, region: &mut Region<'_>) -> Result<Body, Error> {
+    let first = region.launches[0];
+    let previous = Arc::get_mut(&mut region.run)
+        .expect("new generated lease")
+        .take_native::<Template>();
+    if let Some(template) = previous.as_ref()
+        && template.matches(first, region.gate)
     {
-        native_work[2] = 1;
-        false
-    } else if prepared.regions.selected[&0].launches[0].samples.is_some() {
-        native_work[3] = 1;
-        false
-    } else {
-        true
+        let query = template.bind_query(first)?;
+        let command = template.command.buffer;
+        Arc::get_mut(&mut region.run)
+            .unwrap()
+            .set_native(previous.unwrap(), 16384);
+        return Ok(Body {
+            command,
+            query,
+            reused: true,
+            replaced: false,
+        });
+    }
+    let replaced = previous.is_some();
+    let identity = Identity::capture(region).ok_or(Error::Invalid(
+        "generated fixed-state qualification changed",
+    ))?;
+    let command = match previous {
+        Some(template) => {
+            template.command.reset()?;
+            template.command
+        }
+        None => Command::new(ctx)?,
     };
-    if candidate {
-        let region = prepared.regions.selected.get_mut(&0).unwrap();
-        let previous = Arc::get_mut(&mut region.run)
-            .expect("new generated lease")
-            .take_native::<Template>();
-        if let Some(template) = previous.as_ref()
-            && template.identity.matches(region)
-        {
-            let profile = template.profile.clone();
-            let command = template.command.buffer;
-            let bytes = template.identity.estimate();
-            Arc::get_mut(&mut region.run)
-                .unwrap()
-                .set_native(previous.unwrap(), bytes);
-            let recorded = profile.instantiate(&prepared, &prepared.regions.selected[&0]);
-            return Ok((None, command, recorded));
-        }
-        if let Some(identity) = Identity::capture(region) {
-            native_work[7] = u64::from(previous.is_some());
-            let command = match previous {
-                Some(template) => {
-                    template.command.reset()?;
-                    template.command
-                }
-                None => Command::new(ctx)?,
-            };
-            let cmd = command.buffer;
-            let mut recorded =
-                stream::record_prepared(ctx, streams, cmd, timestamps, None, None, prepared)?;
-            native_work[0] = 1;
-            recorded.native_work = native_work;
-            let profile = Profile::capture(&recorded);
-            let bytes = identity.estimate();
-            Arc::get_mut(&mut recorded.generated[0])
-                .expect("recorded generated lease")
-                .set_native(
-                    Box::new(Template {
-                        command,
-                        identity,
-                        profile,
-                    }),
-                    bytes,
-                );
-            return Ok((None, cmd, recorded));
-        }
-        native_work[6] = 1;
+    let query = first.samples.as_ref().map(Query::new).transpose()?;
+    let cmd = command.buffer;
+    unsafe {
+        ctx.vk.begin_command_buffer(
+            cmd,
+            // DGC forbids SIMULTANEOUS_USE. Its physical slot is exclusively
+            // leased until the complete programme receipt has retired.
+            &vk::CommandBufferBeginInfo::default(),
+        )?;
     }
-    let slot = ctx.program_storage()?;
-    let cmd = slot.command();
-    let result = slot
-        .record(|cmd| stream::record_prepared(ctx, streams, cmd, timestamps, None, None, prepared));
-    match result {
-        Ok(mut recorded) => {
-            recorded.native_work = native_work;
-            Ok((Some(slot), cmd, recorded))
-        }
-        Err(error) => {
-            ctx.retire_program_storage(slot);
-            Err(error)
-        }
+    if let Some(query) = &query {
+        query.reset(cmd);
     }
+    first.begin_generated(cmd, false, false)?;
+    if let Some(query) = &query {
+        query.begin(cmd);
+    }
+    let execute = || region.run.record(cmd);
+    if region.gate.is_some() {
+        region.run.conditional(cmd, execute);
+    } else {
+        execute();
+    }
+    if let Some(query) = &query {
+        query.end(cmd);
+    }
+    unsafe {
+        ctx.vk.cmd_end_rendering(cmd);
+        ctx.vk.end_command_buffer(cmd)?;
+    }
+    let retained = query.as_ref().map(Query::retain);
+    Arc::get_mut(&mut region.run).unwrap().set_native(
+        Box::new(Template {
+            command,
+            identity,
+            query: retained,
+        }),
+        16384,
+    );
+    Ok(Body {
+        command: cmd,
+        query,
+        reused: false,
+        replaced,
+    })
 }

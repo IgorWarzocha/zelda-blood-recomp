@@ -2,7 +2,6 @@
 //! unions are admitted once per region; real observations and dependencies cut it.
 pub(super) mod executable;
 mod identity;
-mod profile;
 use super::{
     encode::synchronize_buffers,
     images::Images,
@@ -14,7 +13,7 @@ use crate::{
     context::Context,
     execute::{ImageUse, Launch},
     generated::Run,
-    hazards::{Hazards, Use, Uses},
+    hazards::{Hazards, Scope, Use, Uses},
 };
 use ash::vk;
 use std::{
@@ -187,7 +186,14 @@ impl<'a> Regions<'a> {
             }
             if let Some(gate) = entry.gate {
                 let use_ = gate.read();
-                uses.add(&use_.span, use_.scope);
+                uses.add(
+                    &use_.span,
+                    Scope::new(
+                        vk::PipelineStageFlags2::COPY,
+                        vk::AccessFlags2::TRANSFER_READ,
+                        false,
+                    ),
+                );
             }
             let buffers = uses.finish();
             let Some(run) = Run::prepare(
@@ -196,7 +202,7 @@ impl<'a> Regions<'a> {
                 shape,
                 &records,
                 count,
-                |native| executable::matches_slot(native, first, entry.gate, &buffers, &images),
+                |native| executable::matches_slot(native, first, entry.gate),
             )?
             else {
                 out.work[4] += launches.len() as u64;
@@ -224,6 +230,23 @@ impl<'a> Regions<'a> {
 }
 
 impl<'a> Region<'a> {
+    pub fn external_reads(&self, uses: &mut Uses) {
+        if let Some(gate) = self.gate {
+            uses.add(
+                &gate.read().span,
+                Scope::new(
+                    vk::PipelineStageFlags2::COPY,
+                    vk::AccessFlags2::TRANSFER_READ,
+                    false,
+                ),
+            );
+        }
+    }
+
+    pub fn has_predicate(&self) -> bool {
+        self.gate.is_some()
+    }
+
     pub fn len(&self) -> usize {
         self.launches.len()
     }
@@ -234,7 +257,10 @@ impl<'a> Region<'a> {
             .any(|launch| outputs.before_launch(launch))
     }
 
-    pub fn record(
+    /// Admit every current operand once in the fresh predecessor command.
+    /// The cached primary embeds no changing shader-buffer or sampled-image
+    /// barrier operands; source ownership and the exact hazards remain here.
+    pub fn admit(
         &self,
         ctx: &Context,
         cmd: vk::CommandBuffer,
@@ -243,48 +269,31 @@ impl<'a> Region<'a> {
         rendering: &mut Rendering<'a>,
         published_reads: &mut u64,
         buffer_work: &mut [u64; 4],
-        samples: &mut crate::samples::Recording,
-    ) -> Result<(), Error> {
-        let first = self.launches[0];
+    ) {
+        rendering.end(ctx, cmd, Cut::Command);
         let dependencies = seen.dependencies_iter(self.buffers.iter());
-        let continuation = if dependencies.is_empty() {
-            rendering.continuation(first, images).and_then(|()| {
-                self.images
-                    .iter()
-                    .all(|u| u.attachment_only || !u.writes() && images.reader_ready(u))
-                    .then_some(())
-                    .ok_or(Cut::ImageDependency)
-            })
-        } else {
-            Err(Cut::BufferDependency)
-        };
-        let continued = continuation.is_ok();
-        if let Err(cut) = continuation {
-            rendering.end(ctx, cmd, cut);
-        }
         synchronize_buffers(ctx, cmd, &dependencies, buffer_work);
         seen.record_iter(self.buffers.iter());
-        let [published, scoped, removed] = images.launch(cmd, &self.images, continued);
+        let [published, scoped, removed] = images.launch(cmd, &self.images, false);
         *published_reads += published;
         rendering.work[2] += scoped;
         rendering.work[3] += removed;
-        let heap = first.resident_heap_identity();
-        first.begin_generated(cmd, continued, continued && rendering.same_heap(heap))?;
-        samples.begin_region(cmd, first.samples.as_ref(), self.launches.len())?;
-        let execute = || self.run.record(cmd);
         if let Some(gate) = self.gate {
-            gate.draw(cmd, execute);
-        } else {
-            execute();
+            let source = &gate.read().span;
+            self.run
+                .copy_predicate(cmd, source.buffer.handle, source.offset);
         }
-        samples.end_draw(cmd);
-        rendering.accept(first, continued, heap);
-        for launch in &self.launches[1..] {
-            rendering.accept(launch, true, heap);
+    }
+
+    pub fn executable(&mut self, ctx: &Context) -> Result<executable::Body, Error> {
+        executable::record(ctx, self)
+    }
+
+    pub fn account(&self, rendering: &mut Rendering<'a>) {
+        let heap = self.launches[0].resident_heap_identity();
+        for (index, launch) in self.launches.iter().enumerate() {
+            rendering.accept(launch, index != 0, heap);
         }
-        // Generated vertex/index/push state cannot become the ordinary encoder's
-        // prior-command witness. Attachments and byte hazards remain current.
-        rendering.invalidate_draw_state();
-        Ok(())
+        rendering.finished_region();
     }
 }

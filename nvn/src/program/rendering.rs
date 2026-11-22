@@ -109,6 +109,14 @@ impl<'a> Rendering<'a> {
         }
     }
 
+    /// The separate retained primary has already closed its own rendering
+    /// instance. Keep accounting, but no native-state witness crosses it.
+    pub(super) fn finished_region(&mut self) {
+        self.current = None;
+        self.invalidate_draw_state();
+        self.cuts[Cut::Command as usize] += 1;
+    }
+
     pub(super) fn end(&mut self, ctx: &Context, cmd: vk::CommandBuffer, cut: Cut) {
         // Every helper or outside-rendering cut invalidates native heap state.
         self.invalidate_draw_state();
