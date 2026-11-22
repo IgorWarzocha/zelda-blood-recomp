@@ -14,7 +14,7 @@ fn lookup(cpu: &mut cpu::Cpu, address: u64) -> Result<(), BootFault> {
         return Ok(());
     }
     let mut bytes = [0; 128];
-    let procedure = name(address, &mut bytes)?;
+    let procedure = name(address, &mut bytes, cpu)?;
     cpu.x[0] = active::with_rest(|rest| rest.procedures.get(procedure).copied().unwrap_or(0));
     Ok(())
 }

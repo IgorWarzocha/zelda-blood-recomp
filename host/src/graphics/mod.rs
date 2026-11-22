@@ -6,7 +6,7 @@ mod guest_memory;
 mod guest_shaders;
 pub(crate) mod native_backend;
 pub(crate) mod native_guard;
-pub(crate) use native_backend::{admit_cpu_ranges, admit_cpu_write_ranges};
+pub(crate) use native_backend::{admit_cpu_ranges, admit_cpu_write_ranges, admit_svc_cpu_ranges};
 mod native_scene;
 mod native_window;
 mod progress;
@@ -174,27 +174,28 @@ pub(super) fn write(address: u64, bytes: &[u8]) -> Result<(), BootFault> {
         .map_err(|detail| BootFault::Memory { detail })
 }
 
-fn name(address: u64, bytes: &mut [u8; 128]) -> Result<&str, BootFault> {
-    let len = active::with_space(|space| {
-        let mut offset = 0;
-        while offset < bytes.len() {
-            let Some(position) = address.checked_add(offset as u64) else {
-                return Ok(None);
-            };
-            // Do not check the next page unless the string actually crosses
-            // it. Within a page, the same mapping and permissions apply.
-            let page_left = memory::PAGE_SIZE - (position % memory::PAGE_SIZE);
-            let end = (offset + page_left as usize).min(bytes.len());
-            let chunk = &mut bytes[offset..end];
-            space.read(memory::GuestAddr::new(position), chunk)?;
-            if let Some(nul) = chunk.iter().position(|byte| *byte == 0) {
-                return Ok(Some(offset + nul));
-            }
-            offset = end;
+fn name<'a>(
+    address: u64,
+    bytes: &'a mut [u8; 128],
+    cpu: &mut cpu::Cpu,
+) -> Result<&'a str, BootFault> {
+    let mut offset = 0;
+    while offset < bytes.len() {
+        let Some(position) = address.checked_add(offset as u64) else {
+            break;
+        };
+        // Read only the reached page. The procedure lookup owns no SDK state
+        // while visibility is published, and never observes a page beyond NUL.
+        let page_left = memory::PAGE_SIZE - (position % memory::PAGE_SIZE);
+        let end = (offset + page_left as usize).min(bytes.len());
+        admit_cpu_ranges(cpu, &[(position, (end - offset) as u64)])?;
+        let chunk = &mut bytes[offset..end];
+        active::with_space(|space| space.read(memory::GuestAddr::new(position), chunk))
+            .map_err(|detail| BootFault::Memory { detail })?;
+        if let Some(nul) = chunk.iter().position(|byte| *byte == 0) {
+            return std::str::from_utf8(&bytes[..offset + nul]).map_err(fault);
         }
-        Ok(None)
-    })
-    .map_err(|detail| BootFault::Memory { detail })?
-    .ok_or_else(|| fault("unterminated NVN procedure name"))?;
-    std::str::from_utf8(&bytes[..len]).map_err(fault)
+        offset = end;
+    }
+    Err(fault("unterminated NVN procedure name"))
 }
