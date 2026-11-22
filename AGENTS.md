@@ -57,6 +57,17 @@ correctness and benchmark wins are not game acceptance.
   and a reason the existing owner or generation cannot detect it. Remove the
   repeated work at its source rather than adding faster hashes or another cache.
   Combine AOT, JIT and background preparation to keep compilation off gameplay.
+- Until the forest sustains 60 FPS with a usable, recognisable rendered scene,
+  treat the existing implementation as disposable. Keep general changes that
+  demonstrably remove work, transfers, repeated qualification or architectural
+  constraints even when an individual run is flat or slightly slower, such as
+  3.5 to 3.4 FPS. Immediate FPS gain is not an admission test for each change.
+  Count removed work as architectural progress and report achieved FPS separately.
+  Replace obstructive designs freely; preserve real guest work, completion and
+  faults rather than defending the current code. Record local visual defects
+  while continuing. Reverse or redesign for an invalid saving, unusable output,
+  or a persistent failure that blocks progress; a small local FPS decline alone
+  is insufficient. Judge the accumulating architecture against the final target.
 - Default to broad, coherent subsystem passes for performance work. Use captures
   to choose the architecture and waste class, then remove related replay, copies,
   redundant checks, fallback and serial handoffs across its owners together.

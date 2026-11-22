@@ -8,6 +8,18 @@ which producers, dependencies and repeated work distinguish a slow display.
 Use `tools/AGENTS.md` for execution and capture boundaries. Load an applicable
 machine-routing skill before offloading builds or accessing another machine.
 
+## Work towards the forest target
+
+Until a usable, recognisable forest sustains 60 FPS, treat the implementation
+as disposable. Keep demonstrated work removal and architecture improvements
+through flat or slightly slower individual runs, including 3.5 to 3.4 FPS.
+Immediate FPS improvement is not required to retain each useful change.
+Measure accumulated results and report removed work separately from achieved
+FPS. Preserve real execution, faults and completion; record local visual defects
+and keep progressing. Reverse or redesign an invalid saving, unusable output
+or persistent obstruction. Do not preserve an obstructive design merely because
+its current low-FPS benchmark is marginally better.
+
 ## Work at subsystem scope
 
 Use the existing real captures to choose broad architecture passes across

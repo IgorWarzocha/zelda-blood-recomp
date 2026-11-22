@@ -92,8 +92,13 @@ central architecture and critical path. Keep the pass broad: separate immutable
 command structure from changing operands and replace repeated preparation
 across owners together. A profile is direction and validation, not a quota
 limiting implementation to one observed function. A retained plan must bypass the superseded work rather than
-wrap it in another cache. Keep measured work reductions and their evidence,
-but do not count them as progress towards 60 FPS while throughput stays flat.
+wrap it in another cache. Keep demonstrated work removal as architectural progress even when a
+below-target run is flat or slightly slower. Existing code is provisional:
+replace obstructive designs and accumulate compatible savings. Report achieved
+frame rate separately, without claiming that the target has already been met.
+Immediate FPS gain is not a per-change admission test. Reverse or redesign for
+an invalid mechanism, unusable output or a persistent obstruction, rather than
+a small local FPS decline alone.
 Reidentify the actual releasing producer and its CPU after each dependency
 change. Recheck detailed-probe eligibility when grouping changes what a probe
 can instrument, even with identical flags. Use independent genuine completion
