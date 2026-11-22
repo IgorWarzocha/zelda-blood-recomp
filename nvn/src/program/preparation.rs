@@ -12,6 +12,7 @@ use std::{
 };
 
 mod owned;
+pub use owned::PreparedBatch;
 
 type Notify = Arc<dyn Fn() + Send + Sync>;
 

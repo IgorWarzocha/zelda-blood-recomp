@@ -33,7 +33,7 @@ pub(super) use sampler::{invoke as invoke_sampler, parameters as sampler_paramet
 pub(super) use scene::{SceneImage, ScenePatch, SceneSpan};
 pub(super) use stages::{
     Captured, PlanningRequest, Plans, RootWords, StageInvocation, StageInvocationRequest,
-    StageRequest, StageSite, StageTemplate,
+    StagePackets, StageRequest, StageSite, StageTemplate,
 };
 pub(super) use startup::{device_stage, stage_layout};
 pub(super) use startup_graphics::GraphicsStartupProduct;

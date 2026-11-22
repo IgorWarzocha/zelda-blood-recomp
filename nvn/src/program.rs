@@ -28,7 +28,7 @@ use ash::vk;
 pub use fusion::{LinkedBatch, OrderedBatch};
 pub use ordered::{AccessPoint, AliasTransfer, LaunchMaterials, PhysicalAccess};
 pub(crate) use ordered::{Positioned, note};
-pub use preparation::RecordingPool;
+pub use preparation::{PreparedBatch, RecordingPool};
 pub use raw::RawProducer;
 use source::Source;
 use std::sync::{

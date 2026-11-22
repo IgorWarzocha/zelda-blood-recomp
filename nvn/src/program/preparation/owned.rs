@@ -10,6 +10,10 @@ use std::{
     },
 };
 
+mod batch;
+pub use batch::PreparedBatch;
+static SERIAL: AtomicUsize = AtomicUsize::new(1);
+
 thread_local! {
     // A metadata job can call a helper that uses the same pool. Do that inner
     // work inline, so workers can never wait for jobs queued behind themselves.
@@ -76,7 +80,6 @@ impl RecordingPool {
         let width = count.div_ceil(lanes);
         let prepare = Arc::new(prepare);
         let running = Arc::new(Running::default());
-        static SERIAL: AtomicUsize = AtomicUsize::new(1);
         let serial = SERIAL.fetch_add(1, Ordering::Relaxed);
         let _span = platform::frame_trace::Span::begin(
             "nvn_parallel_preparation",
