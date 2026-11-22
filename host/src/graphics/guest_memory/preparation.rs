@@ -83,13 +83,6 @@ impl ReadResources {
         self.capture(|r| Ok(r.texture_pages(pool)))
     }
 
-    pub fn texture_descriptors(
-        &self,
-        pool: &DescriptorPool,
-    ) -> Result<Vec<(u32, DescriptorTexture)>, BootFault> {
-        self.capture(|r| Ok(r.texture_descriptors(pool)))
-    }
-
     pub fn sampler_descriptors(
         &self,
         pool: &DescriptorPool,

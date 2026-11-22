@@ -251,16 +251,6 @@ impl ReadOwners {
             })
     }
 
-    /// Registered physical slots map to unique ascending logical descriptor IDs.
-    pub(in crate::graphics) fn texture_descriptors(
-        &self,
-        pool: &DescriptorPool,
-    ) -> Vec<(u32, DescriptorTexture)> {
-        self.registered_slots(pool)
-            .filter_map(|(i, slot)| DescriptorTexture::from_slot(slot).map(|texture| (i, texture)))
-            .collect()
-    }
-
     pub(in crate::graphics) fn sampler_descriptors(
         &self,
         pool: &DescriptorPool,
