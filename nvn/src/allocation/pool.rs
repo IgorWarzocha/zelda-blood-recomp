@@ -87,7 +87,8 @@ pub(crate) struct Allocator {
 impl Allocator {
     // Only entirely idle blocks are cache ownership. Live resources retain
     // their exact blocks independently; idle excess is freed outside the lock.
-    const IDLE_BYTES: u64 = 32 << 20;
+    const IDLE_BYTES: u64 = 128 << 20;
+    const IDLE_PER_CLASS: usize = 4;
 
     pub(super) fn allocate(
         &self,
@@ -265,8 +266,9 @@ pub(super) fn release(
         }
         let other_idle = pages
             .iter()
-            .any(|(&other, page)| other != id && page.used == 0);
-        if !keep || other_idle {
+            .filter(|&(other, page)| *other != id && page.used == 0)
+            .count();
+        if !keep || other_idle >= Allocator::IDLE_PER_CLASS {
             pages.remove(&id)
         } else {
             state.idle_bytes += block.bytes;

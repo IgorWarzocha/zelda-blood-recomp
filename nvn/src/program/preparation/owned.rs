@@ -1,6 +1,6 @@
 //! Execute already captured independent metadata on the existing native workers.
 //! Results retain input order; this boundary grants no guest-memory authority.
-use super::{Error, RecordingPool, Work};
+use super::{Error, MAX_WORK_JOBS, RecordingPool, Work};
 use std::{
     cell::Cell,
     sync::{
@@ -98,7 +98,7 @@ impl RecordingPool {
                 .then(|| {
                     self.credits
                         .try_update(Ordering::AcqRel, Ordering::Acquire, |count| {
-                            (count < 512).then_some(count + 1)
+                            (count < MAX_WORK_JOBS).then_some(count + 1)
                         })
                         .ok()
                         .map(|_| Credit(self.credits.clone()))

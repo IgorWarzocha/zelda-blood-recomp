@@ -29,7 +29,7 @@ impl Lifetime {
                     .checked_next_power_of_two()
                     .unwrap_or(u64::MAX);
                 let bucket = slot.ilog2().saturating_sub(8).min(12) as usize;
-                (1 + bucket, bytes.max(slot.saturating_mul(64).min(LARGE)))
+                (1 + bucket, bytes.max(slot.saturating_mul(256).min(LARGE)))
             }
         }
     }
@@ -55,12 +55,18 @@ struct Pages {
     current: [Option<Page>; 14],
     retired: VecDeque<Arc<Buffer>>,
     retired_bytes: u64,
+    requests: u64,
+    requested_bytes: u64,
+    created_pages: u64,
+    recycled_pages: u64,
+    current_resets: u64,
+    retired_evictions: u64,
 }
 
 impl Pages {
     // This bounds only the allocator's extra ownership. Retained native
     // programs keep their physical storage independently until completion.
-    const RETAINED_BYTES: u64 = 64 << 20;
+    const RETAINED_BYTES: u64 = 256 << 20;
 
     fn take(&mut self, bytes: u64, exact: Option<u64>) -> Option<Page> {
         let index = self
@@ -80,6 +86,7 @@ impl Pages {
         // Weak upload witnesses may still exist. Publish a new epoch under
         // their read exclusion before exposing this page's storage again.
         page.reset();
+        self.recycled_pages += 1;
         Some(page)
     }
 
@@ -93,6 +100,7 @@ impl Pages {
         while self.retired_bytes + previous.buffer.size > Self::RETAINED_BYTES {
             let oldest = self.retired.pop_front().unwrap();
             self.retired_bytes -= oldest.size;
+            self.retired_evictions += 1;
         }
         self.retired_bytes += previous.buffer.size;
         self.retired.push_back(previous.buffer);
@@ -283,10 +291,13 @@ impl Uploads {
             .pages
             .lock()
             .map_err(|_| Error::Invalid("native upload allocator poisoned"))?;
+        slot.requests += 1;
+        slot.requested_bytes += n;
         if let Some(p) = slot.current[current].as_mut()
             && Arc::strong_count(&p.buffer) == 1
         {
             p.reset();
+            slot.current_resets += 1;
         }
         let offset = slot.current[current]
             .as_ref()
@@ -319,16 +330,41 @@ impl Uploads {
                     })
                     .is_ok()
             );
+            slot.created_pages += 1;
             slot.install(current, Page { buffer, used: 0 });
             0
         };
         let p = slot.current[current].as_mut().unwrap();
         p.used = offset + n;
-        Ok(Span {
+        let span = Span {
             buffer: p.buffer.clone(),
             offset,
             len: n,
-        })
+        };
+        if slot.requests.is_multiple_of(256)
+            && platform::frame_trace::event_enabled("nvn_upload_arena")
+        {
+            let current_bytes: u64 = slot.current.iter().flatten().map(|p| p.buffer.size).sum();
+            let current_used: u64 = slot.current.iter().flatten().map(|p| p.used).sum();
+            platform::frame_trace::event(
+                "nvn_upload_arena",
+                format_args!(
+                    "owner={} shader_data={} requests={} requested_bytes={} created_pages={} recycled_pages={} current_resets={} retired_evictions={} current_bytes={current_bytes} current_used={current_used} retired_bytes={} retired_pages={} retired_limit={}",
+                    self as *const Self as usize,
+                    self.shader_data,
+                    slot.requests,
+                    slot.requested_bytes,
+                    slot.created_pages,
+                    slot.recycled_pages,
+                    slot.current_resets,
+                    slot.retired_evictions,
+                    slot.retired_bytes,
+                    slot.retired.len(),
+                    Pages::RETAINED_BYTES,
+                ),
+            );
+        }
+        Ok(span)
     }
 }
 

@@ -3,8 +3,10 @@
 use super::*;
 use crate::graphics::guest_memory::PredicatePrefix;
 
-const MAX_PROGRAMS: usize = 256;
-const MAX_PREFIXES: usize = 32;
+// These bound retained ready work; they never delay publication until full.
+// Fine-grained source publication can carry several original ends per program.
+const MAX_PROGRAMS: usize = 512;
+const MAX_PREFIXES: usize = 1024;
 
 #[derive(Default)]
 pub(super) struct Ready {
