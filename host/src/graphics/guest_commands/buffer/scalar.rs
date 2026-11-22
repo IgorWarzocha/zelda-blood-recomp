@@ -15,10 +15,31 @@ pub(in crate::graphics) struct ScalarOperation(Kind);
 #[derive(Clone, Copy)]
 pub(crate) enum Decline {
     Contended,
+    NoCurrent,
+    DifferentCurrent,
     Retired,
+    Closed,
     Capacity,
     Arguments,
-    Shared,
+    SharedRegisters,
+    SharedGraphics,
+    DeferredBindings,
+    MissingMask,
+    SharedMask,
+    SharedBindings,
+    SharedTable,
+}
+
+impl Decline {
+    fn bindings(reason: bindings::scalar::Unavailable) -> Self {
+        match reason {
+            bindings::scalar::Unavailable::Deferred => Self::DeferredBindings,
+            bindings::scalar::Unavailable::MissingMask => Self::MissingMask,
+            bindings::scalar::Unavailable::SharedMask => Self::SharedMask,
+            bindings::scalar::Unavailable::SharedBindings => Self::SharedBindings,
+            bindings::scalar::Unavailable::SharedTable => Self::SharedTable,
+        }
+    }
 }
 
 impl ScalarOperation {
@@ -52,7 +73,7 @@ impl ScalarOperation {
             .command_used
             .checked_add(16)
             .ok_or(Decline::Capacity)?;
-        let list = buffer.open.as_mut().ok_or(Decline::Retired)?;
+        let list = buffer.open.as_mut().ok_or(Decline::Closed)?;
         let bytes = list
             .command_bytes
             .checked_add(16)
@@ -62,15 +83,15 @@ impl ScalarOperation {
         match self.0 {
             Kind::Binding(kind) => {
                 let write = kind.decode(x).map_err(|_| Decline::Arguments)?;
-                let registers = Arc::get_mut(&mut list.context.registers).ok_or(Decline::Shared)?;
-                if !write.ready(registers) {
-                    return Err(Decline::Shared);
-                }
+                let registers =
+                    Arc::get_mut(&mut list.context.registers).ok_or(Decline::SharedRegisters)?;
+                write.ready(registers).map_err(Decline::bindings)?;
                 write.apply(registers);
             }
             Kind::Graphics(kind) => {
                 let write = kind.decode(x).map_err(|_| Decline::Arguments)?;
-                let graphics = Arc::get_mut(&mut list.context.graphics).ok_or(Decline::Shared)?;
+                let graphics =
+                    Arc::get_mut(&mut list.context.graphics).ok_or(Decline::SharedGraphics)?;
                 write.apply(graphics);
             }
         }

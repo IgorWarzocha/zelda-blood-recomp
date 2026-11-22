@@ -113,7 +113,12 @@ impl Service {
         {
             return;
         }
-        self.current = selected.map(|owner| Current { address, owner });
+        if let Some(owner) = selected {
+            self.current = Some(Current { address, owner });
+        }
+        // An unrelated callback does not revoke the last admitted recorder.
+        // Keep only this original owner; its mutex and tombstone qualify use.
+        // Finalize empties the buffer graph even while this capability survives.
     }
 
     pub(crate) fn operation(&self, address: u64) -> Option<&Bound> {
@@ -124,11 +129,10 @@ impl Service {
     }
 
     pub(crate) fn record(&self, bound: &Bound, cpu: &mut cpu::Cpu) -> Result<(), Decline> {
-        let current = self
-            .current
-            .as_ref()
-            .filter(|c| c.address == cpu.x[0])
-            .ok_or(Decline::Retired)?;
+        let current = self.current.as_ref().ok_or(Decline::NoCurrent)?;
+        if current.address != cpu.x[0] {
+            return Err(Decline::DifferentCurrent);
+        }
         bound.operation.apply(&current.owner, &cpu.x)?;
         // Match dispatch's original logical call and PC. No SDK call is replayed
         // if the post-write scheduler proof expires after this commit.

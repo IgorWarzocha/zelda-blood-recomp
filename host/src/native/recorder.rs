@@ -3,6 +3,9 @@ use crate::{active, graphics::native_backend::recorder_service::Decline};
 use compiled_guest::{RecorderReceipt, RecorderResult, RecorderService};
 use std::time::{Duration, Instant};
 
+mod declines;
+use declines::Declines;
+
 fn remaining(callbacks: &super::Callbacks, at: Instant) -> u64 {
     let host = callbacks
         .covered_until
@@ -90,24 +93,13 @@ pub(super) struct Pending {
     completed: u64,
     post_checkpoint: u64,
     lease: u64,
-    contended: u64,
-    retired: u64,
-    capacity: u64,
-    arguments: u64,
-    shared: u64,
+    declines: Declines,
     reported: u64,
 }
 
 impl Pending {
     fn decline(&mut self, why: Decline) {
-        let count = match why {
-            Decline::Contended => &mut self.contended,
-            Decline::Retired => &mut self.retired,
-            Decline::Capacity => &mut self.capacity,
-            Decline::Arguments => &mut self.arguments,
-            Decline::Shared => &mut self.shared,
-        };
-        *count = count.saturating_add(1);
+        self.declines.note(why);
     }
 
     pub(super) fn report(&mut self, owner: usize) {
@@ -121,18 +113,14 @@ impl Pending {
         platform::frame_trace::event(
             "guest_recorder_services",
             format_args!(
-                "guest={} owner={owner} attempts={} eligible={} completed={} post_checkpoint={} lease_declines={} contended={} retired={} capacity={} arguments={} shared={} since_previous={}",
+                "guest={} owner={owner} attempts={} eligible={} completed={} post_checkpoint={} lease_declines={} {} since_previous={}",
                 thread.raw(),
                 self.attempts,
                 self.eligible,
                 self.completed,
                 self.post_checkpoint,
                 self.lease,
-                self.contended,
-                self.retired,
-                self.capacity,
-                self.arguments,
-                self.shared,
+                self.declines,
                 self.attempts.saturating_sub(self.reported),
             ),
         );

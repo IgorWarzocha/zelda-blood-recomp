@@ -13,3 +13,12 @@
   observer/blocking exclusions and retain the original call counter. Publish a
   bounded cold admission summary, then use actual service completion and decline
   deltas to establish coverage; ABI negotiation alone proves no setter ran.
+- A receiving callback retains at most one last admitted recorder capability
+  across unrelated SDK calls. A different argument that selects no recorder
+  does not revoke it. Replacement and destruction stay on the ordinary host FP
+  path; use still requires the exact argument address and original owner mutex,
+  registration bit and open recording. Finalize tombstones that original owner
+  and empties its graph even if a capability survives. Allocation, deferred
+  operand and COW declines retain their original no-effects fallback. Classify
+  those causes at the existing checks with plain counters, not extra clocks or
+  atomic increments; publish their aggregates only after host FP is restored.
