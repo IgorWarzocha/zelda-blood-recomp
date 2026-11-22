@@ -3,12 +3,14 @@ use super::*;
 mod charge;
 mod footprint;
 mod packed;
+mod pages;
 pub(in crate::graphics::guest_shaders) use packed::PackedRows;
+pub(in crate::graphics::guest_shaders) use pages::{RowPage, Segments};
 
 pub(in crate::graphics::guest_shaders) type Entries<V> = BTreeMap<u32, (V, u32)>;
 
 pub(in crate::graphics::guest_shaders) struct CatalogueRows<V> {
-    entries: Entries<V>,
+    pub(in crate::graphics::guest_shaders) entries: Segments<V>,
     keys: Arc<[u32]>,
     packed: Arc<PackedRows>,
     pub native: std::sync::OnceLock<Arc<nvn::SampledRows>>,
@@ -18,7 +20,8 @@ pub(in crate::graphics::guest_shaders) struct CatalogueRows<V> {
 }
 
 impl<V> CatalogueRows<V> {
-    pub fn new(entries: Entries<V>) -> Self {
+    pub fn new(pages: Vec<Arc<RowPage<V>>>) -> Self {
+        let entries = Segments::new(pages);
         let packed = PackedRows::images(entries.keys().copied());
         Self {
             keys: packed.keys.clone(),
@@ -135,14 +138,27 @@ pub(in crate::graphics::guest_shaders) enum Rows<V> {
     Catalogue(Arc<CatalogueRows<V>>),
 }
 
-impl<V> std::ops::Deref for Rows<V> {
-    type Target = Entries<V>;
-
-    fn deref(&self) -> &Self::Target {
+impl<V> Rows<V> {
+    pub fn len(&self) -> usize {
         match self {
-            Self::Direct(entries) => entries,
-            Self::Catalogue(rows) => &rows.entries,
+            Self::Direct(rows) => rows.len(),
+            Self::Catalogue(rows) => rows.entries.len(),
         }
+    }
+    pub fn get(&self, key: &u32) -> Option<&(V, u32)> {
+        match self {
+            Self::Direct(rows) => rows.get(key),
+            Self::Catalogue(rows) => rows.entries.get(key),
+        }
+    }
+    pub fn iter(&self) -> pages::Iter<'_, V> {
+        match self {
+            Self::Direct(rows) => pages::Iter::direct(rows),
+            Self::Catalogue(rows) => rows.entries.iter(),
+        }
+    }
+    pub fn values(&self) -> impl ExactSizeIterator<Item = &(V, u32)> {
+        self.iter().map(|(_, value)| value)
     }
 }
 
@@ -195,7 +211,7 @@ impl<V: Clone> Rows<V> {
         }
         // Preserve a mixed read/write group or a direct row outside the
         // catalogue. The former can arise even in a sampled image group.
-        for (&id, (view, access)) in &rows.entries {
+        for (&id, (view, access)) in rows.entries.iter() {
             self.insert(id, *access, view);
         }
         false
@@ -203,7 +219,12 @@ impl<V: Clone> Rows<V> {
 
     fn owned(&mut self) -> &mut Entries<V> {
         if let Self::Catalogue(rows) = self {
-            *self = Self::Direct(rows.entries.clone());
+            *self = Self::Direct(
+                rows.entries
+                    .iter()
+                    .map(|(&id, value)| (id, value.clone()))
+                    .collect(),
+            );
         }
         let Self::Direct(entries) = self else {
             unreachable!()

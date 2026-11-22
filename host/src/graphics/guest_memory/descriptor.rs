@@ -3,10 +3,12 @@ use super::{pool::Pool, *};
 use std::{collections::BTreeMap, sync::Arc};
 mod book;
 mod cache;
+mod pages;
 mod receipt;
 mod texture;
 pub(in crate::graphics) use cache::{Cached, Scope};
 pub(super) use cache::{Generation, Stamp as GenerationStamp};
+pub(in crate::graphics) use pages::{TexturePage, TexturePageKey, TexturePageSource};
 pub(in crate::graphics) use receipt::{DescriptorIdentity, DescriptorStamp, DescriptorWitness};
 pub(in crate::graphics) use texture::DescriptorTexture;
 

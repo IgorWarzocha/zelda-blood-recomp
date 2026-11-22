@@ -69,9 +69,23 @@ impl Material {
                 if catalogue.is_some_and(|rows| rows.admitted_inputs.get().is_some()) {
                     continue;
                 }
-                for (view, _) in group.elements.values() {
-                    if let CheckedView::Image(image) = view {
-                        image.admit_preparation(device)?;
+                if let Some(rows) = catalogue {
+                    for page in &rows.entries.pages {
+                        if page.admitted_inputs.get().is_some() {
+                            continue;
+                        }
+                        for (_, (view, _)) in &page.entries {
+                            if let CheckedView::Image(image) = view {
+                                image.admit_preparation(device)?;
+                            }
+                        }
+                        let _ = page.admitted_inputs.set(());
+                    }
+                } else {
+                    for (view, _) in group.elements.values() {
+                        if let CheckedView::Image(image) = view {
+                            image.admit_preparation(device)?;
+                        }
                     }
                 }
                 if let Some(rows) = catalogue {

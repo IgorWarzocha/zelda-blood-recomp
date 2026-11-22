@@ -7,8 +7,8 @@ impl<V> CatalogueRows<V> {
     pub(in crate::graphics::guest_shaders) fn measure(&self, out: &mut Footprint) {
         if !out.shared(
             self as *const Self as usize,
-            size_of::<Self>() + ARC,
-            self.entries.len() * (size_of::<u32>() + size_of::<(V, u32)>()),
+            size_of::<Self>() + ARC + self.entries.pages.capacity() * size_of::<Arc<RowPage<V>>>(),
+            0,
         ) {
             return;
         }
@@ -23,6 +23,20 @@ impl<V> CatalogueRows<V> {
             0,
         );
         self.packed.measure(out);
+        for page in &self.entries.pages {
+            if out.shared(
+                Arc::as_ptr(page) as usize,
+                size_of::<RowPage<V>>() + ARC + size_of_val(page.entries.as_ref()),
+                0,
+            ) && let Some(native) = page.native.get()
+            {
+                out.native(
+                    native.as_ptr() as usize,
+                    size_of_val(native.as_ref()) + ARC,
+                    0,
+                );
+            }
+        }
         if let Some(native) = self.native.get() {
             native.visit_metadata(&mut |id, bytes, opaque| out.native(id, bytes, opaque));
         }

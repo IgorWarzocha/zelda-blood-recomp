@@ -2,7 +2,7 @@
 //! Scalar recipe identity nominates candidates; original view identity proves
 //! equality. Weak publications carry neither book authority nor resource life.
 use super::*;
-use crate::graphics::guest_shaders::descriptors::{CatalogueRows, PackedRows};
+use crate::graphics::guest_shaders::descriptors::{CatalogueRows, PackedRows, RowPage};
 use std::{
     collections::{HashMap, VecDeque},
     fmt,
@@ -39,7 +39,7 @@ struct Entry {
 
 pub(super) struct Group {
     pub class: ImageClass,
-    rows: Vec<(u32, (CheckedView, u32))>,
+    rows: Vec<Arc<RowPage<CheckedView>>>,
 }
 impl Group {
     pub fn new(class: ImageClass) -> Self {
@@ -48,8 +48,8 @@ impl Group {
             rows: Vec::new(),
         }
     }
-    pub fn push(&mut self, id: u32, view: CheckedView, access: u32) {
-        self.rows.push((id, (view, access)));
+    pub fn push(&mut self, page: Arc<RowPage<CheckedView>>) {
+        self.rows.push(page);
     }
 }
 
@@ -80,11 +80,11 @@ pub(super) struct Products {
 
 impl Products {
     pub fn select(&mut self, group: Group) -> Arc<Rows> {
-        let count = group.rows.len();
+        let count = group.rows.iter().map(|page| page.entries.len()).sum();
         self.built.add(count);
-        // This is the original ordered tree/scalar-recipe construction. There
-        // is no additional per-row fingerprint or copied identity vector.
-        let rows = Arc::new(Rows::new(group.rows.into_iter().collect()));
+        // The directory composes original typed pages. Only the resource-free
+        // scalar key/ordinal recipe is packed for this exact catalogue shape.
+        let rows = Arc::new(Rows::new(group.rows));
         let packed = rows.packed_owner();
         let key = Key {
             recipe: Arc::as_ptr(packed) as usize,

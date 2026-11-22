@@ -2,7 +2,7 @@
 //! the original slot proof before replacing its typed value in the live book.
 use super::*;
 const CHUNK_BYTES: u64 = 64 * 32;
-type Chunk = BTreeMap<Slot, Arc<RegisteredSlot>>;
+pub(super) type Chunk = BTreeMap<Slot, Arc<RegisteredSlot>>;
 
 #[derive(Clone, Default)]
 pub(super) struct Slots(BTreeMap<Slot, Arc<Chunk>>);
@@ -37,6 +37,25 @@ impl Slots {
 
     pub(super) fn iter(&self) -> impl Iterator<Item = (&Slot, &Arc<RegisteredSlot>)> {
         self.0.values().flat_map(|chunk| chunk.iter())
+    }
+
+    pub(super) fn pages(
+        &self,
+        serial: u64,
+        offset: u64,
+        size: u64,
+    ) -> impl Iterator<Item = (u64, u64, Arc<Chunk>)> {
+        let end = offset + size;
+        let first = (serial, offset / CHUNK_BYTES);
+        let last = (serial, end.saturating_sub(1).max(offset) / CHUNK_BYTES);
+        self.0
+            .range(first..=last)
+            .filter_map(move |(&(owner, page), slots)| {
+                debug_assert_eq!(owner, serial);
+                let begin = offset.max(page * CHUNK_BYTES);
+                let limit = end.min((page + 1) * CHUNK_BYTES);
+                (begin < limit).then(|| (begin, limit, slots.clone()))
+            })
     }
 
     pub(super) fn range(
