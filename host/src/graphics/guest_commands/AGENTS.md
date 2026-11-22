@@ -11,11 +11,15 @@
   an unavailable next prefix flushes immediately instead of waiting to batch.
   Incremental predicate proofs belong to that same unsubmitted prefix and SDK
   owner interval, and restart when the physical queue tail changes.
-- A native render gate lends the same unsubmitted prefix's exact raw operand
-  proof and a prepared body with no CPU control point. Append the ordered
-  comparison and its consumer together. Leave a branch that needs CPU
-  observation, deferred material selection, or new CPU write authority on the
-  exact SDK predicate path.
+- A native render gate consumes its exact raw operand proof even when it is the
+  first ready member of a newly published fragment. Append the ordered comparison
+  and its consumer together. Immutable ready material selection and render-only
+  multi-operation bodies do not require a host predicate. A captured CPU-input
+  cut stays with the original body, Plan and Pool owners inside Ready until its
+  normal issue transaction. Optional capture failures return to the original CPU
+  condition without exposing a skipped-body failure. Actual deferred realization,
+  unsupported CPU image-plane captures, scene observations and first CPU write
+  authority retain their named conditional dependencies.
 
 - The issue worker releases the SDK device owner at an existing completed
   physical cut, retaining the original queue/list/point/program continuation.

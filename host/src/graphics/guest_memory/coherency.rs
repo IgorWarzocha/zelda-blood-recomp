@@ -9,6 +9,7 @@ mod image_seed;
 mod operand;
 pub(in crate::graphics) use operand::Sample;
 mod plan;
+pub(in crate::graphics) use plan::PredicateInputs;
 mod publication;
 mod seed;
 mod staging;

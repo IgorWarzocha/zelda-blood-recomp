@@ -5,6 +5,9 @@ use std::{
     sync::Weak,
 };
 
+mod gate;
+pub(in crate::graphics) use gate::PredicateInputs;
+
 type Reads = Vec<(Arc<Pool>, Range<u64>)>;
 type Writes = Vec<CpuSpan>;
 type ImageWrites = BTreeMap<u64, Vec<ImagePage>>;
@@ -112,50 +115,31 @@ impl Plans {
 }
 
 impl Resources {
-    pub(in crate::graphics) fn qualify_gpu_gated_draw(
-        &mut self,
-        device: &nvn::Device,
-        program: &nvn::Program,
-    ) -> Result<nvn::PredicateDraw, &'static str> {
-        let draw = program.predicate_draw(device)?;
-        if self.has_pending_image_import(program) {
-            return Err("guarded-image-import");
-        }
-        let plan = self
-            .coherence
-            .plans
-            .select(&self.pools, &self.images, program)
-            .map_err(|_| "alias-plan")?;
-        // A possibly skipped action cannot establish first CPU authority.
-        // Exact existing raw-backed coverage keeps its guarded backing owner;
-        // future publication still waits for this actual writer's verdict.
-        if !plan.images.is_empty() {
-            return Err("converted-cpu-write");
-        }
-        if !plan.writes.is_empty()
-            && !self.coherence.authority.lock().is_ok_and(|state| {
-                plan.writes
-                    .iter()
-                    .all(|write| state.raw.covers(&write.range, &Backing(write.pool.clone())))
-            })
-        {
-            return Err("new-cpu-authority");
-        }
-        if !self.aliases.preserves_gated_writes(&plan.aliases) {
-            return Err("image-authority");
-        }
-        if !plan.reads.is_empty() {
-            return Err("cpu-visible-read");
-        }
-        Ok(draw)
-    }
-
     pub(in crate::graphics) fn submit_on(
         &mut self,
         device: &mut nvn::Device,
         space: &SharedSpace,
         programs: &[nvn::Program],
     ) -> Result<nvn::Submission, BootFault> {
+        self.submit_prepared_on(device, space, programs, Vec::new())
+    }
+
+    pub(in crate::graphics) fn submit_prepared_on(
+        &mut self,
+        device: &mut nvn::Device,
+        space: &SharedSpace,
+        programs: &[nvn::Program],
+        inputs: Vec<(usize, PredicateInputs)>,
+    ) -> Result<nvn::Submission, BootFault> {
+        if inputs.windows(2).any(|pair| pair[0].0 >= pair[1].0)
+            || inputs.iter().any(|(at, captured)| {
+                programs.get(*at).is_none_or(|program| {
+                    program.lifetime_key().0 != captured.original.lifetime_key().0
+                })
+            })
+        {
+            return Err(fault("predicate input source changed before issue"));
+        }
         let _issue = platform::frame_trace::Span::begin(
             "nvn_issue",
             format_args!("programs={}", programs.len()),
@@ -170,10 +154,20 @@ impl Resources {
             "nvn_issue_plans",
             format_args!("programs={}", programs.len()),
         );
+        let mut captured = inputs.iter().peekable();
         let plans: Vec<_> = programs
             .iter()
-            .map(|p| self.coherence.plans.select(&self.pools, &self.images, p))
-            .collect::<Result<_, _>>()?;
+            .enumerate()
+            .map(|(at, program)| {
+                if let Some((_, input)) = captured.next_if(|(index, _)| *index == at) {
+                    Ok(input.plan.clone())
+                } else {
+                    self.coherence
+                        .plans
+                        .select(&self.pools, &self.images, program)
+                }
+            })
+            .collect::<Result<_, BootFault>>()?;
         drop(select);
         if plans
             .iter()
@@ -198,18 +192,29 @@ impl Resources {
         let mut reads: Reads = Vec::new();
         let mut writes: Writes = Vec::new();
         let mut images: ImageWrites = BTreeMap::new();
-        for plan in &plans {
-            reads.extend_from_slice(&plan.reads);
+        let mut staged = Staging::new(device);
+        let mut inputs = inputs.into_iter().peekable();
+        for (at, plan) in plans.iter().enumerate() {
+            if inputs.peek().is_some_and(|(index, _)| *index == at) {
+                let (_, captured) = inputs.next().unwrap();
+                staged.absorb(captured.staged);
+            } else {
+                reads.extend_from_slice(&plan.reads);
+            }
             writes.extend_from_slice(&plan.writes);
             for (&page, at) in &plan.images {
                 images.entry(page).or_default().extend_from_slice(at);
             }
         }
         coalesce(&mut writes);
-        self.coherence
-            .authority
-            .lock()?
-            .check_planes(&reads, &writes, &images)?;
+        // Captured inputs already own their CPU byte cut and admitted planes.
+        // Only uncaptured inputs read canonical RAM below. Their immutable seeds
+        // precede the entire prefix, so later ordered GPU producers still win.
+        self.coherence.authority.lock()?.check_planes(
+            reads.iter().map(|(p, r)| (p, r)),
+            &writes,
+            &images,
+        )?;
         let guards = publication::scopes(
             writes
                 .iter()
@@ -218,7 +223,6 @@ impl Resources {
         )?;
         let mut armed = Vec::new();
         let mut authority_pending = false;
-        let mut staged = Staging::new(device);
         let prepare = (|| {
             let mut memory = locked_space(space)?;
             self.coherence.authority.begin(&memory, &writes, &images)?;
@@ -335,20 +339,16 @@ impl Resources {
 }
 
 impl State {
-    fn check_planes(
+    fn check_planes<'a>(
         &self,
-        reads: &Reads,
-        writes: &[CpuSpan],
+        reads: impl Iterator<Item = (&'a Arc<Pool>, &'a Range<u64>)>,
+        writes: &'a [CpuSpan],
         images: &ImageWrites,
     ) -> Result<(), BootFault> {
         if self.images.is_empty() && images.is_empty() {
             return Ok(());
         }
-        for (pool, range) in reads
-            .iter()
-            .map(|(p, r)| (p, r))
-            .chain(writes.iter().map(|r| (&r.pool, &r.range)))
-        {
+        for (pool, range) in reads.chain(writes.iter().map(|r| (&r.pool, &r.range))) {
             let pages = (range.start & !(PAGE_SIZE - 1))..range.end;
             for (page, prior) in self.images.range(pages.clone()) {
                 reject_overlap(

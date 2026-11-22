@@ -118,24 +118,22 @@ impl Batch {
                         points,
                         scene_window_reference,
                     } => {
-                        let operands = (!native.is_empty())
-                            .then(|| {
-                                native.prefix.classify(
-                                    gpu.resources,
-                                    gpu.space,
-                                    test.address(),
-                                    queue.tail.as_ref().map(nvn::Submission::value),
-                                    &native.programs,
-                                )
-                            })
-                            .flatten();
+                        // A ready conditional body is device work even when it
+                        // is the first member of a newly published fragment.
+                        let operands = native.prefix.classify(
+                            gpu.resources,
+                            gpu.space,
+                            test.address(),
+                            queue.tail.as_ref().map(nvn::Submission::value),
+                            &native.programs,
+                        );
                         let decision = match operands {
                             Some(OrderedPredicate::Cpu([a, b])) => Ok(test.compare(a, b)),
                             Some(OrderedPredicate::Device(words))
                                 if *programs == 1
                                     && *points == 0
                                     && !scene_window_reference
-                                    && let Some(gated) = test.try_device(
+                                    && let Some((gated, inputs)) = test.try_device(
                                         gpu,
                                         words,
                                         &list.programs[self.program],
@@ -149,7 +147,7 @@ impl Batch {
                                         native.programs.len()
                                     ),
                                 );
-                                native.push_gate(gated);
+                                native.push_gate(gated, inputs);
                                 self.program += 1;
                                 self.point += 1;
                                 continue;

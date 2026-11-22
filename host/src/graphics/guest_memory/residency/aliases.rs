@@ -8,8 +8,10 @@ mod operation;
 mod planes;
 mod points;
 use planes::Planes;
+mod observation;
 mod preflight;
 mod publication;
+use observation::HostVisible;
 mod rows;
 pub(super) use material::MaterialPlans;
 mod replicas;
@@ -137,15 +139,6 @@ impl Resources {
         let receipt = batch.submit(device)?;
         self.aliases.commit(batch, &receipt);
         Ok(())
-    }
-}
-
-#[derive(Clone)]
-struct HostVisible(nvn::Submission);
-
-impl PartialEq for HostVisible {
-    fn eq(&self, other: &Self) -> bool {
-        self.0.value() == other.0.value()
     }
 }
 

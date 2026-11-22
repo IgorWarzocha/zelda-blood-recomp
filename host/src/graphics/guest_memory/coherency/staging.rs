@@ -24,6 +24,15 @@ pub(super) struct Staging<'a> {
     pub(super) stamps: Vec<(SourceRange, Option<Arc<CpuSourceStamp>>)>,
 }
 
+/// An admitted source cut retains its original bytes and mutation witnesses.
+/// It has no GPU or canonical CPU authority before the normal seed transaction.
+pub(super) struct Captured {
+    reused_bytes: u64,
+    direct_bytes: u64,
+    runs: Vec<Run>,
+    stamps: Vec<(SourceRange, Option<Arc<CpuSourceStamp>>)>,
+}
+
 pub(super) struct Run {
     pub(super) pool: Arc<Pool>,
     pub(super) start: u64,
@@ -40,6 +49,22 @@ impl<'a> Staging<'a> {
             runs: Vec::new(),
             stamps: Vec::new(),
         }
+    }
+
+    pub(super) fn finish(self) -> Captured {
+        Captured {
+            reused_bytes: self.reused_bytes,
+            direct_bytes: self.direct_bytes,
+            runs: self.runs,
+            stamps: self.stamps,
+        }
+    }
+
+    pub(super) fn absorb(&mut self, mut captured: Captured) {
+        self.reused_bytes += captured.reused_bytes;
+        self.direct_bytes += captured.direct_bytes;
+        self.runs.append(&mut captured.runs);
+        self.stamps.append(&mut captured.stamps);
     }
 
     pub(super) fn copied(&self) -> u64 {

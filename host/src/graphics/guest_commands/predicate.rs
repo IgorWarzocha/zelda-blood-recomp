@@ -2,7 +2,7 @@ use super::{
     BootFault, add, fault,
     schedule::{Block, Gpu},
 };
-use crate::graphics::guest_memory::{DeviceWords, Operand};
+use crate::graphics::guest_memory::{DeviceWords, Operand, PredicateInputs};
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(super) struct Condition {
@@ -16,7 +16,7 @@ impl Condition {
         gpu: &mut Gpu<'_>,
         words: DeviceWords,
         body: &nvn::Program,
-    ) -> Option<[nvn::Program; 2]> {
+    ) -> Option<([nvn::Program; 2], PredicateInputs)> {
         let mut attempt = || {
             if !gpu.device.caps().conditional_rendering {
                 return Err("capability");
@@ -28,11 +28,12 @@ impl Condition {
             let operands = words
                 .bind(gpu.device, self.address)
                 .ok_or("operand-mapping")?;
-            let draw = gpu
+            let (draw, inputs) = gpu
                 .resources
-                .qualify_gpu_gated_draw(gpu.device, &body)?;
+                .qualify_gpu_gated_draw(gpu.device, gpu.space, &body)?;
             gpu.device
                 .predicate_programs(draw, operands, self.not_equal)
+                .map(|programs| (programs, inputs))
                 .map_err(|error| {
                     platform::frame_trace::event(
                         "nvn_predicate_device",

@@ -1,7 +1,7 @@
 //! Keep immediately ready Native prefixes together until a real issue cut.
 //! Original completion identities and admitted owners remain with this prefix.
 use super::*;
-use crate::graphics::guest_memory::PredicatePrefix;
+use crate::graphics::guest_memory::{PredicateInputs, PredicatePrefix};
 
 // These bound retained ready work; they never delay publication until full.
 // Fine-grained source publication can carry several original ends per program.
@@ -16,6 +16,7 @@ pub(super) struct Ready {
     owners: Vec<Arc<Native>>,
     owned_programs: usize,
     gpu_gates: usize,
+    predicate_inputs: Vec<(usize, PredicateInputs)>,
 }
 
 impl Ready {
@@ -31,7 +32,9 @@ impl Ready {
         self.programs.push(program);
     }
 
-    pub fn push_gate(&mut self, pair: [nvn::Program; 2]) {
+    pub fn push_gate(&mut self, pair: [nvn::Program; 2], inputs: PredicateInputs) {
+        self.predicate_inputs
+            .push((self.programs.len() + 1, inputs));
         self.programs.extend(pair);
         self.gpu_gates += 1;
     }
@@ -111,12 +114,17 @@ pub(super) fn flush(
     cause: &'static str,
 ) -> Result<(), BootFault> {
     if batch.is_empty() {
-        debug_assert!(batch.ends.is_empty() && batch.owners.is_empty());
+        debug_assert!(
+            batch.ends.is_empty() && batch.owners.is_empty() && batch.predicate_inputs.is_empty()
+        );
         return Ok(());
     }
-    let receipt = gpu
-        .resources
-        .submit_on(gpu.device, gpu.space, &batch.programs)?;
+    let receipt = gpu.resources.submit_prepared_on(
+        gpu.device,
+        gpu.space,
+        &batch.programs,
+        std::mem::take(&mut batch.predicate_inputs),
+    )?;
     gpu.issued_programs += batch.programs.len();
     platform::frame_trace::event(
         "nvn_issue_cut",

@@ -209,7 +209,7 @@ impl Resources {
         if self.canonical_operand(at, 8) {
             mem.canonical_read(va, &mut word)
         } else if mem.cpu_guard().is_some_and(|g| g.overlaps(at, 8)) {
-            return Ok(match self.sample_raw::<8>(mem, at)? {
+            return Ok(match self.sample_predicate(mem, at)? {
                 Sample::Value(value) => CpuOperand::Sampled(u64::from_le_bytes(value)),
                 Sample::Wait(receipt) => CpuOperand::Wait(receipt),
                 Sample::Unavailable => CpuOperand::Publish(at),

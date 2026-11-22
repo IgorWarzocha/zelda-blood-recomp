@@ -18,7 +18,7 @@ impl Resources {
         writes::coalesce(&mut ranges);
         self.aliases
             .host_visible
-            .set_disjoint(&ranges, HostVisible(receipt.clone()));
+            .set_disjoint(&ranges, HostVisible::new(receipt.clone()));
         if platform::frame_trace::event_enabled("nvn_cpu_host_release") {
             platform::frame_trace::event(
                 "nvn_cpu_host_release",
@@ -163,8 +163,7 @@ impl Aliases {
         &self,
         range: Range<u64>,
     ) -> Option<nvn::Submission> {
-        let mut parts = self.host_visible.overlaps(range.clone());
-        let (part, receipt) = parts.next()?;
-        (part == range).then(|| receipt.0.clone())
+        self.host_observation(range)
+            .map(|visible| visible.receipt().clone())
     }
 }

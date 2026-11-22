@@ -17,6 +17,14 @@
 - A queue cut may retain Raw or CpuSeed authority only with positive complete coverage in the accepted ledger and no pending-overlay intersection. Physical retirement removes that ledger authority. Every retained-plane write still invalidates word producers and replicas.
 - Record every raw write in the exact journal used to revoke CPU visibility, and seal that journal before submission. Equal physical ownership is not evidence that a write can be omitted.
 - An actual CPU observer may bulk-publish exact coalesced raw host-release spans after ordered alias acquisition. GPU writer submission only publishes its real byte authority and guard scopes. Keep the original receipts, independent guard generations and every unmodified hole; no eager writer suffix or speculative readback book substitutes for a CPU consumer.
+- A successful small raw CPU sample may remain with its original exact host
+  release. Loan it only through complete live interval coverage after rechecking
+  the logical permission, page guard and original raw backing. The release's
+  successful completion verdict authorizes that immutable observation. Every
+  overlapping writer, CPU seed, publication and retirement revokes the live
+  interval before another loan. Fragment boundaries and unrelated writes do not
+  invalidate it. Keep one actual value per original release, without speculative
+  readbacks or an address-only history.
 - Seal each operation's alias-transfer footprint once. Preserve raw-to-image group order, sparse holes and original source image identities. Bulk publication for the same owner must not reorder different producers or writes.
 
 # Avoid

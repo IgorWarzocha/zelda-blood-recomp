@@ -56,7 +56,7 @@ impl Resources {
     }
 }
 
-pub(in crate::graphics) use coherency::{PagePublication, Sample};
+pub(in crate::graphics) use coherency::{PagePublication, PredicateInputs, Sample};
 pub(super) use descriptor::{
     Cached as DescriptorCached, DescriptorIdentity, DescriptorPool, DescriptorStamp,
     DescriptorTexture, DescriptorWitness, Scope as DescriptorScope, TexturePage, TexturePageKey,
