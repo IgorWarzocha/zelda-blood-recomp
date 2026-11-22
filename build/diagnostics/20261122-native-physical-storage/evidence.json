@@ -80,5 +80,28 @@
     "https://docs.vulkan.org/refpages/latest/refpages/source/vkBindBufferMemory.html",
     "https://docs.vulkan.org/refpages/latest/refpages/source/vkBindImageMemory.html",
     "https://docs.vulkan.org/refpages/latest/refpages/source/VkPhysicalDeviceLimits.html"
-  ]
+  ],
+  "sampler_consumer_pass": {
+    "status": "implemented; combined real-input emission and runtime validation pending",
+    "old_work": "Runtime-policy samplers resolved descriptor ordinal and policy through separate directory lookups. Recent-handle reuse retained ordinal only, so policy searched again on a hit.",
+    "new_work": "One matched immutable row produces ordinal and policy together. Recent-handle reuse lends both. Uncached consumers also use one lookup. Legacy singleton admission checks its row binding once.",
+    "invariants": [
+      "Private runtime metadata remains immutable through the original physical completion owners.",
+      "Root layout, header version, binding, cardinality, pointer, handle and ordinal checks retain their original domains.",
+      "Missing sentinel results remain invocation-local; guest handle loads, sample faults, derivatives and texture operations stay at their reached positions.",
+      "The serialized request schema and physical row ABI are unchanged; normal compiler identity rotation selects the new emitter."
+    ],
+    "source_proven_search_counts": {
+      "uncached_or_recent_miss": {
+        "before": 2,
+        "after": 1
+      },
+      "recent_hit": {
+        "before": 1,
+        "after": 0
+      }
+    },
+    "search_count_scope": "Runtime-map-policy sampler lookup only. No per-frame savings, cache-hit rate, GPU timing or register-pressure benefit is asserted before the combined gate.",
+    "existing_validation_inputs": "Four exact retained fragment typed requests already joined to consumed artifacts in the 172922 capture are available for the shared-build emitter gate."
+  }
 }

@@ -1,4 +1,4 @@
-//! Bounded invocation-local reuse of immutable typed handle resolution.
+//! Bounded invocation-local reuse of complete immutable typed handle rows.
 use super::*;
 
 const MAX_GROUPS: usize = 8;
@@ -14,12 +14,13 @@ pub(super) enum Entry {
         valid: u32,
         key: u32,
         element: u32,
+        policy: Option<u32>,
     },
 }
 
 #[derive(Default)]
 pub(in crate::emit::native) struct Cache {
-    planned: Vec<lookup::Range>,
+    planned: Vec<(lookup::Range, bool)>,
     entries: BTreeMap<u32, Entry>,
 }
 
@@ -41,16 +42,22 @@ impl Cache {
             .count();
         let mut groups: Vec<_> = images
             .iter()
-            .map(|image| (image.binding.instructions.len(), image.lookup))
-            .chain(samplers.iter().map(|sampler| (sampled, sampler.lookup)))
-            .filter(|&(uses, _)| uses > 1)
+            .map(|image| (image.binding.instructions.len(), image.lookup, false))
+            .chain(samplers.iter().map(|sampler| {
+                (
+                    sampled,
+                    sampler.lookup,
+                    sampler.binding.uses_runtime_map_policy(),
+                )
+            }))
+            .filter(|&(uses, _, _)| uses > 1)
             .collect();
-        groups.sort_by_key(|&(uses, range)| (std::cmp::Reverse(uses), range.binding));
+        groups.sort_by_key(|&(uses, range, _)| (std::cmp::Reverse(uses), range.binding));
         Self {
             planned: groups
                 .into_iter()
                 .take(MAX_GROUPS)
-                .map(|(_, r)| r)
+                .map(|(_, range, policy)| (range, policy))
                 .collect(),
             entries: BTreeMap::new(),
         }
@@ -61,7 +68,7 @@ impl Cache {
         let boolean = module.type_bool();
         let flag = module.type_pointer(7, boolean);
         let word = module.type_pointer(7, uint);
-        for &range in &self.planned {
+        for &(range, policy) in &self.planned {
             if !range.singleton() {
                 self.entries.insert(
                     range.binding,
@@ -69,6 +76,7 @@ impl Cache {
                         valid: module.fn_var(flag),
                         key: module.fn_var(word),
                         element: module.fn_var(word),
+                        policy: policy.then(|| module.fn_var(word)),
                     },
                 );
             }
@@ -79,18 +87,8 @@ impl Cache {
 impl Gen {
     pub(in crate::emit) fn native_image_cache_open(&mut self) {
         let planned = self.native.as_ref().unwrap().image_cache.planned.clone();
-        for range in planned {
+        for (range, runtime_policy) in planned {
             if range.singleton() {
-                let runtime_policy = self
-                    .native
-                    .as_ref()
-                    .unwrap()
-                    .samplers
-                    .iter()
-                    .any(|sampler| {
-                        sampler.lookup.binding == range.binding
-                            && sampler.binding.uses_runtime_map_policy()
-                    });
                 self.native_image_singleton_open(range, runtime_policy);
             } else {
                 let entry = self.native.as_ref().unwrap().image_cache.entries[&range.binding];
@@ -98,6 +96,7 @@ impl Gen {
                     valid,
                     key,
                     element,
+                    policy,
                 } = entry
                 else {
                     unreachable!()
@@ -105,6 +104,9 @@ impl Gen {
                 self.module.store(valid, self.false_id);
                 self.module.store(key, self.zero);
                 self.module.store(element, self.zero);
+                if let Some(policy) = policy {
+                    self.module.store(policy, self.zero);
+                }
             }
         }
     }
@@ -120,9 +122,12 @@ impl Gen {
         let offset = self.native_u64(u64::from(range.first) * 16);
         let address = self.native_add(directory, offset);
         let key = self.native_metadata32(address);
-        let element = self.native_selected_image_element(address, range.binding);
+        let element = self.native_selected_image_row(address, Some(range.binding), runtime_policy);
         let policy = runtime_policy.then(|| {
-            self.native_selected_image_word(address, range.binding, SAMPLER_POLICY_MAP_WORD)
+            self.module.load(
+                self.uint_ty,
+                self.native.as_ref().unwrap().image_policy_result,
+            )
         });
         self.module.branch(done);
         self.module.label_id(absent);
@@ -153,31 +158,44 @@ impl Gen {
         &mut self,
         range: lookup::Range,
         handle: u32,
+        runtime_policy: bool,
     ) -> (u32, Option<u32>) {
+        if !runtime_policy {
+            return (self.native_image_element(range, handle), None);
+        }
         let entry = self
             .native
             .as_ref()
             .unwrap()
             .image_cache
             .entries
-            .get(&range.binding);
-        if let Some(&Entry::Singleton {
-            key,
-            element,
-            policy: Some(policy),
-        }) = entry
-        {
-            let matched = self.module.with_id(170, self.bool_ty, &[handle, key]);
-            let missing = self.uconst(u32::MAX);
-            let element = self
-                .module
-                .with_id(169, self.uint_ty, &[matched, element, missing]);
-            let policy = self
-                .module
-                .with_id(169, self.uint_ty, &[matched, policy, missing]);
-            (element, Some(policy))
-        } else {
-            (self.native_image_element(range, handle), None)
+            .get(&range.binding)
+            .copied();
+        match entry {
+            Some(Entry::Singleton {
+                key,
+                element,
+                policy: Some(policy),
+            }) => {
+                let matched = self.module.with_id(170, self.bool_ty, &[handle, key]);
+                let missing = self.uconst(u32::MAX);
+                let element = self
+                    .module
+                    .with_id(169, self.uint_ty, &[matched, element, missing]);
+                let policy = self
+                    .module
+                    .with_id(169, self.uint_ty, &[matched, policy, missing]);
+                (element, Some(policy))
+            }
+            Some(
+                entry @ Entry::Recent {
+                    policy: Some(_), ..
+                },
+            ) => self.native_image_recent(range, handle, entry),
+            _ => {
+                let (element, policy) = self.native_image_map_row(range, handle);
+                (element, Some(policy))
+            }
         }
     }
 
@@ -201,33 +219,58 @@ impl Gen {
                 self.module
                     .with_id(169, self.uint_ty, &[equal, element, missing])
             }
-            Some(Entry::Recent {
-                valid,
-                key,
-                element,
-            }) => {
-                let valid_value = self.module.load(self.bool_ty, valid);
-                let cached_key = self.module.load(self.uint_ty, key);
-                let equal = self
-                    .module
-                    .with_id(170, self.bool_ty, &[handle, cached_key]);
-                let hit = self
-                    .module
-                    .with_id(167, self.bool_ty, &[valid_value, equal]);
-                let miss = self.module.id();
-                let done = self.module.id();
-                self.module.selection_merge(done);
-                self.module.branch_cond(hit, done, miss);
-                self.module.label_id(miss);
-                let resolved = self.native_image_element_uncached(range, handle);
-                self.module.store(key, handle);
-                self.module.store(element, resolved);
-                self.module.store(valid, self.true_id);
-                self.module.branch(done);
-                self.module.label_id(done);
-                self.module.load(self.uint_ty, element)
-            }
+            Some(entry @ Entry::Recent { .. }) => self.native_image_recent(range, handle, entry).0,
             None => self.native_image_element_uncached(range, handle),
         }
+    }
+
+    fn native_image_recent(
+        &mut self,
+        range: lookup::Range,
+        handle: u32,
+        entry: Entry,
+    ) -> (u32, Option<u32>) {
+        let Entry::Recent {
+            valid,
+            key,
+            element,
+            policy,
+        } = entry
+        else {
+            unreachable!()
+        };
+        let valid_value = self.module.load(self.bool_ty, valid);
+        let cached_key = self.module.load(self.uint_ty, key);
+        let equal = self
+            .module
+            .with_id(170, self.bool_ty, &[handle, cached_key]);
+        let hit = self
+            .module
+            .with_id(167, self.bool_ty, &[valid_value, equal]);
+        let miss = self.module.id();
+        let done = self.module.id();
+        self.module.selection_merge(done);
+        self.module.branch_cond(hit, done, miss);
+        self.module.label_id(miss);
+        let resolved = self.native_image_map_element(range, handle, policy.is_some());
+        self.module.store(key, handle);
+        self.module.store(element, resolved);
+        if let Some(policy) = policy {
+            let resolved = self.module.load(
+                self.uint_ty,
+                self.native.as_ref().unwrap().image_policy_result,
+            );
+            self.module.store(policy, resolved);
+        }
+        self.module.store(valid, self.true_id);
+        self.module.branch(done);
+        self.module.label_id(done);
+        // A hit lends the exact original row result. It never re-enters the
+        // directory to rediscover the sampler policy of this same handle.
+        let element = self.module.load(self.uint_ty, element);
+        (
+            element,
+            policy.map(|policy| self.module.load(self.uint_ty, policy)),
+        )
     }
 }

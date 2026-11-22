@@ -2,16 +2,20 @@
 use super::*;
 
 impl Gen {
-    pub(super) fn native_runtime_image_word(
+    pub(super) fn native_runtime_image_element(
         &mut self,
         binding: u32,
         header: lookup::Header,
         handle: u32,
-        word: u32,
+        policy: bool,
     ) -> u32 {
         let result = self.native.as_ref().unwrap().cb_result;
         let absent = self.uconst(u32::MAX);
         self.module.store(result, absent);
+        if policy {
+            self.module
+                .store(self.native.as_ref().unwrap().image_policy_result, absent);
+        }
         let directory = self.native_root64(ROOT_IMAGES_WORD);
         let total = self.native_root32(2);
         let groups = self.uconst(header.groups);
@@ -38,10 +42,12 @@ impl Gen {
         self.module.selection_merge(joined);
         self.module.branch_cond(segmented, resident, flat);
         self.module.label_id(resident);
-        self.native_runtime_image_word_resident(directory, total, binding, header, handle, word);
+        self.native_runtime_image_element_resident(
+            directory, total, binding, header, handle, policy,
+        );
         self.module.branch(joined);
         self.module.label_id(flat);
-        self.native_runtime_image_word_flat(directory, total, binding, header, handle, word);
+        self.native_runtime_image_element_flat(directory, total, binding, header, handle, policy);
         self.module.branch(joined);
         self.module.label_id(joined);
         self.module.branch(done);
@@ -49,14 +55,14 @@ impl Gen {
         self.module.load(self.uint_ty, result)
     }
 
-    fn native_runtime_image_word_resident(
+    fn native_runtime_image_element_resident(
         &mut self,
         directory: u32,
         total: u32,
         binding: u32,
         header: lookup::Header,
         handle: u32,
-        word: u32,
+        policy: bool,
     ) {
         let at = |this: &mut Self, address, byte| {
             let offset = this.native_u64(byte);
@@ -131,8 +137,8 @@ impl Gen {
         self.module.label_id(search);
         // Exact binding identity belongs to this immutable header. Row contents
         // can therefore be shared by stages without rewriting a binding word.
-        self.native_search_image_rows(rows, None, self.zero, count, handle, word);
-        if word == 2 {
+        self.native_search_image_rows(rows, None, self.zero, count, handle, policy);
+        {
             let result = self.native.as_ref().unwrap().cb_result;
             let element = self.module.load(self.uint_ty, result);
             let valid = self.module.with_id(176, self.bool_ty, &[element, count]);
@@ -148,14 +154,14 @@ impl Gen {
         self.module.label_id(done);
     }
 
-    fn native_runtime_image_word_flat(
+    fn native_runtime_image_element_flat(
         &mut self,
         directory: u32,
         total: u32,
         binding: u32,
         header: lookup::Header,
         handle: u32,
-        word: u32,
+        policy: bool,
     ) {
         // The common layout selector already admitted this immutable root and
         // its complete header extent. Preserve that proof in the legacy arm.
@@ -207,8 +213,8 @@ impl Gen {
         self.module.selection_merge(checked);
         self.module.branch_cond(shape, search, checked);
         self.module.label_id(search);
-        self.native_search_image_group(directory, binding, first, end, handle, word);
-        if word == 2 {
+        self.native_search_image_group(directory, binding, first, end, handle, policy);
+        {
             let element = self.module.load(self.uint_ty, result);
             let valid = self.module.with_id(176, self.bool_ty, &[element, count]);
             let bounded = self

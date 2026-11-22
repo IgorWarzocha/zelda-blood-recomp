@@ -61,6 +61,7 @@ pub(super) struct State {
     pub hi: u32,
     pub resolved: u32,
     pub cb_result: u32,
+    pub image_policy_result: u32,
     user_cbuf_end: u32,
     constant_loads: [Option<constants::Load>; 3],
     constant_domain: Option<[u32; CBUF_COUNT]>,
@@ -223,6 +224,7 @@ impl State {
             hi: 0,
             resolved: 0,
             cb_result: 0,
+            image_policy_result: 0,
             // C0/C2 are driver metadata and C1 is immutable source. C17 is
             // driver data except in Geometry. Compute-layout uniforms use
             // global pointers and retain ordinary global-access faults.
@@ -299,6 +301,7 @@ impl State {
         self.hi = module.fn_var(p32);
         self.resolved = module.fn_var(p64);
         self.cb_result = module.fn_var(p32);
+        self.image_policy_result = module.fn_var(p32);
         self.cas_seen = module.fn_var(p32);
         self.cas_seen64 = module.fn_var(p64);
         self.image_cache.function_variables(module, uint);

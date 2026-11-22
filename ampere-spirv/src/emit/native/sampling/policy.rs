@@ -17,15 +17,11 @@ impl Gen {
         &mut self,
         sampler: &SamplerBinding,
         element: u32,
-        range: super::super::images::Range,
-        handle: u32,
         retained_policy: Option<u32>,
     ) -> Policy {
         if sampler.uses_runtime_map_policy() {
             return Policy {
-                bits: retained_policy.unwrap_or_else(|| {
-                    self.native_image_map_word(range, handle, SAMPLER_POLICY_MAP_WORD)
-                }),
+                bits: retained_policy.expect("runtime sampler policy follows its original row"),
                 // Every software path must exist independently of this draw's
                 // actual modes. Only executed supported samples reach the GPU.
                 legacy_axes: 7,
