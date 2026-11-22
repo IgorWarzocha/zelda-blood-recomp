@@ -49,10 +49,6 @@ impl OperationInput {
 }
 
 impl IssueInputs {
-    pub(in crate::graphics) fn is_empty(&self) -> bool {
-        self.operations == 0 && self.seeds.is_empty()
-    }
-
     /// The caller inserts this seed at the current physical program boundary
     /// before taking it. It does not admit a possibly skipped body's writers.
     pub(in crate::graphics) fn admit_seed(&mut self, input: &mut OperationInput) {
