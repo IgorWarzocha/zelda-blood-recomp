@@ -201,6 +201,14 @@ impl SampledBinding {
             .as_ref()
             .ok_or(Error::Invalid("sampled array has no native heap encoding"))
     }
+    pub(super) fn logical(&self, ordinal: usize) -> Option<Descriptor> {
+        Some(Descriptor {
+            binding: self.binding,
+            element: u32::try_from(ordinal.checked_sub(self.first)?).ok()?,
+            write: false,
+            value: DescriptorValue::Texture(self.get(ordinal)?.clone()),
+        })
+    }
     pub(crate) fn descriptors(&self) -> impl Iterator<Item = Descriptor> + '_ {
         self.rows
             .views()

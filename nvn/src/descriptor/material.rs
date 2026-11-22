@@ -130,7 +130,7 @@ impl DescriptorMaterial {
             return group.descriptors().nth(ordinal - group.range().start);
         }
         if let Some(group) = self.0.arrays.iter().find(|g| g.range().contains(&ordinal)) {
-            return group.descriptors().nth(ordinal - group.range().start);
+            return group.logical(ordinal);
         }
         self.0.ordered.as_ref()?.group(ordinal)?.logical(ordinal)
     }
