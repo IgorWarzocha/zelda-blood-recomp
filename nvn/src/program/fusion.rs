@@ -281,6 +281,7 @@ impl LinkedBatch<'_> {
             let mut generated = [0u64; 10];
             let mut generated_new = [0u64; 2];
             let mut generated_refusals = [0u64; 7];
+            let mut native_work = [0u64; 2];
             for program in self.programs.iter() {
                 let encoding = program.0.encoding().unwrap();
                 for (sum, value) in generated.iter_mut().zip(encoding.generated_work) {
@@ -296,6 +297,9 @@ impl LinkedBatch<'_> {
                     first_use += 1;
                     generated_new[0] += encoding.generated_work[1];
                     generated_new[1] += encoding.generated_work[2];
+                    for (sum, value) in native_work.iter_mut().zip(encoding.native_work) {
+                        *sum += value;
+                    }
                     for (sum, value) in draw_commands_removed
                         .iter_mut()
                         .zip(encoding.draw_commands_removed)
@@ -334,7 +338,7 @@ impl LinkedBatch<'_> {
             platform::frame_trace::event(
                 "nvn_ordered_batch",
                 format_args!(
-                    "batch={} logical={} physical={physical} linked={} reused={} recorded={} fused_members={} first_use={first_use} repeat_use={} shader_read_acquires_removed={read_acquires_removed} shader_read_releases={image_releases} source_linkable={} source_preencoded={} timestamp_sources={} scene_sources={} window_sources={} oversize_sources={} linked_preencoded={} grouped_recordings={} max_group_members={} fused_timestamp_sources={} record_wall_ns={} render_scopes={} render_continued={} image_scoped_acquires={} attachment_acquires_removed={} rate_conversions={} rate_reused={} color_store_none={} depth_store_none={} stencil_store_none={} cut_target={} cut_image={} cut_buffer={} cut_query_output={} cut_command={} cut_finish={} cut_store_policy={} sample_reports={} timestamp_outputs={} sample_resets={} query_flushes={} max_pending_outputs={} report_chunks={} report_query_copies={} report_query_values={} report_table_bytes={} max_report_steps={} report_chunk_splits={} report_reduction_splits={} guest_barriers={} primitive_barriers={} fragment_barriers={} indirect_barriers={} cache_barriers={} deferred_barriers={} dependency_barriers={} barrier_scope_ends={} unknown_barriers={} tiled_actions={} tiled_flushes={} barrier_readonly_crossings={} copy_guest={} copy_uniform={} copy_operand={} copy_upload={} copy_helper={} pipeline_removed={pipeline} viewport_removed={viewport} scissor_removed={scissor} vertex_input_removed={vertex_input} vertex_bind_removed={vertex} index_bind_removed={index} generated_candidates={} generated_regions={} generated_draws={} generated_argument_bytes={} generated_unsupported={} generated_fixed_state_cuts={} generated_query_owner_cuts={} generated_dependency_cuts={} generated_singletons={} generated_record_leases={} generated_new_regions={} generated_new_draws={} generated_unsupported_args={} generated_dynamic_stride={} generated_vertex_bounds={} generated_index_bounds={} generated_duplicate_binding={} generated_resident_heap={} generated_push_bounds={}",
+                    "batch={} logical={} physical={physical} linked={} reused={} recorded={} fused_members={} first_use={first_use} repeat_use={} shader_read_acquires_removed={read_acquires_removed} shader_read_releases={image_releases} source_linkable={} source_preencoded={} timestamp_sources={} scene_sources={} window_sources={} oversize_sources={} linked_preencoded={} grouped_recordings={} max_group_members={} fused_timestamp_sources={} record_wall_ns={} render_scopes={} render_continued={} image_scoped_acquires={} attachment_acquires_removed={} rate_conversions={} rate_reused={} color_store_none={} depth_store_none={} stencil_store_none={} cut_target={} cut_image={} cut_buffer={} cut_query_output={} cut_command={} cut_finish={} cut_store_policy={} sample_reports={} timestamp_outputs={} sample_resets={} query_flushes={} max_pending_outputs={} report_chunks={} report_query_copies={} report_query_values={} report_table_bytes={} max_report_steps={} report_chunk_splits={} report_reduction_splits={} guest_barriers={} primitive_barriers={} fragment_barriers={} indirect_barriers={} cache_barriers={} deferred_barriers={} dependency_barriers={} barrier_scope_ends={} unknown_barriers={} tiled_actions={} tiled_flushes={} barrier_readonly_crossings={} copy_guest={} copy_uniform={} copy_operand={} copy_upload={} copy_helper={} pipeline_removed={pipeline} viewport_removed={viewport} scissor_removed={scissor} vertex_input_removed={vertex_input} vertex_bind_removed={vertex} index_bind_removed={index} generated_candidates={} generated_regions={} generated_draws={} generated_argument_bytes={} generated_unsupported={} generated_fixed_state_cuts={} generated_query_owner_cuts={} generated_dependency_cuts={} generated_singletons={} generated_record_leases={} generated_new_regions={} generated_new_draws={} generated_unsupported_args={} generated_dynamic_stride={} generated_vertex_bounds={} generated_index_bounds={} generated_duplicate_binding={} generated_resident_heap={} generated_push_bounds={} generated_native_recorded={} generated_native_reused={}",
                     receipt.value(),
                     self.logical,
                     self.stats.linked,
@@ -417,6 +421,8 @@ impl LinkedBatch<'_> {
                     generated_refusals[4],
                     generated_refusals[5],
                     generated_refusals[6],
+                    native_work[0],
+                    native_work[1],
                 ),
             );
         }

@@ -33,6 +33,7 @@ pub(super) struct Recorded {
     pub generated: Vec<Arc<crate::generated::Run>>,
     pub generated_work: [u64; 10],
     pub generated_refusals: [u64; 7],
+    pub native_work: [u64; 2],
     pub rendering_work: [u64; 9],
     pub rendering_cuts: [u64; 7],
     pub draw_commands_removed: [u64; 6],
@@ -74,19 +75,57 @@ pub(super) fn record<'a>(
     query_slots: Option<&[crate::samples::query::Query]>,
     allow_generated: bool,
 ) -> Result<Recorded, Error> {
-    let one_time = marks.is_some() || streams.clone().any(|s| s.source.metadata().has_scene);
-    let entries = streams
-        .clone()
-        .enumerate()
-        .flat_map(|(source, stream)| {
-            stream.ops().map(move |op| Entry {
-                source,
-                op,
-                gate: stream.gate,
+    let prepared = Prepared::new(ctx, streams.clone(), allow_generated && marks.is_none())?;
+    record_prepared(ctx, streams, cmd, timestamps, marks, query_slots, prepared)
+}
+
+pub(super) struct Prepared<'a> {
+    pub entries: Vec<Entry<'a>>,
+    pub regions: Regions<'a>,
+    pub one_time: bool,
+}
+
+impl<'a> Prepared<'a> {
+    pub fn new(
+        ctx: &Context,
+        streams: impl Iterator<Item = Stream<'a>> + Clone,
+        allow_generated: bool,
+    ) -> Result<Self, Error> {
+        let one_time = streams.clone().any(|s| s.source.metadata().has_scene);
+        let entries = streams
+            .enumerate()
+            .flat_map(|(source, stream)| {
+                stream.ops().map(move |op| Entry {
+                    source,
+                    op,
+                    gate: stream.gate,
+                })
             })
+            .collect::<Vec<_>>();
+        let regions = Regions::prepare(ctx, &entries, allow_generated)?;
+        Ok(Self {
+            entries,
+            regions,
+            one_time,
         })
-        .collect::<Vec<_>>();
-    let regions = Regions::prepare(ctx, &entries, allow_generated && marks.is_none())?;
+    }
+}
+
+pub(super) fn record_prepared<'a>(
+    ctx: &Context,
+    streams: impl Iterator<Item = Stream<'a>> + Clone,
+    cmd: vk::CommandBuffer,
+    timestamps: &super::timestamps::Batches,
+    marks: Option<Marks>,
+    query_slots: Option<&[crate::samples::query::Query]>,
+    prepared: Prepared<'a>,
+) -> Result<Recorded, Error> {
+    let Prepared {
+        entries,
+        regions,
+        one_time,
+    } = prepared;
+    let one_time = one_time || marks.is_some();
     unsafe {
         ctx.vk.begin_command_buffer(
             cmd,
@@ -282,6 +321,7 @@ pub(super) fn record<'a>(
             .collect(),
         generated_work: regions.work,
         generated_refusals: regions.refusals,
+        native_work: [0; 2],
         rendering_work: rendering.work,
         rendering_cuts: rendering.cuts,
         draw_commands_removed: rendering.draw_commands_removed,

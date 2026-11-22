@@ -1,5 +1,8 @@
 //! Executable draw regions keep invocation records on the device. Exact input
 //! unions are admitted once per region; real observations and dependencies cut it.
+pub(super) mod executable;
+mod identity;
+mod profile;
 use super::{
     encode::synchronize_buffers,
     images::Images,
@@ -154,12 +157,6 @@ impl<'a> Regions<'a> {
             }
             let count = u32::try_from(launches.len())
                 .map_err(|_| Error::Invalid("generated region length"))?;
-            let Some(run) = Run::prepare(ctx, first.generated_pipeline(), shape, &records, count)?
-            else {
-                out.work[4] += launches.len() as u64;
-                at = end;
-                continue;
-            };
             let mut uses = Uses::default();
             let mut images = Vec::<ImageUse>::new();
             let mut indices = HashMap::new();
@@ -192,6 +189,20 @@ impl<'a> Regions<'a> {
                 let use_ = gate.read();
                 uses.add(&use_.span, use_.scope);
             }
+            let buffers = uses.finish();
+            let Some(run) = Run::prepare(
+                ctx,
+                first.generated_pipeline(),
+                shape,
+                &records,
+                count,
+                |native| executable::matches_slot(native, first, entry.gate, &buffers, &images),
+            )?
+            else {
+                out.work[4] += launches.len() as u64;
+                at = end;
+                continue;
+            };
             out.work[1] += 1;
             out.work[2] += launches.len() as u64;
             out.work[3] += records.len() as u64;
@@ -202,7 +213,7 @@ impl<'a> Regions<'a> {
                     launches,
                     gate: entry.gate,
                     run,
-                    buffers: uses.finish(),
+                    buffers,
                     images,
                 },
             );
