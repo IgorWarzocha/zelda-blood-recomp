@@ -11,6 +11,8 @@ impl Device {
         let mut shaders = false;
         let mut timestamps = false;
         let mut scene = false;
+        let mut exclusive = std::collections::HashSet::new();
+        let mut completed = None;
         self.ctx.preflight_memory(0)?;
         for p in lists {
             if !Arc::ptr_eq(&p.0.ctx, &self.ctx) {
@@ -21,6 +23,28 @@ impl Device {
                 return Err(Error::Invalid("issuing uninitialized native shader data"));
             }
             let encoding = p.0.encoding()?;
+            if let Some(prior) = encoding.generated_use() {
+                if !exclusive.insert(encoding.cmd) {
+                    return Err(Error::Invalid(
+                        "duplicate generated command buffer in submission",
+                    ));
+                }
+                if prior != 0 {
+                    let progress = match completed {
+                        Some(value) => value,
+                        None => {
+                            let value = self.timeline.completed()?;
+                            completed = Some(value);
+                            value
+                        }
+                    };
+                    if prior > progress {
+                        return Err(Error::Invalid(
+                            "generated command buffer is still executing",
+                        ));
+                    }
+                }
+            }
             shaders |= encoding.has_shaders;
             timestamps |= encoding.has_timestamps();
             scene |= encoding.has_scene();

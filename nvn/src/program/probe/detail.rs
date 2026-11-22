@@ -194,6 +194,7 @@ impl Detail {
             &p.encoding()?.timestamps,
             Some(detail.marks),
             Some(&p.encoding()?.samples.slots),
+            false,
         )?);
         Ok(detail)
     }

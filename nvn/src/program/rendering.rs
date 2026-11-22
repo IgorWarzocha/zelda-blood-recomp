@@ -19,6 +19,7 @@ pub(super) enum Cut {
 pub(super) struct Rendering<'a> {
     current: Option<&'a Launch>,
     heap: Option<usize>,
+    native_state: bool,
     // Instances, continued draws, scoped acquires, removed attachment acquires,
     // rate conversions/reuse, then color/depth/stencil NONE store operations.
     pub(crate) work: [u64; 9],
@@ -79,17 +80,23 @@ impl<'a> Rendering<'a> {
     }
 
     pub(super) fn same_heap(&self, heap: Option<usize>) -> bool {
-        heap.is_some() && self.heap == heap
+        self.native_state && heap.is_some() && self.heap == heap
     }
 
     pub(super) fn prior_draw(&self) -> Option<&'a Launch> {
-        self.current
+        self.current.filter(|_| self.native_state)
+    }
+
+    pub(super) fn invalidate_draw_state(&mut self) {
+        self.native_state = false;
+        self.heap = None;
     }
 
     pub(super) fn accept(&mut self, launch: &'a Launch, continued: bool, heap: Option<usize>) {
         let draw = launch.draw().unwrap();
         let stores = launch.attachment_stores();
         self.heap = heap;
+        self.native_state = true;
         self.current = Some(launch);
         self.work[usize::from(continued)] += 1;
         if draw.rate.is_some() {
@@ -104,7 +111,7 @@ impl<'a> Rendering<'a> {
 
     pub(super) fn end(&mut self, ctx: &Context, cmd: vk::CommandBuffer, cut: Cut) {
         // Every helper or outside-rendering cut invalidates native heap state.
-        self.heap = None;
+        self.invalidate_draw_state();
         if self.current.take().is_some() {
             self.cuts[cut as usize] += 1;
             unsafe { ctx.vk.cmd_end_rendering(cmd) };

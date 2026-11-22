@@ -95,13 +95,7 @@ impl<'a, 'b> Pending<'a, 'b> {
         if let Op::Launch(launch) = op
             && launch.draw().is_some()
         {
-            return launch.buffer_uses().iter().any(|u| {
-                self.writes
-                    .get(&u.span.buffer.handle)
-                    .is_some_and(|ranges| {
-                        ranges.overlaps(u.span.offset, u.span.offset + u.span.len)
-                    })
-            });
+            return self.before_launch(launch);
         }
         if matches!(op, Op::Copy { .. } | Op::Fill { .. }) {
             let mut overlap = false;
@@ -120,6 +114,17 @@ impl<'a, 'b> Pending<'a, 'b> {
         // is consumed through an image, its original ordered alias bridge
         // must complete here before that image is read or partially written.
         true
+    }
+
+    pub fn before_launch(&self, launch: &crate::execute::Launch) -> bool {
+        !self.items.is_empty()
+            && launch.buffer_uses().iter().any(|u| {
+                self.writes
+                    .get(&u.span.buffer.handle)
+                    .is_some_and(|ranges| {
+                        ranges.overlaps(u.span.offset, u.span.offset + u.span.len)
+                    })
+            })
     }
 
     pub fn flush(

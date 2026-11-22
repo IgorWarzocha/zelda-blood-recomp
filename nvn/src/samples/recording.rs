@@ -1,4 +1,4 @@
-//! A query brackets one guest draw inside its rendering instance. Resets
+//! A query brackets a guest draw or a compatible draw region. Resets
 //! precede rendering; reductions are semantic report outputs, not draw cuts.
 use super::*;
 use std::collections::{BTreeMap, HashMap};
@@ -92,6 +92,40 @@ impl Recording {
         query.begin(cmd);
         self.active = Some(query);
         Ok(())
+    }
+
+    /// No report or reset can occur inside a generated region. One precise
+    /// query therefore gives the original owner's sum over all its draws.
+    /// Keep every original lease alive for diagnostic replacement, but never
+    /// put an unissued extra slot into a result reduction.
+    pub(crate) fn begin_region(
+        &mut self,
+        cmd: vk::CommandBuffer,
+        owner: Option<&Samples>,
+        draws: usize,
+    ) -> Result<(), Error> {
+        if draws == 0 {
+            return Err(Error::Invalid("empty sample region"));
+        }
+        if let Some(owner) = owner {
+            let end = self
+                .next
+                .checked_add(draws)
+                .ok_or(Error::Invalid("sample region length"))?;
+            if !self
+                .effects
+                .slots
+                .get(self.next..end)
+                .is_some_and(|slots| slots.iter().all(|query| query.owner().same(owner)))
+            {
+                return Err(Error::Invalid("sample region owner order"));
+            }
+            self.begin_draw(cmd, Some(owner))?;
+            self.next = end;
+            Ok(())
+        } else {
+            self.begin_draw(cmd, None)
+        }
     }
 
     pub(crate) fn end_draw(&mut self, cmd: vk::CommandBuffer) {

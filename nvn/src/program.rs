@@ -11,6 +11,7 @@ mod predicate;
 mod preparation;
 pub(crate) mod probe;
 mod raw;
+mod regions;
 mod rendering;
 pub(crate) mod shader_data;
 mod source;
@@ -198,6 +199,10 @@ enum Product {
 
 pub(crate) struct Encoding {
     pub(crate) samples: crate::samples::Effects,
+    generated: Vec<Arc<crate::generated::Run>>,
+    pub(crate) generated_work: [u64; 10],
+    pub(crate) generated_refusals: [u64; 7],
+    last_generated_use: AtomicU64,
     pub(crate) rendering_work: [u64; 9],
     pub(crate) rendering_cuts: [u64; 7],
     draw_commands_removed: [u64; 6],
@@ -236,6 +241,10 @@ impl Encoding {
         !self.timestamps.is_empty()
     }
 
+    pub(crate) fn generated_use(&self) -> Option<u64> {
+        (!self.generated.is_empty()).then(|| self.last_generated_use.load(Ordering::Acquire))
+    }
+
     pub fn has_scene(&self) -> bool {
         !self.scene.is_empty()
     }
@@ -248,6 +257,9 @@ impl Encoding {
     }
 
     pub fn accepted(&self, value: u64) {
+        if !self.generated.is_empty() {
+            self.last_generated_use.store(value, Ordering::Release);
+        }
         for scene in &self.scene {
             scene.accepted(value);
         }
@@ -364,6 +376,7 @@ impl Compiled {
             Box::default(),
             revision,
             clock,
+            false,
         )
     }
 
@@ -373,6 +386,7 @@ impl Compiled {
         tail: Box<[fusion::Fragment]>,
         revision: u64,
         clock: Option<&Arc<crate::timestamp::Engine>>,
+        allow_generated: bool,
     ) -> Result<Program, Error> {
         let fusion::Fragment {
             source,
@@ -392,14 +406,15 @@ impl Compiled {
             gate: gate.as_deref(),
         };
         let streams = std::iter::once(stream).chain(tail.iter().map(|f| f.stream()));
-        let recorded =
-            match slot.record(|cmd| stream::record(ctx, streams, cmd, &timestamps, None, None)) {
-                Ok(body) => body,
-                Err(e) => {
-                    ctx.retire_program_storage(slot);
-                    return Err(e);
-                }
-            };
+        let recorded = match slot.record(|cmd| {
+            stream::record(ctx, streams, cmd, &timestamps, None, None, allow_generated)
+        }) {
+            Ok(body) => body,
+            Err(e) => {
+                ctx.retire_program_storage(slot);
+                return Err(e);
+            }
+        };
         Ok(Program(Arc::new(Self {
             source,
             _bridges: bridges,
@@ -409,6 +424,10 @@ impl Compiled {
             tail,
             product: Product::Ready(Encoding {
                 samples: recorded.samples,
+                generated: recorded.generated,
+                generated_work: recorded.generated_work,
+                generated_refusals: recorded.generated_refusals,
+                last_generated_use: AtomicU64::new(0),
                 rendering_work: recorded.rendering_work,
                 rendering_cuts: recorded.rendering_cuts,
                 draw_commands_removed: recorded.draw_commands_removed,

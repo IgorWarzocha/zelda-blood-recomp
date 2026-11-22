@@ -5,6 +5,7 @@ use super::{
     images::Images,
     ordered, outputs,
     probe::Marks,
+    regions::{Entry, Regions},
     rendering::{Cut, Rendering},
     window_trace,
 };
@@ -29,6 +30,9 @@ pub(super) struct Stream<'a> {
 
 pub(super) struct Recorded {
     pub samples: crate::samples::Effects,
+    pub generated: Vec<Arc<crate::generated::Run>>,
+    pub generated_work: [u64; 10],
+    pub generated_refusals: [u64; 7],
     pub rendering_work: [u64; 9],
     pub rendering_cuts: [u64; 7],
     pub draw_commands_removed: [u64; 6],
@@ -68,15 +72,32 @@ pub(super) fn record<'a>(
     timestamps: &super::timestamps::Batches,
     marks: Option<Marks>,
     query_slots: Option<&[crate::samples::query::Query]>,
+    allow_generated: bool,
 ) -> Result<Recorded, Error> {
     let one_time = marks.is_some() || streams.clone().any(|s| s.source.metadata().has_scene);
+    let entries = streams
+        .clone()
+        .enumerate()
+        .flat_map(|(source, stream)| {
+            stream.ops().map(move |op| Entry {
+                source,
+                op,
+                gate: stream.gate,
+            })
+        })
+        .collect::<Vec<_>>();
+    let regions = Regions::prepare(ctx, &entries, allow_generated && marks.is_none())?;
     unsafe {
         ctx.vk.begin_command_buffer(
             cmd,
             &vk::CommandBufferBeginInfo::default().flags(if one_time {
                 vk::CommandBufferUsageFlags::ONE_TIME_SUBMIT
-            } else {
+            } else if regions.selected.is_empty() {
                 vk::CommandBufferUsageFlags::SIMULTANEOUS_USE
+            } else {
+                // DGC permits sequential reuse after physical retirement, but
+                // forbids simultaneous execution of this command buffer.
+                vk::CommandBufferUsageFlags::empty()
             }),
         )?;
     }
@@ -112,84 +133,116 @@ pub(super) fn record<'a>(
     // disjoint query slots, so all resets precede the first operation safely.
     timestamps.begin(cmd);
     samples.reset(cmd);
-    for (source, stream) in streams.enumerate() {
-        let timestamps = timestamps.for_source(source);
-        let mut ops = stream.ops().peekable();
-        while let Some(op) = ops.next() {
-            let semantic = matches!(
-                op,
-                Op::Timestamp(_) | Op::SampleReport(..) | Op::SampleBoundary(..)
-            );
-            if let Op::Barrier(barrier) = op {
-                if barrier.global_scope() {
-                    outputs.flush(
-                        ctx,
-                        cmd,
-                        &mut seen,
-                        &mut rendering,
-                        &mut summary.buffer_work,
-                    )?;
-                }
-                if let Some(marks) = marks {
-                    marks.after_outputs(ctx, cmd, mark_index);
-                    marks.ready(ctx, cmd, mark_index);
-                }
-                dependencies.queue(*barrier, ctx, cmd, &mut seen, &mut rendering);
-            } else if semantic {
-                if let Some(marks) = marks {
-                    marks.after_outputs(ctx, cmd, mark_index);
-                    marks.ready(ctx, cmd, mark_index);
-                }
-                outputs.queue(cmd, op, timestamps, &mut samples)?;
-            } else {
-                if outputs.before(op) {
-                    outputs.flush(
-                        ctx,
-                        cmd,
-                        &mut seen,
-                        &mut rendering,
-                        &mut summary.buffer_work,
-                    )?;
-                }
-                if let Some(marks) = marks {
-                    marks.after_outputs(ctx, cmd, mark_index);
-                }
-                dependencies.before(op, ctx, cmd, &mut rendering);
-                // Per-operation endpoint samples deliberately cut the run.
-                // Ordinary physical program stamps preserve the grouped path.
-                if marks.is_none()
-                    && let Some(run) = tiling::select(op, &mut ops, &outputs)
-                {
-                    rendering.end(ctx, cmd, Cut::Command);
-                    summary.detile_work[0] += 1;
-                    summary.detile_work[1] += run.len() as u64;
-                    tiling::record(run, cmd, &mut seen, &mut images);
-                    dependencies.record(op);
-                    continue;
-                }
-                record_op(
+    let mut entry_index = 0;
+    while entry_index < entries.len() {
+        let entry = entries[entry_index];
+        let op = entry.op;
+        let timestamps = timestamps.for_source(entry.source);
+        if let Some(region) = regions.selected.get(&entry_index) {
+            if region.before_outputs(&outputs) {
+                outputs.flush(
                     ctx,
                     cmd,
-                    op,
                     &mut seen,
-                    &mut images,
                     &mut rendering,
-                    &mut summary.published_reads,
                     &mut summary.buffer_work,
-                    &mut samples,
-                    stream.gate,
-                    || {
-                        if let Some(marks) = marks {
-                            marks.ready(ctx, cmd, mark_index);
-                        }
-                    },
                 )?;
-                dependencies.record(op);
+            }
+            dependencies.before(op, ctx, cmd, &mut rendering);
+            region.record(
+                ctx,
+                cmd,
+                &mut seen,
+                &mut images,
+                &mut rendering,
+                &mut summary.published_reads,
+                &mut summary.buffer_work,
+                &mut samples,
+            )?;
+            dependencies.record(op);
+            entry_index += region.len();
+            continue;
+        }
+        entry_index += 1;
+        let mut ops = entries[entry_index..]
+            .iter()
+            .take_while(|next| next.source == entry.source)
+            .map(|next| next.op)
+            .peekable();
+        let semantic = matches!(
+            op,
+            Op::Timestamp(_) | Op::SampleReport(..) | Op::SampleBoundary(..)
+        );
+        if let Op::Barrier(barrier) = op {
+            if barrier.global_scope() {
+                outputs.flush(
+                    ctx,
+                    cmd,
+                    &mut seen,
+                    &mut rendering,
+                    &mut summary.buffer_work,
+                )?;
             }
             if let Some(marks) = marks {
-                marks.end(ctx, cmd, mark_index);
-                mark_index += 1;
+                marks.after_outputs(ctx, cmd, mark_index);
+                marks.ready(ctx, cmd, mark_index);
             }
+            dependencies.queue(*barrier, ctx, cmd, &mut seen, &mut rendering);
+        } else if semantic {
+            if let Some(marks) = marks {
+                marks.after_outputs(ctx, cmd, mark_index);
+                marks.ready(ctx, cmd, mark_index);
+            }
+            outputs.queue(cmd, op, timestamps, &mut samples)?;
+        } else {
+            if outputs.before(op) {
+                outputs.flush(
+                    ctx,
+                    cmd,
+                    &mut seen,
+                    &mut rendering,
+                    &mut summary.buffer_work,
+                )?;
+            }
+            if let Some(marks) = marks {
+                marks.after_outputs(ctx, cmd, mark_index);
+            }
+            dependencies.before(op, ctx, cmd, &mut rendering);
+            // Per-operation endpoint samples deliberately cut the run.
+            // Ordinary physical program stamps preserve the grouped path.
+            if marks.is_none()
+                && let Some(run) = tiling::select(op, &mut ops, &outputs)
+            {
+                rendering.end(ctx, cmd, Cut::Command);
+                summary.detile_work[0] += 1;
+                summary.detile_work[1] += run.len() as u64;
+                entry_index += run.len() - 1;
+                tiling::record(run, cmd, &mut seen, &mut images);
+                dependencies.record(op);
+                continue;
+            }
+            record_op(
+                ctx,
+                cmd,
+                op,
+                &mut seen,
+                &mut images,
+                &mut rendering,
+                &mut summary.published_reads,
+                &mut summary.buffer_work,
+                &mut samples,
+                entry.gate,
+                || {
+                    if let Some(marks) = marks {
+                        marks.ready(ctx, cmd, mark_index);
+                    }
+                },
+            )?;
+            dependencies.record(op);
+        }
+        if let Some(marks) = marks {
+            marks.end(ctx, cmd, mark_index);
+            mark_index += 1;
         }
     }
     outputs.flush(
@@ -222,6 +275,13 @@ pub(super) fn record<'a>(
     unsafe { ctx.vk.end_command_buffer(cmd) }?;
     Ok(Recorded {
         samples,
+        generated: regions
+            .selected
+            .values()
+            .map(|region| region.run.clone())
+            .collect(),
+        generated_work: regions.work,
+        generated_refusals: regions.refusals,
         rendering_work: rendering.work,
         rendering_cuts: rendering.cuts,
         draw_commands_removed: rendering.draw_commands_removed,
