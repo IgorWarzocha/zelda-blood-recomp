@@ -12,7 +12,7 @@ impl Compiled {
         Self::prepare(source, footprint, &ctx, revision, clock, mode)
     }
 
-    fn prepare(
+    pub(super) fn prepare(
         source: Arc<Source>,
         footprint: crate::footprint::Footprint,
         ctx: &Arc<Context>,
