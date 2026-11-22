@@ -89,6 +89,18 @@ impl Replicas {
     }
 
     pub(super) fn invalidate(&mut self, range: &Range<u64>, writer: Option<&Image>) {
+        self.invalidate_ranges(std::slice::from_ref(range), writer);
+    }
+
+    pub(super) fn invalidate_image(&mut self, writer: &Image) {
+        self.invalidate_ranges(&writer.geometry.ranges, Some(writer));
+    }
+
+    fn invalidate_ranges(&mut self, ranges: &[Range<u64>], writer: Option<&Image>) {
+        let Some(first) = ranges.first() else {
+            return;
+        };
+        let envelope = first.start..ranges.last().unwrap().end;
         let mut stale = Vec::new();
         let writing = writer.map(|image| {
             (
@@ -98,17 +110,21 @@ impl Replicas {
         });
         for (&power, starts) in &self.starts {
             let max = 1u64.checked_shl(power).unwrap_or(u64::MAX);
-            let first = range.start.saturating_sub(max - 1);
-            for &(_, id) in starts.range((first, 0)..(range.end, 0)) {
+            let first = envelope.start.saturating_sub(max - 1);
+            for &(_, id) in starts.range((first, 0)..(envelope.end, 0)) {
                 let r = self.ready.get_mut(&id).unwrap();
-                if overlap(&r.bounds, range) {
-                    if Some(r.surface) != writing.map(|(surface, _)| surface) {
-                        stale.push(id);
-                    } else if writing != Some((r.surface, id)) {
-                        // Another view of this same surface still represents
-                        // its bytes, but has changed the exact producer plane.
-                        r.producer = false;
-                    }
+                if writing == Some((r.surface, id)) {
+                    continue;
+                }
+                // The envelope only nominates candidates. Exact geometry runs
+                // preserve readiness and producer proofs in untouched holes.
+                if !overlap(&r.bounds, &envelope) || !touches(r, ranges) {
+                    continue;
+                }
+                if Some(r.surface) != writing.map(|(surface, _)| surface) {
+                    stale.push(id);
+                } else {
+                    r.producer = false;
                 }
             }
         }
@@ -117,15 +133,19 @@ impl Replicas {
         }
     }
 
-    /// Transfers preserve image replicas but change the raw/image owner plane.
-    /// Their envelope may conservatively revoke proofs in untouched holes.
-    pub(super) fn mirrored(&mut self, range: &Range<u64>) {
+    /// Transfers preserve image contents. Only producers intersecting the
+    /// original copied runs lose raw/image owner-plane proof.
+    pub(super) fn mirrored(&mut self, ranges: &[Range<u64>]) {
+        let Some(first) = ranges.first() else {
+            return;
+        };
+        let envelope = first.start..ranges.last().unwrap().end;
         for (&power, starts) in &self.starts {
             let max = 1u64.checked_shl(power).unwrap_or(u64::MAX);
-            let first = range.start.saturating_sub(max - 1);
-            for &(_, id) in starts.range((first, 0)..(range.end, 0)) {
+            let first = envelope.start.saturating_sub(max - 1);
+            for &(_, id) in starts.range((first, 0)..(envelope.end, 0)) {
                 let ready = self.ready.get_mut(&id).unwrap();
-                if overlap(&ready.bounds, range) {
+                if ready.producer && overlap(&ready.bounds, &envelope) && touches(ready, ranges) {
                     ready.producer = false;
                 }
             }
@@ -145,6 +165,16 @@ impl Replicas {
             self.starts.remove(&class);
         }
     }
+}
+
+fn touches(ready: &Ready, ranges: &[Range<u64>]) -> bool {
+    ready.geometry.upgrade().is_none_or(|geometry| {
+        // One range is the common raw-write case. For sparse transfers, each
+        // exact run uses the original geometry's ordered intersection query.
+        ranges
+            .iter()
+            .any(|range| geometry_intersects(&geometry, range))
+    })
 }
 
 pub(super) fn bounds(image: &Image) -> Range<u64> {

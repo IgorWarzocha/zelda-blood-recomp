@@ -70,24 +70,56 @@ impl Segment {
     }
 }
 
+/// One original immutable texture-effect product. Material combinations borrow
+/// this owner instead of retaining another Arc for every image segment.
+pub(super) struct Effect {
+    pub segments: Arc<[Arc<Segment>]>,
+    len: usize,
+    read_only: bool,
+    range_visits: usize,
+}
+
+impl Effect {
+    pub fn new(segments: Arc<[Arc<Segment>]>) -> Self {
+        Self {
+            len: segments.iter().map(|s| s.len()).sum(),
+            read_only: segments.iter().all(|s| s.writers.is_empty()),
+            range_visits: segments.iter().map(|s| s.range_visits).sum(),
+            segments,
+        }
+    }
+
+    pub fn len(&self) -> usize {
+        self.len
+    }
+}
+
 pub(super) struct Rows {
-    segments: Box<[Arc<Segment>]>,
+    effects: Box<[Arc<Effect>]>,
+    // Preserve the original globally surface-sorted operation order without
+    // cloning every segment owner into each material combination.
+    order: Box<[(usize, usize)]>,
     len: usize,
     read_only: bool,
     range_visits: usize,
 }
 
 impl Rows {
-    pub fn new(mut segments: Vec<Arc<Segment>>) -> Self {
-        segments.sort_unstable_by_key(|segment| segment.surface());
-        let len = segments.iter().map(|s| s.len()).sum();
-        let read_only = segments.iter().all(|s| s.writers.is_empty());
-        let range_visits = segments.iter().map(|s| s.range_visits).sum();
+    pub fn new(effects: Vec<Arc<Effect>>) -> Self {
+        let mut order: Vec<_> = effects
+            .iter()
+            .enumerate()
+            .flat_map(|(effect, rows)| {
+                (0..rows.segments.len()).map(move |segment| (effect, segment))
+            })
+            .collect();
+        order.sort_unstable_by_key(|&(e, s)| effects[e].segments[s].surface());
         Self {
-            segments: segments.into_boxed_slice(),
-            len,
-            read_only,
-            range_visits,
+            len: effects.iter().map(|e| e.len).sum(),
+            read_only: effects.iter().all(|e| e.read_only),
+            range_visits: effects.iter().map(|e| e.range_visits).sum(),
+            effects: effects.into_boxed_slice(),
+            order: order.into_boxed_slice(),
         }
     }
 
@@ -95,33 +127,43 @@ impl Rows {
         self.len
     }
 
+    fn segment(&self, &(effect, segment): &(usize, usize)) -> &Arc<Segment> {
+        &self.effects[effect].segments[segment]
+    }
+
+    fn segments(&self) -> impl Iterator<Item = &Arc<Segment>> + Clone {
+        self.order.iter().map(|at| self.segment(at))
+    }
+
     pub(super) fn touches(&self, surfaces: &std::collections::HashSet<u64>) -> bool {
-        self.segments
-            .iter()
+        self.segments()
             .any(|segment| surfaces.contains(&segment.surface()))
     }
 
     pub fn all(&self) -> impl Iterator<Item = &Access> + Clone {
-        self.segments.iter().flat_map(|s| s.all.iter())
+        self.segments().flat_map(|s| s.all.iter())
     }
 
     pub fn writers(&self) -> impl Iterator<Item = &Access> {
-        self.segments.iter().flat_map(|s| s.writes())
+        self.segments().flat_map(|s| s.writes())
     }
 
     pub fn surface(&self, id: u64) -> impl Iterator<Item = &Arc<Segment>> {
-        let first = self.segments.partition_point(|s| s.surface() < id);
-        let tail = &self.segments[first..];
-        let count = tail.partition_point(|s| s.surface() == id);
-        tail[..count].iter()
+        let first = self
+            .order
+            .partition_point(|at| self.segment(at).surface() < id);
+        let tail = &self.order[first..];
+        let count = tail.partition_point(|at| self.segment(at).surface() == id);
+        tail[..count].iter().map(|at| self.segment(at))
     }
 }
 
-/// Keep the original immutable effect owner through ordered selection. A full
-/// material can lend one readiness certificate for all of its selected images.
+/// Readiness belongs to the original immutable effect products. A material
+/// certificate composes their flags; it does not resubscribe to every image.
 #[derive(Clone, Copy)]
 pub(super) enum Group<'a> {
     Material(&'a Arc<Rows>),
+    Effect(&'a Arc<Effect>),
     Segment(&'a Arc<Segment>),
 }
 
@@ -129,6 +171,7 @@ impl<'a> Group<'a> {
     pub fn identity(self) -> usize {
         match self {
             Self::Material(rows) => Arc::as_ptr(rows) as usize,
+            Self::Effect(effect) => Arc::as_ptr(effect) as usize,
             Self::Segment(segment) => Arc::as_ptr(segment) as usize,
         }
     }
@@ -136,29 +179,43 @@ impl<'a> Group<'a> {
     pub fn lifetime(self) -> Weak<dyn Send + Sync> {
         let owner: Arc<dyn Send + Sync> = match self {
             Self::Material(rows) => rows.clone(),
+            Self::Effect(effect) => effect.clone(),
             Self::Segment(segment) => segment.clone(),
         };
         Arc::downgrade(&owner)
     }
 
-    fn segments(self) -> &'a [Arc<Segment>] {
+    pub fn effects(self) -> Option<&'a [Arc<Effect>]> {
         match self {
-            Self::Material(rows) => &rows.segments,
-            Self::Segment(segment) => std::slice::from_ref(segment),
+            Self::Material(rows) => Some(&rows.effects),
+            _ => None,
         }
     }
 
+    fn segments(self) -> impl Iterator<Item = &'a Arc<Segment>> + Clone {
+        let (rows, effect, segment) = match self {
+            Self::Material(rows) => (Some(rows), None, None),
+            Self::Effect(effect) => (None, Some(effect), None),
+            Self::Segment(segment) => (None, None, Some(segment)),
+        };
+        rows.into_iter()
+            .flat_map(|r| r.segments())
+            .chain(effect.into_iter().flat_map(|e| e.segments.iter()))
+            .chain(segment)
+    }
+
     pub fn all(self) -> impl Iterator<Item = &'a Access> + Clone {
-        self.segments().iter().flat_map(|s| s.accesses())
+        self.segments().flat_map(|s| s.accesses())
     }
 
     pub fn writes(self) -> impl Iterator<Item = &'a Access> + Clone {
-        self.segments().iter().flat_map(|s| s.writes())
+        self.segments().flat_map(|s| s.writes())
     }
 
     pub fn read_only(self) -> bool {
         match self {
             Self::Material(rows) => rows.read_only,
+            Self::Effect(effect) => effect.read_only,
             Self::Segment(segment) => segment.writers.is_empty(),
         }
     }
@@ -166,6 +223,7 @@ impl<'a> Group<'a> {
     pub fn len(self) -> usize {
         match self {
             Self::Material(rows) => rows.len,
+            Self::Effect(effect) => effect.len,
             Self::Segment(segment) => segment.len(),
         }
     }
@@ -173,6 +231,7 @@ impl<'a> Group<'a> {
     pub fn range_visits(self) -> usize {
         match self {
             Self::Material(rows) => rows.range_visits,
+            Self::Effect(effect) => effect.range_visits,
             Self::Segment(segment) => segment.range_visits,
         }
     }

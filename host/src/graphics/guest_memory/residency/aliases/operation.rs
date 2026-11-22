@@ -67,11 +67,11 @@ impl Cut<'_> {
         for bytes in raw {
             let span = bytes.address..bytes.address + bytes.size;
             if bytes.read || (bytes.write && !bytes.overwrite) {
-                self.visit(span, |part, source| {
-                    if let OwnerPlane::Image(image) = source {
+                self.accepted
+                    .current
+                    .visit_images(&self.pending.current, span, |part, image| {
                         work.raw(image, part);
-                    }
-                });
+                    });
             }
         }
         for group in images.clone() {
@@ -125,8 +125,7 @@ impl Cut<'_> {
             self.pending.words.invalidate(span.clone());
         }
         for (image, spans, to_raw) in work.groups() {
-            let bounds = spans.first().unwrap().start..spans.last().unwrap().end;
-            self.pending.replicas.mirrored(&bounds);
+            self.pending.replicas.mirrored(spans);
             self.mirror_ranges += spans.len();
             if !to_raw {
                 // Reading current raw bytes into an image does not replace
@@ -176,16 +175,14 @@ impl Cut<'_> {
                 self.producer_ranges_saved += access.image.geometry.ranges.len();
                 self.pending.image_writes.record(&access.image.geometry);
             } else {
-                self.pending
-                    .replicas
-                    .invalidate(&bounds, Some(&access.image));
+                self.pending.replicas.invalidate_image(&access.image);
                 self.producer_misses += 1;
                 self.producer_ranges_written += access.image.geometry.ranges.len();
                 let ranges = &access.image.geometry.ranges;
                 let splice = self
                     .pending
                     .current
-                    .set_disjoint(ranges, OwnerPlane::Image(access.image.clone()));
+                    .set_disjoint(ranges, OwnerPlane::Image(Arc::new(access.image.clone())));
                 self.authority_splice_calls += usize::from(ranges.len() > 1);
                 self.authority_splice_removed += splice.removed;
                 self.authority_splice_inserted += splice.inserted;
@@ -194,12 +191,6 @@ impl Cut<'_> {
             }
         }
         Ok(work)
-    }
-
-    fn visit(&self, range: Range<u64>, f: impl FnMut(Range<u64>, &OwnerPlane)) {
-        self.accepted
-            .current
-            .visible(&self.pending.current, range, f);
     }
 }
 

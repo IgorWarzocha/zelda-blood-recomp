@@ -79,12 +79,13 @@ impl AliasPoint {
                 .any(|rows| rows.touches(surfaces))
     }
 
-    fn writable_word(&self, raw: &nvn::PhysicalAccesses, at: u64) -> bool {
+    fn writable_word(&self, raw: &[nvn::PhysicalAccess], at: u64) -> bool {
         let Some(end) = at.checked_add(4) else {
             return true;
         };
         let span = at..end;
-        raw.guest_writes()
+        raw.iter()
+            .filter(|r| r.write)
             .any(|r| overlap(&(r.address..r.address + r.size), &span))
             || self
                 .images
@@ -101,7 +102,7 @@ impl AliasPoint {
 
     pub(super) fn selected(
         &self,
-        raw: &nvn::PhysicalAccesses,
+        raw: &[nvn::PhysicalAccess],
         mut read: impl FnMut(nvn::TextureInput, &[u8; 32], &mut Stats) -> Option<u32>,
         stats: &mut Stats,
     ) -> Option<Vec<Option<Vec<usize>>>> {
@@ -326,7 +327,7 @@ impl Cut<'_> {
     pub(super) fn select(
         &self,
         point: &AliasPoint,
-        raw: &nvn::PhysicalAccesses,
+        raw: &[nvn::PhysicalAccess],
         loan: &mut WordLoan<'_>,
         stats: &mut Stats,
         audit: bool,

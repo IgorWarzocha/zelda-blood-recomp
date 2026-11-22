@@ -132,9 +132,10 @@ impl Aliases {
             }
             if slot.ranges().all(|r| {
                 let mut raw = true;
-                self.current.visible(&batch.pending.current, r, |_, plane| {
-                    raw &= !matches!(plane, OwnerPlane::Image(_));
-                });
+                self.current
+                    .visit_images(&batch.pending.current, r, |_, _| {
+                        raw = false;
+                    });
                 raw
             }) {
                 sources.push(slot.sources.as_ref());
