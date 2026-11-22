@@ -47,6 +47,11 @@ impl List {
             output.whole(native.clone(), owner)?;
             return Ok((native, outgoing));
         }
+        if let Some(plan) = self.plan.get_or_init(|| plan::ExecutionPlan::compile(self)) {
+            let (native, outgoing) = plan.execute(incoming, owner, output)?;
+            self.retain_variant(incoming, owner, &native, &outgoing)?;
+            return Ok((native, outgoing));
+        }
         let mut native = Native::default();
         let mut pending = None;
         let mut cursor = Cursor::default();
@@ -82,11 +87,21 @@ impl List {
                 native.points.len()
             );
         }
-        let modes = native.requirements.modes;
         let native = Arc::new(native);
         let outgoing = incoming.applied(&self.patch, owner.values)?;
+        self.retain_variant(incoming, owner, &native, &outgoing)?;
+        Ok((native, outgoing))
+    }
+
+    fn retain_variant(
+        &self,
+        incoming: &Context,
+        owner: &Realize<'_>,
+        native: &Arc<Native>,
+        outgoing: &Context,
+    ) -> Result<(), BootFault> {
         if native.unstable {
-            return Ok((native, outgoing));
+            return Ok(());
         }
         let mut variants = self
             .variants
@@ -98,7 +113,7 @@ impl List {
             incoming: incoming.clone(),
             outgoing: outgoing.clone(),
             mapping: Some(owner.device.mapping_revision()),
-            modes,
+            modes: native.requirements.modes,
             native: native.clone(),
         };
         variants.push_front(DescriptorCached::new(
@@ -107,6 +122,6 @@ impl List {
             owner.resources.descriptor_scope(),
         ));
         variants.truncate(4);
-        Ok((native, outgoing))
+        Ok(())
     }
 }

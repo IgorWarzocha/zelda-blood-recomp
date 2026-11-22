@@ -46,6 +46,8 @@ pub(super) struct Buffer {
     recording: Option<nvn::Recording>,
     draw_sites: Vec<Arc<super::render::DrawTemplate>>,
     next_draw_site: usize,
+    compute_sites: Vec<Arc<super::compute::Template>>,
+    next_compute_site: usize,
 }
 
 impl Buffer {
@@ -67,6 +69,8 @@ impl Buffer {
             recording: None,
             draw_sites: Vec::new(),
             next_draw_site: 0,
+            compute_sites: Vec::new(),
+            next_compute_site: 0,
         }
     }
 
@@ -130,11 +134,23 @@ impl Buffer {
         } else {
             None
         };
+        let compute_site = if matches!(operation, Launch::Dispatch(_)) {
+            let ordinal = self.next_compute_site;
+            if ordinal == self.compute_sites.len() {
+                self.compute_sites
+                    .push(Arc::new(super::compute::Template::default()));
+            }
+            self.next_compute_site += 1;
+            Some(self.compute_sites[ordinal].clone())
+        } else {
+            None
+        };
         let draft = self.list()?;
         draft.parts.push(Part::Launch {
             operation,
             prefix: draft.context.clone(),
             site,
+            compute_site,
         });
         Ok(())
     }

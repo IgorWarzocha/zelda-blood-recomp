@@ -71,8 +71,13 @@
   before an overlapping actual consumer or physical observation. Appending or
   sealing a report grants no CPU byte authority. Preserve actual byte-acquisition,
   native, scene, predicate, event and fence cuts, plus first-failure precedence.
-- Clear, Dispatch, Texture and opaque child-call boundaries retain their named
-  state-consuming encoder until their own preparation procedure is supported.
-  Materialise complete Context only there or for required outgoing publication.
-  Supported draws never return through encode_parts, Context::applied, global
-  recipe selection or fresh source-planning nomination.
+- Clear and texture-copy launches consume the original graphics and stride
+  projections. Compute launches retain a recorder-incarnation procedure by
+  ordinal, qualified by the original immutable Source, and supply fresh stage-5
+  binding projections to StageTemplate capture. Retain complete native variants
+  when their exact inputs remain current; on a miss, all supported launch classes
+  execute the sealed plan. Preserve symbolic-input validation, conditional clear
+  failures, scene points, indirect argument ordering and physical completion.
+  Only opaque child calls and required outgoing publication materialise Context.
+  Supported draw and compute preparation do not reconstruct complete bindings
+  or re-enter global recipe selection and planning nomination.

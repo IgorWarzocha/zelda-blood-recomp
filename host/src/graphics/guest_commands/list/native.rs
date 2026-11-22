@@ -67,6 +67,31 @@ impl Native {
         Ok(())
     }
 
+    pub(super) fn encode_projected(
+        &mut self,
+        operation: &Launch,
+        operands: &LaunchOperands<'_>,
+        owner: &mut Realize<'_>,
+        pending: &mut Option<nvn::Recording>,
+    ) -> Result<(), BootFault> {
+        let recording = pending.get_or_insert_with(|| owner.device.begin_recording());
+        self.requirements.contextual();
+        let kind = match operation {
+            Launch::Clear(clear) => {
+                self.requirements.modes(owner.modes)?;
+                clear.record(operands.graphics(), owner.modes, owner.device, recording)?;
+                "clear"
+            }
+            Launch::Texture(copy) => {
+                copy.encode(owner.device, recording, operands.strides())?;
+                "texture"
+            }
+            _ => unreachable!("compiled clear or texture launch"),
+        };
+        platform::frame_trace::event("nvn_projected_launch", format_args!("kind={kind}"));
+        Ok(())
+    }
+
     pub(super) fn after_draw(
         &mut self,
         scene: Option<render::SceneDraw>,

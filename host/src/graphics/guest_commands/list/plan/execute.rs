@@ -44,7 +44,7 @@ impl ExecutionPlan {
                     }
                 }
                 Step::Draw { draw, site, local } => {
-                    let operands = DrawOperands::new(local, incoming, owner.values);
+                    let operands = LaunchOperands::new(local, incoming, owner.values);
                     let reference =
                         owner.device.scene_window_trace_enabled() && reference_window(&operands);
                     if reference {
@@ -110,6 +110,31 @@ impl ExecutionPlan {
                         if reference || boundary {
                             window.drain(owner, &mut native, &mut pending, output, &mut cursor)?;
                         }
+                    }
+                }
+                Step::Dispatch {
+                    dispatch,
+                    site,
+                    local,
+                } => {
+                    window.drain(owner, &mut native, &mut pending, output, &mut cursor)?;
+                    let operands = LaunchOperands::new(local, incoming, owner.values);
+                    native.requirements.contextual();
+                    let recording = pending.get_or_insert_with(|| owner.device.begin_recording());
+                    let marker = site.encode(
+                        *dispatch,
+                        &operands,
+                        owner.shaders,
+                        owner.resources,
+                        owner.device,
+                        recording,
+                        &mut native.requirements,
+                        owner.scene_enabled,
+                        owner.recording_pool,
+                    )?;
+                    if let Some(marker) = marker {
+                        native.flush(owner, &mut pending)?;
+                        native.point(native.programs.len(), &Point::Scene(marker));
                     }
                 }
                 Step::Samples { destination } => {
@@ -191,8 +216,8 @@ impl ExecutionPlan {
                     let Part::Launch { operation, .. } = &source[*index] else {
                         unreachable!("compiled non-draw launch")
                     };
-                    let context = local.materialize(incoming, owner.values)?;
-                    encode_other(operation, &context, owner, &mut native, &mut pending)?;
+                    let operands = LaunchOperands::new(local, incoming, owner.values);
+                    encode_other(operation, &operands, owner, &mut native, &mut pending)?;
                 }
             }
             output.ready(&native, &mut cursor, owner)?;
@@ -208,7 +233,7 @@ impl ExecutionPlan {
 fn conditional(
     draw: Draw,
     site: &render::DrawTemplate,
-    operands: &DrawOperands<'_>,
+    operands: &LaunchOperands<'_>,
     owner: &mut Realize<'_>,
 ) -> Native {
     let mut body = Native::default();
@@ -237,7 +262,7 @@ fn conditional(
     body
 }
 
-fn reference_window(operands: &DrawOperands<'_>) -> bool {
+fn reference_window(operands: &LaunchOperands<'_>) -> bool {
     nvn::scene::FINAL_BLIT
         .into_iter()
         .enumerate()
@@ -248,24 +273,23 @@ fn reference_window(operands: &DrawOperands<'_>) -> bool {
         })
 }
 
-// Clears can retain a conditional guest predicate even though their encoder is
-// outside the graphics-template slice. Keep failure publication inside that body.
+// A projected clear keeps its original conditional failure and completion boundary.
 fn encode_other(
     operation: &Launch,
-    context: &Context,
+    operands: &LaunchOperands<'_>,
     owner: &mut Realize<'_>,
     native: &mut Native,
     pending: &mut Option<nvn::Recording>,
 ) -> Result<(), BootFault> {
-    let condition = context.graphics.condition.flatten().filter(|_| {
-        context.graphics.render_enable != Some(false) && matches!(operation, Launch::Clear(_))
+    let condition = operands.graphics().condition().flatten().filter(|_| {
+        operands.graphics().render_enable() != Some(false) && matches!(operation, Launch::Clear(_))
     });
     if let Some(test) = condition {
         native.flush(owner, pending)?;
         let mut body = Native::default();
         let mut recording = None;
         if let Err(error) = body
-            .encode(operation, context, owner, &mut recording)
+            .encode_projected(operation, operands, owner, &mut recording)
             .and_then(|()| body.flush(owner, &mut recording))
         {
             body = Native::default();
@@ -284,6 +308,6 @@ fn encode_other(
         );
         native.append(&body)
     } else {
-        native.encode(operation, context, owner, pending)
+        native.encode_projected(operation, operands, owner, pending)
     }
 }

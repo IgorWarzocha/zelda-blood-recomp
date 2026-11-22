@@ -140,6 +140,7 @@ pub(in crate::graphics) fn record_local(
             call.write(add(address, 4)?, &1u32.to_le_bytes())?;
             buffer.open = Some(Draft::default());
             buffer.next_draw_site = 0;
+            buffer.next_compute_site = 0;
             let engine = buffer.engine;
             buffer
                 .list()?

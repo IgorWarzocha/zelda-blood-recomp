@@ -2,7 +2,7 @@
 mod stages;
 use super::*;
 use crate::graphics::{
-    guest_commands::list::{DrawOperands, OwnedGraphicsProjection},
+    guest_commands::list::{LaunchOperands, OwnedGraphicsProjection},
     guest_memory::DescriptorPool,
     guest_shaders::{
         BindingRead, StageInvocation, StageInvocationRequest, StageSite, StageTemplate,
@@ -103,7 +103,7 @@ impl Cache {
         &mut self,
         template: &DrawTemplate,
         next: Draw,
-        operands: &DrawOperands<'_>,
+        operands: &LaunchOperands<'_>,
         shaders: &mut guest_shaders::State,
         resources: &Resources,
         device: &mut Device,

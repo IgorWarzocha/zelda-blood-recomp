@@ -29,7 +29,7 @@ impl Window {
         &mut self,
         site: &render::DrawTemplate,
         draw: Draw,
-        operands: &DrawOperands<'_>,
+        operands: &LaunchOperands<'_>,
         owner: &mut Realize<'_>,
         native: &mut Native,
         pending: &mut Option<nvn::Recording>,

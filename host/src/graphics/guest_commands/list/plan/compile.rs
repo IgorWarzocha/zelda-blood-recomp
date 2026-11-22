@@ -17,7 +17,7 @@ impl ExecutionPlan {
     pub(in crate::graphics::guest_commands::list) fn compile(list: &List) -> Option<Arc<Self>> {
         let mut compiler = Compiler::default();
         compiler.append(list, &Arc::new(LocalOwners::default()));
-        if compiler.draws == 0 {
+        if compiler.draws == 0 && compiler.other_launches == 0 {
             // Static native lists already replay their retained Program owner.
             return None;
         }
@@ -79,6 +79,7 @@ impl Compiler {
                     operation: Launch::Draw(draw),
                     prefix,
                     site,
+                    ..
                 } => {
                     let local = self.local(base, prefix);
                     self.inputs(&local);
@@ -88,6 +89,24 @@ impl Compiler {
                         local,
                     });
                     self.draws += 1;
+                }
+                Part::Launch {
+                    operation: Launch::Dispatch(dispatch),
+                    prefix,
+                    compute_site,
+                    ..
+                } => {
+                    let local = self.local(base, prefix);
+                    self.inputs(&local);
+                    self.steps.push(Step::Dispatch {
+                        dispatch: *dispatch,
+                        site: compute_site
+                            .as_ref()
+                            .expect("recorded compute procedure site")
+                            .clone(),
+                        local,
+                    });
+                    self.other_launches += 1;
                 }
                 Part::Launch {
                     operation: Launch::Samples(destination),
