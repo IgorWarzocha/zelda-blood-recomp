@@ -42,6 +42,11 @@ correctness and benchmark wins are not game acceptance.
   software emulation and CPU fallbacks rather than inheriting a reference emulator's
   historical ceiling. Trace the relevant working C or upstream boundary briefly,
   then implement and run; avoid exhaustive audits and isolated address patches.
+- Treat low graphics or memory clocks and power as signals to trace useful work
+  supply, residency and dependencies. A bounded clock-policy experiment can
+  quantify device service sensitivity; use the result to remove the handoffs
+  and host work that leave the hardware waiting. Measure actual completions and
+  useful device work, keeping current, averaged, core and memory readings distinct.
 - Trust already validated resources for the lifetime and scope established by
   their owners. Make cached reuse the default. Validate new or changed inputs at
   the boundary that admits them, then carry the owner, stable identity and result
