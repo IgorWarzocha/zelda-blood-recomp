@@ -35,7 +35,7 @@ impl Cut<'_> {
         self.raw_work_wall_ns[1] += phase.lap();
         if retained {
             // Equal ownership does not establish equal content. Keep the write
-            // for CPU visibility and observed-result refresh at submission.
+            // to revoke exact CPU visibility at submission.
             self.pending.raw_writes.record(range);
             self.raw_plane_reuses += 1;
         } else {

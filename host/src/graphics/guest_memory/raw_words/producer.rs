@@ -16,6 +16,8 @@ impl Words {
         }
         match receipt {
             RawProducer::Event { .. } => {
+                // The operation has already invalidated every actual write.
+                // Unknown ADD keeps that None shadow and cannot retain an old proof.
                 if let Some(word) = event_value {
                     let mut view = View::new(Source::Repeat(word.to_le_bytes()), original.start);
                     if span == *original {
