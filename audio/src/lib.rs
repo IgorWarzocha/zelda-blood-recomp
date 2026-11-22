@@ -61,7 +61,7 @@ pub use audren::Renderer;
 pub use codec::VideoDecoder;
 pub use device::monotonic_ns;
 pub use effects::EffectDsp;
-pub use guest::GuestMemory;
+pub use guest::{CpuVisibility, GuestMemory};
 pub use host::Host;
 pub use input::Capture;
 pub use mixer::Mixer;

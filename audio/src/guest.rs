@@ -6,14 +6,32 @@ use memory::{AddressSpace, GuestAddr};
 
 use crate::Error;
 
+mod visibility;
+
+/// Original process publication, called outside audio and address-space owners.
+pub type CpuVisibility = Arc<dyn Fn(&[(u64, u64)], bool) -> Result<(), Error> + Send + Sync>;
+
 #[derive(Clone)]
 pub struct GuestMemory {
     space: Arc<Mutex<AddressSpace>>,
+    visibility: Option<CpuVisibility>,
 }
 
 impl GuestMemory {
     pub fn new(space: Arc<Mutex<AddressSpace>>) -> Self {
-        Self { space }
+        Self {
+            space,
+            visibility: None,
+        }
+    }
+
+    pub fn with_visibility(mut self, visibility: CpuVisibility) -> Self {
+        self.visibility = Some(visibility);
+        self
+    }
+
+    pub(crate) fn observes_cpu(&self) -> bool {
+        self.visibility.is_some()
     }
 
     pub fn read_into(&self, address: u64, out: &mut [u8]) -> Result<(), Error> {

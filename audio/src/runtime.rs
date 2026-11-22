@@ -1,5 +1,7 @@
 //! Owned audren render thread. The service supplies its real kernel event signal.
 
+mod operands;
+
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::thread::JoinHandle;
@@ -16,6 +18,8 @@ struct State {
     updates: u64,
     last_update: Instant,
     update_max: Duration,
+    mutation: u64,
+    operands: Option<Arc<operands::Operands>>,
 }
 
 struct Shared {
@@ -58,6 +62,8 @@ impl std::ops::Deref for ClientGuard<'_> {
 }
 impl std::ops::DerefMut for ClientGuard<'_> {
     fn deref_mut(&mut self) -> &mut State {
+        self.state.mutation = self.state.mutation.wrapping_add(1);
+        self.state.operands = None;
         &mut self.state
     }
 }
@@ -87,6 +93,8 @@ impl Runtime {
                 updates: 0,
                 last_update: Instant::now(),
                 update_max: Duration::ZERO,
+                mutation: 0,
+                operands: None,
             }),
             wake: Condvar::new(),
             clients: AtomicUsize::new(0),
@@ -204,7 +212,7 @@ fn run(shared: Arc<Shared>, mut memory: GuestMemory, signal: impl Fn()) {
     let mut wake_late_max = Duration::ZERO;
     let mut handoff_max = Duration::ZERO;
     let mut client_handoffs = 0u64;
-    while !state.closing {
+    'ticks: while !state.closing {
         if shared.clients.load(Ordering::Acquire) != 0 {
             let handoff = Instant::now();
             client_handoffs += 1;
@@ -247,6 +255,38 @@ fn run(shared: Arc<Shared>, mut memory: GuestMemory, signal: impl Fn()) {
                 next = now;
             }
             next += frame;
+        }
+        while memory.observes_cpu() && state.renderer.phase() == RendererPhase::Started {
+            if state.operands.is_none() {
+                state.operands = Some(Arc::new(operands::Operands::of(&state.renderer)));
+            }
+            let operands = state.operands.as_ref().unwrap().clone();
+            let mutation = state.mutation;
+            drop(state);
+            let visible = memory
+                .admit(&operands.reads, false)
+                .and_then(|()| memory.admit(&operands.writes, true));
+            state = shared.state.lock().unwrap_or_else(|e| e.into_inner());
+            if let Err(error) = visible {
+                state.failure = Some(error);
+                drop(state);
+                signal();
+                return;
+            }
+            if shared.clients.load(Ordering::Acquire) != 0 {
+                state = shared
+                    .wake
+                    .wait_while(state, |_| shared.clients.load(Ordering::Acquire) != 0)
+                    .unwrap_or_else(|e| e.into_inner());
+            }
+            if state.closing {
+                break 'ticks;
+            }
+            if state.mutation == mutation {
+                break;
+            }
+            // A service changed the producer recipe while publication waited.
+            // Re-admit that recipe before executing the original mix exactly once.
         }
         let mixing = Instant::now();
         let before = state.renderer.elapsed_frames;

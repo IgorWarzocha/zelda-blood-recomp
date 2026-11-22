@@ -74,8 +74,24 @@ pub fn enter(scheduled: Scheduled, plan: Plan, process: Process) -> Result<Outco
     let close = workers.notifier();
     let signal: ipc::media::audio_runtime::Signal = Arc::new(move |id| signal.signal(id));
     let close: ipc::media::audio_runtime::Close = Arc::new(move |handle| close.close(handle));
-    ipc::media::audio_runtime::register(&mut ipc, space.clone(), signal.clone(), close.clone())
-        .map_err(|detail| BootFault::Ipc { detail })?;
+    let audio_space = space.clone();
+    let audio_native = native_graphics.clone();
+    let audio_visibility: audio::CpuVisibility = Arc::new(move |ranges, writes| {
+        crate::graphics::admit_host_cpu_ranges(&audio_space, &audio_native, ranges, writes).map_err(
+            |error| {
+                eprintln!("audio: CPU visibility publication failed: {error}");
+                audio::Error::Rejected("audio CPU visibility publication failed")
+            },
+        )
+    });
+    ipc::media::audio_runtime::register(
+        &mut ipc,
+        space.clone(),
+        signal.clone(),
+        close.clone(),
+        audio_visibility,
+    )
+    .map_err(|detail| BootFault::Ipc { detail })?;
     ipc::media::audio_input::register(&mut ipc, space.clone(), signal, close)
         .map_err(|detail| BootFault::Ipc { detail })?;
     let page_broker =
