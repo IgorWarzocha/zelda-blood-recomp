@@ -36,6 +36,9 @@ struct Entry {
 
 #[derive(Default)]
 pub(super) struct Selections {
+    // A successful complete resolution belongs to this exact original material.
+    // This nomination never extends native image or selection retention.
+    complete: Weak<Material>,
     entries: HashMap<Arc<[usize]>, Entry>,
     order: VecDeque<Arc<[usize]>>,
     bytes: usize,
@@ -43,6 +46,14 @@ pub(super) struct Selections {
 }
 
 impl Selections {
+    pub(super) fn complete(&self) -> Option<Arc<Material>> {
+        self.complete.upgrade()
+    }
+
+    pub(super) fn remember_complete(&mut self, material: &Arc<Material>) {
+        self.complete = Arc::downgrade(material);
+    }
+
     pub(super) fn get(&mut self, key: &[usize]) -> Option<Arc<Material>> {
         let entry = self.entries.get_mut(key)?;
         let material = entry.material.upgrade()?;

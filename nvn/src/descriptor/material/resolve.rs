@@ -19,14 +19,30 @@ impl DescriptorMaterial {
     }
 
     /// Lend the exact selected native product without realizing a cold image.
-    /// No selection means no proof over a deferred catalogue, not permission to
-    /// prepare every possible image. A cold result is never cached.
+    /// Missing selection can only lend an already completed full product; it
+    /// never constructs a full key or walks even an already-realized catalogue.
+    /// An absent product or cold selected view is never cached as a rejection.
     pub fn resolve_ready(
         &self,
         selected: Option<&[usize]>,
     ) -> Result<Option<MaterialBinding>, Error> {
-        if selected.is_none() && self.deferred_count() != 0 {
-            return Ok(None);
+        if selected.is_none() {
+            let plan = self
+                .0
+                .ordered
+                .as_ref()
+                .ok_or(Error::Invalid("material does not need ordered linking"))?;
+            let resolved = plan
+                .resolved
+                .lock()
+                .map_err(|_| Error::Invalid("ordered descriptor cache poisoned"))?
+                .complete();
+            return Ok(resolved.map(|material| MaterialBinding {
+                source: self.clone(),
+                resolved: DescriptorMaterial(material),
+                omitted_deferred: 0,
+                reused: true,
+            }));
         }
         self.resolve_with(selected, |image| Ok(image.ready_view()))
     }
@@ -73,6 +89,9 @@ impl DescriptorMaterial {
                             .is_some_and(|(_, row)| matches!(row, SampledRow::Captured(_)))
                 })
                 .count();
+        // Exact optional ordinals are validated, unique and bounded above.
+        // Equal cardinality therefore proves every original optional row.
+        let complete = key.len() == plan.count;
         let mut cache = plan
             .resolved
             .lock()
@@ -127,6 +146,9 @@ impl DescriptorMaterial {
             cache.insert(key, &material.0);
             (material, false)
         };
+        if complete {
+            cache.remember_complete(&resolved.0);
+        }
         Ok(Some(MaterialBinding {
             source: self.clone(),
             resolved,
