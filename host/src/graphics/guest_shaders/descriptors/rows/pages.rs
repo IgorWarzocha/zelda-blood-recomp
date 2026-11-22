@@ -65,7 +65,7 @@ impl<V> Segments<V> {
             left: self.count,
         }
     }
-    pub fn keys(&self) -> impl ExactSizeIterator<Item = &u32> {
+    pub fn keys(&self) -> impl ExactSizeIterator<Item = &u32> + Clone {
         self.iter().map(|(key, _)| key)
     }
     pub fn values(&self) -> impl ExactSizeIterator<Item = &(V, u32)> {
@@ -89,6 +89,21 @@ impl<'a, V> Iter<'a, V> {
         Self {
             source: Source::Direct(rows.iter()),
             left: rows.len(),
+        }
+    }
+}
+impl<V> Clone for Iter<'_, V> {
+    fn clone(&self) -> Self {
+        let source = match &self.source {
+            Source::Direct(rows) => Source::Direct(rows.clone()),
+            Source::Pages { pages, current } => Source::Pages {
+                pages: pages.clone(),
+                current: current.clone(),
+            },
+        };
+        Self {
+            source,
+            left: self.left,
         }
     }
 }
