@@ -422,10 +422,8 @@ impl Job {
                 graphics: &self.record.graphics,
             },
             true,
+            self.record.identity,
         )?;
-        pipeline
-            .pipeline
-            .retain_graphics_recipe(self.record.identity);
         permit.driver_completed();
         Ok(Install::Created(pipeline))
     }

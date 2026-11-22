@@ -24,6 +24,8 @@ pub struct DeviceGraphicsOptions<'a> {
     pub cache_only: bool,
     pub dynamic_vertex_input: bool,
     pub trace_id: Option<usize>,
+    /// Bounded diagnostics selected by the original recipe and device owner.
+    pub capture: Option<super::DeviceGraphicsCapture<'a>>,
     pub rate_op: Option<vk::FragmentShadingRateCombinerOpKHR>,
     /// Non-null only for set-backed pipelines.
     pub layout: vk::PipelineLayout,
@@ -41,6 +43,7 @@ impl Default for DeviceGraphicsOptions<'_> {
             cache_only: false,
             dynamic_vertex_input: false,
             trace_id: None,
+            capture: None,
             rate_op: None,
             layout: vk::PipelineLayout::null(),
             heap: None,
@@ -112,6 +115,7 @@ fn pipeline_result(
 /// features must be enabled, including dynamic rendering and, when requested,
 /// depth clip control, last provoking vertex, and per-stage subgroup size control.
 /// Cache-only creation requires enabled pipeline creation cache control.
+/// A diagnostic capture must belong to this same device.
 /// Pipeline lifetime and submission synchronization are the caller's responsibility.
 pub unsafe fn create_device_graphics(
     device: &ash::Device,
@@ -129,6 +133,7 @@ pub unsafe fn create_device_graphics(
     let shard = artifacts
         .map(|a| a.shaders(device, stages.iter().map(|s| (s.stage, s.spirv))))
         .transpose()?;
+    let source_stages = stages;
     let mut stages = stages
         .iter()
         .map(|s| Stage::new(device, s))
@@ -198,6 +203,9 @@ pub unsafe fn create_device_graphics(
         dynamic,
     );
     let mut info = fixed.info(&stage_infos, options.layout, mesh);
+    if let Some(capture) = options.capture {
+        info.flags |= capture.flags();
+    }
     if options.cache_only {
         info.flags |= vk::PipelineCreateFlags::FAIL_ON_PIPELINE_COMPILE_REQUIRED;
     }
@@ -212,7 +220,7 @@ pub unsafe fn create_device_graphics(
         info = info.push_next(&mut rates);
     }
     // Flags2 replaces, rather than augments, flags. Preserve cache-only and
-    // rendering flags or a cache probe can compile on the gameplay path.
+    // rendering and capture flags or a cache probe can compile on the gameplay path.
     let mut flags2 = vk::PipelineCreateFlags2CreateInfoKHR::default().flags(
         vk::PipelineCreateFlags2KHR::from_raw(u64::from(info.flags.as_raw()) | PIPELINE_FLAG),
     );
@@ -221,7 +229,7 @@ pub unsafe fn create_device_graphics(
             .push_next(&mut flags2)
             .flags(vk::PipelineCreateFlags::empty());
     }
-    pipeline_result(
+    let pipeline = pipeline_result(
         device,
         match &shard {
             Some(job) => job.cache().create_graphics_traced(
@@ -234,7 +242,11 @@ pub unsafe fn create_device_graphics(
                 device.create_graphics_pipelines(vk::PipelineCache::null(), &[info], None)
             },
         },
-    )
+    )?;
+    if let Some(capture) = options.capture {
+        capture.complete(device, pipeline, source_stages, options);
+    }
+    Ok(pipeline)
 }
 
 /// Create a compute pipeline with the same prepared shader ABI as graphics.

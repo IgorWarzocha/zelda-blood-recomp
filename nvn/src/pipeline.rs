@@ -13,6 +13,7 @@ mod deferred;
 mod diagnostic;
 mod layout;
 pub use deferred::{GraphicsJob, GraphicsStage};
+pub use diagnostic::GraphicsIdentity;
 use layout::sets_layout;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -276,6 +277,7 @@ impl PipelineCompiler {
             patch_control_points,
             rate_op,
             false,
+            None,
         )
     }
 
@@ -286,8 +288,11 @@ impl PipelineCompiler {
         bindings: &[BindingLayout],
         samples: vk::SampleCountFlags,
         rate_op: vk::FragmentShadingRateCombinerOpKHR,
+        identity: Option<GraphicsIdentity>,
     ) -> Result<Pipeline, Error> {
-        self.create_graphics(recipe, stages, bindings, samples, false, 0, rate_op, true)
+        self.create_graphics(
+            recipe, stages, bindings, samples, false, 0, rate_op, true, identity,
+        )
     }
 
     fn create_graphics(
@@ -300,12 +305,16 @@ impl PipelineCompiler {
         patch_control_points: u32,
         rate_op: vk::FragmentShadingRateCombinerOpKHR,
         guest: bool,
+        identity: Option<GraphicsIdentity>,
     ) -> Result<Pipeline, Error> {
         let flags = stages
             .iter()
             .map(|s| s.stage)
             .fold(vk::ShaderStageFlags::empty(), |mask, s| mask | s);
         let pipeline = self.graphics_layout(recipe, bindings, flags, samples, guest)?;
+        if let Some(identity) = identity {
+            pipeline.retain_graphics_identity(identity);
+        }
         let options = graphics_options(
             &pipeline,
             samples,
@@ -370,6 +379,7 @@ fn graphics_options(
         heap: pipeline.0.heap.as_ref().map(|plan| &plan.vk),
         dynamic_vertex_input: pipeline.0.dynamic_vertex_input,
         trace_id: Some(pipeline.identity()),
+        capture: pipeline.graphics_capture(),
         layout: pipeline.0.layout,
         samples,
         sample_shading,
