@@ -136,7 +136,7 @@ fn drive(
                 Advance::Blocked(Block::Publish(word)) => {
                     publish.get_or_insert((index, word));
                 }
-                Advance::Blocked(Block::Physical(receipt))
+                Advance::Blocked(Block::Physical(receipt, _))
                     if physical
                         .as_ref()
                         .is_none_or(|prior| receipt.value() < prior.value()) =>
@@ -246,18 +246,20 @@ fn drive(
 }
 
 fn trace_advance(queue: u64, advance: &Advance) {
-    let (kind, dependency) = match advance {
+    let (kind, dependency, origin) = match advance {
         Advance::Complete => return,
-        Advance::Runnable => ("runnable", 0),
+        Advance::Runnable => ("runnable", 0, "none"),
         Advance::Blocked(block) => match block {
-            Block::Issue(kind, dependency) => (*kind, *dependency),
-            Block::GuestWord(word) => ("guest-word", *word),
-            Block::Physical(receipt) => ("physical", receipt.value()),
-            Block::Publish(word) => ("cpu-publication", *word),
+            Block::Issue(kind, dependency) => (*kind, *dependency, "issue"),
+            Block::GuestWord(word) => ("guest-word", *word, "guest-word"),
+            Block::Physical(receipt, origin) => ("physical", receipt.value(), *origin),
+            Block::Publish(word) => ("cpu-publication", *word, "cpu-publication"),
         },
     };
     platform::frame_trace::event(
         "nvn_prefix_block",
-        format_args!("queue={queue} kind={kind} dependency={dependency} source=issue-worker"),
+        format_args!(
+            "queue={queue} kind={kind} dependency={dependency} origin={origin} source=issue-worker"
+        ),
     );
 }

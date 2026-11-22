@@ -60,7 +60,7 @@ impl Cursor {
                 if !read.receipt().completed().map_err(fault)? {
                     let receipt = read.receipt().clone();
                     self.read = Some(read);
-                    return Ok(Err(Block::Physical(receipt)));
+                    return Ok(Err(Block::Physical(receipt, "predicate-readback")));
                 }
                 let bytes = read.finish().map_err(fault)?;
                 u64::from_le_bytes(bytes.try_into().map_err(|_| fault("predicate word size"))?)
@@ -76,7 +76,9 @@ impl Cursor {
                 {
                     Operand::Ready(word) | Operand::Sampled(word) => word,
                     Operand::Publish(at) => return Ok(Err(Block::Publish(at))),
-                    Operand::Wait(receipt) => return Ok(Err(Block::Physical(receipt))),
+                    Operand::Wait(receipt) => {
+                        return Ok(Err(Block::Physical(receipt, "predicate-producer")));
+                    }
                     Operand::Device(read) => {
                         self.read = Some(read);
                         continue;

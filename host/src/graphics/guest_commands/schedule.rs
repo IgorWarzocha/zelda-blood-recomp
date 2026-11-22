@@ -23,7 +23,7 @@ pub(super) enum Advance {
 pub(super) enum Block {
     Issue(&'static str, u64),
     GuestWord(u64),
-    Physical(nvn::Submission),
+    Physical(nvn::Submission, &'static str),
     Publish(u64),
 }
 
@@ -233,7 +233,7 @@ impl Batch {
                             && let Some(tail) = &queue.tail
                             && !tail.completed().map_err(fault)?
                         {
-                            Some(Block::Physical(tail.clone()))
+                            Some(Block::Physical(tail.clone(), "signal-event"))
                         } else {
                             match action.observe(
                                 queue.identity,
@@ -259,7 +259,9 @@ impl Batch {
                         };
                         match marker.materialize(scene, gpu.device, gpu.resources)? {
                             Materialize::Unrelated => None,
-                            Materialize::SlotBusy(receipt) => Some(Block::Physical(receipt)),
+                            Materialize::SlotBusy(receipt) => {
+                                Some(Block::Physical(receipt, "scene-slot"))
+                            }
                             Materialize::Native {
                                 program,
                                 publishes_canvas: false,

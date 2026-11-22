@@ -27,6 +27,9 @@
   poll its original physical receipts even when other queues are Runnable.
   Commit ready bytes once under the original generation/receipt checks; a stale
   commit returns through queue qualification rather than a blocking retry loop.
+  Physical block diagnostics carry the original consumer with the exact receipt,
+  distinguishing predicate producers, predicate readbacks, scene slots and event
+  signals. A previous submission cut alone does not identify the current waiter.
   Only park on its interruptible physical receipt when no Runnable work remains.
   Re-observe stale requests before parking; keep physical waits and publication
   decoding outside the SDK owner.
