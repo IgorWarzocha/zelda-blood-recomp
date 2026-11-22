@@ -266,7 +266,7 @@ impl Cut<'_> {
             qualifier.project(&mut |input| {
                 self.accepted
                     .words
-                    .read_checked(&self.pending.words, loan, input.physical)
+                    .read_checked(&self.state.pending.words, loan, input.physical)
                     .ok()
                     .map(|(word, _)| word)
             });
@@ -302,21 +302,22 @@ impl Cut<'_> {
                     stats.writer_conflicts += 1;
                     return None;
                 }
-                let proof = match self
-                    .accepted
-                    .words
-                    .read_checked(&self.pending.words, loan, at)
-                {
-                    Ok((word, proof)) => {
-                        stats.memo_words += usize::from(proof.memo);
-                        stats.small_seed_words += usize::from(proof.small_seed);
-                        stats.projected_words += usize::from(proof.projected);
-                        return Some(word);
-                    }
-                    Err(proof) => proof,
-                };
+                let proof =
+                    match self
+                        .accepted
+                        .words
+                        .read_checked(&self.state.pending.words, loan, at)
+                    {
+                        Ok((word, proof)) => {
+                            stats.memo_words += usize::from(proof.memo);
+                            stats.small_seed_words += usize::from(proof.small_seed);
+                            stats.projected_words += usize::from(proof.projected);
+                            return Some(word);
+                        }
+                        Err(proof) => proof,
+                    };
                 if audit && stats.first_miss.is_none() {
-                    let pending = self.pending.current.at(at);
+                    let pending = self.state.pending.current.at(at);
                     let owner = match pending.or_else(|| self.accepted.current.at(at)) {
                         None => "unowned",
                         Some(OwnerPlane::Raw) => "raw",

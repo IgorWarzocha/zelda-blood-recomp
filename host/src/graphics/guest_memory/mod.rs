@@ -57,7 +57,7 @@ impl Resources {
 }
 
 pub(in crate::graphics) use coherency::{
-    IssueInputs, OperationInput, PagePublication, PredicateInputs, Sample,
+    GateInputs, IssueInputs, IssuePreparation, OperationInput, PagePublication, Sample,
 };
 pub(super) use descriptor::{
     Cached as DescriptorCached, DescriptorIdentity, DescriptorPool, DescriptorStamp,

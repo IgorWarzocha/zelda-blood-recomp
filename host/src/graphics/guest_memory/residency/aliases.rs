@@ -14,8 +14,12 @@ mod publication;
 use observation::HostVisible;
 mod rows;
 pub(super) use material::MaterialPlans;
+mod prefix;
 mod replicas;
 mod selection;
+mod state;
+pub(in crate::graphics::guest_memory) use prefix::{AliasPrefix, Choices};
+use state::{Cut, CutState};
 mod writes;
 pub(in crate::graphics::guest_memory) use selection::{AliasPoint, LinkImages};
 
@@ -59,37 +63,6 @@ pub(super) struct Pending {
     raw_writes: writes::RawJournal,
     words: Words,
     events: [usize; 3],
-}
-
-pub(super) struct Cut<'a> {
-    accepted: &'a Aliases,
-    pending: Pending,
-    saved_probes: usize,
-    read_group_hits: usize,
-    read_group_rows: usize,
-    read_groups_built: usize,
-    read_group_declines: usize,
-    producer_hits: usize,
-    producer_misses: usize,
-    producer_ranges_saved: usize,
-    producer_ranges_written: usize,
-    writer_proof_hits: usize,
-    writer_checks: usize,
-    authority_splice_calls: usize,
-    authority_splice_removed: usize,
-    authority_splice_inserted: usize,
-    authority_splice_retained: usize,
-    raw_plane_reuses: usize,
-    raw_plane_updates: usize,
-    raw_work_wall_ns: [u64; 4],
-    mirror_source_ranges: usize,
-    mirror_ranges: usize,
-    image_replica_copies: usize,
-    image_replica_ranges: usize,
-    mirror_splice_calls: usize,
-    mirror_splice_removed: usize,
-    mirror_splice_inserted: usize,
-    mirror_splice_retained: usize,
 }
 
 pub(super) struct Access {
@@ -144,42 +117,17 @@ impl Resources {
 
 impl Aliases {
     fn cut(&mut self) -> Cut<'_> {
-        // Only the accepted byte ledger is authoritative. Loan the optional
-        // readiness index to this cut; on failure discard it, never promote it.
         let replicas = std::mem::take(&mut self.replicas);
-        Cut {
-            accepted: self,
-            pending: Pending {
-                replicas,
+        Cut::new(
+            self,
+            CutState {
+                pending: Pending {
+                    replicas,
+                    ..Default::default()
+                },
                 ..Default::default()
             },
-            saved_probes: 0,
-            read_group_hits: 0,
-            read_group_rows: 0,
-            read_groups_built: 0,
-            read_group_declines: 0,
-            producer_hits: 0,
-            producer_misses: 0,
-            producer_ranges_saved: 0,
-            producer_ranges_written: 0,
-            writer_proof_hits: 0,
-            writer_checks: 0,
-            authority_splice_calls: 0,
-            authority_splice_removed: 0,
-            authority_splice_inserted: 0,
-            authority_splice_retained: 0,
-            raw_plane_reuses: 0,
-            raw_plane_updates: 0,
-            raw_work_wall_ns: [0; 4],
-            mirror_source_ranges: 0,
-            mirror_ranges: 0,
-            image_replica_copies: 0,
-            image_replica_ranges: 0,
-            mirror_splice_calls: 0,
-            mirror_splice_removed: 0,
-            mirror_splice_inserted: 0,
-            mirror_splice_retained: 0,
-        }
+        )
     }
 
     pub fn commit(&mut self, batch: AliasBatch<'_>, receipt: &nvn::Submission) {
@@ -261,168 +209,13 @@ impl Aliases {
             "nvn_issue_aliases",
             format_args!("programs={}", programs.len()),
         );
-        let mut cut = self.cut();
-        cut.apply_cpu_seeds(seeds);
-        let mut audit = preflight::Audit::begin();
-        cut.project_words(points.clone().flatten(), &mut loan, audit.is_some());
-        let mut selected = nvn::OrderedBatch::new(programs);
-        let mut bridge_count = 0;
-        let mut bytes = 0;
-        let mut raw_operands = Vec::new();
-        for (index, points) in points.enumerate() {
-            let mut selection = selection::Stats::default();
-            let mut bridges = Vec::new();
-            let mut launches = Vec::new();
-            for point in points {
-                // Live guest registration is qualified on the original rows
-                // once for this operation under the issue owner. All consumers
-                // below share that same cut; no registration receipts are cloned.
-                raw_operands.clear();
-                raw_operands.extend(
-                    programs[index].access_points()[point.source_point]
-                        .physical
-                        .guest_physical(),
-                );
-                let writes = || raw_operands.iter().copied().filter(|r| r.write);
-                let reachable = cut.select(
-                    point,
-                    &raw_operands,
-                    &mut loan,
-                    &mut selection,
-                    audit.is_some(),
-                );
-                let producer = programs[index].raw_producer(point.index);
-                let event_value = producer.as_ref().and_then(|producer| {
-                    cut.accepted
-                        .words
-                        .event_result(&cut.pending.words, &mut loan, producer)
-                });
-                if let Some(nvn::RawProducer::Event { add, .. }) = &producer {
-                    cut.pending.events[0] += 1;
-                    cut.pending.events[1] += usize::from(*add);
-                    cut.pending.events[2] += usize::from(event_value.is_some());
-                }
-                loan.finish_operation();
-                let prepared = reachable
-                    .map(|slots| point.link(slots, device, &mut images, &mut selection))
-                    .transpose()?;
-                let groups = prepared.as_ref().map(|p| point.selected_groups(p));
-                let operands = point.groups(groups.as_deref());
-                let copies = if let Some(audit) = &mut audit {
-                    cut.operation::<true>(
-                        raw_operands.iter().copied(),
-                        writes(),
-                        operands,
-                        programs[index].predicates_image_writes(),
-                        point.writers.as_ref(),
-                        &mut audit.source_visits,
-                    )?
-                } else {
-                    cut.operation::<false>(
-                        raw_operands.iter().copied(),
-                        writes(),
-                        operands,
-                        programs[index].predicates_image_writes(),
-                        point.writers.as_ref(),
-                        &mut [0; 4],
-                    )?
-                };
-                if let Some(prepared) = prepared
-                    && !prepared.bindings.is_empty()
-                {
-                    launches.push(nvn::LaunchMaterials {
-                        at: point.index,
-                        bindings: prepared.bindings,
-                    });
-                }
-                if let Some(producer) = producer {
-                    for r in writes() {
-                        cut.pending.words.record(
-                            &cut.accepted.words,
-                            &producer,
-                            r.address..r.address + r.size,
-                            event_value,
-                        );
-                    }
-                }
-                copies.append(point.index, &mut bridges)?;
-            }
-            if audit.is_some() {
-                selection.report(index);
-            }
-            selection.emit_materials();
-            if bridges.is_empty() && !programs[index].needs_linking() {
-                continue;
-            }
-            if let Some(audit) = &mut audit {
-                audit.inspect(index, programs, points.len(), &bridges)?;
-            }
-            let transfers = bridges
-                .iter()
-                .map(|b| {
-                    let shape = &b.image.geometry;
-                    bytes += b.mask.iter().map(|r| r.end - r.start).sum::<u64>();
-                    nvn::AliasTransfer {
-                        before: b.index,
-                        image: &b.image.surface,
-                        raw: &shape.backing,
-                        region: shape.region.as_ref().unwrap(),
-                        mask: &b.mask,
-                        to_raw: b.to_raw,
-                    }
-                })
-                .collect::<Vec<_>>();
-            bridge_count += transfers.len();
-            let reused = selected
-                .link(device, index, &transfers, &launches)
-                .map_err(fault)?;
-            selection.emit_encoding(launches.len(), transfers.len(), reused);
+        let mut prefix = self.prefix();
+        prefix.seed(self, seeds);
+        for (program, points) in programs.iter().zip(points) {
+            prefix.append(self, device, program, points, &mut images, &mut loan, None)?;
+            loan.finish_operation();
         }
-        platform::frame_trace::event(
-            "nvn_alias",
-            format_args!(
-                "programs={} saved_range_visits={} ready_group_hits={} ready_group_rows={} ready_groups_built={} ready_group_declines={} ready_group_cache_bytes={} producer_hits={} producer_misses={} producer_ranges_saved={} producer_ranges_written={} write_journal_geometries={} writer_proof_hits={} writer_checks={} authority_splice_calls={} authority_splice_removed={} authority_splice_inserted={} authority_splice_retained={} raw_plane_reuses={} raw_plane_updates={} raw_write_records={} raw_check_wall_ns={} raw_invalidate_wall_ns={} raw_journal_wall_ns={} raw_mutation_wall_ns={} mirror_source_ranges={} mirror_ranges={} image_replica_copies={} image_replica_ranges={} mirror_splice_calls={} mirror_splice_removed={} mirror_splice_inserted={} mirror_splice_retained={}",
-                programs.len(),
-                cut.saved_probes,
-                cut.read_group_hits,
-                cut.read_group_rows,
-                cut.read_groups_built,
-                cut.read_group_declines,
-                cut.pending.replicas.group_cache_bytes(),
-                cut.producer_hits,
-                cut.producer_misses,
-                cut.producer_ranges_saved,
-                cut.producer_ranges_written,
-                cut.pending.image_writes.len(),
-                cut.writer_proof_hits,
-                cut.writer_checks,
-                cut.authority_splice_calls,
-                cut.authority_splice_removed,
-                cut.authority_splice_inserted,
-                cut.authority_splice_retained,
-                cut.raw_plane_reuses,
-                cut.raw_plane_updates,
-                cut.pending.raw_writes.len(),
-                cut.raw_work_wall_ns[0],
-                cut.raw_work_wall_ns[1],
-                cut.raw_work_wall_ns[2],
-                cut.raw_work_wall_ns[3],
-                cut.mirror_source_ranges,
-                cut.mirror_ranges,
-                cut.image_replica_copies,
-                cut.image_replica_ranges,
-                cut.mirror_splice_calls,
-                cut.mirror_splice_removed,
-                cut.mirror_splice_inserted,
-                cut.mirror_splice_retained,
-            ),
-        );
-        Ok(AliasBatch {
-            programs: selected.finish(device).map_err(fault)?,
-            pending: cut.finish(),
-            bridges: bridge_count,
-            bytes,
-        })
+        prefix.finish(self, device, programs)
     }
 }
 

@@ -9,7 +9,7 @@ mod image_seed;
 mod operand;
 pub(in crate::graphics) use operand::Sample;
 mod plan;
-pub(in crate::graphics) use plan::{IssueInputs, OperationInput, PredicateInputs};
+pub(in crate::graphics) use plan::{GateInputs, IssueInputs, IssuePreparation, OperationInput};
 mod publication;
 mod seed;
 mod staging;

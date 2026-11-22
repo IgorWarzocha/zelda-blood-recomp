@@ -127,30 +127,6 @@ impl Aliases {
         self.words.event_producer(address)
     }
 
-    pub(in crate::graphics::guest_memory) fn preserves_gated_writes(
-        &self,
-        points: &[AliasPoint],
-    ) -> bool {
-        points.iter().all(|point| {
-            point.writers.is_some()
-                && point.operands(None).filter(|a| a.write).all(|a| {
-                    // LOAD/STORE leaves existing bytes intact if Vulkan skips the
-                    // draw. Never move authority for an originally uncovered run.
-                    self.replicas.owns(&a.image)
-                        || a.image.geometry.ranges.iter().all(|range| {
-                            let mut end = range.start;
-                            for (part, _) in self.current.overlaps(range.clone()) {
-                                if part.start != end {
-                                    return false;
-                                }
-                                end = part.end;
-                            }
-                            end == range.end
-                        })
-                })
-        })
-    }
-
     pub(in crate::graphics::guest_memory) fn discard_host_release(
         &mut self,
         span: &nvn::PhysicalSlice,
