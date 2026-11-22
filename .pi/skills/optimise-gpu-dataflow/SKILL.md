@@ -31,6 +31,15 @@ Reading the live attachment in raster order is not equivalent to sampling a
 pre-draw snapshot. If the old version is required, retain it or take a device
 copy at that boundary; a barrier alone cannot recover overwritten pixels.
 
+Distinguish actual attachment writers from physical store policy. A pipeline
+which masks writes can still acquire a false write dependency when the native
+attachment always uses STORE. Merge every shader and attachment alias before
+qualifying an unwritten aspect. LOAD/NONE preserves that read-only instance
+without a store access; it is safe only while no draw or helper writes the
+aspect. Keep its real read stages and access, retain STORE for writers, and end
+rendering before a policy change. Carry the proof with the admitted binding
+rather than rescanning materials at every draw.
+
 Carry exact ranges, access intent, subresources, generations and physical identity through every layer. Canonicalise compatible declarations for one operation before updating hazards. Preserve real holes, overlapping aliases and outstanding readers. A read-only handle can alias a writer. Unknown access retains the authoritative path.
 
 Keep recording readiness, queue acceptance, physical completion, fault validation, CPU publication and guest-visible completion separate. GPU consumers should use device dependencies where valid. CPU observers need their actual producer made visible and complete. Native guest access must retain its coherency guard.

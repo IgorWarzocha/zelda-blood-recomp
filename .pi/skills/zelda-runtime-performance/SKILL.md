@@ -124,14 +124,15 @@ when its mechanism is resolved. Keep run numbers and raw receipts with captures.
   releasing signal just as late. Join exact event values to the physical
   producer, attribute its remaining callers, and close this item when that
   producer reaches its signal sooner with visibility and write history intact.
-- **Broad device ownership.** Queue progress releases the SDK owner at complete
-  physical issue cuts and immediately resumes runnable continuations. Pending
-  CPU publications keep their original receipts and are polled fairly before
-  the worker parks. Attribute remaining waits inside a single transaction,
-  especially image-view acquisition, separately from scheduling delay. A smaller
-  acquisition count or release between queues does not prove shorter ownership.
-  The next cut must retain exact alias, registry and completion ownership while
-  exposing independent work inside long transactions.
+- **Remaining frame dependencies.** Preparation lends already admitted shared
+  GPU-only surfaces under the original mapping and external-initializer epochs.
+  Native views can then be constructed without the broad Device owner, while
+  ordered alias and byte authority remain intact. Recheck actual cold-owner
+  coverage before treating image acquisition as a remaining bottleneck. When
+  preparation finishes earlier but full frames remain flat, join the initial
+  admission and final releasing signal to their current producers. Preserve
+  exact ticket and event identities; a nearby preparation end is only a temporal
+  bound until its dependency is established.
 - **GPU descriptor ownership.** Original sampler arrays and direct view/sampler
   owners now lend completed immutable native tables through material selection
   and execution. Sparse sampled selections retain their separate original
@@ -158,6 +159,14 @@ when its mechanism is resolved. Keep run numbers and raw receipts with captures.
   graphics/memory clocks and power during the same display
   interval. Aggregate activity and program envelopes do not establish shader
   occupancy or the cost of one helper inside a mixed program.
+- **Attachment and query execution.** Canonical image effects now retain a
+  whole-rendering-scope STORE/NONE policy. An unwritten aspect keeps LOAD and its
+  real attachment reads; a later writer ends that scope before it executes.
+  Bounded query-bearing diagnostics replace one physical body using its original
+  query leases and completion owners. Select the actual costly operation class,
+  and distinguish output resolution, dependencies, draw actions and final tail.
+  Endpoint marks perturb scheduling. A previous sample of different bodies does
+  not supply before-change per-operation timing.
 - **Executed shader path.** Join the exact optimized product to the issued
   operation and follow the guard edge that selects its normal arm. A large
   dispatcher may be a complete cold fallback placed first by the optimizer.
