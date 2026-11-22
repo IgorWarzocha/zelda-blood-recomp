@@ -11,7 +11,7 @@ type BufferKey = (usize, u64, u64);
 
 pub(super) struct Identity {
     fixed: GeneratedIdentity,
-    gated: bool,
+    gate: Option<(Weak<Buffer>, u64, u64)>,
     buffers: HashMap<BufferKey, (Weak<Buffer>, Scope)>,
     images: HashMap<usize, (WeakSurface, [u64; 3])>,
 }
@@ -55,7 +55,10 @@ impl Identity {
             .collect();
         Some(Self {
             fixed,
-            gated: region.gate.is_some(),
+            gate: region.gate.map(|gate| {
+                let span = &gate.read().span;
+                (Arc::downgrade(&span.buffer), span.offset, span.len)
+            }),
             buffers,
             images,
         })
@@ -64,7 +67,7 @@ impl Identity {
     pub fn matches(&self, region: &Region<'_>) -> bool {
         self.matches_inputs(
             region.launches[0],
-            region.gate.is_some(),
+            region.gate,
             &region.buffers,
             &region.images,
         )
@@ -73,11 +76,21 @@ impl Identity {
     pub fn matches_inputs(
         &self,
         first: &crate::execute::Launch,
-        gated: bool,
+        gate: Option<&crate::predicate::Gate>,
         buffers: &[crate::hazards::Use],
         images: &[crate::execute::ImageUse],
     ) -> bool {
-        self.gated == gated
+        let same_gate = match (&self.gate, gate) {
+            (None, None) => true,
+            (Some((owner, offset, len)), Some(gate)) => {
+                let span = &gate.read().span;
+                owner.as_ptr() == Arc::as_ptr(&span.buffer)
+                    && *offset == span.offset
+                    && *len == span.len
+            }
+            _ => false,
+        };
+        same_gate
             && self.fixed.matches(first)
             && self.buffers.len() == buffers.len()
             && self.images.len() == images.len()

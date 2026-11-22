@@ -34,7 +34,7 @@ impl Profile {
             generated: vec![region.run.clone()],
             generated_work: prepared.regions.work,
             generated_refusals: prepared.regions.refusals,
-            native_work: [0, 1],
+            native_work: [0, 1, 0, 0, 0, 0, 0, 0],
             rendering_work: rendering,
             rendering_cuts: self.cuts,
             draw_commands_removed: [0; 6],

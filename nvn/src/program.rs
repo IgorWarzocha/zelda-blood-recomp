@@ -203,7 +203,7 @@ pub(crate) struct Encoding {
     generated: Vec<Arc<crate::generated::Run>>,
     pub(crate) generated_work: [u64; 10],
     pub(crate) generated_refusals: [u64; 7],
-    pub(crate) native_work: [u64; 2],
+    pub(crate) native_work: [u64; 8],
     last_generated_use: AtomicU64,
     pub(crate) rendering_work: [u64; 9],
     pub(crate) rendering_cuts: [u64; 7],

@@ -77,7 +77,7 @@ pub(in crate::program::regions) fn matches_slot(
     native.downcast_ref::<Template>().is_some_and(|template| {
         template
             .identity
-            .matches_inputs(first, gate.is_some(), buffers, images)
+            .matches_inputs(first, gate, buffers, images)
     })
 }
 
@@ -90,12 +90,30 @@ pub(in crate::program) fn record<'a>(
     let mut prepared = Prepared::new(ctx, streams.clone(), allow_generated)?;
     // A whole physical region has no intermediate copy, report, reset, scene
     // action or timestamp. Those operations retain their original recording.
-    let candidate = !prepared.one_time
-        && timestamps.is_empty()
-        && prepared.regions.selected.len() == 1
-        && prepared.regions.selected.get(&0).is_some_and(|region| {
-            region.len() == prepared.entries.len() && region.launches[0].samples.is_none()
-        });
+    // Recorded, reused, mixed operations, sample leases, semantic observations,
+    // no region, unsupported identity, changed template effects.
+    let mut native_work = [0; 8];
+    let candidate = if prepared.regions.selected.is_empty() {
+        native_work[5] = 1;
+        false
+    } else if prepared.one_time || !timestamps.is_empty() {
+        native_work[4] = 1;
+        false
+    } else if prepared.regions.selected.len() != 1
+        || !prepared
+            .regions
+            .selected
+            .get(&0)
+            .is_some_and(|region| region.len() == prepared.entries.len())
+    {
+        native_work[2] = 1;
+        false
+    } else if prepared.regions.selected[&0].launches[0].samples.is_some() {
+        native_work[3] = 1;
+        false
+    } else {
+        true
+    };
     if candidate {
         let region = prepared.regions.selected.get_mut(&0).unwrap();
         let previous = Arc::get_mut(&mut region.run)
@@ -113,39 +131,45 @@ pub(in crate::program) fn record<'a>(
             let recorded = profile.instantiate(&prepared, &prepared.regions.selected[&0]);
             return Ok((None, command, recorded));
         }
-        let identity =
-            Identity::capture(region).ok_or(Error::Invalid("generated primary identity"))?;
-        let command = match previous {
-            Some(template) => {
-                template.command.reset()?;
-                template.command
-            }
-            None => Command::new(ctx)?,
-        };
-        let cmd = command.buffer;
-        let mut recorded =
-            stream::record_prepared(ctx, streams, cmd, timestamps, None, None, prepared)?;
-        recorded.native_work = [1, 0];
-        let profile = Profile::capture(&recorded);
-        let bytes = identity.estimate();
-        Arc::get_mut(&mut recorded.generated[0])
-            .expect("recorded generated lease")
-            .set_native(
-                Box::new(Template {
-                    command,
-                    identity,
-                    profile,
-                }),
-                bytes,
-            );
-        return Ok((None, cmd, recorded));
+        if let Some(identity) = Identity::capture(region) {
+            native_work[7] = u64::from(previous.is_some());
+            let command = match previous {
+                Some(template) => {
+                    template.command.reset()?;
+                    template.command
+                }
+                None => Command::new(ctx)?,
+            };
+            let cmd = command.buffer;
+            let mut recorded =
+                stream::record_prepared(ctx, streams, cmd, timestamps, None, None, prepared)?;
+            native_work[0] = 1;
+            recorded.native_work = native_work;
+            let profile = Profile::capture(&recorded);
+            let bytes = identity.estimate();
+            Arc::get_mut(&mut recorded.generated[0])
+                .expect("recorded generated lease")
+                .set_native(
+                    Box::new(Template {
+                        command,
+                        identity,
+                        profile,
+                    }),
+                    bytes,
+                );
+            return Ok((None, cmd, recorded));
+        }
+        native_work[6] = 1;
     }
     let slot = ctx.program_storage()?;
     let cmd = slot.command();
     let result = slot
         .record(|cmd| stream::record_prepared(ctx, streams, cmd, timestamps, None, None, prepared));
     match result {
-        Ok(recorded) => Ok((Some(slot), cmd, recorded)),
+        Ok(mut recorded) => {
+            recorded.native_work = native_work;
+            Ok((Some(slot), cmd, recorded))
+        }
         Err(error) => {
             ctx.retire_program_storage(slot);
             Err(error)
