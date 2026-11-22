@@ -41,7 +41,7 @@ impl Gen {
         self.native_runtime_image_word_resident(directory, total, binding, header, handle, word);
         self.module.branch(joined);
         self.module.label_id(flat);
-        self.native_runtime_image_word_flat(binding, header, handle, word);
+        self.native_runtime_image_word_flat(directory, total, binding, header, handle, word);
         self.module.branch(joined);
         self.module.label_id(joined);
         self.module.branch(done);
@@ -150,26 +150,18 @@ impl Gen {
 
     fn native_runtime_image_word_flat(
         &mut self,
+        directory: u32,
+        total: u32,
         binding: u32,
         header: lookup::Header,
         handle: u32,
         word: u32,
-    ) -> u32 {
+    ) {
+        // The common layout selector already admitted this immutable root and
+        // its complete header extent. Preserve that proof in the legacy arm.
         let result = self.native.as_ref().unwrap().cb_result;
         let absent = self.uconst(u32::MAX);
-        self.module.store(result, absent);
-        let directory = self.native_root64(ROOT_IMAGES_WORD);
-        let total = self.native_root32(2);
         let groups = self.uconst(header.groups);
-        let enough = self.module.with_id(174, self.bool_ty, &[total, groups]);
-        let zero = self.native_u64(0);
-        let present = self.module.with_id(171, self.bool_ty, &[directory, zero]);
-        let valid = self.module.with_id(167, self.bool_ty, &[enough, present]);
-        let body = self.module.id();
-        let done = self.module.id();
-        self.module.selection_merge(done);
-        self.module.branch_cond(valid, body, done);
-        self.module.label_id(body);
         let offset = self.native_u64(u64::from(header.index) * 16);
         let address = self.native_add(directory, offset);
         let at = |this: &mut Self, byte| {
@@ -226,8 +218,5 @@ impl Gen {
         }
         self.module.branch(checked);
         self.module.label_id(checked);
-        self.module.branch(done);
-        self.module.label_id(done);
-        self.module.load(self.uint_ty, result)
     }
 }
