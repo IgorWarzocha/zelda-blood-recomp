@@ -23,6 +23,15 @@ pub(in crate::emit) struct Hints {
 }
 
 impl Hints {
+    /// Source shape only: execution must still check the original hint domain.
+    pub(super) fn planned(&self, site: u32, bytes: u32, access: u32) -> bool {
+        self.sites
+            .get(&site)
+            .into_iter()
+            .flatten()
+            .any(|&slot| self.requests[slot].contains(&(bytes, access)))
+    }
+
     pub(in crate::emit) fn plan(analysis: &Analysis) -> Self {
         let keys = analysis.global_hint_keys();
         let mut sites = BTreeMap::<u32, Vec<usize>>::new();
@@ -199,7 +208,10 @@ impl Gen {
             self.module.label_id(miss);
             joins.push((merge, hit, physical));
         }
-        let mut physical = self.native_generic_span(guest, bytes, access);
+        // The original hint already owns this access's preferred interval. Its
+        // miss searches the complete directory without carrying a second mutable
+        // cache through every source join and later unrelated memory operation.
+        let mut physical = self.native_hint_miss_span(guest, bytes, access);
         let mut predecessor = self.module.id();
         self.module.branch(predecessor);
         self.module.label_id(predecessor);

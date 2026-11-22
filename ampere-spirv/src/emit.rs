@@ -132,9 +132,6 @@ fn module_inner(
         specialization,
         vulkan_memory_model,
     )?;
-    if let Some(native) = code.native.as_mut() {
-        native.root_hints = native::root_hints::Hints::plan(analysis);
-    }
     let forward = &prepared.flow.0;
     let dispatch = &prepared.dispatch;
     let control_flow = if forward.is_some() && prepared.flow.1.is_empty() {

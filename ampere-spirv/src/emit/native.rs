@@ -66,6 +66,7 @@ pub(super) struct State {
     constant_domain: Option<[u32; CBUF_COUNT]>,
     matrix_loads: [Option<matrix_load::Load>; 2],
     outlined_spans: Option<outlined_spans::Lookup>,
+    hinted_spans: Option<outlined_spans::Lookup>,
     pub stage: usize,
     pub site: u32,
     pub instruction: Option<crate::instruction::Word>,
@@ -102,6 +103,7 @@ impl State {
         module: &mut Module,
         guest: &Guest,
         insts: &[Inst],
+        analysis: &Analysis,
         spec: &Specialization,
         uint: u32,
     ) -> Result<Self, Error> {
@@ -188,7 +190,19 @@ impl State {
         } else {
             Vec::new()
         };
-        let span_strategy = span_policy::select(guest);
+        let root_hints = root_hints::Hints::plan(analysis);
+        let [ordinary, hinted] = span_policy::select(guest, &root_hints);
+        let lookup = |module: &mut Module, strategy| match strategy {
+            span_policy::Strategy::Inline => None,
+            span_policy::Strategy::Outlined => {
+                Some(outlined_spans::declare(module, uint, uint64, false))
+            }
+            span_policy::Strategy::Cached => {
+                Some(outlined_spans::declare(module, uint, uint64, true))
+            }
+        };
+        let outlined_spans = lookup(module, ordinary);
+        let hinted_spans = lookup(module, hinted);
         Ok(Self {
             push,
             uint64,
@@ -198,7 +212,7 @@ impl State {
             push64,
             root: 0,
             root_snapshot: root_snapshot::Snapshot::default(),
-            root_hints: root_hints::Hints::default(),
+            root_hints,
             packed_half: spec.preserved_float16,
             packed_half_used: false,
             denorm_flush_32: spec.denorm_flush_32
@@ -220,15 +234,8 @@ impl State {
             constant_loads: [None; 3],
             constant_domain: None,
             matrix_loads: [None; 2],
-            outlined_spans: match span_strategy {
-                span_policy::Strategy::Inline => None,
-                span_policy::Strategy::Outlined => {
-                    Some(outlined_spans::declare(module, uint, uint64, false))
-                }
-                span_policy::Strategy::Cached => {
-                    Some(outlined_spans::declare(module, uint, uint64, true))
-                }
-            },
+            outlined_spans,
+            hinted_spans,
             stage: guest.stage.native_index(),
             site: 0,
             instruction: None,
