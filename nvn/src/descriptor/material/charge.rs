@@ -18,6 +18,7 @@ impl DescriptorMaterial {
         let mut bytes = arc(m)
             + size_of_val(m.descriptors.as_ref())
             + size_of_val(m.samplers.as_ref())
+            + size_of_val(m.arrays.as_ref())
             + size_of_val(m.heap_arrays.as_ref())
             + m.textures.private_bytes()
             + arc(&m.surfaces)

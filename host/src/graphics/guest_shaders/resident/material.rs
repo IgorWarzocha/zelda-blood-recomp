@@ -3,6 +3,7 @@ use super::super::descriptors::{Descriptors, Directories};
 use super::*;
 use std::sync::{Mutex, OnceLock};
 mod charge;
+mod complete_sampled;
 mod executable;
 mod footprint;
 mod shared_sampled;
@@ -191,6 +192,7 @@ impl Material {
         }
         let mut descriptors = Vec::new();
         let mut groups = Vec::new();
+        let mut arrays = Vec::new();
         let mut first = 0;
         for (index, group) in self.descriptors.images.iter().enumerate() {
             let spec = &group.declaration;
@@ -211,6 +213,15 @@ impl Material {
                 )?
             {
                 groups.push(shared);
+                first += group.elements.len();
+                continue;
+            }
+            if defer
+                && deferred.is_none()
+                && let Some(array) =
+                    complete_sampled::lend(group, first, &cache.native_rows, device)?
+            {
+                arrays.push(array);
                 first += group.elements.len();
                 continue;
             }
@@ -263,14 +274,19 @@ impl Material {
                     .map_err(fault)?,
             );
         }
-        let installed = if descriptors.is_empty() && groups.is_empty() && samplers.is_empty() {
+        let installed = if descriptors.is_empty()
+            && groups.is_empty()
+            && samplers.is_empty()
+            && arrays.is_empty()
+        {
             Native {
                 materials: Arc::default(),
                 selector: None,
             }
         } else {
-            let material = DescriptorMaterial::with_binding_arrays(descriptors, groups, samplers)
-                .map_err(fault)?;
+            let material =
+                DescriptorMaterial::with_complete_arrays(descriptors, groups, samplers, arrays)
+                    .map_err(fault)?;
             let selector = self
                 .qualify
                 .as_ref()

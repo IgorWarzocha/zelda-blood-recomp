@@ -136,7 +136,7 @@ impl Effects {
                 .map(|s| s.retained_metadata_bytes())
                 .sum::<usize>()
     }
-    pub fn visit_metadata(&self, visit: &mut impl FnMut(usize, usize, usize) -> bool) {
+    pub fn visit_metadata(&self, visit: &mut (impl FnMut(usize, usize, usize) -> bool + ?Sized)) {
         for segment in &self.segments {
             let value = &segment.effects;
             visit(
@@ -198,6 +198,12 @@ impl DescriptorMaterial {
             .segments
             .iter()
             .map(|segment| &segment.effects)
+            .chain(
+                self.0
+                    .arrays
+                    .iter()
+                    .flat_map(|array| array.effects().segments.iter().map(|s| &s.effects)),
+            )
     }
     pub fn shared_texture_effects(&self) -> impl Iterator<Item = &Arc<TextureEffects>> {
         self.0.textures.shared()

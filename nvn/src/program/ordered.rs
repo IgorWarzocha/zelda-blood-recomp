@@ -394,10 +394,11 @@ pub(super) fn collect(
                     publication.import_materials.push(surfaces.clone());
                 }
             }
-            if !group.mandatory_surfaces().is_empty() {
-                publication
-                    .materials
-                    .push(group.mandatory_surfaces().clone());
+            for surfaces in group
+                .mandatory_surfaces()
+                .filter(|surfaces| !surfaces.is_empty())
+            {
+                publication.materials.push(surfaces.clone());
             }
             for access in group.texture_writes() {
                 writes.add(&access.surface, access.region, false, true, false);

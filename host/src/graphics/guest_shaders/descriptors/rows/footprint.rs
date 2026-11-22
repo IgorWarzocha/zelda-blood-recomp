@@ -24,6 +24,9 @@ impl<V> CatalogueRows<V> {
         );
         self.packed.measure(out);
         for page in &self.entries.pages {
+            if let Some(complete) = page.complete.get() {
+                complete.visit_metadata(&mut |id, bytes, opaque| out.native(id, bytes, opaque));
+            }
             if out.shared(
                 Arc::as_ptr(page) as usize,
                 size_of::<RowPage<V>>() + ARC + size_of_val(page.entries.as_ref()),
@@ -39,6 +42,9 @@ impl<V> CatalogueRows<V> {
         }
         if let Some(native) = self.native.get() {
             native.visit_metadata(&mut |id, bytes, opaque| out.native(id, bytes, opaque));
+        }
+        if let Some(complete) = self.complete.get() {
+            complete.visit_metadata(&mut |id, bytes, opaque| out.native(id, bytes, opaque));
         }
     }
 }

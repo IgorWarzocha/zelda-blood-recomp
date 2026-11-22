@@ -8,6 +8,7 @@ use std::{
     collections::{BTreeMap, BTreeSet, HashMap},
     sync::{Arc, Mutex},
 };
+mod arrays;
 mod charge;
 mod effects;
 mod footprint;
@@ -17,6 +18,7 @@ mod linked;
 mod plan;
 mod sampled;
 mod samplers;
+pub use arrays::{SampledArray, SampledBinding, SampledPage};
 pub use heap::SampledArrayOwner;
 pub use sampled::{SampledGroup, SampledRow, SampledRows};
 pub use samplers::{SamplerArray, SamplerGroup};
@@ -57,6 +59,7 @@ pub struct DescriptorMaterial(Arc<Material>);
 struct Material {
     descriptors: Box<[Descriptor]>,
     samplers: Box<[SamplerGroup]>,
+    arrays: Box<[SampledBinding]>,
     heap_arrays: heap::Arrays,
     textures: effects::Effects,
     surfaces: Arc<[Surface]>,
@@ -97,6 +100,9 @@ impl DescriptorMaterial {
                 _ => None,
             };
         }
+        if let Some(view) = self.0.arrays.iter().find_map(|g| g.get(ordinal)) {
+            return Some(view.surface().identity());
+        }
         match self.0.ordered.as_ref()?.group(ordinal)?.lookup(ordinal)?.1 {
             SampledRow::Ready(view) => Some(view.surface().identity()),
             SampledRow::Captured(_) => None,
@@ -121,6 +127,9 @@ impl DescriptorMaterial {
             .iter()
             .find(|g| g.range().contains(&ordinal))
         {
+            return group.descriptors().nth(ordinal - group.range().start);
+        }
+        if let Some(group) = self.0.arrays.iter().find(|g| g.range().contains(&ordinal)) {
             return group.descriptors().nth(ordinal - group.range().start);
         }
         self.0.ordered.as_ref()?.group(ordinal)?.logical(ordinal)
@@ -226,6 +235,7 @@ impl DescriptorMaterial {
                 Some(ordinals.into_boxed_slice()),
                 Vec::new(),
                 self.0.samplers.to_vec(),
+                self.0.arrays.to_vec(),
                 Some(self.0.heap_arrays.clone()),
             );
             cache.insert(key, &material.0);
@@ -239,7 +249,7 @@ impl DescriptorMaterial {
         })
     }
 
-    /// Concrete rows. Immutable sampler bindings remain in sampler_groups().
+    /// Concrete rows. Original complete arrays remain in their typed groups.
     pub fn descriptors(&self) -> &[Descriptor] {
         debug_assert!(
             self.0
@@ -254,18 +264,28 @@ impl DescriptorMaterial {
         &self.0.samplers
     }
 
+    pub(crate) fn sampled_arrays(&self) -> &[SampledBinding] {
+        &self.0.arrays
+    }
+
     pub(crate) fn fallback_descriptors(&self) -> impl Iterator<Item = Descriptor> + '_ {
         self.0
             .descriptors
             .iter()
             .cloned()
             .chain(self.0.samplers.iter().flat_map(SamplerGroup::descriptors))
+            .chain(self.0.arrays.iter().flat_map(SampledBinding::descriptors))
     }
 
     pub fn descriptor_count(&self) -> usize {
         self.0.ordered.as_ref().map_or_else(
             || {
-                self.0.descriptors.len()
+                self.0
+                    .arrays
+                    .iter()
+                    .map(SampledBinding::count)
+                    .sum::<usize>()
+                    + self.0.descriptors.len()
                     + self
                         .0
                         .samplers
@@ -296,20 +316,35 @@ impl DescriptorMaterial {
                     .map(|(i, d)| (g.range().start + i, d))
             })
             .peekable();
+        let mut arrays = self
+            .0
+            .arrays
+            .iter()
+            .flat_map(|g| {
+                g.descriptors()
+                    .enumerate()
+                    .map(|(i, d)| (g.range().start + i, d))
+            })
+            .peekable();
         std::iter::from_fn(move || {
             if self.0.ordered.is_some() {
                 return logical.find_map(|i| self.logical(i));
             }
-            let take_sampler = match (concrete.peek(), samplers.peek()) {
-                (Some((a, _)), Some((b, _))) => b < a,
-                (None, Some(_)) => true,
-                _ => false,
-            };
-            if take_sampler {
-                samplers.next().map(|(_, d)| d)
-            } else {
-                concrete.next().map(|(_, d)| d)
+            let next = [
+                concrete.peek().map(|r| (r.0, 0)),
+                samplers.peek().map(|r| (r.0, 1)),
+                arrays.peek().map(|r| (r.0, 2)),
+            ]
+            .into_iter()
+            .flatten()
+            .min()?
+            .1;
+            match next {
+                0 => concrete.next(),
+                1 => samplers.next(),
+                _ => arrays.next(),
             }
+            .map(|(_, d)| d)
         })
     }
 
@@ -325,7 +360,7 @@ impl DescriptorMaterial {
     }
 
     pub fn texture_accesses(&self) -> impl ExactSizeIterator<Item = &TextureAccess> + Clone {
-        self.0.textures.iter(false)
+        arrays::Accesses::new(&self.0)
     }
 
     pub fn texture_writes(&self) -> impl ExactSizeIterator<Item = &TextureAccess> + Clone {
@@ -337,23 +372,34 @@ impl DescriptorMaterial {
     }
 
     pub(crate) fn import_surfaces(&self) -> impl Iterator<Item = &Arc<[Surface]>> {
-        std::iter::once(self.surfaces()).chain(
-            self.0
-                .ordered
-                .iter()
-                .flat_map(|ordered| ordered.groups.iter().map(SampledGroup::surfaces)),
-        )
+        std::iter::once(self.surfaces())
+            .chain(self.0.arrays.iter().map(SampledBinding::surfaces))
+            .chain(
+                self.0
+                    .ordered
+                    .iter()
+                    .flat_map(|ordered| ordered.groups.iter().map(SampledGroup::surfaces)),
+            )
     }
 
-    pub(crate) fn mandatory_surfaces(&self) -> &Arc<[Surface]> {
-        self.0
-            .ordered
-            .as_ref()
-            .map_or(&self.0.surfaces, |o| &o.mandatory_surfaces)
+    pub(crate) fn mandatory_surfaces(&self) -> impl Iterator<Item = &Arc<[Surface]>> {
+        std::iter::once(
+            self.0
+                .ordered
+                .as_ref()
+                .map_or(&self.0.surfaces, |o| &o.mandatory_surfaces),
+        )
+        .chain(self.0.arrays.iter().map(SampledBinding::surfaces))
     }
 
     pub fn refers_to(&self, query: &impl crate::ResourceQuery) -> bool {
         self.surfaces().iter().any(|surface| query.surface(surface))
+            || self.0.arrays.iter().any(|array| {
+                array
+                    .surfaces()
+                    .iter()
+                    .any(|surface| query.surface(surface))
+            })
             || self
                 .buffers()
                 .iter()
@@ -370,8 +416,13 @@ impl DescriptorMaterial {
             })
     }
 
-    pub(crate) fn read_surfaces(&self) -> &[Surface] {
-        &self.0.surfaces[..self.0.first_writer]
+    pub(crate) fn read_surfaces(&self) -> impl Iterator<Item = &Surface> {
+        self.0.surfaces[..self.0.first_writer].iter().chain(
+            self.0
+                .arrays
+                .iter()
+                .flat_map(|array| array.surfaces().iter()),
+        )
     }
 
     pub(crate) fn written_surfaces(&self) -> &[Surface] {

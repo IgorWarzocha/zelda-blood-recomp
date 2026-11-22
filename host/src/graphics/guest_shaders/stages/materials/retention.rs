@@ -21,6 +21,7 @@ enum SharedOwner {
     Catalogue(Weak<CatalogueRows<CheckedView>>),
     Page(Weak<RowPage<CheckedView>>),
     Native(Weak<nvn::SampledRows>),
+    Complete(Weak<nvn::SampledArray>),
     Samplers(Weak<SamplerRows>),
     Packed(Weak<PackedRows>),
     TextureEffects(Weak<nvn::TextureEffects>),
@@ -36,6 +37,7 @@ impl Shared {
             SharedOwner::Catalogue(owner) => owner.as_ptr() as usize,
             SharedOwner::Page(owner) => owner.as_ptr() as usize,
             SharedOwner::Native(owner) => owner.as_ptr() as usize,
+            SharedOwner::Complete(owner) => owner.as_ptr() as usize,
             SharedOwner::Samplers(owner) => owner.as_ptr() as usize,
             SharedOwner::Packed(owner) => owner.as_ptr() as usize,
             SharedOwner::TextureEffects(owner) => owner.as_ptr() as usize,
@@ -43,6 +45,18 @@ impl Shared {
     }
 
     fn children(&self) -> Vec<Self> {
+        if let SharedOwner::Complete(owner) = &self.owner {
+            return owner.upgrade().map_or_else(Vec::new, |owner| {
+                owner
+                    .shared_texture_effects()
+                    .map(|effects| Self {
+                        owner: SharedOwner::TextureEffects(Arc::downgrade(effects)),
+                        bytes: effects.retained_metadata_bytes(),
+                        rows: 0,
+                    })
+                    .collect()
+            });
+        }
         let SharedOwner::Catalogue(owner) = &self.owner else {
             return Vec::new();
         };
@@ -121,6 +135,16 @@ impl Charge {
                         shared.push(Shared {
                             owner: SharedOwner::Native(Arc::downgrade(native)),
                             bytes: native.retained_metadata_bytes(),
+                            rows: 0,
+                        });
+                    }
+                }
+                if let Some(complete) = owner.complete.get() {
+                    let id = Arc::as_ptr(complete) as usize;
+                    if !shared.iter().any(|old| old.identity() == id) {
+                        shared.push(Shared {
+                            owner: SharedOwner::Complete(Arc::downgrade(complete)),
+                            bytes: complete.retained_metadata_bytes(),
                             rows: 0,
                         });
                     }

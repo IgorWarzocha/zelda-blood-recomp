@@ -10,6 +10,7 @@ pub(in crate::graphics::guest_shaders) struct RowPage<V> {
     pub entries: Box<[(u32, (V, u32))]>,
     pub admitted_inputs: OnceLock<()>,
     pub native: OnceLock<Arc<[nvn::SampledRow]>>,
+    pub complete: OnceLock<Arc<nvn::SampledPage>>,
     pub native_build: Mutex<()>,
 }
 impl<V> RowPage<V> {
@@ -18,6 +19,7 @@ impl<V> RowPage<V> {
             entries: entries.into_boxed_slice(),
             admitted_inputs: Default::default(),
             native: Default::default(),
+            complete: Default::default(),
             native_build: Default::default(),
         }
     }
@@ -29,6 +31,7 @@ impl<V> RowPage<V> {
             + 4 * size_of::<usize>()
             + size_of_val(self.entries.as_ref())
             + self.entries.len() * size_of::<nvn::SampledRow>()
+            + nvn::SampledPage::reserved_metadata_bytes(self.entries.len())
     }
 }
 
