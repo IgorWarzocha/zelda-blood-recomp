@@ -1,15 +1,19 @@
-//! Immutable attachment/rate effects for one native pipeline and target shape.
+//! Attachment/rate effects depend on exact target views, area and write roles.
 use super::*;
-use crate::{DrawArgs, TextureView, image_footprint::ImageFootprint};
+use crate::{
+    TextureView,
+    image_footprint::ImageFootprint,
+    output::{Output, Roles},
+};
 use ash::vk;
 
 pub(super) struct Local {
-    pipeline: Pipeline,
     draw: Option<Targets>,
     pub accesses: Arc<[TextureAccess]>,
 }
 
 struct Targets {
+    roles: Arc<Roles>,
     colors: Arc<[Option<TextureView>]>,
     depth: Option<TextureView>,
     stencil: Option<TextureView>,
@@ -23,20 +27,6 @@ fn same(a: &Option<TextureView>, b: Option<&TextureView>) -> bool {
         (Some(a), Some(b)) => a.same_view(b),
         (None, None) => true,
         _ => false,
-    }
-}
-
-fn runs(draw: &crate::Draw) -> bool {
-    match draw.args {
-        DrawArgs::Direct {
-            count, instances, ..
-        }
-        | DrawArgs::Indexed {
-            count, instances, ..
-        } => count != 0 && instances != 0,
-        DrawArgs::Mesh { groups } => !groups.contains(&0),
-        DrawArgs::Indirect { count, .. } => count != 0,
-        DrawArgs::MeshIndirect { .. } => true,
     }
 }
 
@@ -54,39 +44,36 @@ impl Local {
                     false,
                 );
             }
-            p.0.output
-                .as_ref()
-                .unwrap()
-                .attachments(d, |view, aspect, write| {
-                    accesses.view(view, Some(d.area), 1, aspect, write, false);
-                });
+            let output = p.0.output.as_ref().unwrap();
+            output.attachments(d, |view, aspect, write| {
+                accesses.view(view, Some(d.area), 1, aspect, write, false);
+            });
             Some(Targets {
+                roles: output.roles().clone(),
                 colors: d.colors.clone(),
                 depth: d.depth.clone(),
                 stencil: d.stencil.clone(),
                 rate: d.rate.as_ref().map(|r| r.source().clone()),
                 area: d.area,
-                runs: runs(d),
+                runs: Output::runs(d),
             })
         } else {
             None
         };
         Self {
-            pipeline: p.clone(),
             draw,
             accesses: accesses.finish().into(),
         }
     }
 
     pub fn matches(&self, p: &Pipeline, action: &Action) -> bool {
-        if !Arc::ptr_eq(&self.pipeline.0, &p.0) {
-            return false;
-        }
         match (&self.draw, action) {
             (None, Action::Dispatch(_) | Action::Indirect(_)) => true,
             (Some(prior), Action::Draw(next)) => {
+                let roles = p.0.output.as_ref().unwrap().roles();
                 prior.area == next.area
-                    && prior.runs == runs(next)
+                    && prior.runs == Output::runs(next)
+                    && (Arc::ptr_eq(&prior.roles, roles) || prior.roles == *roles)
                     && prior.colors.len() == next.colors.len()
                     && (Arc::ptr_eq(&prior.colors, &next.colors)
                         || prior
@@ -102,6 +89,14 @@ impl Local {
         }
     }
 
+    /// Called only after matching the complete current target dependencies.
+    pub fn lends_roles(&self, p: &Pipeline) -> bool {
+        self.draw
+            .as_ref()
+            .zip(p.0.output.as_ref())
+            .is_some_and(|(d, output)| !Arc::ptr_eq(&d.roles, output.roles()))
+    }
+
     pub fn refers_to(&self, query: &impl ResourceQuery) -> bool {
         self.accesses.iter().any(|a| query.surface(&a.surface))
     }
@@ -109,9 +104,8 @@ impl Local {
     pub fn bytes(&self) -> usize {
         std::mem::size_of::<Self>()
             + std::mem::size_of_val(self.accesses.as_ref())
-            + self
-                .draw
-                .as_ref()
-                .map_or(0, |d| std::mem::size_of_val(d.colors.as_ref()))
+            + self.draw.as_ref().map_or(0, |d| {
+                std::mem::size_of_val(d.colors.as_ref()) + d.roles.bytes()
+            })
     }
 }

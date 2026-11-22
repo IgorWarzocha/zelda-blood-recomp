@@ -1,12 +1,25 @@
 use crate::{Draw, DrawArgs, Error, TextureView, graphics::GraphicsRecipe, pipeline::Installed};
 use ash::vk;
+use std::sync::Arc;
 mod stores;
 pub(crate) use stores::{AttachmentSlot, AttachmentStores};
 pub(crate) struct Output {
+    roles: Arc<Roles>,
+    pub(crate) trace: Option<Box<Trace>>,
+}
+
+/// Immutable attachment writers, independent of shader and raster executable identity.
+#[derive(PartialEq, Eq)]
+pub(crate) struct Roles {
     colors: Box<[bool]>,
     depth: bool,
     stencil: bool,
-    pub(crate) trace: Option<Box<Trace>>,
+}
+
+impl Roles {
+    pub(crate) fn bytes(&self) -> usize {
+        std::mem::size_of::<Self>() + std::mem::size_of_val(self.colors.as_ref())
+    }
 }
 
 pub(crate) struct Trace {
@@ -21,6 +34,10 @@ pub(crate) struct Trace {
 }
 
 impl Output {
+    pub(crate) fn roles(&self) -> &Arc<Roles> {
+        &self.roles
+    }
+
     pub fn new(r: &GraphicsRecipe, _samples: vk::SampleCountFlags) -> Self {
         let active = !r.raster.discard && r.sample_mask != 0;
         let stencil = |s: vk::StencilOpState| {
@@ -30,13 +47,17 @@ impl Output {
                     .any(|&op| op != vk::StencilOp::KEEP)
         };
         Self {
-            colors: r
-                .colors
-                .iter()
-                .map(|c| active && !c.blend.color_write_mask.is_empty())
-                .collect(),
-            depth: active && r.depth.test && r.depth.write,
-            stencil: active && r.depth.stencil && (stencil(r.depth.front) || stencil(r.depth.back)),
+            roles: Arc::new(Roles {
+                colors: r
+                    .colors
+                    .iter()
+                    .map(|c| active && !c.blend.color_write_mask.is_empty())
+                    .collect(),
+                depth: active && r.depth.test && r.depth.write,
+                stencil: active
+                    && r.depth.stencil
+                    && (stencil(r.depth.front) || stencil(r.depth.back)),
+            }),
             trace: crate::program::window_trace::enabled().then(|| {
                 Box::new(Trace {
                     colors: r.colors.into(),
@@ -51,7 +72,7 @@ impl Output {
             }),
         }
     }
-    fn runs(d: &Draw) -> bool {
+    pub(crate) fn runs(d: &Draw) -> bool {
         match d.args {
             DrawArgs::Direct {
                 count, instances, ..
@@ -65,7 +86,7 @@ impl Output {
         }
     }
     pub(crate) fn color_writes(&self, d: &Draw, slot: usize) -> bool {
-        self.colors.get(slot).copied().unwrap_or(false) && Self::runs(d)
+        self.roles.colors.get(slot).copied().unwrap_or(false) && Self::runs(d)
     }
     pub fn attachments(
         &self,
@@ -80,21 +101,21 @@ impl Output {
         mut f: impl FnMut(AttachmentSlot, &TextureView, bool),
     ) {
         let runs = Self::runs(d);
-        for (slot, (v, w)) in d.colors.iter().zip(&self.colors).enumerate() {
+        for (slot, (v, w)) in d.colors.iter().zip(&self.roles.colors).enumerate() {
             if let Some(v) = v {
                 f(AttachmentSlot::Color(slot), v, *w && runs)
             }
         }
         if let Some(v) = &d.depth {
-            f(AttachmentSlot::Depth, v, self.depth && runs)
+            f(AttachmentSlot::Depth, v, self.roles.depth && runs)
         }
         if let Some(v) = &d.stencil {
-            f(AttachmentSlot::Stencil, v, self.stencil && runs)
+            f(AttachmentSlot::Stencil, v, self.roles.stencil && runs)
         }
     }
     pub fn check(&self, d: &Draw, p: &Installed) -> Result<(), Error> {
         use vk::ShaderStageFlags as S;
-        if self.colors.len() != d.colors.len() {
+        if self.roles.colors.len() != d.colors.len() {
             return Err(Error::Invalid("attachment/pipeline slot count mismatch"));
         }
         if matches!(

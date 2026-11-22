@@ -7,11 +7,13 @@ use std::{
     sync::{Arc, Mutex, Weak},
 };
 mod inputs;
+mod interface;
 pub(crate) mod lifetime;
 mod local;
 mod retention;
 mod stats;
 use inputs::Inputs;
+use interface::Interface;
 use local::Local;
 use retention::{Entry, retain};
 
@@ -39,7 +41,7 @@ pub(super) struct Invocation {
 }
 
 pub(super) struct Binding {
-    pipeline: Pipeline,
+    interface: Interface,
     materials: Arc<[DescriptorMaterial]>,
     layouts: Option<Arc<[crate::BindingLayout]>>,
     local: Arc<Local>,
@@ -101,8 +103,20 @@ impl LaunchPlan {
                 .lock()
                 .map_err(|_| Error::Invalid("native launch plan poisoned"))?;
             if let Some(at) = state.local.iter().position(|e| e.value.matches(p, action)) {
-                stats::local_hit();
-                touch(&mut state.local, at)
+                let value = touch(&mut state.local, at);
+                stats::local_hit(value.lends_roles(p), false);
+                value
+            } else if let Some(value) = state.bindings.iter().find_map(|entry| {
+                entry
+                    .value
+                    .local
+                    .matches(p, action)
+                    .then(|| entry.value.local.clone())
+            }) {
+                // The binding still owns the original product after the local
+                // retention lane released it. Lend that same identity directly.
+                stats::local_hit(value.lends_roles(p), true);
+                value
             } else {
                 stats::local_build();
                 let value = Arc::new(Local::new(p, action));
@@ -143,15 +157,21 @@ impl LaunchPlan {
                 .0
                 .lock()
                 .map_err(|_| Error::Invalid("native launch plan poisoned"))?;
-            if let Some(at) = state
-                .bindings
-                .iter()
-                .position(|e| e.value.matches(p, &packet.materials, layouts, &local))
-            {
-                stats::binding_hit();
-                return Ok(touch(&mut state.bindings, at));
+            let mut miss = stats::BindingMiss::Empty;
+            if let Some(at) = state.bindings.iter().position(|e| {
+                match e.value.matches(p, &packet.materials, layouts, &local) {
+                    Ok(()) => true,
+                    Err(reason) => {
+                        miss = miss.max(reason);
+                        false
+                    }
+                }
+            }) {
+                let value = touch(&mut state.bindings, at);
+                stats::binding_hit(value.interface.lends_schema(p));
+                return Ok(value);
             }
-            stats::binding_build();
+            stats::binding_build(miss);
             let value = Arc::new(Binding::new(p, packet, action, local)?);
             let heap = value.bound.as_ref().map_or(0, |b| b.retained_heap_bytes());
             retain(
@@ -185,7 +205,7 @@ impl Binding {
         let (images, stores) = images::collect(p, packet, action);
         let shader_writes = images.iter().any(|u| u.writes() && !u.attachment_only);
         Ok(Self {
-            pipeline: p.clone(),
+            interface: Interface::new(p),
             materials: packet.materials.clone(),
             layouts: action.binding_layouts().cloned(),
             bound: p.bind(&packet.materials, action.binding_layouts())?,
@@ -202,16 +222,27 @@ impl Binding {
         materials: &[DescriptorMaterial],
         layouts: Option<&Arc<[crate::BindingLayout]>>,
         local: &Arc<Local>,
-    ) -> bool {
-        Arc::ptr_eq(&self.pipeline.0, &p.0)
-            && Arc::ptr_eq(&self.local, local)
-            && self.layouts.as_deref() == layouts.map(|v| v.as_ref())
-            && self.materials.len() == materials.len()
-            && self
+    ) -> Result<(), stats::BindingMiss> {
+        use stats::BindingMiss as M;
+        if !self.interface.matches(p) {
+            return Err(M::Schema);
+        }
+        if !Arc::ptr_eq(&self.local, local) {
+            return Err(M::Targets);
+        }
+        if self.layouts.as_deref() != layouts.map(|v| v.as_ref()) {
+            return Err(M::Layout);
+        }
+        if self.materials.len() != materials.len()
+            || !self
                 .materials
                 .iter()
                 .zip(materials)
                 .all(|(a, b)| a.same_bindings(b))
+        {
+            return Err(M::Rows);
+        }
+        Ok(())
     }
 
     fn refers_to(&self, query: &impl ResourceQuery) -> bool {
