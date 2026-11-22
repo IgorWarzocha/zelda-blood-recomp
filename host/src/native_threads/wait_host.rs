@@ -69,6 +69,20 @@ impl Workers {
         })
     }
 
+    /// A routed SVC keeps its completed register snapshot until its service
+    /// response is copied back. Its existing exit owns the final checkpoint.
+    pub(crate) fn wait_svc_host_once<T>(
+        self: &Arc<Self>,
+        pc: u64,
+        body: impl FnOnce() -> Result<T, BootFault>,
+    ) -> Result<T, BootFault> {
+        let mut body = Some(body);
+        self.wait_host_inner(pc, None, Progress::Inline, || {
+            body.take().expect("SVC host wait body executes once")().map(Some)
+        })
+        .map(|(value, _)| value)
+    }
+
     fn wait_host_cpu<T>(
         self: &Arc<Self>,
         cpu: &mut cpu::Cpu,

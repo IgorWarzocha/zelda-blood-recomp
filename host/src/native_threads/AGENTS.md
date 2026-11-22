@@ -27,6 +27,10 @@ can progress independently.
   body. `Kernel::acting` and a later service-event wake do not establish that
   caller identity. Keep the original incarnation and retirement boundary attached
   to a retained capability instead of looking up a recycled address or handle.
+- A routed SVC visibility wait releases its core without checkpointing a stale
+  live CPU register file. Keep its completed Registers snapshot; the existing
+  SVC exit copies the real response before its final checkpoint. SDK callbacks
+  still use their original live CPU continuation.
 - Normal Process(0) stop is successful shutdown. Return a retained callback error
   before decoding the host stop flag. Keep broker progress and page subscriptions
   alive through drain and join so accepted work can finish or report its failure.
