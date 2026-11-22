@@ -86,6 +86,7 @@ fn confined_body(
     let mut split = None;
     let mut nested = Vec::<Token>::new();
     let mut local_order = true;
+    let mut private_dispatch = true;
     let mut complex = false;
     let mut straight = true;
     for at in start + 1..outer.sync {
@@ -94,6 +95,7 @@ fn confined_body(
         if barrier(inst, word) || (split.is_some() && collective(inst)) {
             return None;
         }
+        private_dispatch &= !collective(inst) && !observes_lane_order(inst, word);
         match *inst {
             Inst::Branch { target, guard } if word.opcode() == 0x947 && word.bits(32, 2) <= 1 => {
                 if let Some(split) = split {
@@ -154,7 +156,7 @@ fn confined_body(
                 straight,
             },
         },
-        complex,
+        complex && private_dispatch,
     ))
 }
 
@@ -229,7 +231,8 @@ pub(in crate::emit) fn prove(
             islands.insert(start, island);
         } else if compute && private_body {
             // A private cyclic or nested body already proves one entry, one exact
-            // outer BSYNC exit and no observable lane ordering. Its original
+            // outer BSYNC exit and no observable lane ordering, including the
+            // prefix before its first split. Its original
             // PC cases can stay local even without a following collective.
             // Do not strand the surrounding source in that same large switch.
             // Closed also requires the completed shared-barrier plan to keep
