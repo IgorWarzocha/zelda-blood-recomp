@@ -20,6 +20,11 @@
   condition without exposing a skipped-body failure. Actual deferred realization,
   unsupported CPU image-plane captures, scene observations and first CPU write
   authority retain their named conditional dependencies.
+- A started CPU predicate observer belongs to its original Batch list/point and
+  Condition until both operands complete. Preserve an already observed first
+  word and any pending readback across publication, physical waits and sweeps.
+  A fresh prefix classification or GPU gate must not bypass that continuation;
+  only its completed decision releases the observer for a later conditional.
 
 - The issue worker releases the SDK device owner at an existing completed
   physical cut, retaining the original queue/list/point/program continuation.

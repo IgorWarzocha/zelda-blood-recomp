@@ -118,15 +118,20 @@ impl Batch {
                         points,
                         scene_window_reference,
                     } => {
-                        // A ready conditional body is device work even when it
-                        // is the first member of a newly published fragment.
-                        let operands = native.prefix.classify(
-                            gpu.resources,
-                            gpu.space,
-                            test.address(),
-                            queue.tail.as_ref().map(nvn::Submission::value),
-                            &native.programs,
-                        );
+                        // Fresh predicates can join even an empty prefix. An
+                        // interrupted CPU observation must finish its original
+                        // operand pair instead of being replaced by a new preview.
+                        let operands = if self.predicate.pending() {
+                            None
+                        } else {
+                            native.prefix.classify(
+                                gpu.resources,
+                                gpu.space,
+                                test.address(),
+                                queue.tail.as_ref().map(nvn::Submission::value),
+                                &native.programs,
+                            )
+                        };
                         let decision = match operands {
                             Some(OrderedPredicate::Cpu([a, b])) => Ok(test.compare(a, b)),
                             Some(OrderedPredicate::Device(words))
@@ -156,7 +161,9 @@ impl Batch {
                             }
                             _ => {
                                 flush(queue, gpu, native, "render-predicate")?;
-                                let decision = self.predicate.observe(*test, gpu)?;
+                                let decision =
+                                    self.predicate
+                                        .observe((self.list, self.point), *test, gpu)?;
                                 self.predicate.trace_cpu(
                                     queue.identity,
                                     *test,

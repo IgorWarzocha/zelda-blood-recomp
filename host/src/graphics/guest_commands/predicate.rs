@@ -85,6 +85,8 @@ impl Condition {
 
 #[derive(Default)]
 pub(super) struct Cursor {
+    // The enclosing Batch retains these original list/point occurrences.
+    owner: Option<((usize, usize), Condition)>,
     first: Option<u64>,
     read: Option<nvn::Readback>,
     last_block: Option<u64>,
@@ -93,6 +95,12 @@ pub(super) struct Cursor {
 }
 
 impl Cursor {
+    /// Once CPU observation starts, both operands and any pending readback
+    /// belong to that original point until its decision completes.
+    pub fn pending(&self) -> bool {
+        self.owner.is_some()
+    }
+
     pub fn trace_cpu(
         &mut self,
         queue: u32,
@@ -154,9 +162,14 @@ impl Cursor {
 
     pub fn observe(
         &mut self,
+        point: (usize, usize),
         test: Condition,
         gpu: &mut Gpu<'_>,
     ) -> Result<Result<bool, Block>, BootFault> {
+        let owner = (point, test);
+        if *self.owner.get_or_insert(owner) != owner {
+            return Err(fault("CPU predicate continuation changed original point"));
+        }
         loop {
             let value = if let Some(read) = self.read.take() {
                 if !read.receipt().completed().map_err(fault)? {
@@ -193,6 +206,7 @@ impl Cursor {
                 }
             };
             if let Some(first) = self.first.take() {
+                self.owner = None;
                 self.last_block = None;
                 return Ok(Ok(test.compare(first, value)));
             }
