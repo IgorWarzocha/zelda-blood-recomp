@@ -137,6 +137,8 @@ impl Batch {
                                         gpu,
                                         words,
                                         &list.programs[self.program],
+                                        &native.programs,
+                                        queue.tail.as_ref().map(nvn::Submission::value),
                                     ) =>
                             {
                                 platform::frame_trace::event(

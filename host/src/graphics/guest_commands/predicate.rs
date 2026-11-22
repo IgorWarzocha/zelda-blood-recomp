@@ -16,6 +16,8 @@ impl Condition {
         gpu: &mut Gpu<'_>,
         words: DeviceWords,
         body: &nvn::Program,
+        prefix: &[nvn::Program],
+        tail: Option<u64>,
     ) -> Option<([nvn::Program; 2], PredicateInputs)> {
         let mut attempt = || {
             if !gpu.device.caps().conditional_rendering {
@@ -31,8 +33,11 @@ impl Condition {
             let (draw, inputs) = gpu
                 .resources
                 .qualify_gpu_gated_draw(gpu.device, gpu.space, &body)?;
+            let resources = &*gpu.resources;
             gpu.device
-                .predicate_programs(draw, operands, self.not_equal)
+                .predicate_programs(draw, operands, self.not_equal, self.address, || {
+                    resources.predicate_lineage(self.address, prefix, tail)
+                })
                 .map(|programs| (programs, inputs))
                 .map_err(|error| {
                     platform::frame_trace::event(
