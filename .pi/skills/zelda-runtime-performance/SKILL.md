@@ -181,13 +181,15 @@ when its mechanism is resolved. Keep run numbers and raw receipts with captures.
   Attribute ordered stage capture, selection, mapping and reporting separately
   from actual packet-job CPU. Close this item when the serial phase loses the
   demonstrated work, not when more worker threads appear.
-- **Recipe working set.** Small per-source and per-stage recipe limits can evict
-  products rapidly while uniform-buffer addresses change. Measure equivalent
-  key returns and retained physical backing before choosing a larger budget or
-  changing key projection. Enable `ZELDA_RECIPE_REUSE_HISTORY=1` only for that
-  bounded diagnostic, record its own cost, then disable it for ordinary causal
-  runs. Misses alone do not prove reusable products. Preserve each admitted
-  pointer, descriptor and mapping owner, reopening only a dependency that changed.
+- **Retained plan and material working set.** Identify the live owner and exact
+  identity used by the current execution path before following historical recipe
+  counters. Original command sites, stage templates, material selections and
+  native binding products have different reuse and invalidation scopes. Measure
+  equivalent returns, pressure evictions and unique physical backing, then enlarge
+  related retention or remove redundant qualification across those owners.
+  Amortise weak-index cleanup as retention grows. Preserve each current pointer,
+  descriptor and mapping owner, reopening only the dependency that changed.
+  A zero refusal count does not exclude FIFO or pressure eviction.
 - **Issue-side predecessor work.** Once compatible prefixes share issue and
   sparse interval publication retains untouched holes, measure the remaining
   alias service and receipt waits separately. Fewer node updates can leave the
