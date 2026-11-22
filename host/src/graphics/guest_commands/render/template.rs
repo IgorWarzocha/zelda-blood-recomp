@@ -4,7 +4,9 @@ use super::*;
 use crate::graphics::{
     guest_commands::list::{DrawOperands, OwnedGraphicsProjection},
     guest_memory::DescriptorPool,
-    guest_shaders::{BindingRead, StageInvocation, StageInvocationRequest, StageTemplate},
+    guest_shaders::{
+        BindingRead, StageInvocation, StageInvocationRequest, StageSite, StageTemplate,
+    },
 };
 use shader::native::Source;
 use std::sync::Mutex;
@@ -20,13 +22,14 @@ pub(super) struct State {
     structure: Option<Arc<Structure>>,
     pub(super) pipeline: pipelines::Retained,
     inputs: Option<Arc<InputLayout>>,
-    stages: [Option<StageOwner>; 4],
+    stages: [Option<Arc<StageOwner>>; 4],
 }
 
 struct StageOwner {
     source: Arc<Source>,
     interface: Arc<GraphicsInterface>,
     program: Arc<StageTemplate>,
+    site: StageSite,
 }
 
 impl Default for DrawTemplate {
@@ -56,25 +59,27 @@ impl DrawTemplate {
         source: &Arc<Source>,
         interface: &Arc<GraphicsInterface>,
         shaders: &mut guest_shaders::State,
-    ) -> Result<Arc<StageTemplate>, BootFault> {
+    ) -> Result<Arc<StageOwner>, BootFault> {
         {
             let state = self.state.lock().unwrap();
             if let Some(owner) = &state.stages[output]
                 && Arc::ptr_eq(&owner.source, source)
                 && Arc::ptr_eq(&owner.interface, interface)
             {
-                return Ok(owner.program.clone());
+                return Ok(owner.clone());
             }
         }
         // No capture or byte-derived authority is held in the procedure slot.
         // A different executable declaration installs a new immutable program.
         let program = shaders.stage_template(source.clone(), Some(interface.clone()))?;
-        self.state.lock().unwrap().stages[output] = Some(StageOwner {
+        let owner = Arc::new(StageOwner {
             source: source.clone(),
             interface: interface.clone(),
-            program: program.clone(),
+            program,
+            site: StageSite::default(),
         });
-        Ok(program)
+        self.state.lock().unwrap().stages[output] = Some(owner.clone());
+        Ok(owner)
     }
 }
 
@@ -119,9 +124,12 @@ impl Cache {
         template.state.lock().unwrap().inputs = Some(geometry.inputs.clone());
         let mut stages: [Option<StageInvocation>; 4] = Default::default();
         let mut origin = None;
-        for input in stages::inputs(next, operands, shaders) {
+        for input in stages::inputs(next, operands, shaders)
+            .into_iter()
+            .flatten()
+        {
             let input = input?;
-            let program = template.stage(
+            let procedure = template.stage(
                 input.output,
                 &input.source,
                 &geometry.inputs.interface,
@@ -129,12 +137,14 @@ impl Cache {
             )?;
             let bindings = operands.bindings(input.slot);
             stages[input.output] = Some(shaders.capture_template(
-                &program,
+                &procedure.program,
                 device,
                 resources,
                 StageInvocationRequest {
                     bindings: &bindings,
                     launch: input.launch,
+                    indexed:
+                        matches!(next.command, Command::Indexed { .. }).then_some(&procedure.site),
                     words: RootWords {
                         flags: (graphics.color().unwrap_or(COLOR) >> 12) & 15,
                         alpha_reference: graphics.alpha_ref().unwrap_or_default().to_bits(),
@@ -145,7 +155,7 @@ impl Cache {
                 },
                 records,
             )?);
-            if input.output == 1 && program.scene_origin_reader() {
+            if input.output == 1 && procedure.program.scene_origin_reader() {
                 // These are the scene reader's two actual operands. GPU byte
                 // admission remains at Marker::origin's original position.
                 origin = Some(Origin {

@@ -143,7 +143,7 @@ impl RecordingPool {
     pub(crate) fn data(
         &self,
         span: crate::allocation::Span,
-        produce: impl FnOnce(u64) -> Result<Vec<u8>, Error> + Send + 'static,
+        produce: impl FnOnce(u64, &mut [u8]) -> Result<(), Error> + Send + 'static,
     ) -> Result<Option<Arc<shader_data::Receipt>>, Error> {
         let Ok(_) = self
             .credits

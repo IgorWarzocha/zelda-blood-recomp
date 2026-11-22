@@ -9,8 +9,10 @@ mod executable;
 mod invocation;
 mod program;
 mod registry;
+mod selection;
 pub(in crate::graphics) use invocation::{StageInvocation, StageInvocationRequest};
 pub(super) use registry::Registry;
+pub(in crate::graphics) use selection::StageSite;
 
 pub(in crate::graphics) struct StageTemplate {
     source: Arc<n::Source>,
@@ -48,7 +50,10 @@ impl State {
         self.recipes.requested(&self.compilation, &self.stable)?;
         let source = &template.source;
         let program = &template.program;
-        let banks = program.banks.capture(input.bindings, input.launch)?;
+        let (banks, sparse) =
+            program
+                .banks
+                .capture(input.bindings, input.launch, input.indexed.is_some())?;
         let words = program.handles(source, &banks, input.launch);
         let mut windows = program.windows.capture(
             &program.analysis,
@@ -67,15 +72,35 @@ impl State {
         );
         let hints = program.hints(source, &banks, input.launch);
         let directory = Pools::new(resources, input.textures, input.samplers, records);
-        let selected = self.recipes.select_material(
-            source,
-            &program.analysis,
-            program.descriptors,
-            words,
-            &directory,
-            device.caps(),
-            Some(&program.qualification),
-        )?;
+        let scope = resources.descriptor_scope();
+        let selected = if let Some(selected) = input.indexed.and_then(|site| {
+            site.lend(
+                &words,
+                directory.identities(program.descriptors),
+                device.caps().null_descriptor,
+                scope,
+            )
+        }) {
+            template
+                .counts
+                .indexed_material_lends
+                .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            selected
+        } else {
+            let selected = self.recipes.select_material(
+                source,
+                &program.analysis,
+                program.descriptors,
+                words,
+                &directory,
+                device.caps(),
+                Some(&program.qualification),
+            )?;
+            if let Some(site) = input.indexed {
+                site.remember(&selected, scope);
+            }
+            selected
+        };
         let executable =
             template.executable(&selected.material, &mut self.compilation, device.caps())?;
         let pointer_witness = roots::indexed::append(
@@ -89,21 +114,34 @@ impl State {
             device.trace_fault_source(&source.identity()),
         )?;
         selected.material.admit_inputs(device)?;
-        template
-            .counts
-            .invocation_captures
-            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        use std::sync::atomic::Ordering::Relaxed;
+        if sparse.banks != 0 {
+            template
+                .counts
+                .sparse_banks
+                .fetch_add(sparse.banks, Relaxed);
+            template
+                .counts
+                .sparse_dense_bytes
+                .fetch_add(sparse.dense_bytes, Relaxed);
+            template
+                .counts
+                .sparse_words
+                .fetch_add(sparse.words, Relaxed);
+        }
+        template.counts.invocation_captures.fetch_add(1, Relaxed);
         Ok(StageInvocation::new(
             template.clone(),
             executable,
             selected,
-            resources.descriptor_scope().clone(),
+            scope.clone(),
             banks,
             windows,
             pointer_witness,
             hints,
             input.words,
             input.launch,
+            input.indexed.is_some(),
         ))
     }
 }

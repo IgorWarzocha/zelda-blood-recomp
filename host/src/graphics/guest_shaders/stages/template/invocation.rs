@@ -5,17 +5,18 @@ use crate::graphics::guest_memory::PointerWitness;
 pub(in crate::graphics) struct StageInvocationRequest<'a> {
     pub bindings: &'a dyn BindingRead,
     pub launch: Launch,
+    pub indexed: Option<&'a StageSite>,
     pub words: RootWords,
     pub textures: Option<&'a DescriptorPool>,
     pub samplers: Option<&'a DescriptorPool>,
 }
 
 struct MaterialLease {
-    cache_key: Arc<materials::Key>,
-    material: Arc<resident::Material>,
-    witnesses: Arc<[DescriptorWitness]>,
+    selected: materials::Selected,
     scope: Arc<DescriptorScope>,
 }
+
+pub(in crate::graphics) struct StageInvocation(Box<Values>);
 
 struct Values {
     template: Arc<StageTemplate>,
@@ -27,11 +28,8 @@ struct Values {
     hints: Vec<Option<u64>>,
     words: RootWords,
     launch: Launch,
-    packet: Mutex<Option<Arc<StagePacket>>>,
+    indexed: bool,
 }
-
-#[derive(Clone)]
-pub(in crate::graphics) struct StageInvocation(Arc<Values>);
 
 impl StageInvocation {
     pub(super) fn new(
@@ -45,23 +43,19 @@ impl StageInvocation {
         hints: Vec<Option<u64>>,
         words: RootWords,
         launch: Launch,
+        indexed: bool,
     ) -> Self {
-        Self(Arc::new(Values {
+        Self(Box::new(Values {
             template,
             executable,
-            material: MaterialLease {
-                cache_key: selected.cache_key,
-                material: selected.material,
-                witnesses: selected.witnesses,
-                scope,
-            },
+            material: MaterialLease { selected, scope },
             banks,
             windows,
             pointer_witness,
             hints,
             words,
             launch,
-            packet: Default::default(),
+            indexed,
         }))
     }
 
@@ -71,11 +65,7 @@ impl StageInvocation {
         device: &mut Preparation,
         records: Option<&nvn::RecordingPool>,
     ) -> Result<Arc<StagePacket>, BootFault> {
-        let values = &self.0;
-        let mut packet = values.packet.lock().map_err(fault)?;
-        if let Some(packet) = &*packet {
-            return Ok(packet.clone());
-        }
+        let values = &*self.0;
         let link = &values.executable.link;
         let inputs = resident::PacketInputs {
             source: &values.template.source,
@@ -88,7 +78,7 @@ impl StageInvocation {
             windows: &values.windows,
             pointer_witness: &values.pointer_witness,
             hint_pointers: &values.hints,
-            material: &values.material.material,
+            material: &values.material.selected.material,
             words: values.words,
             driver_patch: values.launch.driver_patch(),
             patch_first_group: matches!(
@@ -98,18 +88,38 @@ impl StageInvocation {
                     ..
                 }
             ),
-            witnesses: &values.material.witnesses,
+            witnesses: &values.material.selected.witnesses,
+            bank_plan: values
+                .indexed
+                .then(|| values.template.program.banks.packet_plan()),
         };
-        let result = Arc::new(inputs.materialize(cache, device, records)?);
-        *packet = Some(result.clone());
-        Ok(result)
+        let packet = inputs.materialize(cache, device, records)?;
+        if values.indexed {
+            use std::sync::atomic::Ordering::Relaxed;
+            let counts = &values.template.counts;
+            counts.indexed_packets.fetch_add(1, Relaxed);
+            counts.root_upload_bytes.fetch_add(
+                packet
+                    .uses
+                    .last()
+                    .expect("completed shader root")
+                    .range
+                    .size(),
+                Relaxed,
+            );
+        }
+        Ok(Arc::new(packet))
     }
 
-    fn finish(&self, cache: &mut Cache) {
-        let lease = &self.0.material;
-        cache
-            .selections
-            .finish(&lease.cache_key, &lease.material, &lease.scope);
+    fn finish(lease: MaterialLease, cache: &mut Cache) {
+        if lease.selected.charge_current() {
+            return;
+        }
+        cache.selections.finish(
+            &lease.selected.cache_key,
+            &lease.selected.material,
+            &lease.scope,
+        );
     }
 }
 
@@ -122,7 +132,7 @@ impl State {
         records: &nvn::RecordingPool,
     ) -> Result<Arc<StagePacket>, BootFault> {
         let result = invocation.packet(&self.stable.native, device, Some(records));
-        invocation.finish(&mut self.recipes);
+        StageInvocation::finish(invocation.0.material, &mut self.recipes);
         result
     }
 
@@ -144,21 +154,16 @@ impl State {
         let native = self.stable.native.clone();
         let factory = device.factory();
         let completed = records
-            .map_owned(
-                "shader_invocations",
-                invocations.clone(),
-                4,
-                move |invocation| {
-                    let mut device = factory();
-                    let packet = invocation.packet(&native, &mut device, None);
-                    (packet, device.counters())
-                },
-            )
+            .map_owned("shader_invocations", invocations, 4, move |invocation| {
+                let mut device = factory();
+                let packet = invocation.packet(&native, &mut device, None);
+                (packet, invocation.0.material, device.counters())
+            })
             .map_err(fault)?;
         let mut results = Vec::with_capacity(completed.len());
-        for (invocation, (result, counters)) in invocations.iter().zip(completed) {
+        for (result, material, counters) in completed {
             device.include_counters(counters);
-            invocation.finish(&mut self.recipes);
+            StageInvocation::finish(material, &mut self.recipes);
             results.push(result);
         }
         Ok(results)

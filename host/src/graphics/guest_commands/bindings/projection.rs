@@ -5,7 +5,7 @@ use crate::{
     fault::BootFault,
     graphics::{
         fault,
-        guest_shaders::{BindingRead, Range},
+        guest_shaders::{BindingRead, BindingWrites, Range},
     },
 };
 use std::{collections::BTreeMap, sync::Arc};
@@ -59,6 +59,13 @@ impl<'a> BindingProjection<'a> {
 }
 
 impl BindingRead for BindingProjection<'_> {
+    fn writes(&self) -> Option<BindingWrites> {
+        Some(
+            self.owners
+                .written(self.incoming.patch.writes[self.stage].as_deref()),
+        )
+    }
+
     fn uniform(&self, slot: usize) -> Result<Range, BootFault> {
         Ok(self.owner(Slot::Uniform(slot)).bindings.ubo[slot])
     }

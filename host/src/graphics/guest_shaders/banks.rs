@@ -1,9 +1,12 @@
 //! Queue binding state and the native compiler's NVN2 constant banks.
 use super::*;
 mod dependencies;
+mod payload;
 pub(super) mod program;
 mod read;
-pub(in crate::graphics) use read::BindingRead;
+use payload::Patch;
+pub(super) use payload::Payload;
+pub(in crate::graphics) use read::{BindingRead, BindingWrites};
 
 #[derive(Clone, Copy, Debug, Default, Eq, Hash, PartialEq)]
 pub(crate) struct Range {
@@ -104,7 +107,7 @@ impl Launch {
 #[derive(Clone)]
 pub(crate) enum Bank {
     Empty,
-    Bytes(Arc<[u8]>),
+    Bytes(Payload),
     /// Reuse the retained source allocation instead of copying C1 per draw.
     Source {
         offset: usize,
@@ -150,20 +153,22 @@ impl Banks {
                 continue;
             }
             *bank = match slot {
-                0 => Bank::Bytes(bindings.driver(info, launch)?.into()),
+                0 => Bank::Bytes(Payload::Dense(bindings.driver(info, launch)?.into())),
                 1 if info.constants_bytes != 0 => Bank::Source {
                     offset: info.constants_offset as usize,
                     len: info.constants_bytes as usize,
                 },
                 1 => Bank::Empty,
-                2 if info.stage != n::Stage::Compute => Bank::Bytes(bindings.handles().into()),
+                2 if info.stage != n::Stage::Compute => {
+                    Bank::Bytes(Payload::Dense(bindings.handles().into()))
+                }
                 2 => Bank::Empty,
                 17 if info.stage != n::Stage::Geometry => {
                     let bytes: Vec<_> = bindings.roots[0]
                         .iter()
                         .flat_map(|word| word.to_le_bytes())
                         .collect();
-                    Bank::Bytes(bytes.into())
+                    Bank::Bytes(Payload::Dense(bytes.into()))
                 }
                 i => Bank::Guest(bindings.ubo[i - 3]),
             };
@@ -198,7 +203,7 @@ impl Banks {
         }
         let bytes = match self.banks.get(usize::from(bank))? {
             Bank::Empty | Bank::Guest(_) => return None,
-            Bank::Bytes(bytes) => bytes,
+            Bank::Bytes(bytes) => return bytes.word(byte as usize),
             Bank::Source { offset, len } => {
                 source.code().get(*offset..offset.checked_add(*len)?)?
             }

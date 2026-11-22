@@ -30,21 +30,57 @@ struct Entry {
 }
 
 pub(super) struct Selected {
-    pub cache_key: Arc<Key>,
-    pub material: Arc<resident::Material>,
-    pub witnesses: Arc<[DescriptorWitness]>,
+    product: Arc<Product>,
     exact: bool,
     // Only the cached copy owns this token. Issued packets own their resources
     // independently and cannot extend optional cache accounting.
     _retirement: Option<retired::Token>,
 }
 
+pub(super) struct Product {
+    pub cache_key: Arc<Key>,
+    pub material: Arc<resident::Material>,
+    pub witnesses: Arc<[DescriptorWitness]>,
+    charged_revision: std::sync::atomic::AtomicUsize,
+}
+
+impl std::ops::Deref for Selected {
+    type Target = Product;
+
+    fn deref(&self) -> &Product {
+        &self.product
+    }
+}
+
+impl Selected {
+    pub(super) fn loan(product: Arc<Product>) -> Self {
+        Self {
+            product,
+            exact: false,
+            _retirement: None,
+        }
+    }
+
+    pub(super) fn nominate(&self) -> std::sync::Weak<Product> {
+        Arc::downgrade(&self.product)
+    }
+
+    pub(super) fn charge_current(&self) -> bool {
+        self.charged_revision
+            .load(std::sync::atomic::Ordering::Relaxed)
+            == self.material.metadata_revision()
+    }
+
+    fn charged(&self, revision: usize) {
+        self.charged_revision
+            .store(revision, std::sync::atomic::Ordering::Relaxed);
+    }
+}
+
 impl Clone for Selected {
     fn clone(&self) -> Self {
         Self {
-            cache_key: self.cache_key.clone(),
-            material: self.material.clone(),
-            witnesses: self.witnesses.clone(),
+            product: self.product.clone(),
             exact: self.exact,
             _retirement: None,
         }
@@ -163,9 +199,12 @@ impl Selections {
         self.built_rows += rows as u64;
         self.textured_builds += u64::from(!key.words.is_empty());
         let selected = Selected {
-            cache_key: key.clone(),
-            material,
-            witnesses: witnesses.into(),
+            product: Arc::new(Product {
+                cache_key: key.clone(),
+                material,
+                witnesses: witnesses.into(),
+                charged_revision: Default::default(),
+            }),
             exact,
             _retirement: None,
         };
@@ -178,6 +217,7 @@ impl Selections {
             selected.witnesses.len(),
             cached.retained_metadata_bytes(),
         );
+        selected.charged(charge.revision);
         if charge.oversized() {
             // An oversized material still executes, without cache ownership.
             self.retention_totals.oversized += 1;

@@ -43,12 +43,19 @@ pub(crate) struct StagePacket {
     pub indirect_first_group: Option<PhysicalSlice>,
     pub subgroup32: bool,
     pub holes: Vec<nvn::MapVacancy>,
-    mappings: Box<[nvn::MapWitness]>,
     witnesses: Arc<[DescriptorWitness]>,
     pub pointers: Option<Arc<crate::graphics::guest_memory::PointerWitness>>,
     pub(super) scene: Option<Box<scene::Original>>,
     pub(super) scene_origin_reader: bool,
     pub(crate) fade_operand: Option<Box<nvn::scene::FadeOperand>>,
+}
+
+/// Only a packet retained for a second admission needs its own mapping proof.
+/// Sealed-plan invocations lend the original PhysicalSlices once to recording.
+pub(super) struct RetainedPacket {
+    revision: u64,
+    packet: Arc<StagePacket>,
+    mappings: Box<[nvn::MapWitness]>,
 }
 
 impl StagePacket {
@@ -98,27 +105,45 @@ impl Recipe {
     ) -> Result<Arc<StagePacket>, BootFault> {
         let revision = device.mapping_revision();
         let mut resident = self.resident.lock().map_err(fault)?;
-        if let Some((bound, packet)) = &mut *resident {
+        if let Some(slot) = &mut *resident {
             let current =
-                *bound == revision || packet.mappings.iter().all(nvn::MapWitness::current);
-            let holes = packet.holes.iter().all(nvn::MapVacancy::current);
-            if *bound != revision {
+                slot.revision == revision || slot.mappings.iter().all(nvn::MapWitness::current);
+            let holes = slot.packet.holes.iter().all(nvn::MapVacancy::current);
+            if slot.revision != revision {
                 platform::frame_trace::event(
                     "nvn_stage_mapping_revision",
                     format_args!(
-                        "packet={} previous={bound} revision={revision} current={current} holes={holes} owners={}",
-                        Arc::as_ptr(packet) as usize,
-                        packet.mappings.len(),
+                        "packet={} previous={} revision={revision} current={current} holes={holes} owners={}",
+                        Arc::as_ptr(&slot.packet) as usize,
+                        slot.revision,
+                        slot.mappings.len(),
                     ),
                 );
             }
             if current && holes {
-                *bound = revision;
-                return Ok(Arc::clone(packet));
+                slot.revision = revision;
+                return Ok(slot.packet.clone());
             }
         }
         let packet = Arc::new(PacketInputs::from(self).materialize(cache, device, records)?);
-        *resident = Some((revision, Arc::clone(&packet)));
+        let mut mappings: Vec<_> = packet
+            .uses
+            .iter()
+            .flat_map(|usage| usage.range.mapping_witnesses())
+            .chain(
+                packet
+                    .null_checks
+                    .iter()
+                    .flat_map(|check| check.mapping_witnesses()),
+            )
+            .collect();
+        mappings.sort_unstable_by_key(nvn::MapWitness::identity);
+        mappings.dedup_by_key(|witness| witness.identity());
+        *resident = Some(RetainedPacket {
+            revision,
+            packet: packet.clone(),
+            mappings: mappings.into_boxed_slice(),
+        });
         Ok(packet)
     }
 }
@@ -141,7 +166,13 @@ impl PacketInputs<'_> {
             .then(|| self.source.identity());
         let scene_stage = self.source.scene_postprocess_stage().map_err(fault)?;
         let mut fade_operand = None;
-        for (slot, bank) in self.banks.banks.iter().enumerate() {
+        let mut bank_slots = self
+            .bank_plan
+            .map_or((1 << n::CBUF_COUNT) - 1, |plan| plan.slots);
+        while bank_slots != 0 {
+            let slot = bank_slots.trailing_zeros() as usize;
+            bank_slots &= bank_slots - 1;
+            let bank = &self.banks.banks[slot];
             let slice = match bank {
                 Bank::Empty => continue,
                 Bank::Guest(range) if range.address == 0 || range.size == 0 => continue,
@@ -181,12 +212,12 @@ impl PacketInputs<'_> {
                     // Buffer survives queue execution and is patched from the
                     // indirect argument on GPU before each consuming dispatch.
                     let (offset, size) = self.driver_patch.unwrap();
-                    let slice = device.private_data(bytes).map_err(fault)?;
+                    let slice = device.private_data(&bytes.dense()).map_err(fault)?;
                     indirect_driver = Some(slice.slice(offset, size).map_err(fault)?);
                     slice
                 }
                 Bank::Bytes(bytes) => {
-                    if !bytes.is_empty() {
+                    if bytes.len() != 0 {
                         embedded.push((slot, bytes.clone()));
                     }
                     continue;
@@ -234,6 +265,7 @@ impl PacketInputs<'_> {
             embedded,
             windows,
             self.hint_pointers.to_vec(),
+            self.bank_plan,
         );
         let capacity = layout.capacity();
         let async_work = scene_stage.is_none()
@@ -250,13 +282,13 @@ impl PacketInputs<'_> {
                 capacity,
                 self.patch_first_group,
                 async_work.then_some(records).flatten(),
-                move |address| {
-                    let (bytes, state, spans) = layout.pack(address)?;
+                move |address, bytes| {
+                    let (state, spans) = layout.write(address, bytes)?;
                     if let Some(scene) = publish_scene {
                         let _ = scene.set(state);
                     }
                     let _ = publish_spans.set(spans);
-                    Ok(bytes)
+                    Ok(())
                 },
             )
             .map_err(fault)?;
@@ -321,17 +353,6 @@ impl PacketInputs<'_> {
         });
         holes.sort_unstable_by_key(nvn::MapVacancy::identity);
         holes.dedup_by_key(|h| h.identity());
-        let mut mappings: Vec<_> = uses
-            .iter()
-            .flat_map(|usage| usage.range.mapping_witnesses())
-            .chain(
-                null_checks
-                    .iter()
-                    .flat_map(|check| check.mapping_witnesses()),
-            )
-            .collect();
-        mappings.sort_unstable_by_key(nvn::MapWitness::identity);
-        mappings.dedup_by_key(|witness| witness.identity());
         Ok(StagePacket {
             null_checks: null_checks.into(),
             holes,
@@ -346,7 +367,6 @@ impl PacketInputs<'_> {
             indirect_driver,
             indirect_first_group,
             subgroup32: device.caps().subgroup32_stages.contains(stage),
-            mappings: mappings.into_boxed_slice(),
             witnesses: Arc::clone(self.witnesses),
             pointers: self.pointer_witness.clone(),
             scene,

@@ -60,6 +60,9 @@ impl Selections {
             entry.charge.witnesses,
             entry.material.retained_metadata_bytes(),
         );
+        entry
+            .material
+            .inspect_retained(|selected| selected.charged(charge.revision));
         // Preserve shared/page reference counts throughout replacement, so
         // refresh is not misreported as an externally retained eviction.
         self.retained.retain(&charge);

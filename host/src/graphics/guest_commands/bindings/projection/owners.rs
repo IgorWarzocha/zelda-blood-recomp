@@ -98,6 +98,7 @@ impl Word {
 #[derive(Default)]
 pub(super) struct StageOwners {
     words: [Word; 14],
+    written: [u64; 14],
 }
 
 impl StageOwners {
@@ -107,8 +108,14 @@ impl StageOwners {
             let Some(mask) = &patch.registers.patch.writes[stage] else {
                 continue;
             };
-            for (word, bits) in result.words.iter_mut().zip(mask.words()) {
+            for ((word, written), bits) in result
+                .words
+                .iter_mut()
+                .zip(&mut result.written)
+                .zip(mask.words())
+            {
                 word.overlay(*bits, index + 1);
+                *written |= *bits;
             }
         }
         result
@@ -117,6 +124,20 @@ impl StageOwners {
     pub(super) fn owner(&self, slot: Slot) -> Option<usize> {
         let bit = slot.bit();
         self.words[bit / 64].owner(bit % 64).checked_sub(1)
+    }
+
+    pub(super) fn written(
+        &self,
+        incoming: Option<&crate::graphics::guest_commands::bindings::Mask>,
+    ) -> crate::graphics::guest_shaders::BindingWrites {
+        let word = |i: usize| self.written[i] | incoming.map_or(0, |mask| mask.words()[i]);
+        crate::graphics::guest_shaders::BindingWrites {
+            buffers: word(0),
+            image: word(1) as u32,
+            textures: u128::from(word(2)) | u128::from(word(3)) << 64,
+            samplers: u128::from(word(4)) | u128::from(word(5)) << 64,
+            roots: std::array::from_fn(|i| word(6 + i)),
+        }
     }
 }
 

@@ -1,7 +1,22 @@
 //! Read only the original recorded or inherited binding slots consumed by a plan.
 use super::*;
 
+/// Slots not written by either admitted owner have the canonical binding
+/// defaults. Include deferred writes: the projection resolves their words.
+#[derive(Clone, Copy)]
+pub(in crate::graphics) struct BindingWrites {
+    pub buffers: u64,
+    pub image: u32,
+    pub textures: u128,
+    pub samplers: u128,
+    pub roots: [u64; 8],
+}
+
 pub(in crate::graphics) trait BindingRead {
+    fn writes(&self) -> Option<BindingWrites> {
+        None
+    }
+
     fn uniform(&self, slot: usize) -> Result<Range, BootFault>;
     fn storage(&self, slot: usize) -> Result<Range, BootFault>;
     fn texture(&self, slot: usize) -> Result<u64, BootFault>;

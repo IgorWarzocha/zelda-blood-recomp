@@ -17,6 +17,7 @@ pub(in crate::graphics::guest_shaders) struct PacketInputs<'a> {
     pub driver_patch: Option<(u64, u64)>,
     pub patch_first_group: bool,
     pub witnesses: &'a Arc<[DescriptorWitness]>,
+    pub bank_plan: Option<crate::graphics::guest_shaders::banks::program::PacketPlan>,
 }
 
 impl<'a> From<&'a Recipe> for PacketInputs<'a> {
@@ -37,6 +38,7 @@ impl<'a> From<&'a Recipe> for PacketInputs<'a> {
             driver_patch: recipe.driver_patch,
             patch_first_group: recipe.patch_first_group,
             witnesses: &recipe.witnesses,
+            bank_plan: None,
         }
     }
 }

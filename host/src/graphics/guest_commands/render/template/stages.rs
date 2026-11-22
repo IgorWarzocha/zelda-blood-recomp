@@ -13,7 +13,7 @@ pub(super) fn inputs(
     next: Draw,
     operands: &DrawOperands<'_>,
     shaders: &mut guest_shaders::State,
-) -> Vec<Result<Input, BootFault>> {
+) -> [Option<Result<Input, BootFault>>; 4] {
     let mesh = next.topology.is_none();
     let task = (mesh && operands.graphics().geometry_mode() == Some(1))
         .then(|| operands.source(6))
@@ -32,14 +32,14 @@ pub(super) fn inputs(
         0
     };
     let initial = if task.is_some() { 6 } else { 7 };
-    let mut inputs = Vec::with_capacity(4);
+    let mut inputs = std::array::from_fn(|_| None);
     for (output, slot) in [(0, 0), (1, 1), (2, 6), (3, 7)] {
         if (slot == 0 && mesh) || (slot == 6 && task.is_none()) || (slot == 7 && !mesh) {
             continue;
         }
         let Some(source) = operands.source(slot) else {
             if slot == 0 || slot == 7 {
-                inputs.push(Err(fault(("NVN draw missing required shader slot", slot))));
+                inputs[output] = Some(Err(fault(("NVN draw missing required shader slot", slot))));
             }
             continue;
         };
@@ -59,7 +59,7 @@ pub(super) fn inputs(
             },
             _ => Launch::Graphics(driver),
         };
-        inputs.push(Ok(Input {
+        inputs[output] = Some(Ok(Input {
             output,
             slot,
             source,

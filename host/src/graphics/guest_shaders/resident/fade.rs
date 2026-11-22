@@ -13,8 +13,8 @@ pub(super) fn vertex(
     let Bank::Bytes(driver) = &recipe.banks.banks[0] else {
         return None;
     };
-    let base = u64::from_le_bytes(driver.get(0x170..0x178)?.try_into().ok()?);
-    let bound = u32::from_le_bytes(driver.get(0x178..0x17c)?.try_into().ok()?);
+    let base = u64::from(driver.word(0x170)?) | u64::from(driver.word(0x174)?) << 32;
+    let bound = driver.word(0x178)?;
     if base == 0 || bound < 0x78 {
         return None;
     }

@@ -165,6 +165,8 @@ impl Charge {
         charge.cached_bytes = cached_bytes;
         charge.private_bytes = material.private_bytes()
             + key_bytes(key)
+            + size_of::<super::Product>()
+            + 2 * size_of::<usize>()
             + witnesses * size_of::<crate::graphics::guest_memory::DescriptorWitness>()
             + 2 * size_of::<usize>()
             + cached_bytes

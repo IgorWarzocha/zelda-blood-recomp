@@ -24,7 +24,7 @@ impl Original {
         memory: Vec<n::MemorySpan>,
     ) -> Box<Self> {
         let driver = match &banks.banks[0] {
-            Bank::Bytes(bytes) => Some(Arc::clone(bytes)),
+            Bank::Bytes(bytes) => Some(bytes.dense()),
             _ => None,
         };
         Box::new(Self {

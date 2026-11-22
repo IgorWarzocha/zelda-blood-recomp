@@ -8,24 +8,106 @@ pub(in crate::graphics::guest_shaders) enum Shape {
     Guest,
 }
 
+#[derive(Clone, Copy)]
 enum Input {
-    Uniform(usize),
-    Storage(usize),
-    Texture(usize),
-    Sampler(usize),
-    Image(usize),
-    Root(usize, usize),
-    Launch(usize),
-    Literal(u32),
+    Uniform,
+    Storage,
+    Texture,
+    Sampler,
+    Image,
+    Root(usize),
 }
 
-struct Write {
+struct Run {
     at: usize,
     input: Input,
+    count: u8,
+    stride: u8,
 }
+
+impl Run {
+    const fn new(at: usize, input: Input, count: u8, stride: u8) -> Self {
+        Self {
+            at,
+            input,
+            count,
+            stride,
+        }
+    }
+
+    fn write(
+        &self,
+        out: &mut Output,
+        input: &dyn BindingRead,
+        written: Option<BindingWrites>,
+    ) -> Result<(), BootFault> {
+        let active = written.map_or(u128::MAX, |written| match self.input {
+            Input::Uniform => u128::from(written.buffers >> 1),
+            Input::Storage => u128::from(written.buffers >> 19),
+            Input::Texture => written.textures,
+            Input::Sampler => written.samplers,
+            Input::Image => u128::from(written.image),
+            Input::Root(bank) => u128::from(written.roots[bank]),
+        });
+        let mut active = active & (u128::MAX >> (128 - self.count));
+        while active != 0 {
+            let i = active.trailing_zeros() as usize;
+            active &= active - 1;
+            let at = self.at + i * usize::from(self.stride);
+            match self.input {
+                Input::Uniform => out.range(at, input.uniform(i)?)?,
+                Input::Storage => out.range(at, input.storage(i)?)?,
+                Input::Texture => out.long(at, input.texture(i)?),
+                Input::Sampler => out.long(at, input.sampler(i)?),
+                Input::Image => out.long(at, input.image(i)?),
+                Input::Root(bank) => out.word(at, input.root(bank, i)?),
+            }
+        }
+        Ok(())
+    }
+}
+
 struct Bytes {
-    initial: Arc<[u8]>,
-    writes: Box<[Write]>,
+    len: usize,
+    runs: Box<[Run]>,
+    launch: &'static [usize],
+    driver_literal: bool,
+    sparse: bool,
+}
+
+enum Output {
+    Dense(Vec<u8>),
+    Sparse(Vec<(u16, u32)>),
+}
+
+impl Output {
+    fn word(&mut self, at: usize, value: u32) {
+        match self {
+            Self::Dense(bytes) => word(bytes, at, value),
+            Self::Sparse(words) if value != 0 => words.push((at as u16, value)),
+            Self::Sparse(_) => {}
+        }
+    }
+
+    fn long(&mut self, at: usize, value: u64) {
+        self.word(at, value as u32);
+        self.word(at + 4, (value >> 32) as u32);
+    }
+
+    fn range(&mut self, at: usize, value: Range) -> Result<(), BootFault> {
+        let size =
+            u32::try_from(value.size).map_err(|_| fault("NVN binding size exceeds driver ABI"))?;
+        self.long(at, value.address);
+        self.word(at + 8, size);
+        Ok(())
+    }
+
+    fn finish(self, len: usize) -> Payload {
+        match self {
+            Self::Dense(bytes) => Payload::Dense(bytes.into()),
+            Self::Sparse(words) => Payload::Sparse(Arc::new(Patch::new(len, words))),
+        }
+    }
 }
 enum Operation {
     Bytes(Bytes),
@@ -33,10 +115,52 @@ enum Operation {
     Guest(usize),
 }
 
+#[derive(Default)]
+pub(in crate::graphics::guest_shaders) struct SparseWrites {
+    pub banks: u64,
+    pub dense_bytes: u64,
+    pub words: u64,
+}
+
 pub(in crate::graphics::guest_shaders) struct Program {
     operations: Box<[(usize, Operation)]>,
     pub shapes: [Shape; n::CBUF_COUNT],
     compute: bool,
+    packet: PacketPlan,
+}
+
+/// Byte offsets of all inline banks, independent of the current values and
+/// mappings. Indexed direct draws never replace an inline bank with scratch.
+#[derive(Clone, Copy)]
+pub(in crate::graphics::guest_shaders) struct PacketPlan {
+    pub slots: u32,
+    pub inline_at: [u16; n::CBUF_COUNT],
+    pub inline_end: usize,
+}
+
+impl PacketPlan {
+    fn new(operations: &[(usize, Operation)]) -> Self {
+        let mut plan = Self {
+            slots: 0,
+            inline_at: [0; n::CBUF_COUNT],
+            inline_end: n::ROOT_WORDS * 4,
+        };
+        for &(slot, _) in operations {
+            plan.slots |= 1 << slot;
+        }
+        // Resident packets visit banks in bank ordinal order, regardless of
+        // the source encounter order used for ordered binding errors.
+        for slot in 0..n::CBUF_COUNT {
+            if let Some((_, Operation::Bytes(bytes))) =
+                operations.iter().find(|(bank, _)| *bank == slot)
+            {
+                let at = plan.inline_end.next_multiple_of(16);
+                plan.inline_at[slot] = u16::try_from(at).expect("bounded NVN constant bank layout");
+                plan.inline_end = at + bytes.len;
+            }
+        }
+        plan
+    }
 }
 
 impl Program {
@@ -64,32 +188,42 @@ impl Program {
                 2 if info.stage != n::Stage::Compute => Operation::Bytes(handles()),
                 2 => continue,
                 17 if info.stage != n::Stage::Geometry => Operation::Bytes(Bytes {
-                    initial: vec![0; 256].into(),
-                    writes: (0..64)
-                        .map(|i| Write {
-                            at: i * 4,
-                            input: Input::Root(0, i),
-                        })
-                        .collect(),
+                    len: 256,
+                    runs: Box::new([Run::new(0, Input::Root(0), 64, 4)]),
+                    launch: &[],
+                    driver_literal: false,
+                    sparse: true,
                 }),
                 i => Operation::Guest(i - 3),
             };
             shapes[slot] = match &operation {
-                Operation::Bytes(bytes) => Shape::Immutable(bytes.initial.len()),
+                Operation::Bytes(bytes) => Shape::Immutable(bytes.len),
                 Operation::Source { len, .. } => Shape::Immutable(*len),
                 Operation::Guest(_) => Shape::Guest,
             };
             operations.push((slot, operation));
         }
         Ok(Self {
+            packet: PacketPlan::new(&operations),
             operations: operations.into_boxed_slice(),
             shapes,
             compute: info.stage == n::Stage::Compute,
         })
     }
 
-    pub fn capture(&self, input: &dyn BindingRead, launch: Launch) -> Result<Banks, BootFault> {
+    pub fn packet_plan(&self) -> PacketPlan {
+        self.packet
+    }
+
+    pub fn capture(
+        &self,
+        input: &dyn BindingRead,
+        launch: Launch,
+        sparse: bool,
+    ) -> Result<(Banks, SparseWrites), BootFault> {
         let mut banks = std::array::from_fn(|_| Bank::Empty);
+        let written = input.writes();
+        let mut sparse_writes = SparseWrites::default();
         for (slot, operation) in &self.operations {
             banks[*slot] = match operation {
                 Operation::Guest(i) => Bank::Guest(input.uniform(*i)?),
@@ -103,24 +237,30 @@ impl Program {
                     } else {
                         [0; 6]
                     };
-                    let mut out = bytes.initial.to_vec();
-                    for Write { at, input: read } in &bytes.writes {
-                        match *read {
-                            Input::Uniform(i) => range(&mut out, *at, input.uniform(i)?)?,
-                            Input::Storage(i) => range(&mut out, *at, input.storage(i)?)?,
-                            Input::Texture(i) => long(&mut out, *at, input.texture(i)?),
-                            Input::Sampler(i) => long(&mut out, *at, input.sampler(i)?),
-                            Input::Image(i) => long(&mut out, *at, input.image(i)?),
-                            Input::Root(bank, i) => word(&mut out, *at, input.root(bank, i)?),
-                            Input::Launch(i) => word(&mut out, *at, launch[i]),
-                            Input::Literal(value) => word(&mut out, *at, value),
-                        }
+                    let mut out = if sparse && bytes.sparse && written.is_some() {
+                        Output::Sparse(Vec::new())
+                    } else {
+                        Output::Dense(vec![0; bytes.len])
+                    };
+                    for run in &bytes.runs {
+                        run.write(&mut out, input, if bytes.sparse { written } else { None })?;
                     }
-                    Bank::Bytes(out.into())
+                    if bytes.driver_literal {
+                        out.word(0x610, 2047f32.to_bits());
+                    }
+                    for (&at, value) in bytes.launch.iter().zip(launch) {
+                        out.word(at, value);
+                    }
+                    if let Output::Sparse(words) = &out {
+                        sparse_writes.banks += 1;
+                        sparse_writes.dense_bytes += bytes.len as u64;
+                        sparse_writes.words += words.len() as u64;
+                    }
+                    Bank::Bytes(out.finish(bytes.len))
                 }
             };
         }
-        Ok(Banks { banks })
+        Ok((Banks { banks }, sparse_writes))
     }
 
     fn launch_words(&self, launch: Launch) -> Result<[u32; 6], BootFault> {
@@ -149,11 +289,7 @@ impl Program {
                 .operations
                 .iter()
                 .map(|(_, operation)| match operation {
-                    Operation::Bytes(bytes) => {
-                        bytes.initial.len()
-                            + 2 * std::mem::size_of::<usize>()
-                            + std::mem::size_of_val(bytes.writes.as_ref())
-                    }
+                    Operation::Bytes(bytes) => std::mem::size_of_val(bytes.runs.as_ref()),
                     _ => 0,
                 })
                 .sum::<usize>()
@@ -161,111 +297,69 @@ impl Program {
 }
 
 fn driver(info: n::ProgramInfo) -> Result<Bytes, BootFault> {
-    let mut writes = Vec::new();
     if info.stage == n::Stage::Compute {
         let layout = info.driver;
-        for i in 0..3 {
-            writes.push(Write {
-                at: 4 + i * 4,
-                input: Input::Launch(i),
-            });
-        }
+        let mut runs = Vec::new();
         let mut at = 16;
         for (bank, count) in layout.roots.into_iter().enumerate() {
-            for i in 0..usize::from(count) {
-                writes.push(Write {
-                    at,
-                    input: Input::Root(bank, i),
-                });
-                at += 4;
+            if count != 0 {
+                runs.push(Run::new(at, Input::Root(bank), count, 4));
             }
+            at += usize::from(count) * 4;
             at = at.div_ceil(16) * 16;
         }
-        for i in 0..usize::from(layout.uniform_buffers) {
-            writes.push(Write {
-                at,
-                input: Input::Uniform(i),
-            });
-            at += 16;
-        }
-        for i in 0..usize::from(layout.storage_buffers) {
-            writes.push(Write {
-                at,
-                input: Input::Storage(i),
-            });
-            at += 16;
-        }
-        for i in 0..usize::from(layout.textures) {
-            writes.push(Write {
-                at,
-                input: Input::Texture(i),
-            });
-            at += 8;
-        }
-        for i in 0..usize::from(layout.images) {
-            writes.push(Write {
-                at,
-                input: Input::Image(i),
-            });
-            at += 8;
+        for (read, count, stride) in [
+            (Input::Uniform, layout.uniform_buffers, 16),
+            (Input::Storage, layout.storage_buffers, 16),
+            (Input::Texture, layout.textures, 8),
+            (Input::Image, layout.images, 8),
+        ] {
+            if count != 0 {
+                runs.push(Run::new(at, read, count, stride));
+            }
+            at += usize::from(count) * usize::from(stride);
         }
         return Ok(Bytes {
-            initial: vec![0; 0x800].into(),
-            writes: writes.into_boxed_slice(),
+            len: 0x800,
+            runs: runs.into_boxed_slice(),
+            launch: &[4, 8, 12],
+            driver_literal: false,
+            sparse: true,
         });
     }
     let n::DriverKind::Graphics { storage_byte } = info.driver.kind else {
         return Err(fault("invalid NVN graphics driver layout"));
     };
-    for i in 0..16 {
-        writes.push(Write {
-            at: 0x210 + i * 16,
-            input: Input::Uniform(i),
-        });
-    }
-    for i in 0..16 {
-        writes.push(Write {
-            at: storage_byte as usize + i * 16,
-            input: Input::Storage(i),
-        });
-    }
-    writes.push(Write {
-        at: 0x610,
-        input: Input::Literal(2047f32.to_bits()),
-    });
-    for (i, at) in [0x644, 0x648, 0x8e0, 0x8e4, 0x8e8, 0x8f0]
-        .into_iter()
-        .enumerate()
-    {
-        writes.push(Write {
-            at,
-            input: Input::Launch(i),
-        });
-    }
-    let initial = vec![0; 0x1000];
+    let storage = storage_byte as usize;
     Ok(Bytes {
-        initial: initial.into(),
-        writes: writes.into_boxed_slice(),
+        len: 0x1000,
+        runs: Box::new([
+            Run::new(0x210, Input::Uniform, 16, 16),
+            Run::new(storage, Input::Storage, 16, 16),
+        ]),
+        launch: &[0x644, 0x648, 0x8e0, 0x8e4, 0x8e8, 0x8f0],
+        driver_literal: true,
+        // A sparse patch cannot elide a zero that overwrites another bank
+        // word. Keep the original dense write order for unusual layouts.
+        sparse: storage.is_multiple_of(4)
+            && storage + 256 <= 0x1000
+            && (storage + 256 <= 0x210 || storage >= 0x310)
+            && [0x610, 0x644, 0x648, 0x8e0, 0x8e4, 0x8e8, 0x8f0]
+                .into_iter()
+                .all(|at| at < storage || at >= storage + 256),
     })
 }
 
 fn handles() -> Bytes {
-    let writes = (0..32)
-        .map(|i| Write {
-            at: 0x20 + i * 8,
-            input: Input::Texture(i),
-        })
-        .chain((0..9).map(|i| Write {
-            at: 0x120 + i * 8,
-            input: Input::Image(i),
-        }))
-        .chain((0..128).map(|i| Write {
-            at: 0x168 + i * 8,
-            input: Input::Sampler(i),
-        }))
-        .collect();
     Bytes {
-        initial: vec![0; 0x568].into(),
-        writes,
+        len: 0x568,
+        runs: Box::new([
+            Run::new(0x20, Input::Texture, 32, 8),
+            Run::new(0x120, Input::Image, 9, 8),
+            Run::new(0x168, Input::Sampler, 128, 8),
+        ]),
+        launch: &[],
+        driver_literal: false,
+        sparse: true,
     }
 }

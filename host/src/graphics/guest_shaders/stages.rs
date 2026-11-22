@@ -19,7 +19,9 @@ mod scalars;
 mod selection;
 mod template;
 mod totals;
-pub(in crate::graphics) use template::{StageInvocation, StageInvocationRequest, StageTemplate};
+pub(in crate::graphics) use template::{
+    StageInvocation, StageInvocationRequest, StageSite, StageTemplate,
+};
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub(crate) struct RootWords {
@@ -43,7 +45,7 @@ pub(super) struct Recipe {
     pub words: RootWords,
     pub driver_patch: Option<(u64, u64)>,
     pub patch_first_group: bool,
-    pub resident: std::sync::Mutex<Option<(u64, Arc<StagePacket>)>>,
+    pub resident: std::sync::Mutex<Option<resident::RetainedPacket>>,
     pub witnesses: Arc<[DescriptorWitness]>,
 }
 
@@ -200,8 +202,8 @@ impl Cache {
             device.caps(),
             None,
         )?;
-        let cache_key = selected.cache_key;
-        let material = selected.material;
+        let cache_key = selected.cache_key.clone();
+        let material = selected.material.clone();
         let (artifact, link) =
             material.executable(compilation, input.source, input.graphics, device.caps())?;
         let pointer_witness = roots::indexed::append(
@@ -237,7 +239,7 @@ impl Cache {
                 }
             ),
             resident: Default::default(),
-            witnesses: selected.witnesses,
+            witnesses: selected.witnesses.clone(),
         });
         let captured = Captured::new(recipe.clone(), Some(cache_key));
         let witnesses = recipe.witnesses.clone();

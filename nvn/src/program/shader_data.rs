@@ -47,14 +47,13 @@ pub(crate) fn ready(inputs: &[Arc<Receipt>]) -> Result<bool, Error> {
     Ok(true)
 }
 
-type Producer = Box<dyn FnOnce(u64) -> Result<Vec<u8>, Error> + Send>;
+type Producer = Box<dyn FnOnce(u64, &mut [u8]) -> Result<(), Error> + Send>;
 
 pub(crate) fn initialize(
     span: &Span,
-    produce: impl FnOnce(u64) -> Result<Vec<u8>, Error>,
+    produce: impl FnOnce(u64, &mut [u8]) -> Result<(), Error>,
 ) -> Result<(), Error> {
-    let bytes = produce(span.buffer.address + span.offset)?;
-    Mapped::initialize(span, &bytes)
+    Mapped::initialize_zeroed(span, produce)
 }
 
 pub(super) struct Job {
@@ -67,7 +66,7 @@ pub(super) struct Job {
 impl Job {
     pub fn new(
         span: Span,
-        produce: impl FnOnce(u64) -> Result<Vec<u8>, Error> + Send + 'static,
+        produce: impl FnOnce(u64, &mut [u8]) -> Result<(), Error> + Send + 'static,
         credits: Arc<AtomicUsize>,
     ) -> (Self, Arc<Receipt>) {
         let receipt = Arc::<Receipt>::default();

@@ -170,6 +170,23 @@ impl UploadWitness {
 }
 
 impl Mapped {
+    pub(crate) fn initialize_zeroed(
+        span: &Span,
+        write: impl FnOnce(u64, &mut [u8]) -> Result<(), Error>,
+    ) -> Result<(), Error> {
+        let mapped = span.buffer.arena.get().unwrap();
+        let _generation = mapped.epoch.read().unwrap();
+        // A live reservation pins this page, covers a disjoint interval and
+        // is not made available to a reader until this producer completes.
+        let len = span.len as usize;
+        let bytes = unsafe {
+            let dst = mapped.pointer.as_ptr().add(span.offset as usize);
+            dst.write_bytes(0, len);
+            std::slice::from_raw_parts_mut(dst, len)
+        };
+        write(span.buffer.address + span.offset, bytes)
+    }
+
     pub(crate) fn immutable_word(span: &Span, offset: u64) -> Option<u32> {
         let mapped = span.buffer.arena.get()?;
         let _generation = mapped.epoch.try_read().ok()?;

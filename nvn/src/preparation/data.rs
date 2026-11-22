@@ -27,7 +27,7 @@ impl Preparation {
         len: usize,
         writable: bool,
         pool: Option<&crate::RecordingPool>,
-        produce: impl FnOnce(u64) -> Result<Vec<u8>, Error> + Send + 'static,
+        produce: impl FnOnce(u64, &mut [u8]) -> Result<(), Error> + Send + 'static,
     ) -> Result<PhysicalSlice, Error> {
         let span = self.0.shader_data.reserve(self.context(), len)?;
         let prepared = if let Some(pool) = pool {
