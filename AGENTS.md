@@ -38,8 +38,13 @@ correctness and benchmark wins are not game acceptance.
   for a named recompilation requirement or hardware/API/driver constraint, preserving
   guest semantics. Missing implementation and reference precedent are not constraints.
   Keep comments for non-obvious hazards, invariants and compatibility boundaries.
-- Target current APIs, toolchains and native hardware capabilities. Challenge
-  software emulation and CPU fallbacks rather than inheriting a reference emulator's
+- Prioritise research into the actual GPU and driver capabilities. Compare
+  physical support, the logical device's enabled feature receipt and operations
+  reached by the real workload. Use current vendor and API primary sources to
+  replace host work with native hardware paths. Record concrete eligibility
+  declines at the native consumer; an advertised feature does not establish
+  execution or a speedup. Target current APIs and toolchains. Challenge software
+  emulation and CPU fallbacks rather than inheriting a reference emulator's
   historical ceiling. Trace the relevant working C or upstream boundary briefly,
   then implement and run; avoid exhaustive audits and isolated address patches.
 - Treat low graphics or memory clocks and power as signals to trace useful work
