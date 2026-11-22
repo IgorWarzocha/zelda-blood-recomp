@@ -103,6 +103,10 @@ impl Probe {
             && (!self.draw_detail || self.remaining <= self.draw_detail_at))
             .then(|| {
                 let eligible = lists.iter().enumerate().filter_map(|(slot, p)| {
+                    let encoding = p.0.encoding().ok()?;
+                    if encoding.command_count() != 1 || encoding.generated_use().is_some() {
+                        return None;
+                    }
                     detail::score(
                         &p.0,
                         self.indirect_detail,
@@ -128,6 +132,15 @@ impl Probe {
                 (slot, self.query_detail || self.draw_detail)
             });
         self.detailed_remaining -= usize::from(detail_slot.is_some());
+        let command_counts = lists
+            .iter()
+            .map(|program| {
+                program
+                    .0
+                    .encoding()
+                    .map(|encoding| encoding.command_count())
+            })
+            .collect::<Result<Vec<_>, _>>()?;
         let stamps = self.cache.acquire(ctx, capacity)?;
         let planes = if self.phased && generation == 1 {
             self.planes.sample(next_batch, lists)
@@ -145,6 +158,7 @@ impl Probe {
         Ok(Some(Sample::new(
             stamps,
             lists,
+            command_counts,
             generation,
             detail_slot,
             planes,
@@ -195,6 +209,7 @@ impl Drop for Probe {
 pub(crate) struct Sample {
     stamps: Stamps,
     labels: Vec<String>,
+    command_counts: Vec<usize>,
     detail: Option<Detail>,
     planes: Vec<String>,
     launches: Vec<String>,
@@ -206,6 +221,7 @@ impl Sample {
     fn new(
         stamps: Stamps,
         lists: &[Program],
+        command_counts: Vec<usize>,
         generation: u64,
         detail_slot: Option<(usize, bool)>,
         planes: Vec<String>,
@@ -225,6 +241,7 @@ impl Sample {
         Self {
             stamps,
             labels,
+            command_counts,
             detail,
             planes,
             launches,
@@ -235,17 +252,30 @@ impl Sample {
 
     pub(crate) fn interleave(&self, buffers: &mut Vec<vk::CommandBufferSubmitInfo<'static>>) {
         let originals = std::mem::take(buffers);
-        debug_assert_eq!(originals.len(), self.labels.len());
-        buffers.reserve(originals.len() * 2 + 1);
-        for (slot, (mut info, &mark)) in originals.into_iter().zip(&self.stamps.marks).enumerate() {
-            if let Some(detail) = &self.detail
-                && detail.slot == slot
-            {
-                info.command_buffer = detail.cmd;
-            }
+        debug_assert_eq!(originals.len(), self.command_counts.iter().sum::<usize>());
+        buffers.reserve(originals.len() + self.labels.len() + 1);
+        let mut originals = originals.into_iter();
+        for (slot, (&count, &mark)) in self
+            .command_counts
+            .iter()
+            .zip(&self.stamps.marks)
+            .enumerate()
+        {
+            debug_assert_ne!(count, 0);
             buffers.push(vk::CommandBufferSubmitInfo::default().command_buffer(mark));
-            buffers.push(info);
+            // An endpoint brackets the complete original programme. Interior
+            // generated and semantic commands keep their accepted order.
+            for mut info in originals.by_ref().take(count) {
+                if count == 1
+                    && let Some(detail) = &self.detail
+                    && detail.slot == slot
+                {
+                    info.command_buffer = detail.cmd;
+                }
+                buffers.push(info);
+            }
         }
+        debug_assert!(originals.next().is_none());
         buffers.push(
             vk::CommandBufferSubmitInfo::default()
                 .command_buffer(self.stamps.marks[self.labels.len()]),

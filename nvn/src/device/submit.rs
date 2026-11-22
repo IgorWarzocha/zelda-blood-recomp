@@ -24,10 +24,12 @@ impl Device {
             }
             let encoding = p.0.encoding()?;
             if let Some(prior) = encoding.generated_use() {
-                if !exclusive.insert(encoding.cmd) {
-                    return Err(Error::Invalid(
-                        "duplicate generated command buffer in submission",
-                    ));
+                for command in encoding.generated_commands() {
+                    if !exclusive.insert(command) {
+                        return Err(Error::Invalid(
+                            "duplicate generated command buffer in submission",
+                        ));
+                    }
                 }
                 if prior != 0 {
                     let progress = match completed {
@@ -67,12 +69,17 @@ impl Device {
         let samples = self
             .samples
             .prepare(self, init.iter().chain(ordered.iter()))?;
-        let mut buffers = Vec::with_capacity(
-            samples.programs.len() + usize::from(shaders) + usize::from(timestamps),
-        );
-        buffers.extend(samples.programs.iter().map(|p| {
-            vk::CommandBufferSubmitInfo::default().command_buffer(p.0.encoding().unwrap().cmd)
-        }));
+        let mut buffers = Vec::with_capacity(samples.programs.len());
+        for program in &samples.programs {
+            buffers.extend(
+                program
+                    .0
+                    .encoding()?
+                    .commands()
+                    .map(|command| vk::CommandBufferSubmitInfo::default().command_buffer(command)),
+            );
+        }
+        let program_commands = buffers.len();
         let probe = if self.probe.generation.is_some() {
             self.probe.begin(
                 &self.ctx,
@@ -85,6 +92,7 @@ impl Device {
         if let Some(sample) = &probe {
             sample.interleave(&mut buffers);
         }
+        let probe_commands = buffers.len() - program_commands;
         if scene {
             for program in lists {
                 program.0.encoding()?.claim_scene()?;
@@ -112,6 +120,15 @@ impl Device {
                     return Err(error);
                 }
             };
+        platform::frame_trace::event(
+            "nvn_command_chain_submit",
+            format_args!(
+                "batch={} original_programs={} issued_programs={programs} program_commands={program_commands} generated_commands={} probe_commands={probe_commands}",
+                receipt.value,
+                lists.len(),
+                exclusive.len(),
+            ),
+        );
         if let Some(sample) = probe {
             self.probe.retain(receipt.value, sample);
         }
