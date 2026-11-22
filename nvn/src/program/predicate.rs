@@ -45,6 +45,8 @@ pub(super) fn selected(
             Ok(Op::Launch(bound))
         })
         .collect::<Result<Vec<_>, _>>()?;
+    // Every late launch is covered by the exact position check above.
+    // Other launches already own their checked binding from construction.
     if launches.is_empty() {
         return Ok(crate::PredicateDraw(program.clone()));
     }
@@ -100,7 +102,10 @@ fn shape(program: &Program, device: &Device) -> Result<(), &'static str> {
             // unconditional load-op clear. Launch::encode gates the actual
             // graphics invocation, including its shader storage writes.
             Op::Clear(_) => {}
-            Op::Launch(launch) if launch.draw().is_some() => {}
+            Op::Launch(launch) if launch.draw().is_some() => {
+                // Non-late launches own a checked native binding. The caller
+                // qualifies each late launch's original or selected material.
+            }
             other => return Err(unsupported(other)),
         }
     }
