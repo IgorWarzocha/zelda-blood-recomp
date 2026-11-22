@@ -56,7 +56,7 @@
       "resource_at_most_1MiB": 4194304,
       "larger_resource": 16777216
     },
-    "page_limit": "Reduced on small actual heaps; new local blocks preserve the current device-budget desktop reserve.",
+    "page_limit": "Reduced on small actual heaps and shrunk through bounded size classes when reported remaining local budget is smaller. Existing regions remain reusable at any occupancy. The existing explicit preflight guard and driver allocation failure retain their original authority.",
     "idle_cache_cap_bytes": 33554432,
     "mapping": "One persistent coherent map per original block; all buffer pointers include their bind offset. Noncoherent host access is rejected.",
     "lifetime": "Region return belongs to original Buffer/Image destruction; command, observer and view ownership remains unchanged. Blocks retain independent RetainedDevice leases, avoiding Context cycles.",

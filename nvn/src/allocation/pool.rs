@@ -13,7 +13,7 @@ use std::{
 pub(super) struct Key {
     index: u32,
     optimal: bool,
-    page_bytes: u64,
+    class_bytes: u64,
 }
 
 struct Page {
@@ -110,11 +110,11 @@ impl Allocator {
         };
         // Small heaps reduce page size; large individual resources and driver
         // preferred/required allocations retain their exact dedicated backing.
-        let page_bytes = target.min((heap.size / 256).max(64 << 10)).min(heap.size);
+        let mut page_bytes = target.min((heap.size / 256).max(64 << 10)).min(heap.size);
         let key = Key {
             index,
             optimal: !request.buffer_address(),
-            page_bytes,
+            class_bytes: page_bytes,
         };
         let pooled = !request.dedicated && r.size <= page_bytes / 4 && r.alignment <= page_bytes;
         if pooled {
@@ -142,13 +142,31 @@ impl Allocator {
                     true,
                 ));
             }
-            let fits = !heap.flags.contains(vk::MemoryHeapFlags::DEVICE_LOCAL)
-                || ctx
-                    .renderer
-                    .device_memory_budget()
-                    .is_none_or(|[used, budget]| {
-                        used.saturating_add(page_bytes) < budget.saturating_sub(budget / 5)
-                    });
+            // Occupancy alone does not revoke useful pooling. Only a new
+            // reservation consumes budget; existing physical regions above are
+            // reusable at any occupancy. Shrink a new block under real pressure.
+            let available = if heap.flags.contains(vk::MemoryHeapFlags::DEVICE_LOCAL) {
+                let remaining = || {
+                    ctx.renderer
+                        .device_memory_budget()
+                        .map(|[used, budget]| budget.saturating_sub(used))
+                };
+                let mut available = remaining();
+                if available.is_some_and(|bytes| bytes < page_bytes) {
+                    self.trim_idle();
+                    available = remaining();
+                    let minimum = r.size.saturating_mul(4).max(r.alignment).max(64 << 10);
+                    while available.is_some_and(|bytes| bytes < page_bytes)
+                        && page_bytes / 2 >= minimum
+                    {
+                        page_bytes /= 2;
+                    }
+                }
+                available
+            } else {
+                None
+            };
+            let fits = available.is_none_or(|bytes| page_bytes <= bytes);
             if fits {
                 match Block::new(
                     ctx,
