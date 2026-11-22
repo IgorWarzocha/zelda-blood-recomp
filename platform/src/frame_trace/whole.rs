@@ -149,6 +149,8 @@ pub(super) fn event(kind: &str) -> bool {
             | "nvn_ordered_batch"
             | "nvn_ordered_material"
             | "nvn_stage_preparation"
+            | "nvn_material_retention"
+            | "nvn_descriptor_residency"
             | "nvn_scalar_preparation"
             | "nvn_recording_owners"
             | "nvn_execution_plan"

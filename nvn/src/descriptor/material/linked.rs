@@ -3,6 +3,7 @@
 //! hits after bounded retained ownership is evicted.
 use super::*;
 use std::{
+    collections::VecDeque,
     mem::{size_of, size_of_val},
     sync::{
         Weak,
@@ -10,8 +11,8 @@ use std::{
     },
 };
 
-const LOCAL_BYTES: usize = 4 * 1024 * 1024;
-const TOTAL_BYTES: usize = 128 * 1024 * 1024;
+const LOCAL_BYTES: usize = 16 * 1024 * 1024;
+const TOTAL_BYTES: usize = 256 * 1024 * 1024;
 static RETAINED_BYTES: AtomicUsize = AtomicUsize::new(0);
 static RETENTIONS: AtomicU64 = AtomicU64::new(0);
 
@@ -29,22 +30,23 @@ impl Drop for Retained {
 struct Entry {
     material: Weak<Material>,
     retained: Option<Retained>,
-    touched: u64,
+    referenced: bool,
+    queued: bool,
 }
 
 #[derive(Default)]
 pub(super) struct Selections {
-    entries: HashMap<Vec<usize>, Entry>,
+    entries: HashMap<Arc<[usize]>, Entry>,
+    order: VecDeque<Arc<[usize]>>,
     bytes: usize,
-    epoch: u64,
+    next_cleanup: usize,
 }
 
 impl Selections {
     pub(super) fn get(&mut self, key: &[usize]) -> Option<Arc<Material>> {
         let entry = self.entries.get_mut(key)?;
         let material = entry.material.upgrade()?;
-        self.epoch = self.epoch.wrapping_add(1);
-        entry.touched = self.epoch;
+        entry.referenced = true;
         if entry.retained.is_none() {
             self.keep(key, &material);
         }
@@ -52,24 +54,34 @@ impl Selections {
     }
 
     pub(super) fn insert(&mut self, key: Vec<usize>, material: &Arc<Material>) {
-        if self.entries.len() >= 32 {
+        if self.entries.len() >= self.next_cleanup.max(32) {
             self.entries
                 .retain(|_, entry| entry.material.strong_count() != 0);
+            self.order
+                .retain(|key| self.entries.get(key).is_some_and(|entry| entry.queued));
+            self.next_cleanup = self.entries.len().saturating_mul(2).max(32);
         }
-        self.epoch = self.epoch.wrapping_add(1);
-        self.entries.insert(
-            key.clone(),
-            Entry {
-                material: Arc::downgrade(material),
-                retained: None,
-                touched: self.epoch,
-            },
-        );
+        let key: Arc<[usize]> = key.into();
+        let entry = self.entries.entry(key.clone()).or_insert_with(|| Entry {
+            material: Weak::new(),
+            retained: None,
+            referenced: false,
+            queued: false,
+        });
+        if let Some(old) = entry.retained.take() {
+            self.bytes -= old.bytes;
+        }
+        entry.material = Arc::downgrade(material);
+        entry.referenced = true;
         self.keep(&key, material);
     }
 
     fn keep(&mut self, key: &[usize], material: &Arc<Material>) {
-        let bytes = charge(material) + size_of_val(key) + size_of::<Entry>();
+        let bytes = charge(material)
+            + size_of_val(key)
+            + 2 * size_of::<usize>()
+            + size_of::<Entry>()
+            + 2 * size_of::<Arc<[usize]>>();
         if bytes > LOCAL_BYTES {
             return;
         }
@@ -91,10 +103,17 @@ impl Selections {
             }
         }
         self.bytes += bytes;
-        self.entries.get_mut(key).unwrap().retained = Some(Retained {
+        let retained_key = self.entries.get_key_value(key).unwrap().0.clone();
+        let entry = self.entries.get_mut(key).unwrap();
+        entry.retained = Some(Retained {
             _material: material.clone(),
             bytes,
         });
+        entry.referenced = true;
+        if !entry.queued {
+            entry.queued = true;
+            self.order.push_back(retained_key);
+        }
         let count = RETENTIONS.fetch_add(1, Ordering::Relaxed) + 1;
         if count.is_power_of_two() {
             eprintln!(
@@ -106,17 +125,27 @@ impl Selections {
     }
 
     fn evict(&mut self) -> bool {
-        let Some(entry) = self
-            .entries
-            .values_mut()
-            .filter(|entry| entry.retained.is_some())
-            .min_by_key(|entry| entry.touched)
-        else {
-            return false;
-        };
-        let retained = entry.retained.take().unwrap();
-        self.bytes -= retained.bytes;
-        true
+        // Second chance uses original shared keys. Each pressure decision is
+        // amortised over admissions/hits instead of scanning all live products
+        // to rediscover the oldest one for every eviction.
+        while let Some(key) = self.order.pop_front() {
+            let Some(entry) = self.entries.get_mut(&key) else {
+                continue;
+            };
+            let Some(retained) = &entry.retained else {
+                entry.queued = false;
+                continue;
+            };
+            if std::mem::take(&mut entry.referenced) {
+                self.order.push_back(key);
+                continue;
+            }
+            self.bytes -= retained.bytes;
+            entry.retained = None;
+            entry.queued = false;
+            return true;
+        }
+        false
     }
 }
 
@@ -147,11 +176,12 @@ impl Selections {
         let bytes = self
             .entries
             .keys()
-            .map(|key| key.capacity() * size_of::<usize>())
+            .map(|key| size_of_val(key.as_ref()) + 2 * size_of::<usize>())
             .sum();
         (
             bytes,
-            self.entries.capacity() * size_of::<(Vec<usize>, Entry)>(),
+            self.entries.capacity() * size_of::<(Arc<[usize]>, Entry)>()
+                + self.order.capacity() * size_of::<Arc<[usize]>>(),
         )
     }
 

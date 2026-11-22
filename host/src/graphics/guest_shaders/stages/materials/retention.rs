@@ -14,8 +14,8 @@ use std::{
 
 // Optional metadata ownership spans the measured multi-frame key reuse window.
 // Physical backing remains independently bounded; neither limit grants reuse.
-pub(super) const METADATA_BYTES: usize = 256 * 1024 * 1024;
-pub(super) const STORAGE_BYTES: u64 = 64 * 1024 * 1024;
+pub(super) const METADATA_BYTES: usize = 512 * 1024 * 1024;
+pub(super) const STORAGE_BYTES: u64 = 256 * 1024 * 1024;
 
 enum SharedOwner {
     Catalogue(Weak<CatalogueRows<CheckedView>>),

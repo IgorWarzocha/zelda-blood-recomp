@@ -1,9 +1,12 @@
 //! Capture in guest order, admit independent jobs, and record the ready prefix.
+mod draw;
 use super::*;
+use crate::graphics::guest_commands::predicate::Condition;
+use draw::{Captured, Conditional};
 use std::collections::VecDeque;
 
-const WINDOW: usize = 32;
-const ENTRIES: usize = 128;
+const WINDOW: usize = 128;
+const ENTRIES: usize = 512;
 
 #[derive(Default)]
 pub(super) struct Window {
@@ -20,6 +23,8 @@ struct Counts {
     capacity_waits: usize,
     cut_waits: usize,
     peak_inflight: usize,
+    conditionals: usize,
+    conditional_failures: usize,
 }
 
 #[derive(Clone, Copy)]
@@ -30,11 +35,8 @@ enum Readiness {
 }
 
 enum Entry {
-    Draw {
-        invocation: render::DrawInvocation,
-        stages: [bool; 4],
-        packets: guest_shaders::StagePackets,
-    },
+    Draw(Captured),
+    Conditional(Conditional),
     Samples {
         samples: nvn::Samples,
         destination: Option<nvn::PhysicalSlice>,
@@ -57,39 +59,39 @@ impl Window {
         output: &mut Output<'_>,
         cursor: &mut Cursor,
     ) -> Result<(), BootFault> {
-        native.requirements.contextual();
-        native.requirements.modes(owner.modes)?;
-        if let Some(mut invocation) = owner.render.capture_template(
-            site,
-            draw,
-            operands,
-            owner.shaders,
-            owner.resources,
-            owner.device,
-            owner.recording_pool,
-        )? {
-            let stages = invocation.stages.each_ref().map(Option::is_some);
-            let inputs = invocation
-                .stages
-                .iter_mut()
-                .filter_map(Option::take)
-                .collect();
-            let packets = owner.shaders.stream_invocations(
-                owner.device,
-                owner.resources,
-                inputs,
-                owner.recording_pool,
-            )?;
-            self.entries.push_back(Entry::Draw {
-                invocation,
-                stages,
-                packets,
-            });
-            self.draws += 1;
-            self.counts.admitted += 1;
-            self.counts.peak_inflight = self.counts.peak_inflight.max(self.draws);
+        if let Some(draw) = Captured::capture(site, draw, operands, owner, native)? {
+            self.admitted();
+            self.entries.push_back(Entry::Draw(draw));
         }
         self.progress(owner, native, pending, output, cursor)
+    }
+
+    pub(super) fn conditional(
+        &mut self,
+        site: &render::DrawTemplate,
+        draw: Draw,
+        operands: &LaunchOperands<'_>,
+        test: Condition,
+        reference: bool,
+        owner: &mut Realize<'_>,
+        native: &mut Native,
+        pending: &mut Option<nvn::Recording>,
+        output: &mut Output<'_>,
+        cursor: &mut Cursor,
+    ) -> Result<(), BootFault> {
+        let body = Conditional::capture(site, draw, operands, test, reference, owner);
+        if body.has_draw() {
+            self.admitted();
+        }
+        self.counts.conditionals += 1;
+        self.entries.push_back(Entry::Conditional(body));
+        self.progress(owner, native, pending, output, cursor)
+    }
+
+    fn admitted(&mut self) {
+        self.draws += 1;
+        self.counts.admitted += 1;
+        self.counts.peak_inflight = self.counts.peak_inflight.max(self.draws);
     }
 
     pub(super) fn samples(
@@ -187,7 +189,8 @@ impl Window {
             return Ok(false);
         };
         let stage_ready = match front {
-            Entry::Draw { packets, .. } => packets.ready(),
+            Entry::Draw(draw) => draw.ready(),
+            Entry::Conditional(body) => body.ready(),
             Entry::Samples { .. } | Entry::Barrier { .. } => true,
         };
         if !stage_ready {
@@ -199,7 +202,9 @@ impl Window {
         }
         // Keep a failing pre-entry seal attached to the queued receipt so the
         // failure cleanup still finishes every accepted material owner.
-        if pending.as_ref().is_some_and(|r| r.native_commands() >= 128) {
+        if matches!(front, Entry::Conditional(_))
+            || pending.as_ref().is_some_and(|r| r.native_commands() >= 128)
+        {
             native.flush(owner, pending)?;
             output.ready(native, cursor, owner)?;
         }
@@ -234,43 +239,18 @@ impl Window {
                         .barrier_scoped(barrier);
                 }
             }
-            Entry::Draw {
-                invocation,
-                stages: required,
-                mut packets,
-            } => {
+            Entry::Draw(draw) => {
                 self.draws -= 1;
-                let result = (|| {
-                    let mut stages = [None, None, None, None];
-                    for (slot, required) in required.into_iter().enumerate() {
-                        if required {
-                            stages[slot] = Some(
-                                packets
-                                    .next(owner.shaders, owner.device)
-                                    .expect("one result per admitted stage invocation")?,
-                            );
-                        }
-                    }
-                    let recording = pending.get_or_insert_with(|| owner.device.begin_recording());
-                    let scene = owner.render.record_invocation(
-                        invocation,
-                        stages,
-                        owner.modes,
-                        owner.resources,
-                        owner.device,
-                        recording,
-                        &mut native.requirements,
-                        owner.scene_enabled,
-                        owner.samples,
-                    )?;
-                    native.after_draw(scene, owner, pending)
-                })();
-                // A draw owns all its stage receipts. Finish accounting even
-                // when its first stage or subsequent recording reports a fault.
-                let finished = packets.finish(owner.shaders, owner.device);
-                result.and(finished)?;
+                draw.record(owner, native, pending)?;
                 self.counts.recorded += 1;
                 self.counts.ready_recorded += usize::from(stage_ready);
+            }
+            Entry::Conditional(body) => {
+                self.draws -= usize::from(body.has_draw());
+                let (recorded, failed) = body.record(owner, native)?;
+                self.counts.recorded += usize::from(recorded);
+                self.counts.ready_recorded += usize::from(recorded && stage_ready);
+                self.counts.conditional_failures += usize::from(failed);
             }
         }
         output.ready(native, cursor, owner)?;
@@ -292,8 +272,10 @@ impl Window {
         // No later draw escapes the original failure. Its admitted jobs still
         // finish under their own inputs before this reservation closes.
         for entry in self.entries.drain(..) {
-            if let Entry::Draw { mut packets, .. } = entry {
-                let _ = packets.finish(owner.shaders, owner.device);
+            match entry {
+                Entry::Draw(draw) => draw.finish(owner),
+                Entry::Conditional(body) => body.finish(owner),
+                Entry::Samples { .. } | Entry::Barrier { .. } => {}
             }
         }
         self.draws = 0;
@@ -302,14 +284,14 @@ impl Window {
 
 impl Drop for Window {
     fn drop(&mut self) {
-        if self.counts.admitted == 0 {
+        if self.counts.admitted == 0 && self.counts.conditionals == 0 {
             return;
         }
         let c = &self.counts;
         platform::frame_trace::event(
             "nvn_draw_window",
             format_args!(
-                "admitted={} recorded={} ready_recorded={} capacity_waits={} cut_waits={} peak_inflight={} unrecorded={}",
+                "admitted={} recorded={} ready_recorded={} capacity_waits={} cut_waits={} peak_inflight={} unrecorded={} conditionals={} conditional_failures={}",
                 c.admitted,
                 c.recorded,
                 c.ready_recorded,
@@ -317,6 +299,8 @@ impl Drop for Window {
                 c.cut_waits,
                 c.peak_inflight,
                 c.admitted - c.recorded,
+                c.conditionals,
+                c.conditional_failures,
             ),
         );
     }

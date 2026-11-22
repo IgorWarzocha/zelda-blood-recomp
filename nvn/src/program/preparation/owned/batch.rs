@@ -100,7 +100,7 @@ impl RecordingPool {
             .then(|| {
                 self.credits
                     .try_update(Ordering::AcqRel, Ordering::Acquire, |count| {
-                        (count < 512).then_some(count + 1)
+                        (count < super::super::MAX_WORK_JOBS).then_some(count + 1)
                     })
                     .ok()
                     .map(|_| Credit(self.credits.clone()))

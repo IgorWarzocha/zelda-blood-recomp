@@ -74,25 +74,24 @@ impl ExecutionPlan {
                         } else {
                             false
                         };
-                        if reference || boundary || condition.is_some() {
+                        if reference || boundary {
                             window.drain(owner, &mut native, &mut pending, output, &mut cursor)?;
                         }
-                        if let Some(test) = condition {
-                            native.flush(owner, &mut pending)?;
-                            let body = conditional(*draw, site, &operands, owner);
-                            native.requirements.contextual();
-                            native.point(
-                                native.programs.len(),
-                                &Point::Conditional {
-                                    test,
-                                    programs: body.programs.len(),
-                                    points: body.points.len(),
-                                    scene_window_reference: reference,
-                                },
-                            );
-                            native.append(&body)?;
+                        let result = if let Some(test) = condition {
+                            window.conditional(
+                                site,
+                                *draw,
+                                &operands,
+                                test,
+                                reference,
+                                owner,
+                                &mut native,
+                                &mut pending,
+                                output,
+                                &mut cursor,
+                            )
                         } else {
-                            let result = window.capture(
+                            window.capture(
                                 site,
                                 *draw,
                                 &operands,
@@ -101,28 +100,16 @@ impl ExecutionPlan {
                                 &mut pending,
                                 output,
                                 &mut cursor,
-                            );
-                            if let Err(error) = result {
-                                // Complete the earlier captured prefix first. Its
-                                // packet failure still precedes this capture failure.
-                                window.drain(
-                                    owner,
-                                    &mut native,
-                                    &mut pending,
-                                    output,
-                                    &mut cursor,
-                                )?;
-                                return Err(error);
-                            }
-                            if reference || boundary {
-                                window.drain(
-                                    owner,
-                                    &mut native,
-                                    &mut pending,
-                                    output,
-                                    &mut cursor,
-                                )?;
-                            }
+                            )
+                        };
+                        if let Err(error) = result {
+                            // Complete the earlier captured prefix first. Its
+                            // packet failure still precedes this capture failure.
+                            window.drain(owner, &mut native, &mut pending, output, &mut cursor)?;
+                            return Err(error);
+                        }
+                        if reference || boundary {
+                            window.drain(owner, &mut native, &mut pending, output, &mut cursor)?;
                         }
                     }
                     Step::Dispatch {
@@ -251,38 +238,6 @@ impl ExecutionPlan {
         }
         result
     }
-}
-
-fn conditional(
-    draw: Draw,
-    site: &render::DrawTemplate,
-    operands: &LaunchOperands<'_>,
-    owner: &mut Realize<'_>,
-) -> Native {
-    let mut body = Native::default();
-    let mut pending = None;
-    let mut window = Window::default();
-    let mut cursor = Cursor::default();
-    let mut output = Output::disabled();
-    if let Err(error) = window
-        .capture(
-            site,
-            draw,
-            operands,
-            owner,
-            &mut body,
-            &mut pending,
-            &mut output,
-            &mut cursor,
-        )
-        .and_then(|()| window.drain(owner, &mut body, &mut pending, &mut output, &mut cursor))
-        .and_then(|()| body.flush(owner, &mut pending))
-    {
-        body = Native::default();
-        body.unstable = true;
-        body.point(0, &Point::Failure(Arc::new(error)));
-    }
-    body
 }
 
 fn reference_window(operands: &LaunchOperands<'_>) -> bool {
