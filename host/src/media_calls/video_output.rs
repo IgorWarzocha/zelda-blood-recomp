@@ -166,7 +166,9 @@ fn admit(planes: &[Plane<'_>], cpu: &mut cpu::Cpu) -> Result<(), BootFault> {
                 break;
             }
         }
-    });
+        Ok(())
+    })
+    .map_err(|detail| BootFault::Memory { detail })?;
     crate::graphics::admit_cpu_write_ranges(cpu, &ranges)
 }
 
