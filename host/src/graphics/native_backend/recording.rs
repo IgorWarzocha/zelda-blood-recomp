@@ -1,5 +1,5 @@
 //! Lookup retains an exact recorder; unrelated SDK buffers never share its lock.
-use super::{Call, Deferred, Owners, guest_commands, with_owner_marked};
+use super::{Call, Deferred, Owners, cpu_inputs, guest_commands, with_owner_marked};
 use crate::fault::BootFault;
 use std::sync::Mutex;
 
