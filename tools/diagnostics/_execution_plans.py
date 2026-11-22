@@ -8,7 +8,7 @@ import re
 PLAN_FIELDS = ("steps", "draws", "other_launches", "boundary_calls")
 COUNTERS = {
     "nvn_launch_plan": (
-        ("requests", "planned", "local_hits", "local_builds", "input_hits", "input_builds",
+        ("requests", "planned", "local_hits", "local_builds",
          "binding_hits", "binding_builds", "deferred", "evicted", "unretained"),
         ("entries", "host_bytes", "heap_bytes"),
     ),
@@ -18,6 +18,9 @@ COUNTERS = {
         ("program_live_bytes", "program_peak_bytes"),
     ),
 }
+INPUT_EFFECTS = ("input_effects", "input_operands", "input_ranges")
+INDEXED = ("indexed_packets", "indexed_material_lends", "sparse_banks",
+           "sparse_dense_bytes", "sparse_words", "root_upload_bytes")
 
 
 def fields(detail):
@@ -99,8 +102,8 @@ def summarize(events, boundaries, display):
             (totals["draws"] + totals["sample_operations"]) / launches
             if launches and samples_available else None
         ),
-        native=sampled_delta(sampled["nvn_launch_plan"], *COUNTERS["nvn_launch_plan"]),
-        stages=sampled_delta(sampled["nvn_stage_template"], *COUNTERS["nvn_stage_template"]),
+        native=summarize_counters("nvn_launch_plan", sampled["nvn_launch_plan"]),
+        stages=summarize_counters("nvn_stage_template", sampled["nvn_stage_template"]),
         scope=(
             "Event timestamps are clipped to [start_ns,end_ns) from original completed display "
             "timestamps. Draws are logical operations declared by admitted supported plans, including "
@@ -112,6 +115,15 @@ def summarize(events, boundaries, display):
             "not the entire display interval; ordered native binding can lag preparation."
         ),
     )
+
+
+def summarize_counters(kind, rows):
+    counters, gauges = COUNTERS[kind]
+    fields = rows[-1][1] if rows else {}
+    schemas = ((INPUT_EFFECTS, ("input_hits", "input_builds"))
+               if kind == "nvn_launch_plan" else (INDEXED,))
+    optional = next((schema for schema in schemas if any(key in fields for key in schema)), ())
+    return sampled_delta(rows, counters + optional, gauges)
 
 
 def report(summary):

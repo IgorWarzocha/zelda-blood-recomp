@@ -105,12 +105,15 @@ Use these findings to choose the next decisive check. Recheck the current source
 and latest accepted capture before implementing. Remove or rephrase an item
 when its mechanism is resolved. Keep run numbers and raw receipts with captures.
 
-- **Work before packet jobs.** Parallel native packet jobs exist, but their CPU
-  can cover only a small part of ordered stage preparation. Attribute capture,
-  material selection, descriptor construction and reporting outside those jobs.
-  Retain exact unchanged products or expose genuinely independent owned work.
-  Close this item when the serial phase loses the demonstrated work, not when
-  more worker threads appear.
+- **Work before packet jobs.** Count draw-site revisits across rebuilt command
+  lists, not sealed-list address matches. Separate repeated executable shape
+  from unchanged material, embedded words and physical ranges. Forest can
+  revisit the recorder site while nearly every complete packet changes. Retain
+  the original structural program and qualify current sparse operands and
+  producer receipts; do not retain old complete packets on that evidence.
+  Attribute ordered stage capture, selection, mapping and reporting separately
+  from actual packet-job CPU. Close this item when the serial phase loses the
+  demonstrated work, not when more worker threads appear.
 - **Recipe working set.** Small per-source and per-stage recipe limits can evict
   products rapidly while uniform-buffer addresses change. Measure equivalent
   key returns and retained physical backing before choosing a larger budget or
