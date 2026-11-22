@@ -133,6 +133,7 @@ correctness and benchmark wins are not game acceptance.
   require its own benchmark. Split a run only to decide a material design
   uncertainty or isolate a regression found in the combined result. Report
   measured batch effects without inventing per-change speedup attribution.
+- When an assembled batch fails, identify the exact failing operation and establish which changed path it executed before expanding diagnostics around a suspected mechanism. Use a bounded real-input comparison of coherent ownership classes when existing evidence cannot distinguish them. A zero diagnostic count excludes a route only after source selection, propagation and completion reporting are verified. Keep this regression isolation separate from per-edit performance benchmarking.
 - Whole-game acceptance belongs to the integrating agent. While movie throughput
   remains below target, use short movie runs; do not routinely load the forest.
   Run forest gameplay when the change specifically needs it or for whole-game

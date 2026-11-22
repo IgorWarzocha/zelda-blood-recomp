@@ -70,6 +70,8 @@ forest run to validate the assembled result. Split a run only to resolve a
 material design uncertainty or isolate an observed regression. Keep the combined
 result distinct from individual patch attribution.
 
+When an assembled batch fails, identify the exact failing operation and establish which changed path it executed before expanding diagnostics around a suspected mechanism. Use a bounded real-input comparison of coherent ownership classes when existing evidence cannot distinguish them. A zero diagnostic count excludes a route only after source selection, propagation and completion reporting are verified. Keep this regression isolation separate from per-edit performance benchmarking.
+
 ## Find the actual cost
 
 - Keep capture-only census and reporting costs separate from the normal runtime.
