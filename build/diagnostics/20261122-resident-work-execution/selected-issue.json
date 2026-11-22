@@ -1,0 +1,1419 @@
+{
+  "schema": "zelda.selected-material-event-receipt.v1",
+  "scope": {
+    "display_intervals": 22,
+    "boundary": "Original scope=guest displayed=true capture_start/guest_present_complete completed_ns; same 22 completed intervals in all five runs.",
+    "normal_window": "Input-complete +77..107 seconds, using genuine completion endpoints before causal tracing.",
+    "causal_counters": "Actual records inside each completed-display interval. Five assembled sources, with earlier four endpoints unchanged; not isolated per-change attribution.",
+    "public_payload": "Only source/host/compiler identities, endpoint counts and aggregate work. No guest words, shader/source keys, raw traces or stacks."
+  },
+  "runs": [
+    {
+      "stage": "resident_directory_and_compiler",
+      "capture": "20261122T172922.179452Z-performance",
+      "identities": {
+        "source_revision": "fbfd96774c98b8e05df481eaf0de70f22d6a7b5d",
+        "host_sha256": "0df5f035b9e0511337c5181a29b19df491a67c4de30942cfdfe372658cb3fd40",
+        "compiler_id": "7b0f07dc8f96bda4dc62e46173300dcd2688300da10931138995adbdd8bc7b4b",
+        "compiler_id_verified": true,
+        "compiler_identity_evidence": "Original native.startup marker in captured stderr; older manifest did not include compiler field."
+      },
+      "completed_display_window": {
+        "first_ns": 71772162732556,
+        "last_ns": 71779842961997,
+        "display_intervals": 22,
+        "seconds": 7.680229441,
+        "fps": 2.8644977560898885
+      },
+      "normal_completion_window": {
+        "first": [
+          3917,
+          471080458409
+        ],
+        "last": [
+          4001,
+          500645731887
+        ],
+        "frames": 84,
+        "seconds": 29.565273478,
+        "fps": 2.8411710807446364
+      },
+      "normal_telemetry": {
+        "memory_capacity_bytes": null,
+        "memory_clock_mhz": {
+          "min": 96.0,
+          "median": 456.0,
+          "max": 1124.0
+        },
+        "memory_busy_percent": {
+          "min": 1,
+          "median": 3.0,
+          "max": 6
+        },
+        "gpu_busy_percent": {
+          "min": 11,
+          "median": 43.0,
+          "max": 70
+        },
+        "vram_used_bytes": null,
+        "gtt_used_bytes": null
+      },
+      "actual_work": {
+        "accepted_gpu_gates": 264,
+        "gpu_gate_issue_cuts": 90,
+        "predicate_fallbacks": {},
+        "cpu_predicate_decisions": {
+          "true": 51,
+          "false": 66
+        },
+        "fresh_cpu_observations": null,
+        "retained_cpu_observation_hits": null,
+        "issue_cuts": {
+          "prefix-unavailable": 517,
+          "reservation-end": 61,
+          "wait-event": 462,
+          "signal-event": 374,
+          "ready-limit": 61,
+          "scene-marker": 132,
+          "recording-pending": 1
+        },
+        "queue_submissions": 3632,
+        "queue_mutex_wait_ns": 157872,
+        "queue_driver_call_ns": 283855537,
+        "native_programmes": {
+          "calls": 1630,
+          "logical": 37500,
+          "physical": 3390,
+          "linked": 36840,
+          "reused": 0,
+          "recorded": 2730,
+          "fused_members": 35635,
+          "source_linkable": 36840,
+          "timestamp_sources": 19417,
+          "grouped_recordings": 1525,
+          "record_wall_ns": 517164069
+        },
+        "event_receipts": {
+          "cpu_signal": {
+            "calls": 460,
+            "Some(true)": 418,
+            "add_or_wrap_calls": 0,
+            "None": 42
+          },
+          "cpu_wait": {
+            "calls": 3221,
+            "Some(false)": 2671,
+            "add_or_wrap_calls": 0,
+            "Some(true)": 550
+          },
+          "device_signal_admission": null,
+          "device_signal_issue": null,
+          "device_wait": null
+        },
+        "cpu_visibility": {
+          "observer_host_release": null,
+          "staged_readback": {
+            "calls": 229,
+            "raw_bytes": 4163376,
+            "image_bytes": 0,
+            "pages": 1354,
+            "sources": 10468,
+            "producer_copy_calls": 0
+          },
+          "committed_mapped_copy": {
+            "calls": 4673,
+            "bytes": 7907420,
+            "fragments": 33139
+          },
+          "cpu_flush_capture": {
+            "calls": 1729,
+            "bytes": 1535695424,
+            "copied": 7626240,
+            "reused": 462065792,
+            "direct": 2462592
+          },
+          "invalidate": {
+            "calls": 1016,
+            "bytes": 249227904,
+            "lazy_calls": 1016
+          }
+        },
+        "aliases": {
+          "ready_group_hits": 198370,
+          "ready_group_rows": 6623873,
+          "ready_groups_built": 38973,
+          "ready_group_declines": 0,
+          "mirror_source_ranges": 5326499,
+          "mirror_ranges": 1225560,
+          "image_replica_copies": 9381,
+          "image_replica_ranges": 1133396,
+          "mirror_splice_calls": 1118,
+          "mirror_splice_removed": 11448,
+          "mirror_splice_inserted": 99578,
+          "mirror_splice_retained": 17481
+        },
+        "readiness_cache_bytes": {
+          "peak": 551792,
+          "end": 500272
+        },
+        "actor_wall_spans": {
+          "nvn_mapped_flush": {
+            "count": 1729,
+            "sum_ms": 156.151372,
+            "per_display_ms": 7.097789636363637
+          },
+          "native_enqueue": {
+            "count": 110,
+            "sum_ms": 5.090792,
+            "per_display_ms": 0.2313996363636364
+          },
+          "nvn_submit_realize": {
+            "count": 132,
+            "sum_ms": 5256.490996,
+            "per_display_ms": 238.93140890909092
+          },
+          "nvn_issue_aliases": {
+            "count": 1630,
+            "sum_ms": 1391.408041,
+            "per_display_ms": 63.24582004545454
+          },
+          "nvn_issue": {
+            "count": 1630,
+            "sum_ms": 3065.840886,
+            "per_display_ms": 139.35640390909091
+          },
+          "nvn_gpu_park": {
+            "count": 595,
+            "sum_ms": 466.098928,
+            "per_display_ms": 21.18631490909091
+          },
+          "nvn_parallel_preparation_job": {
+            "count": 12234,
+            "sum_ms": 1318.305244,
+            "per_display_ms": 59.922965636363635
+          },
+          "nvn_parallel_preparation": {
+            "count": 1328,
+            "sum_ms": 261.488827,
+            "per_display_ms": 11.885855772727274
+          }
+        },
+        "seed_input_bytes": null,
+        "ordered_materials": {
+          "event_count": 9251,
+          "ordered_slots": 653490479,
+          "deferred_slots": 196869968,
+          "omitted_slots": 653458256,
+          "omitted_deferred_slots": 196837745,
+          "full_materials": 0,
+          "resolved_materials": 11966,
+          "reused_materials": 7769,
+          "consumed_rows": 32223
+        },
+        "captured_word_projection": {
+          "available": false,
+          "reason": "Event was not admitted by the earlier whole-capture allowlist; not inferred zero work."
+        }
+      }
+    },
+    {
+      "stage": "device_events_and_ready_stream",
+      "capture": "20261122T185953.297845Z-performance",
+      "identities": {
+        "source_revision": "e1a7a7e4b90a5b51fe38cea14d173994abb12b20",
+        "host_sha256": "04e8dd1be23f158fe1d399b53d6f80dcb07bfed44e6aa10b1784bb618b765e09",
+        "compiler_id": "b6ebf490a70ddc4e5b0aeae961f5dabf3db1c82a83b932243b3695a2e88f273b",
+        "compiler_id_verified": true,
+        "compiler_identity_evidence": "Original native.startup marker in captured stderr; older manifest did not include compiler field."
+      },
+      "completed_display_window": {
+        "first_ns": 76869361785714,
+        "last_ns": 76881442672262,
+        "display_intervals": 22,
+        "seconds": 12.080886548,
+        "fps": 1.8210584059861168
+      },
+      "normal_completion_window": {
+        "first": [
+          3380,
+          134595434929
+        ],
+        "last": [
+          3439,
+          163901280684
+        ],
+        "frames": 59,
+        "seconds": 29.305845755,
+        "fps": 2.0132502058888284
+      },
+      "normal_telemetry": {
+        "memory_capacity_bytes": null,
+        "memory_clock_mhz": {
+          "min": 96.0,
+          "median": 96.0,
+          "max": 1258.0
+        },
+        "memory_busy_percent": {
+          "min": 1,
+          "median": 3.0,
+          "max": 5
+        },
+        "gpu_busy_percent": {
+          "min": 44,
+          "median": 52.0,
+          "max": 57
+        },
+        "vram_used_bytes": null,
+        "gtt_used_bytes": null
+      },
+      "actual_work": {
+        "accepted_gpu_gates": 286,
+        "gpu_gate_issue_cuts": 110,
+        "predicate_fallbacks": {
+          "cpu-visible-read": 6358,
+          "ordered-material": 11490,
+          "draw-shape": 211
+        },
+        "cpu_predicate_decisions": {
+          "true": 12473,
+          "false": 5846
+        },
+        "fresh_cpu_observations": null,
+        "retained_cpu_observation_hits": null,
+        "issue_cuts": {
+          "prefix-unavailable": 220,
+          "wait-event": 494,
+          "render-predicate": 18059,
+          "scene-marker": 132,
+          "ready-limit": 22,
+          "reservation-end": 60,
+          "recording-pending": 9
+        },
+        "queue_submissions": 44564,
+        "queue_mutex_wait_ns": 2081115,
+        "queue_driver_call_ns": 962702025,
+        "native_programmes": {
+          "calls": 19018,
+          "logical": 38105,
+          "physical": 20038,
+          "linked": 37449,
+          "reused": 0,
+          "recorded": 19382,
+          "fused_members": 30856,
+          "source_linkable": 37449,
+          "timestamp_sources": 19508,
+          "grouped_recordings": 12789,
+          "record_wall_ns": 801291681
+        },
+        "event_receipts": {
+          "cpu_signal": null,
+          "cpu_wait": {
+            "calls": 24922,
+            "Some(false)": 24840,
+            "add_or_wrap_calls": 0,
+            "Some(true)": 82
+          },
+          "device_signal_admission": {
+            "calls": 418,
+            "adds": 0
+          },
+          "device_signal_issue": {
+            "calls": 304,
+            "signals": 418,
+            "adds": 0,
+            "known": 418
+          },
+          "device_wait": {
+            "calls": 1302,
+            "condition_true": 468,
+            "wrap_calls": 0,
+            "condition_false": 834
+          }
+        },
+        "cpu_visibility": {
+          "observer_host_release": {
+            "calls": 23183,
+            "ranges": 60367,
+            "bytes": 7901372
+          },
+          "staged_readback": {
+            "calls": 119,
+            "raw_bytes": 4251536,
+            "image_bytes": 0,
+            "pages": 1122,
+            "sources": 1368,
+            "producer_copy_calls": 0
+          },
+          "committed_mapped_copy": {
+            "calls": 4943,
+            "bytes": 7734788,
+            "fragments": 42135
+          },
+          "cpu_flush_capture": {
+            "calls": 1732,
+            "bytes": 1541401344,
+            "copied": 7532672,
+            "reused": 462131328,
+            "direct": 2464000
+          },
+          "invalidate": {
+            "calls": 1001,
+            "bytes": 255208896,
+            "lazy_calls": 1001
+          }
+        },
+        "aliases": {
+          "ready_group_hits": 198752,
+          "ready_group_rows": 6677539,
+          "ready_groups_built": 39875,
+          "ready_group_declines": 0,
+          "mirror_source_ranges": 5912275,
+          "mirror_ranges": 1248563,
+          "image_replica_copies": 10313,
+          "image_replica_ranges": 1153099,
+          "mirror_splice_calls": 1158,
+          "mirror_splice_removed": 11506,
+          "mirror_splice_inserted": 102526,
+          "mirror_splice_retained": 16790
+        },
+        "readiness_cache_bytes": {
+          "peak": 523912,
+          "end": 512680
+        },
+        "actor_wall_spans": {
+          "nvn_mapped_flush": {
+            "count": 1732,
+            "sum_ms": 118.464972,
+            "per_display_ms": 5.384771454545454
+          },
+          "nvn_parallel_preparation_job": {
+            "count": 53662,
+            "sum_ms": 1714.562541,
+            "per_display_ms": 77.93466095454545
+          },
+          "nvn_issue_aliases": {
+            "count": 19018,
+            "sum_ms": 1944.370429,
+            "per_display_ms": 88.38047404545455
+          },
+          "nvn_issue": {
+            "count": 19018,
+            "sum_ms": 5213.126466,
+            "per_display_ms": 236.9602939090909
+          },
+          "native_enqueue": {
+            "count": 154,
+            "sum_ms": 6.087513,
+            "per_display_ms": 0.27670513636363636
+          },
+          "nvn_gpu_park": {
+            "count": 23422,
+            "sum_ms": 2428.066851,
+            "per_display_ms": 110.36667504545454
+          },
+          "nvn_submit_realize": {
+            "count": 128,
+            "sum_ms": 5182.867754,
+            "per_display_ms": 235.5848979090909
+          }
+        },
+        "seed_input_bytes": null,
+        "ordered_materials": {
+          "event_count": 9213,
+          "ordered_slots": 627228416,
+          "deferred_slots": 183597358,
+          "omitted_slots": 627195932,
+          "omitted_deferred_slots": 183564874,
+          "full_materials": 0,
+          "resolved_materials": 12091,
+          "reused_materials": 7815,
+          "consumed_rows": 32484
+        },
+        "captured_word_projection": {
+          "available": false,
+          "reason": "Event was not admitted by the earlier whole-capture allowlist; not inferred zero work."
+        }
+      }
+    },
+    {
+      "stage": "predicate_continuation_and_capacity",
+      "capture": "20261122T204516.603112Z-performance",
+      "identities": {
+        "source_revision": "1a8e0eb47ed79e475e9d1d50a07c7ae6953c054e",
+        "host_sha256": "e0f28e42091545119959e5a77eb18c242f9ccdb34309bdf9314590c736348358",
+        "compiler_id": "b6ebf490a70ddc4e5b0aeae961f5dabf3db1c82a83b932243b3695a2e88f273b",
+        "compiler_id_verified": true,
+        "compiler_identity_evidence": "Runner-verified compiler identity retained in run manifest."
+      },
+      "completed_display_window": {
+        "first_ns": 83192037356919,
+        "last_ns": 83203657029524,
+        "display_intervals": 22,
+        "seconds": 11.619672605,
+        "fps": 1.8933407805770102
+      },
+      "normal_completion_window": {
+        "first": [
+          3495,
+          133578627872
+        ],
+        "last": [
+          3559,
+          162976764658
+        ],
+        "frames": 64,
+        "seconds": 29.398136786,
+        "fps": 2.177008715412132
+      },
+      "normal_telemetry": {
+        "memory_capacity_bytes": {
+          "vram": 17095983104,
+          "visible_vram": 17095983104,
+          "gtt": 16781811712
+        },
+        "memory_clock_mhz": {
+          "min": 96.0,
+          "median": 96.0,
+          "max": 1258.0
+        },
+        "memory_busy_percent": {
+          "min": 2,
+          "median": 3.0,
+          "max": 12
+        },
+        "gpu_busy_percent": {
+          "min": 44,
+          "median": 53.0,
+          "max": 100
+        },
+        "vram_used_bytes": {
+          "min": 14293180416,
+          "median": 14344871936.0,
+          "max": 14383026176
+        },
+        "gtt_used_bytes": {
+          "min": 965632000,
+          "median": 965632000.0,
+          "max": 978223104
+        }
+      },
+      "actual_work": {
+        "accepted_gpu_gates": 7690,
+        "gpu_gate_issue_cuts": 462,
+        "predicate_fallbacks": {
+          "deferred-material": 11510,
+          "draw-transfer": 223
+        },
+        "cpu_predicate_decisions": {
+          "true": 8742,
+          "false": 2991
+        },
+        "fresh_cpu_observations": 11733,
+        "retained_cpu_observation_hits": 396,
+        "issue_cuts": {
+          "prefix-unavailable": 264,
+          "wait-event": 494,
+          "recording-pending": 9,
+          "render-predicate": 11733,
+          "scene-marker": 132,
+          "reservation-end": 62
+        },
+        "queue_submissions": 31263,
+        "queue_mutex_wait_ns": 1609071,
+        "queue_driver_call_ns": 715344105,
+        "native_programmes": {
+          "calls": 12716,
+          "logical": 48255,
+          "physical": 14283,
+          "linked": 47605,
+          "reused": 0,
+          "recorded": 13633,
+          "fused_members": 43955,
+          "source_linkable": 47605,
+          "timestamp_sources": 19525,
+          "grouped_recordings": 9983,
+          "record_wall_ns": 728047199
+        },
+        "event_receipts": {
+          "cpu_signal": null,
+          "cpu_wait": {
+            "calls": 20455,
+            "Some(false)": 20386,
+            "add_or_wrap_calls": 0,
+            "Some(true)": 69
+          },
+          "device_signal_admission": {
+            "calls": 418,
+            "adds": 0
+          },
+          "device_signal_issue": {
+            "calls": 304,
+            "signals": 418,
+            "adds": 0,
+            "known": 418
+          },
+          "device_wait": {
+            "calls": 3236,
+            "condition_true": 481,
+            "wrap_calls": 0,
+            "condition_false": 2755
+          }
+        },
+        "cpu_visibility": {
+          "observer_host_release": {
+            "calls": 16154,
+            "ranges": 51347,
+            "bytes": 7497216
+          },
+          "staged_readback": {
+            "calls": 144,
+            "raw_bytes": 4077568,
+            "image_bytes": 0,
+            "pages": 1138,
+            "sources": 3932,
+            "producer_copy_calls": 0
+          },
+          "committed_mapped_copy": {
+            "calls": 4346,
+            "bytes": 7377116,
+            "fragments": 39507
+          },
+          "cpu_flush_capture": {
+            "calls": 1725,
+            "bytes": 1530817152,
+            "copied": 7499584,
+            "reused": 451661952,
+            "direct": 2455552
+          },
+          "invalidate": {
+            "calls": 995,
+            "bytes": 255158848,
+            "lazy_calls": 995
+          }
+        },
+        "aliases": {
+          "ready_group_hits": 207193,
+          "ready_group_rows": 7333477,
+          "ready_groups_built": 42405,
+          "ready_group_declines": 0,
+          "mirror_source_ranges": 5710897,
+          "mirror_ranges": 1258171,
+          "image_replica_copies": 10361,
+          "image_replica_ranges": 1162300,
+          "mirror_splice_calls": 1140,
+          "mirror_splice_removed": 11528,
+          "mirror_splice_inserted": 103285,
+          "mirror_splice_retained": 15579
+        },
+        "readiness_cache_bytes": {
+          "peak": 560384,
+          "end": 546504
+        },
+        "actor_wall_spans": {
+          "nvn_mapped_flush": {
+            "count": 1725,
+            "sum_ms": 119.614265,
+            "per_display_ms": 5.437012045454545
+          },
+          "nvn_parallel_preparation_job": {
+            "count": 53971,
+            "sum_ms": 1710.071407,
+            "per_display_ms": 77.7305185
+          },
+          "nvn_issue_aliases": {
+            "count": 12716,
+            "sum_ms": 1777.822247,
+            "per_display_ms": 80.81010213636364
+          },
+          "nvn_issue": {
+            "count": 12716,
+            "sum_ms": 4311.831108,
+            "per_display_ms": 195.9923230909091
+          },
+          "native_enqueue": {
+            "count": 145,
+            "sum_ms": 6.143927,
+            "per_display_ms": 0.2792694090909091
+          },
+          "nvn_gpu_park": {
+            "count": 19929,
+            "sum_ms": 2320.837078,
+            "per_display_ms": 105.49259445454545
+          },
+          "nvn_submit_realize": {
+            "count": 126,
+            "sum_ms": 4716.343797,
+            "per_display_ms": 214.3792635
+          },
+          "nvn_parallel_preparation": {
+            "count": 2,
+            "sum_ms": 0.137312,
+            "per_display_ms": 0.006241454545454545
+          }
+        },
+        "seed_input_bytes": null,
+        "ordered_materials": {
+          "event_count": 9227,
+          "ordered_slots": 654709215,
+          "deferred_slots": 191076846,
+          "omitted_slots": 654676347,
+          "omitted_deferred_slots": 191043978,
+          "full_materials": 0,
+          "resolved_materials": 12255,
+          "reused_materials": 7885,
+          "consumed_rows": 32868
+        },
+        "captured_word_projection": {
+          "available": false,
+          "reason": "Event was not admitted by the earlier whole-capture allowlist; not inferred zero work."
+        }
+      }
+    },
+    {
+      "stage": "retained_selected_materials",
+      "capture": "20261122T213715.861547Z-performance",
+      "identities": {
+        "source_revision": "3e8f70f49dd9a8ff0404c8a29a8142186085863f",
+        "host_sha256": "69d2139c4908a6e37bfbf90657c79ad2efa1232df01c1b83910802a773b85f54",
+        "compiler_id": "b6ebf490a70ddc4e5b0aeae961f5dabf3db1c82a83b932243b3695a2e88f273b",
+        "compiler_id_verified": true,
+        "compiler_identity_evidence": "Runner-verified compiler identity retained in run manifest."
+      },
+      "completed_display_window": {
+        "first_ns": 86306441244507,
+        "last_ns": 86322157596825,
+        "display_intervals": 22,
+        "seconds": 15.716352318,
+        "fps": 1.3998159086064337
+      },
+      "normal_completion_window": {
+        "first": [
+          3380,
+          133435389408
+        ],
+        "last": [
+          3423,
+          162936586308
+        ],
+        "frames": 43,
+        "seconds": 29.5011969,
+        "fps": 1.45756798091131
+      },
+      "normal_telemetry": {
+        "memory_capacity_bytes": {
+          "vram": 17095983104,
+          "visible_vram": 17095983104,
+          "gtt": 16781811712
+        },
+        "memory_clock_mhz": {
+          "min": 96.0,
+          "median": 96.0,
+          "max": 875.0
+        },
+        "memory_busy_percent": {
+          "min": 0,
+          "median": 3.0,
+          "max": 8
+        },
+        "gpu_busy_percent": {
+          "min": 9,
+          "median": 44.0,
+          "max": 75
+        },
+        "vram_used_bytes": {
+          "min": 16696086528,
+          "median": 16716906496.0,
+          "max": 16735625216
+        },
+        "gtt_used_bytes": {
+          "min": 4454019072,
+          "median": 5537458176.0,
+          "max": 6076141568
+        }
+      },
+      "actual_work": {
+        "accepted_gpu_gates": 19840,
+        "gpu_gate_issue_cuts": 346,
+        "predicate_fallbacks": {
+          "selected-material-cold": 198,
+          "draw-transfer": 180,
+          "new-cpu-authority": 52
+        },
+        "cpu_predicate_decisions": {
+          "true": 321,
+          "false": 109
+        },
+        "fresh_cpu_observations": 430,
+        "retained_cpu_observation_hits": 1,
+        "issue_cuts": {
+          "prefix-unavailable": 160,
+          "reservation-end": 67,
+          "wait-event": 499,
+          "recording-pending": 8,
+          "render-predicate": 430,
+          "ready-limit": 25,
+          "scene-marker": 132
+        },
+        "queue_submissions": 8750,
+        "queue_mutex_wait_ns": 413923,
+        "queue_driver_call_ns": 313063146,
+        "native_programmes": {
+          "calls": 1343,
+          "logical": 69395,
+          "physical": 13538,
+          "linked": 62962,
+          "reused": 0,
+          "recorded": 7105,
+          "fused_members": 61841,
+          "source_linkable": 62962,
+          "timestamp_sources": 19608,
+          "grouped_recordings": 5984,
+          "record_wall_ns": 693425648
+        },
+        "event_receipts": {
+          "cpu_signal": null,
+          "cpu_wait": {
+            "calls": 5608,
+            "Some(false)": 5564,
+            "add_or_wrap_calls": 0,
+            "Some(true)": 44
+          },
+          "device_signal_admission": {
+            "calls": 418,
+            "adds": 0
+          },
+          "device_signal_issue": {
+            "calls": 295,
+            "signals": 418,
+            "adds": 0,
+            "known": 418
+          },
+          "device_wait": {
+            "calls": 4901,
+            "condition_true": 506,
+            "wrap_calls": 0,
+            "condition_false": 4395
+          }
+        },
+        "cpu_visibility": {
+          "observer_host_release": {
+            "calls": 4840,
+            "ranges": 35195,
+            "bytes": 7692892
+          },
+          "staged_readback": {
+            "calls": 247,
+            "raw_bytes": 4860624,
+            "image_bytes": 0,
+            "pages": 1540,
+            "sources": 11255,
+            "producer_copy_calls": 0
+          },
+          "committed_mapped_copy": {
+            "calls": 4285,
+            "bytes": 7613420,
+            "fragments": 34400
+          },
+          "cpu_flush_capture": {
+            "calls": 1770,
+            "bytes": 1599340416,
+            "copied": 7898496,
+            "reused": 471093568,
+            "direct": 2576000
+          },
+          "invalidate": {
+            "calls": 1001,
+            "bytes": 266644352,
+            "lazy_calls": 1001
+          }
+        },
+        "aliases": {
+          "ready_group_hits": 249314,
+          "ready_group_rows": 7577688,
+          "ready_groups_built": 45866,
+          "ready_group_declines": 0,
+          "mirror_source_ranges": 8473451,
+          "mirror_ranges": 1916895,
+          "image_replica_copies": 20188,
+          "image_replica_ranges": 1794172,
+          "mirror_splice_calls": 1553,
+          "mirror_splice_removed": 13639,
+          "mirror_splice_inserted": 129749,
+          "mirror_splice_retained": 20220
+        },
+        "readiness_cache_bytes": {
+          "peak": 7165512,
+          "end": 4988528
+        },
+        "actor_wall_spans": {
+          "nvn_mapped_flush": {
+            "count": 1770,
+            "sum_ms": 142.57631,
+            "per_display_ms": 6.480741363636364
+          },
+          "native_enqueue": {
+            "count": 189,
+            "sum_ms": 8.814433,
+            "per_display_ms": 0.4006560454545454
+          },
+          "nvn_submit_realize": {
+            "count": 132,
+            "sum_ms": 4681.986312,
+            "per_display_ms": 212.81755963636363
+          },
+          "nvn_issue_aliases": {
+            "count": 64965,
+            "sum_ms": 4614.304719,
+            "per_display_ms": 209.74112359090907
+          },
+          "nvn_issue": {
+            "count": 64769,
+            "sum_ms": 8076.949871,
+            "per_display_ms": 367.1340850454545
+          },
+          "nvn_parallel_preparation_job": {
+            "count": 53698,
+            "sum_ms": 1942.027953,
+            "per_display_ms": 88.27399786363637
+          },
+          "nvn_gpu_park": {
+            "count": 7794,
+            "sum_ms": 2772.17041,
+            "per_display_ms": 126.00774590909091
+          }
+        },
+        "seed_input_bytes": null,
+        "ordered_materials": {
+          "event_count": 12241,
+          "ordered_slots": 678818502,
+          "deferred_slots": 213899046,
+          "omitted_slots": 676535153,
+          "omitted_deferred_slots": 213150391,
+          "full_materials": 51,
+          "resolved_materials": 15088,
+          "reused_materials": 9569,
+          "consumed_rows": 2283349
+        },
+        "captured_word_projection": {
+          "available": false,
+          "reason": "Event was not admitted by the earlier whole-capture allowlist; not inferred zero work."
+        }
+      }
+    },
+    {
+      "stage": "captured_selector_projection_restored",
+      "capture": "20261122T220018.658538Z-performance",
+      "identities": {
+        "source_revision": "fbec3da25951eac29f77e58d15df35f57862807f",
+        "host_sha256": "632029273714c3baccfb19e8f8c46835d25014b46e38c129a09dd9d85eff752e",
+        "compiler_id": "b6ebf490a70ddc4e5b0aeae961f5dabf3db1c82a83b932243b3695a2e88f273b",
+        "compiler_id_verified": true,
+        "compiler_identity_evidence": "Runner-verified compiler identity retained in run manifest."
+      },
+      "completed_display_window": {
+        "first_ns": 87695536979782,
+        "last_ns": 87706213693595,
+        "display_intervals": 22,
+        "seconds": 10.676713813,
+        "fps": 2.060559118219759
+      },
+      "normal_completion_window": {
+        "first": [
+          3359,
+          134827191994
+        ],
+        "last": [
+          3426,
+          164041236081
+        ],
+        "frames": 67,
+        "seconds": 29.214044087,
+        "fps": 2.29341750154387
+      },
+      "normal_telemetry": {
+        "memory_capacity_bytes": {
+          "vram": 17095983104,
+          "visible_vram": 17095983104,
+          "gtt": 16781811712
+        },
+        "memory_clock_mhz": {
+          "min": 96.0,
+          "median": 456.0,
+          "max": 1258.0
+        },
+        "memory_busy_percent": {
+          "min": 0,
+          "median": 3.0,
+          "max": 6
+        },
+        "gpu_busy_percent": {
+          "min": 14,
+          "median": 49.0,
+          "max": 75
+        },
+        "vram_used_bytes": {
+          "min": 14178267136,
+          "median": 14340446208.0,
+          "max": 14393098240
+        },
+        "gtt_used_bytes": {
+          "min": 926474240,
+          "median": 926474240.0,
+          "max": 926523392
+        }
+      },
+      "actual_work": {
+        "accepted_gpu_gates": 19923,
+        "gpu_gate_issue_cuts": 226,
+        "predicate_fallbacks": {
+          "draw-transfer": 179,
+          "new-cpu-authority": 63
+        },
+        "cpu_predicate_decisions": {
+          "true": 176,
+          "false": 66
+        },
+        "fresh_cpu_observations": 242,
+        "retained_cpu_observation_hits": 0,
+        "issue_cuts": {
+          "prefix-unavailable": 233,
+          "reservation-end": 65,
+          "wait-event": 503,
+          "ready-limit": 88,
+          "render-predicate": 242,
+          "scene-marker": 132,
+          "recording-pending": 6
+        },
+        "queue_submissions": 8829,
+        "queue_mutex_wait_ns": 454235,
+        "queue_driver_call_ns": 270530537,
+        "native_programmes": {
+          "calls": 1291,
+          "logical": 69440,
+          "physical": 13847,
+          "linked": 62805,
+          "reused": 0,
+          "recorded": 7212,
+          "fused_members": 61679,
+          "source_linkable": 62805,
+          "timestamp_sources": 19482,
+          "grouped_recordings": 6086,
+          "record_wall_ns": 633557818
+        },
+        "event_receipts": {
+          "cpu_signal": null,
+          "cpu_wait": {
+            "calls": 1973,
+            "Some(true)": 49,
+            "add_or_wrap_calls": 0,
+            "Some(false)": 1924
+          },
+          "device_signal_admission": {
+            "calls": 418,
+            "adds": 0
+          },
+          "device_signal_issue": {
+            "calls": 308,
+            "signals": 418,
+            "adds": 0,
+            "known": 418
+          },
+          "device_wait": {
+            "calls": 1164,
+            "condition_false": 663,
+            "wrap_calls": 0,
+            "condition_true": 501
+          }
+        },
+        "cpu_visibility": {
+          "observer_host_release": {
+            "calls": 5004,
+            "ranges": 36701,
+            "bytes": 8120692
+          },
+          "staged_readback": {
+            "calls": 259,
+            "raw_bytes": 5389984,
+            "image_bytes": 0,
+            "pages": 1618,
+            "sources": 7378,
+            "producer_copy_calls": 0
+          },
+          "committed_mapped_copy": {
+            "calls": 4604,
+            "bytes": 8015996,
+            "fragments": 36195
+          },
+          "cpu_flush_capture": {
+            "calls": 1731,
+            "bytes": 1541386624,
+            "copied": 7558080,
+            "reused": 462110912,
+            "direct": 2462592
+          },
+          "invalidate": {
+            "calls": 985,
+            "bytes": 254973376,
+            "lazy_calls": 985
+          }
+        },
+        "aliases": {
+          "ready_group_hits": 250737,
+          "ready_group_rows": 7510460,
+          "ready_groups_built": 44593,
+          "ready_group_declines": 0,
+          "mirror_source_ranges": 5355173,
+          "mirror_ranges": 1283030,
+          "image_replica_copies": 10164,
+          "image_replica_ranges": 1193964,
+          "mirror_splice_calls": 1139,
+          "mirror_splice_removed": 11528,
+          "mirror_splice_inserted": 96480,
+          "mirror_splice_retained": 16670
+        },
+        "readiness_cache_bytes": {
+          "peak": 569960,
+          "end": 559376
+        },
+        "actor_wall_spans": {
+          "nvn_mapped_flush": {
+            "count": 1731,
+            "sum_ms": 121.00135,
+            "per_display_ms": 5.500061363636363
+          },
+          "native_enqueue": {
+            "count": 140,
+            "sum_ms": 6.310598,
+            "per_display_ms": 0.28684536363636365
+          },
+          "nvn_submit_realize": {
+            "count": 132,
+            "sum_ms": 4935.045276,
+            "per_display_ms": 224.32023981818182
+          },
+          "nvn_issue_aliases": {
+            "count": 64756,
+            "sum_ms": 1628.441579,
+            "per_display_ms": 74.02007177272728
+          },
+          "nvn_issue": {
+            "count": 64481,
+            "sum_ms": 5220.607509,
+            "per_display_ms": 237.30034131818184
+          },
+          "nvn_parallel_preparation_job": {
+            "count": 53326,
+            "sum_ms": 1855.181975,
+            "per_display_ms": 84.3264534090909
+          },
+          "nvn_project_queued_words": {
+            "count": 42341,
+            "sum_ms": 249.981568,
+            "per_display_ms": 11.362798545454545
+          },
+          "nvn_gpu_park": {
+            "count": 393,
+            "sum_ms": 412.968933,
+            "per_display_ms": 18.771315136363636
+          },
+          "nvn_parallel_preparation": {
+            "count": 2,
+            "sum_ms": 0.170812,
+            "per_display_ms": 0.007764181818181818
+          }
+        },
+        "seed_input_bytes": null,
+        "ordered_materials": {
+          "event_count": 12291,
+          "ordered_slots": 838309412,
+          "deferred_slots": 247919034,
+          "omitted_slots": 838268030,
+          "omitted_deferred_slots": 247877652,
+          "full_materials": 0,
+          "resolved_materials": 15123,
+          "reused_materials": 9642,
+          "consumed_rows": 41382
+        },
+        "captured_word_projection": {
+          "available": true,
+          "event_count": 12291,
+          "sums": {
+            "cpu_attempts": 13588,
+            "cpu_completed": 13588,
+            "fragments": 81096,
+            "bytes": 324384
+          },
+          "exhausted_events": 0
+        }
+      }
+    }
+  ],
+  "limitations": [
+    "nvn_issue coverage changed when the retained-selection path landed: incremental ordinary preparation, optional conditional qualification, accepted conditional effects and final link/guard submission are separate non-overlapping spans. Old narrow submit-span sums are not directly equivalent.",
+    "Host-release bytes describe visibility scope, not copying. Staged raw readback and committed mapped copy bytes are separate counters.",
+    "Predicate waits, event rechecks and prefix blocks count attempts, not time. Readiness-cache bytes are gauges.",
+    "Whole causal capture did not include nvn_input_bytes; exact per-operation seed capture bytes are unavailable from that counter.",
+    "Older compiler identities were recovered from their original captured native.startup markers, not inferred from later builds.",
+    "The fourth and fifth sources use the same expanded nvn_issue coverage; neither is directly equivalent to the narrower earlier submit-only scope.",
+    "No actual GPU predicate outcomes were recorded. The alias-copy rise disappears together with ordinary full-material expansion while GPU-gate count is retained; it is not claimed to be unavoidable conditional preservation work.",
+    "GPU memory activity percentages are activity counters, not measured fractions of peak bandwidth. Normal memory clock median recovered to 456 MHz but memory-busy median remains 3%.",
+    "Exact per-operation source-copy bytes remain unavailable from nvn_input_bytes, which was not in these whole captures. Upload-owner evidence is reported separately."
+  ],
+  "current_result": {
+    "process_exit": 0,
+    "scene": "Integrating agent accepted recognisable Kokiri Forest in the final checkpoint with no gross corruption observed. No full visual-equivalence, audio, movement or scanout claim.",
+    "normal_fps": 2.29341750154387,
+    "normal_median_vram_bytes": 14340446208.0,
+    "normal_median_gtt_bytes": 926474240.0,
+    "interpretation": "The corrected source retains 19,923 actual GPU predicate gates, removes the ordinary full-catalogue expansion, and restores memory near the pre-regression level. Normal FPS is 2.2934, above 2.1770 before selected-material handoff but below the earlier 2.8412 baseline; 60 FPS remains unmet. CPU predicate cuts are now 242 rather than 11,733 in the prior capacity stage. Wait-event and unavailable-prefix cuts remain and are not assumed removable without their original dependency proof."
+  },
+  "historical_regression_material_owner_join": {
+    "scope": "Original common22; nvn_ordered_material joined to its same-thread enclosing nvn_issue span. No guest/source identity needed.",
+    "aggregate_counts": {
+      "gpu_accepted_selected_body | sparse": {
+        "events": 12017,
+        "ordered_slots": 593490856,
+        "deferred_slots": 187023957,
+        "omitted_slots": 593454805,
+        "omitted_deferred_slots": 186987906,
+        "full_materials": 0,
+        "resolved_materials": 12944,
+        "reused_materials": 8541
+      },
+      "ordinary_incremental_append | full": {
+        "events": 42,
+        "ordered_slots": 44905956,
+        "deferred_slots": 14117347,
+        "omitted_slots": 42661124,
+        "omitted_deferred_slots": 13407209,
+        "full_materials": 51,
+        "resolved_materials": 1089,
+        "reused_materials": 499
+      },
+      "ordinary_incremental_append | sparse": {
+        "events": 182,
+        "ordered_slots": 40421690,
+        "deferred_slots": 12757742,
+        "omitted_slots": 40419224,
+        "omitted_deferred_slots": 12755276,
+        "full_materials": 0,
+        "resolved_materials": 1055,
+        "reused_materials": 529
+      }
+    },
+    "finding": "All 51 complete-material resolutions occur in 42 ordinary append events. Successful GPU-selected bodies retain sparse products. Ordinary full events consume 2,244,832 rows; GPU-selected sparse events consume 36,051 and ordinary sparse events consume 2,466.",
+    "source_contract": "Incremental capture had dropped the original SharedSpace loan before word projection. Both ordinary and optional selection then constructed non-capture loans, disabling the original projection handoff. Required full resolution can allocate native image owners for unused catalogue rows and retain them in original texture/view owners.",
+    "planned_correction": "Restore seed-once then operation-local projection under the original capture loan, retaining Source-keyed fragments after guard release. Optional missing selection may only lend an already established complete native product. Runtime validation of this follow-up is separate from this recorded run.",
+    "followup_result": "The fifth recorded source restores the captured word product. Full material resolutions return to zero, retained GPU gates remain, and memory returns near the prior non-regressed level."
+  },
+  "corrected_material_owner_join": {
+    "scope": "Original common22 material events joined to same-thread enclosing nvn_issue span.",
+    "aggregate_counts": {
+      "gpu_accepted_selected_body | sparse": {
+        "events": 12221,
+        "ordered_slots": 742689569,
+        "deferred_slots": 219648379,
+        "omitted_slots": 742652906,
+        "omitted_deferred_slots": 219611716,
+        "full_materials": 0,
+        "resolved_materials": 13151,
+        "reused_materials": 8710
+      },
+      "ordinary_incremental_append | sparse": {
+        "events": 70,
+        "ordered_slots": 95619843,
+        "deferred_slots": 28270655,
+        "omitted_slots": 95615124,
+        "omitted_deferred_slots": 28265936,
+        "full_materials": 0,
+        "resolved_materials": 1972,
+        "reused_materials": 932
+      }
+    },
+    "full_material_events": 0,
+    "finding": "No full material resolutions. GPU-selected products consume 36,663 rows and ordinary sparse products consume 4,719; the original capture projection is retained through both paths."
+  },
+  "historical_selected_handoff_changes": [
+    {
+      "metric": "accepted_gpu_gates",
+      "before": 7690,
+      "after": 19840,
+      "percent_change": 157.99739921976592
+    },
+    {
+      "metric": "render_predicate_cuts",
+      "before": 11733,
+      "after": 430,
+      "percent_change": -96.33512315690787
+    },
+    {
+      "metric": "queue_submissions",
+      "before": 31263,
+      "after": 8750,
+      "percent_change": -72.01164315644692
+    },
+    {
+      "metric": "host_release_calls",
+      "before": 16154,
+      "after": 4840,
+      "percent_change": -70.03838058685156
+    },
+    {
+      "metric": "physical_native_programmes",
+      "before": 14283,
+      "after": 13538,
+      "percent_change": -5.215991038297276
+    },
+    {
+      "metric": "image_replica_copies",
+      "before": 10361,
+      "after": 20188,
+      "percent_change": 94.84605733037351
+    }
+  ],
+  "selected_to_corrected_changes": [
+    {
+      "metric": "accepted_gpu_gates",
+      "before": 19840,
+      "after": 19923,
+      "percent_change": 0.4183467741935484
+    },
+    {
+      "metric": "render_predicate_cuts",
+      "before": 430,
+      "after": 242,
+      "percent_change": -43.72093023255814
+    },
+    {
+      "metric": "queue_submissions",
+      "before": 8750,
+      "after": 8829,
+      "percent_change": 0.9028571428571428
+    },
+    {
+      "metric": "host_release_calls",
+      "before": 4840,
+      "after": 5004,
+      "percent_change": 3.3884297520661155
+    },
+    {
+      "metric": "physical_native_programmes",
+      "before": 13538,
+      "after": 13847,
+      "percent_change": 2.282464174915054
+    },
+    {
+      "metric": "image_replica_copies",
+      "before": 20188,
+      "after": 10164,
+      "percent_change": -49.65325936199723
+    },
+    {
+      "metric": "consumed_material_rows",
+      "before": 2283349,
+      "after": 41382,
+      "percent_change": -98.18766207005586
+    }
+  ],
+  "capacity_to_corrected_changes": [
+    {
+      "metric": "accepted_gpu_gates",
+      "before": 7690,
+      "after": 19923,
+      "percent_change": 159.07672301690508
+    },
+    {
+      "metric": "render_predicate_cuts",
+      "before": 11733,
+      "after": 242,
+      "percent_change": -97.93744140458536
+    },
+    {
+      "metric": "queue_submissions",
+      "before": 31263,
+      "after": 8829,
+      "percent_change": -71.75894827751655
+    },
+    {
+      "metric": "host_release_calls",
+      "before": 16154,
+      "after": 5004,
+      "percent_change": -69.02315216045561
+    },
+    {
+      "metric": "physical_native_programmes",
+      "before": 14283,
+      "after": 13847,
+      "percent_change": -3.052579990198138
+    },
+    {
+      "metric": "image_replica_copies",
+      "before": 10361,
+      "after": 10164,
+      "percent_change": -1.9013608725026543
+    },
+    {
+      "metric": "consumed_material_rows",
+      "before": 32868,
+      "after": 41382,
+      "percent_change": 25.903614457831324
+    }
+  ],
+  "normal_fps_changes": {
+    "capacity_to_corrected": {
+      "metric": "normal_fps",
+      "before": 2.177008715412132,
+      "after": 2.29341750154387,
+      "percent_change": 5.347189715301635
+    },
+    "earlier_baseline_to_corrected": {
+      "metric": "normal_fps",
+      "before": 2.8411710807446364,
+      "after": 2.29341750154387,
+      "percent_change": -19.279148056695234
+    },
+    "regression_to_corrected": {
+      "metric": "normal_fps",
+      "before": 1.45756798091131,
+      "after": 2.29341750154387,
+      "percent_change": 57.345491365004094
+    }
+  },
+  "remaining_issue_cuts": [
+    {
+      "cause": "wait-event",
+      "cuts": 503,
+      "per_completed_display": 22.863636363636363
+    },
+    {
+      "cause": "render-predicate",
+      "cuts": 242,
+      "per_completed_display": 11.0
+    },
+    {
+      "cause": "prefix-unavailable",
+      "cuts": 233,
+      "per_completed_display": 10.590909090909092
+    },
+    {
+      "cause": "scene-marker",
+      "cuts": 132,
+      "per_completed_display": 6.0
+    },
+    {
+      "cause": "ready-limit",
+      "cuts": 88,
+      "per_completed_display": 4.0
+    },
+    {
+      "cause": "reservation-end",
+      "cuts": 65,
+      "per_completed_display": 2.9545454545454546
+    },
+    {
+      "cause": "recording-pending",
+      "cuts": 6,
+      "per_completed_display": 0.2727272727272727
+    }
+  ]
+}

@@ -139,11 +139,6 @@ impl DiagnosticReadback {
     }
 }
 
-impl Drop for DiagnosticReadback {
-    fn drop(&mut self) {
-        unsafe { self.stage.ctx.vk.unmap_memory(self.stage.memory.raw) };
-    }
-}
 impl Readback {
     pub fn receipt(&self) -> &Submission {
         &self.ticket
@@ -160,66 +155,31 @@ impl Readback {
 }
 
 impl Device {
-    /// Append the host-visible copies to the actual producer batch. Each
-    /// observer gets private storage and the same fault-checked receipt. Pack
-    /// each observer's exact fragments in order without reading their gaps.
-    pub fn submit_observed(
+    /// Release only storage a real CPU observer is about to consume. The exact
+    /// native sources and any alias-acquisition prefix share this receipt.
+    pub fn release_host_raw_after(
         &mut self,
-        programs: &[Program],
-        sources: &[&[PhysicalSlice]],
-        host_raw: &[PhysicalSlice],
-    ) -> Result<(Submission, Vec<Readback>), Error> {
-        if sources.is_empty() && host_raw.is_empty() {
-            return Ok((self.submit(programs)?, Vec::new()));
+        prefix: &[Program],
+        sources: &[PhysicalSlice],
+    ) -> Result<Submission, Error> {
+        if sources.is_empty() {
+            return Err(Error::Invalid("empty host release"));
         }
-        let mut stages = Vec::with_capacity(sources.len());
-        let suffix = self.compile(|r| {
-            if !host_raw.is_empty() {
-                if host_raw.iter().any(|s| {
-                    !s.has_raw_host_mapping() || !Arc::ptr_eq(&s.span.buffer.ctx, self.context())
-                }) {
-                    return Err(Error::Invalid("invalid raw host release"));
-                }
-                r.ops.push(Op::HostRaw(
-                    host_raw.iter().map(|s| s.span.clone()).collect(),
-                ));
-            }
-            for group in sources {
-                let size = group.iter().try_fold(0u64, |size, source| {
-                    if !(source.address() | source.size()).is_multiple_of(4) {
-                        return Err(Error::Invalid("unaligned observed readback"));
-                    }
-                    size.checked_add(source.size())
-                        .ok_or(Error::Invalid("observed readback size overflow"))
-                })?;
-                let stage = self.readbacks.take(self.context(), size, 4)?;
-                let dst = stage.span();
-                let mut offset = 0;
-                for source in *group {
-                    r.attach(source, true, false, false)?;
-                    r.ops.push(Op::Copy {
-                        origin: crate::commands::CopyOrigin::Helper,
-                        src: source.span.clone(),
-                        dst: dst.slice(offset, source.size()),
-                    });
-                    offset += source.size();
-                }
-                r.ops.push(Op::HostRead(Release::Leased(stage.clone())));
-                stages.push(stage);
-            }
+        if sources
+            .iter()
+            .any(|s| !s.has_raw_host_mapping() || !Arc::ptr_eq(&s.span.buffer.ctx, self.context()))
+        {
+            return Err(Error::Invalid("invalid raw host release"));
+        }
+        let release = self.compile(|r| {
+            r.ops.push(Op::HostRaw(
+                sources.iter().map(|s| s.span.clone()).collect(),
+            ));
             Ok(())
         })?;
-        let mut batch = Vec::with_capacity(programs.len() + 1);
-        batch.extend_from_slice(programs);
-        batch.push(suffix);
-        let ticket = self.submit(&batch)?;
-        let reads = stages
-            .into_iter()
-            .map(|stage| Readback {
-                stage,
-                ticket: ticket.clone(),
-            })
-            .collect();
-        Ok((ticket, reads))
+        let mut batch = Vec::with_capacity(prefix.len() + 1);
+        batch.extend_from_slice(prefix);
+        batch.push(release);
+        self.submit(&batch)
     }
 }

@@ -1,0 +1,9 @@
+# Admitted preparation ownership
+
+- Native source sealing and metadata preparation use the existing RecordingPool. An accepted source or metadata batch owns its captured operands and original result. Neither worker completion nor a ready receipt grants guest-byte, alias or GPU-completion authority.
+- Prepare one actual consumer's independent metadata as soon as its ordered inputs are captured. A PreparedBatch receipt can become ready while later consumers are still being captured. Do not join unrelated consumers into one completion or execute a final caller lane before returning the receipt.
+- The existing work credits bound queued metadata and upload jobs. Keep exhausted-credit and nested metadata work as an owned inline fallback. A readiness poll never executes that fallback; blocking consumption or cancellation drainage does. Nested metadata helpers run locally so a worker cannot wait for children queued behind itself.
+- Retain the original input/result order and first failure. Consume or drain every accepted receipt before releasing its admission owners. PreparedBatch drop joins the original work; the higher-level ordered owner must also apply each material's accounting, including after an earlier recording failure.
+- Publish actual native work through the existing channel. A nonblocking poll and a later blocking receive use that same completion owner, avoiding a separate readiness cache or lost wake. Queued job failure remains a real error.
+- Native program sealing still lends the original unencoded source and exact resource footprint to ordered issue. A per-consumer preparation result is a supply boundary, not a new physical rendering or submission dependency.
+- For consumer_batch=true, nvn_parallel_preparation records immediate admission and whether the work queued or retained an inline fallback. The matching job span records execution. Do not interpret admission duration or job count as whole-frame latency or GPU throughput.

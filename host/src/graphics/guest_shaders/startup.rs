@@ -23,7 +23,7 @@ pub(super) fn hex(key: [u8; 32]) -> String {
 pub(in crate::graphics) fn stage_layout(
     stage: n::Stage,
     spec: &n::Specialization,
-) -> Arc<[BindingLayout]> {
+) -> nvn::DescriptorLayout {
     use vk::DescriptorType as T;
     let stages = graphics::stage_flags(stage);
     let directory = spec.runtime_image_directory();
@@ -196,7 +196,7 @@ impl State {
                 let new = claimed
                     .lock()
                     .map_err(|_| fault("startup compute claims poisoned"))?
-                    .insert((artifact.fingerprint, Arc::clone(&layout)));
+                    .insert((artifact.fingerprint, layout.clone()));
                 let outcome = new
                     .then(|| install_compute(&driver, &artifact, &layout, workers, cancel, false));
                 Ok((hit, artifact, layout, outcome))
@@ -278,7 +278,7 @@ impl State {
                             }) => {
                                 self.stable.publish_compute(
                                     artifact.fingerprint,
-                                    Arc::clone(layout),
+                                    layout.clone(),
                                     pipeline,
                                     true,
                                 );

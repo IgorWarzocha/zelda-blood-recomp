@@ -10,13 +10,30 @@
 - Keep geometry and byte authority separate. Geometry proves physical layout and exact covered runs. Current CPU visibility, producer completion and accepted write authority are checked at their original ordered boundaries. A retained binding or equal owner plane cannot prove unchanged content.
 - Publish image ownership from one sorted, disjoint texel-run footprint. Reuse that owned footprint for alias geometry and physical bridge masks instead of rediscovering row membership for every consumer. Image-to-raw copies acquire Mirrored authority for their exact runs. Raw-to-image read acquisitions retain existing byte authority and add readiness under the original image replica owner. Preserve copy direction/order, producer-proof revocation and actual write journals. Reading current raw bytes does not justify rebuilding the authority intervals or invalidating an unchanged CPU observation.
 
+# Retained ordered issue selection
+
+- One Ready interval owns one incremental alias/word cut. Extend it once for each new original programme, retaining its exact selected material products, transfer masks and physical source identities until final linking. Do not replay the accumulated prefix or read its selector words again for a later conditional draw.
+- Optional GPU predicate admission resolves only the selected rows that already own ready native views. Keep those Prepared groups and LaunchMaterials through the accepted gated body's alias operation and native link. A selected cold provider or failed optional qualification remains under the original CPU condition; readiness of unused catalogue rows is irrelevant.
+- Preserve the actual SharedSpace input-capture loan through seed creation. Insert each seed into the physical/word cut once, project only that operation's selectors under this original loan, then move its immutable Source-keyed fragments into OperationInput and release the guard before descriptor/native work. Later selection borrows those same fragments; it does not replay the prefix, reacquire new bytes as if they were the captured version, or replace the seed Source identity. Programmes with no CPU reads or word selectors need no capture guard.
+- Optional missing selection may lend only an already established complete native binding product. It must not scan or realise an unrelated catalogue merely because some rows are warm. Keep a selected cold provider distinct from unavailable selector proof, and leave the original CPU condition and failure continuation in charge of either decline.
+- A selector observed before a candidate body cannot qualify a value that any operation in that body may overwrite. Deny that scalar proof for both raw and image writers and borrow the original complete-material alternative only through its existing successful product. No optional material attempt applies a skipped body's write effects.
+- The original CPU seed copies enter the physical and word sequence together at their operation boundary. Alias selection may retain their immutable source fragments; final submission must not replace them with newer canonical bytes. A guarded-image import first accepts the retained earlier chunk, then resumes the original suffix without repeating its selection.
+
 # Exact updates and producer order
 
 - Bulk interval updates keep untouched hole nodes in place and reconstruct only intersections and equal-owner boundary neighbours. Preserve all surviving fragments. An envelope selects candidates; it never grants access to gaps between written runs.
 - Remove CPU visibility only for exact written intersections. Subtract sorted image runs from each observed interval once, retaining unwritten holes and boundary fragments. Owner-plane equality never replaces write-history or visibility invalidation.
 - A queue cut may retain Raw or CpuSeed authority only with positive complete coverage in the accepted ledger and no pending-overlay intersection. Physical retirement removes that ledger authority. Every retained-plane write still invalidates word producers and replicas.
-- Record every raw write in the exact journal used for CPU visibility and observed-result refresh, and seal that journal before submission. Equal physical ownership is not evidence that a write can be omitted.
-- One accepted submission may bulk-publish exact coalesced Raw host-release spans and page-guard scopes under the original authority owner. Keep the original receipt, independent guard generations and every unmodified hole.
+- Record every raw write in the exact journal used to revoke CPU visibility, and seal that journal before submission. Equal physical ownership is not evidence that a write can be omitted.
+- An actual CPU observer may bulk-publish exact coalesced raw host-release spans after ordered alias acquisition. GPU writer submission only publishes its real byte authority and guard scopes. Keep the original receipts, independent guard generations and every unmodified hole; no eager writer suffix or speculative readback book substitutes for a CPU consumer.
+- A successful small raw CPU sample may remain with its original exact host
+  release. Loan it only through complete live interval coverage after rechecking
+  the logical permission, page guard and original raw backing. The release's
+  successful completion verdict authorizes that immutable observation. Every
+  overlapping writer, CPU seed, publication and retirement revokes the live
+  interval before another loan. Fragment boundaries and unrelated writes do not
+  invalidate it. Keep one actual value per original release, without speculative
+  readbacks or an address-only history.
 - Seal each operation's alias-transfer footprint once. Preserve raw-to-image group order, sparse holes and original source image identities. Bulk publication for the same owner must not reorder different producers or writes.
 
 # Avoid

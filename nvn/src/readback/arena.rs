@@ -49,12 +49,6 @@ impl Page {
     }
 }
 
-impl Drop for Page {
-    fn drop(&mut self) {
-        unsafe { self.buffer.ctx.vk.unmap_memory(self.buffer.memory.raw) };
-    }
-}
-
 #[derive(Clone)]
 pub(crate) struct Slice(Arc<Lease>);
 

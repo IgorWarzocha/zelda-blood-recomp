@@ -20,6 +20,45 @@ and keep progressing. Reverse or redesign an invalid saving, unusable output
 or persistent obstruction. Do not preserve an obstructive design merely because
 its current low-FPS benchmark is marginally better.
 
+## Make resident memory useful
+
+Treat useful GPU memory execution and displayed FPS as equally important
+parallel objectives. When the target is missed while VRAM is occupied and
+automatic memory activity remains low, follow the actual resident data through
+placement, layout, copies, dependencies and issued consumers. Replace the
+ownership and submission boundaries that prevent sustained device work.
+Measure actual traffic and completed work alongside clocks and activity,
+separately from allocated capacity. Keep source-supported memory-path
+improvements through flat or slightly slower local frame results.
+
+## Keep independent work moving
+
+Treat the frame as a presentation and measurement boundary. Determine execution
+readiness from actual operation, resource and version dependencies. Keep CPU
+preparation ahead of device execution within bounded lifetimes. Let completed
+ordered prefixes leave preparation while later jobs continue, and let the
+submission owner batch work that is already available. An unfinished unrelated
+job or arbitrary group size must not hold earlier ready products. Avoid creating
+a CPU/GPU handshake for each object. Preserve command order, real observation
+dependencies, first-fault precedence and storage retirement.
+
+## Challenge self-imposed capacity
+
+Separate queue and buffer upper bounds from publication thresholds and real
+resource dependencies. Audit occupancy, backpressure, eviction and the invariant
+each limit protects. Increase related host-policy capacities as one coherent
+pass when they constrain useful overlap or retained reuse. Keep early ready work
+publishable without filling the enlarged queue. Size preparation credits,
+retained products and downstream issue capacity together, respecting actual
+memory budgets, guest ordering and physical retirement.
+
+Preserve predicate decisions and resource admission across transport fragments.
+A smaller published prefix must not create a new host observation, release or
+submission for each piece. Retain the governing producer and generation proof
+until a real mutation invalidates it. Distinguish a capacity stall from an
+artificial one-operation preparation window or a semantic cut before choosing
+the change.
+
 ## Work at subsystem scope
 
 Use the existing real captures to choose broad architecture passes across
@@ -30,6 +69,8 @@ or benchmark for each member. Integrate compatible passes, then use one matched
 forest run to validate the assembled result. Split a run only to resolve a
 material design uncertainty or isolate an observed regression. Keep the combined
 result distinct from individual patch attribution.
+
+When an assembled batch fails, identify the exact failing operation and establish which changed path it executed before expanding diagnostics around a suspected mechanism. Use a bounded real-input comparison of coherent ownership classes when existing evidence cannot distinguish them. A zero diagnostic count excludes a route only after source selection, propagation and completion reporting are verified. Keep this regression isolation separate from per-edit performance benchmarking.
 
 ## Find the actual cost
 
@@ -142,13 +183,15 @@ when its mechanism is resolved. Keep run numbers and raw receipts with captures.
   Attribute ordered stage capture, selection, mapping and reporting separately
   from actual packet-job CPU. Close this item when the serial phase loses the
   demonstrated work, not when more worker threads appear.
-- **Recipe working set.** Small per-source and per-stage recipe limits can evict
-  products rapidly while uniform-buffer addresses change. Measure equivalent
-  key returns and retained physical backing before choosing a larger budget or
-  changing key projection. Enable `ZELDA_RECIPE_REUSE_HISTORY=1` only for that
-  bounded diagnostic, record its own cost, then disable it for ordinary causal
-  runs. Misses alone do not prove reusable products. Preserve each admitted
-  pointer, descriptor and mapping owner, reopening only a dependency that changed.
+- **Retained plan and material working set.** Identify the live owner and exact
+  identity used by the current execution path before following historical recipe
+  counters. Original command sites, stage templates, material selections and
+  native binding products have different reuse and invalidation scopes. Measure
+  equivalent returns, pressure evictions and unique physical backing, then enlarge
+  related retention or remove redundant qualification across those owners.
+  Amortise weak-index cleanup as retention grows. Preserve each current pointer,
+  descriptor and mapping owner, reopening only the dependency that changed.
+  A zero refusal count does not exclude FIFO or pressure eviction.
 - **Issue-side predecessor work.** Once compatible prefixes share issue and
   sparse interval publication retains untouched holes, measure the remaining
   alias service and receipt waits separately. Fewer node updates can leave the

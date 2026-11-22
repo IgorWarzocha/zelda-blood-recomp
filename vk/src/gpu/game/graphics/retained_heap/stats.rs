@@ -110,24 +110,9 @@ pub(super) fn bind(lent: bool) {
     }
 }
 pub(super) fn snapshot(work: Option<&Work>) {
-    if let Some(w) = work {
+    if let Some(work) = work {
         INDEXED.fetch_add(1, Ordering::Relaxed);
-        BINDING_ARRAY_BUILDS.fetch_add(w.binding_array_builds, Ordering::Relaxed);
-        BINDING_ARRAY_LENDS.fetch_add(w.binding_array_lends, Ordering::Relaxed);
-        BINDING_ARRAY_ROWS_BUILT.fetch_add(w.binding_array_rows_built, Ordering::Relaxed);
-        BINDING_ARRAY_ROWS_LENT.fetch_add(w.binding_array_rows_lent, Ordering::Relaxed);
-        SINGLETON_BUILDS.fetch_add(w.singleton_builds, Ordering::Relaxed);
-        SINGLETON_LENDS.fetch_add(w.singleton_lends, Ordering::Relaxed);
-        GENERIC_ARRAYS.fetch_add(w.generic_arrays, Ordering::Relaxed);
-        GENERIC_ROWS.fetch_add(w.generic_rows, Ordering::Relaxed);
-
-        SHARED_ARRAYS.fetch_add(w.shared, Ordering::Relaxed);
-        PRIVATE_ARRAYS.fetch_add(w.private, Ordering::Relaxed);
-        ORDINALS.fetch_add(w.published, Ordering::Relaxed);
-        LENDS.fetch_add(w.lent, Ordering::Relaxed);
-        WRITE_BATCHES.fetch_add(w.write_batches, Ordering::Relaxed);
-        CONFLICTS.fetch_add(w.conflicts, Ordering::Relaxed);
-        HEAP_FALLBACKS.fetch_add(u64::from(w.fallback), Ordering::Relaxed);
+        product(work);
     }
     let requests = REQUESTS.fetch_add(1, Ordering::Relaxed) + 1;
     if requests % 256 != 0 || !platform::frame_trace::event_enabled("nvn_resident_heap") {
@@ -171,4 +156,24 @@ pub(super) fn snapshot(work: Option<&Work>) {
             load(&GENERIC_ROWS)
         ),
     );
+}
+
+/// Product publication contributes real table work without inventing a launch.
+pub(super) fn product(w: &Work) {
+    BINDING_ARRAY_BUILDS.fetch_add(w.binding_array_builds, Ordering::Relaxed);
+    BINDING_ARRAY_LENDS.fetch_add(w.binding_array_lends, Ordering::Relaxed);
+    BINDING_ARRAY_ROWS_BUILT.fetch_add(w.binding_array_rows_built, Ordering::Relaxed);
+    BINDING_ARRAY_ROWS_LENT.fetch_add(w.binding_array_rows_lent, Ordering::Relaxed);
+    SINGLETON_BUILDS.fetch_add(w.singleton_builds, Ordering::Relaxed);
+    SINGLETON_LENDS.fetch_add(w.singleton_lends, Ordering::Relaxed);
+    GENERIC_ARRAYS.fetch_add(w.generic_arrays, Ordering::Relaxed);
+    GENERIC_ROWS.fetch_add(w.generic_rows, Ordering::Relaxed);
+
+    SHARED_ARRAYS.fetch_add(w.shared, Ordering::Relaxed);
+    PRIVATE_ARRAYS.fetch_add(w.private, Ordering::Relaxed);
+    ORDINALS.fetch_add(w.published, Ordering::Relaxed);
+    LENDS.fetch_add(w.lent, Ordering::Relaxed);
+    WRITE_BATCHES.fetch_add(w.write_batches, Ordering::Relaxed);
+    CONFLICTS.fetch_add(w.conflicts, Ordering::Relaxed);
+    HEAP_FALLBACKS.fetch_add(u64::from(w.fallback), Ordering::Relaxed);
 }

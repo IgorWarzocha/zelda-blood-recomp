@@ -12,6 +12,7 @@
 - Keep each native view and capability tied to its creating device and original surface. Pending consumers retain those owners through physical completion; wrapper finalization or optional cache eviction cannot release them early.
 - Detached shared-surface loans require the admitted metadata lease: packaged initialization advances the external epoch before its raw upload, and pool retirement/remapping require the exclusive lease. Keep misses, CPU-backed, initialized and captured-seed cases on their existing ordered path; qualify a virtual lookup only within its original admitted mapping scope. Native consumers then retain the original Surface through their usual physical-completion lifetime. Release the image lock before any fallback Device acquisition.
 - Preserve construction failures at the original use. Reusing successful metadata must not turn a missing source, failed import or invalid view into a cached success.
+- A captured sampled row may lend its already realized native view without performing input acquisition, upload, registration or view construction. An empty realized owner is a readiness miss. The selected operation still owns descriptor eligibility, device compatibility and current alias authority; unused catalogue alternatives do not supply those facts.
 
 # Avoid
 

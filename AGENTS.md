@@ -47,6 +47,31 @@ correctness and benchmark wins are not game acceptance.
   quantify device service sensitivity; use the result to remove the handoffs
   and host work that leave the hardware waiting. Measure actual completions and
   useful device work, keeping current, averaged, core and memory readings distinct.
+- Improve useful GPU memory execution alongside frame throughput as equally
+  important objectives. High VRAM occupancy with low automatic memory clocks
+  and activity while the frame target is missed requires a pipeline investigation.
+  Follow resident bytes through physical placement, representation, dependency
+  ordering and their actual device consumers. Remove host preparation and
+  observation boundaries that keep ready resident work from executing. Report
+  sustained useful device work, avoidable traffic and genuine completions;
+  capacity occupancy and activity counters describe different parts of the path.
+- Discover readiness at actual operation and resource dependencies. A completion
+  signal reports prior work; it is not permission to start preparing a whole
+  frame. Keep independent draw, compute and upload preparation moving with
+  bounded retained inputs. Publish each ready prefix in original command order,
+  and batch available work at the submission owner. Do not hold early products
+  until a full frame, unrelated job group or arbitrary publication threshold is
+  ready. Preserve real guest ordering, first faults and storage reuse limits.
+- Treat queue and buffer sizes as host policies unless a real hardware, guest
+  ordering or resource-lifetime constraint establishes the bound. Distinguish
+  capacity limits, fill-to-publish thresholds and semantic dependency cuts.
+  Increase related capacities together when they constrain useful overlap or
+  retained reuse, following occupancy, backpressure, eviction and actual memory
+  budgets. Keep ready work publishable before a queue fills. Carry predicate
+  decisions and resource proofs across transport fragments so finer readiness
+  does not recreate CPU observation or submission for every piece. Size shared
+  admission credits and downstream retention together, and preserve physical
+  retirement independently of logical eviction.
 - Trust already validated resources for the lifetime and scope established by
   their owners. Make cached reuse the default. Validate new or changed inputs at
   the boundary that admits them, then carry the owner, stable identity and result
@@ -108,6 +133,7 @@ correctness and benchmark wins are not game acceptance.
   require its own benchmark. Split a run only to decide a material design
   uncertainty or isolate a regression found in the combined result. Report
   measured batch effects without inventing per-change speedup attribution.
+- When an assembled batch fails, identify the exact failing operation and establish which changed path it executed before expanding diagnostics around a suspected mechanism. Use a bounded real-input comparison of coherent ownership classes when existing evidence cannot distinguish them. A zero diagnostic count excludes a route only after source selection, propagation and completion reporting are verified. Keep this regression isolation separate from per-edit performance benchmarking.
 - Whole-game acceptance belongs to the integrating agent. While movie throughput
   remains below target, use short movie runs; do not routinely load the forest.
   Run forest gameplay when the change specifically needs it or for whole-game

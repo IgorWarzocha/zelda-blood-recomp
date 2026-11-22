@@ -10,6 +10,7 @@ mod clear;
 mod commands;
 mod context;
 mod descriptor;
+mod event;
 mod execute;
 pub use execute::LaunchPlan;
 mod fault;
@@ -34,15 +35,15 @@ pub mod metadata;
 mod physical;
 mod texture_copy;
 pub use descriptor::{
-    Descriptor, DescriptorMaterial, DescriptorValue, MaterialBinding, SampledArray,
-    SampledArrayOwner, SampledBinding, SampledGroup, SampledImage, SampledPage, SampledRow,
-    SampledRows, Sampler, SamplerArray, SamplerGroup, ShaderPacket, TextureInput,
-    TextureInputOrigin, TextureQualifier,
+    Descriptor, DescriptorLayout, DescriptorMaterial, DescriptorValue, MaterialBinding,
+    SampledArray, SampledArrayOwner, SampledBinding, SampledGroup, SampledImage, SampledPage,
+    SampledRow, SampledRows, Sampler, SamplerArray, SamplerGroup, ShaderPacket, TextureInput,
+    TextureInputOrigin, TextureQualifier, binding_product_totals,
 };
 mod pipeline;
 mod predicate;
 mod preparation;
-pub use predicate::{PredicateDraw, PredicateOperand};
+pub use predicate::{PredicateDraw, PredicateLineage, PredicateOperand};
 pub use preparation::Preparation;
 mod upload_arena;
 pub use map::{MapVacancy, MapWitness};
@@ -84,7 +85,7 @@ pub use commands::{Recorder, Recording};
 pub use device::Device;
 pub use program::{
     AccessPoint, AliasTransfer, LaunchMaterials, LinkedBatch, OrderedBatch, PhysicalAccess,
-    PhysicalAccesses, Program, RawProducer, RecordingPool,
+    PhysicalAccesses, PreparedBatch, Program, RawProducer, RecordingPool,
 };
 pub use timeline::Submission;
 pub use upload_arena::{UploadMiss, UploadWitness};

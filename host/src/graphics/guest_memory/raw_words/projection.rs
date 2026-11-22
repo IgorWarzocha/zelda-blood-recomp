@@ -9,7 +9,7 @@ const VALUE_LIMIT: usize = READ_LIMIT * 2;
 type Key = (usize, u64, u8);
 
 #[derive(Default)]
-pub(super) struct Projection {
+pub(in crate::graphics::guest_memory) struct Projection {
     values: HashMap<Key, (Weak<Source>, [u8; 4])>,
     reads: usize,
     completed: usize,
@@ -21,7 +21,7 @@ impl Projection {
         (Arc::as_ptr(source) as usize, offset, len as u8)
     }
 
-    pub fn read(&self, source: &Arc<Source>, offset: u64, out: &mut [u8]) -> bool {
+    pub(super) fn read(&self, source: &Arc<Source>, offset: u64, out: &mut [u8]) -> bool {
         let Some((_, bytes)) = self.values.get(&Self::key(source, offset, out.len())) else {
             return false;
         };
@@ -29,7 +29,7 @@ impl Projection {
         true
     }
 
-    pub fn remember(&mut self, source: &Arc<Source>, offset: u64, value: &[u8]) {
+    pub(super) fn remember(&mut self, source: &Arc<Source>, offset: u64, value: &[u8]) {
         if self.values.len() == VALUE_LIMIT {
             return;
         }
@@ -45,11 +45,11 @@ impl Projection {
         }
     }
 
-    pub fn completed_read(&mut self) {
+    pub(super) fn completed_read(&mut self) {
         self.completed += 1;
     }
 
-    pub fn admit_read(&mut self) -> bool {
+    pub(super) fn admit_read(&mut self) -> bool {
         if self.exhausted() {
             return false;
         }
@@ -57,11 +57,11 @@ impl Projection {
         true
     }
 
-    pub fn exhausted(&self) -> bool {
+    pub(super) fn exhausted(&self) -> bool {
         self.reads >= READ_LIMIT || self.values.len() >= VALUE_LIMIT
     }
 
-    pub fn report(&self, audit: bool) {
+    pub(super) fn report(&self, audit: bool) {
         if self.values.is_empty() && self.reads == 0 {
             return;
         }

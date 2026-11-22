@@ -34,6 +34,13 @@ pub(crate) struct Hazards(HashMap<vk::Buffer, Buffer>);
 
 impl Hazards {
     pub(crate) fn dependencies(&self, uses: &[Use]) -> Vec<vk::BufferMemoryBarrier2<'static>> {
+        self.dependencies_iter(uses)
+    }
+
+    pub(crate) fn dependencies_iter<'a>(
+        &self,
+        uses: impl IntoIterator<Item = &'a Use>,
+    ) -> Vec<vk::BufferMemoryBarrier2<'static>> {
         let mut barriers = Vec::new();
         for use_ in uses {
             let Some(prior) = self.0.get(&use_.span.buffer.handle) else {
@@ -83,6 +90,10 @@ impl Hazards {
     }
 
     pub(crate) fn record(&mut self, uses: &[Use]) {
+        self.record_iter(uses);
+    }
+
+    pub(crate) fn record_iter<'a>(&mut self, uses: impl IntoIterator<Item = &'a Use>) {
         for use_ in uses {
             let prior = self.0.entry(use_.span.buffer.handle).or_default();
             let (a, b) = (use_.span.offset, use_.span.offset + use_.span.len);

@@ -7,6 +7,7 @@ mod fusion;
 mod images;
 mod ordered;
 mod outputs;
+mod predicate;
 mod preparation;
 pub(crate) mod probe;
 mod raw;
@@ -28,7 +29,7 @@ use ash::vk;
 pub use fusion::{LinkedBatch, OrderedBatch};
 pub use ordered::{AccessPoint, AliasTransfer, LaunchMaterials, PhysicalAccess};
 pub(crate) use ordered::{Positioned, note};
-pub use preparation::RecordingPool;
+pub use preparation::{PreparedBatch, RecordingPool};
 pub use raw::RawProducer;
 use source::Source;
 use std::sync::{
@@ -111,42 +112,52 @@ impl Program {
         &self,
         device: &crate::Device,
     ) -> Result<crate::PredicateDraw, &'static str> {
-        if !Arc::ptr_eq(&self.0.ctx, device.context()) || self.0.validate(&device.maps).is_err() {
-            return Err("draw-mapping");
+        predicate::admit(self, device)?;
+        Ok(crate::PredicateDraw(self.clone()))
+    }
+
+    /// Qualify the original draw using its exact ordered material selection.
+    /// The returned body retains those native bindings through physical issue.
+    pub fn predicate_draw_selected(
+        &self,
+        device: &crate::Device,
+        launches: &[crate::LaunchMaterials],
+    ) -> Result<crate::PredicateDraw, &'static str> {
+        predicate::selected(self, device, launches)
+    }
+
+    pub(crate) fn predicate_diagnostics(
+        &self,
+        out: &mut Vec<Arc<crate::predicate::diagnostic::Snapshot>>,
+    ) {
+        for op in self.0.ops() {
+            if let Op::Compare(comparison) = op
+                && let Some(snapshot) = &comparison.diagnostic
+            {
+                out.push(snapshot.clone());
+            }
         }
-        if !self.0.source.can_group() {
-            return Err("draw-grouping");
-        }
-        if self.has_ordered_launches() {
-            return Err("ordered-material");
-        }
-        if !self.0.uploads_ready().is_ok_and(|ready| ready) {
-            return Err("draw-upload");
-        }
-        match &self.0.source.ops[..] {
-            [Op::Clear(_)] => {}
-            [Op::Launch(launch)] if launch.draw().is_some() => {
-                if launch.shader_storage_writes() {
-                    return Err("draw-storage");
+    }
+
+    pub(crate) fn diagnostic_sources(&self) -> Vec<[u8; 32]> {
+        let mut keys = Vec::new();
+        for op in &self.0.source.ops {
+            if let Op::Launch(launch) = op {
+                for key in launch.diagnostic_sources() {
+                    if !keys.contains(key) {
+                        keys.push(*key);
+                    }
                 }
             }
-            _ => return Err("draw-shape"),
         }
-        if self
-            .texture_writes()
-            .iter()
-            .any(|a| a.surface.last_write_value().is_none())
-        {
-            return Err("uninitialized-target");
-        }
-        Ok(crate::PredicateDraw(self.clone()))
+        keys
     }
 
     pub fn predicates_image_writes(&self) -> bool {
         self.0.gate.is_some()
     }
 
-    pub(crate) fn with_gpu_gate(&self, gate: Arc<crate::predicate::Engine>) -> Self {
+    pub(crate) fn with_gpu_gate(&self, gate: Arc<crate::predicate::Gate>) -> Self {
         let mut gated = Compiled::unencoded(
             self.0.source.clone(),
             self.0.ctx.clone(),
@@ -154,8 +165,9 @@ impl Program {
             Product::Linking(Box::default()),
         );
         let product = Arc::get_mut(&mut gated.0).unwrap();
+        product._launches = predicate::lend_launches(&self.0._launches);
         product.gate = Some(gate);
-        product.gate_original = Some(self.clone());
+        product.gate_original = Some(self.0.gate_original.as_ref().unwrap_or(self).clone());
         gated
     }
 }
@@ -170,7 +182,7 @@ pub(crate) struct Compiled {
     source: Arc<Source>,
     _bridges: Vec<(usize, Vec<Op>)>,
     _launches: Vec<Op>,
-    gate: Option<Arc<crate::predicate::Engine>>,
+    gate: Option<Arc<crate::predicate::Gate>>,
     gate_original: Option<Program>,
     tail: Box<[fusion::Fragment]>,
     product: Product,

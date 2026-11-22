@@ -5,16 +5,17 @@ mod audit;
 mod guest;
 pub(crate) use guest::GuestOrigin;
 pub use guest::GuestRegistration;
+mod block;
 mod memory;
 mod placement;
-pub(crate) use memory::allocate;
+mod pool;
+mod request;
+mod stats;
+pub(crate) use block::Block;
+pub(crate) use memory::{Memory, allocate};
 use memory::{allocate_type, memory_type, system_buffer_type};
-pub(crate) struct Memory {
-    pub(crate) bytes: u64,
-    pub raw: vk::DeviceMemory,
-    host_cached: bool,
-    _charge: Option<audit::Charge>,
-}
+pub(crate) use pool::Allocator;
+pub(crate) use request::Request;
 
 #[derive(Clone)]
 pub struct Pool(pub(crate) Arc<Buffer>);
@@ -41,6 +42,7 @@ pub(crate) struct Buffer {
     pub(crate) memory: Memory,
     pub size: u64,
     pub address: u64,
+    pub(crate) conditional: bool,
     host: bool,
     pub(crate) raw_host: Option<usize>,
     pub(crate) arena: std::sync::OnceLock<crate::upload_arena::Mapped>,
@@ -57,8 +59,8 @@ enum Placement {
 }
 
 impl Buffer {
-    pub(crate) fn predicate(ctx: &Arc<Context>) -> Result<Arc<Self>, Error> {
-        Self::create(ctx, 4, Placement::Predicate)
+    pub(crate) fn predicate(ctx: &Arc<Context>, size: u64) -> Result<Arc<Self>, Error> {
+        Self::create(ctx, size, Placement::Predicate)
     }
 
     #[track_caller]
@@ -141,7 +143,8 @@ impl Buffer {
         let handle = unsafe { ctx.vk.create_buffer(&info, None) }?;
         let site = std::panic::Location::caller();
         let allocate = || {
-            let r = unsafe { ctx.vk.get_buffer_memory_requirements(handle) };
+            let request = Request::buffer(ctx, handle);
+            let r = request.requirements;
             let required = if matches!(placement, Placement::Mapped(_)) {
                 vk::MemoryPropertyFlags::HOST_VISIBLE | vk::MemoryPropertyFlags::HOST_COHERENT
             } else {
@@ -157,12 +160,12 @@ impl Buffer {
                 REPORT.call_once(|| eprintln!("nvn: CPU-accessible local pool mapping type={local:?} (None requires staged publication)"));
                 if let Some(index) = local {
                     raw_mappable = true;
-                    allocate_type(ctx, r.size, index, true, site)?
+                    allocate_type(ctx, request, index, site)?
                 } else {
-                    allocate(ctx, r, required, true, site)?
+                    allocate(ctx, request, required, site)?
                 }
             } else if let Placement::RawArena(cpu_visible) = placement {
-                let (memory, mappable) = placement::raw_pool(ctx, r, cpu_visible, site)?;
+                let (memory, mappable) = placement::raw_pool(ctx, request, cpu_visible, site)?;
                 raw_mappable = mappable;
                 memory
             } else if placement == Placement::AstcBlocks {
@@ -186,9 +189,9 @@ impl Buffer {
                 }
                 host = system.is_some();
                 if let Some(i) = system {
-                    allocate_type(ctx, r.size, i, true, site)?
+                    allocate_type(ctx, request, i, site)?
                 } else {
-                    allocate(ctx, r, required, true, site)?
+                    allocate(ctx, request, required, site)?
                 }
             } else if let Placement::Mapped(preferred) = placement
                 && !preferred.is_empty()
@@ -215,20 +218,16 @@ impl Buffer {
                         selected.property_flags
                     );
                 }
-                allocate_type(ctx, r.size, index, true, site)?
+                allocate_type(ctx, request, index, site)?
             } else {
-                allocate(ctx, r, required, true, site)?
+                allocate(ctx, request, required, site)?
             };
-            if let Err(e) = unsafe { ctx.vk.bind_buffer_memory(handle, mem.raw, 0) } {
-                unsafe { ctx.vk.free_memory(mem.raw, None) };
+            if let Err(e) = unsafe { ctx.vk.bind_buffer_memory(handle, mem.raw, mem.offset) } {
                 return Err(e.into());
             }
             let raw_host = if raw_mappable {
-                match unsafe {
-                    ctx.vk
-                        .map_memory(mem.raw, 0, size, vk::MemoryMapFlags::empty())
-                } {
-                    Ok(ptr) => Some(ptr as usize),
+                match mem.mapped() {
+                    Ok(ptr) => Some(ptr.as_ptr() as usize),
                     Err(error) => {
                         eprintln!(
                             "nvn: coherent raw pool mapping unavailable; readback remains required: {error:?}"
@@ -254,6 +253,7 @@ impl Buffer {
                         &vk::BufferDeviceAddressInfo::default().buffer(handle),
                     )
                 },
+                conditional: placement == Placement::Predicate,
                 host,
                 raw_host,
                 arena: Default::default(),
@@ -294,23 +294,16 @@ impl Buffer {
     }
 
     fn seed_private(buffer: &Self, chunks: &[(u64, &[u8])]) -> Result<(), Error> {
-        let ctx = &buffer.ctx;
-        unsafe {
-            let dest = ctx.vk.map_memory(
-                buffer.memory.raw,
-                0,
-                buffer.size,
-                vk::MemoryMapFlags::empty(),
-            )?;
-            for &(offset, bytes) in chunks {
-                assert!(offset <= buffer.size && bytes.len() as u64 <= buffer.size - offset);
+        let dest = buffer.memory.mapped()?;
+        for &(offset, bytes) in chunks {
+            assert!(offset <= buffer.size && bytes.len() as u64 <= buffer.size - offset);
+            unsafe {
                 std::ptr::copy_nonoverlapping(
                     bytes.as_ptr(),
-                    dest.cast::<u8>().add(offset as usize),
+                    dest.as_ptr().add(offset as usize),
                     bytes.len(),
                 );
             }
-            ctx.vk.unmap_memory(buffer.memory.raw);
         }
         Ok(())
     }
@@ -323,23 +316,15 @@ impl Buffer {
         if self.size > isize::MAX as u64 {
             return Err(Error::Invalid("readback size"));
         }
-        let source = unsafe {
-            self.ctx
-                .vk
-                .map_memory(self.memory.raw, 0, self.size, vk::MemoryMapFlags::empty())?
-        };
-        Ok(std::ptr::NonNull::new(source.cast()).expect("successful memory mapping"))
+        self.memory.mapped()
     }
 }
 impl Drop for Buffer {
     fn drop(&mut self) {
         unsafe {
-            if self.arena.get().is_some() || self.raw_host.is_some() {
-                self.ctx.vk.unmap_memory(self.memory.raw);
-            }
             self.ctx.vk.destroy_buffer(self.handle, None);
-            self.ctx.vk.free_memory(self.memory.raw, None);
         }
+        // Memory returns its exact lease after the resource is destroyed.
     }
 }
 

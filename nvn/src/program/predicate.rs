@@ -1,0 +1,150 @@
+//! Qualify original render bodies whose guest writes are covered by a device gate.
+use super::{Compiled, Product, Program};
+use crate::{Device, LaunchMaterials, commands::Op};
+use std::sync::Arc;
+
+pub(super) fn admit(program: &Program, device: &Device) -> Result<(), &'static str> {
+    shape(program, device)?;
+    for op in &program.0.source.ops {
+        if let Op::Launch(launch) = op {
+            launch.predicate_ready()?;
+        }
+    }
+    Ok(())
+}
+
+/// Own the exact successful operation-local selection, without asking an
+/// unused captured catalogue row to become ready.
+pub(super) fn selected(
+    program: &Program,
+    device: &Device,
+    choices: &[LaunchMaterials],
+) -> Result<crate::PredicateDraw, &'static str> {
+    shape(program, device)?;
+    let body = &program.0;
+    if !body
+        .source
+        .metadata()
+        .late_launches
+        .iter()
+        .copied()
+        .eq(choices.iter().map(|choice| choice.at))
+    {
+        return Err("draw-selected-positions");
+    }
+    let launches = choices
+        .iter()
+        .map(|choice| {
+            let Op::Launch(launch) = &body.source.ops[choice.at] else {
+                return Err("draw-selected-operation");
+            };
+            let bound = launch
+                .bind_materials(&choice.bindings)
+                .map_err(|_| "draw-selected-binding")?;
+            bound.predicate_ready()?;
+            Ok(Op::Launch(bound))
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    // Every late launch is covered by the exact position check above.
+    // Other launches already own their checked binding from construction.
+    if launches.is_empty() {
+        return Ok(crate::PredicateDraw(program.clone()));
+    }
+    let mut selected = Compiled::unencoded(
+        body.source.clone(),
+        body.ctx.clone(),
+        body.checked.load(std::sync::atomic::Ordering::Relaxed),
+        Product::Linking(Box::default()),
+    );
+    let product = Arc::get_mut(&mut selected.0).unwrap();
+    product._launches = launches;
+    // Retain the original logical source and its mapping/retirement identity;
+    // these replacements own native bindings, not a new byte authority.
+    product.gate_original = Some(program.clone());
+    Ok(crate::PredicateDraw(selected))
+}
+
+pub(super) fn lend_launches(launches: &[Op]) -> Vec<Op> {
+    launches
+        .iter()
+        .map(|op| match op {
+            Op::Launch(launch) => Op::Launch(launch.clone()),
+            _ => unreachable!("ordered replacements are launches"),
+        })
+        .collect()
+}
+
+fn shape(program: &Program, device: &Device) -> Result<(), &'static str> {
+    let body = &program.0;
+    if !Arc::ptr_eq(&body.ctx, device.context()) || body.validate(&device.maps).is_err() {
+        return Err("draw-mapping");
+    }
+    // with_gpu_gate retains this original source. Already linked physical
+    // products must not lose their replacements, bridges or later fragments.
+    if !body._bridges.is_empty() || !body._launches.is_empty() || !body.tail.is_empty() {
+        return Err("draw-linked");
+    }
+    if body.gate.is_some() {
+        return Err("draw-nested-gate");
+    }
+    if !body.source.can_group() {
+        return Err("draw-grouping");
+    }
+    if !body.uploads_ready().is_ok_and(|ready| ready) {
+        return Err("draw-upload");
+    }
+    if body.source.ops.is_empty() {
+        return Err("draw-empty");
+    }
+    for op in &body.source.ops {
+        match op {
+            // Clear::encode uses LOAD plus gated ClearAttachments, never an
+            // unconditional load-op clear. Launch::encode gates the actual
+            // graphics invocation, including its shader storage writes.
+            Op::Clear(_) => {}
+            Op::Launch(launch) if launch.draw().is_some() => {
+                // Non-late launches own a checked native binding. The caller
+                // qualifies each late launch's original or selected material.
+            }
+            other => return Err(unsupported(other)),
+        }
+    }
+    // A skipped writer preserves the existing image version. The host also
+    // qualifies exact raw writes and rejects representation changes that
+    // cannot preserve the original version. State setup and ordered alias
+    // copies may run outside the gate; they do not invent a new guest value.
+    if program
+        .texture_writes()
+        .iter()
+        .any(|access| access.surface.last_write_value().is_none())
+    {
+        return Err("uninitialized-target");
+    }
+    Ok(())
+}
+
+fn unsupported(op: &Op) -> &'static str {
+    match op {
+        Op::Launch(_) => "draw-dispatch",
+        Op::Compare(_) => "draw-comparison",
+        Op::EventSignal(_) => "draw-event",
+        Op::Timestamp(_) | Op::SampleBoundary(..) | Op::SampleReport(..) | Op::SampleReduce(_) => {
+            "draw-query"
+        }
+        Op::Scene(_) => "draw-scene",
+        Op::Barrier(_) => "draw-barrier",
+        Op::HostRead(_) | Op::HostRaw(_) => "draw-host-visibility",
+        Op::TileTransfer(_)
+        | Op::Astc(_)
+        | Op::ReadBlocks(_)
+        | Op::CopyImage(_)
+        | Op::Regions(_)
+        | Op::ClearTexture(_)
+        | Op::Copy { .. }
+        | Op::Fill { .. }
+        | Op::Image(_)
+        | Op::InitializeImage(_)
+        | Op::UploadImage(_) => "draw-transfer",
+        Op::Clear(_) => unreachable!("render operations were admitted"),
+    }
+}

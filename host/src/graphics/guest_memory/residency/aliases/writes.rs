@@ -16,13 +16,8 @@ impl Journal {
         self.0.len()
     }
 
-    pub(super) fn invalidate(
-        &self,
-        observed: &mut observed::Observed,
-        releases: &mut Intervals<HostVisible>,
-    ) {
+    pub(super) fn invalidate(&self, releases: &mut Intervals<HostVisible>) {
         for geometry in self.0.values() {
-            observed.invalidate_image(geometry);
             if !releases.any() {
                 continue;
             }
@@ -57,19 +52,7 @@ impl RawJournal {
         coalesce(&mut self.0);
     }
 
-    pub(super) fn overlaps(&self, range: &Range<u64>) -> bool {
-        let first = self.0.partition_point(|write| write.end <= range.start);
-        self.0
-            .get(first)
-            .is_some_and(|write| write.start < range.end)
-    }
-
-    pub(super) fn invalidate(
-        &self,
-        observed: &mut observed::Observed,
-        releases: &mut Intervals<HostVisible>,
-    ) {
-        observed.invalidate_raw(self);
+    pub(super) fn invalidate(&self, releases: &mut Intervals<HostVisible>) {
         releases.remove_disjoint(&self.0);
     }
 }

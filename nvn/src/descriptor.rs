@@ -7,9 +7,12 @@ use std::{
     sync::Arc,
 };
 mod heap;
+mod layout;
+pub use layout::DescriptorLayout;
 mod material;
 pub(crate) use heap::{HeapPlan, HeapPlans, image_heap_descriptors};
 pub use material::DescriptorMaterial;
+pub use material::products::binding_product_totals;
 pub use material::{
     MaterialBinding, SampledArray, SampledArrayOwner, SampledBinding, SampledGroup, SampledImage,
     SampledPage, SampledRow, SampledRows, SamplerArray, SamplerGroup,
@@ -73,6 +76,8 @@ pub struct Descriptor {
 }
 #[derive(Clone)]
 pub struct ShaderPacket {
+    /// Exact selected guest sources, absent outside bounded source diagnostics.
+    pub diagnostic_sources: Option<Arc<[[u8; 32]]>>,
     pub null_checks: Arc<[crate::NullCheck]>,
     pub roots: [u64; 8],
     pub uses: Arc<[PhysicalUse]>,
@@ -146,7 +151,7 @@ impl Pipeline {
     pub(crate) fn bind(
         &self,
         materials: &Arc<[DescriptorMaterial]>,
-        draw_layout: Option<&Arc<[crate::BindingLayout]>>,
+        draw_layout: Option<&crate::DescriptorLayout>,
     ) -> Result<Option<Arc<Bound>>, Error> {
         let p = &self.0;
         if materials.iter().any(|stage| stage.ordered_count() != 0) {

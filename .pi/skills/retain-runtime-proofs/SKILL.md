@@ -48,6 +48,15 @@ eligible pairs. For resumed plans, distinguish nonempty reuse from empty hits.
 
 When a hot path stops reusing a result, classify misses at existing lookup decisions: absent or evicted key, exact input mismatch, witness revocation or oversized refusal. Trace the rejected request through its fallback and the cache that owns the reusable product. A small child cache can lose its products when its parent evicts, so its own retained bytes do not rule out capacity churn. Charge shared payloads once and distinguish current residency from cumulative admissions and outstanding consumers. Use the observed working set and reuse distance to choose capacity, replacement policy or proof lifetime. Keep hard API limits and real invalidations intact.
 
+An execution slot is not necessarily the owner of its immutable structure.
+Interleaved valid combinations can replace that slot while their original
+components remain unchanged. Let the exact ordered tuple of component owners
+nominate a bounded aggregate product and its device-qualified schema. Borrow
+that stable identity downstream instead of recreating wrappers, copying layouts
+or comparing full artifacts at each visit. Keep invocation operands and selectors
+fresh, and retain only the scalar owners the aggregate needs. A larger downstream
+proof cache cannot repair unstable upstream identity.
+
 Separate reusable immutable layout or source selection from live authority.
 Keep changing physical operands and their exact effects with the invocation that
 owns them. A static plan should not accumulate histories of those snapshots when

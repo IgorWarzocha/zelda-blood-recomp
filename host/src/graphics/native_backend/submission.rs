@@ -8,6 +8,10 @@ use std::sync::{
 };
 use std::thread::JoinHandle;
 
+// Accepted inputs retain their original metadata/resource owners. This is a
+// memory bound, independent of display count or physical queue completion.
+const MAX_ACCEPTED_SUBMISSIONS: usize = 256;
+
 pub(super) struct Job {
     accepted: guest_commands::Accepted,
     _metadata: metadata::Read,
@@ -29,7 +33,7 @@ impl Worker {
             )
         });
         let boot = active::fork(thread);
-        let (sender, receiver) = mpsc::sync_channel(64);
+        let (sender, receiver) = mpsc::sync_channel(MAX_ACCEPTED_SUBMISSIONS);
         let failure = workers.failure.clone();
         let thread_failure = failure.clone();
         let progress = workers.graphics_progress().clone();

@@ -10,8 +10,7 @@ use super::{
 use crate::graphics::guest_memory::DescriptorWitness;
 use crate::graphics::native_backend::Preparation as Device;
 use nvn::{
-    BindingLayout, Descriptor, DescriptorMaterial, DescriptorValue, PhysicalSlice, PhysicalUse,
-    Pipeline, Sampler,
+    Descriptor, DescriptorMaterial, DescriptorValue, PhysicalSlice, PhysicalUse, Pipeline, Sampler,
 };
 use std::collections::VecDeque;
 mod constants;
@@ -30,13 +29,14 @@ mod cache;
 pub(super) use cache::{NativeCache, NativeRows, StableCache};
 
 pub(crate) struct StagePacket {
+    pub diagnostic_sources: Option<Arc<[[u8; 32]]>>,
     pub null_checks: Arc<[nvn::NullCheck]>,
     pub artifact: Arc<n::Artifact>,
     graphics_request: Option<[u8; 32]>,
     pub rate_selector: nvn::graphics::rate_palette::Selector,
     pub root: u64,
     pub uses: Arc<[PhysicalUse]>,
-    pub layout: Arc<[BindingLayout]>,
+    pub layout: nvn::DescriptorLayout,
     pub materials: Arc<[DescriptorMaterial]>,
     pub qualifiers: Arc<[Arc<dyn nvn::TextureQualifier>]>,
     pub indirect_driver: Option<PhysicalSlice>,
@@ -77,6 +77,7 @@ impl StagePacket {
         let mut roots = [0; n::STAGE_COUNT];
         roots[self.artifact.stage.native_index()] = self.root;
         nvn::ShaderPacket {
+            diagnostic_sources: self.diagnostic_sources.clone(),
             null_checks: self.null_checks.clone(),
             roots,
             uses: Arc::clone(&self.uses),
@@ -354,6 +355,7 @@ impl PacketInputs<'_> {
         holes.sort_unstable_by_key(nvn::MapVacancy::identity);
         holes.dedup_by_key(|h| h.identity());
         Ok(StagePacket {
+            diagnostic_sources: tagged.then(|| Arc::from([self.source.identity()])),
             null_checks: null_checks.into(),
             holes,
             artifact: Arc::clone(self.artifact),
@@ -361,7 +363,7 @@ impl PacketInputs<'_> {
             rate_selector: self.rate_selector,
             root: address,
             uses: uses.into(),
-            layout: Arc::clone(self.layout),
+            layout: self.layout.clone(),
             materials,
             qualifiers,
             indirect_driver,

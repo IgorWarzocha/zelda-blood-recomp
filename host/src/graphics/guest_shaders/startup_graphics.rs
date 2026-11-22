@@ -108,7 +108,7 @@ impl State {
         &mut self,
         request: [u8; 32],
         result: Option<GraphicsStartupProduct>,
-    ) -> Option<(Arc<n::Artifact>, Arc<[nvn::BindingLayout]>)> {
+    ) -> Option<(Arc<n::Artifact>, nvn::DescriptorLayout)> {
         self.compilation.startup_graphics_checked.insert(request);
         let prepared = result?;
         let layout = stage_layout(prepared.artifact.stage, &prepared.spec);

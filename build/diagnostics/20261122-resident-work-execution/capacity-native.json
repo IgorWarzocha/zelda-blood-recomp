@@ -1,0 +1,748 @@
+{
+  "scope": "Same 28 genuine completed-display intervals; assembled changes, no isolated attribution",
+  "source": "1a8e0eb47ed79e475e9d1d50a07c7ae6953c054e",
+  "host_sha256": "e0f28e42091545119959e5a77eb18c242f9ccdb34309bdf9314590c736348358",
+  "runs": [
+    {
+      "capture": "20261122T172922.179452Z-performance",
+      "window": {
+        "first_ns": 71772162732556,
+        "last_ns": 71782094395322,
+        "displays": 28,
+        "seconds": 9.931662766
+      },
+      "allocation_calls": 893,
+      "allocation_bytes": 13351936,
+      "allocation_by_site": [
+        {
+          "site": "nvn/src/texture.rs",
+          "calls": 1,
+          "reserved_bytes": 3276800,
+          "sum_call_wall_ns": 287724,
+          "sum_cpu_ns": 288940,
+          "memory_types": {
+            "0": 1
+          },
+          "successful_calls": 1
+        },
+        {
+          "site": "nvn/src/timestamp/storage.rs",
+          "calls": 286,
+          "reserved_bytes": 146432,
+          "sum_call_wall_ns": 62781601,
+          "sum_cpu_ns": 62364511,
+          "memory_types": {
+            "0": 286
+          },
+          "successful_calls": 286
+        },
+        {
+          "site": "nvn/src/upload_arena.rs",
+          "calls": 606,
+          "reserved_bytes": 9928704,
+          "sum_call_wall_ns": 135189514,
+          "sum_cpu_ns": 128191851,
+          "memory_types": {
+            "3": 606
+          },
+          "successful_calls": 606
+        }
+      ],
+      "map_calls": null,
+      "allocation_call_wall_ns": 198258839,
+      "map_call_wall_ns": null,
+      "allocator_gauges": {},
+      "allocator_snapshot_coverage_ns": null,
+      "allocator_counter_deltas": {},
+      "draw_windows": null,
+      "peak_inflight_draws": null,
+      "consumer_admission": null,
+      "first_program_prefix": {
+        "count": 56,
+        "mean_ms": 3.1280313214285713,
+        "median_ms": 1.382859,
+        "p95_ms": 4.915388,
+        "max_ms": 69.782345
+      },
+      "issue_cuts": {
+        "prefix-unavailable": {
+          "cuts": 643,
+          "programs": {
+            "count": 643,
+            "sum": 21095,
+            "min": 1,
+            "median": 18,
+            "p95": 127,
+            "max": 255
+          },
+          "fragment_ends": {
+            "count": 643,
+            "sum": 1234,
+            "min": 1,
+            "median": 1,
+            "p95": 7,
+            "max": 13
+          },
+          "gpu_gates": 2
+        },
+        "ready-limit": {
+          "cuts": 79,
+          "programs": {
+            "count": 79,
+            "sum": 20804,
+            "min": 256,
+            "median": 262,
+            "p95": 273,
+            "max": 276
+          },
+          "fragment_ends": {
+            "count": 79,
+            "sum": 1106,
+            "min": 13,
+            "median": 14,
+            "p95": 15,
+            "max": 16
+          },
+          "gpu_gates": 0
+        },
+        "recording-pending": {
+          "cuts": 1,
+          "programs": {
+            "count": 1,
+            "sum": 10,
+            "min": 10,
+            "median": 10,
+            "p95": 10,
+            "max": 10
+          },
+          "fragment_ends": {
+            "count": 1,
+            "sum": 0,
+            "min": 0,
+            "median": 0,
+            "p95": 0,
+            "max": 0
+          },
+          "gpu_gates": 0
+        },
+        "reservation-end": {
+          "cuts": 78,
+          "programs": {
+            "count": 78,
+            "sum": 240,
+            "min": 1,
+            "median": 2.0,
+            "p95": 6,
+            "max": 6
+          },
+          "fragment_ends": {
+            "count": 78,
+            "sum": 134,
+            "min": 1,
+            "median": 1.0,
+            "p95": 3,
+            "max": 3
+          },
+          "gpu_gates": 0
+        },
+        "scene-marker": {
+          "cuts": 168,
+          "programs": {
+            "count": 168,
+            "sum": 2197,
+            "min": 1,
+            "median": 2.0,
+            "p95": 61,
+            "max": 61
+          },
+          "fragment_ends": {
+            "count": 168,
+            "sum": 56,
+            "min": 0,
+            "median": 0.0,
+            "p95": 2,
+            "max": 2
+          },
+          "gpu_gates": 196
+        },
+        "signal-event": {
+          "cuts": 476,
+          "programs": {
+            "count": 476,
+            "sum": 1296,
+            "min": 1,
+            "median": 1.0,
+            "p95": 16,
+            "max": 16
+          },
+          "fragment_ends": {
+            "count": 476,
+            "sum": 71,
+            "min": 0,
+            "median": 0.0,
+            "p95": 1,
+            "max": 1
+          },
+          "gpu_gates": 54
+        },
+        "wait-event": {
+          "cuts": 588,
+          "programs": {
+            "count": 588,
+            "sum": 2030,
+            "min": 1,
+            "median": 2.0,
+            "p95": 9,
+            "max": 31
+          },
+          "fragment_ends": {
+            "count": 588,
+            "sum": 85,
+            "min": 0,
+            "median": 0.0,
+            "p95": 1,
+            "max": 1
+          },
+          "gpu_gates": 84
+        }
+      },
+      "upload_observed_segment_deltas": null,
+      "predicate_values": null
+    },
+    {
+      "capture": "20261122T185953.297845Z-performance",
+      "window": {
+        "first_ns": 76869361785714,
+        "last_ns": 76884837739781,
+        "displays": 28,
+        "seconds": 15.475954067
+      },
+      "allocation_calls": 0,
+      "allocation_bytes": 0,
+      "allocation_by_site": [],
+      "map_calls": 0,
+      "allocation_call_wall_ns": 0,
+      "map_call_wall_ns": 0,
+      "allocator_gauges": {
+        "live_blocks": {
+          "first": 719,
+          "last": 719,
+          "min": 719,
+          "max": 719
+        },
+        "reserved_bytes": {
+          "first": 12780097264,
+          "last": 12780097264,
+          "min": 12780097264,
+          "max": 12780097264
+        },
+        "live_leases": {
+          "first": 9696,
+          "last": 9698,
+          "min": 9696,
+          "max": 9698
+        },
+        "leased_bytes": {
+          "first": 12626209392,
+          "last": 12626225808,
+          "min": 12626209392,
+          "max": 12626225808
+        },
+        "free_bytes": {
+          "first": 153887872,
+          "last": 153871456,
+          "min": 153871456,
+          "max": 153887872
+        },
+        "idle_bytes": {
+          "first": 1048576,
+          "last": 1048576,
+          "min": 1048576,
+          "max": 1048576
+        }
+      },
+      "allocator_snapshot_coverage_ns": [
+        76869967233672,
+        76882748227645
+      ],
+      "allocator_counter_deltas": {
+        "requests": 512,
+        "pooled_leases": 512,
+        "reused_leases": 512,
+        "dedicated_leases": 0,
+        "allocation_calls": 0,
+        "map_calls": 0
+      },
+      "draw_windows": {
+        "admitted": 68335,
+        "recorded": 68335,
+        "ready_recorded": 40452,
+        "capacity_waits": 10,
+        "cut_waits": 27873,
+        "unrecorded": 0
+      },
+      "peak_inflight_draws": 32,
+      "consumer_admission": null,
+      "first_program_prefix": {
+        "count": 54,
+        "mean_ms": 1.006391611111111,
+        "median_ms": 0.9398105,
+        "p95_ms": 2.038863,
+        "max_ms": 2.087383
+      },
+      "issue_cuts": {
+        "prefix-unavailable": {
+          "cuts": 295,
+          "programs": {
+            "count": 295,
+            "sum": 1809,
+            "min": 1,
+            "median": 3,
+            "p95": 36,
+            "max": 41
+          },
+          "fragment_ends": {
+            "count": 295,
+            "sum": 1366,
+            "min": 1,
+            "median": 3,
+            "p95": 20,
+            "max": 27
+          },
+          "gpu_gates": 0
+        },
+        "ready-limit": {
+          "cuts": 28,
+          "programs": {
+            "count": 28,
+            "sum": 1484,
+            "min": 53,
+            "median": 53.0,
+            "p95": 53,
+            "max": 53
+          },
+          "fragment_ends": {
+            "count": 28,
+            "sum": 896,
+            "min": 32,
+            "median": 32.0,
+            "p95": 32,
+            "max": 32
+          },
+          "gpu_gates": 140
+        },
+        "recording-pending": {
+          "cuts": 15,
+          "programs": {
+            "count": 15,
+            "sum": 58,
+            "min": 1,
+            "median": 3,
+            "p95": 7,
+            "max": 8
+          },
+          "fragment_ends": {
+            "count": 15,
+            "sum": 57,
+            "min": 1,
+            "median": 3,
+            "p95": 7,
+            "max": 8
+          },
+          "gpu_gates": 0
+        },
+        "render-predicate": {
+          "cuts": 22998,
+          "programs": {
+            "count": 22998,
+            "sum": 40917,
+            "min": 1,
+            "median": 2.0,
+            "p95": 2,
+            "max": 24
+          },
+          "fragment_ends": {
+            "count": 22998,
+            "sum": 17921,
+            "min": 0,
+            "median": 1.0,
+            "p95": 1,
+            "max": 23
+          },
+          "gpu_gates": 0
+        },
+        "reservation-end": {
+          "cuts": 77,
+          "programs": {
+            "count": 77,
+            "sum": 452,
+            "min": 1,
+            "median": 2,
+            "p95": 16,
+            "max": 16
+          },
+          "fragment_ends": {
+            "count": 77,
+            "sum": 397,
+            "min": 1,
+            "median": 2,
+            "p95": 13,
+            "max": 13
+          },
+          "gpu_gates": 0
+        },
+        "scene-marker": {
+          "cuts": 168,
+          "programs": {
+            "count": 168,
+            "sum": 980,
+            "min": 1,
+            "median": 2.0,
+            "p95": 25,
+            "max": 25
+          },
+          "fragment_ends": {
+            "count": 168,
+            "sum": 504,
+            "min": 0,
+            "median": 1.0,
+            "p95": 13,
+            "max": 13
+          },
+          "gpu_gates": 112
+        },
+        "wait-event": {
+          "cuts": 628,
+          "programs": {
+            "count": 628,
+            "sum": 2797,
+            "min": 1,
+            "median": 3.0,
+            "p95": 11,
+            "max": 18
+          },
+          "fragment_ends": {
+            "count": 628,
+            "sum": 1783,
+            "min": 0,
+            "median": 3.0,
+            "p95": 9,
+            "max": 10
+          },
+          "gpu_gates": 112
+        }
+      },
+      "upload_observed_segment_deltas": null,
+      "predicate_values": null
+    },
+    {
+      "capture": "20261122T204516.603112Z-performance",
+      "window": {
+        "first_ns": 83192037356919,
+        "last_ns": 83206846984831,
+        "displays": 28,
+        "seconds": 14.809627912
+      },
+      "allocation_calls": 11,
+      "allocation_bytes": 14680064,
+      "allocation_by_site": [
+        {
+          "site": "nvn/src/upload_arena.rs",
+          "calls": 11,
+          "reserved_bytes": 14680064,
+          "sum_call_wall_ns": 408083,
+          "sum_cpu_ns": 420030,
+          "memory_types": {
+            "3": 11
+          },
+          "successful_calls": 11
+        }
+      ],
+      "map_calls": 11,
+      "allocation_call_wall_ns": 408083,
+      "map_call_wall_ns": 170744,
+      "allocator_gauges": {
+        "live_blocks": {
+          "first": 767,
+          "last": 767,
+          "min": 767,
+          "max": 767
+        },
+        "reserved_bytes": {
+          "first": 13057089264,
+          "last": 13057089264,
+          "min": 13057089264,
+          "max": 13057089264
+        },
+        "live_leases": {
+          "first": 8590,
+          "last": 8590,
+          "min": 8590,
+          "max": 8590
+        },
+        "leased_bytes": {
+          "first": 12902016736,
+          "last": 12902016736,
+          "min": 12902016736,
+          "max": 12902016736
+        },
+        "free_bytes": {
+          "first": 155072528,
+          "last": 155072528,
+          "min": 155072528,
+          "max": 155072528
+        },
+        "idle_bytes": {
+          "first": 4194304,
+          "last": 4194304,
+          "min": 4194304,
+          "max": 4194304
+        }
+      },
+      "allocator_snapshot_coverage_ns": [
+        83202781169330,
+        83202781169330
+      ],
+      "allocator_counter_deltas": {},
+      "draw_windows": {
+        "admitted": 68490,
+        "recorded": 68490,
+        "ready_recorded": 65866,
+        "capacity_waits": 0,
+        "cut_waits": 2624,
+        "unrecorded": 0
+      },
+      "peak_inflight_draws": 50,
+      "consumer_admission": {
+        "rows": 137932,
+        "queued_jobs": 68414,
+        "deferred_inline_jobs": 0
+      },
+      "first_program_prefix": {
+        "count": 54,
+        "mean_ms": 1.168296388888889,
+        "median_ms": 1.0209715,
+        "p95_ms": 2.69892,
+        "max_ms": 3.094215
+      },
+      "issue_cuts": {
+        "prefix-unavailable": {
+          "cuts": 334,
+          "programs": {
+            "count": 334,
+            "sum": 1875,
+            "min": 1,
+            "median": 2.0,
+            "p95": 36,
+            "max": 41
+          },
+          "fragment_ends": {
+            "count": 334,
+            "sum": 1430,
+            "min": 1,
+            "median": 2.0,
+            "p95": 20,
+            "max": 27
+          },
+          "gpu_gates": 0
+        },
+        "recording-pending": {
+          "cuts": 14,
+          "programs": {
+            "count": 14,
+            "sum": 41,
+            "min": 1,
+            "median": 2.0,
+            "p95": 7,
+            "max": 7
+          },
+          "fragment_ends": {
+            "count": 14,
+            "sum": 42,
+            "min": 1,
+            "median": 2.5,
+            "p95": 6,
+            "max": 8
+          },
+          "gpu_gates": 0
+        },
+        "render-predicate": {
+          "cuts": 14937,
+          "programs": {
+            "count": 14937,
+            "sum": 50741,
+            "min": 1,
+            "median": 2,
+            "p95": 3,
+            "max": 199
+          },
+          "fragment_ends": {
+            "count": 14937,
+            "sum": 42752,
+            "min": 1,
+            "median": 2,
+            "p95": 3,
+            "max": 133
+          },
+          "gpu_gates": 8000
+        },
+        "reservation-end": {
+          "cuts": 80,
+          "programs": {
+            "count": 80,
+            "sum": 419,
+            "min": 1,
+            "median": 2.0,
+            "p95": 16,
+            "max": 16
+          },
+          "fragment_ends": {
+            "count": 80,
+            "sum": 369,
+            "min": 1,
+            "median": 2.0,
+            "p95": 13,
+            "max": 13
+          },
+          "gpu_gates": 0
+        },
+        "scene-marker": {
+          "cuts": 168,
+          "programs": {
+            "count": 168,
+            "sum": 4600,
+            "min": 2,
+            "median": 2.5,
+            "p95": 78,
+            "max": 79
+          },
+          "fragment_ends": {
+            "count": 168,
+            "sum": 2556,
+            "min": 1,
+            "median": 1.5,
+            "p95": 45,
+            "max": 45
+          },
+          "gpu_gates": 1232
+        },
+        "wait-event": {
+          "cuts": 630,
+          "programs": {
+            "count": 630,
+            "sum": 3649,
+            "min": 1,
+            "median": 3.0,
+            "p95": 11,
+            "max": 49
+          },
+          "fragment_ends": {
+            "count": 630,
+            "sum": 2190,
+            "min": 0,
+            "median": 2.0,
+            "p95": 7,
+            "max": 26
+          },
+          "gpu_gates": 548
+        }
+      },
+      "upload_observed_segment_deltas": {
+        "requests": 264960,
+        "requested_bytes": 568682542,
+        "created_pages": 163,
+        "recycled_pages": 546,
+        "current_resets": 681,
+        "retired_evictions": 0
+      },
+      "predicate_values": {
+        "sample_count": 9,
+        "counter_reset_or_reordered_segments": 1,
+        "segments": [
+          {
+            "sample_count": 9,
+            "coverage_ns": [
+              83193069831921,
+              83205548905891
+            ],
+            "counter_deltas": {
+              "values": 8192,
+              "pages_created": 0,
+              "page_reuses": 273
+            },
+            "gauges": {
+              "words_per_page": {
+                "first": 16384,
+                "last": 16384,
+                "min": 16384,
+                "max": 16384
+              },
+              "cached_pages": {
+                "first": 1,
+                "last": 1,
+                "min": 1,
+                "max": 1
+              },
+              "cached_page_bytes": {
+                "first": 65536,
+                "last": 65536,
+                "min": 65536,
+                "max": 65536
+              }
+            }
+          }
+        ]
+      }
+    }
+  ],
+  "fragment_gate": {
+    "compiler": "b6ebf490a70ddc4e5b0aeae961f5dabf3db1c82a83b932243b3695a2e88f273b",
+    "compiler_exact": true,
+    "original_variants": 4,
+    "previously_validated_variants": 4,
+    "selected_exact_fragments": 4,
+    "live_selection_marker_counts": [
+      1,
+      1,
+      2,
+      1
+    ],
+    "startup_summaries": [
+      {
+        "kind": "compute",
+        "observed": 141,
+        "selected": 131,
+        "cache_hits": 131,
+        "compiled": 0,
+        "installed": 131,
+        "failed": 0,
+        "unsupported": 0,
+        "missing": 0
+      },
+      {
+        "kind": "background",
+        "cache_hits": 1048325,
+        "compiled": 0,
+        "failed": 0,
+        "unsupported": 0
+      }
+    ],
+    "bounds": [
+      "The original four request/source/specialization inputs were validated by the earlier attested worker; this step does not rebuild or rerun it.",
+      "Reuse is qualified by exact compiler identity and source/artifact/stage consumption markers from this live capture.",
+      "Startup consumption proves runtime product selection, not per-shader device submission/completion or execution of every internal branch.",
+      "Capture source/binary attestation is owned by the run manifest, separate from this compiler/product join."
+    ]
+  },
+  "boundaries": [
+    "Actual driver allocation/map calls are distinct from native Buffer-page creations and logical upload reservations.",
+    "Baseline map and capacity telemetry did not exist; absent records are uninstrumented, not zero.",
+    "Allocation call wall sums include parallel calls and do not equal serial frame-time savings.",
+    "Allocator gauges cover all participating memory types; reserved/leased/idle bytes do not measure bandwidth or GPU occupancy.",
+    "Final type-3 upload allocations are DEVICE_LOCAL | HOST_VISIBLE | HOST_COHERENT as reported by this run.",
+    "Predicate values use exact original result leases; page reuse waits for original owners. Snapshot spans are narrower than the full completion window.",
+    "Upload observed segment deltas combine different explicit owner spans and are not whole-window throughput.",
+    "Ready prefixes are logical publication; issue cuts and live shader selections do not by themselves prove individual device completion.",
+    "No source identities, guest addresses, row-owner addresses, game input or raw stacks are included."
+  ]
+}

@@ -1,19 +1,25 @@
 //! Sealed lists retain native chunks and context-sensitive launches, not a
 //! stream of SDK calls. An inherited suffix is realized once per compatible
 //! incoming state and reused by both CallCommands and queue submission.
-mod draws;
-mod encode;
 mod native;
 mod pending;
 mod plan;
-pub(in crate::graphics::guest_commands) use plan::{DrawOperands, OwnedGraphicsProjection};
+pub(in crate::graphics::guest_commands) use plan::{LaunchOperands, OwnedGraphicsProjection};
 mod stream;
 mod syncs;
 mod variants;
 use super::{
-    BootFault, DeviceModes, DeviceRef, Point, bindings::Registers, clear::Clear, compute::Dispatch,
-    context_inputs::Inputs, draw_args::Draw, fault, graphics::Graphics, render,
-    requirements::Requirements, texture_copy,
+    BootFault, DeviceModes, DeviceRef, Point,
+    bindings::Registers,
+    clear::Clear,
+    compute::{self, Dispatch},
+    context_inputs::Inputs,
+    draw_args::Draw,
+    fault,
+    graphics::Graphics,
+    render,
+    requirements::Requirements,
+    texture_copy,
 };
 use crate::graphics::{
     guest_memory::{DescriptorCached, ReadResources},
@@ -98,6 +104,7 @@ pub(super) enum Part {
         operation: Launch,
         prefix: Context,
         site: Option<Arc<render::DrawTemplate>>,
+        compute_site: Option<Arc<compute::Template>>,
     },
     Point(Point),
 }
@@ -117,7 +124,7 @@ pub(super) struct List {
     pub control: Option<u64>,
     pub patch: Context,
     parts: Arc<[Part]>,
-    plan: std::sync::OnceLock<Option<Arc<plan::ExecutionPlan>>>,
+    plan: std::sync::OnceLock<Arc<plan::ExecutionPlan>>,
     syncs: syncs::Sequence,
     state_only: Option<Option<u8>>,
     inline_launches: bool,

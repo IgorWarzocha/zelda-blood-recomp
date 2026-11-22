@@ -148,13 +148,17 @@ impl DescriptorMaterial {
         let mut slots = Vec::new();
         let mut counts = BTreeMap::new();
         let mut deferred = 0;
+        let mut read_only = true;
+        let mut binding_ids: BTreeSet<_> = sparse.iter().copied().collect();
         for (i, d) in descriptors.iter().enumerate() {
+            binding_ids.insert(d.binding);
             let ordinal = ordinals.as_ref().map_or(i, |all| all[i]);
             if matches!(
                 d.value,
                 DescriptorValue::OrderedSampled(_) | DescriptorValue::DeferredSampled(_)
             ) {
                 slots.push(ordinal);
+                read_only &= !d.write;
                 *counts.entry(d.binding).or_default() += 1;
                 deferred += usize::from(matches!(d.value, DescriptorValue::DeferredSampled(_)));
             }
@@ -188,9 +192,16 @@ impl DescriptorMaterial {
         }
         let shared = groups.iter().map(SampledGroup::count).sum::<usize>();
         for group in &groups {
+            binding_ids.insert(group.binding());
             *counts.entry(group.binding()).or_default() += group.count();
             deferred += group.deferred();
         }
+        binding_ids.extend(samplers.iter().map(SamplerGroup::binding));
+        binding_ids.extend(arrays.iter().map(SampledBinding::binding));
+        let logical_count = descriptors.len()
+            + shared
+            + samplers.iter().map(SamplerGroup::count).sum::<usize>()
+            + arrays.iter().map(SampledBinding::count).sum::<usize>();
         let ordered = (!slots.is_empty() || shared != 0).then(|| {
             let mut optional = slots.iter().copied().peekable();
             let mandatory = (0..descriptors.len())
@@ -199,15 +210,13 @@ impl DescriptorMaterial {
                 .collect();
             Box::new(Ordered {
                 mandatory,
-                logical_count: descriptors.len()
-                    + shared
-                    + samplers.iter().map(SamplerGroup::count).sum::<usize>()
-                    + arrays.iter().map(SampledBinding::count).sum::<usize>(),
+                logical_count,
                 count: slots.len() + shared,
                 slots,
                 counts,
                 groups: groups.into_boxed_slice(),
                 deferred,
+                read_only,
                 mandatory_surfaces: surfaces
                     .values()
                     .filter_map(|(surface, write, required)| {
@@ -223,6 +232,11 @@ impl DescriptorMaterial {
         let textures = textures.finish();
         Self(Arc::new(Material {
             descriptors: descriptors.into_boxed_slice(),
+            binding_ids: binding_ids.into_iter().collect(),
+            logical_count,
+            products: Default::default(),
+            measurement: Default::default(),
+            predicate: Default::default(),
             samplers: samplers.into_boxed_slice(),
             arrays: arrays.into_boxed_slice(),
             heap_arrays,

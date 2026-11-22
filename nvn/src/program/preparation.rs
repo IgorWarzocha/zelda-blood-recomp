@@ -13,6 +13,11 @@ use std::{
 
 mod owned;
 
+// Shared admission for independent metadata and immutable upload jobs.
+// Exhaustion retains the original deferred-inline path, never a false receipt.
+const MAX_WORK_JOBS: usize = 2048;
+pub use owned::PreparedBatch;
+
 type Notify = Arc<dyn Fn() + Send + Sync>;
 
 #[derive(Default)]
@@ -148,7 +153,7 @@ impl RecordingPool {
         let Ok(_) = self
             .credits
             .try_update(Ordering::AcqRel, Ordering::Acquire, |count| {
-                (count < 512).then_some(count + 1)
+                (count < MAX_WORK_JOBS).then_some(count + 1)
             })
         else {
             shader_data::initialize(&span, produce)?;

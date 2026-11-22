@@ -3,6 +3,7 @@
 use super::*;
 use crate::graphics::guest_memory::raw_words::{WordLoan, WordMiss};
 use std::collections::HashSet;
+mod materials;
 
 use super::rows::{Group, Rows, Segment};
 
@@ -68,6 +69,12 @@ struct Operands {
 }
 
 impl AliasPoint {
+    pub(in crate::graphics::guest_memory) fn has_word_selectors(&self) -> bool {
+        self.materials
+            .iter()
+            .any(|material| material.qualifier.is_some())
+    }
+
     pub(in crate::graphics::guest_memory) fn touches(&self, surfaces: &HashSet<u64>) -> bool {
         self.images
             .iter()
@@ -79,7 +86,7 @@ impl AliasPoint {
                 .any(|rows| rows.touches(surfaces))
     }
 
-    fn writable_word(&self, raw: &[nvn::PhysicalAccess], at: u64) -> bool {
+    pub(super) fn writable_word(&self, raw: &[nvn::PhysicalAccess], at: u64) -> bool {
         let Some(end) = at.checked_add(4) else {
             return true;
         };
@@ -141,57 +148,6 @@ impl AliasPoint {
                 })
                 .collect(),
         )
-    }
-
-    pub(super) fn link(
-        &self,
-        selected: Vec<Option<Vec<usize>>>,
-        device: &mut nvn::Device,
-        images: &mut LinkImages<'_>,
-        stats: &mut Stats,
-    ) -> Result<Prepared, BootFault> {
-        let mut bindings = Vec::new();
-        let mut groups = Vec::with_capacity(selected.len());
-        for (group, selected) in self.materials.iter().zip(selected) {
-            let ordered = group.material.ordered_count();
-            let late = ordered != 0;
-            let mut replacement = None;
-            let material = if late {
-                let binding = group
-                    .material
-                    .resolve(device, selected.as_deref())
-                    .map_err(fault)?;
-                replacement = images.resolve(binding.material())?;
-                stats.ordered += ordered;
-                stats.deferred += group.material.deferred_count();
-                stats.omitted +=
-                    group.material.descriptor_count() - binding.material().descriptor_count();
-                stats.omitted_deferred += binding.omitted_deferred();
-                stats.reused_materials += usize::from(binding.reused());
-                stats.resolved_materials += 1;
-                stats.full_materials += usize::from(selected.is_none());
-                bindings.push(binding);
-                bindings.last().unwrap().material()
-            } else {
-                &group.material
-            };
-            let surfaces = selected.map(|slots| {
-                let mut ids: Vec<_> = slots
-                    .into_iter()
-                    .filter_map(|slot| material.texture_identity(slot))
-                    .collect();
-                ids.sort_unstable();
-                ids.dedup();
-                stats.selected += ids.len();
-                ids
-            });
-            groups.push(Operands {
-                replacement,
-                late,
-                surfaces,
-            });
-        }
-        Ok(Prepared { groups, bindings })
     }
 
     pub(super) fn selected_groups<'a>(&'a self, prepared: &'a Prepared) -> Vec<Group<'a>> {
@@ -316,7 +272,7 @@ impl Cut<'_> {
             qualifier.project(&mut |input| {
                 self.accepted
                     .words
-                    .read_checked(&self.pending.words, loan, input.physical)
+                    .read_checked(&self.state.pending.words, loan, input.physical)
                     .ok()
                     .map(|(word, _)| word)
             });
@@ -332,25 +288,42 @@ impl Cut<'_> {
         stats: &mut Stats,
         audit: bool,
     ) -> Option<Vec<Option<Vec<usize>>>> {
+        self.select_blocked(point, raw, loan, stats, audit, |_| false)
+    }
+
+    pub(super) fn select_blocked(
+        &self,
+        point: &AliasPoint,
+        raw: &[nvn::PhysicalAccess],
+        loan: &mut WordLoan<'_>,
+        stats: &mut Stats,
+        audit: bool,
+        blocked: impl Fn(u64) -> bool,
+    ) -> Option<Vec<Option<Vec<usize>>>> {
         point.selected(
             raw,
             |input, source, stats| {
                 let at = input.physical;
-                let proof = match self
-                    .accepted
-                    .words
-                    .read_checked(&self.pending.words, loan, at)
-                {
-                    Ok((word, proof)) => {
-                        stats.memo_words += usize::from(proof.memo);
-                        stats.small_seed_words += usize::from(proof.small_seed);
-                        stats.projected_words += usize::from(proof.projected);
-                        return Some(word);
-                    }
-                    Err(proof) => proof,
-                };
+                if blocked(at) {
+                    stats.writer_conflicts += 1;
+                    return None;
+                }
+                let proof =
+                    match self
+                        .accepted
+                        .words
+                        .read_checked(&self.state.pending.words, loan, at)
+                    {
+                        Ok((word, proof)) => {
+                            stats.memo_words += usize::from(proof.memo);
+                            stats.small_seed_words += usize::from(proof.small_seed);
+                            stats.projected_words += usize::from(proof.projected);
+                            return Some(word);
+                        }
+                        Err(proof) => proof,
+                    };
                 if audit && stats.first_miss.is_none() {
-                    let pending = self.pending.current.at(at);
+                    let pending = self.state.pending.current.at(at);
                     let owner = match pending.or_else(|| self.accepted.current.at(at)) {
                         None => "unowned",
                         Some(OwnerPlane::Raw) => "raw",

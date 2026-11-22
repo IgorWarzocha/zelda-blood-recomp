@@ -1,7 +1,6 @@
 //! Assemble one native graphics launch from retained stage and target products.
 mod arguments;
 mod assembly;
-use assembly::Structure;
 mod capture;
 pub(super) use capture::Captured;
 mod fade;
@@ -32,7 +31,6 @@ use crate::graphics::{
 };
 use nvn::{BindingLayout, DrawArgs, Recording, ShaderPacket, abi as vk};
 pub(in crate::graphics::guest_commands) use pipelines::Demand;
-pub(super) use stages::planning_requests;
 use std::{collections::HashMap, sync::Arc};
 
 #[derive(Default)]
@@ -67,11 +65,10 @@ struct InputLayout {
 }
 
 struct Assembly {
-    structure: Arc<Structure>,
     selector: nvn::graphics::rate_palette::Selector,
     stages: pipelines::StageSet<Arc<StagePacket>>,
     packet: ShaderPacket,
-    layouts: Arc<[BindingLayout]>,
+    layouts: nvn::DescriptorLayout,
     schema: Arc<[BindingLayout]>,
 }
 
@@ -196,14 +193,10 @@ impl Cache {
             requirements.holes(&packet.holes);
             requirements.pointers(&packet.pointers);
         }
-        let assembly = if let Some(template) = template {
-            template.assembly(stages, device.caps())
-        } else {
-            if self.assembly.as_ref().is_none_or(|a| !a.matches(&stages)) {
-                self.assembly = Some(Arc::new(Assembly::new(stages, device.caps(), None)));
-            }
-            self.assembly.as_ref().unwrap().clone()
-        };
+        if self.assembly.as_ref().is_none_or(|a| !a.matches(&stages)) {
+            self.assembly = Some(Arc::new(Assembly::new(stages, device.caps())));
+        }
+        let assembly = self.assembly.as_ref().unwrap().clone();
         let restart = if let Some(index_value) = graphics.restart().flatten() {
             let expected = match index.as_ref().map(|(_, format)| *format) {
                 Some(vk::IndexType::UINT8_EXT) => u8::MAX.into(),

@@ -3,14 +3,14 @@ use super::*;
 
 impl Cut<'_> {
     pub fn finish(mut self) -> Pending {
-        self.pending.raw_writes.seal();
-        self.pending
+        self.state.pending.raw_writes.seal();
+        self.state.pending
     }
 
     pub(super) fn apply_cpu_seeds(&mut self, seeds: &[SeedRange]) {
         for seed in seeds {
             self.write_raw_plane(seed.range.clone(), OwnerPlane::CpuSeed);
-            self.pending.words.seed(seed);
+            self.state.pending.words.seed(seed);
         }
     }
 
@@ -24,25 +24,26 @@ impl Cut<'_> {
         // overlap keeps the ordered overlay path, including Image producers.
         let retained = self.accepted.current.covers(&range, &plane)
             && self
+                .state
                 .pending
                 .current
                 .overlaps(range.clone())
                 .next()
                 .is_none();
-        self.raw_work_wall_ns[0] += phase.lap();
-        self.pending.words.invalidate(range.clone());
-        self.pending.replicas.invalidate(&range, None);
-        self.raw_work_wall_ns[1] += phase.lap();
+        self.state.raw_work_wall_ns[0] += phase.lap();
+        self.state.pending.words.invalidate(range.clone());
+        self.state.pending.replicas.invalidate(&range, None);
+        self.state.raw_work_wall_ns[1] += phase.lap();
         if retained {
             // Equal ownership does not establish equal content. Keep the write
-            // for CPU visibility and observed-result refresh at submission.
-            self.pending.raw_writes.record(range);
-            self.raw_plane_reuses += 1;
+            // to revoke exact CPU visibility at submission.
+            self.state.pending.raw_writes.record(range);
+            self.state.raw_plane_reuses += 1;
         } else {
-            self.pending.current.set(range, plane);
-            self.raw_plane_updates += 1;
+            self.state.pending.current.set(range, plane);
+            self.state.raw_plane_updates += 1;
         }
-        self.raw_work_wall_ns[if retained { 2 } else { 3 }] += phase.lap();
+        self.state.raw_work_wall_ns[if retained { 2 } else { 3 }] += phase.lap();
     }
 
     pub(super) fn operation<'a, const AUDIT: bool>(
@@ -56,9 +57,9 @@ impl Cut<'_> {
     ) -> Result<SealedCopies, BootFault> {
         let mut work = Copies::default();
         if writers.is_some() {
-            self.writer_proof_hits += 1;
+            self.state.writer_proof_hits += 1;
         } else {
-            self.writer_checks += 1;
+            self.state.writer_checks += 1;
             replicas::check_writers(
                 raw_writes.clone(),
                 images.clone().flat_map(rows::Group::all),
@@ -67,28 +68,30 @@ impl Cut<'_> {
         for bytes in raw {
             let span = bytes.address..bytes.address + bytes.size;
             if bytes.read || (bytes.write && !bytes.overwrite) {
-                self.accepted
-                    .current
-                    .visit_images(&self.pending.current, span, |part, image| {
+                self.accepted.current.visit_images(
+                    &self.state.pending.current,
+                    span,
+                    |part, image| {
                         work.raw(image, part);
-                    });
+                    },
+                );
             }
         }
         for group in images.clone() {
-            if self.pending.replicas.group_ready(group) {
-                self.saved_probes += group.range_visits();
-                self.read_group_hits += 1;
-                self.read_group_rows += group.len();
+            if self.state.pending.replicas.group_ready(group) {
+                self.state.saved_probes += group.range_visits();
+                self.state.read_group_hits += 1;
+                self.state.read_group_rows += group.len();
                 continue;
             }
             for access in group.all().filter(|a| a.read || predicate && a.write) {
                 let image = &access.image;
-                if self.pending.replicas.has(image) {
-                    self.saved_probes += image.geometry.ranges.len();
+                if self.state.pending.replicas.has(image) {
+                    self.state.saved_probes += image.geometry.ranges.len();
                     continue;
                 }
                 self.accepted.current.visible_ranges(
-                    &self.pending.current,
+                    &self.state.pending.current,
                     &image.geometry.ranges,
                     |part, source| {
                         match source {
@@ -120,40 +123,40 @@ impl Cut<'_> {
         // Both transfer directions see the original operation cut. Publish
         // their replicas before applying the ordinary operation's writes.
         let work = work.seal();
-        self.mirror_source_ranges += work.source_ranges();
+        self.state.mirror_source_ranges += work.source_ranges();
         for span in work.raw_ranges() {
-            self.pending.words.invalidate(span.clone());
+            self.state.pending.words.invalidate(span.clone());
         }
         for (image, spans, to_raw) in work.groups() {
-            self.pending.replicas.mirrored(spans);
-            self.mirror_ranges += spans.len();
+            self.state.pending.replicas.mirrored(spans);
+            self.state.mirror_ranges += spans.len();
             if !to_raw {
                 // Reading current raw bytes into an image does not replace
                 // their authority. The image is admitted below after all copy
                 // directions are planned. Actual writes still revoke replicas.
-                self.image_replica_copies += 1;
-                self.image_replica_ranges += spans.len();
+                self.state.image_replica_copies += 1;
+                self.state.image_replica_ranges += spans.len();
                 continue;
             }
             let mirror = OwnerPlane::Mirrored(image.surface.downgrade());
-            let splice = self.pending.current.set_disjoint(spans, mirror);
-            self.mirror_splice_calls += usize::from(spans.len() > 1);
-            self.mirror_splice_removed += splice.removed;
-            self.mirror_splice_inserted += splice.inserted;
-            self.mirror_splice_retained += splice.retained;
+            let splice = self.state.pending.current.set_disjoint(spans, mirror);
+            self.state.mirror_splice_calls += usize::from(spans.len() > 1);
+            self.state.mirror_splice_removed += splice.removed;
+            self.state.mirror_splice_inserted += splice.inserted;
+            self.state.mirror_splice_retained += splice.retained;
         }
         for group in images.clone() {
-            if self.pending.replicas.group_ready(group) {
+            if self.state.pending.replicas.group_ready(group) {
                 continue;
             }
             for access in group.all().filter(|a| a.read || a.write) {
-                self.pending.replicas.admit(&access.image);
+                self.state.pending.replicas.admit(&access.image);
             }
             if group.read_only() {
-                if self.pending.replicas.admit_group(group) {
-                    self.read_groups_built += 1;
+                if self.state.pending.replicas.admit_group(group) {
+                    self.state.read_groups_built += 1;
                 } else {
-                    self.read_group_declines += 1;
+                    self.state.read_group_declines += 1;
                 }
             }
         }
@@ -162,32 +165,36 @@ impl Cut<'_> {
             self.write_raw_plane(range, OwnerPlane::Raw);
         }
         for access in images.flat_map(rows::Group::writes) {
-            let retained = self.pending.replicas.owns(&access.image);
+            let retained = self.state.pending.replicas.owns(&access.image);
             let bounds = replicas::bounds(&access.image);
-            self.pending.words.invalidate(bounds.clone());
+            self.state.pending.words.invalidate(bounds.clone());
             if retained {
                 // Foreign reads first mirror their bytes, revoking this exact
                 // producer proof. Raw writes revoke it too. Other-surface
                 // writers cannot overlap by the preceding writer proof, and
                 // same-surface views observe the same write. No replica of the
                 // written bytes can have become stale while this proof holds.
-                self.producer_hits += 1;
-                self.producer_ranges_saved += access.image.geometry.ranges.len();
-                self.pending.image_writes.record(&access.image.geometry);
+                self.state.producer_hits += 1;
+                self.state.producer_ranges_saved += access.image.geometry.ranges.len();
+                self.state
+                    .pending
+                    .image_writes
+                    .record(&access.image.geometry);
             } else {
-                self.pending.replicas.invalidate_image(&access.image);
-                self.producer_misses += 1;
-                self.producer_ranges_written += access.image.geometry.ranges.len();
+                self.state.pending.replicas.invalidate_image(&access.image);
+                self.state.producer_misses += 1;
+                self.state.producer_ranges_written += access.image.geometry.ranges.len();
                 let ranges = &access.image.geometry.ranges;
                 let splice = self
+                    .state
                     .pending
                     .current
                     .set_disjoint(ranges, OwnerPlane::Image(Arc::new(access.image.clone())));
-                self.authority_splice_calls += usize::from(ranges.len() > 1);
-                self.authority_splice_removed += splice.removed;
-                self.authority_splice_inserted += splice.inserted;
-                self.authority_splice_retained += splice.retained;
-                self.pending.replicas.produced(&access.image);
+                self.state.authority_splice_calls += usize::from(ranges.len() > 1);
+                self.state.authority_splice_removed += splice.removed;
+                self.state.authority_splice_inserted += splice.inserted;
+                self.state.authority_splice_retained += splice.retained;
+                self.state.pending.replicas.produced(&access.image);
             }
         }
         Ok(work)

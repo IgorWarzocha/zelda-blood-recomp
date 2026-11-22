@@ -2,68 +2,28 @@
 use super::*;
 
 impl Native {
-    pub(super) fn encode(
+    pub(super) fn encode_projected(
         &mut self,
         operation: &Launch,
-        context: &Context,
+        operands: &LaunchOperands<'_>,
         owner: &mut Realize<'_>,
         pending: &mut Option<nvn::Recording>,
     ) -> Result<(), BootFault> {
         let recording = pending.get_or_insert_with(|| owner.device.begin_recording());
         self.requirements.contextual();
-        match operation {
-            Launch::Samples(dst) => {
-                let samples = owner
-                    .samples
-                    .ok_or_else(|| fault("NVN samples passed needs precise occlusion queries"))?;
-                owner
-                    .device
-                    .record(recording, |r| match dst {
-                        Some(dst) => samples.report(r, dst),
-                        None => samples.reset(r),
-                    })
-                    .map_err(fault)?;
-            }
+        let kind = match operation {
             Launch::Clear(clear) => {
                 self.requirements.modes(owner.modes)?;
-                clear.record(&context.graphics, owner.modes, owner.device, recording)?;
+                clear.record(operands.graphics(), owner.modes, owner.device, recording)?;
+                "clear"
             }
-            Launch::Draw(draw) => {
-                self.requirements.modes(owner.modes)?;
-                let scene = owner.render.record(
-                    *draw,
-                    &context.graphics,
-                    &context.registers,
-                    owner.modes,
-                    owner.shaders,
-                    owner.resources,
-                    owner.device,
-                    recording,
-                    &mut self.requirements,
-                    owner.scene_enabled,
-                    owner.samples,
-                    owner.recording_pool,
-                )?;
-                self.after_draw(scene, owner, pending)?;
+            Launch::Texture(copy) => {
+                copy.encode(owner.device, recording, operands.strides())?;
+                "texture"
             }
-            Launch::Dispatch(dispatch) => {
-                let marker = dispatch.encode(
-                    &context.registers,
-                    owner.shaders,
-                    owner.resources,
-                    owner.device,
-                    recording,
-                    &mut self.requirements,
-                    owner.scene_enabled,
-                    owner.recording_pool,
-                )?;
-                if let Some(marker) = marker {
-                    self.flush(owner, pending)?;
-                    self.point(self.programs.len(), &Point::Scene(marker));
-                }
-            }
-            Launch::Texture(copy) => copy.encode(owner.device, recording, context.strides)?,
-        }
+            _ => unreachable!("compiled clear or texture launch"),
+        };
+        platform::frame_trace::event("nvn_projected_launch", format_args!("kind={kind}"));
         Ok(())
     }
 

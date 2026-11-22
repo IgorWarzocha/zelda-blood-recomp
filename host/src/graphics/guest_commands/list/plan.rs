@@ -9,7 +9,7 @@ mod owners;
 mod window;
 use super::*;
 pub(in crate::graphics::guest_commands) use graphics::OwnedGraphicsProjection;
-pub(in crate::graphics::guest_commands) use operands::DrawOperands;
+pub(in crate::graphics::guest_commands) use operands::LaunchOperands;
 use outgoing::Outgoing;
 use owners::LocalOwners;
 
@@ -29,6 +29,11 @@ enum Step {
         site: Arc<render::DrawTemplate>,
         local: Arc<LocalOwners>,
     },
+    Dispatch {
+        dispatch: Dispatch,
+        site: Arc<compute::Template>,
+        local: Arc<LocalOwners>,
+    },
     Samples {
         destination: Option<nvn::PhysicalSlice>,
     },
@@ -46,7 +51,7 @@ enum Step {
         list: Arc<List>,
         local: Arc<LocalOwners>,
     },
-    // Clear, Dispatch and Texture retain their qualified state-consuming encoder.
+    // Clear and Texture consume only their retained graphics/stride projections.
     Launch {
         source: Arc<[Part]>,
         index: usize,

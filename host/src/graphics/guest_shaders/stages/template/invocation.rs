@@ -1,6 +1,8 @@
 //! Values and original-scope leases for exactly one ordered execution of a stage plan.
 use super::*;
 use crate::graphics::guest_memory::PointerWitness;
+mod packets;
+pub(in crate::graphics) use packets::StagePackets;
 
 pub(in crate::graphics) struct StageInvocationRequest<'a> {
     pub bindings: &'a dyn BindingRead,
@@ -134,38 +136,5 @@ impl State {
         let result = invocation.packet(&self.stable.native, device, Some(records));
         StageInvocation::finish(invocation.0.material, &mut self.recipes);
         result
-    }
-
-    pub(in crate::graphics) fn materialize_invocations(
-        &mut self,
-        device: &mut Preparation,
-        resources: &ReadResources,
-        invocations: Vec<StageInvocation>,
-        records: &nvn::RecordingPool,
-    ) -> Result<Vec<Result<Arc<StagePacket>, BootFault>>, BootFault> {
-        if invocations.len() < 8 {
-            return Ok(invocations
-                .into_iter()
-                .map(|invocation| {
-                    self.materialize_invocation(device, resources, invocation, records)
-                })
-                .collect());
-        }
-        let native = self.stable.native.clone();
-        let factory = device.factory();
-        let completed = records
-            .map_owned("shader_invocations", invocations, 4, move |invocation| {
-                let mut device = factory();
-                let packet = invocation.packet(&native, &mut device, None);
-                (packet, invocation.0.material, device.counters())
-            })
-            .map_err(fault)?;
-        let mut results = Vec::with_capacity(completed.len());
-        for (result, material, counters) in completed {
-            device.include_counters(counters);
-            StageInvocation::finish(material, &mut self.recipes);
-            results.push(result);
-        }
-        Ok(results)
     }
 }

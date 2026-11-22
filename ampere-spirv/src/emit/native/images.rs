@@ -4,7 +4,6 @@ mod cache;
 mod lookup;
 mod runtime;
 pub(super) use cache::Cache;
-pub(in crate::emit::native) use lookup::Range;
 
 #[derive(Clone)]
 pub(in crate::emit::native) struct Declaration {

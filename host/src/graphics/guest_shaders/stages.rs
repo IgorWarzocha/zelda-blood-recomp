@@ -20,7 +20,7 @@ mod selection;
 mod template;
 mod totals;
 pub(in crate::graphics) use template::{
-    StageInvocation, StageInvocationRequest, StageSite, StageTemplate,
+    StageInvocation, StageInvocationRequest, StagePackets, StageSite, StageTemplate,
 };
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
@@ -31,7 +31,7 @@ pub(crate) struct RootWords {
 }
 
 pub(super) struct Recipe {
-    pub layout: Arc<[nvn::BindingLayout]>,
+    pub layout: nvn::DescriptorLayout,
     pub runtime_directory: bool,
     pub source: Arc<n::Source>,
     pub artifact: Arc<n::Artifact>,

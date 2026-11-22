@@ -7,9 +7,12 @@ use crate::Error;
 use ash::vk;
 use std::{collections::BTreeMap, sync::Arc};
 
+mod inputs;
+
 pub(super) struct Indexed {
     heap: Arc<ResidentHeap>,
     _arrays: Vec<GraphicsHeapArray>,
+    _products: Vec<super::GraphicsHeapBindingProduct>,
     roots: Box<[u8]>,
     private_bytes: u64,
 }
@@ -22,41 +25,10 @@ impl Indexed {
         owners: &[(u32, GraphicsHeapArray)],
         complete: &[(u32, &GraphicsHeapBindingArray)],
     ) -> Result<Self, Error> {
-        let mut groups = BTreeMap::<u32, (u32, Vec<(u32, &HeapDescriptor)>)>::new();
-        for &(binding, end) in extents {
-            if end == 0
-                || !plan.0.bindings.contains_key(&binding)
-                || groups.insert(binding, (end, Vec::new())).is_some()
-            {
-                return Err(Error::Pipeline);
-            }
-        }
-        for &(binding, element, descriptor) in rows {
-            let (end, group) = groups.get_mut(&binding).ok_or(Error::Missing)?;
-            if element >= *end
-                || descriptor.owner != device.owner.owner
-                || descriptor.kind != plan.0.bindings[&binding].kind
-            {
-                return Err(Error::Pipeline);
-            }
-            group.push((element, descriptor));
-        }
-        let mut original = BTreeMap::new();
-        for &(binding, array) in complete {
-            let (end, selected) = groups.get(&binding).ok_or(Error::Missing)?;
-            if !selected.is_empty()
-                || !array.qualifies(device, plan.0.bindings[&binding].kind, *end)
-                || original.insert(binding, array).is_some()
-            {
-                return Err(Error::Pipeline);
-            }
-        }
-        for (_, rows) in groups.values_mut() {
-            rows.sort_unstable_by_key(|row| row.0);
-            if rows.windows(2).any(|pair| pair[0].0 == pair[1].0) {
-                return Err(Error::Pipeline);
-            }
-        }
+        let inputs::Inputs {
+            mut groups,
+            original,
+        } = inputs::Inputs::new(device, plan, extents, rows, complete)?;
         let heap = plan.0.resident.as_ref().ok_or(Error::Phase)?.clone();
         let mut work = Work::default();
         if let Some(snapshot) =
@@ -109,6 +81,7 @@ impl Indexed {
             },
             heap: heap.clone(),
             _arrays: Vec::with_capacity(groups.len()),
+            _products: Vec::new(),
             roots: vec![0; plan.0.bindings.len() * 8].into_boxed_slice(),
         };
         for root in snapshot.roots.chunks_exact_mut(8) {
@@ -159,6 +132,93 @@ impl Indexed {
         }
         Ok(Some(snapshot))
     }
+    pub(super) fn product(
+        device: &RetainedDevice,
+        plan: &GraphicsHeapPlan,
+        extents: &[(u32, u32)],
+        rows: &[(u32, u32, &HeapDescriptor)],
+        owners: &[(u32, GraphicsHeapArray)],
+        complete: &[(u32, &GraphicsHeapBindingArray)],
+    ) -> Result<Option<super::GraphicsHeapBindingProduct>, Error> {
+        let Some(heap) = plan.0.resident.clone() else {
+            return Ok(None);
+        };
+        let input = inputs::Inputs::new(device, plan, extents, rows, complete)?;
+        let mut work = Work::default();
+        let built = Self::build(
+            device,
+            plan,
+            heap,
+            &input.groups,
+            owners,
+            &input.original,
+            &mut work,
+        )?;
+        super::stats::product(&work);
+        let Some(built) = built else { return Ok(None) };
+        let bindings = input
+            .groups
+            .keys()
+            .map(|&binding| {
+                let schema = &plan.0.bindings[&binding];
+                let at = (schema.push - NATIVE_HEAP_BASE) as usize;
+                super::product::Address {
+                    binding,
+                    kind: schema.kind,
+                    address: u64::from_ne_bytes(built.roots[at..at + 8].try_into().unwrap()),
+                }
+            })
+            .collect();
+        Ok(Some(super::GraphicsHeapBindingProduct(Arc::new(
+            super::product::Product {
+                heap: built.heap,
+                arrays: built._arrays,
+                bindings,
+                private_bytes: built.private_bytes,
+            },
+        ))))
+    }
+
+    pub(super) fn compose(
+        plan: &GraphicsHeapPlan,
+        products: &[super::GraphicsHeapBindingProduct],
+    ) -> Result<Option<Self>, Error> {
+        let Some(heap) = plan.0.resident.as_ref() else {
+            return Ok(None);
+        };
+        let mut used = vec![false; plan.0.bindings.len()];
+        let mut roots = vec![0; plan.0.bindings.len() * 8].into_boxed_slice();
+        for product in products {
+            if !Arc::ptr_eq(heap, &product.0.heap) {
+                return Ok(None);
+            }
+            for row in &product.0.bindings {
+                let Some(binding) = plan.0.bindings.get(&row.binding) else {
+                    return Ok(None);
+                };
+                if binding.kind != row.kind {
+                    return Ok(None);
+                }
+                let at = (binding.push - NATIVE_HEAP_BASE) as usize;
+                if std::mem::replace(&mut used[at / 8], true) {
+                    return Ok(None);
+                }
+                roots[at..at + 8].copy_from_slice(&row.address.to_ne_bytes());
+            }
+        }
+        if used.iter().any(|used| !used) {
+            return Ok(None);
+        }
+        super::stats::snapshot(Some(&Work::default()));
+        Ok(Some(Self {
+            heap: heap.clone(),
+            _arrays: Vec::new(),
+            _products: products.to_vec(),
+            roots,
+            private_bytes: 0,
+        }))
+    }
+
     pub(super) fn allocation_bytes(&self) -> u64 {
         self.private_bytes
     }

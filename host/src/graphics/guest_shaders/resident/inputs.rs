@@ -4,7 +4,7 @@ use super::*;
 pub(in crate::graphics::guest_shaders) struct PacketInputs<'a> {
     pub source: &'a Arc<n::Source>,
     pub artifact: &'a Arc<n::Artifact>,
-    pub layout: &'a Arc<[BindingLayout]>,
+    pub layout: &'a nvn::DescriptorLayout,
     pub graphics_request: Option<[u8; 32]>,
     pub rate_selector: nvn::graphics::rate_palette::Selector,
     pub runtime_directory: bool,

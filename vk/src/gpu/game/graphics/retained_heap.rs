@@ -3,6 +3,8 @@ mod array;
 mod binding_array;
 mod encode;
 mod indexed;
+mod product;
+pub use product::GraphicsHeapBindingProduct;
 pub(in crate::gpu::game) mod resident;
 mod snapshot;
 mod stats;

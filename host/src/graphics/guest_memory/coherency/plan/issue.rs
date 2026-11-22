@@ -1,0 +1,99 @@
+//! Incremental source preparation and its single final guard/receipt transaction.
+use super::gate::IssuePreparation;
+use super::*;
+
+impl Resources {
+    /// Extend only new logical work. False names a guarded image import that
+    /// requires the retained prefix to be submitted before its separate transfer.
+    pub(in crate::graphics) fn prepare_issue_prefix(
+        &mut self,
+        device: &mut nvn::Device,
+        space: &SharedSpace,
+        logical: &[nvn::Program],
+        preparation: &mut IssuePreparation,
+    ) -> Result<bool, BootFault> {
+        if preparation.prepared > logical.len() {
+            return Err(fault(
+                "ordered preparation outlived its original logical prefix",
+            ));
+        }
+        let _trace = platform::frame_trace::Span::begin(
+            "nvn_issue",
+            format_args!("programs={}", logical.len() - preparation.prepared),
+        );
+        while let Some(program) = logical.get(preparation.prepared) {
+            if self.has_pending_image_import(program) {
+                if !preparation.programs.is_empty() {
+                    return Ok(false);
+                }
+                // An empty optional-selection cut has applied no effects.
+                preparation.aliases = None;
+                self.import_guarded_images(device, program.texture_import_candidates())?;
+            }
+            let (mut input, capture_loan) =
+                self.capture_issue_input(device, space, program, &preparation.inputs)?;
+            self.project_issue_input(device, preparation, &mut input, capture_loan)?;
+            self.append_issue_input(device, space, preparation, program, input, None)?;
+            preparation.prepared += 1;
+        }
+        Ok(true)
+    }
+
+    pub(in crate::graphics) fn submit_on(
+        &mut self,
+        device: &mut nvn::Device,
+        space: &SharedSpace,
+        logical: &[nvn::Program],
+    ) -> Result<nvn::Submission, BootFault> {
+        self.submit_issue_on(device, space, logical, IssuePreparation::default())
+    }
+
+    /// Accept all logical work, including any not yet prepared at a conditional
+    /// cut. An image import submits only the retained earlier chunk, then resumes
+    /// the suffix from its original index and returns the last actual receipt.
+    pub(in crate::graphics) fn submit_issue_on(
+        &mut self,
+        device: &mut nvn::Device,
+        space: &SharedSpace,
+        logical: &[nvn::Program],
+        mut preparation: IssuePreparation,
+    ) -> Result<nvn::Submission, BootFault> {
+        while !self.prepare_issue_prefix(device, space, logical, &mut preparation)? {
+            let receipt = self.submit_issue_chunk(device, space, &mut preparation)?;
+            platform::frame_trace::event(
+                "nvn_issue_cut",
+                format_args!(
+                    "cause=guarded-image-import batch={} programs=0 fragment_ends=0 retained_lists=0 gpu_gates=0",
+                    receipt.value(),
+                ),
+            );
+        }
+        self.submit_issue_chunk(device, space, &mut preparation)
+    }
+
+    fn submit_issue_chunk(
+        &mut self,
+        device: &mut nvn::Device,
+        space: &SharedSpace,
+        preparation: &mut IssuePreparation,
+    ) -> Result<nvn::Submission, BootFault> {
+        let prefix = preparation
+            .aliases
+            .take()
+            .unwrap_or_else(|| self.aliases.prefix());
+        let programs = std::mem::take(&mut preparation.programs);
+        let inputs = std::mem::take(&mut preparation.inputs);
+        let aliases = {
+            let _issue = platform::frame_trace::Span::begin(
+                "nvn_issue",
+                format_args!("link_programs={}", programs.len()),
+            );
+            let _aliases = platform::frame_trace::Span::begin(
+                "nvn_issue_aliases",
+                format_args!("link_programs={}", programs.len()),
+            );
+            prefix.finish(&self.aliases, device, &programs)?
+        };
+        self.submit_captured_on(device, space, inputs, aliases)
+    }
+}

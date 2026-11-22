@@ -17,10 +17,11 @@ impl List {
         owner: &mut Realize<'_>,
         output: &mut Output<'_>,
     ) -> Result<(Arc<Native>, Context), BootFault> {
-        if self.has_draw
-            && let Some(plan) = self.plan.get_or_init(|| plan::ExecutionPlan::compile(self))
-        {
-            return plan.execute(incoming, owner, output);
+        if self.has_draw {
+            return self
+                .plan
+                .get_or_init(|| plan::ExecutionPlan::compile(self))
+                .execute(incoming, owner, output);
         }
         let cached = {
             let mut variants = self
@@ -47,46 +48,23 @@ impl List {
             output.whole(native.clone(), owner)?;
             return Ok((native, outgoing));
         }
-        let mut native = Native::default();
-        let mut pending = None;
-        let mut cursor = Cursor::default();
-        let mut draws = draws::Draws::default();
-        self.encode_parts(
-            incoming,
-            owner,
-            &mut native,
-            &mut pending,
-            output,
-            &mut cursor,
-            &mut draws,
-        )?;
-        draws.drain(owner, &mut native, &mut pending, output, &mut cursor)?;
-        native.flush(owner, &mut pending)?;
-        output.drain(&native, &mut cursor, owner)?;
-        if native.programs.len() >= 128 && std::env::var_os("ZELDA_NVN_PREFLIGHT_ALIASES").is_some()
-        {
-            let mut kinds = [0usize; 6];
-            for part in self.parts.iter() {
-                kinds[match part {
-                    Part::Barrier(_) => 0,
-                    Part::Native(_) => 1,
-                    Part::Call { list, .. } if list.state_only.is_some() => 2,
-                    Part::Call { .. } => 3,
-                    Part::Launch { .. } => 4,
-                    Part::Point(_) => 5,
-                }] += 1;
-            }
-            eprintln!(
-                "nvn.list_shape programs={} points={} barrier_native_statecall_call_launch_point={kinds:?}",
-                native.programs.len(),
-                native.points.len()
-            );
-        }
-        let modes = native.requirements.modes;
-        let native = Arc::new(native);
-        let outgoing = incoming.applied(&self.patch, owner.values)?;
+        let (native, outgoing) = self
+            .plan
+            .get_or_init(|| plan::ExecutionPlan::compile(self))
+            .execute(incoming, owner, output)?;
+        self.retain_variant(incoming, owner, &native, &outgoing)?;
+        Ok((native, outgoing))
+    }
+
+    fn retain_variant(
+        &self,
+        incoming: &Context,
+        owner: &Realize<'_>,
+        native: &Arc<Native>,
+        outgoing: &Context,
+    ) -> Result<(), BootFault> {
         if native.unstable {
-            return Ok((native, outgoing));
+            return Ok(());
         }
         let mut variants = self
             .variants
@@ -98,7 +76,7 @@ impl List {
             incoming: incoming.clone(),
             outgoing: outgoing.clone(),
             mapping: Some(owner.device.mapping_revision()),
-            modes,
+            modes: native.requirements.modes,
             native: native.clone(),
         };
         variants.push_front(DescriptorCached::new(
@@ -107,6 +85,6 @@ impl List {
             owner.resources.descriptor_scope(),
         ));
         variants.truncate(4);
-        Ok((native, outgoing))
+        Ok(())
     }
 }

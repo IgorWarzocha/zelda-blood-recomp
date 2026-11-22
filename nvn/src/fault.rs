@@ -49,12 +49,7 @@ impl Slot {
                 )
             }?[0];
             record_copy(ctx, command, source.handle, staging.handle, size)?;
-            let mapped = unsafe {
-                ctx.vk
-                    .map_memory(staging.memory.raw, 0, size, vk::MemoryMapFlags::empty())
-            }?;
-            // On success Vulkan returns a valid mapped address.
-            let mapped = NonNull::<u32>::new(mapped.cast()).expect("Vulkan map returned null");
+            let mapped = staging.map_readback()?.cast::<u32>();
             unsafe {
                 mapped
                     .as_ptr()
@@ -120,7 +115,6 @@ impl Drop for Slot {
         unsafe {
             let vk = &self.staging.ctx.vk;
             vk.destroy_command_pool(self.pool, None);
-            vk.unmap_memory(self.staging.memory.raw);
         }
     }
 }
@@ -221,13 +215,17 @@ pub(crate) struct Snapshot {
     slot: Arc<Slot>,
     lanes: usize,
     verdict: OnceLock<Verdict>,
+    diagnostic: Option<Arc<crate::predicate::diagnostic::Readback>>,
 }
 
 impl Snapshot {
     fn published(&self) -> Verdict {
-        *self
-            .verdict
-            .get_or_init(|| self.slot.read(self.lanes, self.value))
+        *self.verdict.get_or_init(|| {
+            if let Some(diagnostic) = &self.diagnostic {
+                diagnostic.report(self.value);
+            }
+            self.slot.read(self.lanes, self.value)
+        })
     }
 
     /// Called only after the exact producer physically completed.
@@ -239,9 +237,14 @@ impl Snapshot {
 pub(crate) struct Prepared {
     slot: Arc<Slot>,
     lanes: usize,
+    diagnostic: Option<Arc<crate::predicate::diagnostic::Readback>>,
 }
 
 impl Prepared {
+    pub fn diagnostic_command(&self) -> Option<vk::CommandBuffer> {
+        self.diagnostic.as_ref().map(|d| d.command())
+    }
+
     pub fn command(&self) -> vk::CommandBuffer {
         self.slot.command
     }
@@ -253,12 +256,17 @@ pub(crate) struct Faults {
     size_class: u64,
     pending: VecDeque<Arc<Snapshot>>,
     pub last: Option<Arc<Snapshot>>,
-    failed_submit: Option<Arc<Slot>>,
+    failed_submit: Option<Prepared>,
     failure: Option<(u64, Verdict)>,
 }
 
 impl Faults {
-    pub fn prepare(&mut self, bank: &Arc<Bank>) -> Result<Prepared, Error> {
+    pub fn prepare(
+        &mut self,
+        bank: &Arc<Bank>,
+        diagnostics: Vec<Arc<crate::predicate::diagnostic::Snapshot>>,
+    ) -> Result<Prepared, Error> {
+        let diagnostic = crate::predicate::diagnostic::Readback::new(diagnostics)?.map(Arc::new);
         let (lanes, size) = bank.snapshot_shape()?;
         if self.size_class != size {
             self.free.clear();
@@ -269,7 +277,11 @@ impl Faults {
             .pop()
             .map_or_else(|| Slot::new(bank, size).map(Arc::new), Ok)?;
         slot.arm();
-        Ok(Prepared { slot, lanes })
+        Ok(Prepared {
+            slot,
+            lanes,
+            diagnostic,
+        })
     }
 
     pub fn accept(&mut self, value: u64, prepared: Prepared) {
@@ -278,6 +290,7 @@ impl Faults {
             slot: prepared.slot,
             lanes: prepared.lanes,
             verdict: OnceLock::new(),
+            diagnostic: prepared.diagnostic,
         });
         self.last = Some(snapshot.clone());
         self.pending.push_back(snapshot);
@@ -286,7 +299,7 @@ impl Faults {
     pub fn cancel(&mut self, prepared: Prepared, lost: bool) {
         if lost {
             // On device loss do not assume the command was never queued.
-            self.failed_submit = Some(prepared.slot);
+            self.failed_submit = Some(prepared);
         } else {
             self.recycle(prepared.slot);
         }

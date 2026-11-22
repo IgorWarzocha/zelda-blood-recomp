@@ -18,7 +18,7 @@ enum Action {
     Draw(Draw),
 }
 impl Action {
-    fn binding_layouts(&self) -> Option<&Arc<[crate::BindingLayout]>> {
+    fn binding_layouts(&self) -> Option<&crate::DescriptorLayout> {
         match self {
             Self::Draw(draw) => Some(&draw.binding_layouts),
             _ => None,
@@ -32,6 +32,7 @@ pub(crate) struct Launch {
     action: Action,
     resources: plan::Invocation,
     plan: Option<plan::WeakPlan>,
+    predicate: std::sync::OnceLock<Result<(), &'static str>>,
 }
 impl Launch {
     pub(crate) fn kind(&self) -> &'static str {
@@ -63,6 +64,17 @@ impl Launch {
         self.packet.materials.iter().any(|m| m.ordered_count() != 0)
     }
 
+    pub(crate) fn predicate_ready(&self) -> Result<(), &'static str> {
+        if !self.needs_materials() {
+            // The original invocation already owns its checked native binding.
+            return Ok(());
+        }
+        *self.predicate.get_or_init(|| {
+            self.pipeline
+                .predicate_materials(&self.packet.materials, self.action.binding_layouts())
+        })
+    }
+
     pub(crate) fn bind_materials(&self, resolved: &[MaterialBinding]) -> Result<Arc<Self>, Error> {
         let mut choices = resolved.iter();
         let mut packet = self.packet.clone();
@@ -92,12 +104,41 @@ impl Launch {
         Ok(Arc::new(Self {
             resources,
             plan: self.plan.clone(),
+            predicate: Default::default(),
             samples: self.samples.clone(),
             pipeline: self.pipeline.clone(),
             packet,
             action: self.action.clone(),
         }))
     }
+    /// A gated selection is lent only to the original source/material choice.
+    /// Compare retained owners; do not rebuild descriptor rows or native binds.
+    pub(crate) fn matches_materials(&self, original: &Self, resolved: &[MaterialBinding]) -> bool {
+        if self.packet.materials.len() != original.packet.materials.len() {
+            return false;
+        }
+        let mut choices = resolved.iter();
+        self.packet
+            .materials
+            .iter()
+            .zip(original.packet.materials.iter())
+            .all(|(bound, source)| {
+                let expected = if source.ordered_count() == 0 {
+                    source
+                } else {
+                    let Some(choice) = choices
+                        .next()
+                        .filter(|choice| choice.source.identity() == source.identity())
+                    else {
+                        return false;
+                    };
+                    choice.material()
+                };
+                bound.identity() == expected.identity()
+            })
+            && choices.next().is_none()
+    }
+
     pub(crate) fn local_accesses(&self) -> &Arc<crate::TextureEffects> {
         self.resources.accesses()
     }
@@ -124,6 +165,13 @@ impl Launch {
     }
     pub(crate) fn attachment_stores(&self) -> crate::output::AttachmentStores {
         self.resources.attachment_stores()
+    }
+
+    pub(crate) fn diagnostic_sources(&self) -> &[[u8; 32]] {
+        self.packet
+            .diagnostic_sources
+            .as_deref()
+            .unwrap_or_default()
     }
 
     pub(crate) fn draw(&self) -> Option<&Draw> {
@@ -157,7 +205,7 @@ impl Launch {
         continue_rendering: bool,
         same_resident_heap: bool,
         prior: Option<&Self>,
-        gate: Option<&crate::predicate::Engine>,
+        gate: Option<&crate::predicate::Gate>,
         before_draw: impl FnOnce() -> Result<(), Error>,
     ) -> Result<[u64; 6], Error> {
         let p = &self.pipeline.0;
@@ -280,6 +328,7 @@ impl Recorder<'_> {
         self.ops.push(Op::Launch(Arc::new(Launch {
             resources,
             plan: plan.map(LaunchPlan::downgrade),
+            predicate: Default::default(),
             samples: samples.cloned(),
             pipeline: p.clone(),
             packet: packet.clone(),

@@ -1,6 +1,6 @@
 //! Execute already captured independent metadata on the existing native workers.
 //! Results retain input order; this boundary grants no guest-memory authority.
-use super::{Error, RecordingPool, Work};
+use super::{Error, MAX_WORK_JOBS, RecordingPool, Work};
 use std::{
     cell::Cell,
     sync::{
@@ -9,6 +9,10 @@ use std::{
         mpsc,
     },
 };
+
+mod batch;
+pub use batch::PreparedBatch;
+static SERIAL: AtomicUsize = AtomicUsize::new(1);
 
 thread_local! {
     // A metadata job can call a helper that uses the same pool. Do that inner
@@ -76,7 +80,6 @@ impl RecordingPool {
         let width = count.div_ceil(lanes);
         let prepare = Arc::new(prepare);
         let running = Arc::new(Running::default());
-        static SERIAL: AtomicUsize = AtomicUsize::new(1);
         let serial = SERIAL.fetch_add(1, Ordering::Relaxed);
         let _span = platform::frame_trace::Span::begin(
             "nvn_parallel_preparation",
@@ -95,7 +98,7 @@ impl RecordingPool {
                 .then(|| {
                     self.credits
                         .try_update(Ordering::AcqRel, Ordering::Acquire, |count| {
-                            (count < 512).then_some(count + 1)
+                            (count < MAX_WORK_JOBS).then_some(count + 1)
                         })
                         .ok()
                         .map(|_| Credit(self.credits.clone()))

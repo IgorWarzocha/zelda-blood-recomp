@@ -7,6 +7,7 @@ pub(super) struct LocalOwners {
     pub patches: Arc<[Context]>,
     pub graphics: Arc<[Arc<Graphics>]>,
     pub bindings: BindingOwners,
+    pub strides: texture_copy::Strides,
     pub inputs_index: usize,
 }
 
@@ -20,15 +21,18 @@ impl LocalOwners {
             .collect();
         let graphics = patches.iter().map(|patch| patch.graphics.clone()).collect();
         let bindings = BindingOwners::new(patches.clone());
+        let mut strides = base.strides;
+        strides.merge(prefix.strides);
         Self {
             patches,
             graphics,
             bindings,
+            strides,
             inputs_index,
         }
     }
 
-    /// Only an opaque call or unsupported encoder requires complete state.
+    /// Only an opaque child call requires complete incoming state.
     /// Resolve deferred values after all writes, so overwritten inputs retain
     /// the same failure behaviour as the original composed patch.
     pub fn materialize(

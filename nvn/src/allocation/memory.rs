@@ -1,18 +1,68 @@
-//! Memory-type selection and allocation, shared by buffers and images.
-use super::{Memory, audit};
+//! A resource leases an exact region of its original physical allocation.
+use super::{block::Block, pool, request::Request};
 use crate::{Error, context::Context};
 use ash::vk;
+use std::{
+    ptr::NonNull,
+    sync::{Arc, Weak},
+};
+
+pub(crate) struct Memory {
+    pub(crate) bytes: u64,
+    pub(crate) raw: vk::DeviceMemory,
+    pub(crate) offset: u64,
+    pub(super) host_cached: bool,
+    pub(crate) block: Arc<Block>,
+    recycle: Option<(Weak<std::sync::Mutex<pool::State>>, pool::Key)>,
+}
+
+impl Memory {
+    pub(super) fn new(
+        block: Arc<Block>,
+        offset: u64,
+        bytes: u64,
+        recycle: Option<(Weak<std::sync::Mutex<pool::State>>, pool::Key)>,
+        reused: bool,
+    ) -> Self {
+        block.stats.lease(bytes, recycle.is_some(), reused);
+        Self {
+            bytes,
+            raw: block.raw,
+            offset,
+            host_cached: block.flags.contains(vk::MemoryPropertyFlags::HOST_CACHED),
+            block,
+            recycle,
+        }
+    }
+
+    /// Mapping is not a byte-readiness proof. Callers retain their exact
+    /// producer completion and CPU visibility contracts independently.
+    #[track_caller]
+    pub(crate) fn mapped(&self) -> Result<NonNull<u8>, Error> {
+        let base = self.block.mapped()?;
+        // Vulkan requirements and the allocator bound this lease to its block.
+        Ok(unsafe { NonNull::new_unchecked(base.as_ptr().add(self.offset as usize)) })
+    }
+}
+
+impl Drop for Memory {
+    fn drop(&mut self) {
+        if let Some((owner, key)) = &self.recycle {
+            pool::release(owner, *key, &self.block, self.offset, self.bytes);
+        }
+        self.block.stats.release(self.bytes);
+    }
+}
 
 pub(crate) fn allocate(
-    ctx: &Context,
-    r: vk::MemoryRequirements,
+    ctx: &Arc<Context>,
+    request: Request,
     required: vk::MemoryPropertyFlags,
-    bda: bool,
     site: &'static std::panic::Location<'static>,
 ) -> Result<Memory, Error> {
-    let index =
-        memory_type(ctx, r, required).ok_or(Error::NoDevice("no suitable Vulkan memory type"))?;
-    allocate_type(ctx, r.size, index, bda, site)
+    let index = memory_type(ctx, request.requirements, required)
+        .ok_or(Error::NoDevice("no suitable Vulkan memory type"))?;
+    allocate_type(ctx, request, index, site)
 }
 
 pub(super) fn memory_type(
@@ -45,54 +95,10 @@ pub(super) fn system_buffer_type(ctx: &Context, r: vk::MemoryRequirements) -> Op
 }
 
 pub(super) fn allocate_type(
-    ctx: &Context,
-    size: u64,
+    ctx: &Arc<Context>,
+    request: Request,
     index: u32,
-    bda: bool,
     site: &'static std::panic::Location<'static>,
 ) -> Result<Memory, Error> {
-    let heap = ctx.heaps.memory_types[index as usize].heap_index;
-    if ctx.heaps.memory_heaps[heap as usize]
-        .flags
-        .contains(vk::MemoryHeapFlags::DEVICE_LOCAL)
-    {
-        ctx.preflight_memory(size)?;
-    }
-    let mut flags =
-        vk::MemoryAllocateFlagsInfo::default().flags(vk::MemoryAllocateFlags::DEVICE_ADDRESS);
-    let mut alloc = vk::MemoryAllocateInfo::default()
-        .allocation_size(size)
-        .memory_type_index(index);
-    if bda {
-        alloc = alloc.push_next(&mut flags)
-    }
-    let probe = platform::frame_trace::event_enabled("nvn_allocate_memory").then(|| {
-        let cpu = platform::frame_trace::thread_cpu_ns();
-        (cpu, platform::frame_trace::now_ns())
-    });
-    let result = unsafe { ctx.vk.allocate_memory(&alloc, None) };
-    if let Some((cpu_start, begin)) = probe {
-        let end = platform::frame_trace::now_ns();
-        let cpu = cpu_start
-            .zip(platform::frame_trace::thread_cpu_ns())
-            .and_then(|(a, b)| b.checked_sub(a));
-        let result_code = result.as_ref().err().map_or(0, |e| e.as_raw());
-        platform::frame_trace::event(
-            "nvn_allocate_memory",
-            format_args!(
-                "site={site} heap={heap} memory_type={index} bytes={size} begin_ns={begin} end_ns={end} cpu_ns={} success={} result_code={result_code}",
-                cpu.map_or(-1, i128::from),
-                result.is_ok(),
-            ),
-        );
-    }
-    let raw = result?;
-    Ok(Memory {
-        bytes: size,
-        raw,
-        host_cached: ctx.heaps.memory_types[index as usize]
-            .property_flags
-            .contains(vk::MemoryPropertyFlags::HOST_CACHED),
-        _charge: audit::Charge::new(heap, site, size),
-    })
+    ctx.allocations.allocate(ctx, request, index, site)
 }

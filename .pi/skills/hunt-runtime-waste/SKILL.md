@@ -3,6 +3,13 @@ name: hunt-runtime-waste
 description: "Use for runtime performance investigation, implementation, review and integration."
 ---
 
+When useful hardware utilisation is an explicit objective, pursue sustained GPU
+memory execution alongside user-visible throughput. Trace resident data through
+physical placement, representation, dependencies and actual device consumers.
+High allocation occupancy with low automatic memory activity while the target
+is missed calls for architectural investigation. Report removed avoidable
+traffic and useful device work separately from capacity, clocks and activity.
+
 Default to a broad, coherent pass over a subsystem and its producer/consumer
 handoffs. Use representative captures to choose the architecture and waste
 class, then remove related replay, copying, redundant validation, fallback and

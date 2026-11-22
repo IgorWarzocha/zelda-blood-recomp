@@ -7,6 +7,8 @@ use crate::graphics::{
 };
 use crate::map::SharedSpace;
 use std::{collections::VecDeque, sync::Arc};
+mod events;
+pub(super) use events::DelayedWait;
 mod issue;
 use issue::{Ready, flush, ready_prefix};
 mod retirement;
@@ -116,27 +118,39 @@ impl Batch {
                         points,
                         scene_window_reference,
                     } => {
-                        let operands = (!native.is_empty())
-                            .then(|| {
-                                native.prefix.classify(
-                                    gpu.resources,
-                                    gpu.space,
-                                    test.address(),
-                                    queue.tail.as_ref().map(nvn::Submission::value),
-                                    &native.programs,
-                                )
-                            })
-                            .flatten();
+                        // Fresh predicates can join even an empty prefix. An
+                        // interrupted CPU observation must finish its original
+                        // operand pair instead of being replaced by a new preview.
+                        let operands = if self.predicate.pending() {
+                            None
+                        } else {
+                            // Prepare earlier unconditional work once before
+                            // optional admission, preserving its first fault.
+                            if !native.prepare(gpu)? {
+                                flush(queue, gpu, native, "guarded-image-import")?;
+                                continue;
+                            }
+                            native.prefix.classify(
+                                gpu.resources,
+                                gpu.space,
+                                test.address(),
+                                queue.tail.as_ref().map(nvn::Submission::value),
+                                &native.programs,
+                            )
+                        };
                         let decision = match operands {
                             Some(OrderedPredicate::Cpu([a, b])) => Ok(test.compare(a, b)),
                             Some(OrderedPredicate::Device(words))
                                 if *programs == 1
                                     && *points == 0
                                     && !scene_window_reference
-                                    && let Some(gated) = test.try_device(
+                                    && let Some((gated, inputs)) = test.try_device(
                                         gpu,
                                         words,
                                         &list.programs[self.program],
+                                        &native.programs,
+                                        queue.tail.as_ref().map(nvn::Submission::value),
+                                        &mut native.preparation,
                                     ) =>
                             {
                                 platform::frame_trace::event(
@@ -147,14 +161,16 @@ impl Batch {
                                         native.programs.len()
                                     ),
                                 );
-                                native.push_gate(gated);
+                                native.push_gate(gated, inputs, gpu)?;
                                 self.program += 1;
                                 self.point += 1;
                                 continue;
                             }
                             _ => {
                                 flush(queue, gpu, native, "render-predicate")?;
-                                let decision = self.predicate.observe(*test, gpu)?;
+                                let decision =
+                                    self.predicate
+                                        .observe((self.list, self.point), *test, gpu)?;
                                 self.predicate.trace_cpu(
                                     queue.identity,
                                     *test,
@@ -253,38 +269,7 @@ impl Batch {
                         }
                         None
                     }
-                    Point::Event(action) => {
-                        let cause = match action {
-                            super::events::Action::Signal { .. } => "signal-event",
-                            super::events::Action::Wait { .. } => "wait-event",
-                        };
-                        flush(queue, gpu, native, cause)?;
-                        // A signal publishes prior work. A wait only gates the
-                        // suffix: the prefix is already submitted in order, and
-                        // EventWord returns Publish if the word itself is guarded.
-                        if matches!(action, super::events::Action::Signal { .. })
-                            && let Some(tail) = &queue.tail
-                            && !tail.completed().map_err(fault)?
-                        {
-                            Some(Block::Physical(tail.clone(), "signal-event"))
-                        } else {
-                            match action.observe(
-                                queue.identity,
-                                queue.tail.as_ref().map(nvn::Submission::value),
-                                gpu.space,
-                                gpu.resources,
-                            )? {
-                                Some(true) => {
-                                    if matches!(action, super::events::Action::Signal { .. }) {
-                                        gpu.wake.notify();
-                                    }
-                                    None
-                                }
-                                Some(false) => Some(Block::GuestWord(action.word().address())),
-                                None => Some(Block::Publish(action.word().address())),
-                            }
-                        }
-                    }
+                    Point::Event(action) => events::advance(action, queue, gpu, native)?,
                     Point::Scene(marker) => {
                         flush(queue, gpu, native, "scene-marker")?;
                         let Some(scene) = gpu.scene.as_mut() else {
@@ -308,7 +293,7 @@ impl Batch {
                             } => {
                                 let receipt =
                                     gpu.resources.submit_on(gpu.device, gpu.space, &[program])?;
-                                gpu.issued_programs += 1;
+                                gpu.accepted_submission = true;
                                 queue.tail = Some(receipt.clone());
                                 gpu.scene.as_mut().unwrap().accepted(gpu.device, receipt)?;
                                 None
@@ -357,15 +342,15 @@ pub(super) struct Gpu<'a> {
     pub progress: &'a crate::graphics::Progress,
     pub wake: &'a crate::native_threads::Wake,
     pub recording_pool: Option<&'a nvn::RecordingPool>,
-    pub issued_programs: usize,
+    pub accepted_submission: bool,
 }
 
 impl Gpu<'_> {
     fn completed_cut(&self, native: &Ready) -> bool {
-        // submit_on has committed alias/guard/receipt authority before the
+        // Successful submission commits alias/guard/receipt authority before the
         // accumulator becomes empty. Never lend an unsubmitted Ready across
         // SDK admission: its grouping proof excludes new fragment observers.
-        self.issued_programs != 0 && native.is_empty()
+        self.accepted_submission && native.is_empty()
     }
 
     fn publish(&self, issue: &Issue, receipt: Option<nvn::Submission>) -> Result<(), BootFault> {
@@ -464,7 +449,7 @@ pub(super) fn pump_one(
         progress,
         wake,
         recording_pool: recording_pool.as_deref(),
-        issued_programs: 0,
+        accepted_submission: false,
     }
     .advance(queue)?;
     if matches!(&advance, Advance::Complete) {

@@ -228,7 +228,7 @@ impl Clear {
         }
     }
 
-    pub fn encode(&self, cmd: vk::CommandBuffer, gate: Option<&crate::predicate::Engine>) {
+    pub fn encode(&self, cmd: vk::CommandBuffer, gate: Option<&crate::predicate::Gate>) {
         let image = &self.view.surface().0;
         // A load-op clear executes even when conditional rendering disables
         // draws. Only the explicit clear-attachments command is predicated.

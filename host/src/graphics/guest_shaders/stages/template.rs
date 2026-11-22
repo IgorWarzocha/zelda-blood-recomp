@@ -10,7 +10,7 @@ mod invocation;
 mod program;
 mod registry;
 mod selection;
-pub(in crate::graphics) use invocation::{StageInvocation, StageInvocationRequest};
+pub(in crate::graphics) use invocation::{StageInvocation, StageInvocationRequest, StagePackets};
 pub(super) use registry::Registry;
 pub(in crate::graphics) use selection::StageSite;
 

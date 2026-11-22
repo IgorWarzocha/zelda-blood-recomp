@@ -129,12 +129,7 @@ impl Slot {
                 );
                 d.end_command_buffer(command)?;
             }
-            let mapped =
-                unsafe { d.map_memory(staging.memory.raw, 0, BYTES, vk::MemoryMapFlags::empty()) }?;
-            Ok((
-                command,
-                NonNull::new(mapped.cast::<u8>()).expect("Vulkan map returned null"),
-            ))
+            Ok((command, staging.memory.mapped()?))
         };
         match create() {
             Ok((command, mapped)) => Ok(Self {
@@ -162,7 +157,6 @@ impl Drop for Slot {
         unsafe {
             let d = &self.staging.ctx.vk;
             d.destroy_command_pool(self.pool, None);
-            d.unmap_memory(self.staging.memory.raw);
         }
     }
 }

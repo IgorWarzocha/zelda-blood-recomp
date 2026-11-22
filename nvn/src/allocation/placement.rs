@@ -1,18 +1,20 @@
 //! GPU-consumed raw pools prefer local bandwidth while preserving image headroom.
 use super::{
-    Memory,
+    Memory, Request,
     memory::{allocate_type, memory_type, system_buffer_type},
 };
 use crate::{Error, context::Context};
 use ash::vk;
+use std::sync::Arc;
 
 pub(super) fn raw_pool(
-    ctx: &Context,
-    requirements: vk::MemoryRequirements,
+    ctx: &Arc<Context>,
+    request: Request,
     cpu_visible: bool,
     site: &'static std::panic::Location<'static>,
 ) -> Result<(Memory, bool), Error> {
     use vk::MemoryPropertyFlags as M;
+    let requirements = request.requirements;
     let coherent = M::HOST_VISIBLE | M::HOST_COHERENT;
     let local = cpu_visible
         .then(|| memory_type(ctx, requirements, M::DEVICE_LOCAL | coherent))
@@ -29,7 +31,7 @@ pub(super) fn raw_pool(
     if let Some(index) = local
         && (fits || system.is_none())
     {
-        match allocate_type(ctx, requirements.size, index, true, site) {
+        match allocate_type(ctx, request, index, site) {
             Ok(memory) => {
                 let flags = ctx.heaps.memory_types[index as usize].property_flags;
                 let mapped = cpu_visible && flags.contains(coherent);
@@ -49,7 +51,7 @@ pub(super) fn raw_pool(
         }
     }
     let index = system.ok_or(Error::NoDevice("no compatible raw pool memory"))?;
-    let memory = allocate_type(ctx, requirements.size, index, true, site)?;
+    let memory = allocate_type(ctx, request, index, site)?;
     eprintln!(
         "nvn.raw_pool placement=system bytes={} memory_type={index} budget={budget:?}; device budget or capability fallback",
         requirements.size,

@@ -2,7 +2,7 @@ use super::{
     BootFault, add, fault,
     schedule::{Block, Gpu},
 };
-use crate::graphics::guest_memory::{DeviceWords, Operand};
+use crate::graphics::guest_memory::{DeviceWords, GateInputs, IssuePreparation, Operand};
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(super) struct Condition {
@@ -16,7 +16,10 @@ impl Condition {
         gpu: &mut Gpu<'_>,
         words: DeviceWords,
         body: &nvn::Program,
-    ) -> Option<[nvn::Program; 2]> {
+        prefix: &[nvn::Program],
+        tail: Option<u64>,
+        preparation: &mut IssuePreparation,
+    ) -> Option<([nvn::Program; 2], GateInputs)> {
         let mut attempt = || {
             if !gpu.device.caps().conditional_rendering {
                 return Err("capability");
@@ -28,11 +31,15 @@ impl Condition {
             let operands = words
                 .bind(gpu.device, self.address)
                 .ok_or("operand-mapping")?;
-            let draw = gpu
-                .resources
-                .qualify_gpu_gated_draw(gpu.device, &body)?;
+            let (draw, inputs) =
+                gpu.resources
+                    .qualify_gpu_gated_draw(gpu.device, gpu.space, &body, preparation)?;
+            let resources = &*gpu.resources;
             gpu.device
-                .predicate_programs(draw, operands, self.not_equal)
+                .predicate_programs(draw, operands, self.not_equal, self.address, || {
+                    resources.predicate_lineage(self.address, prefix, tail)
+                })
+                .map(|programs| (programs, inputs))
                 .map_err(|error| {
                     platform::frame_trace::event(
                         "nvn_predicate_device",
@@ -79,12 +86,22 @@ impl Condition {
 
 #[derive(Default)]
 pub(super) struct Cursor {
+    // The enclosing Batch retains these original list/point occurrences.
+    owner: Option<((usize, usize), Condition)>,
     first: Option<u64>,
     read: Option<nvn::Readback>,
     last_block: Option<u64>,
+    fresh_observations: u64,
+    retained_observation_hits: u64,
 }
 
 impl Cursor {
+    /// Once CPU observation starts, both operands and any pending readback
+    /// belong to that original point until its decision completes.
+    pub fn pending(&self) -> bool {
+        self.owner.is_some()
+    }
+
     pub fn trace_cpu(
         &mut self,
         queue: u32,
@@ -94,16 +111,22 @@ impl Cursor {
         points: usize,
     ) {
         if !platform::frame_trace::event_enabled("nvn_predicate_consumer") {
+            self.fresh_observations = 0;
+            self.retained_observation_hits = 0;
             return;
         }
         let programs = bodies.len();
         match decision {
-            Ok(run) => platform::frame_trace::event(
-                "nvn_predicate_consumer",
-                format_args!(
-                    "queue={queue} test={test:?} run={run} programs={programs} trailing_points={points}"
-                ),
-            ),
+            Ok(run) => {
+                let fresh_observations = std::mem::take(&mut self.fresh_observations);
+                let retained_observation_hits = std::mem::take(&mut self.retained_observation_hits);
+                platform::frame_trace::event(
+                    "nvn_predicate_consumer",
+                    format_args!(
+                        "queue={queue} test={test:?} run={run} programs={programs} trailing_points={points} fresh_observations={fresh_observations} retained_observation_hits={retained_observation_hits}"
+                    ),
+                );
+            }
             Err(Block::Physical(receipt, origin))
                 if self.last_block.replace(receipt.value()) != Some(receipt.value()) =>
             {
@@ -140,9 +163,14 @@ impl Cursor {
 
     pub fn observe(
         &mut self,
+        point: (usize, usize),
         test: Condition,
         gpu: &mut Gpu<'_>,
     ) -> Result<Result<bool, Block>, BootFault> {
+        let owner = (point, test);
+        if *self.owner.get_or_insert(owner) != owner {
+            return Err(fault("CPU predicate continuation changed original point"));
+        }
         loop {
             let value = if let Some(read) = self.read.take() {
                 if !read.receipt().completed().map_err(fault)? {
@@ -162,7 +190,12 @@ impl Cursor {
                     .resources
                     .predicate_operand(gpu.space, gpu.device, address)?
                 {
-                    Operand::Ready(word) | Operand::Sampled(word) => word,
+                    Operand::Ready(word) => word,
+                    Operand::Sampled { value, retained } => {
+                        self.fresh_observations += u64::from(!retained);
+                        self.retained_observation_hits += u64::from(retained);
+                        value
+                    }
                     Operand::Publish(at) => return Ok(Err(Block::Publish(at))),
                     Operand::Wait(receipt) => {
                         return Ok(Err(Block::Physical(receipt, "predicate-producer")));
@@ -174,6 +207,7 @@ impl Cursor {
                 }
             };
             if let Some(first) = self.first.take() {
+                self.owner = None;
                 self.last_block = None;
                 return Ok(Ok(test.compare(first, value)));
             }

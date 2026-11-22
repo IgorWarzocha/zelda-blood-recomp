@@ -11,7 +11,7 @@ pub(super) struct Input {
 
 pub(super) fn inputs(
     next: Draw,
-    operands: &DrawOperands<'_>,
+    operands: &LaunchOperands<'_>,
     shaders: &mut guest_shaders::State,
 ) -> [Option<Result<Input, BootFault>>; 4] {
     let mesh = next.topology.is_none();

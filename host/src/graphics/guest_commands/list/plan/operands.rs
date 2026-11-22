@@ -1,4 +1,4 @@
-//! A draw invocation borrows the compiled local state and the original caller.
+//! A launch invocation borrows the compiled local state and the original caller.
 use super::super::Context;
 use super::graphics::{GraphicsProjection, OwnedGraphicsProjection};
 use super::owners::LocalOwners;
@@ -8,14 +8,14 @@ use crate::graphics::{
 };
 use std::{collections::BTreeMap, sync::Arc};
 
-pub(in crate::graphics::guest_commands) struct DrawOperands<'a> {
+pub(in crate::graphics::guest_commands) struct LaunchOperands<'a> {
     local: &'a LocalOwners,
     incoming: &'a Context,
     values: &'a BTreeMap<u64, u64>,
     graphics: GraphicsProjection<'a>,
 }
 
-impl<'a> DrawOperands<'a> {
+impl<'a> LaunchOperands<'a> {
     pub(super) fn new(
         local: &'a LocalOwners,
         incoming: &'a Context,
@@ -57,6 +57,14 @@ impl<'a> DrawOperands<'a> {
         stage: usize,
     ) -> Option<&'a Arc<shader::native::Source>> {
         self.local.bindings.source(&self.incoming.registers, stage)
+    }
+
+    pub(in crate::graphics::guest_commands) fn strides(
+        &self,
+    ) -> super::super::texture_copy::Strides {
+        let mut strides = self.incoming.strides;
+        strides.merge(self.local.strides);
+        strides
     }
 
     pub(in crate::graphics::guest_commands) fn textures(&self) -> Option<&'a DescriptorPool> {

@@ -5,10 +5,20 @@ use memory::GuestAddr;
 
 pub(in crate::graphics) enum Operand {
     Ready(u64),
-    Sampled(u64),
+    Sampled { value: u64, retained: bool },
     Publish(u64),
     Wait(nvn::Submission),
     Device(nvn::Readback),
+}
+
+// GPU-readable is distinct from already host-visible. A preview can lend the
+// device word; only an actual CPU predicate consumer records its publication.
+enum CpuOperand {
+    Ready(u64),
+    Sampled { value: u64, retained: bool },
+    Publish(u64),
+    Wait(nvn::Submission),
+    Device(nvn::PhysicalSlice),
 }
 
 #[derive(Clone, Copy)]
@@ -71,6 +81,8 @@ pub(in crate::graphics) struct PredicatePrefix {
     cpu_backed: u64,
     independent: u64,
     joined: u64,
+    fresh_observations: u64,
+    retained_observation_hits: u64,
 }
 
 impl Drop for PredicatePrefix {
@@ -79,8 +91,13 @@ impl Drop for PredicatePrefix {
             platform::frame_trace::event(
                 "nvn_predicate_prefix",
                 format_args!(
-                    "attempted={} cpu_backed={} independent={} joined={}",
-                    self.attempted, self.cpu_backed, self.independent, self.joined
+                    "attempted={} cpu_backed={} independent={} joined={} fresh_observations={} retained_observation_hits={}",
+                    self.attempted,
+                    self.cpu_backed,
+                    self.independent,
+                    self.joined,
+                    self.fresh_observations,
+                    self.retained_observation_hits
                 ),
             );
         }
@@ -143,12 +160,14 @@ impl PredicatePrefix {
             let value = match *saved {
                 Some(v) => v,
                 None => match resources.read_cpu_word(&mem, word.at).ok()? {
-                    Operand::Sampled(v) => {
-                        *saved = Some(v);
-                        v
+                    CpuOperand::Sampled { value, retained } => {
+                        self.fresh_observations += u64::from(!retained);
+                        self.retained_observation_hits += u64::from(retained);
+                        *saved = Some(value);
+                        value
                     }
-                    Operand::Ready(v) => v,
-                    Operand::Wait(_) => return Some(Word::Raw(word)),
+                    CpuOperand::Ready(v) => v,
+                    CpuOperand::Wait(_) | CpuOperand::Device(_) => return Some(Word::Raw(word)),
                     _ => return None,
                 },
             };
@@ -169,6 +188,37 @@ impl PredicatePrefix {
 }
 
 impl Resources {
+    /// Diagnostic source selection calls this under the same SDK-owner loan as
+    /// classification and binding. It observes identities, never current bytes.
+    pub(in crate::graphics) fn predicate_lineage(
+        &self,
+        address: u64,
+        prefix: &[nvn::Program],
+        tail: Option<u64>,
+    ) -> nvn::PredicateLineage {
+        let Some(words) = self.cpu_pair(address) else {
+            return nvn::PredicateLineage {
+                tail,
+                ..Default::default()
+            };
+        };
+        nvn::PredicateLineage {
+            tail,
+            cpu: words.map(|word| word.at),
+            pools: words.map(|word| word.serial),
+            // A predicated writer is still a declared pending writer. Its own
+            // condition decides whether it changes bytes on the native queue.
+            pending: words.map(|word| {
+                prefix
+                    .iter()
+                    .enumerate()
+                    .rev()
+                    .find(|(_, program)| program.writes_raw(word.physical, word.physical + 8))
+                    .map(|(index, program)| (index, program.lifetime_key().0))
+            }),
+        }
+    }
+
     fn cpu_pair(&self, address: u64) -> Option<[CpuWord; 2]> {
         let word = |va: u64| {
             let limit = va.checked_add(8)?;
@@ -188,7 +238,7 @@ impl Resources {
         Some([word(address)?, word(address.checked_add(16)?)?])
     }
 
-    fn read_cpu_word(&self, mem: &memory::AddressSpace, at: u64) -> Result<Operand, BootFault> {
+    fn read_cpu_word(&self, mem: &memory::AddressSpace, at: u64) -> Result<CpuOperand, BootFault> {
         let va = GuestAddr::new(at);
         let mut word = [0; 8];
         if !mem.readable(va, 8) {
@@ -199,16 +249,21 @@ impl Resources {
         if self.canonical_operand(at, 8) {
             mem.canonical_read(va, &mut word)
         } else if mem.cpu_guard().is_some_and(|g| g.overlaps(at, 8)) {
-            return Ok(match self.sample_raw::<8>(mem, at)? {
-                Sample::Value(value) => Operand::Sampled(u64::from_le_bytes(value)),
-                Sample::Wait(receipt) => Operand::Wait(receipt),
-                Sample::Unavailable => Operand::Publish(at),
+            let (sample, retained) = self.sample_raw_observed(mem, at)?;
+            return Ok(match sample {
+                Sample::Value(value) => CpuOperand::Sampled {
+                    value: u64::from_le_bytes(value),
+                    retained,
+                },
+                Sample::Wait(receipt) => CpuOperand::Wait(receipt),
+                Sample::Unavailable => CpuOperand::Publish(at),
+                Sample::Device(slice) => CpuOperand::Device(slice),
             });
         } else {
             mem.read(va, &mut word)
         }
         .map_err(|detail| BootFault::Memory { detail })?;
-        Ok(Operand::Ready(u64::from_le_bytes(word)))
+        Ok(CpuOperand::Ready(u64::from_le_bytes(word)))
     }
 
     pub(in crate::graphics) fn predicate_operand(
@@ -225,10 +280,35 @@ impl Resources {
             }
         });
         if let Some(at) = cpu {
-            let mem = space
-                .lock()
-                .map_err(|_| BootFault::Poisoned { what: "memory" })?;
-            return self.read_cpu_word(&mem, at);
+            let observed = {
+                let mem = space
+                    .lock()
+                    .map_err(|_| BootFault::Poisoned { what: "memory" })?;
+                self.read_cpu_word(&mem, at)?
+            };
+            return Ok(match observed {
+                CpuOperand::Ready(value) => Operand::Ready(value),
+                CpuOperand::Sampled { value, retained } => Operand::Sampled { value, retained },
+                CpuOperand::Publish(address) => Operand::Publish(address),
+                CpuOperand::Wait(receipt) => Operand::Wait(receipt),
+                CpuOperand::Device(span) => {
+                    if span.has_raw_host_mapping() {
+                        Operand::Wait(self.prepare_host_read(device, std::slice::from_ref(&span))?)
+                    } else {
+                        let sources = [nvn::ReadResource::Buffer(span.clone())];
+                        Operand::Device(self.with_texel_read(
+                            device,
+                            std::slice::from_ref(&span),
+                            None,
+                            |device, prefix| {
+                                device
+                                    .begin_read_resources_after(prefix, &sources)
+                                    .map_err(fault)
+                            },
+                        )?)
+                    }
+                }
+            });
         }
         let span = device.binding(address, 8).map_err(fault)?;
         self.prepare_texel_read(device, std::slice::from_ref(&span), None)?;

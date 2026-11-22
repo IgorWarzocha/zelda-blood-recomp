@@ -3,11 +3,20 @@ name: optimise-gpu-dataflow
 description: "Use for GPU submission gaps, repeated uploads or readbacks, broad hazards, resource residency and physical retirement."
 ---
 
+When useful hardware utilisation is an explicit objective, pursue sustained GPU
+memory execution alongside user-visible throughput. Trace resident data through
+physical placement, representation, dependencies and actual device consumers.
+High allocation occupancy with low automatic memory activity while the target
+is missed calls for architectural investigation. Report removed avoidable
+traffic and useful device work separately from capacity, clocks and activity.
+
 While the workload remains below its target, treat the current architecture as provisional. Retain changes that demonstrably remove transfers, repeated host work or residency constraints even if one run is slightly slower. Count those savings as architectural progress while reporting actual completion rate separately. Keep genuine work and a usable rendered result; reverse for an invalid mechanism or persistent obstruction, not a small local FPS movement alone.
 
 Scope the pass across resource production, residency, dependency planning and native consumption. Use delayed draws, copies and presentations to identify the recurring class, then remove its related host work and handoffs together. Retain GPU products end-to-end and move all compatible consumers to them in the same batch. Validate the assembled dataflow; individual edits need separate experiments only for a material uncertainty or regression. A gap before enqueue belongs to supply; a queued gap needs dependency or execution evidence. Completion envelopes are not GPU busy time.
 
 Treat low core or memory clocks and power as signals to trace useful work supply, residency and dependencies. Read current and averaged graphics and memory clock fields separately, with their units, policy and power limits, over the same displayed interval. A bounded stock-policy comparison can quantify device service sensitivity; use the result to remove the handoff or host work that still leaves the device waiting. VRAM occupancy is allocated capacity, separate from memory-controller activity and transferred bytes; high clocks or occupied memory do not establish useful utilisation. Firmware activity, device timestamp envelopes and shader occupancy measure different things. Judge the outcome by useful device work and actual completions.
+
+When an assembled batch fails, identify the exact failing operation and establish which changed path it executed before expanding diagnostics around a suspected mechanism. Use a bounded real-input comparison of coherent ownership classes when existing evidence cannot distinguish them. A zero diagnostic count excludes a route only after source selection, propagation and completion reporting are verified. Keep this regression isolation separate from per-edit performance benchmarking.
 
 Audit actual guest work against native feature coverage. Check render and upscale extents, sampled mips, compression, shading-rate combinations, arithmetic widths and subgroups against primary hardware/API documentation. Join differences to issued recipes and completed programs. Preserve deliberate user quality settings. Trace values reaching an executed output rather than counting declared alternatives. A refined rate palette is not measured pixel coverage, and a decode fallback is not evidence of repeated steady-state decoding.
 
@@ -42,13 +51,25 @@ aspect. Keep its real read stages and access, retain STORE for writers, and end
 rendering before a policy change. Carry the proof with the admitted binding
 rather than rescanning materials at every draw.
 
+Qualify optional device paths from the actual selected inputs. A catalogue containing deferred alternatives does not make already-ready selected rows unavailable. Retain the exact chosen binding and dependency product through physical consumption. When exact selection is unavailable, lend an existing complete product only under its original proof; otherwise preserve the authoritative continuation instead of constructing a full catalogue. Carry captured selector proofs across new submission boundaries without re-reading mutable memory. Extend an owned ordered cut only with newly admitted operations instead of replaying the accumulated prefix at every condition. Exclude pending writes from fresh CPU seed reads. If a declined optional body leaves independently valid preparation, give that work genuine submission and completion ownership.
+
 Carry exact ranges, access intent, subresources, generations and physical identity through every layer. Canonicalise compatible declarations for one operation before updating hazards. Preserve real holes, overlapping aliases and outstanding readers. A read-only handle can alias a writer. Unknown access retains the authoritative path.
+
+Schedule readiness at actual operation and resource dependencies. Completion signals describe prior work; they do not request permission to prepare an entire frame. Keep independent draw, compute and upload preparation moving within bounded retained lifetimes. Stream each completed prefix in original command order while later jobs run, then batch available work at the submission owner. Avoid group-wide joins or arbitrary publication thresholds that hold earlier ready products, and avoid an extra CPU/GPU handshake per object. Preserve real ordering, first faults and storage reuse dependencies.
+
+Carry predicate decisions, resource admission and completion ownership across transport fragments. A smaller ready prefix must not recreate host observation, release or submission for every piece. Retain the governing proof until the actual condition, resource generation or producer changes, and combine compatible available work at the physical submission owner.
+
+Distinguish capacity bounds, fill-to-publish thresholds and semantic dependency cuts. Audit retained bytes, occupancy, backpressure and eviction alongside each limit's invariant. Increase related host-policy capacities as one coherent pass when they constrain useful overlap or reuse, preserving real hardware, ordering and lifetime limits. Publish ready work at any occupancy. Size shared credits and downstream retention together, keeping live cache bytes, idle storage and outstanding device use separate.
+
+Look for implicit capacity of one in shared mutable scratch, results or staging storage. A deep queue can still serialise around that singleton. Give independently live operations distinct slices from bounded pooled storage, share immutable executable products, and recycle only after actual last use. Preserve exact write, read and replay dependencies rather than removing their barriers.
+
+When moving a host operation onto the GPU, carry both its physical storage and original logical guest mapping through native admission. Physical buffer access alone may be invisible to the CPU coherency owner. Verify that actual writers arm the corresponding guest guards and that real CPU observers acquire those exact producers.
 
 Keep recording readiness, queue acceptance, physical completion, fault validation, CPU publication and guest-visible completion separate. GPU consumers should use device dependencies where valid. CPU observers need their actual producer made visible and complete. Native guest access must retain its coherency guard.
 
 A cache-invalidation request can leave GPU-owned pages guarded when every actual CPU observer participates in canonical publication. Cover host SDK, SVC, I/O and media reads and partial stores as well as native faults. Admit the actual operands outside reentrant state and memory locks, retain completed side effects across waits, and preserve permission and first-fault precedence. Background consumers retain an explicit publication owner instead of borrowing an active guest context. Keep an eager path for a concrete unsupported observer or guard mechanism; do not infer coverage from native page guards alone.
 
-For a small result the CPU must read, try recording its copy with the GPU producer. Count late readback submissions and time spent waiting for publication separately: removing a queue trip does not make the producer finish sooner.
+For a small result with an already established CPU consumer, consider coalescing its required copy or release with the producer. Do not attach speculative host visibility or readback to every writer. Count actual observer bytes, direct mapped copies and staged readbacks separately; removing a queue trip does not make the producer finish sooner.
 
 When a native guest store faults on a page with pending GPU results, compare its exact byte range with the pending ranges through the canonical backing. A disjoint store can proceed through a checked store path while the page stays guarded. Keep overlapping or unproven accesses on the coherency path. Compare publications and wait time per completed submission.
 

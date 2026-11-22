@@ -5,6 +5,11 @@ use crate::{allocation::Span, commands::Op, upload_arena::UploadWitness};
 use std::ops::Range;
 
 pub enum RawProducer {
+    Event {
+        dst: Range<u64>,
+        add: bool,
+        value: u32,
+    },
     Fill {
         dst: Range<u64>,
         word: u32,
@@ -19,7 +24,7 @@ pub enum RawProducer {
 impl RawProducer {
     pub fn destination(&self) -> &Range<u64> {
         match self {
-            Self::Fill { dst, .. } | Self::Copy { dst, .. } => dst,
+            Self::Fill { dst, .. } | Self::Copy { dst, .. } | Self::Event { dst, .. } => dst,
         }
     }
 }
@@ -31,6 +36,11 @@ impl Program {
             lo..lo + span.len
         };
         match self.0.source.ops.get(index)? {
+            Op::EventSignal(signal) => Some(RawProducer::Event {
+                dst: range(&signal.destination),
+                add: signal.add,
+                value: signal.value,
+            }),
             Op::Fill { dst, word } => Some(RawProducer::Fill {
                 dst: range(dst),
                 word: *word,

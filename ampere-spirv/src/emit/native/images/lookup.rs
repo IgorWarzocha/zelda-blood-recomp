@@ -111,21 +111,31 @@ impl Gen {
     /// Each group is sorted by handle; element order remains runtime-owned.
     /// This lookup remains speculative. Only its executed caller may fault.
     pub(super) fn native_image_element_uncached(&mut self, range: Range, handle: u32) -> u32 {
-        self.native_image_map_word(range, handle, 2)
+        self.native_image_map_element(range, handle, false)
     }
 
-    pub(in crate::emit::native) fn native_image_map_word(
+    pub(super) fn native_image_map_row(&mut self, range: Range, handle: u32) -> (u32, u32) {
+        let element = self.native_image_map_element(range, handle, true);
+        let policy = self.native.as_ref().unwrap().image_policy_result;
+        (element, self.module.load(self.uint_ty, policy))
+    }
+
+    pub(super) fn native_image_map_element(
         &mut self,
         range: Range,
         handle: u32,
-        word: u32,
+        policy: bool,
     ) -> u32 {
         if let Some(header) = range.header {
-            return self.native_runtime_image_word(range.binding, header, handle, word);
+            return self.native_runtime_image_element(range.binding, header, handle, policy);
         }
         let result = self.native.as_ref().unwrap().cb_result;
         let absent = self.uconst(u32::MAX);
         self.module.store(result, absent);
+        if policy {
+            self.module
+                .store(self.native.as_ref().unwrap().image_policy_result, absent);
+        }
         let (directory, valid) = self.native_image_directory(range);
         let body = self.module.id();
         let done = self.module.id();
@@ -142,14 +152,14 @@ impl Gen {
             self.module.selection_merge(checked);
             self.module.branch_cond(equal, found, checked);
             self.module.label_id(found);
-            let element = self.native_selected_image_word(address, range.binding, word);
+            let element = self.native_selected_image_row(address, Some(range.binding), policy);
             self.module.store(result, element);
             self.module.branch(checked);
             self.module.label_id(checked);
         } else {
             let first = self.uconst(range.first);
             let end = self.uconst(range.end);
-            self.native_search_image_group(directory, range.binding, first, end, handle, word);
+            self.native_search_image_group(directory, range.binding, first, end, handle, policy);
         }
         self.module.branch(done);
         self.module.label_id(done);
@@ -167,27 +177,43 @@ impl Gen {
         (directory, valid)
     }
 
-    pub(super) fn native_selected_image_element(&mut self, address: u32, binding: u32) -> u32 {
-        self.native_selected_image_word(address, binding, 2)
-    }
-
-    pub(super) fn native_selected_image_word(
+    /// Ordinal and sampler policy belong to the same immutable, matched row.
+    /// Read its binding once; the resident-header route already proved binding.
+    pub(super) fn native_selected_image_row(
         &mut self,
         address: u32,
-        binding: u32,
-        word: u32,
+        binding: Option<u32>,
+        policy: bool,
     ) -> u32 {
-        let four = self.native_u64(4);
-        let at = self.native_add(address, four);
-        let group = self.native_metadata32(at);
-        let expected = self.uconst(binding);
-        let same = self.module.with_id(170, self.bool_ty, &[group, expected]);
-        let eight = self.native_u64(u64::from(word) * 4);
-        let at = self.native_add(address, eight);
-        let element = self.native_metadata32(at);
+        let matched = binding.map(|binding| {
+            let four = self.native_u64(4);
+            let at = self.native_add(address, four);
+            let group = self.native_metadata32(at);
+            let expected = self.uconst(binding);
+            self.module.with_id(170, self.bool_ty, &[group, expected])
+        });
         let absent = self.uconst(u32::MAX);
-        self.module
-            .with_id(169, self.uint_ty, &[same, element, absent])
+        let eight = self.native_u64(8);
+        let at = self.native_add(address, eight);
+        let mut element = self.native_metadata32(at);
+        if let Some(matched) = matched {
+            element = self
+                .module
+                .with_id(169, self.uint_ty, &[matched, element, absent]);
+        }
+        if policy {
+            let offset = self.native_u64(u64::from(SAMPLER_POLICY_MAP_WORD) * 4);
+            let at = self.native_add(address, offset);
+            let mut policy = self.native_metadata32(at);
+            if let Some(matched) = matched {
+                policy = self
+                    .module
+                    .with_id(169, self.uint_ty, &[matched, policy, absent]);
+            }
+            self.module
+                .store(self.native.as_ref().unwrap().image_policy_result, policy);
+        }
+        element
     }
 
     pub(super) fn native_search_image_group(
@@ -197,9 +223,9 @@ impl Gen {
         first: u32,
         end: u32,
         handle: u32,
-        word: u32,
+        policy: bool,
     ) {
-        self.native_search_image_rows(directory, Some(binding), first, end, handle, word);
+        self.native_search_image_rows(directory, Some(binding), first, end, handle, policy);
     }
 
     pub(super) fn native_search_image_rows(
@@ -209,7 +235,7 @@ impl Gen {
         first: u32,
         end: u32,
         handle: u32,
-        word: u32,
+        policy: bool,
     ) {
         let n = self.native.as_ref().unwrap();
         let (lo, hi, result, ty) = (n.lo, n.hi, n.cb_result, n.uint64);
@@ -244,13 +270,7 @@ impl Gen {
         self.module.selection_merge(checked);
         self.module.branch_cond(equal, found, search);
         self.module.label_id(found);
-        let element = if let Some(binding) = binding {
-            self.native_selected_image_word(address, binding, word)
-        } else {
-            let offset = self.native_u64(u64::from(word) * 4);
-            let at = self.native_add(address, offset);
-            self.native_metadata32(at)
-        };
+        let element = self.native_selected_image_row(address, binding, policy);
         self.module.store(result, element);
         self.module.store(lo, high);
         self.module.branch(checked);

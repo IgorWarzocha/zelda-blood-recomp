@@ -20,6 +20,49 @@ impl EventWord {
         self.address
     }
 
+    pub fn physical(&self) -> Result<nvn::PhysicalSlice, BootFault> {
+        self.check_live()?;
+        self.pool.cpu_slice(self.address, 4)
+    }
+
+    pub fn signal_storage(
+        &self,
+        device: &nvn::Device,
+        space: &SharedSpace,
+    ) -> Result<nvn::PhysicalSlice, BootFault> {
+        self.check_live()?;
+        let memory = space
+            .lock()
+            .map_err(|_| BootFault::Poisoned { what: "memory" })?;
+        if !memory.writable(GuestAddr::new(self.address), 4) {
+            return Err(BootFault::Memory {
+                detail: memory::Error::NotWritable {
+                    addr: self.address,
+                    size: 4,
+                },
+            });
+        }
+        drop(memory);
+        // CPU and GPU addresses belong to the original pool, not to a guessed
+        // identity mapping. A bare pool slice has no guest footprint and would
+        // let the CPU keep reading stale canonical bytes after a native signal.
+        let original = self.pool.cpu_slice(self.address, 4)?;
+        let source = self
+            .pool
+            .source
+            .ok_or_else(|| fault(("NVN event has no CPU storage", self.address)))?;
+        let offset = self
+            .address
+            .checked_sub(source)
+            .ok_or_else(|| fault(("NVN event outside CPU storage", self.address)))?;
+        let guest = self.pool.range(offset, 4)?;
+        let mapped = device.binding(guest, 4).map_err(fault)?;
+        if mapped.address() != original.address() {
+            return Err(fault(("NVN event mapping changed", self.address, guest)));
+        }
+        Ok(mapped)
+    }
+
     pub fn check_live(&self) -> Result<(), BootFault> {
         if self.pool.is_live() {
             Ok(())

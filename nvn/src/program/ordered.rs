@@ -1,16 +1,15 @@
 use super::fusion::{Fragment, Linked};
+mod retention;
 use crate::{
     DescriptorMaterial, Device, Error, MaterialBinding, PhysicalAccesses, PhysicalSlice, Program,
     Surface, TextureAccess, TextureEffects, allocation::Span, commands::Op,
     image_footprint::ImageFootprint, tiling,
 };
+use retention::Retention;
 use std::{
     collections::{HashSet, VecDeque},
     ops::Range,
-    sync::{
-        Arc, Mutex,
-        atomic::{AtomicU64, Ordering},
-    },
+    sync::{Arc, Mutex},
 };
 
 /// Exact mapped bytes consumed by a native operation. Their actual device
@@ -81,6 +80,7 @@ pub struct AliasTransfer<'a> {
     pub to_raw: bool,
 }
 
+#[derive(Clone)]
 pub struct LaunchMaterials {
     pub at: usize,
     pub bindings: Vec<MaterialBinding>,
@@ -95,36 +95,6 @@ struct Selection {
     key: Vec<usize>,
     program: Program,
     retention: Retention,
-}
-
-struct Retention(u64);
-static RETAINED: AtomicU64 = AtomicU64::new(0);
-
-impl Retention {
-    fn take(program: &Program) -> Option<Self> {
-        // Bound physical recordings and their query scratch across all live
-        // logical programs, in addition to the four selections per owner.
-        const PROGRAMS: u64 = 4096;
-        const COMMANDS: u64 = 65536;
-        let commands = program.native_commands().max(1) as u64;
-        if commands > COMMANDS {
-            return None;
-        }
-        let charge = (1u64 << 32) | commands;
-        RETAINED
-            .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |used| {
-                ((used >> 32) < PROGRAMS && (used & u32::MAX as u64) + commands <= COMMANDS)
-                    .then_some(used + charge)
-            })
-            .ok()
-            .map(|_| Self(charge))
-    }
-}
-
-impl Drop for Retention {
-    fn drop(&mut self) {
-        RETAINED.fetch_sub(self.0, Ordering::Relaxed);
-    }
 }
 
 impl Encodings {
@@ -156,7 +126,7 @@ impl Encodings {
     }
 
     pub(super) fn insert(&self, key: Vec<usize>, program: &Program) -> Result<(), Error> {
-        const RECENT_SELECTIONS: usize = 4;
+        const RECENT_SELECTIONS: usize = 8;
         let retired = {
             let mut variants = self
                 .0
@@ -207,6 +177,7 @@ impl Device {
         }
         if !program._bridges.is_empty()
             || !program._launches.is_empty()
+                && (program.gate.is_none() || program._launches.len() != launches.len())
             || !program.tail.is_empty()
             || transfers
                 .last()
@@ -248,10 +219,17 @@ impl Device {
     ) -> Result<Fragment, Error> {
         let replacements = launches
             .iter()
-            .map(|choice| {
+            .enumerate()
+            .map(|(index, choice)| {
                 let Op::Launch(launch) = &program.source.ops[choice.at] else {
                     return Err(Error::Invalid("ordered material is not a launch"));
                 };
+                if let Some(Op::Launch(bound)) = program._launches.get(index) {
+                    if !bound.matches_materials(launch, &choice.bindings) {
+                        return Err(Error::Invalid("predicate material selection changed"));
+                    }
+                    return Ok(Op::Launch(bound.clone()));
+                }
                 launch.bind_materials(&choice.bindings).map(Op::Launch)
             })
             .collect::<Result<Vec<_>, _>>()?;

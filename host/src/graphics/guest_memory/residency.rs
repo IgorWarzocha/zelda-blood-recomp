@@ -23,7 +23,7 @@ mod intervals;
 pub(super) use intervals::Intervals;
 mod packing;
 mod storage_identity;
-pub(super) use aliases::{AliasPoint, Aliases, LinkImages};
+pub(super) use aliases::{AliasBatch, AliasPoint, AliasPrefix, Aliases, Choices, LinkImages};
 pub(super) use packing::Packing;
 pub(in crate::graphics) use storage_identity::SceneImageKey;
 
