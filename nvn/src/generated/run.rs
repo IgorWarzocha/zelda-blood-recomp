@@ -2,7 +2,7 @@
 use super::{
     Shape, abi,
     layout::{Layout, Slot},
-    storage::RECORD_OFFSET,
+    storage::{PREDICATE_OFFSET, RECORD_OFFSET},
 };
 use crate::{Error, Pipeline, context::Context};
 use ash::vk;
@@ -98,6 +98,60 @@ impl Run {
         let slot = self.slot.as_mut().unwrap();
         slot.native = Some(native);
         slot.native_bytes = estimated_bytes;
+    }
+
+    /// The caller admits the original predicate source as a COPY/TRANSFER_READ
+    /// and records this outside rendering before the retained draw body. The
+    /// destination is private to this physical lease through completion.
+    pub fn copy_predicate(&self, cmd: vk::CommandBuffer, source: vk::Buffer, offset: u64) {
+        assert!(
+            self.layout.conditional.is_some(),
+            "generated predicate unsupported"
+        );
+        let stream = &self.slot.as_ref().unwrap().stream;
+        let copy = [vk::BufferCopy::default()
+            .src_offset(offset)
+            .dst_offset(PREDICATE_OFFSET)
+            .size(4)];
+        let dependency = [vk::BufferMemoryBarrier2::default()
+            .src_stage_mask(vk::PipelineStageFlags2::COPY)
+            .src_access_mask(vk::AccessFlags2::TRANSFER_WRITE)
+            .dst_stage_mask(vk::PipelineStageFlags2::CONDITIONAL_RENDERING_EXT)
+            .dst_access_mask(vk::AccessFlags2::CONDITIONAL_RENDERING_READ_EXT)
+            .src_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
+            .dst_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
+            .buffer(stream.handle)
+            .offset(PREDICATE_OFFSET)
+            .size(4)];
+        let device = self.layout.device.device();
+        unsafe {
+            device.cmd_copy_buffer(cmd, source, stream.handle, &copy);
+            device.cmd_pipeline_barrier2(
+                cmd,
+                &vk::DependencyInfo::default().buffer_memory_barriers(&dependency),
+            );
+        }
+    }
+
+    /// Only guest draw commands belong in this block. The original predicate
+    /// has already been copied at its ordered cut into the stable slot word.
+    pub fn conditional(&self, cmd: vk::CommandBuffer, action: impl FnOnce()) {
+        let api = self
+            .layout
+            .conditional
+            .as_ref()
+            .expect("generated predicate unsupported");
+        let stream = &self.slot.as_ref().unwrap().stream;
+        unsafe {
+            (api.fp().cmd_begin_conditional_rendering_ext)(
+                cmd,
+                &vk::ConditionalRenderingBeginInfoEXT::default()
+                    .buffer(stream.handle)
+                    .offset(PREDICATE_OFFSET),
+            );
+        }
+        action();
+        unsafe { (api.fp().cmd_end_conditional_rendering_ext)(cmd) };
     }
 
     /// The caller has installed matching graphics/heap state and all original

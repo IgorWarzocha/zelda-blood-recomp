@@ -7,8 +7,10 @@ use crate::{
 use ash::vk;
 use std::sync::Arc;
 
-/// Keep the count independently writable and the first record 16-byte aligned.
+/// Count bytes 0..4 belong to the CPU. Predicate bytes 4..8 belong to the
+/// ordered GPU copy. Records begin at 16 and never overwrite either word.
 pub(super) const RECORD_OFFSET: usize = 16;
+pub(super) const PREDICATE_OFFSET: u64 = 4;
 
 pub(super) struct Storage {
     pub handle: vk::Buffer,
@@ -27,7 +29,12 @@ impl Storage {
             | if preprocess.is_some() {
                 0x8000_0000
             } else {
-                u64::from(vk::BufferUsageFlags::INDIRECT_BUFFER.as_raw())
+                let mut usage = vk::BufferUsageFlags::INDIRECT_BUFFER;
+                if ctx.caps.conditional_rendering {
+                    usage |= vk::BufferUsageFlags::TRANSFER_DST
+                        | vk::BufferUsageFlags::CONDITIONAL_RENDERING_EXT;
+                }
+                u64::from(usage.as_raw())
             };
         let mut flags = vk::BufferUsageFlags2CreateInfoKHR::default()
             .usage(vk::BufferUsageFlags2KHR::from_raw(usage));

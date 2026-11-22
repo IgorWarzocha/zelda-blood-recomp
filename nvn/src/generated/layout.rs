@@ -15,6 +15,7 @@ pub(super) struct Layout {
     pub handle: u64,
     pub api: abi::Api,
     pub device: native_vk::graphics::RetainedDevice,
+    pub conditional: Option<ash::ext::conditional_rendering::Device>,
     pub stats: Arc<Stats>,
     slots: Mutex<Vec<Slot>>,
 }
@@ -116,6 +117,9 @@ impl Layout {
             handle,
             api,
             device: device.clone(),
+            conditional: device.caps.conditional_rendering.then(|| {
+                ash::ext::conditional_rendering::Device::new(device.instance(), device.device())
+            }),
             stats: stats.clone(),
             slots: Default::default(),
         }))
