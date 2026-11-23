@@ -360,5 +360,3 @@ def chunk_text(name, number, emitter, fns):
     jump_include = '#include "guest_jump.h"\n' if emitter.uses_jumps else ''
     return (header(f'{name} chunk {number:04d}') + '#include "cpu.h"\n#include "simd.h"\n' + jump_include + '\n' + protos + '\n'
             + '\n\n'.join(body) + '\n')
-
-
