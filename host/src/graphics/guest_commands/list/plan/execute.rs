@@ -24,9 +24,14 @@ impl ExecutionPlan {
         );
         let mut window = Window::new(retain);
         let result = async {
+            let mut previewed = 0;
             for (at, step) in self.steps.iter().enumerate() {
                 if runtime.preempt() || (at != 0 && at % 128 == 0) {
                     yield_owner().await;
+                }
+                if at == previewed {
+                    let end = (at + source_inputs::LOOKAHEAD_STEPS).min(self.steps.len());
+                    previewed += source_inputs::nominate(&self.steps[at..end], incoming, runtime.values);
                 }
                 match step {
                     Step::Inputs(addresses) => {
@@ -50,6 +55,7 @@ impl ExecutionPlan {
                         let condition = operands.graphics().condition().flatten().filter(|_| {
                             operands.graphics().render_enable() != Some(false) && !draw.empty()
                         });
+                        source_inputs::join(source_inputs::draw_inputs(*draw, &operands), &mut window, runtime, output).await?;
                         if let Err(error) = window.capture_draw(site, *draw, &operands, condition, reference, runtime) {
                             window.advance(runtime, output, true).await?;
                             return Err(error);
@@ -65,6 +71,7 @@ impl ExecutionPlan {
                             window.advance(runtime, output, true).await?;
                         }
                         let boundary = boundary?;
+                        source_inputs::join(source_inputs::dispatch_inputs(&operands), &mut window, runtime, output).await?;
                         if let Err(error) = window.capture_dispatch(site, *dispatch, &operands, runtime) {
                             window.advance(runtime, output, true).await?;
                             return Err(error);

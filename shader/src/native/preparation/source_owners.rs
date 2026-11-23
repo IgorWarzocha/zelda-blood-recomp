@@ -18,7 +18,24 @@ static OWNERS: LazyLock<Mutex<Owners>> = LazyLock::new(|| Mutex::new(Owners::def
 impl Source {
     /// Program serials own their lifetimes, not duplicate source analyses.
     pub fn shared(control: &[u8], code: &[u8], task: Option<Arc<Source>>) -> Arc<Self> {
-        let source = Arc::new(Self::new(control, code, task));
+        Self::intern(Self::new(control, code, task))
+    }
+
+    /// Pair task identity without requalifying the already-owned mesh bytes.
+    /// Decoding describes the mesh program alone; lowering still sees the task.
+    pub fn shared_pair(mesh: &Self, task: Arc<Self>) -> Arc<Self> {
+        let task_identity = crate::ampere::identity(task.control(), task.code()).ok();
+        Self::intern(Self {
+            task: Some(task),
+            task_identity,
+            identity: OnceLock::new(),
+            scene_stage: OnceLock::new(),
+            ..mesh.clone()
+        })
+    }
+
+    fn intern(source: Self) -> Arc<Self> {
+        let source = Arc::new(source);
         let identity = source.identity();
         // Normalization and hashing precede the lock; analysis never runs here.
         let mut owners = OWNERS.lock().expect("native source owner index poisoned");

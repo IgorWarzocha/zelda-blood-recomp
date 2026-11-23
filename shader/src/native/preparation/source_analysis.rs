@@ -10,6 +10,7 @@ use std::{
     time::Instant,
 };
 mod demand;
+mod flight;
 use demand::Demand;
 pub use demand::{PacketSourceObserver, PacketSourceSample};
 
@@ -44,6 +45,7 @@ struct Job {
 #[derive(Default)]
 struct Queue {
     jobs: VecDeque<Job>,
+    flights: flight::Flights,
     demand: Option<Arc<Demand>>,
     running: Vec<[u8; 32]>,
     bytes: usize,
@@ -214,14 +216,17 @@ impl Pool {
             let job = {
                 let mut queue = self.queue.lock().expect("source analysis queue poisoned");
                 loop {
+                    if let Some(flight) = queue.flights.next() {
+                        break Work::Flight(flight);
+                    }
                     if let Some(demand) = &queue.demand {
                         if demand.admit_helper() {
-                            break Err(demand.clone());
+                            break Work::Demand(demand.clone());
                         }
                     } else if let Some(job) = queue.jobs.pop_back() {
                         queue.bytes -= job.bytes;
                         queue.running.push(job.identity);
-                        break Ok(job);
+                        break Work::Speculation(job);
                     }
                     queue = self
                         .wake
@@ -230,9 +235,14 @@ impl Pool {
                 }
             };
             let job = match job {
-                Ok(job) => job,
-                Err(demand) => {
+                Work::Speculation(job) => job,
+                Work::Demand(demand) => {
                     demand.help();
+                    continue;
+                }
+                Work::Flight(flight) => {
+                    flight.run();
+                    self.queue.lock().unwrap().flights.finish(&flight);
                     continue;
                 }
             };
@@ -305,11 +315,17 @@ impl Pool {
     }
 }
 
+enum Work {
+    Flight(Arc<flight::Flight>),
+    Demand(Arc<Demand>),
+    Speculation(Job),
+}
+
 impl Source {
     /// A result is already present on this exact Source. A miss here does not
     /// identify the owner or readiness of the shared Ampere decoding entry.
-    fn analysis_result_ready(&self) -> bool {
-        self.decoded.get().is_some()
+    pub fn analysis_result_ready(&self) -> bool {
+        self.decoded.get().is_some() || self.analysis_panicked.get().is_some()
     }
 
     /// Enqueue after a recorded bind; no analysis, I/O or waiting under frontend ownership.

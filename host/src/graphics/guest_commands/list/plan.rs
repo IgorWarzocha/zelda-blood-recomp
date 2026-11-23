@@ -6,6 +6,7 @@ mod graphics;
 mod operands;
 mod outgoing;
 mod owners;
+mod source_inputs;
 mod window;
 use super::*;
 pub(in crate::graphics::guest_commands) use graphics::OwnedGraphicsProjection;

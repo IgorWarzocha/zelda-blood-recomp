@@ -1,0 +1,100 @@
+//! Immutable shader inputs only. No descriptor, guest byte, mapping, or
+//! executable selection escapes the original ordered capture.
+use super::*;
+use shader::native::Source;
+
+pub(super) const LOOKAHEAD_STEPS: usize = 128;
+
+type Sources<'a> = [Option<&'a Arc<Source>>; 4];
+
+pub(super) fn draw_inputs<'a>(draw: Draw, operands: &LaunchOperands<'a>) -> Sources<'a> {
+    if draw.empty() || operands.graphics().render_enable() == Some(false) {
+        return [None; 4];
+    }
+    if draw.topology.is_some() {
+        [operands.source(0), operands.source(1), None, None]
+    } else {
+        [
+            None,
+            operands.source(1),
+            (operands.graphics().geometry_mode() == Some(1))
+                .then(|| operands.source(6))
+                .flatten(),
+            operands.source(7),
+        ]
+    }
+}
+
+pub(super) fn dispatch_inputs<'a>(operands: &LaunchOperands<'a>) -> Sources<'a> {
+    [operands.source(5), None, None, None]
+}
+
+pub(super) fn nominate(steps: &[Step], incoming: &Context, values: &BTreeMap<u64, u64>) -> usize {
+    for (at, step) in steps.iter().enumerate() {
+        let sources = match step {
+            Step::Draw { draw, local, .. } => {
+                draw_inputs(*draw, &LaunchOperands::new(local, incoming, values))
+            }
+            Step::Dispatch { local, .. } => {
+                dispatch_inputs(&LaunchOperands::new(local, incoming, values))
+            }
+            Step::Call { .. } => {
+                // Child context is not materialized here. Resume the preview
+                // at the caller's next step after the original call returns.
+                return at + 1;
+            }
+            _ => continue,
+        };
+        for source in sources.into_iter().flatten() {
+            source.nominate_analysis();
+        }
+    }
+    steps.len()
+}
+
+pub(super) async fn join(
+    sources: Sources<'_>,
+    window: &mut window::Window,
+    runtime: &mut Realization<'_>,
+    output: &mut Output<'_>,
+) -> Result<(), BootFault> {
+    if sources
+        .iter()
+        .flatten()
+        .all(|source| source.analysis_result_ready())
+    {
+        return Ok(());
+    }
+    for source in sources.into_iter().flatten() {
+        source.nominate_analysis();
+    }
+    // Source work has started. Let earlier original captures finish and
+    // publish their actual prefix before an unresolved source parks this head.
+    window.advance(runtime, output, true).await?;
+    window.seal(runtime)?;
+    window.publish(output)?;
+    for source in sources.into_iter().flatten() {
+        if source.analysis_result_ready() {
+            continue;
+        }
+        let trace = super::super::super::prefix_trace::issue(runtime.queue);
+        if trace {
+            super::super::super::prefix_trace::event(format_args!(
+                "edge=source-pending queue_identity={} reservation={} source={:02x?}",
+                runtime.queue,
+                runtime.reservation,
+                source.identity()
+            ));
+        }
+        source.wait_analysis().await;
+        if trace {
+            super::super::super::prefix_trace::event(format_args!(
+                "edge=source-ready queue_identity={} reservation={} source={:02x?}",
+                runtime.queue,
+                runtime.reservation,
+                source.identity()
+            ));
+        }
+    }
+    Ok(())
+}

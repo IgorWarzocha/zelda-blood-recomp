@@ -225,6 +225,7 @@ pub(super) fn event(kind: &str) -> bool {
             | "nvn_prefix_accepted"
             | "nvn_prefix_block"
             | "nvn_prefix_edge"
+            | "nvn_source_analysis_flight"
             | "nvn_predicate_consumer"
             | "nvn_predicate_device"
             | "nvn_predicate_transfer_body"

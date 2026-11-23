@@ -147,9 +147,7 @@ impl State {
         };
         self.mesh_pairs
             .entry((mesh.identity(), task.identity()))
-            .or_insert_with(|| {
-                n::Source::shared(mesh.control(), mesh.code(), Some(Arc::clone(task)))
-            })
+            .or_insert_with(|| n::Source::shared_pair(mesh, Arc::clone(task)))
             .clone()
     }
 
