@@ -1,4 +1,5 @@
 //! Private Cpu fields that may differ from memory at each region edge.
+use super::Procedure;
 use super::a64::ir::{Control, Insn, Stmt};
 use super::leaf::LeafCall;
 use super::register_effects::written_fields;
@@ -143,6 +144,7 @@ impl Transfer {
 pub(super) fn incoming(
     insns: &BTreeMap<u64, Insn>,
     leaves: &BTreeMap<u64, LeafCall>,
+    procedure: Option<&Procedure>,
 ) -> BTreeMap<u64, CpuFields> {
     let mut ordinals: BTreeMap<_, _> = insns
         .keys()
@@ -168,13 +170,29 @@ pub(super) fn incoming(
         })
         .collect();
     let mut states = vec![CpuFields::default(); total];
+    let indirect: BTreeMap<_, Vec<_>> = procedure
+        .into_iter()
+        .flat_map(|owner| {
+            insns
+                .keys()
+                .map(move |&pc| (pc, owner.indirect_candidates(pc)))
+        })
+        .filter(|(_, targets)| !targets.is_empty())
+        .map(|(pc, targets)| {
+            (
+                ordinals[&pc],
+                targets.iter().map(|target| ordinals[target]).collect(),
+            )
+        })
+        .collect();
     let mut pending: VecDeque<_> = (0..transfers.len()).collect();
     let mut queued = vec![true; transfers.len()];
     while let Some(i) = pending.pop_front() {
         queued[i] = false;
         let transfer = &transfers[i];
         let out = transfer.output(states[i]);
-        for target in transfer.successors.into_iter().flatten() {
+        let local = indirect.get(&i).into_iter().flatten().copied();
+        for target in transfer.successors.into_iter().flatten().chain(local) {
             if states[target].union(out) && target < transfers.len() && !queued[target] {
                 queued[target] = true;
                 pending.push_back(target);

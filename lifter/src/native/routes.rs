@@ -1,6 +1,9 @@
 //! Strict ELF bindings are code identity, not authority to execute. All
 //! public entries still go through the bridge's live dispatch admission.
-use super::a64::ir::{Control, Insn, Stmt};
+use super::{
+    Procedure,
+    a64::ir::{Control, Insn, Stmt},
+};
 use cranelift_codegen::ir::{AbiParam, FuncRef, Function, types};
 use cranelift_module::{FuncId, Linkage, Module};
 use cranelift_object::ObjectModule;
@@ -46,6 +49,7 @@ impl StrictRoutes {
         insns: &BTreeMap<u64, Insn>,
         patches: &BTreeMap<u64, Vec<Insn>>,
         resumable: bool,
+        procedure: Option<&Procedure>,
     ) -> Result<BoundRoutes, String> {
         let mut targets = BTreeSet::new();
         for insn in insns.values().chain(patches.values().flatten()) {
@@ -71,6 +75,9 @@ impl StrictRoutes {
                     .flatten()
                     .filter(|pc| !insns.contains_key(pc)),
             );
+        }
+        if let Some(procedure) = procedure {
+            targets.extend(procedure.seam_targets());
         }
         let mut sig = module.make_signature();
         sig.params.push(AbiParam::new(types::I64));

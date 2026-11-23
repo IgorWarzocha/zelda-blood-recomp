@@ -125,10 +125,21 @@ impl Emitter<'_, '_> {
 }
 
 // None is packed/unknown; absent entries have no reachable predecessor yet.
-pub(super) fn incoming(insns: &BTreeMap<u64, Insn>) -> BTreeMap<u64, Option<Kind>> {
-    let head = *insns.first_key_value().unwrap().0;
-    let mut state = BTreeMap::from([(head, None)]);
-    let mut queue = VecDeque::from([head]);
+pub(super) fn incoming(
+    insns: &BTreeMap<u64, Insn>,
+    entries: &[u64],
+) -> BTreeMap<u64, Option<Kind>> {
+    let root = [*insns.first_key_value().unwrap().0];
+    let entries = if entries.is_empty() {
+        &root[..]
+    } else {
+        entries
+    };
+    let mut state = entries
+        .iter()
+        .map(|&pc| (pc, None))
+        .collect::<BTreeMap<_, _>>();
+    let mut queue = entries.iter().copied().collect::<VecDeque<_>>();
     while let Some(pc) = queue.pop_front() {
         let insn = &insns[&pc];
         let mut out = state[&pc];

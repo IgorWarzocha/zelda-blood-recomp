@@ -19,6 +19,7 @@ mod integer;
 mod leaf;
 mod lower;
 mod patch;
+mod procedure;
 mod register_effects;
 mod registers;
 mod reload;
@@ -41,6 +42,7 @@ pub use coverage::RegionCoverage;
 pub use discover::{CodeSpace, discover, discover_continuations};
 pub use leaf::{direct_call_targets, is_leaf};
 pub use patch::{Patch, Projection};
+pub use procedure::Procedure;
 pub use slice::SliceSite;
 
 use cranelift_codegen::{
@@ -190,7 +192,7 @@ impl NativeCompiler {
     ) -> Result<RegionCoverage, String> {
         let continuations = Continuations::default();
         let insns = discover(space, entry, end, limit)?;
-        self.define(entry, &insns, &continuations, &BTreeMap::new(), false)
+        self.define(entry, &insns, &continuations, &BTreeMap::new(), false, None)
     }
 
     pub fn compile_continuations(
@@ -202,7 +204,27 @@ impl NativeCompiler {
     ) -> Result<RegionCoverage, String> {
         let insns = discover_continuations(space, entry, end, continuations)?;
         let patches = patch::decode(space, continuations)?;
-        self.define(entry, &insns, continuations, &patches, true)
+        self.define(entry, &insns, continuations, &patches, true, None)
+    }
+
+    pub fn compile_procedure(&mut self, procedure: &Procedure) -> Result<RegionCoverage, String> {
+        if self.strict.is_none()
+            || self.capture.is_some()
+            || procedure
+                .entries()
+                .iter()
+                .any(|pc| self.leaves.contains_key(pc))
+        {
+            return Err("procedure requires ordinary strict public entry routing".into());
+        }
+        self.define(
+            procedure.entries()[0],
+            &procedure.instructions,
+            &Continuations::default(),
+            &BTreeMap::new(),
+            true,
+            Some(procedure),
+        )
     }
 
     fn define(
@@ -212,27 +234,19 @@ impl NativeCompiler {
         continuations: &Continuations,
         patches: &BTreeMap<u64, Vec<a64::ir::Insn>>,
         rust_route: bool,
+        procedure: Option<&Procedure>,
     ) -> Result<RegionCoverage, String> {
         let sites = u32::try_from(continuations.resume_sites(insns).count())
             .map_err(|_| "too many setjmp sites in one entry")?;
         let strict = self.strict.is_some();
-        self.ctx.func.signature = self.module.make_signature();
-        self.ctx
-            .func
-            .signature
-            .params
-            .push(AbiParam::new(types::I64));
-        let entry_id = self
-            .module
-            .declare_function(
-                &format!("f_{entry:x}"),
-                Linkage::Export,
-                &self.ctx.func.signature,
-            )
-            .map_err(|e| e.to_string())?;
+        let entry_id = shim::public_entry(&mut self.module, entry)?;
         // The private native core carries a stack-owned suspended-ancestor
         // chain. Public GuestFn entries always start a fresh, empty chain.
-        let sig = strict_summaries::core_signature(&self.module, strict, sites != 0);
+        let sig = strict_summaries::core_signature(
+            &self.module,
+            strict,
+            sites != 0 || procedure.is_some(),
+        );
         let core = strict_summaries::declare_core(&mut self.module, entry, &sig)?;
         self.ctx.func.signature = sig;
         let bound = self
@@ -245,6 +259,7 @@ impl NativeCompiler {
                     insns,
                     patches,
                     sites != 0,
+                    procedure,
                 )
             })
             .transpose()?;
@@ -324,6 +339,7 @@ impl NativeCompiler {
                 &self.thunks,
                 bound.as_ref(),
                 capture.as_ref(),
+                procedure,
             );
             b.seal_all_blocks();
             b.finalize(self.module.target_config());
@@ -364,7 +380,11 @@ impl NativeCompiler {
                 .declare_function("cg_native_cont_entry", Linkage::Import, &sig)
                 .map_err(|e| e.to_string())?
         };
-        shim::define(&mut self.module, entry_id, core, trampoline, sites)?;
+        if let Some(procedure) = procedure {
+            shim::define_procedure(&mut self.module, core, trampoline, entry_id, procedure)?;
+        } else {
+            shim::define(&mut self.module, entry_id, core, trampoline, sites, None)?;
+        }
         self.module.clear_context(&mut self.ctx);
         // Register effects only after both native definitions exist. A weak
         // baseline body, an unselected entry or an undeclared future function

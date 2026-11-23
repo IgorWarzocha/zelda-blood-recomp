@@ -23,10 +23,18 @@ pub struct Module {
     pub sha256: String,
     pub patched_text_sha256: String,
     pub entries: Vec<u64>,
+    #[serde(default)]
+    pub procedures: Vec<ProcedureExtent>,
     jump_tables: Vec<JumpTable>,
     local_indirect: Vec<Local>,
     setjmp_calls: Vec<Setjmp>,
     longjmp_branches: Vec<u64>,
+}
+
+#[derive(Deserialize)]
+pub struct ProcedureExtent {
+    pub entry: u64,
+    pub end: u64,
 }
 
 #[derive(Deserialize)]

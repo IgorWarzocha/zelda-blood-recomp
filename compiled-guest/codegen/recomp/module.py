@@ -114,25 +114,51 @@ class Module:
     def in_longjmp(self, a):
         return any(lo <= a < hi for lo, hi in self.longjmp_ranges)
 
-    def eh_frame_functions(self):
-        """Function starts from .eh_frame_hdr's binary search table (absolute addresses)."""
-        img, hdr = self.image, self.nso.eh_start
+    def eh_frame_records(self, image=None):
+        """Original procedure starts and image offsets of their unwind records."""
+        img, hdr = self.image if image is None else image, self.nso.eh_start
         if not hdr or hdr >= len(img):
-            return []
+            return
         _, ptr_enc, cnt_enc, tbl_enc = img[hdr:hdr + 4]
         off = hdr + 4
         _, sz = _read_encoded(img, off, ptr_enc, hdr)
         off += sz
         count, sz = _read_encoded(img, off, cnt_enc, hdr)
         off += sz
-        starts = []
         for _ in range(count):
             loc, sz = _read_encoded(img, off, tbl_enc, hdr)
             off += sz
-            _, sz = _read_encoded(img, off, tbl_enc, hdr)
+            record, sz = _read_encoded(img, off, tbl_enc, hdr)
             off += sz
-            starts.append(self.base + loc)
-        return starts
+            yield self.base + loc, record
+
+    def eh_frame_functions(self):
+        """Function starts from the original unwind header, as guest addresses."""
+        return [start for start, _ in self.eh_frame_records()]
+
+    def eh_frame_extent(self, entry):
+        # Accept the original AArch64 authenticated-frame CIE with zRB,
+        # four-byte PC-relative pointers and four-byte range. Other CIE
+        # encodings do not nominate a procedure.
+        img = self.nso.image
+        for start, record in self.eh_frame_records(img):
+            if start != entry:
+                continue
+            if not 0 <= record <= len(img) - 16:
+                return None
+            length, distance = struct.unpack_from('<II', img, record)
+            cie = record + 4 - distance
+            if (length < 12 or record + 4 + length > len(img)
+                    or not 0 <= cie < record
+                    or img[cie + 8:cie + 18] != b'\x01zRB\x00\x01\x7c\x1e\x01\x1b'):
+                return None
+            loc, _ = _read_encoded(img, record + 8, 0x1b, 0)
+            size, _ = _read_encoded(img, record + 12, 0x0b, 0)
+            end = entry + size
+            if loc + self.base == entry and entry < end <= self.hi and end % 4 == 0:
+                return end
+            return None
+        return None
 
     def seeds(self):
         """Known function starts: .eh_frame_hdr, exported FUNC symbols, R_AARCH64_RELATIVE targets in .text."""

@@ -1,6 +1,7 @@
 //! Strict artifact construction and a coverage receipt for declared Rust routes.
 mod image;
 mod manifest;
+mod procedures;
 
 use lifter::native::{
     CodeSpace, Continuations, NativeCompiler, RegionCoverage, SliceSite, discover_continuations,
@@ -115,6 +116,11 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         }
         compiler.as_mut().unwrap().capture_slice(site);
     }
+    let procedure_batch = if matches!(mode.as_str(), "emit" | "qualify-entries") {
+        procedures::Batch::plan(module, &space, &controls, &input.image, &selected)?
+    } else {
+        procedures::Batch::default()
+    };
     let mut admitted = Vec::new();
     let mut rejected = 0;
     let mut instructions = 0;
@@ -123,6 +129,11 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     )?);
     for i in 0..module.entries.len() {
         let (entry, end) = module.bounds(i);
+        if let Some(count) = procedure_batch.grouped.get(&entry) {
+            admitted.push((entry, end));
+            instructions += count;
+            continue;
+        }
         let control = controls.get(&entry).unwrap_or(&default);
         let result = discover_continuations(&space, entry, end, control);
         match result {
@@ -193,12 +204,19 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     sources.write_all(b"ZCLIFPC\x01")?;
     let timer = partial.then(std::time::Instant::now);
     for &(entry, end) in &admitted {
-        coverage.add(compiler.compile_continuations(
-            &space,
-            entry,
-            end,
-            controls.get(&entry).unwrap_or(&default),
-        )?);
+        let emitted = if let Some(procedure) = procedure_batch.roots.get(&entry) {
+            compiler.compile_procedure(procedure)?
+        } else if procedure_batch.grouped.contains_key(&entry) {
+            continue;
+        } else {
+            compiler.compile_continuations(
+                &space,
+                entry,
+                end,
+                controls.get(&entry).unwrap_or(&default),
+            )?
+        };
+        coverage.add(emitted);
         for range in compiler.last_source_map() {
             sources.write_all(&entry.to_le_bytes())?;
             sources.write_all(&range.start.to_le_bytes())?;

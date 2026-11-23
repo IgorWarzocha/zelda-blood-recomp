@@ -1,5 +1,6 @@
 // Expression lowering adapted from Kirikae clif.rs @ 304a1093114f9ddbe268897e2ddb5576676d9b11.
 // Copyright (c) 2026 The Kirikae authors. MIT; see ../../LICENSE-Kirikae.
+use super::Procedure;
 use super::a64::ir::{Control, Expr, Insn};
 use super::control::Continuations;
 use super::imports::{Patches, Runtime, Special};
@@ -41,6 +42,7 @@ pub(super) fn function(
     thunks: &BTreeMap<u64, IndirectThunk>,
     bound: Option<&BoundRoutes>,
     capture: Option<&super::slice::Capture>,
+    procedure: Option<&Procedure>,
 ) {
     let head = b.create_block();
     b.append_block_params_for_function_params(head);
@@ -70,11 +72,15 @@ pub(super) fn function(
     } else {
         CpuFields::default()
     };
-    let incoming = (!special_control).then(|| writeback::incoming(insns, leaves));
+    let incoming = (!special_control).then(|| writeback::incoming(insns, leaves, procedure));
+    // A guarded seam can observe dirty registers outside ordinary call
+    // liveness. Keep the complete reacquisition after real calls here.
     let reload = incoming
         .as_ref()
+        .filter(|_| procedure.is_none())
         .map(|dirty| super::reload::after_calls(insns, leaves, dirty));
-    let compares = (!special_control).then(|| super::compare::incoming(insns));
+    let entries = procedure.map_or(&[][..], Procedure::entries);
+    let compares = (!special_control).then(|| super::compare::incoming(insns, entries));
     let incoming = |pc: u64| match &incoming {
         Some(states) => &states[&pc],
         None => &indirect_dirty,
@@ -120,7 +126,21 @@ pub(super) fn function(
         }
     }
     let initial = blocks[insns.first_key_value().unwrap().0];
-    if let Some(resume) = resume {
+    let guarded: BTreeMap<_, _> = procedure
+        .into_iter()
+        .flat_map(Procedure::seam_targets)
+        .map(|pc| (pc, e.b.create_block()))
+        .collect();
+    let route = |source, target| {
+        if procedure.is_some_and(|p| p.is_seam(source, target)) {
+            guarded[&target]
+        } else {
+            edges[&target]
+        }
+    };
+    if let Some(procedure) = procedure {
+        procedure.enter(&mut e, resume.unwrap(), &blocks);
+    } else if let Some(resume) = resume {
         let invalid = e.b.create_block();
         let mut select = Switch::new();
         select.set_entry(0, initial);
@@ -144,7 +164,8 @@ pub(super) fn function(
         thunks,
         bound,
         blocks: &blocks,
-        edges: &edges,
+        route: &route,
+        procedure,
         entire_entry,
         reload: reload.as_ref(),
     };
@@ -196,13 +217,23 @@ pub(super) fn function(
                     | super::a64::ir::Control::CallIndirect
             )
         {
-            e.b.ins().jump(edges[&(pc + 4)], &[]);
+            e.b.ins().jump(route(*pc, pc + 4), &[]);
         }
     }
     e.b.set_srcloc(ir::SourceLoc::default());
     // A target can occur in both the BL map and an exit edge. Setjmp's
     // continuation trampoline only consumes action codes, never a GuestFn.
-    let tail_bindings = bound.filter(|_| resume.is_none());
+    let tail_bindings = bound.filter(|_| resume.is_none() || procedure.is_some());
+    for (target, block) in guarded {
+        e.b.switch_to_block(block);
+        e.guarded_continuation(
+            target,
+            blocks[&target],
+            incoming(target),
+            leaf_admit,
+            tail_bindings,
+        );
+    }
     for (target, block) in edges {
         if !blocks.contains_key(&target) {
             e.b.switch_to_block(block);

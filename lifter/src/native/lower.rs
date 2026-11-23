@@ -1,3 +1,4 @@
+use super::Procedure;
 use super::a64::ir::{Insn, Service, Stmt, Trap};
 use super::control::{Continuations, IndirectTargets};
 use super::emit::{Emitter, int_type, user_trap};
@@ -22,7 +23,8 @@ pub(super) struct Lowering<'a> {
     pub thunks: &'a BTreeMap<u64, IndirectThunk>,
     pub bound: Option<&'a BoundRoutes>,
     pub blocks: &'a BTreeMap<u64, ir::Block>,
-    pub edges: &'a BTreeMap<u64, ir::Block>,
+    pub route: &'a dyn Fn(u64, u64) -> ir::Block,
+    pub procedure: Option<&'a Procedure>,
     pub reload: Option<&'a BTreeMap<u64, CpuFields>>,
     pub entire_entry: Option<(ir::Block, Value)>,
 }
@@ -40,7 +42,8 @@ impl Lowering<'_> {
             thunks,
             bound,
             blocks,
-            edges,
+            route,
+            procedure,
             entire_entry,
             reload,
         } = *self;
@@ -97,18 +100,19 @@ impl Lowering<'_> {
                     if continuations.spin_target(*pc).is_some() {
                         e.spin(*target, special.as_ref().unwrap().spin, &dirty);
                     }
-                    e.b.ins().jump(edges[target], &[]);
+                    e.b.ins().jump(route(*pc, *target), &[]);
                 }
                 Stmt::JumpIf(cond, target) => {
                     let c = e.expr(cond, &temps);
                     if continuations.spin_target(*pc).is_some() {
                         let gate = e.b.create_block();
-                        e.b.ins().brif(c, gate, &[], edges[&(pc + 4)], &[]);
+                        e.b.ins().brif(c, gate, &[], route(*pc, pc + 4), &[]);
                         e.b.switch_to_block(gate);
                         e.spin(*target, special.as_ref().unwrap().spin, &dirty);
-                        e.b.ins().jump(edges[target], &[]);
+                        e.b.ins().jump(route(*pc, *target), &[]);
                     } else {
-                        e.b.ins().brif(c, edges[target], &[], edges[&(pc + 4)], &[]);
+                        e.b.ins()
+                            .brif(c, route(*pc, *target), &[], route(*pc, pc + 4), &[]);
                     }
                 }
                 Stmt::Call(target) => {
@@ -289,7 +293,22 @@ impl Lowering<'_> {
                             e.store_cpu(offset_of!(cpu::Cpu, pc), target);
                             e.b.ins().jump(entire_entry.unwrap().0, &[target.into()]);
                         }
-                        None => e.tail_exit(target, &dirty, None),
+                        None => {
+                            let candidates =
+                                procedure.map_or(&[][..], |p| p.indirect_candidates(*pc));
+                            if candidates.is_empty() {
+                                e.tail_exit(target, &dirty, None);
+                            } else {
+                                e.indirect(
+                                    target,
+                                    candidates
+                                        .iter()
+                                        .map(|&destination| (destination, route(*pc, destination))),
+                                    &dirty,
+                                    None,
+                                );
+                            }
+                        }
                     }
                 }
                 Stmt::Return(target) => {

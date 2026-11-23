@@ -11,6 +11,29 @@ import patches
 from module import Module
 
 
+# Workload nominations are only policy; the original unwind extent and the
+# Rust compiler's complete pre-existing fragment graph prove every candidate.
+PROCEDURE_STARTS = {
+    ('main', 'ca344998b12a1b9c98444162dde46f9f6a53326e6107434bc42dfae2bc4a5eb4'): (
+        0xf02e0,  # zstd's original sequence decoder, reached during Forest streaming
+    ),
+}
+
+
+def original_procedures(mod, entries):
+    candidates = []
+    for offset in PROCEDURE_STARTS.get((mod.name, mod.nso.sha256), ()):
+        entry = mod.base + offset
+        first = int(entries.searchsorted(entry))
+        if first == len(entries) or int(entries[first]) != entry:
+            raise ValueError(f'{mod.name}: nominated procedure has no public entry {entry:#x}')
+        end = mod.eh_frame_extent(entry)
+        if end is None or int(entries.searchsorted(end)) - first < 2:
+            raise ValueError(f'{mod.name}: original procedure extent not proved at {entry:#x}')
+        candidates.append(dict(entry=entry, end=end))
+    return dict(procedures=candidates) if candidates else {}
+
+
 def branches(mod, entries):
     """Preserve the original discovery's indirect and nonlocal entry rules."""
     words = mod.words
@@ -101,7 +124,7 @@ def write(exefs, out, layout, selected, table, discover, publish):
         modules.append(dict(
             name=name, base=base, size=size, text=[start, end],
             sha256=mod.nso.sha256, patched_text_sha256=hashlib.sha256(text).hexdigest(),
-            entries=entries.tolist(), **branches(mod, entries),
+            entries=entries.tolist(), **branches(mod, entries), **original_procedures(mod, entries),
         ))
         print(f'{name}: {len(entries)} declared execution entries', file=sys.stderr, flush=True)
     if {m['name'] for m in modules} != selected:
