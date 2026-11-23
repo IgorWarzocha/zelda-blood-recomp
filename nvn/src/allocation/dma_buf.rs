@@ -38,7 +38,14 @@ impl Preparation {
         self.context()
             .renderer
             .graphics_storage_dma_buf()
-            .is_some_and(|cap| cap.importable())
+            .is_some_and(|cap| cap.importable() && !cap.guest_payload)
+    }
+
+    pub fn imports_guest_storage(&self) -> bool {
+        self.context()
+            .renderer
+            .graphics_storage_dma_buf()
+            .is_some_and(|cap| cap.importable() && cap.guest_payload)
     }
 
     /// Produce once into the exact pages the device will read. The fresh

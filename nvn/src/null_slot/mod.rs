@@ -82,6 +82,7 @@ impl Preparation {
         Ok(NullCheck {
             pipeline,
             packet: ShaderPacket {
+                readonly_storage: None,
                 diagnostic_sources: None,
                 roots,
                 uses: Arc::from([

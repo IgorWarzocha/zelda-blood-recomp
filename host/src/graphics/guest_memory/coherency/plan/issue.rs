@@ -1,5 +1,6 @@
 //! Incremental source preparation and its single final guard/receipt transaction.
 use super::gate::IssuePreparation;
+use super::inputs::InputCut;
 use super::*;
 
 impl Resources {
@@ -31,8 +32,13 @@ impl Resources {
                 preparation.aliases = None;
                 self.import_guarded_images(device, program.texture_import_candidates())?;
             }
-            let (input, capture_loan) =
-                self.capture_issue_input(device, space, program, &preparation.inputs)?;
+            let (input, capture_loan) = self.capture_issue_input(
+                device,
+                space,
+                program,
+                &preparation.inputs,
+                InputCut::Unconditional(preparation.aliases.as_ref()),
+            )?;
             self.append_issue_input(device, capture_loan, preparation, program, input, None)?;
             preparation.prepared += 1;
         }

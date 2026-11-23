@@ -10,6 +10,7 @@ mod payload;
 
 #[derive(Clone, Copy, Debug)]
 pub struct GraphicsStorageImport {
+    pub guest_payload: bool,
     pub create_flags: vk::BufferCreateFlags,
     pub usage: vk::BufferUsageFlags,
     pub handle_type: vk::ExternalMemoryHandleTypeFlags,
@@ -32,7 +33,10 @@ impl GraphicsStorageImport {
 
 pub(super) fn enabled(has: impl Fn(&std::ffi::CStr) -> bool) -> bool {
     if !cfg!(target_os = "linux")
-        || std::env::var("ZELDA_NVN_DMA_BUF_STORAGE").as_deref() != Ok("1")
+        || !matches!(
+            std::env::var("ZELDA_NVN_DMA_BUF_STORAGE").as_deref(),
+            Ok("1" | "payload")
+        )
     {
         return false;
     }
@@ -79,6 +83,7 @@ pub(super) fn qualify(
     };
     let props = props.external_memory_properties;
     let receipt = GraphicsStorageImport {
+        guest_payload: std::env::var("ZELDA_NVN_DMA_BUF_STORAGE").as_deref() == Ok("payload"),
         create_flags,
         usage,
         handle_type,

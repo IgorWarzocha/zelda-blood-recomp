@@ -130,6 +130,15 @@ impl Resources {
 }
 
 impl Aliases {
+    pub(in crate::graphics::guest_memory) fn readonly_cpu_storage(
+        &self,
+        range: Range<u64>,
+    ) -> bool {
+        self.current
+            .overlaps(range)
+            .all(|(_, owner)| matches!(owner, OwnerPlane::CpuSeed))
+    }
+
     fn cut(&mut self) -> Cut<'_> {
         let replicas = std::mem::take(&mut self.replicas);
         Cut::new(

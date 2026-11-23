@@ -1,6 +1,6 @@
 //! Conditional admission consumes the original ordered selection, never a
 //! catalogue-wide readiness guess or a second read of its selector words.
-use super::inputs::{IssueInputs, OperationInput};
+use super::inputs::{InputCut, IssueInputs, OperationInput};
 use super::preservation::{Protection, Wanted};
 use super::*;
 use residency::{AliasPrefix, Choices, LinkImages};
@@ -91,7 +91,15 @@ impl Resources {
             }
         };
         let (mut input, mut capture_loan) = self
-            .capture_planned_input(device, space, program, &preparation.inputs, plan, memory)
+            .capture_planned_input(
+                device,
+                space,
+                program,
+                &preparation.inputs,
+                plan,
+                memory,
+                InputCut::Baseline,
+            )
             .map_err(|_| "cpu-input-capture")?;
         // Current CPU holes are independently valid byte uploads. Their copies
         // precede this exact selection and can survive a cold-body fallback.
@@ -136,8 +144,13 @@ impl Resources {
         // The comparison is real native work immediately before this one
         // original conditional body. Selected launch and input owners are moved,
         // not re-derived after that comparison changes the physical sequence.
-        let (comparison, capture_loan) =
-            self.capture_issue_input(device, space, &programs[0], &preparation.inputs)?;
+        let (comparison, capture_loan) = self.capture_issue_input(
+            device,
+            space,
+            &programs[0],
+            &preparation.inputs,
+            InputCut::Baseline,
+        )?;
         self.append_issue_input(
             device,
             capture_loan,
@@ -199,6 +212,7 @@ impl Resources {
         if !input.matches(program) {
             return Err(fault("ordered input changed original programme"));
         }
+        let physical = input.physical(program);
         self.append_issue_seed(device, preparation, &mut input)?;
         let aliases = preparation
             .aliases
@@ -208,7 +222,7 @@ impl Resources {
         aliases.append(
             &mut self.aliases,
             device,
-            program,
+            &physical,
             input.aliases(),
             &mut LinkImages::new(&self.images, &self.pools),
             &mut loan,
@@ -217,7 +231,7 @@ impl Resources {
         preparation
             .inputs
             .admit(input, program.predicates_image_writes());
-        preparation.programs.push(program.clone());
+        preparation.programs.push(physical);
         Ok(())
     }
 }

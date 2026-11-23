@@ -13,6 +13,7 @@ mod predicate;
 mod preparation;
 pub(crate) mod probe;
 mod raw;
+mod readonly_storage;
 mod regions;
 mod rendering;
 mod seed_images;

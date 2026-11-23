@@ -97,7 +97,9 @@ pub use program::{
 pub use timeline::Submission;
 pub use upload_arena::{UploadMiss, UploadWitness};
 
+mod readonly_storage;
 use ash::vk;
+pub use readonly_storage::ReadonlyStorageStage;
 #[derive(Clone, Debug)]
 pub enum Error {
     ShaderFault([u32; 8]),

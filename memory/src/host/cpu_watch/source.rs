@@ -156,6 +156,19 @@ impl CpuSourceBytes<'_> {
         }
     }
 
+    pub fn copy_to(self, at: GuestAddr, out: &mut [u8]) -> Result<(), Error> {
+        let addr = at.get();
+        let size = out.len() as u64;
+        if self
+            .pointer(addr, size)
+            .is_some_and(|pointer| HostMap::read(pointer, out))
+        {
+            Ok(())
+        } else {
+            Err(Error::Unreadable { addr, size })
+        }
+    }
+
     pub fn capture<'out>(
         self,
         at: GuestAddr,

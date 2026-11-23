@@ -12,6 +12,7 @@ mod generated;
 pub(crate) use generated::GeneratedIdentity;
 mod images;
 pub(crate) mod plan;
+mod readonly_storage;
 pub use plan::LaunchPlan;
 mod window_trace;
 pub(crate) use images::ImageUse;
