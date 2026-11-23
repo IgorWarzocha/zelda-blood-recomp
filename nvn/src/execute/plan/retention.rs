@@ -13,7 +13,7 @@ const ENTRY_LIMIT: usize = 32768 / SHARDS;
 // A device-wide bound on distinct backing pinned by optional cache entries.
 // Shared images and raw allocations only count once, including across shards.
 const BACKING_LIMIT: u64 = 2 << 30;
-const FREE_RESERVE_DIVISOR: u64 = 5;
+const BACKING_RECLAIM_ENTRIES: usize = 32;
 
 static HOST: AtomicU64 = AtomicU64::new(0);
 static HEAP: AtomicU64 = AtomicU64::new(0);
@@ -24,11 +24,11 @@ static BACKING: AtomicU64 = AtomicU64::new(0);
 pub(crate) struct Cache {
     shards: [Arc<Mutex<Shard>>; SHARDS],
     backing: Arc<Mutex<Backing>>,
+    clock: AtomicU64,
 }
 
 #[derive(Default)]
 struct Shard {
-    clock: u64,
     order: BTreeSet<(u64, Key)>,
     evicted_keys: VecDeque<Key>,
     evicted_index: BTreeSet<Key>,
@@ -70,7 +70,6 @@ struct Entry {
 struct Backing {
     bytes: u64,
     entries: HashMap<usize, (u64, usize)>,
-    pressure: Option<(std::time::Instant, bool)>,
 }
 
 struct BackingLease {
@@ -123,17 +122,16 @@ impl Shard {
             }
         }
     }
-    fn touch(&mut self, key: Key) {
+    fn touch(&mut self, key: Key, clock: u64) {
         // Cohorts at this granularity have no useful recency ordering amongst
         // themselves. Avoid churning two tree nodes for hot repeated uses.
-        self.clock += 1;
         let entry = self.rows.get_mut(&key).unwrap();
-        if self.clock - entry.use_clock < 64 {
+        if clock - entry.use_clock < 64 {
             return;
         }
         self.order.remove(&(entry.use_clock, key));
-        entry.use_clock = self.clock;
-        self.order.insert((self.clock, key));
+        entry.use_clock = clock;
+        self.order.insert((clock, key));
     }
 }
 
@@ -142,7 +140,6 @@ impl Cache {
         &self,
         key: Key,
         site: usize,
-        ctx: &crate::context::Context,
         lend: impl Fn(&Product) -> Option<T>,
         build: impl FnOnce() -> Result<(T, Product), Error>,
     ) -> Result<T, Error> {
@@ -158,7 +155,7 @@ impl Cache {
             if site != origin {
                 stats::shared_site(matches!(key, Key::Binding(_)));
             }
-            state.touch(key);
+            state.touch(key, self.tick());
             return Ok(hit);
         }
         // Native allocation/descriptor work never holds the hash shard.
@@ -173,7 +170,7 @@ impl Cache {
             if site != origin {
                 stats::shared_site(matches!(key, Key::Binding(_)));
             }
-            state.touch(key);
+            state.touch(key, self.tick());
             stats::raced();
             return Ok(hit);
         }
@@ -189,8 +186,7 @@ impl Cache {
             stats::decline("oversize");
             return Ok(result);
         }
-        state.clock += 1;
-        let installed = state.clock;
+        let installed = self.tick();
         let weak = Arc::downgrade(shard);
         let revoke: Arc<dyn Fn() + Send + Sync> = Arc::new(move || {
             if let Some(shard) = weak.upgrade() {
@@ -238,7 +234,7 @@ impl Cache {
             state.evict(victim, &mut retired);
             stats::evicted(reason);
         }
-        let Some(backing) = self.acquire_backing(ctx, &watch) else {
+        let Some(backing) = self.reclaim_backing(key, &mut state, &watch, &mut retired) else {
             stats::decline("backing");
             drop(state);
             drop(retired);
@@ -250,8 +246,7 @@ impl Cache {
             drop(retired);
             return Ok(result);
         };
-        state.clock += 1;
-        let use_clock = state.clock;
+        let use_clock = self.tick();
         state.host += host;
         state.heap += heap;
         HOST.fetch_add(host as u64, Relaxed);
@@ -277,40 +272,64 @@ impl Cache {
         Ok(result)
     }
 
-    fn acquire_backing(
+    fn tick(&self) -> u64 {
+        self.clock.fetch_add(1, Relaxed) + 1
+    }
+
+    fn reclaim_backing(
         &self,
-        ctx: &crate::context::Context,
+        key: Key,
+        local: &mut Shard,
         watch: &lifetime::Watch<'_>,
+        retired: &mut Vec<Entry>,
     ) -> Option<BackingLease> {
+        if watch.footprints().map(|(_, bytes)| bytes).sum::<u64>() > BACKING_LIMIT {
+            return None;
+        }
+        for _ in 0..BACKING_RECLAIM_ENTRIES {
+            if let Some(lease) = self.acquire_backing(watch) {
+                return Some(lease);
+            }
+            let mut peer = None;
+            let mut oldest = local.order.first().map_or(u64::MAX, |&(clock, _)| clock);
+            for (i, shard) in self.shards.iter().enumerate() {
+                if i == key.shard() {
+                    continue;
+                }
+                // Admissions can hold distinct shards simultaneously. Never
+                // wait for another shard or hold the backing ledger here.
+                let Ok(other) = shard.try_lock() else {
+                    continue;
+                };
+                let Some(&(clock, victim)) = other.order.first() else {
+                    continue;
+                };
+                if clock < oldest {
+                    oldest = clock;
+                    peer = Some((other, victim));
+                }
+            }
+            if let Some((mut owner, victim)) = peer {
+                owner.evict(victim, retired);
+            } else if let Some(&(_, victim)) = local.order.first() {
+                local.evict(victim, retired);
+            } else {
+                return None;
+            }
+            stats::evicted("backing");
+        }
+        self.acquire_backing(watch)
+    }
+
+    fn acquire_backing(&self, watch: &lifetime::Watch<'_>) -> Option<BackingLease> {
         let mut backing = self.backing.lock().unwrap();
         let new: u64 = watch
             .footprints()
             .filter(|(key, _)| !backing.entries.contains_key(key))
             .map(|(_, bytes)| bytes)
             .sum();
-        if new > 0 {
-            if backing.bytes.saturating_add(new) > BACKING_LIMIT {
-                return None;
-            }
-            let now = std::time::Instant::now();
-            let pressured = if let Some((_, value)) = backing
-                .pressure
-                .filter(|(at, _)| now.duration_since(*at) < std::time::Duration::from_millis(25))
-            {
-                value
-            } else {
-                let value = ctx
-                    .renderer
-                    .device_memory_budget()
-                    .is_some_and(|[used, cap]| {
-                        cap.saturating_sub(used) <= cap / FREE_RESERVE_DIVISOR
-                    });
-                backing.pressure = Some((now, value));
-                value
-            };
-            if pressured {
-                return None;
-            }
+        if backing.bytes.saturating_add(new) > BACKING_LIMIT {
+            return None;
         }
         let keys = watch.footprints().map(|(key, _)| key).collect();
         for (key, bytes) in watch.footprints() {

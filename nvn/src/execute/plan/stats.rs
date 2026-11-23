@@ -35,7 +35,7 @@ static RACES: AtomicU64 = AtomicU64::new(0);
 static AFTER_EVICTION: AtomicU64 = AtomicU64::new(0);
 static ACROSS_SITES: [AtomicU64; 2] = [const { AtomicU64::new(0) }; 2];
 static DECLINES: [AtomicU64; 4] = [const { AtomicU64::new(0) }; 4];
-static EVICTIONS: [AtomicU64; 3] = [const { AtomicU64::new(0) }; 3];
+static EVICTIONS: [AtomicU64; 4] = [const { AtomicU64::new(0) }; 4];
 
 pub(super) fn request(planned: bool) {
     PLANNED.fetch_add(u64::from(planned), Ordering::Relaxed);
@@ -46,7 +46,7 @@ pub(super) fn request(planned: bool) {
         platform::frame_trace::event(
             "nvn_launch_plan",
             format_args!(
-                "requests={requests} planned={} local_hits={} local_builds={} local_role_lends={} local_binding_lends={} input_effects={} input_operands={} input_ranges={} watch_requests={} watch_owners={} binding_hits={} binding_builds={} binding_schema_lends={} binding_miss_empty={} binding_miss_schema={} binding_miss_targets={} binding_miss_layout={} binding_miss_rows={} deferred={} evicted={} unretained={} entries={entries} host_bytes={host} heap_bytes={heap} backing_bytes={backing} cross_site_local={} cross_site_binding={} repeat_evicted_key={} revoked={} publish_races={} decline_collision={} decline_oversize={} decline_retired={} decline_backing={} evict_entries={} evict_host={} evict_heap={}",
+                "requests={requests} planned={} local_hits={} local_builds={} local_role_lends={} local_binding_lends={} input_effects={} input_operands={} input_ranges={} watch_requests={} watch_owners={} binding_hits={} binding_builds={} binding_schema_lends={} binding_miss_empty={} binding_miss_schema={} binding_miss_targets={} binding_miss_layout={} binding_miss_rows={} deferred={} evicted={} unretained={} entries={entries} host_bytes={host} heap_bytes={heap} backing_bytes={backing} cross_site_local={} cross_site_binding={} repeat_evicted_key={} revoked={} publish_races={} decline_collision={} decline_oversize={} decline_retired={} decline_backing={} evict_entries={} evict_host={} evict_heap={} evict_backing={}",
                 get(&PLANNED),
                 get(&LOCAL_HITS),
                 get(&LOCAL_BUILDS),
@@ -80,6 +80,7 @@ pub(super) fn request(planned: bool) {
                 get(&EVICTIONS[0]),
                 get(&EVICTIONS[1]),
                 get(&EVICTIONS[2]),
+                get(&EVICTIONS[3]),
             ),
         );
     }
@@ -124,6 +125,7 @@ pub(super) fn evicted(reason: &str) {
         "entries" => 0,
         "host" => 1,
         "heap" => 2,
+        "backing" => 3,
         _ => unreachable!(),
     }]
     .fetch_add(1, Ordering::Relaxed);

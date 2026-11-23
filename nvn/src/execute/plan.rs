@@ -106,7 +106,6 @@ impl LaunchPlan {
             cache.product(
                 Key::Local(local_key),
                 site,
-                &p.0.ctx,
                 |product| match product {
                     Product::Local(local) if local.matches(p, action) => {
                         stats::local_hit(local.lends_roles(p), false);
@@ -175,7 +174,6 @@ impl LaunchPlan {
         cache.product(
             Key::Binding(key.finish()),
             site,
-            &p.0.ctx,
             |product| match product {
                 Product::Binding(binding) => {
                     match binding.matches(p, &packet.materials, layouts, action, &local) {
