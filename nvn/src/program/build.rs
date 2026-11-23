@@ -99,7 +99,12 @@ impl Compiled {
         let streams = std::iter::once(stream).chain(tail.iter().map(|f| f.stream()));
         let mut tape_work = [0; tapes::WORK];
         let retained = tapes
-            .map(|cache| cache.prepare(ctx, streams.clone(), clock, &mut tape_work))
+            .map(|cache| {
+                ctx.allocate_required("tape", || {
+                    tape_work.fill(0);
+                    cache.prepare(ctx, streams.clone(), clock, &mut tape_work)
+                })
+            })
             .transpose()?
             .flatten();
         let (commands, recorded, timestamps, tape) = if let Some(product) = retained {

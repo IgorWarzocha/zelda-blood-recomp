@@ -219,7 +219,7 @@ impl Allocator {
         Ok(Memory::new(block, 0, r.size, None, false))
     }
 
-    fn trim_idle(&self) {
+    pub(crate) fn trim_idle(&self) -> bool {
         let retired = {
             let mut state = self.state.lock().unwrap();
             let mut retired = Vec::new();
@@ -237,7 +237,9 @@ impl Allocator {
             self.stats.idle_bytes.store(0, Relaxed);
             retired
         };
+        let trimmed = !retired.is_empty();
         drop(retired);
+        trimmed
     }
 }
 
