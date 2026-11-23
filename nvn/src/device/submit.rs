@@ -59,6 +59,17 @@ impl Device {
         lists: &[Program],
         producer: Option<&Submission>,
     ) -> Result<Submission, Error> {
+        self.submit_after_releasing(lists, producer, &[])
+    }
+
+    /// Exact current raw destinations selected by an original CPU observer.
+    /// The caller publishes visibility only after this submission is accepted.
+    pub(crate) fn submit_after_releasing(
+        &mut self,
+        lists: &[Program],
+        producer: Option<&Submission>,
+        raw: &[crate::PhysicalSlice],
+    ) -> Result<Submission, Error> {
         if lists.is_empty() {
             return Err(Error::Invalid("empty submission"));
         }
@@ -122,7 +133,7 @@ impl Device {
                 Ok(())
             })?)
         };
-        let timestamp_spans = self.host_timestamps.destinations(lists);
+        let mut timestamp_spans = self.host_timestamps.destinations(lists);
         let released_timestamps = if timestamp_spans.is_empty() {
             None
         } else {
@@ -133,6 +144,12 @@ impl Device {
                     .collect::<Arc<[_]>>(),
             )
         };
+        for slice in raw {
+            if !slice.has_raw_host_mapping() || !Arc::ptr_eq(&slice.span.buffer.ctx, &self.ctx) {
+                return Err(Error::Invalid("invalid observed raw release"));
+            }
+            timestamp_spans.push(slice.span.clone());
+        }
         let host_visibility = if timestamp_spans.is_empty() {
             None
         } else {

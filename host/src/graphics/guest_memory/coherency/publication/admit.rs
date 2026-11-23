@@ -17,6 +17,15 @@ impl Resources {
         device: &mut nvn::Device,
         scopes: Vec<Range<u64>>,
     ) -> Result<Option<PagePublication>, BootFault> {
+        self.begin_observation(device, scopes, None)
+    }
+
+    pub(in crate::graphics::guest_memory::coherency) fn begin_observation(
+        &mut self,
+        device: &mut nvn::Device,
+        scopes: Vec<Range<u64>>,
+        fault_page: Option<u64>,
+    ) -> Result<Option<PagePublication>, BootFault> {
         let authority = self.coherence.authority.clone();
         let state = authority.lock()?;
         let mut pages = Vec::new();
@@ -24,6 +33,7 @@ impl Resources {
         let mut offset = 0usize;
         let mut direct = true;
         let mut direct_sources = Vec::new();
+        let mut observed = Vec::new();
         let single_page = matches!(scopes.as_slice(), [r] if r.end - r.start == PAGE_SIZE);
         for (address, generation) in scopes
             .iter()
@@ -45,6 +55,9 @@ impl Resources {
                 if direct && owner.0.direct_publication(single_page) {
                     let span = owner.0.cpu_slice(range.start, range.end - range.start)?;
                     mapped.push(((range.start - address) as usize, span));
+                    if fault_page == Some(address) {
+                        observed.push((owner.0.clone(), range.clone()));
+                    }
                 } else {
                     direct = false;
                 }
@@ -86,6 +99,9 @@ impl Resources {
             if !missing.is_empty() {
                 self.prepare_host_read(device, &missing)?;
             }
+            for (pool, range) in observed {
+                self.coherence.fault_releases.remember(&pool, range);
+            }
             for (page, sources) in pages.iter_mut().zip(direct_sources) {
                 for (at, span) in sources {
                     let release = self
@@ -94,6 +110,23 @@ impl Resources {
                         .ok_or_else(|| fault("CPU read has no accepted host release"))?;
                     page.direct.push(DirectPatch { at, span, release });
                 }
+            }
+            if let Some(address) = fault_page
+                && let Some(page) = pages.iter().find(|page| page.address == address)
+                && !page.direct.is_empty()
+                && page
+                    .direct
+                    .iter()
+                    .all(|patch| patch.release.value() == page.submission.0.value())
+            {
+                platform::frame_trace::event(
+                    "nvn_fault_release_loan",
+                    format_args!(
+                        "page={address} batch={} ranges={}",
+                        page.submission.0.value(),
+                        page.direct.len()
+                    ),
+                );
             }
             return Ok(Some(PagePublication {
                 pages,

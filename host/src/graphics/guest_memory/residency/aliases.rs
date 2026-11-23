@@ -81,17 +81,18 @@ pub(in crate::graphics::guest_memory) struct AliasBatch<'a> {
 
 impl AliasBatch<'_> {
     pub fn submit(&self, device: &mut nvn::Device) -> Result<nvn::Submission, BootFault> {
-        self.submit_after(device, None)
+        self.submit_after_releasing(device, None, &[])
     }
 
-    pub fn submit_after(
+    pub fn submit_after_releasing(
         &self,
         device: &mut nvn::Device,
         producer: Option<&nvn::Submission>,
+        raw: &[nvn::PhysicalSlice],
     ) -> Result<nvn::Submission, BootFault> {
         let receipt = self
             .programs
-            .submit_after(device, producer)
+            .submit_after_releasing(device, producer, raw)
             .map_err(fault)?;
         if self.direct != 0 {
             platform::frame_trace::event(
@@ -157,18 +158,7 @@ impl Aliases {
         self.accept(batch.pending, Some(receipt));
         let mut released = 0;
         for range in receipt.released_timestamps() {
-            if self
-                .current
-                .overlaps(range.clone())
-                .next()
-                .is_some_and(|(part, plane)| {
-                    part == range && matches!(plane, OwnerPlane::Raw | OwnerPlane::Mirrored(_))
-                })
-            {
-                self.host_visible
-                    .set(range, HostVisible::new(receipt.clone()));
-                released += 1;
-            }
+            released += usize::from(self.accept_raw_release(range, receipt));
         }
         if released != 0 {
             platform::frame_trace::event(
@@ -183,6 +173,48 @@ impl Aliases {
                 batch.bridges, batch.direct, batch.bytes,
             );
         }
+    }
+
+    pub fn commit_fault_releases(
+        &mut self,
+        spans: &[nvn::PhysicalSlice],
+        receipt: &nvn::Submission,
+    ) {
+        let mut committed = 0;
+        let mut bytes = 0;
+        for span in spans {
+            let start = span.address();
+            if self.accept_raw_release(start..start + span.size(), receipt) {
+                committed += 1;
+                bytes += span.size();
+            }
+        }
+        if !spans.is_empty() {
+            platform::frame_trace::event(
+                "nvn_fault_host_release",
+                format_args!(
+                    "batch={} nominated={} committed={committed} bytes={bytes}",
+                    receipt.value(),
+                    spans.len()
+                ),
+            );
+        }
+    }
+
+    fn accept_raw_release(&mut self, range: Range<u64>, receipt: &nvn::Submission) -> bool {
+        let mut cursor = range.start;
+        for (part, plane) in self.current.overlaps(range.clone()) {
+            if part.start != cursor || !matches!(plane, OwnerPlane::Raw | OwnerPlane::Mirrored(_)) {
+                return false;
+            }
+            cursor = part.end;
+        }
+        if cursor != range.end {
+            return false;
+        }
+        self.host_visible
+            .set(range, HostVisible::new(receipt.clone()));
+        true
     }
 
     fn accept(&mut self, pending: Pending, receipt: Option<&nvn::Submission>) {

@@ -5,6 +5,7 @@ pub(super) use authority::Authority;
 use authority::State;
 mod capture;
 mod events;
+mod fault_release;
 mod image_seed;
 mod input_trace;
 mod operand;
@@ -35,6 +36,7 @@ pub(super) struct Coherence {
     pub(super) authority: Authority,
     plans: plan::Plans,
     small_seeds: SmallSeeds,
+    fault_releases: fault_release::Demand,
 }
 
 #[derive(Clone)]
@@ -92,6 +94,7 @@ impl Coherence {
     pub fn retire(&mut self, serial: u64) {
         self.sources.retire(serial);
         self.plans.retire(serial);
+        self.fault_releases.retire(serial);
     }
 
     pub(super) fn retire_image_plans(&mut self, surfaces: &std::collections::HashSet<u64>) {
@@ -214,7 +217,11 @@ impl Resources {
             address,
             bytes,
         );
-        Ok((self.begin_publication(device, address, bytes)?, bytes))
+        let scopes = publication::scopes([(address, bytes)])?;
+        Ok((
+            self.begin_observation(device, scopes, Some(address))?,
+            bytes,
+        ))
     }
 
     #[track_caller]
