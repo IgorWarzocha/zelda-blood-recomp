@@ -30,6 +30,7 @@ pub struct Device {
     pub(crate) window_trace: window_trace::Trace,
     pub(crate) world_trace: Option<Box<crate::program::world_trace::Trace>>,
     submitted: u64,
+    deferred_graphics_wait: Option<u64>,
     pending: VecDeque<(u64, Program)>,
     texture_lane: Option<texture_lane::Lane>,
     pub(crate) new_images: Vec<std::sync::Weak<crate::surface::Image>>,
@@ -71,6 +72,7 @@ impl Device {
             timeline,
             maps,
             submitted: 0,
+            deferred_graphics_wait: None,
             pending: Default::default(),
             texture_lane: None,
             new_images: Vec::new(),
@@ -156,6 +158,30 @@ impl Device {
         self.enqueue(Cow::Borrowed(&[]), &[(0, wait)], false, false, Vec::new())
     }
 
+    /// A wait at the end of an idle prefix has no commands to execute. Its
+    /// completion is covered by the existing all-commands graphics tail,
+    /// but its memory dependency must still reach the next physical consumer.
+    pub fn defer_graphics_wait(&mut self, producer: &Submission) -> Result<Submission, Error> {
+        self.queue_wait_info(producer)?;
+        debug_assert!(producer.value <= self.submitted);
+        self.timeline.check_alive()?;
+        self.faults.status()?;
+        let wait = self.deferred_graphics_wait.get_or_insert(0);
+        *wait = (*wait).max(producer.value);
+        Ok(Submission {
+            timeline: self.timeline.clone(),
+            value: self.submitted,
+            verdict: self.faults.last.clone(),
+        })
+    }
+
+    pub(crate) fn flush_graphics_wait(&mut self) -> Result<(), Error> {
+        if self.deferred_graphics_wait.is_some() {
+            self.enqueue(Cow::Borrowed(&[]), &[], false, false, Vec::new())?;
+        }
+        Ok(())
+    }
+
     pub(super) fn queue_wait_info(
         &self,
         s: &Submission,
@@ -163,10 +189,14 @@ impl Device {
         if !Arc::ptr_eq(&self.timeline, &s.timeline) {
             return Err(Error::WrongDevice);
         }
-        Ok(vk::SemaphoreSubmitInfo::default()
+        Ok(self.graphics_wait_info(s.value))
+    }
+
+    fn graphics_wait_info(&self, value: u64) -> vk::SemaphoreSubmitInfo<'static> {
+        vk::SemaphoreSubmitInfo::default()
             .semaphore(self.timeline.semaphore)
-            .value(s.value)
-            .stage_mask(vk::PipelineStageFlags2::ALL_COMMANDS))
+            .value(value)
+            .stage_mask(vk::PipelineStageFlags2::ALL_COMMANDS)
     }
     pub(crate) fn after_external_copy(&mut self) -> Result<Submission, Error> {
         // The original renderer has submitted the guest image read on this exact
@@ -234,14 +264,34 @@ impl Device {
             .semaphore(self.timeline.semaphore)
             .value(value)
             .stage_mask(vk::PipelineStageFlags2::ALL_COMMANDS)];
-        let guest_wait = waits
+        let deferred = self.deferred_graphics_wait;
+        let own_wait = waits
             .first()
-            .is_some_and(|(at, wait)| *at == 0 && wait.semaphore == self.timeline.semaphore);
+            .filter(|(at, wait)| *at == 0 && wait.semaphore == self.timeline.semaphore);
+        let single;
+        let mut merged = Cow::Borrowed(waits);
+        if let Some(producer) = deferred {
+            if let Some((_, existing)) = own_wait {
+                if producer > existing.value {
+                    merged.to_mut()[0].1.value = producer;
+                }
+            } else {
+                single = [(0, self.graphics_wait_info(producer))];
+                if waits.is_empty() {
+                    merged = Cow::Borrowed(&single);
+                } else {
+                    let mut with_wait = Vec::with_capacity(waits.len() + 1);
+                    with_wait.extend(single);
+                    with_wait.extend_from_slice(waits);
+                    merged = Cow::Owned(with_wait);
+                }
+            }
+        }
         let submitted = submit::queue(
             &self.ctx,
             &buffers,
-            waits,
-            !guest_wait,
+            &merged,
+            own_wait.is_none() && deferred.is_none(),
             epoch.is_some(),
             &signals,
             value,
@@ -258,6 +308,16 @@ impl Device {
                     .cancel(snapshot, error == vk::Result::ERROR_DEVICE_LOST);
             }
             return self.timeline.track(Err(error.into()));
+        }
+        self.deferred_graphics_wait = None;
+        if let Some(producer) = deferred {
+            platform::frame_trace::event(
+                "nvn_wait_carried",
+                format_args!(
+                    "producer={producer} batch={value} command_buffers={}",
+                    buffers.len()
+                ),
+            );
         }
         self.submitted = value;
         self.ctx.work.submitted.store(value, Ordering::Relaxed);

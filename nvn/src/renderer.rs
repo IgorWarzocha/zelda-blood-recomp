@@ -83,6 +83,9 @@ impl Device {
             return Err(Error::Invalid("present crop outside source"));
         }
         self.acquire_present_seed(source)?;
+        // The retained renderer can submit the attachment copy without
+        // passing through Device::enqueue.
+        self.flush_graphics_wait()?;
         let dependency = self.present_fault_dependency();
         if let Some(scene) = &mut scene_samples
             && scene

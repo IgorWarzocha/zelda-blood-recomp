@@ -421,7 +421,7 @@ impl Gpu<'_> {
                 return Ok(Advance::Runnable);
             }
         }
-        flush(queue, self, &mut native, "queue-idle")?;
+        issue::idle(queue, self, &mut native)?;
         queue.waiting_word = false;
         Ok(Advance::Complete)
     }

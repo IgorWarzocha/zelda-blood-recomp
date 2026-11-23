@@ -200,6 +200,36 @@ pub(super) fn flush(
         ),
     );
     queue.tail = Some(receipt);
+    finish(queue, gpu, batch)
+}
+
+pub(super) fn idle(
+    queue: &mut Queue,
+    gpu: &mut Gpu<'_>,
+    batch: &mut Ready,
+) -> Result<(), BootFault> {
+    if batch.programs.is_empty()
+        && batch.preparation.is_empty()
+        && let Some(producer) = batch.producer.take()
+    {
+        let receipt = gpu.device.defer_graphics_wait(&producer).map_err(fault)?;
+        platform::frame_trace::event(
+            "nvn_issue_idle_wait",
+            format_args!(
+                "queue_identity={} producer={} receipt={} fragment_ends={}",
+                queue.identity,
+                producer.value(),
+                receipt.value(),
+                batch.ends.len(),
+            ),
+        );
+        queue.tail = Some(receipt);
+        return finish(queue, gpu, batch);
+    }
+    flush(queue, gpu, batch, "queue-idle")
+}
+
+fn finish(queue: &Queue, gpu: &Gpu<'_>, batch: &mut Ready) -> Result<(), BootFault> {
     for end in batch.ends.drain(..) {
         gpu.publish(&end, queue.tail.clone())?;
     }
