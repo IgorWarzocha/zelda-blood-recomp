@@ -4,7 +4,7 @@ use crate::bits::bits;
 use cpu::{Cpu, Lop, lane_get, lane_set};
 
 #[derive(Clone, Copy)]
-pub(super) enum Kind {
+pub(crate) enum Kind {
     Lanes(Lanes),
     Shift {
         size: u32,
@@ -21,12 +21,12 @@ pub(super) enum Kind {
     },
 }
 #[derive(Clone, Copy)]
-pub(super) enum Shift {
+pub(crate) enum Shift {
     Left,
     Right { unsigned: bool, add: bool },
 }
 
-pub(super) fn decode(w: u32) -> Option<Kind> {
+pub(crate) fn decode(w: u32) -> Option<Kind> {
     if w & 0x0100_0400 != 0x0100_0400 {
         return None;
     }

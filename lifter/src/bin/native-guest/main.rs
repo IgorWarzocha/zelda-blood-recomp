@@ -7,6 +7,7 @@ use lifter::native::{
 };
 use manifest::Manifest;
 use std::{
+    collections::BTreeSet,
     env, fs,
     io::{BufWriter, Write},
     path::Path,
@@ -25,14 +26,22 @@ fn main() -> ExitCode {
 
 fn run() -> Result<(), Box<dyn std::error::Error>> {
     let args: Vec<_> = env::args().collect();
-    let [_, mode, manifest_path, exefs, name, output] = &args[..] else {
+    let [_, mode, manifest_path, exefs, name, output, selected @ ..] = &args[..] else {
         return Err(
-            "usage: native-guest audit|emit|qualify-control EXECUTION_JSON EXEFS MODULE OUTPUT_DIRECTORY".into(),
+            "usage: native-guest audit|emit|qualify-control|qualify-entries EXECUTION_JSON EXEFS MODULE OUTPUT_DIRECTORY [ENTRY_HEX ...]".into(),
         );
     };
-    if !matches!(mode.as_str(), "audit" | "emit" | "qualify-control") {
-        return Err("expected audit, emit, or qualify-control".into());
+    if !matches!(
+        mode.as_str(),
+        "audit" | "emit" | "qualify-control" | "qualify-entries"
+    ) || (mode == "qualify-entries") == selected.is_empty()
+    {
+        return Err("pass one or more original entry addresses only with qualify-entries".into());
     }
+    let selected: BTreeSet<_> = selected
+        .iter()
+        .map(|pc| u64::from_str_radix(pc.trim_start_matches("0x"), 16))
+        .collect::<Result<_, _>>()?;
     let input: Manifest = serde_json::from_slice(&fs::read(manifest_path)?)?;
     if input.schema != 1 {
         return Err("unsupported execution manifest schema".into());
@@ -52,7 +61,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     };
     let output = Path::new(output);
     fs::create_dir_all(output)?;
-    let partial = mode == "qualify-control";
+    let partial = mode.starts_with("qualify-");
     let mut compiler = (mode != "audit")
         .then(|| {
             NativeCompiler::for_game(
@@ -116,11 +125,16 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             "production object withheld: unresolved guest routes (see private receipt)".into(),
         );
     }
-    if partial {
+    if mode == "qualify-control" {
         admitted.retain(|(entry, _)| controls.contains_key(entry));
+    } else if mode == "qualify-entries" {
+        admitted.retain(|(entry, _)| selected.contains(entry));
+        if admitted.len() != selected.len() {
+            return Err("qualification includes an unknown or rejected original entry".into());
+        }
     }
     let stem = if partial {
-        format!("{name}.control-private")
+        format!("{name}.{}-private", mode.trim_start_matches("qualify-"))
     } else {
         name.clone()
     };

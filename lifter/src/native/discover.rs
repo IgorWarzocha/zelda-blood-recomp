@@ -140,6 +140,9 @@ pub(super) fn route_insn(pc: u64, word: u32) -> Result<Insn, String> {
         return Ok(insn);
     }
     let stmt = if let Some(op) = crate::runtime::operation(word) {
+        if let Some(insn) = a64::vector_int::lift(pc, word, op) {
+            return Ok(insn);
+        }
         Stmt::CpuOp(op)
     } else if word & 0xffe0_001f == 0xd420_0000 {
         Stmt::Trap(Trap::Break(((word >> 5) & 0xffff) as u16))

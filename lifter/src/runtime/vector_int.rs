@@ -4,13 +4,13 @@ use crate::bits::bits;
 use cpu::{Cpu, LOP_U, Lop, lane_get, lane_set};
 
 #[derive(Clone, Copy)]
-pub(super) struct Lane {
+pub(crate) struct Lane {
     pub size: u32,
     pub offset: u32,
 }
 
 #[derive(Clone, Copy)]
-pub(super) enum Other {
+pub(crate) enum Other {
     Register {
         reg: u32,
         lane: Lane,
@@ -20,7 +20,7 @@ pub(super) enum Other {
 }
 
 #[derive(Clone, Copy)]
-pub(super) struct Lanes {
+pub(crate) struct Lanes {
     pub op: Lop,
     pub unsigned: bool,
     pub width: u32,
@@ -85,7 +85,7 @@ impl Lanes {
 }
 
 #[derive(Clone, Copy)]
-pub(super) enum Kind {
+pub(crate) enum Kind {
     Lanes(Lanes),
     Same {
         size: u32,
@@ -108,7 +108,7 @@ pub(super) enum Kind {
     },
 }
 
-pub(super) fn decode(w: u32) -> Option<Kind> {
+pub(crate) fn decode(w: u32) -> Option<Kind> {
     if w & 0x9fe0_fc00 == 0x0e80_9400 {
         return Some(Kind::Dot {
             unsigned: bits(w, 29, 1) != 0,

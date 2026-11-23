@@ -23,6 +23,8 @@ mod shim;
 mod strict_summaries;
 mod suspended;
 mod validate;
+mod vector_int_emit;
+mod vector_shift_emit;
 mod writeback;
 pub use call_graph::CallGraph;
 pub use control::{Continuations, IndirectTargets};

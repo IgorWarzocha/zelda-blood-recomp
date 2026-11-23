@@ -103,6 +103,14 @@ pub enum Stmt {
     Svc(u16),
     CpuOp(crate::runtime::Operation),
     Fp(Box<super::fp::Arithmetic>),
+    VectorInt(Box<super::vector_int::Plan>),
+    VectorTable {
+        first: u8,
+        count: u8,
+        indices: u8,
+        keep: Option<u8>,
+        wide: bool,
+    },
     VectorShuffle {
         sources: [u8; 2],
         mask: [u8; 16],

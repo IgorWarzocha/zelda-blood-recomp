@@ -109,6 +109,37 @@ pub(super) fn used_by<'a>(insns: impl IntoIterator<Item = &'a Insn>) -> BTreeSet
                         ));
                     }
                 }
+                Stmt::VectorInt(plan) => {
+                    for input in [Some(plan.left), plan.right, plan.acc]
+                        .into_iter()
+                        .flatten()
+                    {
+                        let (start, end) = input.span(plan.count);
+                        if start < 64 {
+                            used.insert(vector_offset(input.reg, false));
+                        }
+                        if end > 64 {
+                            used.insert(vector_offset(input.reg, true));
+                        }
+                    }
+                }
+                Stmt::VectorTable {
+                    first,
+                    count,
+                    indices,
+                    keep,
+                    wide,
+                } => {
+                    for reg in *first..(*first + *count) {
+                        used.extend([false, true].map(|hi| vector_offset(reg & 31, hi)));
+                    }
+                    for reg in std::iter::once(*indices).chain(*keep) {
+                        used.insert(vector_offset(reg, false));
+                        if *wide {
+                            used.insert(vector_offset(reg, true));
+                        }
+                    }
+                }
                 Stmt::VectorShuffle { sources, wide, .. } => {
                     for reg in sources {
                         used.insert(vector_offset(*reg, false));

@@ -7,10 +7,10 @@ mod fp_value;
 pub(crate) mod vector_copy;
 pub(crate) mod vector_fp;
 mod vector_fp_misc;
-mod vector_int;
-mod vector_int_misc;
+pub(crate) mod vector_int;
+pub(crate) mod vector_int_misc;
 mod vector_memory;
-mod vector_shift;
+pub(crate) mod vector_shift;
 pub use fp_value::{FP_VALUE_OPERANDS, FP_VALUE_OUTPUT, FP_VALUE_WORDS, fp_value};
 
 #[repr(u32)]

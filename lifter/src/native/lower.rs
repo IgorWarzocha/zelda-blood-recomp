@@ -165,6 +165,22 @@ impl Lowering<'_> {
                     temps[0] = Some(lo);
                     temps[1] = Some(hi);
                 }
+                Stmt::VectorInt(plan) => {
+                    let [lo, hi] = e.integer_vector(plan);
+                    temps[0] = Some(lo);
+                    temps[1] = Some(hi);
+                }
+                Stmt::VectorTable {
+                    first,
+                    count,
+                    indices,
+                    keep,
+                    wide,
+                } => {
+                    let [lo, hi] = e.vector_table(*first, *count, *indices, *keep, *wide);
+                    temps[0] = Some(lo);
+                    temps[1] = Some(hi);
+                }
                 Stmt::VectorShuffle {
                     sources,
                     mask,

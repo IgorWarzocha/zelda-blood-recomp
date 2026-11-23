@@ -115,7 +115,15 @@ fn advsimd(w: u32, kind: Kind) -> Option<Vec<Stmt>> {
         return Some(out);
     }
     if matches!(kind, Kind::Table) {
-        return None; // Guest-computed byte indices are not a fixed lane map.
+        let mut out = vec![Stmt::VectorTable {
+            first: n as u8,
+            count: field(w, 13, 2) as u8 + 1,
+            indices: m as u8,
+            keep: (field(w, 12, 1) != 0).then_some(d as u8),
+            wide: q,
+        }];
+        out.extend(output(d, t(0), if q { t(1) } else { c(0) }));
+        return Some(out);
     }
     let sz = m.trailing_zeros();
     let size = 8 << sz;
