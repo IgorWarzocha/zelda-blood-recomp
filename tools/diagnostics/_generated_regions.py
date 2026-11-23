@@ -22,6 +22,7 @@ TAPE_BYTES = ("tape_record_input_bytes", "tape_record_written_bytes",
 TAPE_CACHE = ("tape_cache_empty", "tape_cache_shape", "tape_cache_graphics",
               "tape_cache_counter", "tape_cache_scope", "tape_cache_copy", "tape_cache_busy",
               "tape_cache_evicted", "tape_cache_returned", "tape_cache_unretained")
+TAPE_RETIRE = ("tape_cache_expired", "tape_cache_physical_returns")
 TAPE_GAUGES = ("tape_cache_idle_bytes", "tape_cache_largest_bytes", "tape_cache_live_templates")
 
 
@@ -35,7 +36,7 @@ def _totals(rows, names, intervals):
 
 
 def _tapes(rows, legacy, invalid, intervals):
-    extras = tuple(key for key in TAPE_BYTES + TAPE_CACHE if any(key in row for row in rows))
+    extras = tuple(key for key in TAPE_BYTES + TAPE_CACHE + TAPE_RETIRE if any(key in row for row in rows))
     result = dict(available=bool(rows), qualified=bool(rows) and not legacy and not invalid,
                   valid_batches=len(rows), batches_without_tape_fields=legacy,
                   invalid_batches=invalid, **_totals(rows, TAPE_REQUIRED + extras, intervals))
@@ -90,7 +91,7 @@ def _tapes(rows, legacy, invalid, intervals):
                    "not GPU memory traffic.")),
         retention=dict(
             available=retained,
-            counters={key: totals[key] for key in TAPE_CACHE if key in totals},
+            counters={key: totals[key] for key in TAPE_CACHE + TAPE_RETIRE if key in totals},
             gauge_peaks={key: max(row[key] for row in rows) for key in TAPE_GAUGES
                          if rows and all(key in row for row in rows)},
             scope=("Misses classify the nearest live template in a source/pipeline/operation "
@@ -98,7 +99,9 @@ def _tapes(rows, legacy, invalid, intervals):
                    "operands. Empty can mean a changed group/pipeline or no retained candidate. "
                    "Busy means an identical template is still owned by an invocation, not proof "
                    "the GPU is busy. Return/eviction/oversize deltas arrive at the next eligible "
-                   "admission and can lag retirement. Gauge values are peaks, never per-display sums.")),
+                   "admission and can lag retirement. Expired counts permanently dead fixed operands. "
+                   "Physical returns release an exclusive completed tape before heavy source reclamation. "
+                   "Gauge values are peaks, never per-display sums.")),
         boundary=("Tape counters are charged on first linked use of each physical Program encoding. "
                   "A tape can contain many DGC executions, pipeline changes and original observations "
                   "inside one primary. Reusing the exact same immutable Encoding does not claim "
