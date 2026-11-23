@@ -16,16 +16,16 @@ use crate::{
     generated::{Run, storage::Storage},
     timestamp::Engine,
 };
-use ash::vk;
+use ash::vk::{self, Handle};
 use data::Table;
 use plan::Input;
 use std::{
-    collections::HashMap,
+    collections::{BTreeSet, HashMap},
     sync::{Arc, Mutex, Weak},
 };
 
 const IDLE_BYTES: u64 = 256 * 1024 * 1024;
-pub(super) const WORK: usize = 32;
+pub(super) const WORK: usize = 34;
 
 struct Template {
     // The primary dies before any resource whose physical address it embeds.
@@ -40,11 +40,14 @@ struct Template {
     _engine: Arc<Engine>,
     hash: u64,
     bytes: u64,
+    last_use: u64,
 }
 
 #[derive(Default)]
 struct Idle {
     rows: HashMap<u64, Vec<Template>>,
+    recency: BTreeSet<(u64, u64, u64)>,
+    clock: u64,
     bytes: u64,
     active: HashMap<u64, Vec<Weak<identity::Identity>>>,
     live: u64,
@@ -52,6 +55,8 @@ struct Idle {
     evicted: u64,
     unretained: u64,
     largest: u64,
+    expired: u64,
+    physical_returns: u64,
 }
 
 /// This owner belongs to Device, not Context. Private physical query and pipeline
@@ -62,6 +67,7 @@ pub(crate) struct Cache(Mutex<Idle>);
 pub(super) struct Lease {
     template: Option<Template>,
     cache: Arc<Cache>,
+    physically_retired: bool,
 }
 
 pub(super) struct Product {
@@ -94,16 +100,29 @@ impl Cache {
             work[13] = 1;
             return Ok(None);
         };
-        let prior = {
+        let mut discarded = Vec::new();
+        let (prior, last_use) = {
             let mut idle = self
                 .0
                 .lock()
                 .map_err(|_| Error::Invalid("retained tape cache poisoned"))?;
+            idle.clock = idle.clock.saturating_add(1);
+            let last_use = idle.clock;
             let selected = idle.rows.get_mut(&input.hash).and_then(|rows| {
+                for index in (0..rows.len()).rev() {
+                    if !rows[index].identity.live() {
+                        discarded.push(rows.swap_remove(index));
+                    }
+                }
                 rows.iter()
                     .position(|row| row.identity.matches(&input))
                     .map(|index| rows.swap_remove(index))
             });
+            for template in discarded.iter().chain(selected.iter()) {
+                idle.bytes -= template.bytes;
+                idle.recency.remove(&template.recency());
+            }
+            idle.expired += discarded.len() as u64;
             if selected.is_none() {
                 let reason = idle
                     .active
@@ -111,6 +130,7 @@ impl Cache {
                     .into_iter()
                     .flatten()
                     .filter_map(Weak::upgrade)
+                    .filter(|identity| identity.live())
                     .map(|identity| identity.difference(&input).unwrap_or(25))
                     .max()
                     .unwrap_or(19);
@@ -122,14 +142,15 @@ impl Cache {
             work[29] = idle.bytes;
             work[30] = idle.largest;
             work[31] = idle.live;
-            if let Some(template) = &selected {
-                idle.bytes -= template.bytes;
-            }
             if idle.rows.get(&input.hash).is_some_and(Vec::is_empty) {
                 idle.rows.remove(&input.hash);
             }
-            selected
+            work[32] = std::mem::take(&mut idle.expired);
+            work[33] = std::mem::take(&mut idle.physical_returns);
+            (selected, last_use)
         };
+        // Expired fixed operands cannot be revived; release native owners unlocked.
+        drop(discarded);
         let reused = prior.is_some();
         let mut template = match prior {
             Some(template) => template,
@@ -154,6 +175,7 @@ impl Cache {
                 template
             }
         };
+        template.last_use = last_use;
         work[usize::from(reused)] = 1;
         work[2] = input.draws.len() as u64;
         work[3] = input.entries.len() as u64;
@@ -192,8 +214,15 @@ impl Cache {
             lease: Lease {
                 template: Some(template),
                 cache: self.clone(),
+                physically_retired: false,
             },
         }))
+    }
+}
+
+impl Lease {
+    pub(super) fn mark_physical_retirement(&mut self) {
+        self.physically_retired = true;
     }
 }
 
@@ -202,30 +231,45 @@ impl Drop for Lease {
         let Some(template) = self.template.take() else {
             return;
         };
-        if template.bytes > IDLE_BYTES {
-            if let Ok(mut idle) = self.cache.0.lock() {
-                idle.unretained += 1;
-            }
-            return;
-        }
         let mut discarded = Vec::new();
         if let Ok(mut idle) = self.cache.0.lock() {
-            idle.returned += 1;
-            while idle.bytes + template.bytes > IDLE_BYTES {
-                let Some(key) = idle.rows.keys().next().copied() else {
-                    break;
-                };
-                if let Some(rows) = idle.rows.remove(&key) {
-                    idle.bytes -= rows.iter().map(|row| row.bytes).sum::<u64>();
-                    idle.evicted += rows.len() as u64;
-                    discarded.extend(rows);
-                }
+            idle.physical_returns += u64::from(self.physically_retired);
+            if !template.identity.live() {
+                idle.expired += 1;
+                return;
             }
+            if template.bytes > IDLE_BYTES {
+                idle.unretained += 1;
+                return;
+            }
+            idle.returned += 1;
             idle.bytes += template.bytes;
+            idle.recency.insert(template.recency());
             idle.rows.entry(template.hash).or_default().push(template);
+            while idle.bytes > IDLE_BYTES {
+                let (_, hash, command) = idle.recency.pop_first().unwrap();
+                let rows = idle.rows.get_mut(&hash).unwrap();
+                let index = rows
+                    .iter()
+                    .position(|row| row.command.buffer.as_raw() == command)
+                    .unwrap();
+                let old = rows.swap_remove(index);
+                if rows.is_empty() {
+                    idle.rows.remove(&hash);
+                }
+                idle.bytes -= old.bytes;
+                idle.evicted += 1;
+                discarded.push(old);
+            }
         }
         // No native destruction under the short ownership-transfer lock.
         drop(discarded);
+    }
+}
+
+impl Template {
+    fn recency(&self) -> (u64, u64, u64) {
+        (self.last_use, self.hash, self.command.buffer.as_raw())
     }
 }
 

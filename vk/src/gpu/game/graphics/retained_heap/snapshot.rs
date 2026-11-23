@@ -29,6 +29,10 @@ pub struct GraphicsHeapSnapshot {
 pub struct GraphicsHeapIdentity(std::sync::Weak<super::resident::ResidentHeap>);
 
 impl GraphicsHeapIdentity {
+    pub fn live(&self) -> bool {
+        self.0.strong_count() != 0
+    }
+
     pub fn matches(&self, snapshot: &GraphicsHeapSnapshot) -> bool {
         snapshot
             .indexed

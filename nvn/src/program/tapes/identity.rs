@@ -13,6 +13,15 @@ pub(super) struct Identity {
 }
 
 impl Identity {
+    pub fn live(&self) -> bool {
+        self.graphics.iter().all(GeneratedIdentity::live)
+            && self
+                .copies
+                .iter()
+                .flat_map(|(_, owners)| owners)
+                .all(|owner| owner.strong_count() != 0)
+    }
+
     pub fn capture(input: &Input<'_>) -> Result<Self, Error> {
         let graphics = (0..input.draws.len())
             .map(|i| {

@@ -43,7 +43,26 @@ use stream::Stream;
 
 #[derive(Clone)]
 pub struct Program(pub(crate) Arc<Compiled>);
+/// Heavy current-source owners can be reclaimed later, but cannot be submitted again.
+pub(crate) struct RetiredProgram {
+    _program: Program,
+}
+
 impl Program {
+    /// Called only after the accepted physical receipt has completed. Shared
+    /// logical Programs keep their executable; an exclusive owner cannot escape
+    /// the opaque retired wrapper and may return its private tape immediately.
+    pub(crate) fn retire_physical(mut self) -> RetiredProgram {
+        if let Some(compiled) = Arc::get_mut(&mut self.0)
+            && let Product::Ready(encoding) = &mut compiled.product
+            && let Some(mut tape) = encoding._tape.take()
+        {
+            tape.mark_physical_retirement();
+            drop(tape);
+        }
+        RetiredProgram { _program: self }
+    }
+
     pub fn mapping_witnesses(&self) -> impl Iterator<Item = crate::MapWitness> + '_ {
         std::iter::once(&*self.0.source)
             .chain(self.0.tail.iter().map(|fragment| &*fragment.source))
@@ -232,6 +251,8 @@ pub(crate) struct Encoding {
 impl Drop for Compiled {
     fn drop(&mut self) {
         if let Product::Ready(encoding) = &mut self.product {
+            // Return native structure before destroying the current source graph.
+            drop(encoding._tape.take());
             for slot in encoding.slots.drain(..) {
                 self.ctx.retire_program_storage(slot);
             }

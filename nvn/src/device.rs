@@ -267,7 +267,11 @@ impl Device {
         }
         let count = self.pending.partition_point(|p| p.0 <= value);
         if count != 0 {
-            let completed = self.pending.drain(..count).collect::<Vec<_>>();
+            let completed = self
+                .pending
+                .drain(..count)
+                .map(|(_, program)| program.retire_physical())
+                .collect::<Vec<_>>();
             self.retirement.release("physical", count, completed, || {
                 self.ctx.renderer.device_memory_budget()
             });

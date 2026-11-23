@@ -321,6 +321,7 @@ pub(super) fn record(
         _engine: engine,
         hash: input.hash,
         bytes,
+        last_use: 0,
     }))
 }
 

@@ -12,6 +12,10 @@ pub struct RateBinding(Arc<Plan>);
 pub(crate) struct RateIdentity(Weak<Plan>);
 
 impl RateIdentity {
+    pub(crate) fn live(&self) -> bool {
+        self.0.strong_count() != 0
+    }
+
     pub(crate) fn matches(&self, binding: &RateBinding) -> bool {
         self.0.as_ptr() == Arc::as_ptr(&binding.0)
     }

@@ -30,6 +30,19 @@ impl Launch {
 }
 
 impl GeneratedIdentity {
+    pub(crate) fn live(&self) -> bool {
+        self.pipeline.strong_count() != 0
+            && self.heap.as_ref().is_none_or(GraphicsHeapIdentity::live)
+            && self
+                .colors
+                .iter()
+                .flatten()
+                .chain(self.depth.iter())
+                .chain(self.stencil.iter())
+                .all(|view| view.strong_count() != 0)
+            && self.rate.as_ref().is_none_or(RateIdentity::live)
+    }
+
     fn capture(launch: &Launch) -> Option<Self> {
         let shape = launch.generated_shape()?.clone();
         let draw = launch.draw()?;
