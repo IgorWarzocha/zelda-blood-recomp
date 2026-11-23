@@ -67,17 +67,18 @@ impl crate::Kernel {
             return Ok(());
         }
         self.clear_wait_membership(id)?;
-        if platform::frame_trace::active() {
+        if platform::frame_trace::guest_event_enabled("guest_wait_wake", id.raw()) {
             let thread = self.thread(id)?;
-            platform::frame_trace::event(
+            platform::frame_trace::guest_event(
                 "guest_wait_wake",
+                id.raw(),
                 format_args!(
-                    "guest={} actor={:?} kind={:?} address={} key={} seq={} result={result} kernel_ns={}",
-                    id.raw(),
+                    "actor={:?} kind={:?} address={} key={} object={} seq={} result={result} kernel_ns={}",
                     self.acting.map(ThreadId::raw),
                     thread.wait.kind,
                     thread.wait.address,
                     thread.wait.key,
+                    thread.wait.object,
                     thread.wait.seq,
                     self.now_ns
                 ),
@@ -133,16 +134,14 @@ impl crate::Kernel {
         self.timers.arm(id, crate::timers::Kind::Wait, deadline);
         self.progress.remove(id);
         self.admit_blocked(id, kind)?;
-        if platform::frame_trace::active() {
+        if platform::frame_trace::guest_event_enabled("guest_wait_admit", id.raw()) {
             let thread = self.thread(id)?;
-            platform::frame_trace::event(
+            platform::frame_trace::guest_event(
                 "guest_wait_admit",
+                id.raw(),
                 format_args!(
-                    "guest={} kind={kind:?} address={} key={} seq={seq} deadline={deadline:?} kernel_ns={}",
-                    id.raw(),
-                    thread.wait.address,
-                    thread.wait.key,
-                    self.now_ns
+                    "kind={kind:?} address={} key={} object={} seq={seq} deadline={deadline:?} kernel_ns={}",
+                    thread.wait.address, thread.wait.key, thread.wait.object, self.now_ns
                 ),
             );
         }
@@ -178,16 +177,17 @@ impl crate::Kernel {
     fn timeout_wait(&mut self, id: ThreadId) -> Result<(), KernelError> {
         let code = KernelResult::Timeout.code();
         self.clear_wait_membership(id)?;
-        if platform::frame_trace::active() {
+        if platform::frame_trace::guest_event_enabled("guest_wait_timeout", id.raw()) {
             let thread = self.thread(id)?;
-            platform::frame_trace::event(
+            platform::frame_trace::guest_event(
                 "guest_wait_timeout",
+                id.raw(),
                 format_args!(
-                    "guest={} kind={:?} address={} seq={} kernel_ns={}",
-                    id.raw(),
+                    "kind={:?} address={} seq={} deadline={:?} kernel_ns={}",
                     thread.wait.kind,
                     thread.wait.address,
                     thread.wait.seq,
+                    thread.deadline,
                     self.now_ns
                 ),
             );

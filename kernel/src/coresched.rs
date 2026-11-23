@@ -51,16 +51,18 @@ impl crate::Kernel {
 
     pub(crate) fn mark_running(&mut self, id: ThreadId) -> Result<(), KernelError> {
         if self.thread(id)?.phase != Phase::Running {
-            if platform::frame_trace::active() {
+            if platform::frame_trace::guest_event_enabled("guest_core_running", id.raw()) {
                 let thread = self.thread(id)?;
-                platform::frame_trace::event(
+                platform::frame_trace::guest_event(
                     "guest_core_running",
+                    id.raw(),
                     format_args!(
-                        "guest={} actor={:?} previous={:?} core={:?}",
-                        id.raw(),
+                        "actor={:?} previous={:?} core={:?} wait_seq={} core_seq={}",
                         self.acting.map(ThreadId::raw),
                         thread.phase,
-                        thread.current_core
+                        thread.current_core,
+                        thread.wait.seq,
+                        thread.core_seq,
                     ),
                 );
             }
@@ -91,7 +93,9 @@ impl crate::Kernel {
 
     pub(crate) fn core_grant(&mut self, core: CoreId) -> Result<(), KernelError> {
         let candidates = self.cores.eligible(core);
-        let Some(&first) = candidates.first() else { return Ok(()) };
+        let Some(&first) = candidates.first() else {
+            return Ok(());
+        };
         let id = if candidates.len() == 1 {
             first
         } else {
@@ -111,14 +115,18 @@ impl crate::Kernel {
         self.cores.assign(core, id);
         self.thread_mut(id)?.current_core = Some(core);
         self.refresh_progress(id);
-        platform::frame_trace::event(
-            "guest_core_grant",
-            format_args!(
-                "guest={} actor={:?} core={core:?}",
+        if platform::frame_trace::guest_event_enabled("guest_core_grant", id.raw()) {
+            let thread = self.thread(id)?;
+            platform::frame_trace::guest_event(
+                "guest_core_grant",
                 id.raw(),
-                self.acting.map(ThreadId::raw)
-            ),
-        );
+                format_args!(
+                    "actor={:?} core={core:?} core_seq={}",
+                    self.acting.map(ThreadId::raw),
+                    thread.core_seq,
+                ),
+            );
+        }
         Ok(())
     }
 
@@ -165,6 +173,13 @@ impl crate::Kernel {
             thread.waited_since = now;
         }
         self.cores.enqueue(id, self.thread(id)?.affinity);
+        if platform::frame_trace::selected_guest_active(id.raw()) {
+            platform::frame_trace::guest_event(
+                "guest_core_queued",
+                id.raw(),
+                format_args!("core_seq={seq} kernel_ns={now}"),
+            );
+        }
         self.refresh_progress(id);
         self.core_kick()?;
         Ok(())

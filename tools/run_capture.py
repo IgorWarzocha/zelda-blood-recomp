@@ -14,10 +14,15 @@ def arguments(parser):
                         help="with --frame-causal-manual: lightweight queue/frame overview (1-120s); starts at first present unless --frame-causal-whole-on-trigger")
     parser.add_argument("--frame-causal-whole-on-trigger", action="store_true",
                         help="with --frame-causal-manual and --frame-causal-whole-seconds: start overview at the first fault-checked guest present after the manual marker")
+    parser.add_argument("--frame-causal-guest", type=int, metavar="THREAD_ID",
+                        help="include detailed wait-to-CPU-event edges for one guest thread in the whole capture")
 
 
 def validate(parser, args):
     whole = args.frame_causal_whole_seconds
+    if args.frame_causal_guest is not None and (
+            whole is None or not 0 < args.frame_causal_guest < 2**64):
+        parser.error("--frame-causal-guest requires a whole capture and a positive u64 thread ID")
     if args.frame_causal_whole_on_trigger and (not args.frame_causal_manual or whole is None):
         parser.error("--frame-causal-whole-on-trigger requires --frame-causal-manual and --frame-causal-whole-seconds")
     if whole is not None:
@@ -40,6 +45,8 @@ def causal_environment(args, env, out):
         env["ZELDA_FRAME_CAUSAL_WHOLE_SECONDS"] = str(args.frame_causal_whole_seconds)
     if args.frame_causal_whole_on_trigger:
         env["ZELDA_FRAME_CAUSAL_WHOLE_ON_TRIGGER"] = "1"
+    if args.frame_causal_guest is not None:
+        env["ZELDA_FRAME_CAUSAL_GUEST"] = str(args.frame_causal_guest)
     if args.frame_causal_movie:
         env["ZELDA_FRAME_CAUSAL_TRACE"] = str(out / "frame-causal.tsv")
         return None

@@ -25,14 +25,14 @@ impl Workers {
         regs: &mut Registers,
     ) -> Result<(SvcStep, bool), BootFault> {
         let thread = active::with_rest(|rest| rest.thread);
-        let traced = platform::frame_trace::event_enabled("guest_wait_svc")
-            && matches!(imm, 0x0b | 0x11 | 0x18..=0x1d | 0x34 | 0x35 | 0x43 | 0x44);
+        let traced = matches!(imm, 0x0b | 0x11 | 0x18..=0x1d | 0x34 | 0x35 | 0x43 | 0x44)
+            && platform::frame_trace::guest_event_enabled("guest_wait_svc", thread.raw());
         if traced {
-            platform::frame_trace::event(
+            platform::frame_trace::guest_event(
                 "guest_wait_svc",
+                thread.raw(),
                 format_args!(
-                    "guest={} svc={imm} args={:?} pc={} lr={} cpu_ns={:?} handle_lists_not_read=true",
-                    thread.raw(),
+                    "svc={imm} args={:?} pc={} lr={} cpu_ns={:?} handle_lists_not_read=true",
                     &regs.x[..4],
                     regs.pc,
                     regs.x[30],

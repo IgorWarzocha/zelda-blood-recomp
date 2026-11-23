@@ -219,10 +219,11 @@ pub(super) fn invoke(
             platform::frame_trace::event(
                 "nvn_cpu_signal",
                 format_args!(
-                    "word={} value={} mode={}",
+                    "word={} value={} mode={} object={}",
                     word.address(),
                     x[2] as u32,
-                    x[1]
+                    x[1],
+                    x[0],
                 ),
             );
         }

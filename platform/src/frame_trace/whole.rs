@@ -40,6 +40,24 @@ pub(super) fn on_trigger(
     Ok(true)
 }
 
+pub(super) fn selected_guest(whole: Option<Duration>) -> Result<Option<u64>, String> {
+    let Some(value) = std::env::var_os("ZELDA_FRAME_CAUSAL_GUEST") else {
+        return Ok(None);
+    };
+    if whole.is_none() || texture_lineage() {
+        return Err(
+            "ZELDA_FRAME_CAUSAL_GUEST requires whole capture without texture lineage".into(),
+        );
+    }
+    let guest = value.to_str().and_then(|v| v.parse::<u64>().ok());
+    match guest {
+        Some(guest) if guest != 0 => Ok(Some(guest)),
+        _ => Err(format!(
+            "invalid ZELDA_FRAME_CAUSAL_GUEST={value:?}; expected a nonzero guest thread ID"
+        )),
+    }
+}
+
 pub(super) fn span(kind: &str) -> bool {
     if texture_lineage() {
         return matches!(
@@ -119,6 +137,7 @@ pub(super) fn event(kind: &str) -> bool {
             | "guest_present_publication"
             | "guest_present_complete"
             | "guest_gate_handoff"
+            | "guest_release_edge"
             | "guest_core_lease"
             | "guest_core_service"
             | "guest_integer_lease_services"

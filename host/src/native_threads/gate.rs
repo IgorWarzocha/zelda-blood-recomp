@@ -45,9 +45,12 @@ impl Workers {
             if let Some((handled, result)) = ticket.as_ref().and_then(kernel::NativeReturn::consume)
             {
                 *regs = result;
+                let cpu_ns = platform::frame_trace::selected_guest_active(thread.raw())
+                    .then(platform::frame_trace::thread_cpu_ns)
+                    .flatten();
                 platform::frame_trace::event(
                     "guest_gate_handoff",
-                    format_args!("guest={} svc={imm}", thread.raw()),
+                    format_args!("guest={} svc={imm} cpu_ns={cpu_ns:?}", thread.raw()),
                 );
                 return Ok((handled, true));
             }
@@ -92,14 +95,15 @@ impl Workers {
             })?;
             match step {
                 SvcStep::Returned(handled) => {
-                    platform::frame_trace::event(
+                    let cpu_ns = platform::frame_trace::selected_guest_active(thread.raw())
+                        .then(platform::frame_trace::thread_cpu_ns)
+                        .flatten();
+                    platform::frame_trace::guest_event(
                         "guest_gate_resume",
+                        thread.raw(),
                         format_args!(
-                            "guest={} pc={} lr={} x0={}",
-                            thread.raw(),
-                            regs.pc,
-                            regs.x[30],
-                            regs.x[0]
+                            "svc={imm} pc={} lr={} x0={} cpu_ns={cpu_ns:?}",
+                            regs.pc, regs.x[30], regs.x[0]
                         ),
                     );
                     return Ok((handled, retained));
