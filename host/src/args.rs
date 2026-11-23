@@ -14,8 +14,8 @@ exefs-dir contains prepared main, subsdk0, and sdk.
 romfs-dir contains index.json and romfs.bin. The image may be a link.
 fsr-assets is the FSR 4.1.1 INT8 directory, with t1080_m0 and the other sets.
 
-native-code defaults to build/compiled-guest/oot-update.so. It must be built from
-matching generated guest code; there is no interpreter fallback.
+native-code defaults to build/compiled-guest/oot-rust-native.so.
+The Rust-native library must match the prepared ExeFS.
 profile defaults to build/profile-rust, separate from the C version's saves.
 The host uses native NVN.
 Unsupported runtime or graphics operations stop with a named error.
@@ -51,7 +51,7 @@ where
     if args.len() < 3 {
         return Err(Error::Usage);
     }
-    let mut native = PathBuf::from("build/compiled-guest/oot-update.so");
+    let mut native = PathBuf::from("build/compiled-guest/oot-rust-native.so");
     let mut profile = PathBuf::from("build/profile-rust");
     let mut options = args[3..].chunks_exact(2);
     for option in &mut options {

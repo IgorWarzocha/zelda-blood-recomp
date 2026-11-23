@@ -113,8 +113,7 @@ def main():
     parser.add_argument("--gpu-dpm-compare", action="store_true",
                         help="explicitly activate one auto/profile_peak stock DPM comparison; requires AMD telemetry, restores original auto on exit")
     parser.add_argument("--native-code", type=Path,
-                        default=ROOT / "build/compiled-guest/oot-update.so",
-                        help="compiled guest library passed to host; default: baseline oot-update.so")
+                        help="override the installed Rust-native guest library for diagnostics")
     parser.add_argument("--native-product", type=Path,
                         help="require the matching Rust-native execution product receipt")
     run_capture.arguments(parser)
@@ -180,9 +179,12 @@ def main():
     if scoped_status is not None:
         return scoped_status
     os.chdir(ROOT)
-    native_code = args.native_code.resolve()
+    native_code = (args.native_code or ROOT / "build/compiled-guest/oot-rust-native.so").resolve()
+    receipt = args.native_product
+    if args.native_code is None and receipt is None:
+        receipt = native_code.parent / (native_code.stem + "-objects") / "execution-product.json"
     try:
-        native_identity = native_code_identity(native_code, args.native_product)
+        native_identity = native_code_identity(native_code, receipt)
     except (OSError, ValueError, KeyError, subprocess.SubprocessError) as error:
         parser.error(str(error))
     os.umask(0o077)
