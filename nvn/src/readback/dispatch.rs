@@ -1,6 +1,6 @@
 //! One opted-in dispatch's byte image at its original device execution cut.
 use super::*;
-use crate::{Recorder, ShaderPacket};
+use crate::{Recorder, ShaderPacket, commands::Op};
 use std::{
     fs::DirBuilder,
     io::Write,

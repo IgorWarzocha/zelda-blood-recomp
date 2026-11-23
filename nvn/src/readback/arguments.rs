@@ -1,6 +1,6 @@
 //! Exact ordered snapshots; the accepted fault tail owns CPU visibility.
 use super::*;
-use crate::Recorder;
+use crate::{Recorder, commands::Op};
 use std::{
     path::PathBuf,
     sync::{
