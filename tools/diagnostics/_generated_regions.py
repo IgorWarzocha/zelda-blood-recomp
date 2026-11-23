@@ -17,6 +17,13 @@ TAPE_REQUIRED = ("tape_recorded", "tape_reused", "tape_draws", "tape_ops",
 CHAIN_REQUIRED = ("original_programs", "issued_programs", "program_commands",
                   "generated_commands", "probe_commands")
 
+TAPE_BYTES = ("tape_record_input_bytes", "tape_record_written_bytes",
+              "tape_replay_input_bytes", "tape_replay_written_bytes")
+TAPE_CACHE = ("tape_cache_empty", "tape_cache_shape", "tape_cache_graphics",
+              "tape_cache_counter", "tape_cache_scope", "tape_cache_copy", "tape_cache_busy",
+              "tape_cache_evicted", "tape_cache_returned", "tape_cache_unretained")
+TAPE_GAUGES = ("tape_cache_idle_bytes", "tape_cache_largest_bytes", "tape_cache_live_templates")
+
 
 def _totals(rows, names, intervals):
     if not rows:
@@ -28,11 +35,13 @@ def _totals(rows, names, intervals):
 
 
 def _tapes(rows, legacy, invalid, intervals):
+    extras = tuple(key for key in TAPE_BYTES + TAPE_CACHE if any(key in row for row in rows))
     result = dict(available=bool(rows), qualified=bool(rows) and not legacy and not invalid,
                   valid_batches=len(rows), batches_without_tape_fields=legacy,
-                  invalid_batches=invalid, **_totals(rows, TAPE_REQUIRED, intervals))
-    # The current event aggregates several Program products. Bytes from a mixed
-    # first-record/replay batch cannot be assigned to either path retrospectively.
+                  invalid_batches=invalid, **_totals(rows, TAPE_REQUIRED + extras, intervals))
+    result["qualified"] &= not result["missing_fields"]
+    # Older events aggregate initial publication charges and changed replay writes.
+    # Mixed batches cannot assign those bytes to either path retrospectively.
     buckets = {key: dict(batches=0, recorded=0, reused=0, input_bytes=0, written_bytes=0)
                for key in ("first_record_only", "replay_only", "mixed")}
     for row in rows:
@@ -50,17 +59,46 @@ def _tapes(rows, legacy, invalid, intervals):
     records = totals["tape_recorded"] + totals["tape_reused"] if rows else 0
     supplied = totals["tape_input_bytes"] if rows else 0
     written = totals["tape_written_bytes"] if rows else 0
+    explicit = bool(rows) and all(key in row for row in rows for key in TAPE_BYTES)
+    split = None
+    if explicit:
+        explicit = all(row["tape_record_input_bytes"] + row["tape_replay_input_bytes"]
+                       == row["tape_input_bytes"]
+                       and row["tape_record_written_bytes"] + row["tape_replay_written_bytes"]
+                       == row["tape_written_bytes"] for row in rows)
+        if explicit:
+            split = {path: {name: totals[f"tape_{path}_{name}"]
+                            for name in ("input_bytes", "written_bytes")}
+                     for path in ("record", "replay")}
+    retained = bool(rows) and all(key in row for row in rows for key in TAPE_CACHE + TAPE_GAUGES)
     result.update(
         replay_share=totals["tape_reused"] / records if records else None,
         host_written_share=written / supplied if supplied else None,
         unchanged_input_bytes=supplied - written if rows else None,
+        unchanged_input_bytes_scope="exact" if explicit else "lower_bound",
         byte_attribution=dict(
-            complete_split_available=result["qualified"] and not buckets["mixed"]["batches"],
+            exact_path_counters=explicit, by_path=split,
+            complete_split_available=result["qualified"] and (explicit or not buckets["mixed"]["batches"]),
             batches=buckets if rows else None,
-            scope=("Host publication bytes include both initial record writes and changed replay "
-                   "writes. Full input bytes are the complete payload for those same first-linked "
-                   "Program occurrences. Mixed batches do not expose a per-path byte split; "
-                   "their bytes remain explicitly unattributed. These are not GPU memory traffic.")),
+            accounting=("exact_changed_writes" if explicit
+                        else "initial_payload_charge_plus_exact_replay_writes"),
+            scope=("Input bytes are the full record/count/table payload on first linked use. "
+                   "Current counters separate exact initial writes from changed replay writes. "
+                   "Older first-record charges are upper bounds when a generic stream already "
+                   "contains unchanged bytes; replay-only batch writes remain exact. Older mixed "
+                   "batches do not expose the per-path split. These are host publications, "
+                   "not GPU memory traffic.")),
+        retention=dict(
+            available=retained,
+            counters={key: totals[key] for key in TAPE_CACHE if key in totals},
+            gauge_peaks={key: max(row[key] for row in rows) for key in TAPE_GAUGES
+                         if rows and all(key in row for row in rows)},
+            scope=("Misses classify the nearest live template in a source/pipeline/operation "
+                   "bucket. Copy-address variants share a bucket but still require exact native "
+                   "operands. Empty can mean a changed group/pipeline or no retained candidate. "
+                   "Busy means an identical template is still owned by an invocation, not proof "
+                   "the GPU is busy. Return/eviction/oversize deltas arrive at the next eligible "
+                   "admission and can lag retirement. Gauge values are peaks, never per-display sums.")),
         boundary=("Tape counters are charged on first linked use of each physical Program encoding. "
                   "A tape can contain many DGC executions, pipeline changes and original observations "
                   "inside one primary. Reusing the exact same immutable Encoding does not claim "
@@ -180,10 +218,17 @@ def report(summary):
     if tapes["available"]:
         print("Generated regions: whole tapes " + " ".join(
             f"{key.removeprefix('tape_')}={value}" for key, value in tapes["totals"].items()))
-        print("Generated regions: tape bytes include initial publication and changed replay "
-              f"writes; unchanged_payload={tapes['unchanged_input_bytes']}. "
-              "Per-path byte attribution by batch=" + str(tapes["byte_attribution"]["batches"]) +
-              ". Mixed batches remain unattributed; these bytes are host writes, not GPU traffic.")
+        accounting = tapes["byte_attribution"]
+        print("Generated regions: tape publication accounting=" + accounting["accounting"] +
+              f" unchanged_payload={tapes['unchanged_input_bytes']} " +
+              tapes["unchanged_input_bytes_scope"] + "; per-path bytes=" + str(accounting["by_path"]) +
+              "; batch attribution=" + str(accounting["batches"]) +
+              ". Mixed older batches remain unattributed; GPU traffic is not measured here.")
+        if tapes["retention"]["available"]:
+            print("Generated regions: tape retention " + " ".join(
+                f"{key.removeprefix('tape_cache_')}={value}"
+                for key, value in tapes["retention"]["counters"].items()) +
+                "; gauge peaks=" + str(tapes["retention"]["gauge_peaks"]))
     if not tapes["qualified"]:
         print("Generated regions: tape coverage unavailable or partial; "
               f"valid={tapes['valid_batches']} legacy={tapes['batches_without_tape_fields']} "
