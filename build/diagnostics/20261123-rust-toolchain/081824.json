@@ -1,0 +1,260 @@
+{
+  "run": "20261123T081824.278726Z-performance",
+  "build": {
+    "exit_code": 0,
+    "jobs": 12,
+    "elapsed_seconds": 34.94259829199291,
+    "source_at_start": {
+      "revision": "6a82f16f48f1a6dd9d145f5331e538de74c179d0",
+      "tracked_dirty": false,
+      "tracked_diff_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "untracked_content_unattested": false
+    },
+    "tracked_source_unchanged": true,
+    "toolchain": {
+      "required_release": "1.100.0",
+      "cargo": {
+        "executable": "/home/igorw/.rustup/toolchains/stable-x86_64-unknown-linux-gnu/bin/cargo",
+        "resolved": "/home/igorw/.rustup/toolchains/stable-x86_64-unknown-linux-gnu/bin/cargo",
+        "release": "1.100.0",
+        "verbose_version": "cargo 1.100.0 (3acc79c0c 2026-11-05)\nrelease: 1.100.0\ncommit-hash: 3acc79c0c841844675bc53a605922dbfc441e750\ncommit-date: 2026-11-05\nhost: x86_64-unknown-linux-gnu\nlibgit2: 1.9.6 (sys:0.21.0 vendored)\nlibcurl: 8.21.0-DEV (sys:0.4.90+curl-8.21.0 vendored ssl:OpenSSL/3.6.3)\nssl: OpenSSL 3.6.3 9 Jun 2026\nos: Arch Linux Rolling Release [64-bit]"
+      },
+      "rustc": {
+        "executable": "/home/igorw/.rustup/toolchains/stable-x86_64-unknown-linux-gnu/bin/rustc",
+        "resolved": "/home/igorw/.rustup/toolchains/stable-x86_64-unknown-linux-gnu/bin/rustc",
+        "release": "1.100.0",
+        "verbose_version": "rustc 1.100.0 (0ef1bc386 2026-11-09)\nbinary: rustc\ncommit-hash: 0ef1bc386059596dada8fb65b50425aab2ea637a\ncommit-date: 2026-11-09\nhost: x86_64-unknown-linux-gnu\nrelease: 1.100.0\nLLVM version: 23.1.5"
+      },
+      "rustup_toolchain": null
+    },
+    "executable_sha256": "2df6cb44a36045877379807a8cbd3178ace37eab561f54957074a181c08d586b"
+  },
+  "retained_elf": {
+    "sha256": "2df6cb44a36045877379807a8cbd3178ace37eab561f54957074a181c08d586b",
+    "comment": [
+      "rustc version 1.100.0 (0ef1bc386 2026-11-09)",
+      "Linker: LLD 23.1.5"
+    ]
+  },
+  "lifecycle": {
+    "host_pid": 2291592,
+    "host_pid_absent": true,
+    "runner_returncode": 0,
+    "runner_wait_complete_ns": 124800401449157,
+    "export_begin_ns": 124800401452097,
+    "export_end_ns": 124808691237570,
+    "export_returncodes": [
+      0,
+      0
+    ],
+    "no_causal_trigger": true,
+    "causal_inactive": true
+  },
+  "cpu": {
+    "sample_control_window_ns": [
+      124763475129703,
+      124783484441872
+    ],
+    "ack_window": {
+      "begin_ns": 124763474945161,
+      "end_ns": 124783484221120,
+      "seconds": 20.009275959
+    },
+    "frequency_hz": 199,
+    "event": "cpu-clock",
+    "includes_kernel": true,
+    "stack_bytes": 16384,
+    "unwinder": "libunwind",
+    "recovery": {
+      "prepare": {
+        "samples": 1211,
+        "zero_frames": 0,
+        "two_plus": 1211,
+        "host_samples": 709,
+        "host_two_plus": 709,
+        "kernel_samples": 157,
+        "unknown_kernel_leaf": 2
+      },
+      "issue": {
+        "samples": 2137,
+        "zero_frames": 0,
+        "two_plus": 2131,
+        "host_samples": 1260,
+        "host_two_plus": 1254,
+        "kernel_samples": 440,
+        "unknown_kernel_leaf": 46
+      },
+      "other": {
+        "samples": 3832,
+        "zero_frames": 2,
+        "two_plus": 3772,
+        "host_samples": 1453,
+        "host_two_plus": 1400,
+        "kernel_samples": 999,
+        "unknown_kernel_leaf": 40
+      },
+      "workers": {
+        "samples": 1011,
+        "zero_frames": 0,
+        "two_plus": 1011,
+        "host_samples": 593,
+        "host_two_plus": 593,
+        "kernel_samples": 121,
+        "unknown_kernel_leaf": 0
+      }
+    },
+    "malformed_lines": 0,
+    "unmatched_samples": 0,
+    "unmapped_tids": 0,
+    "lost_markers": 0
+  },
+  "comparison": {
+    "baseline": {
+      "run": "20261123T062812.515185Z-performance",
+      "seconds": 20.008851464,
+      "all": 7960,
+      "issue": 2102,
+      "prepare": 1169,
+      "workers": 765,
+      "other": 3924,
+      "worker_inputs": 522,
+      "native_issue": 337,
+      "harvest_issue": 360,
+      "pagemap_issue": 241
+    },
+    "before": {
+      "run": "20261123T070141.273962Z-performance",
+      "seconds": 20.008961936,
+      "all": 7953,
+      "issue": 2029,
+      "prepare": 1120,
+      "workers": 942,
+      "other": 3862,
+      "worker_inputs": 688,
+      "native_issue": 323,
+      "harvest_issue": 327,
+      "pagemap_issue": 217
+    },
+    "after": {
+      "run": "20261123T081824.278726Z-performance",
+      "seconds": 20.009275959,
+      "all": 8191,
+      "issue": 2137,
+      "prepare": 1211,
+      "workers": 1011,
+      "other": 3832,
+      "worker_inputs": 749,
+      "native_issue": 340,
+      "harvest_issue": 368,
+      "pagemap_issue": 228
+    }
+  },
+  "issue_disjoint": {
+    "native": 340,
+    "prepare": 344,
+    "none": 976,
+    "gap": 377,
+    "gap,prepare": 100
+  },
+  "sdk": {
+    "samples": 1844,
+    "procedures": {
+      "nvnBufferInitialize": {
+        "samples": 229,
+        "gpu_dispatch": 0,
+        "cpu_admission": 29,
+        "guest_read": 30,
+        "guest_write": 61,
+        "handle_lookup": 0,
+        "directory_edit": 22,
+        "metadata_read": 0,
+        "host_handoff": 132,
+        "page_publication": 0,
+        "nonfaulting_kernel_copy": 59,
+        "native_sealing": 0
+      },
+      "nvnBufferFinalize": {
+        "samples": 160,
+        "gpu_dispatch": 0,
+        "cpu_admission": 15,
+        "guest_read": 0,
+        "guest_write": 38,
+        "handle_lookup": 0,
+        "directory_edit": 40,
+        "metadata_read": 0,
+        "host_handoff": 94,
+        "page_publication": 0,
+        "nonfaulting_kernel_copy": 31,
+        "native_sealing": 0
+      },
+      "nvnCommandBufferCallCommands": {
+        "samples": 209,
+        "gpu_dispatch": 0,
+        "cpu_admission": 33,
+        "guest_read": 43,
+        "guest_write": 0,
+        "handle_lookup": 84,
+        "directory_edit": 0,
+        "metadata_read": 0,
+        "host_handoff": 78,
+        "page_publication": 0,
+        "nonfaulting_kernel_copy": 37,
+        "native_sealing": 0
+      },
+      "nvnCommandBufferEndRecording": {
+        "samples": 66,
+        "gpu_dispatch": 0,
+        "cpu_admission": 3,
+        "guest_read": 0,
+        "guest_write": 7,
+        "handle_lookup": 0,
+        "directory_edit": 0,
+        "metadata_read": 0,
+        "host_handoff": 4,
+        "page_publication": 0,
+        "nonfaulting_kernel_copy": 4,
+        "native_sealing": 0
+      },
+      "nvnChannelMaskStateSetChannelMask": {
+        "samples": 109,
+        "gpu_dispatch": 0,
+        "cpu_admission": 21,
+        "guest_read": 28,
+        "guest_write": 40,
+        "handle_lookup": 0,
+        "directory_edit": 0,
+        "metadata_read": 0,
+        "host_handoff": 0,
+        "page_publication": 0,
+        "nonfaulting_kernel_copy": 58,
+        "native_sealing": 0
+      }
+    }
+  },
+  "qualification": {
+    "native_compile_rows_entire_run": 0,
+    "forest_scene": "root confirmed early107s and final203s views against baseline",
+    "power": "normal automatic policy",
+    "sample_inclusive_present_spans": {
+      "baseline": {
+        "completions": 44,
+        "seconds": 19.106220654
+      },
+      "before": {
+        "completions": 42,
+        "seconds": 19.09589485
+      },
+      "after": {
+        "completions": 44,
+        "seconds": 19.092188585
+      }
+    },
+    "present_span_limit": "Enclosed original genuine-present spans exclude both CPU-window tails; not exact counts over all sampled20seconds."
+  },
+  "limits": [
+    "Inclusive owner scopes overlap; issue_disjoint alone is an additive partition.",
+    "CPU samples measure on-CPU work, not wall waiting or syscall counts.",
+    "Kernel unknown leaf symbols remain unknown; raw stacks and instruction addresses stay private.",
+    "Current and baseline enclosed completion counts match, but this is not an exact per-draw or full-window work normalization."
+  ]
+}
