@@ -74,6 +74,7 @@ pub(super) fn record(
     let mut copies = [0; 5];
     let mut writes = HashMap::new();
     let mut draw_index = 0;
+    let mut fixed_dispatch_reads = 0;
     let mut helper_wrote = false;
     unsafe {
         ctx.vk
@@ -124,7 +125,8 @@ pub(super) fn record(
                     );
                     buffers[1] += 1;
                 }
-                let [_, acquires, _] = images.launch(cmd, launch.image_uses(), false);
+                let [published, acquires, _] = images.launch(cmd, launch.image_uses(), false);
+                fixed_dispatch_reads += published;
                 rendering.work[2] += acquires;
                 launch.encode(cmd, false, false, None, None, || Ok(()))?;
                 launch.physical_image_writes(|surface| {
@@ -364,6 +366,7 @@ pub(super) fn record(
         dependencies: dependencies.work,
         copies,
         buffers,
+        fixed_dispatch_reads,
         writes: writes
             .values()
             .map(|surface| Arc::downgrade(&surface.0))

@@ -211,7 +211,6 @@ impl<'a> Input<'a> {
                     }
                     for use_ in launch.image_uses() {
                         out.seed_images.add(&use_.surface);
-                        out.published_reads += u64::from(use_.shader_read);
                     }
                     out.dispatches += 1;
                     Kind::Dispatch {
