@@ -8,22 +8,75 @@ use std::{
     path::PathBuf,
     sync::{
         LazyLock,
-        atomic::{AtomicBool, Ordering},
+        atomic::{AtomicBool, AtomicUsize, Ordering},
     },
 };
 
-static TRIGGER: LazyLock<Option<PathBuf>> =
-    LazyLock::new(|| std::env::var_os("ZELDA_NVN_PASS12_TRIGGER").map(PathBuf::from));
-static CLAIMED: AtomicBool = AtomicBool::new(false);
 const MAX_BYTES: u64 = 32 << 20;
 const MAX_RANGES: usize = 512;
 
+struct CaptureTarget {
+    trigger: Option<PathBuf>,
+    claims: AtomicUsize,
+    limit: usize,
+}
+
+impl CaptureTarget {
+    fn new(env: &str, limit: usize) -> Self {
+        Self {
+            trigger: std::env::var_os(env).map(PathBuf::from),
+            claims: AtomicUsize::new(0),
+            limit,
+        }
+    }
+
+    fn active(&self) -> bool {
+        self.claims.load(Ordering::Relaxed) < self.limit
+            && self.trigger.as_ref().is_some_and(|p| p.is_file())
+    }
+}
+
+static PASS12: LazyLock<CaptureTarget> =
+    LazyLock::new(|| CaptureTarget::new("ZELDA_NVN_PASS12_TRIGGER", 1));
+static PASS13: LazyLock<CaptureTarget> =
+    LazyLock::new(|| CaptureTarget::new("ZELDA_NVN_PASS13_TRIGGER", 2));
+
+#[derive(Clone, Copy, PartialEq)]
+pub enum DispatchTarget {
+    Pass12,
+    Pass13,
+}
+
+impl DispatchTarget {
+    fn state(self) -> &'static CaptureTarget {
+        match self {
+            Self::Pass12 => &PASS12,
+            Self::Pass13 => &PASS13,
+        }
+    }
+
+    pub fn active(self) -> bool {
+        self.state().active()
+    }
+
+    pub(crate) fn armed(self) -> bool {
+        self.state().trigger.as_ref().is_some_and(|p| p.is_file())
+    }
+
+    fn label(self) -> &'static str {
+        match self {
+            Self::Pass12 => "pass12",
+            Self::Pass13 => "pass13",
+        }
+    }
+}
+
 pub(super) fn enabled() -> bool {
-    TRIGGER.is_some()
+    PASS12.trigger.is_some() || PASS13.trigger.is_some()
 }
 
 pub fn dispatch_capture_active() -> bool {
-    !CLAIMED.load(Ordering::Relaxed) && TRIGGER.as_ref().is_some_and(|p| p.is_file())
+    PASS12.active() || PASS13.active()
 }
 
 pub struct DispatchCapture {
@@ -34,6 +87,7 @@ pub struct DispatchCapture {
 pub(crate) struct DispatchSnapshot {
     pub span: Span,
     output: PathBuf,
+    target: DispatchTarget,
     meta: String,
     push: [u64; 8],
     rows: Vec<Row>,
@@ -55,23 +109,36 @@ impl DispatchCapture {
     /// original admitted writable packet. No second address lookup is used.
     pub fn begin(
         recorder: &mut Recorder<'_>,
+        target: DispatchTarget,
         packet: &ShaderPacket,
         indirect: &PhysicalSlice,
         driver: Option<&PhysicalSlice>,
         outputs: &[(usize, u64, u64)],
         mut meta: String,
     ) -> Option<Self> {
-        if !dispatch_capture_active() || CLAIMED.swap(true, Ordering::AcqRel) {
-            return None;
-        }
+        let state = target.state();
+        let trigger = state.trigger.as_ref().filter(|p| p.is_file())?;
+        let occurrence = state
+            .claims
+            .fetch_update(Ordering::AcqRel, Ordering::Relaxed, |n| {
+                (n < state.limit).then_some(n + 1)
+            })
+            .ok()?;
+        let output = match target {
+            DispatchTarget::Pass12 => trigger.with_extension("pass12"),
+            DispatchTarget::Pass13 => trigger.with_extension(format!("pass13-{occurrence}")),
+        };
+        let label = target.label();
         for &(slot, guest, bytes) in outputs {
             use std::fmt::Write;
             let _ = writeln!(meta, "output-{slot}\t{guest:x}\t{bytes}");
         }
-        match Self::prepare(recorder, packet, indirect, driver, outputs, meta) {
+        match Self::prepare(
+            recorder, packet, indirect, driver, outputs, meta, target, output,
+        ) {
             Ok(capture) => Some(capture),
             Err(error) => {
-                eprintln!("nvn.pass12_capture unavailable phase=before reason={error:?}");
+                eprintln!("nvn.{label}_capture unavailable phase=before reason={error:?}");
                 None
             }
         }
@@ -84,6 +151,8 @@ impl DispatchCapture {
         driver: Option<&PhysicalSlice>,
         outputs: &[(usize, u64, u64)],
         meta: String,
+        target: DispatchTarget,
+        output: PathBuf,
     ) -> Result<Self, Error> {
         if indirect.size() != 12 || outputs.is_empty() || packet.uses.len() > MAX_RANGES {
             return Err(Error::Invalid("dispatch capture closure count or grid"));
@@ -118,7 +187,10 @@ impl DispatchCapture {
         let first_after = ranges.len();
         for &(slot, guest, size) in outputs {
             if size < 12 || guest == 0 {
-                eprintln!("nvn.pass12_capture missing_storage slot={slot} bytes={size}");
+                eprintln!(
+                    "nvn.{}_capture missing_storage slot={slot} bytes={size}",
+                    target.label()
+                );
                 return Err(Error::Invalid("dispatch capture missing output binding"));
             }
             let limit = end(guest, size)?;
@@ -144,7 +216,8 @@ impl DispatchCapture {
             }
             if cursor != limit {
                 eprintln!(
-                    "nvn.pass12_capture missing_storage slot={slot} offset={} bytes={}",
+                    "nvn.{}_capture missing_storage slot={slot} offset={} bytes={}",
+                    target.label(),
                     cursor - guest,
                     size
                 );
@@ -176,11 +249,9 @@ impl DispatchCapture {
                 return Err(Error::Invalid("dispatch capture exceeds 32 MiB byte limit"));
             }
         }
-        let trigger = TRIGGER.as_ref().unwrap();
-        if !trigger.is_absolute() {
+        if !output.is_absolute() {
             return Err(Error::Invalid("dispatch capture trigger must be absolute"));
         }
-        let output = trigger.with_extension("pass12");
         if output.exists() {
             return Err(Error::Invalid("dispatch capture output already exists"));
         }
@@ -198,6 +269,7 @@ impl DispatchCapture {
             snapshot: DispatchSnapshot {
                 span,
                 output,
+                target,
                 meta,
                 push: packet.roots,
                 rows,
@@ -212,14 +284,15 @@ impl DispatchCapture {
     }
 
     pub fn finish(self, recorder: &mut Recorder<'_>) {
+        let label = self.snapshot.target.label();
         for (offset, range) in self.after {
             if let Err(error) = copy(recorder, &self.snapshot.span, &range, offset) {
-                eprintln!("nvn.pass12_capture unavailable phase=after reason={error:?}");
+                eprintln!("nvn.{label}_capture unavailable phase=after reason={error:?}");
                 return;
             }
         }
         eprintln!(
-            "nvn.pass12_capture recorded bytes={} ranges={} dir={}",
+            "nvn.{label}_capture recorded bytes={} ranges={} dir={}",
             self.snapshot.span.len,
             self.snapshot.rows.len(),
             self.snapshot.output.display()
@@ -247,13 +320,18 @@ fn copy(
 }
 
 impl DispatchSnapshot {
+    pub(crate) fn is_foliage_pair(&self) -> bool {
+        self.target == DispatchTarget::Pass13
+    }
+
     pub(crate) fn report(&self, producer: u64, occurrences: usize, clean: bool, bytes: &[u8]) {
         if self.reported.swap(true, Ordering::AcqRel) {
             return;
         }
+        let label = self.target.label();
         if !clean || occurrences != 1 {
             eprintln!(
-                "nvn.pass12_capture unavailable producer={producer} clean={clean} occurrences={occurrences}"
+                "nvn.{label}_capture unavailable producer={producer} clean={clean} occurrences={occurrences}"
             );
             return;
         }
@@ -282,11 +360,11 @@ impl DispatchSnapshot {
         };
         match publish() {
             Ok(()) => eprintln!(
-                "nvn.pass12_capture complete producer={producer} dir={}",
+                "nvn.{label}_capture complete producer={producer} dir={}",
                 self.output.display()
             ),
             Err(error) => eprintln!(
-                "nvn.pass12_capture unavailable phase=publish producer={producer} reason={error}"
+                "nvn.{label}_capture unavailable phase=publish producer={producer} reason={error}"
             ),
         }
     }

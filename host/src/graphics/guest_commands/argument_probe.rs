@@ -2,17 +2,18 @@
 use super::compute::Dispatch;
 use crate::graphics::guest_shaders::BindingRead;
 use crate::graphics::native_backend::Preparation;
-use nvn::{Draw, DrawArgs, Error, PhysicalSlice, Recorder};
+use nvn::{DispatchTarget, Draw, DrawArgs, Error, PhysicalSlice, Recorder};
 use std::sync::atomic::{AtomicU64, Ordering};
 
 static OCCURRENCE: AtomicU64 = AtomicU64::new(0);
 const PASS12: &str = "d55ebdbe35126662b3c640fda420c450a150ab7211f7cdfb3f572bee7550d589";
+const PASS13: &str = "8489100596070ccf71700284f61b88e95914d065f555413f3906a9d5c44eea16";
 
 pub(super) struct Compute {
     source: String,
     heads: Vec<(usize, u64)>,
     occurrence: u64,
-    pass12: Option<Vec<(usize, u64, u64)>>,
+    snapshot: Option<(DispatchTarget, Vec<(usize, u64, u64)>)>,
 }
 
 pub(super) fn compute(source: [u8; 32], bindings: &impl BindingRead) -> Option<Compute> {
@@ -22,18 +23,24 @@ pub(super) fn compute(source: [u8; 32], bindings: &impl BindingRead) -> Option<C
         return None;
     }
     let source = hex(&source);
-    let pass12 = (snapshot && source == PASS12).then(|| {
-        // Preserve a missing slot in the request. A prefix or zero-filled
-        // substitute would not describe the actual native membership output.
-        (4..=8)
+    let snapshot = match source.as_str() {
+        PASS12 => Some((DispatchTarget::Pass12, 4..=8)),
+        PASS13 => Some((DispatchTarget::Pass13, 4..=4)),
+        _ => None,
+    }
+    .filter(|(target, _)| target.active())
+    .map(|(target, slots)| {
+        // A missing slot must refuse the capture, not stand in for membership.
+        let outputs = slots
             .map(|slot| {
                 bindings
                     .storage(slot)
                     .map_or((slot, 0, 0), |range| (slot, range.address, range.size))
             })
-            .collect()
+            .collect();
+        (target, outputs)
     });
-    if !arguments && pass12.is_none() {
+    if !arguments && snapshot.is_none() {
         return None;
     }
     // Original sources and SSBO roles joined in the retained Talk captures.
@@ -41,7 +48,7 @@ pub(super) fn compute(source: [u8; 32], bindings: &impl BindingRead) -> Option<C
     let slots: &[usize] = match source.as_str() {
         "524b8fc720db4a785deec3f6d2f8b2f82c934bc10bc43b5dacfae591c65ecef9" => &[1, 2],
         PASS12 => &[2, 3, 4, 5],
-        "8489100596070ccf71700284f61b88e95914d065f555413f3906a9d5c44eea16" => &[2, 3, 4],
+        PASS13 => &[2, 3, 4],
         "32ef13348c0e051fb5667c97d28f1d3e39ec91ce89c36eed5b525aae9d97b4aa" => &[1, 3],
         "a53389fadcca18f482c3b487ff2f2bfa2919bf44bd954c7a1adbfb8c52250b84" => &[2],
         "ea82b8999cc125401cb0eecb096fe8efd6e8c6e9444c6512497ec00b168cfee5" => &[6],
@@ -60,7 +67,7 @@ pub(super) fn compute(source: [u8; 32], bindings: &impl BindingRead) -> Option<C
         source,
         heads,
         occurrence: OCCURRENCE.fetch_add(1, Ordering::Relaxed),
-        pass12,
+        snapshot,
     })
 }
 
@@ -75,13 +82,14 @@ impl Compute {
         subgroup: u32,
         pipeline: usize,
     ) -> Option<nvn::DispatchCapture> {
-        let outputs = self.pass12.as_deref()?;
-        if !nvn::dispatch_capture_active() {
+        let (target, outputs) = self.snapshot.as_ref()?;
+        if !target.active() {
             return None;
         }
-        if !stage.artifact.interface.images.is_empty()
-            || !stage.artifact.interface.samplers.is_empty()
-            || !stage.descriptors().is_empty()
+        if *target == DispatchTarget::Pass12
+            && (!stage.artifact.interface.images.is_empty()
+                || !stage.artifact.interface.samplers.is_empty()
+                || !stage.descriptors().is_empty())
         {
             eprintln!("nvn.pass12_capture unavailable reason=descriptor-backed-input");
             return None;
@@ -101,7 +109,7 @@ impl Compute {
             use std::fmt::Write;
             let _ = writeln!(meta, "spec\t{id}\t{value}");
         }
-        nvn::DispatchCapture::begin(recorder, packet, arguments, driver, outputs, meta)
+        nvn::DispatchCapture::begin(recorder, *target, packet, arguments, driver, outputs, meta)
     }
 
     pub(super) fn heads(&self, device: &Preparation) -> Vec<(usize, u64, PhysicalSlice)> {

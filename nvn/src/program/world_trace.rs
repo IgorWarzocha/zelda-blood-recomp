@@ -2,6 +2,7 @@
 use crate::{Device, PhysicalSlice, Program, Surface, WeakSurface, commands::Op};
 use ash::vk;
 use std::{collections::HashSet, fmt::Write};
+mod foliage;
 mod projection;
 
 const MAX_OPS: usize = 65_536;
@@ -14,6 +15,7 @@ pub(crate) struct Trace {
     rows: Vec<Row>,
     origin: Option<Origin>,
     projection: projection::Projection,
+    foliage: Option<foliage::Trace>,
 }
 
 struct Origin {
@@ -52,15 +54,20 @@ impl Image {
 impl Trace {
     pub(crate) fn accepted(&mut self, value: u64, programs: &[Program]) {
         for (program, source) in programs.iter().enumerate() {
+            let mut previous_launch = None;
             for (op, action) in source.0.ops().enumerate() {
                 if self.scanned == MAX_OPS {
                     self.clipped += 1;
                     return;
                 }
                 self.scanned += 1;
-                self.projection.note((value, program, op), action);
+                let at = (value, program, op);
+                self.projection.note(at, action);
+                if let Some(foliage) = &mut self.foliage {
+                    foliage.note(at, source, action, &mut previous_launch);
+                }
                 let mut r = Row {
-                    at: (value, program, op),
+                    at,
                     writes: Vec::new(),
                     reads: Vec::new(),
                     detail: String::new(),
@@ -185,6 +192,9 @@ impl Trace {
             selected.len(),
         );
         self.projection.report(&mut out);
+        if let Some(foliage) = self.foliage {
+            foliage.report(&mut out);
+        }
         for (index, row) in selected.into_iter().rev() {
             let cut = if index < origin.cut {
                 "before_origin"
@@ -221,6 +231,7 @@ impl Device {
             rows: Vec::new(),
             origin: None,
             projection: Default::default(),
+            foliage: crate::DispatchTarget::Pass13.armed().then(Default::default),
         }));
     }
 

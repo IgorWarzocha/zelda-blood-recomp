@@ -78,8 +78,8 @@ pub use resource_use::{ImageStorage, ResourceMatch, ResourceQuery};
 pub mod scene;
 pub use footprint::{BufferAccess, InputRead, InputRole, input_authority_diagnostics};
 pub use readback::{
-    DispatchCapture, PublishedReadback, Readback, argument_probe_active, argument_probe_enabled,
-    dispatch_capture_active,
+    DispatchCapture, DispatchTarget, PublishedReadback, Readback, argument_probe_active,
+    argument_probe_enabled, dispatch_capture_active,
 };
 pub use resource_read::ReadResource;
 mod surface;

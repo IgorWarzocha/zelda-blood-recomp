@@ -4,7 +4,7 @@ mod dispatch;
 pub(crate) use arguments::Arguments;
 pub use arguments::{argument_probe_active, argument_probe_enabled};
 pub(crate) use dispatch::DispatchSnapshot;
-pub use dispatch::{DispatchCapture, dispatch_capture_active};
+pub use dispatch::{DispatchCapture, DispatchTarget, dispatch_capture_active};
 pub(crate) mod color;
 mod fade;
 mod pixels;
