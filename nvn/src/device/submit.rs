@@ -161,9 +161,9 @@ impl Device {
         }
         let programs = samples.programs.len();
         let mut diagnostics = Vec::new();
-        if self.preparation.0.fault.tracing() {
+        if self.preparation.0.fault.tracing() || crate::argument_probe_enabled() {
             for program in &samples.programs {
-                program.predicate_diagnostics(&mut diagnostics);
+                program.submission_diagnostics(&mut diagnostics);
             }
         }
         let seed_acquire =

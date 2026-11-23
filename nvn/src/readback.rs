@@ -1,4 +1,7 @@
 mod arena;
+mod arguments;
+pub(crate) use arguments::Arguments;
+pub use arguments::{argument_probe_active, argument_probe_enabled};
 pub(crate) mod color;
 mod fade;
 mod pixels;
@@ -116,6 +119,7 @@ impl PublishedReadback {
 pub(crate) enum Release {
     Leased(Slice),
     Diagnostic(Span),
+    Arguments(Arc<Arguments>),
 }
 
 impl Release {
@@ -123,6 +127,7 @@ impl Release {
         match self {
             Self::Leased(slice) => slice.span(),
             Self::Diagnostic(span) => span,
+            Self::Arguments(args) => &args.span,
         }
     }
 }

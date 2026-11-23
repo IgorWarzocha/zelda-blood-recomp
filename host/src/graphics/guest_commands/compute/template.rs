@@ -17,6 +17,7 @@ pub(in crate::graphics::guest_commands) struct CapturedDispatch {
     pub dispatch: Dispatch,
     pub packets: StagePackets,
     pub plan: nvn::LaunchPlan,
+    pub argument_probe: Option<super::super::argument_probe::Compute>,
 }
 
 impl Template {
@@ -59,6 +60,7 @@ impl Template {
         })?;
         let (program, site, retained) = self.program(source, shaders)?;
         let bindings = operands.bindings(5);
+        let argument_probe = super::super::argument_probe::compute(source.identity(), &bindings);
         let invocation = shaders.capture_template(
             &program,
             device,
@@ -83,6 +85,7 @@ impl Template {
             dispatch,
             packets,
             plan: self.native.clone(),
+            argument_probe,
         })
     }
 }

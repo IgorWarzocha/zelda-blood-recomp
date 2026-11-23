@@ -248,6 +248,7 @@ impl Window {
                 dispatch,
                 mut packets,
                 plan,
+                argument_probe,
             }) => {
                 // Only StagePacket preparation moved ahead. Binding the live
                 // indirect slice, driver words and dispatch stay at this cut.
@@ -263,6 +264,7 @@ impl Window {
                     recording.get_or_insert_with(|| owner.device.begin_recording()),
                     &mut native.requirements,
                     owner.scene_enabled,
+                    argument_probe.as_ref(),
                 )?;
                 if let Some(marker) = marker {
                     native.flush(owner, recording)?;

@@ -192,7 +192,7 @@ impl Device {
         waits: &[(usize, vk::SemaphoreSubmitInfo<'_>)],
         shaders: bool,
         timestamps: bool,
-        diagnostics: Vec<Arc<crate::predicate::diagnostic::Snapshot>>,
+        diagnostics: Vec<crate::predicate::diagnostic::Item>,
     ) -> Result<Submission, Error> {
         let value = self
             .submitted

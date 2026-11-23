@@ -221,10 +221,11 @@ pub(crate) struct Snapshot {
 impl Snapshot {
     fn published(&self) -> Verdict {
         *self.verdict.get_or_init(|| {
+            let verdict = self.slot.read(self.lanes, self.value);
             if let Some(diagnostic) = &self.diagnostic {
-                diagnostic.report(self.value);
+                diagnostic.report(self.value, matches!(verdict, Verdict::Clean));
             }
-            self.slot.read(self.lanes, self.value)
+            verdict
         })
     }
 
@@ -264,7 +265,7 @@ impl Faults {
     pub fn prepare(
         &mut self,
         bank: &Arc<Bank>,
-        diagnostics: Vec<Arc<crate::predicate::diagnostic::Snapshot>>,
+        diagnostics: Vec<crate::predicate::diagnostic::Item>,
     ) -> Result<Prepared, Error> {
         let diagnostic = crate::predicate::diagnostic::Readback::new(diagnostics)?.map(Arc::new);
         let (lanes, size) = bank.snapshot_shape()?;

@@ -166,15 +166,16 @@ impl Program {
         predicate::selected(self, device, launches)
     }
 
-    pub(crate) fn predicate_diagnostics(
-        &self,
-        out: &mut Vec<Arc<crate::predicate::diagnostic::Snapshot>>,
-    ) {
+    pub(crate) fn submission_diagnostics(&self, out: &mut Vec<crate::predicate::diagnostic::Item>) {
+        use crate::{predicate::diagnostic::Item, readback::Release};
         for op in self.0.ops() {
             if let Op::Compare(comparison) = op
                 && let Some(snapshot) = &comparison.diagnostic
             {
-                out.push(snapshot.clone());
+                out.push(Item::Predicate(snapshot.clone()));
+            }
+            if let Op::HostRead(Release::Arguments(snapshot)) = op {
+                out.push(Item::Arguments(snapshot.clone()));
             }
         }
     }

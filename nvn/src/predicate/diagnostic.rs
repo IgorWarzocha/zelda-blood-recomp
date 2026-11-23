@@ -9,7 +9,7 @@ use crate::{
 use ash::vk::{self, AccessFlags2 as A, PipelineStageFlags2 as P};
 use std::sync::Arc;
 mod readback;
-pub(crate) use readback::Readback;
+pub(crate) use readback::{Item, Readback};
 
 pub(super) const MAX_SNAPSHOTS: usize = 256;
 const BYTES: u64 = 24;

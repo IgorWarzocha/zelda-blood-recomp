@@ -77,7 +77,7 @@ mod resource_use;
 pub use resource_use::{ImageStorage, ResourceMatch, ResourceQuery};
 pub mod scene;
 pub use footprint::BufferAccess;
-pub use readback::{PublishedReadback, Readback};
+pub use readback::{PublishedReadback, Readback, argument_probe_active, argument_probe_enabled};
 pub use resource_read::ReadResource;
 mod surface;
 mod texture;

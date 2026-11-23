@@ -326,6 +326,17 @@ impl Cache {
                     &assembly.stages,
                     mesh_words.as_ref(),
                 )?;
+                super::argument_probe::mesh(
+                    record,
+                    &draw,
+                    mesh_words.as_ref(),
+                    sources
+                        .iter()
+                        .zip([assembly.stages[3].as_ref(), assembly.stages[1].as_ref()])
+                        .filter_map(|(source, stage)| {
+                            Some((source.as_ref()?.identity(), stage?.artifact.fingerprint))
+                        }),
+                )?;
                 if let Some(template) = template {
                     record.guest_draw_planned(
                         &template.native,

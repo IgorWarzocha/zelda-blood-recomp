@@ -18,7 +18,7 @@ impl List {
         runtime: &mut Realization<'_>,
         output: &mut Output<'_>,
     ) -> Result<(Arc<Native>, Context), BootFault> {
-        if self.has_draw {
+        if self.has_draw || nvn::argument_probe_active() {
             return self
                 .plan
                 .get_or_init(|| plan::ExecutionPlan::compile(self))
@@ -66,7 +66,7 @@ impl List {
         native: &Arc<Native>,
         outgoing: &Context,
     ) -> Result<(), BootFault> {
-        if native.unstable {
+        if native.unstable || nvn::argument_probe_enabled() {
             return Ok(());
         }
         let mut variants = self

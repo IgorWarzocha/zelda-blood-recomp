@@ -2,8 +2,26 @@
 use super::*;
 use std::ptr::NonNull;
 
+pub(crate) enum Item {
+    Predicate(Arc<Snapshot>),
+    Arguments(Arc<crate::readback::Arguments>),
+}
+
+impl Item {
+    fn span(&self) -> crate::allocation::Span {
+        match self {
+            Self::Predicate(s) => crate::allocation::Span {
+                buffer: s.buffer.clone(),
+                offset: 0,
+                len: BYTES,
+            },
+            Self::Arguments(s) => s.span.clone(),
+        }
+    }
+}
+
 pub(crate) struct Readback {
-    sources: Vec<(Arc<Snapshot>, usize)>,
+    sources: Vec<(Item, usize)>,
     staging: Arc<Buffer>,
     mapped: NonNull<u32>,
     pool: vk::CommandPool,
@@ -15,21 +33,25 @@ unsafe impl Send for Readback {}
 unsafe impl Sync for Readback {}
 
 impl Readback {
-    pub(crate) fn new(snapshots: Vec<Arc<Snapshot>>) -> Result<Option<Self>, Error> {
+    pub(crate) fn new(snapshots: Vec<Item>) -> Result<Option<Self>, Error> {
         if snapshots.is_empty() {
             return Ok(None);
         }
-        let mut sources: Vec<(Arc<Snapshot>, usize)> = Vec::new();
+        let mut sources: Vec<(Item, usize)> = Vec::new();
         for snapshot in snapshots {
-            if let Some((_, count)) = sources.iter_mut().find(|(s, _)| Arc::ptr_eq(s, &snapshot)) {
+            if let Some((_, count)) = sources.iter_mut().find(|(s, _)| match (s, &snapshot) {
+                (Item::Predicate(a), Item::Predicate(b)) => Arc::ptr_eq(a, b),
+                (Item::Arguments(a), Item::Arguments(b)) => Arc::ptr_eq(a, b),
+                _ => false,
+            }) {
                 *count += 1;
             } else {
                 sources.push((snapshot, 1));
             }
         }
-        let ctx = &sources[0].0.buffer.ctx;
+        let ctx = sources[0].0.span().buffer.ctx.clone();
         let size = BYTES * sources.len() as u64;
-        let staging = Buffer::readback(ctx, size)?;
+        let staging = Buffer::readback(&ctx, size)?;
         let mapped = staging.map_readback()?.cast::<u32>();
         let pool = unsafe {
             ctx.vk.create_command_pool(
@@ -47,14 +69,14 @@ impl Readback {
                 )
             }?[0];
             let read = Scope::new(P::COPY, A::TRANSFER_READ, false);
-            let write = Scope::new(P::TRANSFER, A::TRANSFER_WRITE, true);
+            let write = Scope::new(P::ALL_TRANSFER, A::TRANSFER_WRITE, true);
             let before: Vec<_> = sources
                 .iter()
-                .map(|(s, _)| barrier(s.buffer.handle, 0, BYTES, write, read))
+                .map(|(s, _)| barrier(s.span().buffer.handle, 0, BYTES, write, read))
                 .collect();
             let mut after: Vec<_> = sources
                 .iter()
-                .map(|(s, _)| barrier(s.buffer.handle, 0, BYTES, read, write))
+                .map(|(s, _)| barrier(s.span().buffer.handle, 0, BYTES, read, write))
                 .collect();
             after.push(barrier(
                 staging.handle,
@@ -73,7 +95,7 @@ impl Readback {
                 for (i, (source, _)) in sources.iter().enumerate() {
                     ctx.vk.cmd_copy_buffer(
                         cmd,
-                        source.buffer.handle,
+                        source.span().buffer.handle,
                         staging.handle,
                         &[vk::BufferCopy {
                             src_offset: 0,
@@ -111,11 +133,15 @@ impl Readback {
         self.command
     }
 
-    pub(crate) fn report(&self, producer: u64) {
+    pub(crate) fn report(&self, producer: u64, clean: bool) {
         let rows = self.mapped.as_ptr().cast::<[u32; 6]>();
         for (i, (source, occurrences)) in self.sources.iter().enumerate() {
             let words = unsafe { rows.add(i).read_volatile() }.map(u32::from_le);
-            source.report(producer, *occurrences, words);
+            match source {
+                Item::Predicate(s) => s.report(producer, *occurrences, words),
+                Item::Arguments(s) if clean => s.report(producer, *occurrences, words),
+                Item::Arguments(_) => (),
+            }
         }
     }
 }

@@ -349,7 +349,7 @@ impl Device {
         prior: Option<vk::SemaphoreSubmitInfo<'static>>,
         shaders: bool,
         timestamps: bool,
-        diagnostics: Vec<Arc<crate::predicate::diagnostic::Snapshot>>,
+        diagnostics: Vec<crate::predicate::diagnostic::Item>,
     ) -> Result<crate::Submission, Error> {
         if acquires.is_empty() {
             let wait = prior.map(|wait| [(0, wait)]);

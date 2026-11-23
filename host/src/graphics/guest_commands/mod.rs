@@ -1,5 +1,6 @@
 //! Guest command-buffer and queue lifetimes. Finished handles own native work;
 //! the queue never walks guest draw/state commands.
+mod argument_probe;
 mod arguments;
 mod attachments;
 mod bindings;
