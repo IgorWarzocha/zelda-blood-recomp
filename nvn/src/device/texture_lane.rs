@@ -1,15 +1,26 @@
 //! Graphics-side first use of virgin and privately initialized images.
 use super::{Device, aux_commands::Commands};
-use crate::{Error, Surface, surface::PendingSeed, texture::initial::Initial, tiling::seed};
+use crate::{
+    Error, Surface, context::Context, surface::PendingSeed, texture::initial::Initial, tiling::seed,
+};
 use ash::vk::{self, AccessFlags2 as A, PipelineStageFlags2 as P};
-use std::{collections::VecDeque, sync::atomic::Ordering};
+use std::{
+    collections::{HashSet, VecDeque},
+    sync::atomic::Ordering,
+};
 
+#[derive(Default)]
 pub(super) struct Acquire {
-    virgin: Vec<Surface>,
+    virgin: Vec<Virgin>,
     transfers: Vec<Surface>,
     initial: Vec<Surface>,
     command: Option<vk::CommandBuffer>,
     wait: Option<vk::SemaphoreSubmitInfo<'static>>,
+}
+
+struct Virgin {
+    surface: Surface,
+    consumer_command: usize,
 }
 
 impl Acquire {
@@ -45,14 +56,15 @@ impl Consumers {
 
     /// Only accepted native consumers of these exact Surface incarnations
     /// participate. No CPU observation of producer completion.
-    pub(super) fn acquire<'a>(
+    fn acquire(
         &mut self,
         seeds: &super::texture_producer::Seeds,
-        surfaces: impl Iterator<Item = &'a Surface>,
-        seen: &mut std::collections::HashSet<u64>,
+        before: usize,
+        surfaces: &[Surface],
+        seen: &mut HashSet<u64>,
+        virgin: &mut Vec<Virgin>,
     ) -> Result<Option<Acquire>, Error> {
         let mut wait = 0;
-        let mut virgin = Vec::new();
         let mut initial = Vec::new();
         let mut transfers = Vec::new();
         for surface in surfaces {
@@ -63,7 +75,10 @@ impl Consumers {
                 continue;
             }
             match value {
-                PendingSeed::Virgin => virgin.push(surface.clone()),
+                PendingSeed::Virgin => virgin.push(Virgin {
+                    surface: surface.clone(),
+                    consumer_command: before,
+                }),
                 PendingSeed::Initial => initial.push(surface.clone()),
                 PendingSeed::Transfer(value) => {
                     wait = wait.max(value);
@@ -71,20 +86,14 @@ impl Consumers {
                 }
             }
         }
-        if virgin.is_empty() && transfers.is_empty() {
+        if transfers.is_empty() {
             return Ok((!initial.is_empty()).then_some(Acquire {
-                virgin,
-                transfers,
                 initial,
-                command: None,
-                wait: None,
+                ..Default::default()
             }));
         }
         let ctx = &seeds.timeline.ctx;
-        debug_assert!(transfers.is_empty() || seeds.family != ctx.family);
-        if self.graphics_commands.is_none() {
-            self.graphics_commands = Some(Commands::new(ctx, ctx.family)?);
-        }
+        debug_assert_ne!(seeds.family, ctx.family);
         let barriers = transfers
             .iter()
             .map(|s| {
@@ -92,7 +101,6 @@ impl Consumers {
                     .dst_stage_mask(P::ALL_COMMANDS)
                     .dst_access_mask(A::MEMORY_READ | A::MEMORY_WRITE)
             })
-            .chain(virgin.iter().map(|s| s.0.first_use_barrier()))
             .collect::<Vec<_>>();
         let encoded = transfers
             .iter()
@@ -104,46 +112,98 @@ impl Consumers {
                 })
             })
             .collect::<Vec<_>>();
-        let command = self.graphics_commands.as_mut().unwrap().record(|cmd| {
-            unsafe {
-                ctx.vk.cmd_pipeline_barrier2(
-                    cmd,
-                    &vk::DependencyInfo::default()
-                        .image_memory_barriers(&barriers)
-                        .buffer_memory_barriers(&encoded),
-                );
-            }
-            Ok(())
+        let command = self.record(ctx, |cmd| unsafe {
+            ctx.vk.cmd_pipeline_barrier2(
+                cmd,
+                &vk::DependencyInfo::default()
+                    .image_memory_barriers(&barriers)
+                    .buffer_memory_barriers(&encoded),
+            );
         })?;
         // Without maintenance8 an exclusive ownership transfer is not in a
         // defined stage. The Vulkan spec requires ALL_COMMANDS on the wait.
-        let wait = (wait != 0).then(|| {
-            vk::SemaphoreSubmitInfo::default()
-                .semaphore(seeds.timeline.semaphore)
-                .value(wait)
-                .stage_mask(P::ALL_COMMANDS)
-        });
+        let wait = vk::SemaphoreSubmitInfo::default()
+            .semaphore(seeds.timeline.semaphore)
+            .value(wait)
+            .stage_mask(P::ALL_COMMANDS);
         Ok(Some(Acquire {
-            virgin,
             transfers,
             initial,
             command: Some(command),
-            wait,
+            wait: Some(wait),
+            ..Default::default()
         }))
     }
 
-    pub(super) fn accept(&mut self, acquire: Acquire, graphics_value: u64) {
+    fn record(
+        &mut self,
+        ctx: &std::sync::Arc<Context>,
+        commands: impl FnOnce(vk::CommandBuffer),
+    ) -> Result<vk::CommandBuffer, Error> {
+        if self.graphics_commands.is_none() {
+            self.graphics_commands = Some(Commands::new(ctx, ctx.family)?);
+        }
+        self.graphics_commands.as_mut().unwrap().record(|cmd| {
+            commands(cmd);
+            Ok(())
+        })
+    }
+
+    fn virgin_preamble(&mut self, virgin: Vec<Virgin>) -> Result<Acquire, Error> {
+        // These images have neither contents nor a foreign producer. Their
+        // first layout may be established together before the selected body
+        // without joining independent transfer or command dependencies.
+        let ctx = &virgin[0].surface.0.ctx;
+        let command = self.record(ctx, |cmd| {
+            for image in &virgin {
+                image.surface.0.barrier(
+                    cmd,
+                    true,
+                    P::ALL_COMMANDS,
+                    A::MEMORY_READ | A::MEMORY_WRITE,
+                );
+            }
+        })?;
+        Ok(Acquire {
+            virgin,
+            command: Some(command),
+            ..Default::default()
+        })
+    }
+
+    fn accept(&mut self, acquire: Acquire, graphics_value: u64) {
         if !acquire.virgin.is_empty() {
             platform::frame_trace::event(
                 "nvn_texture_virgin_consumer",
                 format_args!(
-                    "images={} graphics_batch={graphics_value} transfer_acquires={}",
-                    acquire.virgin.len(),
-                    acquire.transfers.len(),
+                    "images={} graphics_batch={graphics_value} placement=preamble",
+                    acquire.virgin.len()
                 ),
             );
-            for surface in &acquire.virgin {
+            let trace_images = platform::frame_trace::event_enabled("nvn_texture_virgin_image");
+            for Virgin {
+                surface,
+                consumer_command,
+            } in &acquire.virgin
+            {
                 debug_assert!(matches!(surface.pending_seed(), Some(PendingSeed::Virgin)));
+                if trace_images {
+                    let info = surface.0.info;
+                    platform::frame_trace::event(
+                        "nvn_texture_virgin_image",
+                        format_args!(
+                            "graphics_batch={graphics_value} consumer_command={consumer_command} image={:x} format={} extent={:?} levels={} layers={} samples={} usage={:#x} prior_writer={:?}",
+                            surface.identity(),
+                            surface.0.format.as_raw(),
+                            info.extent,
+                            info.levels,
+                            info.layers,
+                            info.samples,
+                            info.usage.as_raw(),
+                            surface.last_write_value(),
+                        ),
+                    );
+                }
                 surface.0.seed.store(0, Ordering::Release);
             }
         }
@@ -190,18 +250,26 @@ impl Device {
         let lane = &mut self.texture_consumers;
         let seeds = &self.preparation.0.seeds;
         let mut result = Vec::new();
-        let mut seen = std::collections::HashSet::new();
-        for (before, images) in groups {
-            match lane.acquire(seeds, images.iter(), &mut seen) {
-                Ok(Some(acquire)) => result.push((before, acquire)),
-                Ok(None) => {}
-                Err(error) => {
-                    for (_, acquire) in result {
-                        lane.cancel(acquire, false);
-                    }
-                    return Err(error);
+        let build = (|| {
+            let mut seen = HashSet::new();
+            let mut virgin = Vec::new();
+            for (before, images) in groups {
+                if let Some(acquire) =
+                    lane.acquire(seeds, before, images, &mut seen, &mut virgin)?
+                {
+                    result.push((before, acquire));
                 }
             }
+            if !virgin.is_empty() {
+                result.insert(0, (0, lane.virgin_preamble(virgin)?));
+            }
+            Ok(())
+        })();
+        if let Err(error) = build {
+            for (_, acquire) in result {
+                lane.cancel(acquire, false);
+            }
+            return Err(error);
         }
         Ok(result)
     }
@@ -273,21 +341,10 @@ impl Device {
     /// Order this image's transition, initializer or cross-family acquire
     /// before its same-queue snapshot, just as a native Program would.
     pub(crate) fn acquire_present_seed(&mut self, surface: &Surface) -> Result<(), Error> {
-        if surface.pending_seed().is_some()
-            && let Some(acquire) = self.texture_consumers.acquire(
-                &self.preparation.0.seeds,
-                std::iter::once(surface),
-                &mut Default::default(),
-            )?
-        {
-            self.enqueue_seed_consumer(
-                Vec::new(),
-                vec![(0, acquire)],
-                None,
-                false,
-                false,
-                Vec::new(),
-            )?;
+        if surface.pending_seed().is_some() {
+            let acquires =
+                self.seed_acquires(std::iter::once((0, std::slice::from_ref(surface))))?;
+            self.enqueue_seed_consumer(Vec::new(), acquires, None, false, false, Vec::new())?;
         }
         Ok(())
     }

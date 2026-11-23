@@ -129,6 +129,8 @@ pub(super) fn event(kind: &str) -> bool {
                 | "nvn_texture_lane_decline"
                 | "nvn_texture_initial_prepared"
                 | "nvn_texture_initial_consumer"
+                | "nvn_texture_virgin_consumer"
+                | "nvn_texture_virgin_image"
                 | "nvn_alias_image_replica"
         );
     }
@@ -202,6 +204,8 @@ pub(super) fn event(kind: &str) -> bool {
             | "nvn_texture_lane_decline"
             | "nvn_texture_initial_prepared"
             | "nvn_texture_initial_consumer"
+            | "nvn_texture_virgin_consumer"
+            | "nvn_texture_virgin_image"
             | "nvn_alias_image_replica"
             | "nvn_alias_geometry"
             | "nvn_resident_heap"
@@ -243,6 +247,7 @@ pub(super) fn event(kind: &str) -> bool {
             | "nvn_predicate_first_authority"
             | "nvn_predicate_preservation"
             | "nvn_issue_receipt"
+            | "nvn_graphics_wait_cut"
             | "nvn_event"
             | "nvn_event_device_signal"
             | "nvn_event_device_issue"
