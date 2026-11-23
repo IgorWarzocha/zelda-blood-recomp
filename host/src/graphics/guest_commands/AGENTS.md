@@ -16,6 +16,7 @@
 - No Runnable work → park on interruptible physical receipt only after re-observing stale requests. Physical waits and publication decode outside SDK owner.
 - Sealed state-only child without engine transition → no draw inputs, keep caller window. Keep outgoing symbolic checks. Drain earlier draws before later resolution fault. Real engine/native/event/observer/CPU cuts still drain.
 - Separate mutable recorder per SDK command-buffer incarnation. Shared book selects originals and publishes/revokes handles/ranges only. No waiting on recorder under book. Hold recorder across child selection, append, immutable Draft summary and handle publication.
+- Both integer setter routes append validated operands to the original recorder segment. Charge on append, never on drain. Materialise in host fenv before a launch, context mutation/compose or EndRecording. Keep older Part prefixes immutable. Full segment → ordinary callback, not a dropped setter.
 - One weak current-recorder selection per thread, qualified by original book allocation + guest address. Registration on original recorder. Finalize revokes and tombstones under buffer/book transaction before lookup removal. Racing admission locks old owner and sees tombstone, no new-incarnation retry. Weak selection pins no book/graph. No TLS borrow across wait/callback.
 - Drop retired list storage outside book. Admitted/submitted Arcs keep work. Contention → original vCPU release/checkpoint. Counters accumulate at current owners, sampled only at submission capture.
 

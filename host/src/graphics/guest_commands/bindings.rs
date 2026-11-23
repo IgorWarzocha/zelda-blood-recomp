@@ -257,12 +257,6 @@ impl Registers {
 
     pub fn record_local(&mut self, call: &Call<'_>, name: &str) -> Result<bool, BootFault> {
         let x = call.cpu.x;
-        if let Some(kind) = scalar::Kind::named(name) {
-            kind.decode(&x)
-                .map_err(super::arguments::Invalid::fault)?
-                .apply(self);
-            return Ok(true);
-        }
         match name {
             "nvnCommandBufferBindUniformBuffers"
             | "nvnCommandBufferBindStorageBuffers"

@@ -10,13 +10,7 @@ pub(super) struct Declines {
     closed: u64,
     capacity: u64,
     arguments: u64,
-    registers: u64,
-    graphics: u64,
-    deferred: u64,
-    missing_mask: u64,
-    mask: u64,
-    bindings: u64,
-    table: u64,
+    segment: u64,
 }
 
 impl Declines {
@@ -29,13 +23,7 @@ impl Declines {
             Decline::Closed => &mut self.closed,
             Decline::Capacity => &mut self.capacity,
             Decline::Arguments => &mut self.arguments,
-            Decline::SharedRegisters => &mut self.registers,
-            Decline::SharedGraphics => &mut self.graphics,
-            Decline::DeferredBindings => &mut self.deferred,
-            Decline::MissingMask => &mut self.missing_mask,
-            Decline::SharedMask => &mut self.mask,
-            Decline::SharedBindings => &mut self.bindings,
-            Decline::SharedTable => &mut self.table,
+            Decline::SegmentFull => &mut self.segment,
         };
         *count = count.saturating_add(1);
     }
@@ -50,31 +38,17 @@ impl std::fmt::Display for Declines {
             .saturating_add(self.different_current)
             .saturating_add(self.revoked)
             .saturating_add(self.closed);
-        let shared = self
-            .registers
-            .saturating_add(self.graphics)
-            .saturating_add(self.deferred)
-            .saturating_add(self.missing_mask)
-            .saturating_add(self.mask)
-            .saturating_add(self.bindings)
-            .saturating_add(self.table);
         write!(
             f,
-            "contended={} retired={retired} capacity={} arguments={} shared={shared} no_current={} different_current={} revoked={} closed={} shared_registers={} shared_graphics={} deferred_bindings={} missing_mask={} shared_mask={} shared_bindings={} shared_table={}",
+            "contended={} retired={retired} capacity={} arguments={} segment_full={} no_current={} different_current={} revoked={} closed={}",
             self.contended,
             self.capacity,
             self.arguments,
+            self.segment,
             self.no_current,
             self.different_current,
             self.revoked,
             self.closed,
-            self.registers,
-            self.graphics,
-            self.deferred,
-            self.missing_mask,
-            self.mask,
-            self.bindings,
-            self.table,
         )
     }
 }

@@ -49,6 +49,7 @@ pub(super) fn local(
                 buffer.charge(bytes)?;
             }
             buffer.seal_chunk()?;
+            buffer.settle_scalars();
             for list in called {
                 let draft = buffer.list()?;
                 let prefix = draft.context.clone();
@@ -63,6 +64,7 @@ pub(super) fn local(
             return Ok(true);
         }
         buffer.seal_chunk()?;
+        buffer.settle_scalars();
         let id = lifecycle::finish(buffer, counts, book, call, address)?;
         call.cpu.x[0] = id;
     }

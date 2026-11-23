@@ -18,6 +18,7 @@ impl Buffer {
         call: &mut Call<'_>,
         record: impl FnOnce(&mut Context, &Call<'_>) -> Result<bool, BootFault>,
     ) -> Result<bool, BootFault> {
+        self.settle_scalars();
         if !self.can_charge(16) {
             if !record(&mut self.list()?.context.clone(), call)? {
                 return Ok(false);
@@ -40,6 +41,9 @@ pub(in crate::graphics) fn record_local(
     call: &mut Call<'_>,
     name: &str,
 ) -> Result<(), BootFault> {
+    if let Some(operation) = ScalarOperation::named(name) {
+        return operation.record(recorder.buffer(call.cpu.x[0])?, call);
+    }
     if lifecycle::local(recorder, book, expected, call, name)? {
         return Ok(());
     }
@@ -58,6 +62,7 @@ pub(in crate::graphics) fn record_local(
                 return buffer.refill_command(call, 16);
             }
             buffer.charge(16)?;
+            buffer.settle_scalars();
             let list = buffer.list()?;
             Arc::make_mut(&mut list.context.registers).defer_handles(
                 call,

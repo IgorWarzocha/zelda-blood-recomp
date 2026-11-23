@@ -157,12 +157,6 @@ impl Graphics {
 
     pub fn record(&mut self, call: &Call<'_>, name: &str) -> Result<bool, BootFault> {
         let x = call.cpu.x;
-        if let Some(kind) = scalar::Kind::named(name) {
-            kind.decode(&x)
-                .map_err(super::arguments::Invalid::fault)?
-                .apply(self);
-            return Ok(true);
-        }
         let float = |index: usize| f32::from_bits(call.cpu.v[index] as u32);
         match name {
             "nvnCommandBufferSetViewport" => {

@@ -45,6 +45,7 @@ pub(super) struct Buffer {
     control_size: u64,
     control_used: u64,
     open: Option<Draft>,
+    scalars: scalar::Segment,
     recording: Option<nvn::Recording>,
     draw_sites: Vec<Arc<super::render::DrawTemplate>>,
     next_draw_site: usize,
@@ -70,6 +71,7 @@ impl Buffer {
             control_size: 0,
             control_used: 0,
             open: None,
+            scalars: scalar::Segment::new(),
             recording: None,
             draw_sites: Vec::new(),
             next_draw_site: 0,
@@ -127,6 +129,7 @@ impl Buffer {
 
     fn launch(&mut self, operation: Launch) -> Result<(), BootFault> {
         self.seal_chunk()?;
+        self.settle_scalars();
         self.list()?;
         let site = if matches!(operation, Launch::Draw(_)) {
             let ordinal = self.next_draw_site;

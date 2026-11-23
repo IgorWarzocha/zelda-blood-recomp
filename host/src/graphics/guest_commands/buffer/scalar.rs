@@ -1,6 +1,6 @@
-//! A retained original recorder can accept an allocation-free immediate write.
-use super::RecorderOwner;
-use crate::graphics::guest_commands::{bindings, graphics};
+//! Original accepted integer setters accumulate in one bounded recorder segment.
+use super::{BootFault, Buffer, Call, Context, RecorderOwner};
+use crate::graphics::guest_commands::{arguments::Invalid, bindings, graphics};
 use std::sync::{Arc, TryLockError};
 
 #[derive(Clone, Copy)]
@@ -12,6 +12,68 @@ enum Kind {
 #[derive(Clone, Copy)]
 pub(in crate::graphics) struct ScalarOperation(Kind);
 
+enum Write {
+    Binding(bindings::scalar::Write),
+    Graphics(graphics::scalar::Write),
+}
+
+const SEGMENT: usize = 32;
+const BYTES: u64 = 16;
+
+pub(super) struct Segment {
+    writes: Box<[Option<Write>; SEGMENT]>,
+    len: usize,
+}
+
+impl Segment {
+    pub(super) fn new() -> Self {
+        Self {
+            writes: Box::new(std::array::from_fn(|_| None)),
+            len: 0,
+        }
+    }
+
+    fn full(&self) -> bool {
+        self.len == SEGMENT
+    }
+
+    fn push(&mut self, write: Write) {
+        self.writes[self.len] = Some(write);
+        self.len += 1;
+    }
+
+    fn apply(&mut self, context: &mut Context) {
+        // Obtain each COW owner once. Part prefixes keep the old immutable
+        // state; no native setter touches or drops those previous owners.
+        let (mut register_owner, mut graphics_owner) =
+            (Some(&mut context.registers), Some(&mut context.graphics));
+        let (mut registers, mut graphics) = (None, None);
+        for write in &mut self.writes[..self.len] {
+            match write.take().unwrap() {
+                Write::Binding(write) => {
+                    let registers = registers
+                        .get_or_insert_with(|| Arc::make_mut(register_owner.take().unwrap()));
+                    write.apply(registers);
+                }
+                Write::Graphics(write) => {
+                    let graphics = graphics
+                        .get_or_insert_with(|| Arc::make_mut(graphics_owner.take().unwrap()));
+                    write.apply(graphics);
+                }
+            }
+        }
+        self.len = 0;
+    }
+}
+
+impl Buffer {
+    pub(super) fn settle_scalars(&mut self) {
+        if let Some(draft) = &mut self.open {
+            self.scalars.apply(&mut draft.context);
+        }
+    }
+}
+
 #[derive(Clone, Copy)]
 pub(crate) enum Decline {
     Contended,
@@ -21,25 +83,7 @@ pub(crate) enum Decline {
     Closed,
     Capacity,
     Arguments,
-    SharedRegisters,
-    SharedGraphics,
-    DeferredBindings,
-    MissingMask,
-    SharedMask,
-    SharedBindings,
-    SharedTable,
-}
-
-impl Decline {
-    fn bindings(reason: bindings::scalar::Unavailable) -> Self {
-        match reason {
-            bindings::scalar::Unavailable::Deferred => Self::DeferredBindings,
-            bindings::scalar::Unavailable::MissingMask => Self::MissingMask,
-            bindings::scalar::Unavailable::SharedMask => Self::SharedMask,
-            bindings::scalar::Unavailable::SharedBindings => Self::SharedBindings,
-            bindings::scalar::Unavailable::SharedTable => Self::SharedTable,
-        }
-    }
+    SegmentFull,
 }
 
 impl ScalarOperation {
@@ -47,6 +91,27 @@ impl ScalarOperation {
         bindings::scalar::Kind::named(name)
             .map(|kind| Self(Kind::Binding(kind)))
             .or_else(|| graphics::scalar::Kind::named(name).map(|kind| Self(Kind::Graphics(kind))))
+    }
+
+    fn decode(self, x: &[u64; 32]) -> Result<Write, Invalid> {
+        match self.0 {
+            Kind::Binding(kind) => kind.decode(x).map(Write::Binding),
+            Kind::Graphics(kind) => kind.decode(x).map(Write::Graphics),
+        }
+    }
+
+    pub(super) fn record(self, buffer: &mut Buffer, call: &mut Call<'_>) -> Result<(), BootFault> {
+        buffer.list()?;
+        let write = self.decode(&call.cpu.x).map_err(Invalid::fault)?;
+        if !buffer.can_charge(BYTES) {
+            return buffer.refill_command(call, BYTES);
+        }
+        buffer.charge(BYTES)?;
+        if buffer.scalars.full() {
+            buffer.settle_scalars();
+        }
+        buffer.scalars.push(write);
+        Ok(())
     }
 
     /// The caller retains this strong incarnation across calls. Neither a
@@ -66,35 +131,25 @@ impl ScalarOperation {
             return Err(Decline::Retired);
         }
         let buffer = recorder.buffer.as_mut().ok_or(Decline::Retired)?;
-        if !buffer.can_charge(16) {
+        if !buffer.can_charge(BYTES) {
             return Err(Decline::Capacity);
         }
         let used = buffer
             .command_used
-            .checked_add(16)
+            .checked_add(BYTES)
             .ok_or(Decline::Capacity)?;
         let list = buffer.open.as_mut().ok_or(Decline::Closed)?;
         let bytes = list
             .command_bytes
-            .checked_add(16)
+            .checked_add(BYTES)
             .ok_or(Decline::Capacity)?;
-        // All argument, capacity and COW checks precede the first write.
-        // A decline returns to the unchanged normal validation/refill route.
-        match self.0 {
-            Kind::Binding(kind) => {
-                let write = kind.decode(x).map_err(|_| Decline::Arguments)?;
-                let registers =
-                    Arc::get_mut(&mut list.context.registers).ok_or(Decline::SharedRegisters)?;
-                write.ready(registers).map_err(Decline::bindings)?;
-                write.apply(registers);
-            }
-            Kind::Graphics(kind) => {
-                let write = kind.decode(x).map_err(|_| Decline::Arguments)?;
-                let graphics =
-                    Arc::get_mut(&mut list.context.graphics).ok_or(Decline::SharedGraphics)?;
-                write.apply(graphics);
-            }
+        if buffer.scalars.full() {
+            return Err(Decline::SegmentFull);
         }
+        // Recording the typed write is the side effect. The bounded segment
+        // cannot allocate, read memory, or dispose of a retained graph here.
+        let write = self.decode(x).map_err(|_| Decline::Arguments)?;
+        buffer.scalars.push(write);
         list.command_bytes = bytes;
         buffer.command_used = used;
         recorder.note_local(false, true);
