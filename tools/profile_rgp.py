@@ -130,6 +130,7 @@ def main():
     runner, run, pid = None, None, None
     anchor, causal = None, False
     requested, retained = 0, set()
+    reported, log_offset, partial_line = set(), 0, ""
     last_request = 0.0
     changed = False
     def interrupted(number, _frame):
@@ -189,10 +190,15 @@ def main():
                             last_request = now
                             event("rgp-request", index=requested, after_input_seconds=elapsed)
                     try:
-                        tail = (run / "game.err").read_text(errors="replace")
+                        with (run / "game.err").open(errors="replace") as log:
+                            log.seek(log_offset)
+                            tail = partial_line + log.read()
+                            log_offset = log.tell()
+                        partial_line = tail.rsplit("\n", 1)[-1]
+                        reported.update(SAVED.findall(tail))
                     except OSError:
-                        tail = ""
-                    for name in SAVED.findall(tail):
+                        pass
+                    for name in sorted(reported):
                         source = Path(name)
                         if name in retained or not source.exists() or open_trace(pid, source):
                             continue
@@ -201,8 +207,10 @@ def main():
                         destination = captures / source.name
                         shutil.move(str(source), destination)
                         retained.add(name)
+                        with destination.open("rb") as captured:
+                            digest = hashlib.file_digest(captured, "sha256").hexdigest()
                         event("rgp-retained", path=str(destination), bytes=destination.stat().st_size,
-                              sha256=hashlib.sha256(destination.read_bytes()).hexdigest())
+                              sha256=digest)
                 time.sleep(.2)
             state["runner_exit"] = runner.returncode
     finally:
