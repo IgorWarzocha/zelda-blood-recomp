@@ -1,0 +1,217 @@
+{
+  "header": "# frame-causal-v2 scope=guest_present_completion host_display_separate=true cpu_clock=CLOCK_MONOTONIC gpu_ticks=calibrated_DEVICE frames=0 whole_run=true whole_on_trigger=true texture_lineage=false collection_cap_ns=20000000000 records_limit=2000000 tail_min_ns=20000000 gpu_envelopes_include_dependencies_not_busy_time=true span_end_is_scope_exit_not_success=true",
+  "footer": "# capture_end frames=38 dropped=0 missing_gpu_results=0 collection_cap_reached=true ; missing or truncated edges must not be inferred",
+  "event_rows": 1570270,
+  "first_record_ns": 110489734957609,
+  "last_record_ns": 110510039148733,
+  "selected": [
+    {
+      "frame": 3423,
+      "displayed": "true",
+      "completed_ns": 110489734928579,
+      "record_ns": 110489735031100,
+      "kind": "capture_start",
+      "record_ordinal": 8
+    },
+    {
+      "frame": 3424,
+      "displayed": "true",
+      "completed_ns": 110490378855520,
+      "record_ns": 110490378863120,
+      "kind": "guest_present_complete",
+      "record_ordinal": 42119
+    },
+    {
+      "frame": 3425,
+      "displayed": "true",
+      "completed_ns": 110490795180908,
+      "record_ns": 110490795184498,
+      "kind": "guest_present_complete",
+      "record_ordinal": 84739
+    },
+    {
+      "frame": 3426,
+      "displayed": "true",
+      "completed_ns": 110491412239290,
+      "record_ns": 110491412242760,
+      "kind": "guest_present_complete",
+      "record_ordinal": 125040
+    },
+    {
+      "frame": 3427,
+      "displayed": "true",
+      "completed_ns": 110491785793095,
+      "record_ns": 110491785801175,
+      "kind": "guest_present_complete",
+      "record_ordinal": 161113
+    },
+    {
+      "frame": 3428,
+      "displayed": "true",
+      "completed_ns": 110492440478881,
+      "record_ns": 110492440481921,
+      "kind": "guest_present_complete",
+      "record_ordinal": 203425
+    },
+    {
+      "frame": 3429,
+      "displayed": "true",
+      "completed_ns": 110492882405854,
+      "record_ns": 110492882410394,
+      "kind": "guest_present_complete",
+      "record_ordinal": 246371
+    },
+    {
+      "frame": 3430,
+      "displayed": "true",
+      "completed_ns": 110493511297893,
+      "record_ns": 110493511303223,
+      "kind": "guest_present_complete",
+      "record_ordinal": 287662
+    },
+    {
+      "frame": 3431,
+      "displayed": "true",
+      "completed_ns": 110493901123326,
+      "record_ns": 110493901127276,
+      "kind": "guest_present_complete",
+      "record_ordinal": 324162
+    },
+    {
+      "frame": 3432,
+      "displayed": "true",
+      "completed_ns": 110494553416115,
+      "record_ns": 110494553420505,
+      "kind": "guest_present_complete",
+      "record_ordinal": 368376
+    },
+    {
+      "frame": 3433,
+      "displayed": "true",
+      "completed_ns": 110495009396871,
+      "record_ns": 110495009400451,
+      "kind": "guest_present_complete",
+      "record_ordinal": 405936
+    },
+    {
+      "frame": 3434,
+      "displayed": "true",
+      "completed_ns": 110495649975395,
+      "record_ns": 110495649979555,
+      "kind": "guest_present_complete",
+      "record_ordinal": 446508
+    },
+    {
+      "frame": 3435,
+      "displayed": "true",
+      "completed_ns": 110496062963115,
+      "record_ns": 110496062978495,
+      "kind": "guest_present_complete",
+      "record_ordinal": 482632
+    },
+    {
+      "frame": 3436,
+      "displayed": "true",
+      "completed_ns": 110496738116378,
+      "record_ns": 110496738120758,
+      "kind": "guest_present_complete",
+      "record_ordinal": 524295
+    },
+    {
+      "frame": 3437,
+      "displayed": "true",
+      "completed_ns": 110497124859156,
+      "record_ns": 110497124864356,
+      "kind": "guest_present_complete",
+      "record_ordinal": 561830
+    },
+    {
+      "frame": 3438,
+      "displayed": "true",
+      "completed_ns": 110497743930113,
+      "record_ns": 110497743935463,
+      "kind": "guest_present_complete",
+      "record_ordinal": 602573
+    },
+    {
+      "frame": 3439,
+      "displayed": "true",
+      "completed_ns": 110498124544131,
+      "record_ns": 110498124549581,
+      "kind": "guest_present_complete",
+      "record_ordinal": 638961
+    },
+    {
+      "frame": 3440,
+      "displayed": "true",
+      "completed_ns": 110498757740660,
+      "record_ns": 110498757747630,
+      "kind": "guest_present_complete",
+      "record_ordinal": 680740
+    },
+    {
+      "frame": 3441,
+      "displayed": "true",
+      "completed_ns": 110499166035757,
+      "record_ns": 110499166039187,
+      "kind": "guest_present_complete",
+      "record_ordinal": 723589
+    },
+    {
+      "frame": 3442,
+      "displayed": "true",
+      "completed_ns": 110499787239359,
+      "record_ns": 110499787251289,
+      "kind": "guest_present_complete",
+      "record_ordinal": 763362
+    },
+    {
+      "frame": 3443,
+      "displayed": "true",
+      "completed_ns": 110500138970654,
+      "record_ns": 110500138974644,
+      "kind": "guest_present_complete",
+      "record_ordinal": 799342
+    },
+    {
+      "frame": 3444,
+      "displayed": "true",
+      "completed_ns": 110500795768386,
+      "record_ns": 110500795772486,
+      "kind": "guest_present_complete",
+      "record_ordinal": 841257
+    },
+    {
+      "frame": 3445,
+      "displayed": "true",
+      "completed_ns": 110501206126077,
+      "record_ns": 110501206131657,
+      "kind": "guest_present_complete",
+      "record_ordinal": 878738
+    }
+  ],
+  "consecutive": true,
+  "display": {
+    "guest_intervals": 38,
+    "displayed": 38,
+    "not_displayed": 0,
+    "unknown": 0,
+    "seconds": 19.708061578,
+    "guest_completion_hz": 1.9281449801445307,
+    "displayed_fps": 1.9281449801445307,
+    "full_window": true,
+    "uninterrupted": {
+      "intervals": 38,
+      "seconds": 19.708061578,
+      "displayed_fps": 1.9281449801445307
+    },
+    "planned": {
+      "whole": true,
+      "duration_ns": 20000000000,
+      "whole_on_trigger": "true",
+      "frames": null
+    },
+    "display_limits": [],
+    "display_issues": []
+  }
+}
