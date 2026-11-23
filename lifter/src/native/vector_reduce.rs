@@ -52,6 +52,74 @@ impl Emitter<'_, '_> {
         self.b.ins().bitselect(overflow, bound, result)
     }
 
+    pub(super) fn saturating_shift(
+        &mut self,
+        value: Value,
+        amount: u8,
+        in_unsigned: bool,
+        out_unsigned: bool,
+    ) -> Value {
+        let ty = self.b.func.dfg.value_type(value);
+        let width = ty.lane_bits() as u8;
+        assert!(amount < width);
+        let cast = !in_unsigned && out_unsigned;
+        let value = if cast {
+            let zero = self.integer_constant(ty, 0);
+            self.b.ins().smax(value, zero)
+        } else {
+            value
+        };
+        if amount == 0 {
+            return value;
+        }
+        let upper_bits = if out_unsigned {
+            u64::MAX >> (64 - width)
+        } else {
+            u64::MAX >> (65 - width)
+        };
+        let upper = self.integer_constant(ty, (upper_bits >> amount) as i64);
+        let upper_result = self.integer_constant(ty, upper_bits as i64);
+        let shift = self.b.ins().ishl_imm_u(value, i64::from(amount));
+        let over = self.lane_mask(
+            if out_unsigned {
+                IntCC::UnsignedGreaterThan
+            } else {
+                IntCC::SignedGreaterThan
+            },
+            value,
+            upper,
+        );
+        let result = self.b.ins().bitselect(over, upper_result, shift);
+        if out_unsigned {
+            return result;
+        }
+        let minimum = i64::MIN >> (64 - width);
+        let lower = self.integer_constant(ty, minimum >> amount);
+        let lower_result = self.integer_constant(ty, minimum);
+        let under = self.lane_mask(IntCC::SignedLessThan, value, lower);
+        self.b.ins().bitselect(under, lower_result, result)
+    }
+
+    pub(super) fn half_subtract(&mut self, a: Value, b: Value, unsigned: bool) -> Value {
+        let ty = self.b.func.dfg.value_type(a);
+        // floor((a-b)/2) = floor(a/2) - floor(b/2) - (!a0 && b0).
+        // Each half lane fits, and final wrap is the architectural low lane.
+        let half = |e: &mut Self, x| {
+            if unsigned {
+                e.b.ins().ushr_imm_u(x, 1)
+            } else {
+                e.b.ins().sshr_imm_u(x, 1)
+            }
+        };
+        let a_half = half(self, a);
+        let b_half = half(self, b);
+        let diff = self.b.ins().isub(a_half, b_half);
+        let borrow = self.b.ins().band_not(b, a);
+        let one = self.integer_constant(ty, 1);
+        let borrow = self.b.ins().band(borrow, one);
+        self.b.ins().isub(diff, borrow)
+    }
+
     pub(super) fn saturating_narrow(
         &mut self,
         source: Value,

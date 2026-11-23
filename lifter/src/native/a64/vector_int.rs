@@ -38,6 +38,23 @@ pub(in crate::native) enum Op {
         in_unsigned: bool,
         out_unsigned: bool,
     },
+    ShiftSat {
+        amount: u8,
+        in_unsigned: bool,
+        out_unsigned: bool,
+    },
+    ShiftNarrowSat {
+        amount: u8,
+        round: bool,
+        in_unsigned: bool,
+        out_unsigned: bool,
+    },
+    SaturateUnary {
+        absolute: bool,
+    },
+    HalfSub {
+        unsigned: bool,
+    },
     WidenPair {
         unsigned: bool,
     },
@@ -385,6 +402,23 @@ fn from_lanes(l: three::Lanes, n: u8, d: u8) -> Option<Plan> {
         Sqadd | Uqadd | Sqsub | Uqsub => Op::Saturate {
             sub: matches!(l.op, Sqsub | Uqsub),
             unsigned: matches!(l.op, Uqadd | Uqsub),
+        },
+        Qshli | Qshlui => Op::ShiftSat {
+            amount: immediate,
+            in_unsigned: l.unsigned,
+            out_unsigned: l.unsigned || l.op == Qshlui,
+        },
+        Qshrn | Qrshrn | Qshrun | Qrshrun => Op::ShiftNarrowSat {
+            amount: immediate,
+            round: matches!(l.op, Qrshrn | Qrshrun),
+            in_unsigned: l.unsigned,
+            out_unsigned: l.unsigned || matches!(l.op, Qshrun | Qrshrun),
+        },
+        Sqabs | Sqneg => Op::SaturateUnary {
+            absolute: l.op == Sqabs,
+        },
+        Hsub => Op::HalfSub {
+            unsigned: l.unsigned,
         },
         Sqxtn | Uqxtn | Sqxtun => Op::NarrowSat {
             in_unsigned: l.op == Uqxtn,

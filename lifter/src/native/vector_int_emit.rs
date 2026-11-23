@@ -67,6 +67,32 @@ impl Emitter<'_, '_> {
                 in_unsigned,
                 out_unsigned,
             } => self.saturating_narrow(a, plan.size, in_unsigned, out_unsigned),
+            Op::ShiftSat {
+                amount,
+                in_unsigned,
+                out_unsigned,
+            } => self.saturating_shift(a, amount, in_unsigned, out_unsigned),
+            Op::ShiftNarrowSat {
+                amount,
+                round,
+                in_unsigned,
+                out_unsigned,
+            } => {
+                // Rounding and saturation must see the whole source,
+                // unlike the wrapping RSHRN bias.
+                let shifted = self.shift_right(a, amount, in_unsigned, round);
+                self.saturating_narrow(shifted, plan.size, in_unsigned, out_unsigned)
+            }
+            Op::SaturateUnary { absolute } => {
+                let zero = self.integer_constant(ty, 0);
+                let neg = self.saturating_lanes(ty, zero, a, true, false);
+                if absolute {
+                    self.b.ins().smax(a, neg)
+                } else {
+                    neg
+                }
+            }
+            Op::HalfSub { unsigned } => self.half_subtract(a, b.unwrap(), unsigned),
             Op::WidenPair { unsigned } => {
                 let bits = if packed {
                     a
