@@ -5,10 +5,37 @@ use memory::{CpuSourceStamp, GuestAddr};
 use std::{
     collections::BTreeMap,
     sync::{
-        Arc,
+        Arc, Weak,
         atomic::{AtomicU64, Ordering},
     },
 };
+
+static CHOICES: AtomicU64 = AtomicU64::new(0);
+static LENT_CHOICES: AtomicU64 = AtomicU64::new(0);
+static DIRECTORY_RECHECKS: AtomicU64 = AtomicU64::new(0);
+static DIRECTORY_REJECTS: AtomicU64 = AtomicU64::new(0);
+
+pub(super) fn diagnostics() -> impl std::fmt::Display {
+    struct Counts([u64; 4]);
+    impl std::fmt::Display for Counts {
+        fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            let [choices, lent, rechecks, rejects] = self.0;
+            write!(
+                f,
+                " pointer_choices={choices} pointer_choice_lends={lent} pointer_directory_rechecks={rechecks} pointer_directory_rejects={rejects}"
+            )
+        }
+    }
+    Counts(
+        [
+            &CHOICES,
+            &LENT_CHOICES,
+            &DIRECTORY_RECHECKS,
+            &DIRECTORY_REJECTS,
+        ]
+        .map(|n| n.load(Ordering::Relaxed)),
+    )
+}
 
 type LiveBuffer = (std::sync::Weak<pool::Pool>, std::sync::Weak<()>, u64);
 struct Nomination {
@@ -73,9 +100,10 @@ impl PointerHistory {
 /// on the pool incarnation and CPU source stamps, not the buffer directory.
 pub(in crate::graphics) struct PointerWitness {
     pools: BTreeMap<u64, std::sync::Weak<pool::Pool>>,
-    selections: Arc<std::sync::atomic::AtomicBool>,
-    queries: BTreeMap<u64, Option<pool::BufferChoice>>,
-    registered: u64,
+    queries: BTreeMap<u64, (u64, Option<pool::BufferChoice>)>,
+    directory: Weak<()>,
+    original_generation: u64,
+    checked_generation: AtomicU64,
     absent_pools: Option<AbsentPools>,
     reads: Vec<CpuSourceStamp>,
     retry: bool,
@@ -89,7 +117,6 @@ struct AbsentPools {
 impl PointerWitness {
     pub fn current(&self, r: &ReadOwners, buffers: &BufferDirectory) -> bool {
         if self.retry
-            || !self.selections.load(Ordering::Acquire)
             || !self
                 .pools
                 .values()
@@ -97,16 +124,7 @@ impl PointerWitness {
         {
             return false;
         }
-        // A pending submission can predate construction of this recipe. A
-        // live current-directory token alone does not prove that older view.
-        // Later snapshots inherit the exact point watches without rescanning.
-        if buffers.generation() < self.registered
-            && !self.queries.iter().all(|(&ptr, choice)| {
-                r.pools
-                    .find(ptr, 1)
-                    .is_some_and(|pool| buffers.matches(pool, ptr, choice))
-            })
-        {
+        if !self.queries.is_empty() && !self.directory_current(r, buffers) {
             return false;
         }
         if let Some(absent) = &self.absent_pools
@@ -136,14 +154,41 @@ impl PointerWitness {
                     .unwrap_or(false)
         })
     }
+
+    fn directory_current(&self, r: &ReadOwners, buffers: &BufferDirectory) -> bool {
+        if self.directory.as_ptr() != Arc::as_ptr(buffers.history()) {
+            return false;
+        }
+        let generation = buffers.generation();
+        if self.original_generation == generation
+            || self.checked_generation.load(Ordering::Relaxed) == generation
+        {
+            return true;
+        }
+        // Both older and newer snapshots can differ at exactly the queried
+        // points. Never consult a live mutable directory during capture or
+        // promote a choice against anything but the consumer's admitted book.
+        DIRECTORY_RECHECKS.fetch_add(1, Ordering::Relaxed);
+        if !self.queries.iter().all(|(&ptr, (serial, choice))| {
+            r.pools
+                .find(ptr, 1)
+                .is_some_and(|pool| pool.serial == *serial && buffers.matches(pool, ptr, choice))
+        }) {
+            DIRECTORY_REJECTS.fetch_add(1, Ordering::Relaxed);
+            return false;
+        }
+        self.checked_generation.store(generation, Ordering::Relaxed);
+        true
+    }
 }
 impl ReadOwners {
-    pub(in crate::graphics) fn pointer_witness(&self) -> PointerWitness {
+    pub(in crate::graphics) fn pointer_witness(&self, buffers: &BufferDirectory) -> PointerWitness {
         PointerWitness {
             pools: BTreeMap::new(),
-            selections: Arc::new(std::sync::atomic::AtomicBool::new(true)),
             queries: BTreeMap::new(),
-            registered: 0,
+            directory: Arc::downgrade(buffers.history()),
+            original_generation: buffers.generation(),
+            checked_generation: AtomicU64::new(buffers.generation()),
             absent_pools: None,
             reads: Vec::new(),
             retry: false,
@@ -177,22 +222,17 @@ impl ReadOwners {
         buffers: &BufferDirectory,
         ptr: u64,
         witness: &mut PointerWitness,
-    ) -> Result<Option<(u64, u64)>, BootFault> {
-        let Some(pool) = self.pointer_pool(ptr, 1, witness) else {
-            return Ok(None);
-        };
-        let choice = buffers.choice(pool, ptr);
-        let current = self.pools.buffer_directory()?;
-        witness.registered = witness.registered.max(current.generation());
-        // Execution uses the admitted directory. Future recipe reuse may
-        // follow the live token only if that exact old choice still holds.
-        if current.generation() != buffers.generation() && !current.matches(pool, ptr, &choice) {
-            witness.selections.store(false, Ordering::Release);
+    ) -> Option<(u64, u64)> {
+        if let Some((_, choice)) = witness.queries.get(&ptr) {
+            LENT_CHOICES.fetch_add(1, Ordering::Relaxed);
+            return choice.as_ref().map(pool::BufferChoice::bounds);
         }
-        pool.buffer_queries.observe(ptr, &witness.selections);
+        let pool = self.pointer_pool(ptr, 1, witness)?;
+        CHOICES.fetch_add(1, Ordering::Relaxed);
+        let choice = buffers.choice(pool, ptr);
         let bounds = choice.as_ref().map(pool::BufferChoice::bounds);
-        witness.queries.entry(ptr).or_insert(choice);
-        Ok(bounds)
+        witness.queries.insert(ptr, (pool.serial, choice));
+        bounds
     }
     fn pointer_readable(&self, mem: &memory::AddressSpace, at: u64, len: u64) -> bool {
         let Some(end) = at.checked_add(len) else {

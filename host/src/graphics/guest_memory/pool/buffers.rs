@@ -23,6 +23,7 @@ pub(super) struct Buffer {
 pub(in crate::graphics) struct Directory {
     entries: Pages<Buffer, 0>,
     starts: Pages<Objects, 1>,
+    history: Arc<()>,
     generation: u64,
 }
 
@@ -40,6 +41,7 @@ impl Clone for Directory {
         Self {
             entries: self.entries.clone(),
             starts: self.starts.clone(),
+            history: self.history.clone(),
             generation: self.generation,
         }
     }
@@ -61,6 +63,10 @@ impl Choice {
 impl Directory {
     pub(in crate::graphics) fn generation(&self) -> u64 {
         self.generation
+    }
+
+    pub(in crate::graphics::guest_memory) fn history(&self) -> &Arc<()> {
+        &self.history
     }
 
     pub(in crate::graphics) fn len(&self) -> usize {
@@ -190,12 +196,10 @@ impl Shared {
         if !directory.entries.contains_key(&object) {
             return Ok(());
         }
-        if let Some(buffer) = Directory::write(directory)?.remove(object) {
+        if Directory::write(directory)?.remove(object).is_some() {
             if *TRACE_OWNERS {
                 eprintln!("nvn.buffer_owner retire object={object:x}");
             }
-            let base = buffer.pool.address + buffer.offset;
-            buffer.pool.change_buffers(base..base + buffer.size)?;
         }
         Ok(())
     }
@@ -211,7 +215,6 @@ impl Shared {
     ) -> Result<(), BootFault> {
         Self::remove_from(directory, object)?;
         let base = buffer.pool.address + buffer.offset;
-        buffer.pool.change_buffers(base..base + buffer.size)?;
         buffer
             .pool
             .largest_buffer
@@ -227,27 +230,20 @@ impl Shared {
     }
 }
 
-impl ReadPools {
-    pub(in crate::graphics::guest_memory) fn buffer_directory(
-        &self,
-    ) -> Result<std::sync::MutexGuard<'_, Arc<Directory>>, BootFault> {
-        self.buffers.lock()
-    }
-}
-
 impl Resources {
     pub(in crate::graphics) fn buffer_snapshot(&self) -> Result<Arc<Directory>, BootFault> {
         let directory = self.pools.buffers.lock()?.clone();
         platform::frame_trace::event(
             "nvn_buffer_directory_snapshot",
             format_args!(
-                "generation={} wrappers={} entry_pages={} address_pages={} directory_copies={}{}",
+                "generation={} wrappers={} entry_pages={} address_pages={} directory_copies={}{}{}",
                 directory.generation(),
                 directory.len(),
                 directory.entries.page_count(),
                 directory.starts.page_count(),
                 SNAPSHOT_COPIES.load(Ordering::Relaxed),
                 pages::diagnostics(),
+                super::super::pointers::diagnostics(),
             ),
         );
         Ok(directory)

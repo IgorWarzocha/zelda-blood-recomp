@@ -210,7 +210,6 @@ pub(super) fn event(kind: &str) -> bool {
             | "nvn_parallel_preparation_summary"
             | "nvn_list_mapping_revision"
             | "nvn_stage_mapping_revision"
-            | "nvn_pointer_witness"
             | "nvn_preparation_owner_wait"
             | "nvn_global_access_plan"
             | "nvn_global_window_loans"

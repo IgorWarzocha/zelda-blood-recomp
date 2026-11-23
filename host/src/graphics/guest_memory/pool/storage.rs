@@ -2,9 +2,6 @@ use super::*;
 use std::ops::Range;
 
 impl Pool {
-    pub(super) fn change_buffers(&self, range: Range<u64>) -> Result<(), BootFault> {
-        self.buffer_queries.invalidate(range)
-    }
     pub fn physical_range(&self) -> Option<Range<u64>> {
         let span = self.native.as_ref()?.slice(0, self.size).ok()?;
         let start = span.address();

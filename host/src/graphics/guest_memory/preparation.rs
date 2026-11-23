@@ -95,7 +95,7 @@ impl ReadResources {
     }
 
     pub fn pointer_witness(&self) -> Result<PointerWitness, BootFault> {
-        self.capture(|r| Ok(r.pointer_witness()))
+        self.capture(|r| Ok(r.pointer_witness(&self.buffers)))
     }
 
     pub fn pointer_current(&self, witness: &PointerWitness) -> bool {
@@ -117,7 +117,7 @@ impl ReadResources {
         ptr: u64,
         witness: &mut PointerWitness,
     ) -> Result<Option<(u64, u64)>, BootFault> {
-        self.capture(|r| r.buffer_owner(&self.buffers, ptr, witness))
+        self.capture(|r| Ok(r.buffer_owner(&self.buffers, ptr, witness)))
     }
 
     pub fn select_pointer(
@@ -157,7 +157,7 @@ impl ReadResources {
                 }
                 // Preserve original owner lookup and witness effects even for
                 // missing buffers. Window expansion happens after this visit.
-                let Some((base, size)) = r.buffer_owner(&self.buffers, pointer, witness)? else {
+                let Some((base, size)) = r.buffer_owner(&self.buffers, pointer, witness) else {
                     continue;
                 };
                 admitted.push(PointerRange {

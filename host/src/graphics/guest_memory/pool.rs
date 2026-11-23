@@ -2,7 +2,6 @@ mod buffers;
 mod call;
 mod event;
 mod objects;
-mod pointers;
 mod read;
 mod storage;
 use buffers::Buffer;
@@ -45,7 +44,6 @@ pub(super) struct Pool {
     native: Option<nvn::Pool>,
     directly_mapped: bool,
     live: AtomicBool,
-    pub(super) buffer_queries: pointers::Observers,
     largest_buffer: AtomicU64,
 }
 
@@ -277,7 +275,6 @@ impl Pools {
             native,
             directly_mapped,
             live: AtomicBool::new(true),
-            buffer_queries: Default::default(),
             largest_buffer: Default::default(),
         });
         self.serial = serial;
@@ -313,7 +310,6 @@ impl Pools {
         put64(&mut bytes, 8, reservation);
         put64(&mut bytes, 40, 0);
         call.write(object, &bytes)?;
-        pool.change_buffers(pool.address..pool.address + pool.size)?;
         pool.live.store(false, Ordering::Release);
         descriptors.retire(pool.serial)?;
         let aliases = self
