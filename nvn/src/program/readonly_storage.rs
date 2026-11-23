@@ -8,6 +8,10 @@ pub struct Candidate {
 }
 
 impl Candidate {
+    pub fn operation(&self) -> usize {
+        self.at
+    }
+
     pub fn range(&self) -> &PhysicalSlice {
         &self.bounds
     }

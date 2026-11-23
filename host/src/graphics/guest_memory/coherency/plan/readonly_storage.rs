@@ -26,6 +26,7 @@ pub(super) struct Substitution {
     pub pool: u64,
     pub range: Range<u64>,
     pub copied: u64,
+    pub resident_dirty: u64,
 }
 
 impl ReadonlyStorage {
@@ -121,7 +122,28 @@ impl Resources {
                 return Ok(None);
             }
         };
-        let (source_id, lifetime) = program.lifetime_key();
+        // Qualified CPU bytes at exactly the captured extent. Count what the
+        // original resident stamp path would seed now, not declared reach.
+        let mut resident_dirty = 0;
+        if platform::frame_trace::event_enabled("nvn_dma_buf_payload_accepted") {
+            self.coherence.sources.visit(
+                Some(pending.sources()),
+                pool.serial,
+                range.clone(),
+                |part, old| {
+                    let bytes = part.end - part.start;
+                    resident_dirty += match source.changes(part, old.map(Arc::as_ref)) {
+                        memory::CpuSourceChanges::Unchanged => 0,
+                        memory::CpuSourceChanges::Whole(_) => bytes,
+                        memory::CpuSourceChanges::Partial { ranges, .. } => {
+                            ranges.into_iter().map(|part| part.end - part.start).sum()
+                        }
+                    };
+                    Ok(())
+                },
+            )?;
+        }
+        let (_, lifetime) = program.lifetime_key();
         let cache = &mut self.coherence.storage.entries;
         let mut old = cache
             .iter()
@@ -181,12 +203,14 @@ impl Resources {
         if cache.len() >= 32 {
             cache.pop_front();
         }
+        let address = entry.slice.address();
         cache.push_back(entry);
+        let source_id = program.input_read_provenance().0;
         platform::frame_trace::event(
             "nvn_dma_buf_payload_capture",
             format_args!(
-                "source={source_id} variant={} pool={} bytes={} host_copied={copied}",
-                variant.lifetime_key().0,
+                "source={source_id} op={} pool={} importer_bda={address:#x} bytes={} host_copied={copied} resident_dirty={resident_dirty}",
+                nomination.operation(),
                 pool.serial,
                 original.size()
             ),
@@ -196,6 +220,7 @@ impl Resources {
             pool: pool.serial,
             range,
             copied: copied as u64,
+            resident_dirty,
         }))
     }
 }

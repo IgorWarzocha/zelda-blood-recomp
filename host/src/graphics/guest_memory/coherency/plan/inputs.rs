@@ -19,6 +19,7 @@ pub(in crate::graphics) struct IssueInputs {
     imported: u64,
     snapshot_bytes: u64,
     imported_draws: u64,
+    resident_dirty: u64,
     trace: input_trace::Accepted,
     protections: Vec<Protection>,
     preservation: PreservationCounts,
@@ -37,7 +38,7 @@ struct PreservationCounts {
 pub(in crate::graphics) struct OperationInput {
     original: nvn::Program,
     physical: Option<nvn::Program>,
-    imported: Option<(u64, u64)>,
+    imported: Option<(u64, u64, u64)>,
     pub(super) plan: Arc<Plan>,
     seed: Option<seed::Seed>,
     counts: Option<(u64, u64, usize, u64)>,
@@ -148,10 +149,11 @@ impl IssueInputs {
 
     pub(super) fn admit(&mut self, mut input: OperationInput, gpu_gated: bool) {
         self.admit_seed(&mut input);
-        if let Some((imported, copied)) = input.imported {
+        if let Some((imported, copied, dirty)) = input.imported {
             self.imported += imported;
             self.snapshot_bytes += copied;
             self.imported_draws += 1;
+            self.resident_dirty += dirty;
         }
         if let Some(trace) = input.trace.take() {
             self.trace.admit(trace, gpu_gated);
@@ -306,7 +308,11 @@ impl Resources {
             #[cfg(target_os = "linux")]
             {
                 if let Some(row) = replacement {
-                    imported = Some((row.range.end - row.range.start, row.copied));
+                    imported = Some((
+                        row.range.end - row.range.start,
+                        row.copied,
+                        row.resident_dirty,
+                    ));
                     physical = Some(row.program);
                 }
             }
@@ -365,6 +371,7 @@ impl Resources {
             imported,
             snapshot_bytes,
             imported_draws,
+            resident_dirty,
             trace,
             protections,
             preservation,
@@ -467,7 +474,7 @@ impl Resources {
             platform::frame_trace::event(
                 "nvn_dma_buf_payload_accepted",
                 format_args!(
-                    "batch={} draws={imported_draws} captured_bytes={imported} host_snapshot_bytes={snapshot_bytes}",
+                    "batch={} draws={imported_draws} captured_bytes={imported} host_snapshot_bytes={snapshot_bytes} resident_dirty_bytes={resident_dirty}",
                     receipt.value()
                 ),
             );

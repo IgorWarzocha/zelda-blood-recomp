@@ -180,7 +180,8 @@ fn bind(
     platform::frame_trace::event(
         "nvn_dma_buf_storage_import",
         format_args!(
-            "address={address:#x} bytes={len} allocation_bytes={bytes} fd_bits={:#x} compatible_bits={:#x} memory_type={memory_type} heap={} flags={:#x} dedicated={dedicated}",
+            "address={address:#x} bytes={len} allocation_bytes={bytes} live_credit_bytes={} fd_bits={:#x} compatible_bits={:#x} memory_type={memory_type} heap={} flags={:#x} dedicated={dedicated}",
+            COMMITTED.load(Relaxed),
             actual.memory_type_bits,
             compatible.memory_type_bits,
             ty.heap_index,
