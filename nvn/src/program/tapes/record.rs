@@ -17,14 +17,8 @@ use super::{
     plan::{Input, Kind},
 };
 use crate::{
-    Error,
-    commands::Op,
-    context::Context,
-    execute::DrawScope,
-    generated::{Run, storage::Storage},
-    hazards::Hazards,
-    samples::Recording,
-    timestamp::Engine,
+    Error, commands::Op, context::Context, execute::DrawScope, generated::storage::Storage,
+    hazards::Hazards, samples::Recording, timestamp::Engine,
 };
 use ash::vk::{self, AccessFlags2 as A, PipelineStageFlags2 as P};
 use std::{collections::HashMap, sync::Arc};
@@ -34,31 +28,9 @@ pub(super) fn record(
     input: &Input<'_>,
     timestamps: Batches,
     engine: Arc<Engine>,
-) -> Result<Option<Template>, Error> {
-    let mut runs = Vec::with_capacity(input.draws.len());
-    let mut arguments = Vec::new();
-    for (i, draw) in input.draws.iter().enumerate() {
-        let launch = input.launch(i);
-        input.pack(i, &mut arguments)?;
-        let Some(mut run) = Run::prepare(
-            ctx,
-            launch.generated_pipeline(),
-            launch.generated_shape().unwrap(),
-            &arguments,
-            1,
-            matches!(&input.kinds[draw.at], Kind::Draw { gate: None, .. }),
-            |_| false,
-        )?
-        else {
-            return Ok(None);
-        };
-        // A generic returned stream may still carry a previous island primary.
-        // Destroy it before embedding this scratch range in the new whole tape.
-        Arc::get_mut(&mut run).unwrap().take_native::<()>();
-        runs.push(run);
-    }
-    let explicit_draws = runs.iter().filter(|run| run.explicit_preprocess()).count() as u64;
-    let command = Command::new(ctx, explicit_draws != 0)?;
+    draws: super::draws::Draws,
+) -> Result<Template, Error> {
+    let command = Command::new(ctx, draws.actions.explicit_draws() != 0)?;
     let cmd = command.buffer;
     let predicate = Storage::new(ctx, (u64::from(input.predicates) * 4).max(16), None)?;
     let conditional = ash::ext::conditional_rendering::Device::new(&ctx.instance, &ctx.vk);
@@ -255,14 +227,7 @@ pub(super) fn record(
                         );
                     }
                 }
-                runs[draw_index].record(
-                    cmd,
-                    if gate.is_none() {
-                        command.preprocess
-                    } else {
-                        None
-                    },
-                );
+                draws.actions.record(draw_index, cmd, command.preprocess);
                 if gate.is_some() {
                     unsafe {
                         (conditional.fp().cmd_end_conditional_rendering_ext)(cmd);
@@ -429,7 +394,7 @@ pub(super) fn record(
         }
     }
     if let Some(preprocess) = command.preprocess {
-        // The only input is each Run's private host-published record/count.
+        // The only input is the tape's private host-published records/count.
         // No guest data or predicates are read by this companion.
         data::memory(
             ctx,
@@ -462,26 +427,25 @@ pub(super) fn record(
     tables.extend(outputs.tables);
     let bytes = 16384 * (1 + u64::from(command.preprocess.is_some()))
         + predicate.size
-        + runs.iter().map(|r| r.retained_bytes()).sum::<u64>()
+        + draws.actions.retained_bytes()
         + tables.iter().map(Table::bytes).sum::<u64>()
         + facts.samples.slots.len() as u64 * 64;
-    Ok(Some(Template {
+    Ok(Template {
         command,
-        explicit_draws,
         preprocessed: false,
         identity: Arc::new(Identity::capture(input)?),
         registry: Default::default(),
         facts,
         exact: None,
         timestamps,
-        runs,
+        actions: draws.actions,
         tables,
         _predicate: predicate,
         _engine: engine,
         hash: input.hash,
         bytes,
         last_use: 0,
-    }))
+    })
 }
 
 fn helper_before(ctx: &Context, cmd: vk::CommandBuffer, stages: P) {

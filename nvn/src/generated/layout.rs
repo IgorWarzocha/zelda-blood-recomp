@@ -35,6 +35,14 @@ pub(super) struct Slot {
     pub previous_count: u32,
     pub pipeline: Weak<crate::pipeline::Installed>,
 }
+
+#[derive(Clone, Copy)]
+pub(super) struct Execution {
+    pub indirect: [u64; 2],
+    pub scratch: [u64; 2],
+    pub count_address: u64,
+    pub capacity: u32,
+}
 impl Slot {
     pub fn bytes(&self) -> u64 {
         self.stream.size.saturating_mul(2)
@@ -168,18 +176,7 @@ impl Layout {
         let executable = pipeline
             .executable()?
             .ok_or(Error::Invalid("uninstalled generated pipeline"))?;
-        let pipeline_info = abi::PipelineInfo::new(executable);
-        let info = abi::RequirementsInfo {
-            s_type: abi::tag(2),
-            p_next: (&pipeline_info as *const abi::PipelineInfo).cast::<c_void>(),
-            execution_set: 0,
-            layout: self.handle,
-            max_sequences: capacity,
-            max_draw_count: 1,
-        };
-        let mut requirements = vk::MemoryRequirements2::default();
-        unsafe { (self.api.requirements)(ctx.vk.handle(), &info, &mut requirements) };
-        let required = requirements.memory_requirements;
+        let required = self.requirements(executable, capacity);
         let stream = Storage::new(
             ctx,
             RECORD_OFFSET as u64 + u64::from(capacity) * u64::from(self.shape.stride()),
@@ -201,6 +198,61 @@ impl Layout {
             previous_count: 0,
             pipeline: Arc::downgrade(&pipeline.0),
         })
+    }
+
+    pub(super) fn requirements(
+        &self,
+        executable: vk::Pipeline,
+        capacity: u32,
+    ) -> vk::MemoryRequirements {
+        let pipeline_info = abi::PipelineInfo::new(executable);
+        let info = abi::RequirementsInfo {
+            s_type: abi::tag(2),
+            p_next: (&pipeline_info as *const abi::PipelineInfo).cast::<c_void>(),
+            execution_set: 0,
+            layout: self.handle,
+            max_sequences: capacity,
+            max_draw_count: 1,
+        };
+        let mut requirements = vk::MemoryRequirements2::default();
+        unsafe { (self.api.requirements)(self.device.device().handle(), &info, &mut requirements) };
+        requirements.memory_requirements
+    }
+
+    pub(super) fn record_execution(
+        &self,
+        command: vk::CommandBuffer,
+        preprocess: Option<vk::CommandBuffer>,
+        executable: vk::Pipeline,
+        range: Execution,
+        count: u32,
+    ) {
+        assert_eq!(self.explicit, preprocess.is_some());
+        let pipeline_info = abi::PipelineInfo::new(executable);
+        let info = abi::CommandsInfo {
+            s_type: abi::tag(4),
+            p_next: (&pipeline_info as *const abi::PipelineInfo).cast(),
+            stages: self.shape.stages,
+            execution_set: 0,
+            layout: self.handle,
+            indirect_address: range.indirect[0],
+            indirect_size: range.indirect[1],
+            preprocess_address: range.scratch[0],
+            preprocess_size: range.scratch[1],
+            max_sequences: range.capacity,
+            sequence_count_address: range.count_address,
+            max_draw_count: 1,
+        };
+        // An explicit companion samples the matching execution state. Gated
+        // actions keep implicit preprocessing at their original conditional cut.
+        unsafe {
+            if let Some(preprocess) = preprocess {
+                (self.api.preprocess)(preprocess, &info, command);
+            }
+            (self.api.execute)(command, u32::from(self.explicit), &info);
+        }
+        self.stats.recorded.fetch_add(1, Relaxed);
+        self.stats.sequences.fetch_add(u64::from(count), Relaxed);
     }
     pub fn recycle(&self, slot: Slot) {
         let bytes = slot.bytes();

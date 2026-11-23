@@ -404,9 +404,8 @@ impl<'a> Input<'a> {
         }
     }
 
-    pub fn pack(&self, draw: usize, scratch: &mut Vec<u8>) -> Result<(), Error> {
-        scratch.clear();
-        self.launch(draw).append_generated(scratch)
+    pub fn pack(&self, draw: usize, row: &mut Vec<u8>) -> Result<(), Error> {
+        self.launch(draw).append_generated(row)
     }
 }
 

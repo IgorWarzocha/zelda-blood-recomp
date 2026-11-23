@@ -2,6 +2,7 @@
 mod command;
 mod compares;
 mod data;
+mod draws;
 mod exact;
 mod facts;
 mod identity;
@@ -15,7 +16,7 @@ use super::{
 use crate::{
     Error,
     context::Context,
-    generated::{Run, storage::Storage},
+    generated::{TapeActions, storage::Storage},
     timestamp::Engine,
 };
 use ash::vk::{self, Handle};
@@ -27,12 +28,11 @@ use std::{
 };
 
 const IDLE_BYTES: u64 = 256 * 1024 * 1024;
-pub(super) const WORK: usize = 46;
+pub(super) const WORK: usize = 50;
 
 struct Template {
     // Both primaries die before any resource whose physical address they embed.
     command: command::Command,
-    explicit_draws: u64,
     // True only after this original tape completed with these exact records.
     preprocessed: bool,
     identity: Arc<identity::Identity>,
@@ -40,7 +40,7 @@ struct Template {
     facts: facts::Facts,
     exact: Option<exact::Invocation>,
     timestamps: Batches,
-    runs: Vec<Arc<Run>>,
+    actions: TapeActions,
     tables: Vec<Table>,
     _predicate: Storage,
     _engine: Arc<Engine>,
@@ -174,11 +174,13 @@ impl Cache {
             Some(template) => template,
             None => {
                 let timestamps = Batches::new(streams.map(|stream| stream.source), Some(engine))?;
-                let Some(mut template) = record::record(ctx, &input, timestamps, engine.clone())?
-                else {
+                let Some(draws) = draws::Draws::new(ctx, &input)? else {
                     work[14] = 1;
                     return Ok(None);
                 };
+                work[46..].copy_from_slice(&draws.actions.recording_work());
+                work[4..6].copy_from_slice(&draws.publication);
+                let mut template = record::record(ctx, &input, timestamps, engine.clone(), draws)?;
                 template.registry = Arc::downgrade(self);
                 let mut idle = self
                     .0
@@ -195,18 +197,10 @@ impl Cache {
         };
         template.last_use = last_use;
         if reused {
-            let mut arguments = Vec::new();
-            for (i, run) in template.runs.iter_mut().enumerate() {
-                input.pack(i, &mut arguments)?;
-                let counts = Arc::get_mut(run)
-                    .ok_or(Error::Invalid("retired tape stream still shared"))?
-                    .update(&arguments, 1)?;
-                if run.explicit_preprocess() && counts[1] != 0 {
-                    template.preprocessed = false;
-                }
-                work[4] += counts[0];
-                work[5] += counts[1];
-            }
+            let (counts, explicit_changed) =
+                template.actions.publish(|i, row| input.pack(i, row))?;
+            template.preprocessed &= !explicit_changed;
+            work[4..6].copy_from_slice(&counts);
             for table in &mut template.tables {
                 let counts = table.update(&input.entries)?;
                 work[4] += counts[0];
@@ -215,11 +209,6 @@ impl Cache {
             work[17] = work[4];
             work[18] = work[5];
         } else {
-            for run in &template.runs {
-                let counts = run.publication();
-                work[4] += counts[0];
-                work[5] += counts[1];
-            }
             let table_bytes = template.tables.iter().map(Table::input_bytes).sum::<u64>();
             work[4] += table_bytes;
             work[5] += table_bytes;
@@ -273,12 +262,12 @@ impl Cache {
             .filter(|_| !template.preprocessed);
         work[40] = u64::from(preprocess.is_some());
         work[41] = if preprocess.is_some() {
-            template.explicit_draws
+            template.actions.explicit_draws()
         } else {
             0
         };
         work[42] = if preprocess.is_none() {
-            template.explicit_draws
+            template.actions.explicit_draws()
         } else {
             0
         };

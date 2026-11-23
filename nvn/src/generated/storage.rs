@@ -5,7 +5,7 @@ use crate::{
     context::Context,
 };
 use ash::vk;
-use std::sync::Arc;
+use std::{ops::Range, sync::Arc};
 
 /// Count bytes 0..4 belong to the CPU. Predicate bytes 4..8 belong to the
 /// ordered GPU copy. Records begin at 16 and never overwrite either word.
@@ -140,6 +140,44 @@ impl Storage {
             }
             previous[start..end].copy_from_slice(record);
             written += stride;
+        }
+        Ok(written)
+    }
+
+    /// The tape builder owns the exact disjoint argument ranges. No GPU
+    /// command writes those ranges; compare in host memory, not mapped VRAM.
+    pub(super) fn publish_rows(
+        &mut self,
+        previous: &mut Vec<u8>,
+        ranges: impl Iterator<Item = Range<usize>>,
+        mut pack: impl FnMut(usize, &mut Vec<u8>) -> Result<(), Error>,
+        mut changed: impl FnMut(usize),
+    ) -> Result<u64, Error> {
+        let first = previous.is_empty();
+        let mut next = Vec::new();
+        let mapped = self.memory.mapped()?;
+        previous.resize(self.size as usize, 0);
+        let mut written = 0;
+        for (index, range) in ranges.enumerate() {
+            next.clear();
+            pack(index, &mut next)?;
+            if next.len() != range.len() || range.end as u64 > self.size {
+                return Err(Error::Invalid("retained tape action stride"));
+            }
+            let old = &mut previous[range.clone()];
+            if !first && *old == next[..] {
+                continue;
+            }
+            unsafe {
+                std::ptr::copy_nonoverlapping(
+                    next.as_ptr(),
+                    mapped.as_ptr().add(range.start),
+                    next.len(),
+                );
+            }
+            old.copy_from_slice(&next);
+            written += next.len() as u64;
+            changed(index);
         }
         Ok(written)
     }

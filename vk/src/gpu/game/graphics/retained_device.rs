@@ -21,6 +21,7 @@ pub struct GeneratedCommandsCaps {
 pub struct GpuCaps {
     pub core: vk::PhysicalDeviceFeatures,
     pub limits: vk::PhysicalDeviceLimits,
+    pub max_buffer_allocation_bytes: u64,
     pub subgroup_size: u32,
     pub subgroup32_stages: vk::ShaderStageFlags,
     pub subgroup_stages: vk::ShaderStageFlags,
@@ -93,6 +94,7 @@ impl GameRenderer {
             caps: GpuCaps {
                 core: l.core_features,
                 limits: l.limits,
+                max_buffer_allocation_bytes: l.max_readback_size,
                 subgroup_size: l.native_subgroup_size,
                 subgroup32_stages: l.native_subgroup32_stages,
                 subgroup_stages: l.native_subgroup_stages,

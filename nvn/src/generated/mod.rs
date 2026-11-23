@@ -3,6 +3,7 @@ mod abi;
 mod layout;
 mod run;
 pub(crate) mod storage;
+mod tape;
 use crate::Error;
 use ash::vk;
 pub(crate) use run::Run;
@@ -13,6 +14,7 @@ use std::{
         atomic::{AtomicU64, Ordering::Relaxed},
     },
 };
+pub(crate) use tape::TapeActions;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Hash)]
 pub(crate) enum DrawKind {
