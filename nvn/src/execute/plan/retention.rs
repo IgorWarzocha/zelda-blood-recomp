@@ -8,7 +8,7 @@ use std::{
 
 const SHARDS: usize = 8;
 const HOST_LIMIT: usize = (64 << 20) / SHARDS;
-const HEAP_LIMIT: u64 = (256 << 20) / SHARDS;
+const HEAP_LIMIT: u64 = (256 << 20) / SHARDS as u64;
 const ENTRY_LIMIT: usize = 32768 / SHARDS;
 // A device-wide bound on distinct backing pinned by optional cache entries.
 // Shared images and raw allocations only count once, including across shards.
