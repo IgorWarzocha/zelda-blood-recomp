@@ -21,6 +21,7 @@ pub(crate) mod storage;
 mod stream;
 pub(crate) mod tapes;
 mod timestamps;
+pub(crate) mod vertex_issue;
 pub(crate) mod window_trace;
 pub(crate) mod world_trace;
 use crate::surface::Surface;

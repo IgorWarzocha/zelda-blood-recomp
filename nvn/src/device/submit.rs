@@ -239,6 +239,11 @@ impl Device {
         if let Some(trace) = &mut self.world_trace {
             trace.accepted(receipt.value, &samples.programs);
         }
+        if crate::program::vertex_issue::enabled()
+            && platform::frame_trace::event_enabled(crate::program::vertex_issue::EVENT)
+        {
+            crate::program::vertex_issue::accepted(receipt.value, &samples.programs);
+        }
         self.pending.extend(
             self.samples
                 .accept(samples)

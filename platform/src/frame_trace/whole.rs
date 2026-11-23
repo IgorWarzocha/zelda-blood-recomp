@@ -248,6 +248,7 @@ pub(super) fn event(kind: &str) -> bool {
             | "nvn_cpu_bulk_commit"
             | "nvn_queue_submit"
             | "nvn_command_chain_submit"
+            | "nvn_vertex_issue"
             | "nvn_issue_cut"
             | "nvn_issue_idle_wait"
             | "nvn_alias_image_replica"

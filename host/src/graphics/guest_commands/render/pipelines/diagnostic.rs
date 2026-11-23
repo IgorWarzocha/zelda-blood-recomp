@@ -8,6 +8,7 @@ impl Key {
             std::env::var("ZELDA_GPU_OPERATION_PROFILE_CAUSAL").as_deref() == Ok("1")
                 || std::env::var_os("ZELDA_NATIVE_PIPELINE_CAPTURE_RECIPES").is_some()
                 || std::env::var_os("ZELDA_RGP_PIPELINE_MAP").is_some()
+                || std::env::var("ZELDA_VERTEX_ISSUE").as_deref() == Ok("1")
         }) {
             return None;
         }
