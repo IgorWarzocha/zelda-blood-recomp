@@ -243,6 +243,7 @@ pub(super) fn event(kind: &str) -> bool {
             | "nvn_predicate_first_authority"
             | "nvn_predicate_preservation"
             | "nvn_issue_receipt"
+            | "nvn_graphics_wait_cut"
             | "nvn_event"
             | "nvn_event_device_signal"
             | "nvn_event_device_issue"

@@ -63,6 +63,10 @@ pub(super) struct Ordered {
 }
 
 impl Ordered {
+    pub(super) fn len(&self) -> usize {
+        self.programs.len() + self.pending.len()
+    }
+
     pub(super) fn start(
         &mut self,
         device: &Device,

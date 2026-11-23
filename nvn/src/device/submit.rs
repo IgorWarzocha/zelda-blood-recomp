@@ -1,50 +1,7 @@
 //! Accept retained programs and their deferred query reductions in queue order.
 use super::*;
-
-/// Keep earlier independent graphics groups before the first relevant wait.
-/// One driver call and one graphics completion still cover the full prefix.
-pub(super) fn queue(
-    ctx: &Context,
-    buffers: &[vk::CommandBufferSubmitInfo<'_>],
-    waits: &[(usize, vk::SemaphoreSubmitInfo<'_>)],
-    epoch_before_first_wait: bool,
-    epoch: bool,
-    signals: &[vk::SemaphoreSubmitInfo<'_>],
-    value: u64,
-) -> Result<(), vk::Result> {
-    let offset = |index| index + usize::from(epoch && (index != 0 || epoch_before_first_wait));
-    if waits.is_empty() || waits.len() == 1 && offset(waits[0].0) == 0 {
-        let wait = waits.first().map(|(_, wait)| wait);
-        let batch = [vk::SubmitInfo2::default()
-            .command_buffer_infos(buffers)
-            .wait_semaphore_infos(wait.map(std::slice::from_ref).unwrap_or_default())
-            .signal_semaphore_infos(signals)];
-        return unsafe { ctx.renderer.submit(&batch, vk::Fence::null(), value) };
-    }
-    let mut batches = Vec::with_capacity(waits.len() + 1);
-    let mut infos = Vec::with_capacity(waits.len());
-    infos.extend(waits.iter().map(|(_, info)| *info));
-    let start = offset(waits[0].0);
-    if start != 0 {
-        batches.push(vk::SubmitInfo2::default().command_buffer_infos(&buffers[..start]));
-    }
-    let mut i = 0;
-    while i < waits.len() {
-        let start = waits[i].0;
-        let end = i + waits[i..].partition_point(|(index, _)| *index == start);
-        let next = waits.get(end).map(|(index, _)| offset(*index));
-        let commands = &buffers[offset(start)..next.unwrap_or(buffers.len())];
-        let mut batch = vk::SubmitInfo2::default()
-            .command_buffer_infos(commands)
-            .wait_semaphore_infos(&infos[i..end]);
-        if next.is_none() {
-            batch = batch.signal_semaphore_infos(signals);
-        }
-        batches.push(batch);
-        i = end;
-    }
-    unsafe { ctx.renderer.submit(&batches, vk::Fence::null(), value) }
-}
+mod waits;
+use waits::{Waits, queue};
 
 impl Device {
     /// Accept one or more native programs in one driver call. No guest opcode dispatch.
@@ -59,7 +16,7 @@ impl Device {
         lists: &[Program],
         producer: Option<&Submission>,
     ) -> Result<Submission, Error> {
-        self.submit_after_releasing(lists, producer, &[])
+        self.submit_after_releasing(lists, producer, &[], &[])
     }
 
     /// Exact current raw destinations selected by an original CPU observer.
@@ -68,14 +25,13 @@ impl Device {
         &mut self,
         lists: &[Program],
         producer: Option<&Submission>,
+        interior: &[(usize, Submission)],
         raw: &[crate::PhysicalSlice],
     ) -> Result<Submission, Error> {
         if lists.is_empty() {
             return Err(Error::Invalid("empty submission"));
         }
-        let wait = producer
-            .map(|receipt| self.queue_wait_info(receipt))
-            .transpose()?;
+        let mut waits = Waits::new(self, lists.len(), producer, interior)?;
         self.timeline.check_alive()?;
         let mut shaders = false;
         let mut timestamps = false;
@@ -161,27 +117,21 @@ impl Device {
             (None, false)
         };
         let mut cuts = self.window_trace.prepare_cuts(self, lists);
+        waits.remap(|index| {
+            if index == 0 {
+                cuts.before(0)
+            } else {
+                cuts.before(index) + usize::from(init.is_some())
+            }
+        });
         let ordered = cuts.interleave(lists);
         let samples = self.samples.prepare(
             self,
             init.iter()
                 .chain(ordered.iter())
                 .chain(host_visibility.iter()),
+            waits.positions(),
         )?;
-        let mut buffers = Vec::with_capacity(samples.programs.len());
-        let mut seed_groups = Vec::new();
-        for (index, program) in samples.programs.iter().enumerate() {
-            let encoding = program.0.encoding()?;
-            if !encoding.seed_images.is_empty() {
-                seed_groups.push((index, buffers.len(), encoding.seed_images.as_slice()));
-            }
-            buffers.extend(
-                encoding
-                    .commands()
-                    .map(|command| vk::CommandBufferSubmitInfo::default().command_buffer(command)),
-            );
-        }
-        let program_commands = buffers.len();
         let probe = if self.probe.generation.is_some() {
             self.probe.begin(
                 &self.ctx,
@@ -191,6 +141,28 @@ impl Device {
         } else {
             None
         };
+        let probe_prefix = |index| if probe.is_some() { index } else { 0 };
+        let mut buffers = Vec::with_capacity(samples.programs.len());
+        let mut seed_groups = Vec::new();
+        {
+            let mut position = waits.positions();
+            for (index, program) in samples.programs.iter().enumerate() {
+                let before = buffers.len() + probe_prefix(index);
+                position(index, before);
+                let encoding = program.0.encoding()?;
+                if !encoding.seed_images.is_empty() {
+                    seed_groups.push((before, encoding.seed_images.as_slice()));
+                }
+                buffers.extend(
+                    encoding.commands().map(|command| {
+                        vk::CommandBufferSubmitInfo::default().command_buffer(command)
+                    }),
+                );
+            }
+            let end = samples.programs.len();
+            position(end, buffers.len() + probe_prefix(end));
+        }
+        let program_commands = buffers.len();
         if let Some(sample) = &probe {
             sample.interleave(&mut buffers);
         }
@@ -207,14 +179,13 @@ impl Device {
                 program.submission_diagnostics(&mut diagnostics);
             }
         }
-        let seed_acquire =
-            self.seed_acquires(seed_groups.into_iter().map(|(index, offset, images)| {
-                (offset + if probe.is_some() { index } else { 0 }, images)
-            }))?;
+        let seed_acquire = self.seed_acquires(seed_groups.into_iter())?;
+        let waits = waits.into_inner();
+        let wait_positions = waits.len();
         let mut receipt = match self.enqueue_seed_consumer(
             buffers,
             seed_acquire,
-            wait,
+            waits,
             shaders,
             timestamps,
             diagnostics,
@@ -241,6 +212,16 @@ impl Device {
             platform::frame_trace::event(
                 "nvn_wait_with_body",
                 format_args!("producer={} batch={}", producer.value(), receipt.value()),
+            );
+        }
+        if !interior.is_empty() {
+            platform::frame_trace::event(
+                "nvn_graphics_wait_cut",
+                format_args!(
+                    "batch={} original_edges={} accepted_positions={wait_positions}",
+                    receipt.value(),
+                    interior.len()
+                ),
             );
         }
         self.raw_observer_probe.accepted(receipt.value(), lists);

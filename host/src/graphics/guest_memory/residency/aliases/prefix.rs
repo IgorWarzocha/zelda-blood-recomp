@@ -55,6 +55,10 @@ impl Aliases {
 }
 
 impl AliasPrefix {
+    pub(in crate::graphics::guest_memory) fn changes_event(&self, address: u64) -> bool {
+        self.state.pending.words.changes_event(address)
+    }
+
     fn begin(&mut self, accepted: &mut Aliases) {
         if !self.initialized {
             self.state.pending.replicas = std::mem::take(&mut accepted.replicas);
@@ -326,6 +330,7 @@ impl AliasPrefix {
         device: &mut nvn::Device,
         programs: &'a [nvn::Program],
         workers: Option<&'a nvn::RecordingPool>,
+        waits: &[(usize, nvn::Submission)],
     ) -> Result<AliasBatch<'a>, BootFault> {
         if programs.len() != self.steps.len()
             || programs
@@ -339,7 +344,13 @@ impl AliasPrefix {
         let mut count = 0;
         let mut bytes = 0;
         let mut direct = 0;
+        let mut waits = waits.iter().peekable();
         for (index, step) in self.steps.iter().enumerate() {
+            while let Some((_, producer)) = waits.next_if(|(at, _)| *at == index) {
+                linked
+                    .wait_before(device, index, producer.clone())
+                    .map_err(fault)?;
+            }
             if step.bridges.is_empty() && !programs[index].needs_linking() {
                 continue;
             }
@@ -370,6 +381,16 @@ impl AliasPrefix {
                 .map_err(fault)?;
             step.selection
                 .emit_encoding(step.launches.len(), transfers.len(), reused);
+        }
+        for (index, producer) in waits {
+            if *index != programs.len() {
+                return Err(fault(
+                    "ordered event changed its original programme position",
+                ));
+            }
+            linked
+                .wait_before(device, *index, producer.clone())
+                .map_err(fault)?;
         }
         self.state.report(programs.len());
         Ok(AliasBatch {

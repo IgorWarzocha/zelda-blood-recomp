@@ -165,6 +165,12 @@ impl Trace {
 }
 
 impl Prefixes {
+    /// The wait belongs before diagnostics inserted for this input, not just
+    /// before its body. Earlier diagnostics remain in the earlier prefix.
+    pub(crate) fn before(&self, index: usize) -> usize {
+        index + self.cuts.partition_point(|cut| cut.index < index)
+    }
+
     pub(crate) fn interleave<'a>(&self, lists: &'a [Program]) -> Cow<'a, [Program]> {
         if self.cuts.is_empty() {
             return Cow::Borrowed(lists);

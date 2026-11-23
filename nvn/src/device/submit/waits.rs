@@ -1,0 +1,105 @@
+//! Preserve wait positions as linked Programs acquire physical auxiliaries.
+use super::{Context, Device, Error, Submission, vk};
+
+/// Keep earlier independent graphics groups before the first relevant wait.
+/// One driver call and one graphics completion still cover the full prefix.
+pub(super) fn queue(
+    ctx: &Context,
+    buffers: &[vk::CommandBufferSubmitInfo<'_>],
+    waits: &[(usize, vk::SemaphoreSubmitInfo<'_>)],
+    epoch_before_first_wait: bool,
+    epoch: bool,
+    signals: &[vk::SemaphoreSubmitInfo<'_>],
+    value: u64,
+) -> Result<(), vk::Result> {
+    let offset = |index| index + usize::from(epoch && (index != 0 || epoch_before_first_wait));
+    if waits.is_empty() || waits.len() == 1 && offset(waits[0].0) == 0 {
+        let wait = waits.first().map(|(_, wait)| wait);
+        let batch = [vk::SubmitInfo2::default()
+            .command_buffer_infos(buffers)
+            .wait_semaphore_infos(wait.map(std::slice::from_ref).unwrap_or_default())
+            .signal_semaphore_infos(signals)];
+        return unsafe { ctx.renderer.submit(&batch, vk::Fence::null(), value) };
+    }
+    let mut batches = Vec::with_capacity(waits.len() + 1);
+    let mut infos = Vec::with_capacity(waits.len());
+    infos.extend(waits.iter().map(|(_, info)| *info));
+    let start = offset(waits[0].0);
+    if start != 0 {
+        batches.push(vk::SubmitInfo2::default().command_buffer_infos(&buffers[..start]));
+    }
+    let mut i = 0;
+    while i < waits.len() {
+        let start = waits[i].0;
+        let end = i + waits[i..].partition_point(|(index, _)| *index == start);
+        let next = waits.get(end).map(|(index, _)| offset(*index));
+        let commands = &buffers[offset(start)..next.unwrap_or(buffers.len())];
+        let mut batch = vk::SubmitInfo2::default()
+            .command_buffer_infos(commands)
+            .wait_semaphore_infos(&infos[i..end]);
+        if next.is_none() {
+            batch = batch.signal_semaphore_infos(signals);
+        }
+        batches.push(batch);
+        i = end;
+    }
+    unsafe { ctx.renderer.submit(&batches, vk::Fence::null(), value) }
+}
+
+pub(in crate::device) type Wait = (usize, vk::SemaphoreSubmitInfo<'static>);
+
+pub(super) struct Waits(Vec<Wait>);
+
+impl Waits {
+    pub(super) fn new(
+        device: &Device,
+        count: usize,
+        leading: Option<&Submission>,
+        interior: &[(usize, Submission)],
+    ) -> Result<Self, Error> {
+        let mut waits: Vec<Wait> = Vec::new();
+        let mut previous = 0;
+        for (before, producer) in leading.into_iter().map(|producer| (0, producer)).chain(
+            interior
+                .iter()
+                .map(|(before, producer)| (*before, producer)),
+        ) {
+            if before < previous || before > count || producer.value() > device.submitted {
+                return Err(Error::Invalid("graphics wait position or producer"));
+            }
+            previous = before;
+            let wait = device.queue_wait_info(producer)?;
+            if let Some((at, prior)) = waits.last_mut() {
+                // Every later batch is already in an earlier wait's scope.
+                if prior.value >= wait.value {
+                    continue;
+                }
+                if *at == before {
+                    *prior = wait;
+                    continue;
+                }
+            }
+            waits.push((before, wait));
+        }
+        Ok(Self(waits))
+    }
+
+    pub(super) fn remap(&mut self, position: impl Fn(usize) -> usize) {
+        for (at, _) in &mut self.0 {
+            *at = position(*at);
+        }
+    }
+
+    pub(super) fn positions(&mut self) -> impl FnMut(usize, usize) + '_ {
+        let mut waits = self.0.iter_mut().peekable();
+        move |before, output| {
+            while let Some((at, _)) = waits.next_if(|(at, _)| *at == before) {
+                *at = output;
+            }
+        }
+    }
+
+    pub(super) fn into_inner(self) -> Vec<Wait> {
+        self.0
+    }
+}

@@ -281,7 +281,7 @@ impl Aliases {
             prefix.append(self, device, program, points, &mut images, &mut loan, None)?;
             loan.finish_operation();
         }
-        prefix.finish(self, device, programs, None)
+        prefix.finish(self, device, programs, None, &[])
     }
 }
 

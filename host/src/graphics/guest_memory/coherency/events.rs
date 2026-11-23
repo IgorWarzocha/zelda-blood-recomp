@@ -10,6 +10,13 @@ pub(in crate::graphics) enum EventValue {
 }
 
 impl Resources {
+    /// A cheap nomination, not permission to skip the live guard/alias check.
+    pub(in crate::graphics) fn event_producer_hint(&self, word: &EventWord) -> Option<u32> {
+        self.aliases
+            .event_producer(word.physical_address())
+            .map(|(value, _)| value)
+    }
+
     /// Cold, bounded diagnostics borrow current authority without publishing or
     /// sampling guarded bytes. A retained proof here is descriptive, not qualified.
     pub(in crate::graphics) fn event_wait_diagnostic(
