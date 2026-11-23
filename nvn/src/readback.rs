@@ -18,7 +18,6 @@ pub use pixels::{ImageSamples, PixelSummary};
 use crate::{
     Device, Error, PhysicalSlice, Program, Submission,
     allocation::{Buffer, Span},
-    commands::Op,
     context::Context,
 };
 use ash::vk;
@@ -43,26 +42,19 @@ pub(crate) fn host_visibility(ctx: &Context, cmd: vk::CommandBuffer, span: &Span
     }
 }
 
-pub(crate) fn raw_visibility(ctx: &Context, cmd: vk::CommandBuffer, spans: &[Span]) {
-    let release: Vec<_> = spans
-        .iter()
-        .map(|s| {
-            vk::BufferMemoryBarrier2::default()
-                .buffer(s.buffer.handle)
-                .offset(s.offset)
-                .size(s.len)
-                .src_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
-                .dst_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
-                .src_stage_mask(vk::PipelineStageFlags2::ALL_COMMANDS)
-                .src_access_mask(vk::AccessFlags2::MEMORY_WRITE)
-                .dst_stage_mask(vk::PipelineStageFlags2::HOST)
-                .dst_access_mask(vk::AccessFlags2::HOST_READ)
-        })
-        .collect();
+pub(crate) fn raw_visibility(ctx: &Context, cmd: vk::CommandBuffer) {
+    // The accepted RADV graphics backend folds both forms into identical
+    // stage and cache masks without inspecting buffer identities or offsets.
+    // Exact host-read permission stays with the observer's receipt.
+    let release = vk::MemoryBarrier2::default()
+        .src_stage_mask(vk::PipelineStageFlags2::ALL_COMMANDS)
+        .src_access_mask(vk::AccessFlags2::MEMORY_WRITE)
+        .dst_stage_mask(vk::PipelineStageFlags2::HOST)
+        .dst_access_mask(vk::AccessFlags2::HOST_READ);
     unsafe {
         ctx.vk.cmd_pipeline_barrier2(
             cmd,
-            &vk::DependencyInfo::default().buffer_memory_barriers(&release),
+            &vk::DependencyInfo::default().memory_barriers(std::slice::from_ref(&release)),
         )
     }
 }
@@ -189,15 +181,12 @@ impl Device {
         {
             return Err(Error::Invalid("invalid raw host release"));
         }
-        let release = self.compile(|r| {
-            r.ops.push(Op::HostRaw(
-                sources.iter().map(|s| s.span.clone()).collect(),
-            ));
-            Ok(())
-        })?;
+        let (release, recorded) = self.raw_host_release(sources.iter().map(|s| &s.span))?;
         let mut batch = Vec::with_capacity(prefix.len() + 1);
         batch.extend_from_slice(prefix);
         batch.push(release);
-        self.submit(&batch)
+        let receipt = self.submit(&batch)?;
+        crate::device::trace_raw_host_release(receipt.value(), sources.len(), recorded);
+        Ok(receipt)
     }
 }

@@ -21,8 +21,8 @@ impl Demand {
         }
     }
 
-    pub(super) fn destinations(&self, programs: &[Program]) -> Vec<Span> {
-        let mut spans: Vec<Span> = Vec::new();
+    pub(super) fn destinations<'a>(&self, programs: &'a [Program]) -> Vec<&'a Span> {
+        let mut spans: Vec<&Span> = Vec::new();
         if self.0.is_empty() {
             return spans;
         }
@@ -31,7 +31,7 @@ impl Demand {
                 && self.contains(span)
                 && !spans.iter().any(|prior| prior.overlaps(span))
             {
-                spans.push(span.clone());
+                spans.push(span);
             }
         }
         spans

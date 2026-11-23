@@ -168,7 +168,7 @@ pub(super) fn record_op<'a>(
         },
         Op::Barrier(_) => unreachable!("semantic dependency is scheduled"),
         Op::HostRead(s) => crate::readback::host_visibility(ctx, cmd, s.span()),
-        Op::HostRaw(spans) => crate::readback::raw_visibility(ctx, cmd, spans),
+        Op::HostRaw(_) => crate::readback::raw_visibility(ctx, cmd),
     }
     Ok(())
 }

@@ -12,6 +12,8 @@ use std::{
 mod aux_commands;
 mod host_timestamps;
 mod mapped_uploads;
+mod raw_host_release;
+pub(crate) use raw_host_release::trace as trace_raw_host_release;
 mod raw_observer_probe;
 mod submit;
 mod texture_lane;
@@ -33,6 +35,7 @@ pub struct Device {
     probe: crate::program::probe::Probe,
     raw_observer_probe: raw_observer_probe::Probe,
     host_timestamps: host_timestamps::Demand,
+    host_raw_program: Option<Program>,
     pub(crate) window_trace: window_trace::Trace,
     pub(crate) world_trace: Option<Box<crate::program::world_trace::Trace>>,
     pub(crate) postprocess_lineage: Option<crate::scene::PostprocessLineage>,
@@ -81,6 +84,7 @@ impl Device {
             probe: Default::default(),
             raw_observer_probe: Default::default(),
             host_timestamps: Default::default(),
+            host_raw_program: None,
             window_trace: Default::default(),
             world_trace: None,
             postprocess_lineage: None,

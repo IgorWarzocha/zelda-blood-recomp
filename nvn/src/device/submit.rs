@@ -133,7 +133,7 @@ impl Device {
                 Ok(())
             })?)
         };
-        let mut timestamp_spans = self.host_timestamps.destinations(lists);
+        let timestamp_spans = self.host_timestamps.destinations(lists);
         let released_timestamps = if timestamp_spans.is_empty() {
             None
         } else {
@@ -148,17 +148,17 @@ impl Device {
             if !slice.has_raw_host_mapping() || !Arc::ptr_eq(&slice.span.buffer.ctx, &self.ctx) {
                 return Err(Error::Invalid("invalid observed raw release"));
             }
-            timestamp_spans.push(slice.span.clone());
         }
-        let host_visibility = if timestamp_spans.is_empty() {
-            None
+        let release_ranges = timestamp_spans.len() + raw.len();
+        let (host_visibility, release_recorded) = if release_ranges != 0 {
+            let (program, recorded) = self.raw_host_release(
+                timestamp_spans
+                    .into_iter()
+                    .chain(raw.iter().map(|s| &s.span)),
+            )?;
+            (Some(program), recorded)
         } else {
-            Some(self.compile(move |recorder| {
-                recorder
-                    .ops
-                    .push(crate::commands::Op::HostRaw(timestamp_spans));
-                Ok(())
-            })?)
+            (None, false)
         };
         let mut cuts = self.window_trace.prepare_cuts(self, lists);
         let ordered = cuts.interleave(lists);
@@ -233,6 +233,9 @@ impl Device {
             }
         };
         receipt.released_timestamps = released_timestamps;
+        if release_ranges != 0 {
+            trace_raw_host_release(receipt.value(), release_ranges, release_recorded);
+        }
         if let Some(producer) = producer {
             platform::frame_trace::event(
                 "nvn_wait_with_body",

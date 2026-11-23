@@ -68,7 +68,9 @@ pub(crate) enum Op {
     InitializeImage(Surface),
     Barrier(crate::Barrier),
     HostRead(crate::readback::Release),
-    HostRaw(Vec<Span>),
+    /// Immutable execution scope. Byte ranges are optional lineage metadata;
+    /// the original observer and producer still own visibility and lifetime.
+    HostRaw(Box<[Span]>),
 }
 
 /// Owned across guest SDK calls. Physical operands retain mapping incarnations
