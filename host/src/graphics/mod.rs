@@ -102,12 +102,9 @@ impl State {
                     .map_err(fault)
             },
         )?;
-        guest
-            .shaders
-            .start_graphics_inventory(&guest.device, &root)?;
         preparation.finish(renderer).map_err(fault)?;
         eprintln!(
-            "nvn: pipeline preparation finished native=true compiler={}; known executable products ready, stage inventory continues in background",
+            "nvn: pipeline preparation finished native=true compiler={}; known executable products ready",
             shader::native::compiler_identity()
         );
         if let Some(scene) = scene {

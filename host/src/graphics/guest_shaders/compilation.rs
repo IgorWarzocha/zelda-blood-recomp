@@ -18,7 +18,6 @@ pub(super) struct Pending {
     flight: Arc<Flight>,
     product: OnceLock<Result<ProductLink, BootFault>>,
     installed: OnceLock<()>,
-    _priority: Option<startup_inventory::Demand>,
 }
 
 impl Pending {
@@ -113,20 +112,6 @@ impl Compilation {
         }
         let identity = source.identity();
         let stage = source.info().map_err(fault)?.stage;
-        let priority = if let Some(inventory) = &self.startup_inventory {
-            let key = (stage != n::Stage::Compute)
-                .then(|| n::GraphicsRequest::key(identity, &specialization));
-            let (priority, product) = inventory.demand(key)?;
-            if let Some(product) = product {
-                self.install_startup(product.source, product.spec, product.artifact);
-                if let Some(hit) = self.cached(source, &specialization)? {
-                    return Ok(Selection::Ready(hit));
-                }
-            }
-            Some(priority)
-        } else {
-            None
-        };
         let request =
             Arc::new(n::ExecutableRequest::new(source.clone(), specialization).map_err(fault)?);
         self.compiler.remember(source).map_err(fault)?;
@@ -139,7 +124,7 @@ impl Compilation {
             shader::compute_requests::record(root, identity, request.specialization())
                 .map_err(fault)?;
         }
-        let (flight, producer) = self.flights.claim(&request, true);
+        let (flight, producer) = self.flights.claim(&request);
         if let Some(producer) = producer {
             if self.workers.is_none() {
                 self.workers = Some(artifact_flights::Workers::start(&self.compiler)?);
@@ -154,7 +139,6 @@ impl Compilation {
             flight,
             product: OnceLock::new(),
             installed: OnceLock::new(),
-            _priority: priority,
         })))
     }
 }

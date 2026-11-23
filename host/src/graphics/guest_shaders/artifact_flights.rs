@@ -30,16 +30,10 @@ type Result = std::result::Result<Compiled, BootFault>;
 pub(super) struct Flights(Mutex<HashMap<Key, Weak<Flight>>>);
 
 impl Flights {
-    pub fn claim(
-        &self,
-        request: &n::ExecutableRequest,
-        required: bool,
-    ) -> (Arc<Flight>, Option<Producer>) {
+    pub fn claim(&self, request: &n::ExecutableRequest) -> (Arc<Flight>, Option<Producer>) {
         let mut flights = self.0.lock().unwrap();
         let key = request.identity();
-        if let Some(flight) = flights.get(&key).and_then(Weak::upgrade)
-            && flight.admit(required)
-        {
+        if let Some(flight) = flights.get(&key).and_then(Weak::upgrade) {
             return (flight, None);
         }
         // Only live demand or an admitted worker holds a strong flight. This
@@ -48,7 +42,6 @@ impl Flights {
             flights.retain(|_, flight| flight.strong_count() != 0);
         }
         let flight = Arc::new(Flight::default());
-        assert!(flight.admit(required));
         flights.insert(key, Arc::downgrade(&flight));
         (flight.clone(), Some(Producer(Some(flight))))
     }
@@ -57,27 +50,11 @@ impl Flights {
 #[derive(Default)]
 pub(super) struct Flight {
     result: OnceLock<Result>,
-    state: Mutex<State>,
+    waiters: Mutex<Vec<Waker>>,
     changed: Condvar,
 }
 
-#[derive(Default)]
-struct State {
-    waiters: Vec<Waker>,
-    required: bool,
-    declined: bool,
-}
-
 impl Flight {
-    fn admit(&self, required: bool) -> bool {
-        let mut state = self.state.lock().unwrap();
-        if state.declined {
-            return false;
-        }
-        state.required |= required;
-        true
-    }
-
     pub fn get(&self) -> Option<&Result> {
         self.result.get()
     }
@@ -86,12 +63,12 @@ impl Flight {
         if self.get().is_some() {
             return Poll::Ready(());
         }
-        let mut state = self.state.lock().unwrap();
+        let mut waiters = self.waiters.lock().unwrap();
         if self.get().is_some() {
             return Poll::Ready(());
         }
-        if !state.waiters.iter().any(|old| old.will_wake(cx.waker())) {
-            state.waiters.push(cx.waker().clone());
+        if !waiters.iter().any(|old| old.will_wake(cx.waker())) {
+            waiters.push(cx.waker().clone());
         }
         Poll::Pending
     }
@@ -100,20 +77,20 @@ impl Flight {
         if let Some(result) = self.get() {
             return result.clone();
         }
-        let mut state = self.state.lock().unwrap();
+        let mut waiters = self.waiters.lock().unwrap();
         loop {
             if let Some(result) = self.get() {
                 return result.clone();
             }
-            state = self.changed.wait(state).unwrap();
+            waiters = self.changed.wait(waiters).unwrap();
         }
     }
 
     fn publish(&self, result: Result) {
-        let mut state = self.state.lock().unwrap();
+        let mut waiters = self.waiters.lock().unwrap();
         assert!(self.result.set(result).is_ok(), "one compiler producer");
-        let wake = std::mem::take(&mut state.waiters);
-        drop(state);
+        let wake = std::mem::take(&mut *waiters);
+        drop(waiters);
         self.changed.notify_all();
         for waiter in wake {
             waiter.wake();
@@ -125,22 +102,6 @@ pub(super) struct Producer(Option<Arc<Flight>>);
 impl Producer {
     pub fn publish(mut self, result: Result) {
         self.0.take().unwrap().publish(result);
-    }
-
-    /// Losing optional CPU/memory admission isn't a compiler failure. A
-    /// live borrower acquired before this cut escalates the original flight;
-    /// after the cut it starts a fresh required flight, not a negative hit.
-    pub fn decline(self, error: BootFault) -> std::result::Result<(), Self> {
-        {
-            let mut state = self.0.as_ref().unwrap().state.lock().unwrap();
-            if state.required {
-                drop(state);
-                return Err(self);
-            }
-            state.declined = true;
-        }
-        self.publish(Err(error));
-        Ok(())
     }
 }
 impl Drop for Producer {

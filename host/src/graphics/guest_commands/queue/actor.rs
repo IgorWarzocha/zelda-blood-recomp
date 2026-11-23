@@ -44,14 +44,6 @@ impl PreparationActor {
         })
     }
 
-    pub(in crate::graphics) fn begin(&self) -> Result<(), BootFault> {
-        self.caches.borrow_mut().shaders.begin_preparation()
-    }
-
-    pub(in crate::graphics) fn end(&self) {
-        self.caches.borrow_mut().shaders.end_preparation();
-    }
-
     pub(in crate::graphics) fn observe_arrivals(&self) {
         if let Some(arrival) = &self.priority_arrival {
             self.seen_arrival.set(arrival.load(Ordering::Acquire));

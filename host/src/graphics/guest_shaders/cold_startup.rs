@@ -38,38 +38,10 @@ pub(super) fn product(
     source: &n::Source,
     spec: &n::Specialization,
     cancel: &AtomicBool,
-    wait_for_memory: bool,
 ) -> Result<(bool, Arc<n::Artifact>), BootFault> {
-    isolated(
-        compiler,
-        root,
-        request,
-        caps,
-        source,
-        cancel,
-        wait_for_memory,
-        |compiler| compiler.load_prepared(source, spec).map_err(fault),
-    )
-    .map_err(Failure::into_fault)
-}
-
-pub(super) enum Failure {
-    Declined(BootFault),
-    Fault(BootFault),
-}
-
-impl From<BootFault> for Failure {
-    fn from(error: BootFault) -> Self {
-        Self::Fault(error)
-    }
-}
-
-impl Failure {
-    fn into_fault(self) -> BootFault {
-        match self {
-            Self::Declined(error) | Self::Fault(error) => error,
-        }
-    }
+    isolated(compiler, root, request, caps, source, cancel, |compiler| {
+        compiler.load_prepared(source, spec).map_err(fault)
+    })
 }
 
 pub(super) fn requested_product(
@@ -79,8 +51,7 @@ pub(super) fn requested_product(
     caps: ShaderCaps,
     demand: &n::ExecutableRequest,
     cancel: &AtomicBool,
-    wait_for_memory: bool,
-) -> Result<(bool, artifact_flights::Compiled), Failure> {
+) -> Result<(bool, artifact_flights::Compiled), BootFault> {
     isolated(
         compiler,
         root,
@@ -88,7 +59,6 @@ pub(super) fn requested_product(
         caps,
         demand.source(),
         cancel,
-        wait_for_memory,
         |compiler| {
             compiler
                 .load_executable(demand)
@@ -109,14 +79,10 @@ fn isolated<T>(
     caps: ShaderCaps,
     source: &n::Source,
     cancel: &AtomicBool,
-    wait_for_memory: bool,
     load: impl Fn(&mut n::Compiler) -> Result<Option<T>, BootFault>,
-) -> Result<(bool, T), Failure> {
-    match load(compiler) {
-        Ok(Some(hit)) => return Ok((true, hit)),
-        Ok(None) => {}
-        Err(error) if !wait_for_memory => return Err(Failure::Declined(error)),
-        Err(error) => return Err(error.into()),
+) -> Result<(bool, T), BootFault> {
+    if let Some(hit) = load(compiler)? {
+        return Ok((true, hit));
     }
     let code_bytes = source.code().len();
     let initial = CompilationPermit::cold_initial_estimate(code_bytes);
@@ -128,22 +94,12 @@ fn isolated<T>(
     let executable = std::env::current_exe().map_err(fault)?;
     let mut previous_budget = 0;
     for (attempt, requested) in [initial, retry].into_iter().enumerate() {
-        // A background request may acquire an exact live consumer while
-        // running. It cannot wait for that consumer's retained work to retire.
         let permit = if attempt != 0 {
-            IsolatedAdmissionRequest::retry(requested).acquire(wait_for_memory, cancel)
-        } else if wait_for_memory {
-            CompilationPermit::acquire_isolated(requested, false, cancel)
+            IsolatedAdmissionRequest::retry(requested).acquire(true, cancel)
         } else {
-            CompilationPermit::try_acquire_isolated(requested, cancel)
+            CompilationPermit::acquire_isolated(requested, false, cancel)
         }
-        .map_err(|error| {
-            if !wait_for_memory && error.kind() == std::io::ErrorKind::WouldBlock {
-                Failure::Declined(fault(error))
-            } else {
-                Failure::Fault(fault(error))
-            }
-        })?;
+        .map_err(fault)?;
         let budget = permit.bytes();
         let mode = if attempt == 0 {
             0
@@ -187,7 +143,7 @@ fn isolated<T>(
             return Ok((false, artifact));
         }
         if status.code() != Some(i32::from(NEEDS_MEMORY)) {
-            return Err(fault(format!("startup shader compiler exited {status}")).into());
+            return Err(fault(format!("startup shader compiler exited {status}")));
         }
         if attempt == 0 {
             eprintln!(
@@ -195,7 +151,9 @@ fn isolated<T>(
             );
         }
     }
-    Err(fault("startup shader exhausted bounded compiler allocation retry").into())
+    Err(fault(
+        "startup shader exhausted bounded compiler allocation retry",
+    ))
 }
 
 struct Owned(Option<Child>);

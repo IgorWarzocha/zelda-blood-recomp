@@ -109,7 +109,6 @@ pub(super) fn drive(
     let mut queues = BTreeMap::<u32, Queue<'_>>::new();
     let mut failed = HashSet::new();
     let mut stopping = false;
-    let mut demand = false;
     loop {
         let observed = wake.snapshot();
         // This snapshot precedes the inbox drain: an admission arriving after
@@ -139,17 +138,8 @@ pub(super) fn drive(
                 Err(mpsc::TryRecvError::Empty) => break,
             }
         }
-        if queues.is_empty() {
-            if demand {
-                actor.end();
-                demand = false;
-            }
-            if stopping {
-                return Ok(());
-            }
-        } else if !demand {
-            actor.begin()?;
-            demand = true;
+        if queues.is_empty() && stopping {
+            return Ok(());
         }
 
         let mut advanced = false;

@@ -146,13 +146,6 @@ impl Compiler {
         }
     }
 
-    /// Long-lived inventory preparation reuses canonical checked products
-    /// under the ordinary compiler byte budget. Retention does not turn its
-    /// candidate requests into live observations or executable admission.
-    pub fn retain_prepared_products(&mut self) {
-        self.artifacts.retain_prepared_products();
-    }
-
     pub fn merge_prepared(&mut self, worker: Self) -> Result<(), CompileFailure> {
         if self.directory != worker.directory {
             return Err(CompileFailure::SourcePersistence(

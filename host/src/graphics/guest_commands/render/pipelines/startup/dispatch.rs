@@ -277,7 +277,7 @@ impl<'a> Dispatcher<'a> {
         match reply {
             Reply::Stage(key, product) => {
                 let result = match product {
-                    Ok(p) => Ok(shaders.publish_graphics_startup(key, p)),
+                    Ok(p) => Ok(shaders.publish_graphics_startup(p)),
                     Err(error) => Err(error.to_string()),
                 };
                 let stage = self.stages.get_mut(&key).expect("known dependency");

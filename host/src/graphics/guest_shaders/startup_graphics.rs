@@ -1,12 +1,7 @@
 //! Graphics stages can be observed even when no whole executable recipe exists.
-use super::{
-    cold_startup,
-    startup::{RETAINED_GRAPHICS, ShaderCaps},
-    *,
-};
+use super::{cold_startup, startup::ShaderCaps, *};
 mod sources;
 
-use nvn::Device;
 use std::{path::PathBuf, sync::atomic::AtomicBool};
 
 pub(in crate::graphics) struct GraphicsStartupProduct {
@@ -27,7 +22,6 @@ pub(in crate::graphics) struct GraphicsStartupWorker {
     sources: sources::Sources,
     root: Arc<PathBuf>,
     caps: ShaderCaps,
-    background: bool,
     flights: Arc<artifact_flights::Flights>,
 }
 
@@ -38,17 +32,8 @@ impl GraphicsStartupWorker {
             sources: sources::Sources::new(Arc::clone(&self.root)),
             root: Arc::clone(&self.root),
             caps: self.caps,
-            background: self.background,
             flights: self.flights.clone(),
         }
-    }
-
-    fn background(mut self) -> Self {
-        self.background = true;
-        // Many exact material requests share one canonical executable. Keep
-        // the checked product under the compiler's existing bounded policy.
-        self.compiler.retain_prepared_products();
-        self
     }
 
     pub(in crate::graphics) fn prepare(
@@ -71,7 +56,7 @@ impl GraphicsStartupWorker {
             return Ok(None);
         }
         let demand = n::ExecutableRequest::new(Arc::new(source), spec).map_err(fault)?;
-        let (flight, producer) = self.flights.claim(&demand, !self.background);
+        let (flight, producer) = self.flights.claim(&demand);
         let (hit, artifact) = if let Some(producer) = producer {
             let product = cold_startup::requested_product(
                 &mut self.compiler,
@@ -80,7 +65,6 @@ impl GraphicsStartupWorker {
                 self.caps,
                 &demand,
                 cancel,
-                !self.background,
             );
             match product {
                 Ok((hit, built)) => {
@@ -88,27 +72,9 @@ impl GraphicsStartupWorker {
                     producer.publish(Ok(built));
                     (hit, artifact)
                 }
-                Err(cold_startup::Failure::Fault(error)) => {
+                Err(error) => {
                     producer.publish(Err(error.clone()));
                     return Err(error);
-                }
-                Err(cold_startup::Failure::Declined(error)) => {
-                    let Err(producer) = producer.decline(error.clone()) else {
-                        return Err(error);
-                    };
-                    // Optional admission couldn't run under the live owner's
-                    // memory horizon. Keep its exact flight and use the normal
-                    // required compiler path, without starting another job.
-                    eprintln!(
-                        "native shader exact demand escalated after optional decline: {error}"
-                    );
-                    let result = artifact_flights::compile(&mut self.compiler, &demand);
-                    let artifact = result
-                        .as_ref()
-                        .map(|compiled| compiled.artifact.clone())
-                        .map_err(Clone::clone);
-                    producer.publish(result);
-                    (false, artifact?)
                 }
             }
         } else {
@@ -135,7 +101,6 @@ impl State {
             sources: sources::Sources::new(Arc::clone(&root)),
             root,
             caps: caps.into(),
-            background: false,
             flights: self.compilation.flights.clone(),
         }
     }
@@ -143,10 +108,8 @@ impl State {
     /// Only products already qualified for this device reach publication.
     pub(in crate::graphics) fn publish_graphics_startup(
         &mut self,
-        request: [u8; 32],
         result: Option<GraphicsStartupProduct>,
     ) -> Option<(Arc<n::Artifact>, nvn::DescriptorLayout)> {
-        self.compilation.startup_graphics_checked.insert(request);
         let prepared = result?;
         let layout = stage_layout(prepared.artifact.stage, &prepared.spec);
         self.compilation.install_startup(
@@ -155,36 +118,5 @@ impl State {
             Arc::clone(&prepared.artifact),
         );
         Some((prepared.artifact, layout))
-    }
-
-    pub(in crate::graphics) fn start_graphics_inventory(
-        &mut self,
-        device: &Device,
-        root: &Path,
-    ) -> Result<(), BootFault> {
-        let keys = n::GraphicsRequest::inventory(root).map_err(fault)?;
-        let observed = keys.len();
-        let checked = std::mem::take(&mut self.compilation.startup_graphics_checked);
-        let keys: Vec<_> = keys
-            .into_iter()
-            .filter(|key| !checked.contains(key))
-            .collect();
-        let pending = keys.len();
-        if pending != 0 {
-            let worker = self.fork_graphics_startup(root, device.caps()).background();
-            let capacity =
-                RETAINED_GRAPHICS.saturating_sub(self.compilation.startup_graphics.len());
-            self.compilation.startup_inventory = Some(startup_inventory::Inventory::start(
-                keys,
-                worker,
-                device.caps().clone(),
-                capacity,
-            )?);
-        }
-        eprintln!(
-            "native.startup graphics stages background observed={observed} evaluated_by_recipes={} pending={pending}; exact live demand takes priority",
-            observed - pending,
-        );
-        Ok(())
     }
 }

@@ -17,7 +17,6 @@ mod scene;
 mod stages;
 mod startup;
 mod startup_graphics;
-mod startup_inventory;
 mod startup_work;
 
 use super::native_backend::{Call, GuestDevice};
@@ -45,7 +44,6 @@ pub(super) use startup_work::startup_workers;
 pub(crate) struct State {
     programs: HashMap<u64, Arc<Program>>,
     compilation: Compilation,
-    preparation_priority: Option<startup_inventory::Demand>,
     recipes: stages::Cache,
     stable: resident::StableCache,
     mesh_pairs: HashMap<([u8; 32], [u8; 32]), Arc<n::Source>>,
@@ -57,8 +55,6 @@ struct Compilation {
     products: HashMap<[u8; 32], Vec<Product>>,
     startup_compute: Vec<Arc<n::Artifact>>,
     startup_graphics: std::collections::VecDeque<Arc<n::Artifact>>,
-    startup_graphics_checked: std::collections::HashSet<[u8; 32]>,
-    startup_inventory: Option<startup_inventory::Inventory>,
     flights: Arc<artifact_flights::Flights>,
     workers: Option<artifact_flights::Workers>,
     material_link_hits: u64,
@@ -128,23 +124,6 @@ impl State {
         let preparation = std::mem::take(self);
         self.programs = programs;
         preparation
-    }
-
-    pub(in crate::graphics) fn begin_preparation(&mut self) -> Result<(), BootFault> {
-        if self.preparation_priority.is_some() {
-            return Err(fault("overlapping preparation actor demand"));
-        }
-        self.preparation_priority = self
-            .compilation
-            .startup_inventory
-            .as_ref()
-            .map(|inventory| inventory.demand(None).map(|(priority, _)| priority))
-            .transpose()?;
-        Ok(())
-    }
-
-    pub(in crate::graphics) fn end_preparation(&mut self) {
-        drop(self.preparation_priority.take());
     }
 
     pub(crate) fn set_directory(&mut self, directory: &Path) {
