@@ -40,7 +40,7 @@ impl Resources {
         if self.has_pending_image_import(program) {
             return Err("guarded-image-import");
         }
-        let (mut input, capture_loan) = self
+        let (mut input, mut capture_loan) = self
             .capture_issue_input(device, space, program, &preparation.inputs)
             .map_err(|_| "cpu-input-capture")?;
         let plan = &input.plan;
@@ -67,17 +67,18 @@ impl Resources {
         // Current CPU holes are independently valid byte uploads. Their copies
         // precede this exact selection and can survive a cold-body fallback.
         // No body writer/guard authority is admitted by this seed-only step.
-        self.project_issue_input(device, preparation, &mut input, capture_loan)
+        self.append_issue_seed(device, preparation, &mut input)
             .map_err(|_| "cpu-input-seed")?;
-        let mut words = input.word_loan(space);
-        let chosen = preparation.aliases.as_mut().unwrap().select_ready(
-            &self.aliases,
-            program,
-            input.aliases(),
-            &mut LinkImages::new(&self.images, &self.pools),
-            &mut words,
-        );
-        input.retain_words(words);
+        let chosen = preparation
+            .aliases
+            .get_or_insert_with(|| self.aliases.prefix())
+            .select_ready(
+                &self.aliases,
+                program,
+                input.aliases(),
+                &mut LinkImages::new(&self.images, &self.pools),
+                &mut capture_loan,
+            );
         let chosen = chosen.map_err(|_| "selected-material")??;
         let draw = program.predicate_draw_selected(device, chosen.launches())?;
         Ok((draw, GateInputs { input, chosen }))
@@ -96,37 +97,25 @@ impl Resources {
         // The comparison is real native work immediately before this one
         // original conditional body. Selected launch and input owners are moved,
         // not re-derived after that comparison changes the physical sequence.
-        let (mut comparison, capture_loan) =
+        let (comparison, capture_loan) =
             self.capture_issue_input(device, space, &programs[0], &preparation.inputs)?;
-        self.project_issue_input(device, preparation, &mut comparison, capture_loan)?;
-        self.append_issue_input(device, space, preparation, &programs[0], comparison, None)?;
         self.append_issue_input(
             device,
-            space,
+            capture_loan,
+            preparation,
+            &programs[0],
+            comparison,
+            None,
+        )?;
+        self.append_issue_input(
+            device,
+            WordLoan::new(Some(space), None),
             preparation,
             &programs[1],
             inputs.input,
             Some(inputs.chosen),
         )?;
         preparation.prepared += 2;
-        Ok(())
-    }
-
-    pub(super) fn project_issue_input(
-        &mut self,
-        device: &nvn::Device,
-        preparation: &mut IssuePreparation,
-        input: &mut OperationInput,
-        mut loan: WordLoan<'_>,
-    ) -> Result<(), BootFault> {
-        self.append_issue_seed(device, preparation, input)?;
-        let aliases = preparation
-            .aliases
-            .get_or_insert_with(|| self.aliases.prefix());
-        aliases.project_input(&self.aliases, input.aliases(), &mut loan);
-        // Move the immutable fragments out; never keep SharedSpace through
-        // selected view realization, native binding or submission.
-        input.retain_words(loan);
         Ok(())
     }
 
@@ -150,7 +139,7 @@ impl Resources {
     pub(super) fn append_issue_input(
         &mut self,
         device: &mut nvn::Device,
-        space: &SharedSpace,
+        mut loan: WordLoan<'_>,
         preparation: &mut IssuePreparation,
         program: &nvn::Program,
         mut input: OperationInput,
@@ -165,17 +154,15 @@ impl Resources {
             .get_or_insert_with(|| self.aliases.prefix());
         let _trace =
             platform::frame_trace::Span::begin("nvn_issue_aliases", format_args!("programs=1"));
-        let mut words = input.word_loan(space);
         aliases.append(
             &mut self.aliases,
             device,
             program,
             input.aliases(),
             &mut LinkImages::new(&self.images, &self.pools),
-            &mut words,
+            &mut loan,
             chosen,
         )?;
-        input.retain_words(words);
         preparation.inputs.admit(input);
         preparation.programs.push(program.clone());
         Ok(())

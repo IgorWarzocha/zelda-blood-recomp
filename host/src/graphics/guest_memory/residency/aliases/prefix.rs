@@ -106,20 +106,6 @@ impl AliasPrefix {
         })
     }
 
-    /// Project this operation once under its original capture loan. The seed
-    /// already has its final Source identity in this same ordered cut.
-    pub(in crate::graphics::guest_memory) fn project_input(
-        &mut self,
-        accepted: &Aliases,
-        points: &[AliasPoint],
-        loan: &mut WordLoan<'_>,
-    ) {
-        let cut = Cut::new(accepted, std::mem::take(&mut self.state));
-        cut.project_words(points.iter(), loan, self.audit.is_some());
-        loan.finish_operation();
-        self.state = cut.detach();
-    }
-
     /// Optional selection is read-only with respect to the ordered body effects.
     /// A writer anywhere in this original body denies a pre-body selector proof.
     /// A missing selection may only borrow an existing complete product.
@@ -131,51 +117,56 @@ impl AliasPrefix {
         images: &mut LinkImages<'_>,
         loan: &mut WordLoan<'_>,
     ) -> Result<Result<Choices, &'static str>, BootFault> {
+        let mut chosen = Choices {
+            source: program.lifetime_key().0,
+            points: Vec::with_capacity(points.len()),
+            launches: Vec::new(),
+            selection: Stats::default(),
+        };
+        let raw: Vec<_> = program
+            .access_points()
+            .iter()
+            .flat_map(|point| point.physical.guest_physical())
+            .collect();
         let cut = Cut::new(accepted, std::mem::take(&mut self.state));
-        let result: Result<Result<Choices, &'static str>, BootFault> = (|| {
-            let raw: Vec<_> = program
-                .access_points()
-                .iter()
-                .flat_map(|point| point.physical.guest_physical())
-                .collect();
-            let mut chosen = Choices {
-                source: program.lifetime_key().0,
-                points: Vec::with_capacity(points.len()),
-                launches: Vec::new(),
-                selection: Stats::default(),
-            };
-            for point in points {
-                let slots = cut.select_blocked(
+        // The gate has not executed the body and denies every selector
+        // overlap with its possible writers. Consume the actual choices
+        // directly under the original loan, no predictive selector replay.
+        let slots: Vec<_> = points
+            .iter()
+            .map(|point| {
+                cut.select_blocked(
                     point,
                     &raw,
                     loan,
                     &mut chosen.selection,
                     self.audit.is_some(),
                     |at| points.iter().any(|other| other.writable_word(&[], at)),
-                );
-                loan.finish_operation();
-                let mut prepared = if let Some(slots) = slots {
-                    match point.link_ready(slots, images, &mut chosen.selection)? {
-                        Ok(prepared) => Some(prepared),
-                        Err(reason) => return Ok(Err(reason)),
-                    }
-                } else {
-                    None
-                };
-                if let Some(prepared) = &mut prepared
-                    && !prepared.bindings.is_empty()
-                {
-                    chosen.launches.push(nvn::LaunchMaterials {
-                        at: point.index,
-                        bindings: std::mem::take(&mut prepared.bindings),
-                    });
-                }
-                chosen.points.push(prepared);
-            }
-            Ok(Ok(chosen))
-        })();
+                )
+            })
+            .collect();
+        loan.finish_operation();
         self.state = cut.detach();
-        result
+        for (point, slots) in points.iter().zip(slots) {
+            let mut prepared = if let Some(slots) = slots {
+                match point.link_ready(slots, images, &mut chosen.selection)? {
+                    Ok(prepared) => Some(prepared),
+                    Err(reason) => return Ok(Err(reason)),
+                }
+            } else {
+                None
+            };
+            if let Some(prepared) = &mut prepared
+                && !prepared.bindings.is_empty()
+            {
+                chosen.launches.push(nvn::LaunchMaterials {
+                    at: point.index,
+                    bindings: std::mem::take(&mut prepared.bindings),
+                });
+            }
+            chosen.points.push(prepared);
+        }
+        Ok(Ok(chosen))
     }
 
     pub(in crate::graphics::guest_memory) fn append(
@@ -209,7 +200,13 @@ impl AliasPrefix {
             };
             let mut bridges = Vec::new();
             let mut raw = Vec::new();
-            cut.project_words(points.iter(), loan, self.audit.is_some());
+            // Earlier points can change the producer for a later consumer.
+            // Preserve that path's fragment projection and fresh selection.
+            // A sole point consumes the capture loan directly; a gated
+            // body already owns its exact selected products.
+            if prepared.is_none() && points.len() > 1 {
+                cut.project_words(points.iter(), loan, self.audit.is_some());
+            }
             for point in points {
                 raw.clear();
                 raw.extend(
@@ -280,6 +277,7 @@ impl AliasPrefix {
                 }
                 copies.append(point.index, &mut bridges)?;
             }
+            loan.finish_operation();
             if self.audit.is_some() {
                 selection.report(self.steps.len());
             }

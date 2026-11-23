@@ -10,7 +10,7 @@
 
 - Ready interval owns incremental alias/word cut. Extend once per original programme. Retain selected products, transfer masks and source owners through link. No prefix or selector replay.
 - Optional GPU gate → selected rows with ready native views only. Keep Prepared groups/LaunchMaterials through alias and link. Cold or failed qualification → original CPU condition. Unused warm rows irrelevant.
-- Keep SharedSpace capture loan through seed creation and per-op selector projection. Seed enters physical/word sequence once. Move immutable Source fragments to OperationInput, drop guard before descriptor/native work. Later selection borrows rather than replaying or recapturing. No reads/selectors → no guard.
+- Keep original SharedSpace capture loan through seed creation and exact single-point or gated selection. Seed enters physical/word sequence once. Drop guard before descriptor/native work. Multi-point ordered body keeps only original immutable fragments; select again only because prior writers can change the producer. No reads/selectors → no guard.
 - Missing selection may lend only an established complete binding. No catalogue scan/realization. Distinguish cold selected provider from missing selector proof. Both keep original CPU condition/failure.
 - Pre-body selector proof fails if any body raw/image writer can overwrite it. Only existing successful complete-material alternative may lend. Skipped body grants no writes.
 - Seeds enter both sequences at original op. Final submit uses captured fragments, never newer canonical bytes. Guarded import accepts earlier chunk first → resume suffix without reselection.

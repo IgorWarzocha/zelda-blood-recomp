@@ -1,6 +1,6 @@
 //! CPU inputs belong to their operation's ordered cut, not the eventual flush.
 use super::*;
-use crate::graphics::guest_memory::raw_words::{Projection, SeedRange};
+use crate::graphics::guest_memory::raw_words::SeedRange;
 
 #[derive(Default)]
 pub(in crate::graphics) struct IssueInputs {
@@ -21,7 +21,6 @@ pub(in crate::graphics) struct OperationInput {
     original: nvn::Program,
     pub(super) plan: Arc<Plan>,
     seed: Option<seed::Seed>,
-    words: Projection,
     counts: Option<(u64, u64, usize)>,
 }
 
@@ -36,19 +35,6 @@ impl OperationInput {
 
     pub(in crate::graphics::guest_memory) fn matches(&self, program: &nvn::Program) -> bool {
         self.original.lifetime_key().0 == program.lifetime_key().0
-    }
-
-    /// Lend this input's original captured fragments by move. The caller
-    /// returns the loan if a later consumer still needs this operation.
-    pub(in crate::graphics::guest_memory) fn word_loan<'a>(
-        &mut self,
-        space: &'a SharedSpace,
-    ) -> WordLoan<'a> {
-        WordLoan::with_projection(Some(space), std::mem::take(&mut self.words))
-    }
-
-    pub(in crate::graphics::guest_memory) fn retain_words(&mut self, loan: WordLoan<'_>) {
-        self.words = loan.into_projection();
     }
 
     pub(in crate::graphics) fn record_seed(
@@ -169,7 +155,6 @@ impl Resources {
                 original: program.clone(),
                 plan,
                 seed,
-                words: Projection::default(),
                 counts,
             },
             WordLoan::new(Some(space), memory),
