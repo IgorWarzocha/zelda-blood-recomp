@@ -60,43 +60,67 @@ impl Material {
         }
     }
 
-    /// Preserve the ordered guest acquisition cut before native packet jobs.
+    /// Preserve the ordered acquisition cut before native packet jobs.
     pub(in crate::graphics::guest_shaders) fn admit_inputs(
         &self,
         device: &Device,
     ) -> Result<(), BootFault> {
         if self.inputs.get().is_none() {
-            for group in &self.descriptors.images {
-                let catalogue = group.elements.catalogue();
-                if catalogue.is_some_and(|rows| rows.admitted_inputs.get().is_some()) {
-                    continue;
-                }
-                if let Some(rows) = catalogue {
-                    for page in &rows.entries.pages {
-                        if page.admitted_inputs.get().is_some() {
-                            continue;
-                        }
-                        for (_, (view, _)) in &page.entries {
-                            if let CheckedView::Image(image) = view {
-                                image.admit_preparation(device)?;
-                            }
-                        }
-                        let _ = page.admitted_inputs.set(());
+            for input in self.input_steps() {
+                input.admit(device)?;
+            }
+            let _ = self.inputs.set(());
+        }
+        Ok(())
+    }
+
+    pub(in crate::graphics::guest_shaders) async fn admit_inputs_ordered(
+        &self,
+        device: &Device,
+    ) -> Result<(), BootFault> {
+        if self.inputs.get().is_none() {
+            let mut rows = 0;
+            let mut bytes = 0u64;
+            for input in self.input_steps() {
+                if let Some(size) = input.admit(device)? {
+                    rows += 1;
+                    bytes = bytes.saturating_add(size);
+                    if rows >= 64 || bytes >= 32 << 20 {
+                        // No address-space, image, descriptor or actor-cache
+                        // loan survives this checkpoint; keep the exact row.
+                        crate::graphics::guest_commands::yield_realizer().await;
+                        rows = 0;
+                        bytes = 0;
                     }
-                } else {
-                    for (view, _) in group.elements.values() {
-                        if let CheckedView::Image(image) = view {
-                            image.admit_preparation(device)?;
-                        }
-                    }
-                }
-                if let Some(rows) = catalogue {
-                    let _ = rows.admitted_inputs.set(());
                 }
             }
             let _ = self.inputs.set(());
         }
         Ok(())
+    }
+
+    fn input_steps(&self) -> impl Iterator<Item = Input<'_>> {
+        self.descriptors.images.iter().flat_map(|group| {
+            let steps: Box<dyn Iterator<Item = Input<'_>>> = match group.elements.catalogue() {
+                Some(rows) if rows.admitted_inputs.get().is_some() => Box::new(std::iter::empty()),
+                Some(rows) => Box::new(
+                    rows.entries
+                        .pages
+                        .iter()
+                        .flat_map(|page| {
+                            let pending = page.admitted_inputs.get().is_none();
+                            page.entries
+                                .iter()
+                                .filter(move |_| pending)
+                                .filter_map(|(_, entry)| input_image(entry))
+                                .chain(pending.then_some(Input::Page(&page.admitted_inputs)))
+                        })
+                        .chain(std::iter::once(Input::Page(&rows.admitted_inputs))),
+                ),
+                None => Box::new(group.elements.values().filter_map(input_image)),
+            };
+            steps
+        })
     }
 
     pub(super) fn lookup(
@@ -324,5 +348,29 @@ impl Material {
         let installed = native.get_or_init(|| installed);
         self.metadata_changed();
         Ok(installed)
+    }
+}
+
+enum Input<'a> {
+    Image(&'a crate::graphics::guest_memory::PreparedTextureView),
+    Page(&'a OnceLock<()>),
+}
+
+fn input_image((view, _): &(CheckedView, u32)) -> Option<Input<'_>> {
+    match view {
+        CheckedView::Image(image) => Some(Input::Image(image)),
+        _ => None,
+    }
+}
+
+impl Input<'_> {
+    fn admit(self, device: &Device) -> Result<Option<u64>, BootFault> {
+        match self {
+            Self::Image(image) => image.admit_preparation(device),
+            Self::Page(receipt) => {
+                let _ = receipt.set(());
+                Ok(None)
+            }
+        }
     }
 }

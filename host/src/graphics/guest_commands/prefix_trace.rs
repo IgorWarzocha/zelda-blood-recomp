@@ -72,6 +72,15 @@ impl CaptureTiming {
         }
     }
 
+    pub(in crate::graphics) fn at(queue: u32, reservation: usize, source: [u8; 32]) -> Self {
+        let position = issue(queue).then_some(Position { queue, reservation });
+        Self {
+            position,
+            source,
+            last_ns: position.map_or(0, |_| frame_trace::now_ns()),
+        }
+    }
+
     pub(in crate::graphics) fn mark(&mut self, phase: &'static str) {
         let Some(Position { queue, reservation }) = self.position else {
             return;

@@ -8,25 +8,16 @@ pub(super) struct Captured {
 }
 
 impl Captured {
-    pub(super) fn capture(
+    pub(super) async fn capture(
         site: &render::DrawTemplate,
         draw: Draw,
         operands: &LaunchOperands<'_>,
-        owner: &mut Realize<'_>,
+        runtime: &mut Realization<'_>,
         native: &mut Native,
     ) -> Result<Option<Self>, BootFault> {
         native.requirements.contextual();
-        native.requirements.modes(owner.modes)?;
-        let Some(mut invocation) = owner.render.capture_template(
-            site,
-            draw,
-            operands,
-            owner.shaders,
-            owner.resources,
-            owner.device,
-            owner.recording_pool,
-        )?
-        else {
+        native.requirements.modes(runtime.modes)?;
+        let Some(mut invocation) = site.capture_invocation(draw, operands, runtime).await? else {
             return Ok(None);
         };
         let stages = invocation.stages.each_ref().map(Option::is_some);
@@ -35,13 +26,15 @@ impl Captured {
             .iter_mut()
             .filter_map(Option::take)
             .collect();
-        let packets = owner.shaders.stream_invocations(
-            owner.device,
-            owner.resources,
-            inputs,
-            owner.recording_pool,
-            invocation.capture_error.take(),
-        );
+        let packets = runtime.run(|owner| {
+            owner.shaders.stream_invocations(
+                owner.device,
+                owner.resources,
+                inputs,
+                owner.recording_pool,
+                invocation.capture_error.take(),
+            )
+        });
         Ok(Some(Self {
             invocation,
             stages,
@@ -115,16 +108,16 @@ pub(super) struct Conditional {
 }
 
 impl Conditional {
-    pub(super) fn capture(
+    pub(super) async fn capture(
         site: &render::DrawTemplate,
         draw: Draw,
         operands: &LaunchOperands<'_>,
         test: Condition,
         reference: bool,
-        owner: &mut Realize<'_>,
+        runtime: &mut Realization<'_>,
     ) -> Self {
         let mut body = Native::default();
-        let draw = match Captured::capture(site, draw, operands, owner, &mut body) {
+        let draw = match Captured::capture(site, draw, operands, runtime, &mut body).await {
             Ok(draw) => draw,
             Err(error) => {
                 body = failure(error);

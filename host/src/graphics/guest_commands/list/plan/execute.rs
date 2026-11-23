@@ -56,7 +56,7 @@ impl ExecutionPlan {
                             operands.graphics().render_enable() != Some(false) && !draw.empty()
                         });
                         source_inputs::join(source_inputs::draw_inputs(*draw, &operands), &mut window, runtime, output).await?;
-                        if let Err(error) = window.capture_draw(site, *draw, &operands, condition, reference, runtime) {
+                        if let Err(error) = window.capture_draw(site, *draw, &operands, condition, reference, runtime).await {
                             window.advance(runtime, output, true).await?;
                             return Err(error);
                         }
@@ -72,7 +72,7 @@ impl ExecutionPlan {
                         }
                         let boundary = boundary?;
                         source_inputs::join(source_inputs::dispatch_inputs(&operands), &mut window, runtime, output).await?;
-                        if let Err(error) = window.capture_dispatch(site, *dispatch, &operands, runtime) {
+                        if let Err(error) = window.capture_dispatch(site, *dispatch, &operands, runtime).await {
                             window.advance(runtime, output, true).await?;
                             return Err(error);
                         }

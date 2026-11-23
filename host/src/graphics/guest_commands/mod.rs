@@ -39,6 +39,9 @@ pub(in crate::graphics) use buffer::{
     RecorderOwner, ScalarOperation, cached_recorder, retain_recorder,
 };
 use list::List;
+pub(super) async fn yield_realizer() {
+    list::yield_owner().await;
+}
 pub(super) use queue::{Accepted, PREFERRED_QUEUE, PreparationActor, Prepared};
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;

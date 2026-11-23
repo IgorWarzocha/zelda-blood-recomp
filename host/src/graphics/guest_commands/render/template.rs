@@ -2,7 +2,7 @@
 mod stages;
 use super::*;
 use crate::graphics::{
-    guest_commands::list::{LaunchOperands, OwnedGraphicsProjection},
+    guest_commands::list::{LaunchOperands, OwnedGraphicsProjection, Realization},
     guest_memory::DescriptorPool,
     guest_shaders::{
         BindingRead, StageInvocation, StageInvocationRequest, StageProcedure, StageProcedures,
@@ -89,16 +89,12 @@ struct Origin {
     directory: Option<DescriptorPool>,
 }
 
-impl Cache {
-    pub(in crate::graphics::guest_commands) fn capture_template(
-        &mut self,
-        template: &DrawTemplate,
+impl DrawTemplate {
+    pub(in crate::graphics::guest_commands) async fn capture_invocation(
+        &self,
         next: Draw,
         operands: &LaunchOperands<'_>,
-        shaders: &mut guest_shaders::State,
-        resources: &Resources,
-        device: &mut Device,
-        records: &nvn::RecordingPool,
+        runtime: &mut Realization<'_>,
     ) -> Result<Option<DrawInvocation>, BootFault> {
         let graphics = operands.graphics();
         if next.empty() || graphics.render_enable() == Some(false) {
@@ -110,42 +106,55 @@ impl Cache {
                 "geometry/tessellation stage interface is not qualified for native NVN",
             ));
         }
-        let retained = template.state.lock().unwrap().inputs.clone();
-        let geometry = self.geometry(next, graphics, device, retained.as_ref())?;
-        template.state.lock().unwrap().inputs = Some(geometry.inputs.clone());
+        let retained = self.state.lock().unwrap().inputs.clone();
+        let geometry = runtime.run(|owner| {
+            owner
+                .render
+                .geometry(next, graphics, owner.device, retained.as_ref())
+        })?;
+        self.state.lock().unwrap().inputs = Some(geometry.inputs.clone());
         let mut stages: [Option<StageInvocation>; 4] = Default::default();
         let mut origin = None;
-        let capture: Result<(), BootFault> = (|| {
-            for input in stages::inputs(next, operands, shaders)
+        let capture: Result<(), BootFault> = async {
+            for input in runtime
+                .run(|owner| stages::inputs(next, operands, owner.shaders))
                 .into_iter()
                 .flatten()
             {
                 let input = input?;
-                let procedure = template.stage(
-                    input.output,
-                    &input.source,
-                    &geometry.inputs.interface,
-                    shaders,
-                )?;
+                let procedure = runtime.run(|owner| {
+                    self.stage(
+                        input.output,
+                        &input.source,
+                        &geometry.inputs.interface,
+                        owner.shaders,
+                    )
+                })?;
                 let bindings = operands.bindings(input.slot);
-                stages[input.output] = Some(shaders.capture_template(
-                    &procedure.program,
-                    device,
-                    resources,
-                    StageInvocationRequest {
-                        bindings: &bindings,
-                        launch: input.launch,
-                        site: &procedure.site,
-                        words: RootWords {
-                            flags: (graphics.color().unwrap_or(COLOR) >> 12) & 15,
-                            alpha_reference: graphics.alpha_ref().unwrap_or_default().to_bits(),
-                            first_mesh_group: input.first_mesh_group,
+                let mut stage = runtime.run(|owner| {
+                    owner.shaders.capture_template(
+                        &procedure.program,
+                        owner.device,
+                        owner.resources,
+                        StageInvocationRequest {
+                            bindings: &bindings,
+                            launch: input.launch,
+                            site: &procedure.site,
+                            words: RootWords {
+                                flags: (graphics.color().unwrap_or(COLOR) >> 12) & 15,
+                                alpha_reference: graphics.alpha_ref().unwrap_or_default().to_bits(),
+                                first_mesh_group: input.first_mesh_group,
+                            },
+                            textures: operands.textures(),
+                            samplers: operands.samplers(),
                         },
-                        textures: operands.textures(),
-                        samplers: operands.samplers(),
-                    },
-                    records,
-                )?);
+                        owner.recording_pool,
+                    )
+                })?;
+                stage
+                    .admit_ordered_images(runtime.device, runtime.queue, runtime.reservation)
+                    .await;
+                stages[input.output] = Some(stage);
                 if input.output == 1 && procedure.program.scene_origin_reader() {
                     // These are the scene reader's two actual operands. GPU byte
                     // admission remains at Marker::origin's original position.
@@ -157,7 +166,8 @@ impl Cache {
                 }
             }
             Ok(())
-        })();
+        }
+        .await;
         let capture_error = match capture {
             Err(error) if stages.iter().all(Option::is_none) => return Err(error),
             result => result.err(),
@@ -169,10 +179,12 @@ impl Cache {
             graphics: operands.owned_graphics(),
             sources: [if mesh { 7 } else { 0 }, 1].map(|slot| operands.source(slot).cloned()),
             origin,
-            template: template.clone(),
+            template: self.clone(),
         }))
     }
+}
 
+impl Cache {
     pub(in crate::graphics::guest_commands) fn record_invocation(
         &mut self,
         invocation: DrawInvocation,

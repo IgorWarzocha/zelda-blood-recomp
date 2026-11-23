@@ -137,11 +137,6 @@ impl State {
             device.trace_fault_source(&source.identity()),
         );
         timing.mark("pointer-witness");
-        let pointer_witness = pointer_witness.and_then(|witness| {
-            selected.material.admit_inputs(device)?;
-            Ok(witness)
-        });
-        timing.mark("image-inputs");
         use std::sync::atomic::Ordering::Relaxed;
         if sparse.banks != 0 {
             template

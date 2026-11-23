@@ -1,6 +1,6 @@
 //! One recorder-owned compute procedure, qualified by its immutable source.
 use super::*;
-use crate::graphics::guest_commands::list::LaunchOperands;
+use crate::graphics::guest_commands::list::{LaunchOperands, Realization};
 use crate::graphics::guest_shaders::{
     StageInvocationRequest, StagePackets, StageProcedures, StageSite, StageTemplate,
 };
@@ -46,37 +46,46 @@ impl Template {
         Ok((procedure.program.clone(), procedure.site.clone(), false))
     }
 
-    pub(in crate::graphics::guest_commands) fn capture(
+    pub(in crate::graphics::guest_commands) async fn capture(
         &self,
         dispatch: Dispatch,
         operands: &LaunchOperands<'_>,
-        shaders: &mut guest_shaders::State,
-        resources: &Resources,
-        device: &mut Device,
-        records: &nvn::RecordingPool,
+        runtime: &mut Realization<'_>,
     ) -> Result<CapturedDispatch, BootFault> {
         let source = operands.source(5).ok_or_else(|| {
             fault("NVN dispatch has no compute program in its resolved queue state")
         })?;
-        let (program, site, retained) = self.program(source, shaders)?;
+        let (program, site, retained) = runtime.run(|owner| self.program(source, owner.shaders))?;
         let bindings = operands.bindings(5);
         let argument_probe = super::super::argument_probe::compute(source.identity(), &bindings);
-        let invocation = shaders.capture_template(
-            &program,
-            device,
-            resources,
-            StageInvocationRequest {
-                bindings: &bindings,
-                launch: dispatch.launch(),
-                site: &site,
-                words: RootWords::default(),
-                textures: operands.textures(),
-                samplers: operands.samplers(),
-            },
-            records,
-        )?;
-        let packets =
-            shaders.stream_invocations(device, resources, vec![invocation], records, None);
+        let mut invocation = runtime.run(|owner| {
+            owner.shaders.capture_template(
+                &program,
+                owner.device,
+                owner.resources,
+                StageInvocationRequest {
+                    bindings: &bindings,
+                    launch: dispatch.launch(),
+                    site: &site,
+                    words: RootWords::default(),
+                    textures: operands.textures(),
+                    samplers: operands.samplers(),
+                },
+                owner.recording_pool,
+            )
+        })?;
+        invocation
+            .admit_ordered_images(runtime.device, runtime.queue, runtime.reservation)
+            .await;
+        let packets = runtime.run(|owner| {
+            owner.shaders.stream_invocations(
+                owner.device,
+                owner.resources,
+                vec![invocation],
+                owner.recording_pool,
+                None,
+            )
+        });
         platform::frame_trace::event(
             "nvn_projected_launch",
             format_args!("kind=compute retained_program={retained}"),

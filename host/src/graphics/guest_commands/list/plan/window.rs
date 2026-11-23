@@ -103,7 +103,7 @@ impl Window {
         self.entries.push_back(entry);
     }
 
-    pub(super) fn capture_draw(
+    pub(super) async fn capture_draw(
         &mut self,
         site: &render::DrawTemplate,
         draw: Draw,
@@ -112,22 +112,22 @@ impl Window {
         reference: bool,
         runtime: &mut Realization<'_>,
     ) -> Result<(), BootFault> {
-        let entry = runtime.run(|owner| {
-            Ok::<_, BootFault>(if let Some(test) = condition {
-                Some(Entry::Conditional(Conditional::capture(
-                    site, draw, operands, test, reference, owner,
-                )))
-            } else {
-                Captured::capture(site, draw, operands, owner, &mut self.native)?.map(Entry::Draw)
-            })
-        })?;
+        let entry = if let Some(test) = condition {
+            Some(Entry::Conditional(
+                Conditional::capture(site, draw, operands, test, reference, runtime).await,
+            ))
+        } else {
+            Captured::capture(site, draw, operands, runtime, &mut self.native)
+                .await?
+                .map(Entry::Draw)
+        };
         if let Some(entry) = entry {
             self.push(entry);
         }
         Ok(())
     }
 
-    pub(super) fn capture_dispatch(
+    pub(super) async fn capture_dispatch(
         &mut self,
         site: &compute::Template,
         dispatch: Dispatch,
@@ -135,16 +135,7 @@ impl Window {
         runtime: &mut Realization<'_>,
     ) -> Result<(), BootFault> {
         self.native.requirements.contextual();
-        let dispatch = runtime.run(|owner| {
-            site.capture(
-                dispatch,
-                operands,
-                owner.shaders,
-                owner.resources,
-                owner.device,
-                owner.recording_pool,
-            )
-        })?;
+        let dispatch = site.capture(dispatch, operands, runtime).await?;
         self.push(Entry::Dispatch(dispatch));
         Ok(())
     }

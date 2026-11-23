@@ -9,7 +9,7 @@ impl PreparedTextureView {
     pub(in crate::graphics) fn admit_preparation(
         &self,
         device: &Preparation,
-    ) -> Result<(), BootFault> {
+    ) -> Result<Option<u64>, BootFault> {
         let owner = &self.binding.owner;
         if !owner.pool.is_live() {
             return Err(fault("NVN texture backing has retired"));
@@ -21,7 +21,7 @@ impl PreparedTextureView {
                 || image.captured.is_some()
                 || owner.pool.source.is_none()
             {
-                return Ok(());
+                return Ok(None);
             }
             let _span = platform::frame_trace::Span::begin(
                 "nvn_prepare_image_capture",
@@ -33,7 +33,7 @@ impl PreparedTextureView {
             // A GPU-owned input retains the original eager import transaction.
             self.realize_prepared(device)?;
         }
-        Ok(())
+        Ok(Some(self.binding.layout.size))
     }
 
     pub(in crate::graphics) fn realize_prepared(

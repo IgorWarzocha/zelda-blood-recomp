@@ -40,7 +40,10 @@ impl Realization<'_> {
         super::super::prefix_trace::tracks(self.queue).then_some(self.reservation)
     }
 
-    pub(super) fn run<T>(&mut self, run: impl FnOnce(&mut Realize<'_>) -> T) -> T {
+    pub(in crate::graphics::guest_commands) fn run<T>(
+        &mut self,
+        run: impl FnOnce(&mut Realize<'_>) -> T,
+    ) -> T {
         prefix_trace::realizing(self.queue, self.reservation, || {
             let mut caches = self.actor.caches.borrow_mut();
             let Caches { render, shaders } = &mut *caches;
