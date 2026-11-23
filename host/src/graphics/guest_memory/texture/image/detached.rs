@@ -30,8 +30,7 @@ impl PreparedTextureView {
             self.binding.capture_cpu(device, &mut image)?
         };
         if !captured {
-            // A GPU-owned input retains the exact import nomination; issue
-            // owns its byte transfer and alias transaction.
+            // A GPU-owned input retains the original eager import transaction.
             self.realize_prepared(device)?;
         }
         Ok(Some(self.binding.layout.size))
@@ -82,22 +81,48 @@ impl TextureBinding {
         if !self.owner.pool.is_live() {
             return Err(fault("NVN texture backing has retired"));
         }
-        let mut image = self.owner.image.lock().map_err(fault)?;
+        {
+            let mut image = self.owner.image.lock().map_err(fault)?;
+            if let Some(surface) = self.retained_surface(device, &mut image)? {
+                return Ok(surface);
+            }
+            if let Some(seed) = &image.captured {
+                let surface = seed.realize(self, device)?;
+                image.captured = None;
+                image.surface = Some(surface.clone());
+                return Ok(surface);
+            }
+            if let Some(bytes) = &image.initial {
+                let (native, info) = self.native_texture()?;
+                let surface = self.prepare_initial_surface(device, native, bytes, info)?;
+                self.install_surface(&surface, false)?;
+                image.initial = None;
+                image.surface = Some(surface.clone());
+                return Ok(surface);
+            }
+        }
+        // Never take Device while retaining an image or seed lock. A guarded
+        // import or a GPU-only virgin image still requests ordered materialization.
+        device.cold_image("image_surface", |native| self.surface(native))
+    }
+
+    fn retained_surface(
+        &self,
+        device: &Preparation,
+        image: &mut State,
+    ) -> Result<Option<nvn::Surface>, BootFault> {
         if let Some(surface) = &image.surface {
-            return Ok(surface.clone());
+            return Ok(Some(surface.clone()));
         }
         if image.initial.is_some() || image.captured.is_some() {
-            return self.materialize(device, &mut image, false);
+            return Ok(None);
         }
-        if let Some(surface) = self.lend_device_surface(device)? {
-            image.surface = Some(surface.clone());
-            return Ok(surface);
-        }
-        // This can nominate an exact guarded import but cannot execute it.
-        // Only ordered issue acquires the original range and alias authority.
-        device.cold_image("image_surface", |native| {
-            self.materialize(native, &mut image, false)
-        })
+        // Follow the existing image -> shared-cache lock order. The metadata
+        // lease excludes packaged initialization and pool retirement; the cache
+        // still qualifies its external epoch and original weak surface owner.
+        let surface = self.lend_device_surface(device)?;
+        image.surface = surface.clone();
+        Ok(surface)
     }
 
     fn view_prepared(

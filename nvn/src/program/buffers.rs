@@ -105,6 +105,7 @@ pub(crate) fn visit(op: &Op, mut add: impl FnMut(&Span, Scope)) {
         Op::Clear(_)
         | Op::ClearTexture(_)
         | Op::CopyImage(_)
+        | Op::InitializeImage(_)
         | Op::Barrier(_)
         | Op::HostRead(_)
         | Op::HostRaw(_)

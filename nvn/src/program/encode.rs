@@ -133,6 +133,15 @@ pub(super) fn record_op<'a>(
             c.encode(cmd);
             images.write(c.surface.0.handle);
         }
+        Op::InitializeImage(surface) => {
+            surface.0.barrier(
+                cmd,
+                true,
+                vk::PipelineStageFlags2::ALL_COMMANDS,
+                vk::AccessFlags2::MEMORY_READ | vk::AccessFlags2::MEMORY_WRITE,
+            );
+            images.write(surface.0.handle);
+        }
         Op::Image(copy) => {
             copy.record(cmd, images.copied(copy.surface.0.handle));
             if copy.transfer == Transfer::Read {
