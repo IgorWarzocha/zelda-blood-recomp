@@ -81,7 +81,18 @@ pub(in crate::graphics::guest_memory) struct AliasBatch<'a> {
 
 impl AliasBatch<'_> {
     pub fn submit(&self, device: &mut nvn::Device) -> Result<nvn::Submission, BootFault> {
-        let receipt = self.programs.submit(device).map_err(fault)?;
+        self.submit_after(device, None)
+    }
+
+    pub fn submit_after(
+        &self,
+        device: &mut nvn::Device,
+        producer: Option<&nvn::Submission>,
+    ) -> Result<nvn::Submission, BootFault> {
+        let receipt = self
+            .programs
+            .submit_after(device, producer)
+            .map_err(fault)?;
         if self.direct != 0 {
             platform::frame_trace::event(
                 "nvn_alias_image_replica",

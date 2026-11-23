@@ -11,6 +11,7 @@ impl Resources {
         space: &SharedSpace,
         logical: &[nvn::Program],
         preparation: &mut IssuePreparation,
+        wait_pending: bool,
     ) -> Result<bool, BootFault> {
         if preparation.prepared > logical.len() {
             return Err(fault(
@@ -23,7 +24,7 @@ impl Resources {
         );
         while let Some(program) = logical.get(preparation.prepared) {
             if self.has_pending_image_import(program) {
-                if !preparation.programs.is_empty() {
+                if !preparation.programs.is_empty() || wait_pending {
                     return Ok(false);
                 }
                 // An empty optional-selection cut has applied no effects.
@@ -44,7 +45,7 @@ impl Resources {
         space: &SharedSpace,
         logical: &[nvn::Program],
     ) -> Result<nvn::Submission, BootFault> {
-        self.submit_issue_on(device, space, logical, IssuePreparation::default())
+        self.submit_issue_on(device, space, logical, IssuePreparation::default(), None)
     }
 
     /// Accept all logical work, including any not yet prepared at a conditional
@@ -56,9 +57,27 @@ impl Resources {
         space: &SharedSpace,
         logical: &[nvn::Program],
         mut preparation: IssuePreparation,
+        mut producer: Option<&nvn::Submission>,
     ) -> Result<nvn::Submission, BootFault> {
-        while !self.prepare_issue_prefix(device, space, logical, &mut preparation)? {
-            let receipt = self.submit_issue_chunk(device, space, &mut preparation)?;
+        while !self.prepare_issue_prefix(
+            device,
+            space,
+            logical,
+            &mut preparation,
+            producer.is_some(),
+        )? {
+            let prior = producer.take();
+            let receipt = if preparation.is_empty() {
+                // A guarded image import is itself an ordered consumer.
+                // It has its own path; complete the issue edge before it.
+                device
+                    .queue_wait(
+                        prior.expect("guarded import with empty prefix requires a pending wait"),
+                    )
+                    .map_err(fault)?
+            } else {
+                self.submit_issue_chunk(device, space, &mut preparation, prior)?
+            };
             platform::frame_trace::event(
                 "nvn_issue_cut",
                 format_args!(
@@ -67,7 +86,7 @@ impl Resources {
                 ),
             );
         }
-        self.submit_issue_chunk(device, space, &mut preparation)
+        self.submit_issue_chunk(device, space, &mut preparation, producer)
     }
 
     fn submit_issue_chunk(
@@ -75,6 +94,7 @@ impl Resources {
         device: &mut nvn::Device,
         space: &SharedSpace,
         preparation: &mut IssuePreparation,
+        producer: Option<&nvn::Submission>,
     ) -> Result<nvn::Submission, BootFault> {
         let prefix = preparation
             .aliases
@@ -93,6 +113,6 @@ impl Resources {
             );
             prefix.finish(&self.aliases, device, &programs)?
         };
-        self.submit_captured_on(device, space, inputs, aliases)
+        self.submit_captured_on(device, space, inputs, aliases, producer)
     }
 }

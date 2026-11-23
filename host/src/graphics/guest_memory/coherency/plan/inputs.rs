@@ -169,6 +169,7 @@ impl Resources {
         space: &SharedSpace,
         inputs: IssueInputs,
         aliases: residency::AliasBatch<'_>,
+        producer: Option<&nvn::Submission>,
     ) -> Result<nvn::Submission, BootFault> {
         let _issue = platform::frame_trace::Span::begin(
             "nvn_issue",
@@ -228,7 +229,7 @@ impl Resources {
             }
             Ok(())
         })();
-        let receipt = match prepare.and_then(|()| aliases.submit(device)) {
+        let receipt = match prepare.and_then(|()| aliases.submit_after(device, producer)) {
             Ok(receipt) => receipt,
             Err(error) => {
                 if authority_pending {

@@ -7,11 +7,13 @@ pub(super) fn queue(
     ctx: &Context,
     buffers: &[vk::CommandBufferSubmitInfo<'_>],
     waits: &[(usize, vk::SemaphoreSubmitInfo<'_>)],
+    epoch_before_first_wait: bool,
     epoch: bool,
     signals: &[vk::SemaphoreSubmitInfo<'_>],
     value: u64,
 ) -> Result<(), vk::Result> {
-    if waits.is_empty() || waits.len() == 1 && waits[0].0 == 0 && !epoch {
+    let offset = |index| index + usize::from(epoch && (index != 0 || epoch_before_first_wait));
+    if waits.is_empty() || waits.len() == 1 && offset(waits[0].0) == 0 {
         let wait = waits.first().map(|(_, wait)| wait);
         let batch = [vk::SubmitInfo2::default()
             .command_buffer_infos(buffers)
@@ -20,22 +22,26 @@ pub(super) fn queue(
         return unsafe { ctx.renderer.submit(&batch, vk::Fence::null(), value) };
     }
     let mut batches = Vec::with_capacity(waits.len() + 1);
-    let start = waits[0].0 + usize::from(epoch);
+    let mut infos = Vec::with_capacity(waits.len());
+    infos.extend(waits.iter().map(|(_, info)| *info));
+    let start = offset(waits[0].0);
     if start != 0 {
         batches.push(vk::SubmitInfo2::default().command_buffer_infos(&buffers[..start]));
     }
-    for (i, (start, wait)) in waits.iter().enumerate() {
-        let next = waits
-            .get(i + 1)
-            .map(|(index, _)| *index + usize::from(epoch));
-        let commands = &buffers[*start + usize::from(epoch)..next.unwrap_or(buffers.len())];
+    let mut i = 0;
+    while i < waits.len() {
+        let start = waits[i].0;
+        let end = i + waits[i..].partition_point(|(index, _)| *index == start);
+        let next = waits.get(end).map(|(index, _)| offset(*index));
+        let commands = &buffers[offset(start)..next.unwrap_or(buffers.len())];
         let mut batch = vk::SubmitInfo2::default()
             .command_buffer_infos(commands)
-            .wait_semaphore_infos(std::slice::from_ref(wait));
+            .wait_semaphore_infos(&infos[i..end]);
         if next.is_none() {
             batch = batch.signal_semaphore_infos(signals);
         }
         batches.push(batch);
+        i = end;
     }
     unsafe { ctx.renderer.submit(&batches, vk::Fence::null(), value) }
 }
@@ -43,9 +49,22 @@ pub(super) fn queue(
 impl Device {
     /// Accept one or more native programs in one driver call. No guest opcode dispatch.
     pub fn submit(&mut self, lists: &[Program]) -> Result<Submission, Error> {
+        self.submit_after(lists, None)
+    }
+
+    /// Order the first consumer by its original graphics producer receipt.
+    /// Texture-lane acquisitions remain at their own consuming positions.
+    pub fn submit_after(
+        &mut self,
+        lists: &[Program],
+        producer: Option<&Submission>,
+    ) -> Result<Submission, Error> {
         if lists.is_empty() {
             return Err(Error::Invalid("empty submission"));
         }
+        let wait = producer
+            .map(|receipt| self.queue_wait_info(receipt))
+            .transpose()?;
         self.timeline.check_alive()?;
         let mut shaders = false;
         let mut timestamps = false;
@@ -154,6 +173,7 @@ impl Device {
         let receipt = match self.enqueue_seed_consumer(
             buffers,
             seed_acquire,
+            wait,
             shaders,
             timestamps,
             diagnostics,
@@ -171,6 +191,12 @@ impl Device {
                 return Err(error);
             }
         };
+        if let Some(producer) = producer {
+            platform::frame_trace::event(
+                "nvn_wait_with_body",
+                format_args!("producer={} batch={}", producer.value(), receipt.value()),
+            );
+        }
         platform::frame_trace::event(
             "nvn_command_chain_submit",
             format_args!(

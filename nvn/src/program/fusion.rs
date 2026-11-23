@@ -264,7 +264,15 @@ pub struct LinkedBatch<'a> {
 
 impl LinkedBatch<'_> {
     pub fn submit(&self, device: &mut Device) -> Result<Submission, Error> {
-        let receipt = device.submit(&self.programs)?;
+        self.submit_after(device, None)
+    }
+
+    pub fn submit_after(
+        &self,
+        device: &mut Device,
+        producer: Option<&Submission>,
+    ) -> Result<Submission, Error> {
+        let receipt = device.submit_after(&self.programs, producer)?;
         self.accepted(&receipt);
         Ok(receipt)
     }

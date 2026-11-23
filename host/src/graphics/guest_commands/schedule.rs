@@ -390,8 +390,7 @@ impl Gpu<'_> {
                         continue;
                     }
                     super::queue::Fragment::Closed => {
-                        flush(queue, self, &mut native, "reservation-end")?;
-                        self.publish(&reservation.end, queue.tail.clone())?;
+                        native.reservation_end(&reservation.end, queue, self)?;
                         Advance::Complete
                     }
                     super::queue::Fragment::Failed(error) => {

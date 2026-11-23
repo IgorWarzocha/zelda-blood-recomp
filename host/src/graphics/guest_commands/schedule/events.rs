@@ -130,7 +130,7 @@ pub(super) fn advance(
                 );
                 if ready {
                     queue.event_wait.clear();
-                    queue.tail = Some(gpu.device.queue_wait(&producer).map_err(fault)?);
+                    native.wait_after(producer);
                     return Ok(None);
                 }
                 let completed = producer.completed().map_err(fault)?;

@@ -152,22 +152,21 @@ impl Device {
     }
     /// Order future accesses after this producer without parking the submitting CPU.
     pub fn queue_wait(&mut self, s: &Submission) -> Result<Submission, Error> {
+        let wait = self.queue_wait_info(s)?;
+        self.enqueue(Cow::Borrowed(&[]), &[(0, wait)], false, false, Vec::new())
+    }
+
+    pub(super) fn queue_wait_info(
+        &self,
+        s: &Submission,
+    ) -> Result<vk::SemaphoreSubmitInfo<'static>, Error> {
         if !Arc::ptr_eq(&self.timeline, &s.timeline) {
             return Err(Error::WrongDevice);
         }
-        self.enqueue(
-            Cow::Borrowed(&[]),
-            &[(
-                0,
-                vk::SemaphoreSubmitInfo::default()
-                    .semaphore(self.timeline.semaphore)
-                    .value(s.value)
-                    .stage_mask(vk::PipelineStageFlags2::ALL_COMMANDS),
-            )],
-            false,
-            false,
-            Vec::new(),
-        )
+        Ok(vk::SemaphoreSubmitInfo::default()
+            .semaphore(self.timeline.semaphore)
+            .value(s.value)
+            .stage_mask(vk::PipelineStageFlags2::ALL_COMMANDS))
     }
     pub(crate) fn after_external_copy(&mut self) -> Result<Submission, Error> {
         // The original renderer has submitted the guest image read on this exact
@@ -235,7 +234,18 @@ impl Device {
             .semaphore(self.timeline.semaphore)
             .value(value)
             .stage_mask(vk::PipelineStageFlags2::ALL_COMMANDS)];
-        let submitted = submit::queue(&self.ctx, &buffers, waits, epoch.is_some(), &signals, value);
+        let guest_wait = waits
+            .first()
+            .is_some_and(|(at, wait)| *at == 0 && wait.semaphore == self.timeline.semaphore);
+        let submitted = submit::queue(
+            &self.ctx,
+            &buffers,
+            waits,
+            !guest_wait,
+            epoch.is_some(),
+            &signals,
+            value,
+        );
         if let Err(error) = submitted {
             if let Some(slot) = epoch {
                 self.timestamps

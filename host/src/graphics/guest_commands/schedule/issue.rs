@@ -16,12 +16,13 @@ pub(super) struct Ready {
     owners: Vec<Arc<Native>>,
     owned_programs: usize,
     gpu_gates: usize,
+    producer: Option<nvn::Submission>,
     pub preparation: IssuePreparation,
 }
 
 impl Ready {
     pub fn is_empty(&self) -> bool {
-        self.programs.is_empty() && self.preparation.is_empty()
+        self.programs.is_empty() && self.preparation.is_empty() && self.producer.is_none()
     }
 
     pub fn full(&self) -> bool {
@@ -32,12 +33,18 @@ impl Ready {
         self.programs.push(program);
     }
 
+    pub fn wait_after(&mut self, receipt: nvn::Submission) {
+        debug_assert!(self.is_empty());
+        self.producer = Some(receipt);
+    }
+
     pub fn prepare(&mut self, gpu: &mut Gpu<'_>) -> Result<bool, BootFault> {
         gpu.resources.prepare_issue_prefix(
             gpu.device,
             gpu.space,
             &self.programs,
             &mut self.preparation,
+            self.producer.is_some(),
         )
     }
 
@@ -80,6 +87,29 @@ impl Ready {
         if observed {
             flush(queue, gpu, self, "batch-observer")?;
         } else if self.programs.len() >= MAX_PROGRAMS || self.ends.len() >= MAX_PREFIXES {
+            flush(queue, gpu, self, "ready-limit")?;
+        }
+        Ok(())
+    }
+
+    pub fn reservation_end(
+        &mut self,
+        end: &Issue,
+        queue: &mut Queue,
+        gpu: &mut Gpu<'_>,
+    ) -> Result<(), BootFault> {
+        // This is a transport end, not an embedded fence. Holding the SDK
+        // owner excludes new observers; existing ones keep the original cut.
+        // Queue FIFO and the ready-limit still bound the coalesced work.
+        if end.has_observers() {
+            flush(queue, gpu, self, "reservation-observer")?;
+            return gpu.publish(end, queue.tail.clone());
+        }
+        if self.is_empty() {
+            return gpu.publish(end, queue.tail.clone());
+        }
+        self.ends.push(end.clone());
+        if self.ends.len() >= MAX_PREFIXES {
             flush(queue, gpu, self, "ready-limit")?;
         }
         Ok(())
@@ -137,23 +167,36 @@ pub(super) fn flush(
         debug_assert!(batch.ends.is_empty() && batch.owners.is_empty());
         return Ok(());
     }
-    let receipt = gpu.resources.submit_issue_on(
-        gpu.device,
-        gpu.space,
-        &batch.programs,
-        std::mem::take(&mut batch.preparation),
-    )?;
+    let producer = batch.producer.take();
+    let receipt = if batch.programs.is_empty() && batch.preparation.is_empty() {
+        gpu.device
+            .queue_wait(
+                producer
+                    .as_ref()
+                    .expect("non-empty issue has work or a wait"),
+            )
+            .map_err(fault)?
+    } else {
+        gpu.resources.submit_issue_on(
+            gpu.device,
+            gpu.space,
+            &batch.programs,
+            std::mem::take(&mut batch.preparation),
+            producer.as_ref(),
+        )?
+    };
     gpu.accepted_submission = true;
     platform::frame_trace::event(
         "nvn_issue_cut",
         format_args!(
-            "cause={cause} queue_identity={} batch={} programs={} fragment_ends={} retained_lists={} gpu_gates={}",
+            "cause={cause} queue_identity={} batch={} programs={} fragment_ends={} retained_lists={} gpu_gates={} wait_producer={:?}",
             queue.identity,
             receipt.value(),
             batch.programs.len(),
             batch.ends.len(),
             batch.owners.len(),
             batch.gpu_gates,
+            producer.as_ref().map(nvn::Submission::value),
         ),
     );
     queue.tail = Some(receipt);

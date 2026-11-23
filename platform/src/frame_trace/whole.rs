@@ -199,6 +199,7 @@ pub(super) fn event(kind: &str) -> bool {
             | "nvn_event_device_signal"
             | "nvn_event_device_issue"
             | "nvn_event_device_wait"
+            | "nvn_wait_with_body"
             | "nvn_cpu_host_release"
             | "nvn_cpu_signal"
             | "nvn_recording_ready"

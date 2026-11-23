@@ -346,21 +346,26 @@ impl Device {
         &mut self,
         buffers: Vec<vk::CommandBufferSubmitInfo<'static>>,
         acquires: Vec<(usize, Acquire)>,
+        prior: Option<vk::SemaphoreSubmitInfo<'static>>,
         shaders: bool,
         timestamps: bool,
         diagnostics: Vec<Arc<crate::predicate::diagnostic::Snapshot>>,
     ) -> Result<crate::Submission, Error> {
         if acquires.is_empty() {
+            let wait = prior.map(|wait| [(0, wait)]);
             return self.enqueue(
                 std::borrow::Cow::Owned(buffers),
-                &[],
+                wait.as_ref()
+                    .map(|wait| wait.as_slice())
+                    .unwrap_or_default(),
                 shaders,
                 timestamps,
                 diagnostics,
             );
         }
         let mut commands = Vec::with_capacity(buffers.len() + acquires.len());
-        let mut waits = Vec::with_capacity(acquires.len());
+        let mut waits = Vec::with_capacity(acquires.len() + usize::from(prior.is_some()));
+        waits.extend(prior.map(|wait| (0, wait)));
         let mut previous = 0;
         let mut src = buffers.into_iter();
         for (before, acquire) in &acquires {
@@ -404,6 +409,7 @@ impl Device {
                 self.enqueue_seed_consumer(
                     Vec::new(),
                     vec![(0, acquire)],
+                    None,
                     false,
                     false,
                     Vec::new(),
