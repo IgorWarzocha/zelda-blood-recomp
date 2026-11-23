@@ -89,8 +89,6 @@ def main():
                         help='rank extra native candidates by f_<hex-pc> SAMPLE_COUNT lines')
     parser.add_argument('--native-profile-extra', type=int, default=0,
                         help='extra native slots per module reserved for profiled entries')
-    parser.add_argument('--native-indirect-thunks', action='store_true',
-                        help='fuse selected native import thunks across guarded static calls')
     parser.add_argument('--fp-lane-div-census', action='store_true',
                         help='diagnostic guest build counting successful FDIV .2S as well as FP vector retries')
     parser.add_argument('--layout-profile', type=Path,
@@ -118,8 +116,6 @@ def main():
         parser.error('FP lane census objects are only for their original diagnostic artifact')
     if args.native_retain_entries and not args.native_compiler:
         parser.error('native entry retention requires --native-compiler')
-    if args.native_indirect_thunks and not args.native_compiler:
-        parser.error('indirect thunk fusion requires --native-compiler')
     if bool(args.layout_profile) != bool(args.layout_profile_dso):
         parser.error('layout requires both --layout-profile and --layout-profile-dso')
     text_profile = None
@@ -192,7 +188,6 @@ def main():
                               layout, work, args.native_functions,
                               args.native_retain_entries, args.native_profile,
                               args.native_profile_extra,
-                              indirect_thunks=args.native_indirect_thunks,
                               function_sections=text_profile is not None)
         if text_profile:
             verify_native_objects(native.objects)

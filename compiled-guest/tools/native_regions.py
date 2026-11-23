@@ -70,8 +70,7 @@ def instruction_image(path, text_end):
 
 
 def build_native(compiler, generated, exefs, layout, work, cap, retain_directory=None,
-                 profile=None, profile_extra=0, indirect_thunks=False,
-                 function_sections=False):
+                 profile=None, profile_extra=0, function_sections=False):
     """Return strong native entries and baseline definitions to recompile.
 
     Only declaration attributes are emitted for the baseline C boundary.
@@ -164,9 +163,7 @@ def build_native(compiler, generated, exefs, layout, work, cap, retain_directory
                    str(module_cap)]
         thunk_sites = prefix.with_suffix('.thunk-sites')
         thunk_sites.unlink(missing_ok=True)
-        options = [f'--indirect-thunks={thunk_sites}'] if indirect_thunks else []
-        if function_sections:
-            options.append('--function-sections')
+        options = ['--function-sections'] if function_sections else []
         profile_selected = set()
         if profile_spans:
             profile_path = prefix.with_suffix('.profile-spans')
@@ -177,6 +174,8 @@ def build_native(compiler, generated, exefs, layout, work, cap, retain_directory
             profile_selected = set(profile_entries.read_text().splitlines())
         else:
             subprocess.run([*command, *options], check=True)
+        if not thunk_sites.is_file():
+            raise ValueError('missing native thunk-site receipt; rebuild --native-compiler from this checkout')
         selected = set(entries_path.read_text().splitlines())
         if not selected or any(not re.fullmatch(r'f_[0-9a-f]+', symbol) for symbol in selected):
             raise ValueError('invalid native entry inventory')

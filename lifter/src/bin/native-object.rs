@@ -3,6 +3,7 @@ use lifter::native::{CallGraph, CodeSpace, NativeCompiler, RegionCoverage, disco
 use std::{
     collections::{BTreeMap, BTreeSet},
     env, fs,
+    path::Path,
     process::ExitCode,
 };
 
@@ -23,16 +24,10 @@ fn number(s: &str) -> Result<u64, String> {
 
 fn run() -> Result<(), String> {
     let mut args: Vec<_> = env::args().collect();
-    let mut thunk_sites = None;
     let mut function_sections = false;
     while let Some(option) = args.last().filter(|s| s.starts_with("--")) {
         if option == "--function-sections" && !function_sections {
             function_sections = true;
-        } else if let Some(path) = option
-            .strip_prefix("--indirect-thunks=")
-            .filter(|path| !path.is_empty() && thunk_sites.is_none())
-        {
-            thunk_sites = Some(path.to_owned());
         } else {
             return Err(format!("invalid native-object option: {option}"));
         }
@@ -40,7 +35,7 @@ fn run() -> Result<(), String> {
     }
     if !matches!(args.len(), 8 | 11) {
         return Err(
-            "usage: native-object IMAGE BASE_HEX SPANS OBJECT ENTRIES REPORT MAX_FUNCTIONS [PROFILE_SPANS PROFILE_ENTRIES PROFILE_EXTRA] [--indirect-thunks=SITES] [--function-sections]".into(),
+            "usage: native-object IMAGE BASE_HEX SPANS OBJECT ENTRIES REPORT MAX_FUNCTIONS [PROFILE_SPANS PROFILE_ENTRIES PROFILE_EXTRA] [--function-sections]".into(),
         );
     }
     let image = fs::read(&args[1]).map_err(|e| e.to_string())?;
@@ -98,9 +93,7 @@ fn run() -> Result<(), String> {
             match discover(&space, entry, end, limit) {
                 Ok(insns) => {
                     graph.insert(entry, &insns);
-                    if thunk_sites.is_some() {
-                        compiler.consider_indirect_thunk(entry, &insns);
-                    }
+                    compiler.consider_indirect_thunk(entry, &insns);
                     admitted.insert(entry);
                     selected.push((entry, (end, limit)));
                     if prioritised {
@@ -145,17 +138,13 @@ fn run() -> Result<(), String> {
         coverage.add(region);
     }
     let selected = selected.len();
-    let receipt = thunk_sites.map(|path| {
-        let mut sites = String::from("caller_entry guest_bl_pc thunk_entry\n");
-        for &(entry, call, thunk) in compiler.indirect_thunk_sites() {
-            sites.push_str(&format!("{entry:x} {call:x} {thunk:x}\n"));
-        }
-        (path, sites)
-    });
-    fs::write(&args[4], compiler.finish()?).map_err(|e| e.to_string())?;
-    if let Some((path, sites)) = receipt {
-        fs::write(path, sites).map_err(|e| e.to_string())?;
+    let object = Path::new(&args[4]);
+    let mut sites = String::from("caller_entry guest_bl_pc thunk_entry\n");
+    for &(entry, call, thunk) in compiler.indirect_thunk_sites() {
+        sites.push_str(&format!("{entry:x} {call:x} {thunk:x}\n"));
     }
+    fs::write(object, compiler.finish()?).map_err(|e| e.to_string())?;
+    fs::write(object.with_extension("thunk-sites"), sites).map_err(|e| e.to_string())?;
     fs::write(&args[5], entries).map_err(|e| e.to_string())?;
     if let Some(path) = args.get(9) {
         fs::write(path, &profile_entries).map_err(|e| e.to_string())?;

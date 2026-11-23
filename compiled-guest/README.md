@@ -26,6 +26,20 @@ That tree must contain only the matching generated module objects. Object
 provenance is the caller's responsibility. Runtime objects are never linked.
 Derived code and build products stay under ignored `build/`.
 
+Mixed builds use the Rust `native-object` compiler for selected entries and
+generated C for the rest. The native compiler folds eligible same-object import
+thunks into their callers. The fast path reads the target from guest memory and
+dispatches to it normally. If admission fails, it dispatches to the original
+thunk instead.
+
+Rebuild the release `native-object` compiler and regenerate the native objects
+to pick up the lowering. Pass the rebuilt compiler via `--native-compiler` and
+use `--native-retain-entries` to preserve the prior routing inventory. A
+bridge-only relink cannot update these objects. Layout comparisons need fresh
+function-section objects for both links, built with the same compiler and
+retained inventory. The compiler writes a private `native-*.thunk-sites` receipt
+alongside its objects.
+
 The CPU ABI and instruction-helper headers are bundled under `native/include`.
 They preserve the generated code's C ABI without depending on the C checkout
 or linking its host services. Private generated game sources remain build
