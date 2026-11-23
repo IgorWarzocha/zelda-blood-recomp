@@ -89,6 +89,8 @@ def main():
                         help='rank extra native candidates by f_<hex-pc> SAMPLE_COUNT lines')
     parser.add_argument('--native-profile-extra', type=int, default=0,
                         help='extra native slots per module reserved for profiled entries')
+    parser.add_argument('--native-indirect-thunks', action='store_true',
+                        help='fuse selected native import thunks across guarded static calls')
     parser.add_argument('--jobs', type=int,
                         help='desktop Clang workers (default and ceiling: 75%% of available CPUs)')
     parser.add_argument('--compile-server', default='server',
@@ -106,6 +108,8 @@ def main():
         parser.error('execution reuse cannot be combined with --objects or --native-compiler')
     if args.native_retain_entries and not args.native_compiler:
         parser.error('native entry retention requires --native-compiler')
+    if args.native_indirect_thunks and not args.native_compiler:
+        parser.error('indirect thunk fusion requires --native-compiler')
     if (args.native_profile_extra < 0 or bool(args.native_profile) != (args.native_profile_extra > 0)
             or (args.native_profile and not args.native_compiler)):
         parser.error('profile selection requires --native-compiler, --native-profile and positive --native-profile-extra')
@@ -150,10 +154,13 @@ def main():
     table_source = '// ' + GENERATED_MARKER + '\n' + glue(layout, manifests, hashes, args.tick_hz)
     patch_hash = hashlib.sha256((generated / 'patches.h').read_bytes()).hexdigest()
     table_source = '// Generated patch header SHA256: ' + patch_hash + '\n' + table_source
-    native = build_native(args.native_compiler.resolve(), generated, args.exefs.resolve(),
-                          layout, work, args.native_functions,
-                          args.native_retain_entries, args.native_profile,
-                          args.native_profile_extra) if args.native_compiler else None
+    native = None
+    if args.native_compiler:
+        native = build_native(args.native_compiler.resolve(), generated, args.exefs.resolve(),
+                              layout, work, args.native_functions,
+                              args.native_retain_entries, args.native_profile,
+                              args.native_profile_extra,
+                              indirect_thunks=args.native_indirect_thunks)
     if args.reuse_execution_objects:
         objects = reuse(args.reuse_execution_objects.resolve(), args.execution_revision,
                         root, table_source, work)

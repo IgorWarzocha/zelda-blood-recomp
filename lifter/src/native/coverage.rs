@@ -8,6 +8,7 @@ pub struct RegionCoverage {
     pub direct_calls: usize,
     pub direct_leaf_calls: usize,
     pub direct_summary_calls: usize,
+    pub direct_thunk_calls: usize,
     pub indirect_calls: usize,
     pub svc_sites: usize,
     pub external_tails: usize,
@@ -25,6 +26,7 @@ impl RegionCoverage {
         self.direct_calls += other.direct_calls;
         self.direct_leaf_calls += other.direct_leaf_calls;
         self.direct_summary_calls += other.direct_summary_calls;
+        self.direct_thunk_calls += other.direct_thunk_calls;
         self.indirect_calls += other.indirect_calls;
         self.svc_sites += other.svc_sites;
         self.external_tails += other.external_tails;

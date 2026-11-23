@@ -70,7 +70,7 @@ def instruction_image(path, text_end):
 
 
 def build_native(compiler, generated, exefs, layout, work, cap, retain_directory=None,
-                 profile=None, profile_extra=0):
+                 profile=None, profile_extra=0, indirect_thunks=False):
     """Return strong native entries and baseline definitions to recompile.
 
     Only declaration attributes are emitted for the baseline C boundary.
@@ -157,15 +157,19 @@ def build_native(compiler, generated, exefs, layout, work, cap, retain_directory
         image_path.write_bytes(image)
         span_path.write_text(''.join(spans))
         command = [compiler, image_path, f'{base:x}', span_path, obj, entries_path, report, str(cap)]
+        thunk_sites = prefix.with_suffix('.thunk-sites')
+        thunk_sites.unlink(missing_ok=True)
+        thunk_options = [f'--indirect-thunks={thunk_sites}'] if indirect_thunks else []
         profile_selected = set()
         if profile_spans:
             profile_path = prefix.with_suffix('.profile-spans')
             profile_entries = prefix.with_suffix('.profile-entries')
             profile_path.write_text(''.join(record for _, _, record in sorted(profile_spans)))
-            subprocess.run([*command, profile_path, profile_entries, str(profile_extra)], check=True)
+            subprocess.run([*command, profile_path, profile_entries, str(profile_extra),
+                            *thunk_options], check=True)
             profile_selected = set(profile_entries.read_text().splitlines())
         else:
-            subprocess.run(command, check=True)
+            subprocess.run([*command, *thunk_options], check=True)
         selected = set(entries_path.read_text().splitlines())
         if not selected or any(not re.fullmatch(r'f_[0-9a-f]+', symbol) for symbol in selected):
             raise ValueError('invalid native entry inventory')

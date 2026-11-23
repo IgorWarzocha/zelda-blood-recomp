@@ -8,6 +8,7 @@ mod coverage;
 mod discover;
 mod emit;
 mod immediates;
+mod indirect_thunk;
 mod integer;
 mod leaf;
 mod registers;
@@ -29,6 +30,7 @@ use cranelift_codegen::{
 use cranelift_frontend::{FunctionBuilder, FunctionBuilderContext};
 use cranelift_module::{FuncId, Linkage, Module};
 use cranelift_object::{ObjectBuilder, ObjectModule};
+use indirect_thunk::IndirectThunk;
 use std::{collections::BTreeMap, sync::Arc};
 
 pub struct NativeCompiler {
@@ -40,6 +42,8 @@ pub struct NativeCompiler {
     trampoline: FuncId,
     leaf_admit: FuncId,
     leaves: BTreeMap<u64, leaf::Leaf>,
+    thunks: BTreeMap<u64, IndirectThunk>,
+    thunk_sites: Vec<(u64, u64, u64)>,
 }
 
 impl NativeCompiler {
@@ -95,7 +99,16 @@ impl NativeCompiler {
             trampoline,
             leaf_admit,
             leaves: BTreeMap::new(),
+            thunks: BTreeMap::new(),
+            thunk_sites: Vec::new(),
         })
+    }
+
+    /// Admit only entries already selected for the same native object.
+    pub fn consider_indirect_thunk(&mut self, entry: u64, insns: &BTreeMap<u64, a64::ir::Insn>) {
+        if let Some(thunk) = IndirectThunk::prove(insns) {
+            self.thunks.insert(entry, thunk);
+        }
     }
 
     pub fn compile(
@@ -162,7 +175,15 @@ impl NativeCompiler {
         }
         {
             let mut b = FunctionBuilder::new(&mut self.ctx.func, &mut self.frontend);
-            emit::function(&mut b, &insns, dispatch, svc, leaf_admit, &leaves);
+            emit::function(
+                &mut b,
+                &insns,
+                dispatch,
+                svc,
+                leaf_admit,
+                &leaves,
+                &self.thunks,
+            );
             b.seal_all_blocks();
             b.finalize(self.module.target_config());
         }
@@ -190,7 +211,25 @@ impl NativeCompiler {
         coverage.direct_summary_calls = direct_call_targets(&insns)
             .filter(|target| leaves.get(target).is_some_and(|callee| !callee.fields.leaf))
             .count();
+        if !self.thunks.is_empty() {
+            let before = self.thunk_sites.len();
+            self.thunk_sites
+                .extend(insns.iter().filter_map(|(&pc, insn)| {
+                    insn.stmts.iter().find_map(|stmt| match stmt {
+                        a64::ir::Stmt::Call(target) if self.thunks.contains_key(target) => {
+                            Some((entry, pc, *target))
+                        }
+                        _ => None,
+                    })
+                }));
+            coverage.direct_thunk_calls = self.thunk_sites.len() - before;
+        }
         Ok(coverage)
+    }
+
+    /// Private static receipt. The runtime may still decline the live admission.
+    pub fn indirect_thunk_sites(&self) -> &[(u64, u64, u64)] {
+        &self.thunk_sites
     }
 
     pub fn finish(self) -> Result<Vec<u8>, String> {

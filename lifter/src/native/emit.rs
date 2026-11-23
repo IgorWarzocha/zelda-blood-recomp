@@ -1,6 +1,7 @@
 // Expression lowering adapted from Kirikae clif.rs @ 304a1093114f9ddbe268897e2ddb5576676d9b11.
 // Copyright (c) 2026 The Kirikae authors. MIT; see ../../LICENSE-Kirikae.
 use super::a64::ir::{Control, Expr, Insn, Stmt};
+use super::indirect_thunk::IndirectThunk;
 use super::leaf::LeafCall;
 use super::registers::{Registers, tls_offset, vector_offset, written_field};
 use super::writeback::{self, Dirty};
@@ -26,6 +27,7 @@ pub(super) fn function(
     svc: ir::FuncRef,
     leaf_admit: ir::FuncRef,
     leaves: &BTreeMap<u64, LeafCall>,
+    thunks: &BTreeMap<u64, IndirectThunk>,
 ) {
     let head = b.create_block();
     b.append_block_params_for_function_params(head);
@@ -127,8 +129,13 @@ pub(super) fn function(
                     if let Some(leaf) = leaves.get(target) {
                         e.leaf_call(address, leaf, leaf_admit, dispatch, &mut dirty);
                     } else {
+                        // Callers of an indirect-tail thunk cannot have a
+                        // closed-call summary, so they cannot hold ancestors.
                         e.registers.flush(e.b, e.cpu, &dirty);
                         dirty.clear();
+                        if let Some(thunk) = thunks.get(target) {
+                            e.select_thunk_target(address, *thunk, leaf_admit);
+                        }
                         e.b.ins().call(dispatch, &[e.cpu]);
                         e.registers.reload(e.b, e.cpu);
                     }

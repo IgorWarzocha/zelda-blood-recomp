@@ -22,10 +22,23 @@ fn number(s: &str) -> Result<u64, String> {
 }
 
 fn run() -> Result<(), String> {
-    let args: Vec<_> = env::args().collect();
+    let mut args: Vec<_> = env::args().collect();
+    let thunk_sites = if let Some(path) = args
+        .last()
+        .and_then(|s| s.strip_prefix("--indirect-thunks="))
+    {
+        let path = path.to_owned();
+        args.pop();
+        if path.is_empty() {
+            return Err("empty indirect-thunk receipt path".into());
+        }
+        Some(path)
+    } else {
+        None
+    };
     if !matches!(args.len(), 8 | 11) {
         return Err(
-            "usage: native-object IMAGE BASE_HEX SPANS OBJECT ENTRIES REPORT MAX_FUNCTIONS [PROFILE_SPANS PROFILE_ENTRIES PROFILE_EXTRA]".into(),
+            "usage: native-object IMAGE BASE_HEX SPANS OBJECT ENTRIES REPORT MAX_FUNCTIONS [PROFILE_SPANS PROFILE_ENTRIES PROFILE_EXTRA] [--indirect-thunks=SITES]".into(),
         );
     }
     let image = fs::read(&args[1]).map_err(|e| e.to_string())?;
@@ -82,6 +95,9 @@ fn run() -> Result<(), String> {
             match discover(&space, entry, end, limit) {
                 Ok(insns) => {
                     graph.insert(entry, &insns);
+                    if thunk_sites.is_some() {
+                        compiler.consider_indirect_thunk(entry, &insns);
+                    }
                     admitted.insert(entry);
                     selected.push((entry, (end, limit)));
                     if prioritised {
@@ -126,7 +142,17 @@ fn run() -> Result<(), String> {
         coverage.add(region);
     }
     let selected = selected.len();
+    let receipt = thunk_sites.map(|path| {
+        let mut sites = String::from("caller_entry guest_bl_pc thunk_entry\n");
+        for &(entry, call, thunk) in compiler.indirect_thunk_sites() {
+            sites.push_str(&format!("{entry:x} {call:x} {thunk:x}\n"));
+        }
+        (path, sites)
+    });
     fs::write(&args[4], compiler.finish()?).map_err(|e| e.to_string())?;
+    if let Some((path, sites)) = receipt {
+        fs::write(path, sites).map_err(|e| e.to_string())?;
+    }
     fs::write(&args[5], entries).map_err(|e| e.to_string())?;
     if let Some(path) = args.get(9) {
         fs::write(path, &profile_entries).map_err(|e| e.to_string())?;
