@@ -5,7 +5,7 @@ use super::a64::{
     self,
     ir::{Control, Insn},
 };
-use super::control::{self, Continuations, Successors};
+use super::control::{self, Continuations};
 use std::collections::{BTreeMap, VecDeque};
 
 pub struct CodeSpace<'a> {
@@ -60,9 +60,13 @@ fn discover_region(
     if entry >= end || entry & 3 != 0 || end & 3 != 0 || limit == 0 {
         return Err("invalid native region bounds".into());
     }
-    let mut pending = VecDeque::from([entry]);
+    let all_local = continuations.entire_entry();
+    let mut pending = if all_local {
+        (entry..end).step_by(4).collect()
+    } else {
+        VecDeque::from([entry])
+    };
     let mut instructions = BTreeMap::new();
-    let mut queued_entire_entry = false;
     while let Some(pc) = pending.pop_front() {
         if instructions.contains_key(&pc) {
             continue;
@@ -111,15 +115,8 @@ fn discover_region(
                 ));
             }
         }
-        let successors = control::successors(&insn, continuations, entry, end);
-        if matches!(successors, Successors::EntireEntry { .. }) {
-            if !queued_entire_entry {
-                queued_entire_entry = true;
-                pending.clear();
-                successors.for_each(|target| pending.push_back(target));
-            }
-        } else if !queued_entire_entry {
-            successors.for_each(|target| pending.push_back(target));
+        if !all_local {
+            control::successors(&insn, continuations).for_each(|target| pending.push_back(target));
         }
         instructions.insert(pc, insn);
     }

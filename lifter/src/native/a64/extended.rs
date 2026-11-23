@@ -5,6 +5,7 @@ use cranelift_codegen::ir::AtomicRmwOp;
 pub(in crate::native) fn lift(pc: u64, w: u32) -> Option<Insn> {
     let stmts = lse(w)
         .or_else(|| zero_pair(pc, w))
+        .or_else(|| tag_store(w))
         .or_else(|| simd_immediate(w))
         .or_else(|| system(w))?;
     Some(Insn {
@@ -88,6 +89,11 @@ fn simd_immediate(w: u32) -> Option<Vec<Stmt>> {
 
 fn system(w: u32) -> Option<Vec<Stmt>> {
     let reg = field(w, 0, 5);
+    if w & 0xffff_0000 == 0xdac1_0000 && field(w, 10, 6) <= 17 {
+        // The runtime and guest share unsigned pointers; PAC/AUT/XPAC using a
+        // GPR preserve that representation just like their HINT-space forms.
+        return Some(Vec::new());
+    }
     if w & 0xffe0_fc00 == 0x9ac0_3000 {
         let mut out = vec![Stmt::Service {
             kind: Service::Pacga,
@@ -161,5 +167,20 @@ fn zero_pair(pc: u64, w: u32) -> Option<Vec<Stmt>> {
     let mut out = super::lift(pc, w)?.stmts;
     let first = out.iter().position(|s| matches!(s, Stmt::Store { .. }))?;
     out.splice(first..first + 2, [Stmt::ZeroPair(t(0))]);
+    Some(out)
+}
+
+fn tag_store(w: u32) -> Option<Vec<Stmt>> {
+    if w & 0xffe0_0000 != 0xd920_0000 || field(w, 10, 2) == 0 {
+        return None;
+    }
+    // The established direct-address runtime has no allocation-tag plane.
+    // STG therefore retains its address writeback, not a data-memory write.
+    let mut out = Vec::new();
+    if field(w, 10, 2) != 2 {
+        let rn = field(w, 5, 5);
+        let off = super::bits::sext(u64::from(field(w, 12, 9)), 9) << 4;
+        wsp(&mut out, rn, op2(Op::Add, rsp(rn), c(off)));
+    }
     Some(out)
 }

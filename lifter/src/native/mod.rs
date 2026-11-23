@@ -69,6 +69,16 @@ impl NativeCompiler {
     }
 
     pub fn with_function_sections(name: &str, function_sections: bool) -> Result<Self, String> {
+        Self::with_isa(name, function_sections, true)
+    }
+
+    /// Production objects may be emitted on a different machine from the
+    /// gaming desktop. Do not inherit the build host's vector extensions.
+    pub fn for_game(name: &str) -> Result<Self, String> {
+        Self::with_isa(name, true, false)
+    }
+
+    fn with_isa(name: &str, function_sections: bool, host_native: bool) -> Result<Self, String> {
         if std::env::consts::ARCH != "x86_64" || std::env::consts::OS != "linux" {
             return Err("native GuestFn shim requires Linux x86-64 SysV".into());
         }
@@ -83,8 +93,12 @@ impl NativeCompiler {
         flags
             .set("enable_alias_analysis", "false")
             .map_err(|e| e.to_string())?;
-        let isa = cranelift_native::builder()
-            .map_err(|e| e.to_string())?
+        let mut isa =
+            cranelift_native::builder_with_options(host_native).map_err(|e| e.to_string())?;
+        if !host_native {
+            isa.enable("x86-64-v3").map_err(|e| e.to_string())?;
+        }
+        let isa = isa
             .finish(settings::Flags::new(flags))
             .map_err(|e| e.to_string())?;
         let mut object = ObjectBuilder::new(isa, name, cranelift_module::default_libcall_names())
@@ -351,6 +365,17 @@ impl NativeCompiler {
     /// Host instructions with no source location are intentionally absent.
     pub fn last_source_map(&self) -> &[NativeSourceRange] {
         &self.source_map
+    }
+
+    pub fn isa_receipt(&self) -> String {
+        let isa = self.module.isa();
+        let mut flags = isa.isa_flags();
+        flags.sort_by_key(|flag| flag.name);
+        let mut receipt = format!("triple={} backend={}\n", isa.triple(), isa.name());
+        for flag in flags {
+            receipt.push_str(&format!("{}={}\n", flag.name, flag.value_string()));
+        }
+        receipt
     }
 
     pub fn finish(self) -> Result<Vec<u8>, String> {

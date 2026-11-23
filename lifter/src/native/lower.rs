@@ -217,10 +217,14 @@ impl Lowering<'_> {
                         continue;
                     }
                     match continuations.at(*pc) {
-                        Some(IndirectTargets::Cases(cases)) => {
-                            e.indirect(target, cases.iter().map(|pc| (*pc, blocks[pc])), &dirty)
-                        }
+                        Some(IndirectTargets::Cases(cases)) => e.indirect(
+                            target,
+                            cases.iter().map(|pc| (*pc, blocks[pc])),
+                            &dirty,
+                            entire_entry.map(|(block, _)| block),
+                        ),
                         Some(IndirectTargets::EntireEntry) => {
+                            e.store_cpu(offset_of!(cpu::Cpu, pc), target);
                             e.b.ins().jump(entire_entry.unwrap().0, &[target.into()]);
                         }
                         None => e.tail_exit(target, &dirty),

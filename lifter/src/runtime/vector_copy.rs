@@ -22,7 +22,7 @@ pub(super) fn decode(w: u32) -> Option<Kind> {
     let q = bits(w, 30, 1);
     let op = bits(w, 29, 1);
     let size = bits(w, 22, 2);
-    if w & 0xdf20_8400 == 0x5e00_0400 {
+    if w & 0xdfe0_8400 == 0x5e00_0400 {
         return (op == 0 && bits(w, 11, 4) == 0 && bits(w, 16, 5).trailing_zeros() <= 3)
             .then_some(ScalarDup);
     }
@@ -39,9 +39,7 @@ pub(super) fn decode(w: u32) -> Option<Kind> {
             1 if sz < 3 || q != 0 => Some(DupGeneral),
             3 if q != 0 => Some(InsertGeneral),
             5 if sz < 2 + q => Some(Smov),
-            7 if (size == 3) == (q != 0) || (sz == 3) == (q != 0) => {
-                ((sz == 3) == (q != 0)).then_some(Umov)
-            }
+            7 if (sz == 3) == (q != 0) => Some(Umov),
             _ => None,
         };
     }

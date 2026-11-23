@@ -161,10 +161,10 @@ impl Continuations {
         self.indirect.get(&pc)
     }
 
-    pub(super) fn entire_entry(&self, insns: &BTreeMap<u64, Insn>) -> bool {
-        self.indirect.iter().any(|(pc, targets)| {
-            insns.contains_key(pc) && matches!(targets, IndirectTargets::EntireEntry)
-        })
+    pub(super) fn entire_entry(&self) -> bool {
+        self.indirect
+            .values()
+            .any(|targets| matches!(targets, IndirectTargets::EntireEntry))
     }
 }
 
@@ -178,25 +178,18 @@ fn insert_site(map: &mut BTreeMap<u64, u64>, pc: u64, value: u64) -> Result<(), 
 pub(super) enum Successors<'a> {
     Direct([Option<u64>; 2]),
     Cases(&'a [u64]),
-    EntireEntry { start: u64, end: u64 },
 }
 
 impl Successors<'_> {
-    pub(super) fn for_each(self, mut f: impl FnMut(u64)) {
+    pub(super) fn for_each(self, f: impl FnMut(u64)) {
         match self {
             Self::Direct(edges) => edges.into_iter().flatten().for_each(f),
             Self::Cases(cases) => cases.iter().copied().for_each(f),
-            Self::EntireEntry { start, end } => (start..end).step_by(4).for_each(&mut f),
         }
     }
 }
 
-pub(super) fn successors<'a>(
-    insn: &Insn,
-    continuations: &'a Continuations,
-    start: u64,
-    end: u64,
-) -> Successors<'a> {
+pub(super) fn successors<'a>(insn: &Insn, continuations: &'a Continuations) -> Successors<'a> {
     use Successors::*;
     Direct(match insn.control() {
         Control::Jump(t) => [Some(t), None],
@@ -206,8 +199,7 @@ pub(super) fn successors<'a>(
         }
         Control::JumpIndirect => match continuations.at(insn.addr) {
             Some(IndirectTargets::Cases(cases)) => return Cases(cases),
-            Some(IndirectTargets::EntireEntry) => return EntireEntry { start, end },
-            None => [None, None],
+            Some(IndirectTargets::EntireEntry) | None => [None, None],
         },
         Control::Return | Control::Undefined => [None, None],
     })

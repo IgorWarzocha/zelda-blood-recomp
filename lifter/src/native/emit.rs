@@ -84,7 +84,9 @@ pub(super) fn function(
         e.b.def_var(variable, zero);
         variable
     });
-    let entire_entry = continuations.entire_entry(insns).then(|| {
+    let entire_entry = continuations.entire_entry().then(|| {
+        let initial_pc = e.iconst(*insns.first_key_value().unwrap().0);
+        e.store_cpu(offset_of!(cpu::Cpu, pc), initial_pc);
         let jump = e.b.create_block();
         let address = e.b.append_block_param(jump, types::I64);
         (jump, address)
@@ -186,7 +188,7 @@ pub(super) fn function(
     }
     if let Some((block, address)) = entire_entry {
         e.b.switch_to_block(block);
-        e.indirect(address, blocks, &indirect_dirty);
+        e.indirect(address, blocks, &indirect_dirty, None);
     }
 }
 
@@ -297,6 +299,7 @@ impl Emitter<'_, '_> {
         target: Value,
         cases: impl IntoIterator<Item = (u64, ir::Block)>,
         dirty: &Dirty,
+        local_fallback: Option<ir::Block>,
     ) {
         let external = self.b.create_block();
         let mut select = Switch::new();
@@ -305,7 +308,12 @@ impl Emitter<'_, '_> {
         }
         select.emit(self.b, target, external);
         self.b.switch_to_block(external);
-        self.tail_exit(target, dirty);
+        if let Some(local) = local_fallback {
+            self.store_cpu(offset_of!(cpu::Cpu, pc), target);
+            self.b.ins().jump(local, &[target.into()]);
+        } else {
+            self.tail_exit(target, dirty);
+        }
     }
 
     pub(super) fn tail_exit(&mut self, target: Value, dirty: &Dirty) {

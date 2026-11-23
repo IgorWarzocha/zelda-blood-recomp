@@ -108,7 +108,8 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     } else {
         name.clone()
     };
-    let mut compiler = NativeCompiler::with_function_sections(name, true)?;
+    let mut compiler = NativeCompiler::for_game(name)?;
+    let isa = compiler.isa_receipt();
     let mut coverage = RegionCoverage::default();
     let mut sources = BufWriter::new(fs::File::create(
         output.join(format!("{stem}.native-pcmap.pending")),
@@ -141,6 +142,10 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         writeln!(entries, "f_{pc:x}")?;
     }
     entries.flush()?;
+    fs::write(
+        output.join(format!("{stem}.isa")),
+        format!("requested=x86-64-v3\n{isa}"),
+    )?;
     println!("compiled {stem}: entries={} {coverage:?}", admitted.len());
     Ok(())
 }
