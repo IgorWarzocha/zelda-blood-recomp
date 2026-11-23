@@ -3,6 +3,12 @@
 //! that exact word; publication and external stores revoke this eligibility.
 use super::*;
 
+pub(in crate::graphics) enum EventValue {
+    Cpu(u32),
+    Device(u32, nvn::Submission),
+    Publish,
+}
+
 impl Resources {
     /// Cold, bounded diagnostics borrow current authority without publishing or
     /// sampling guarded bytes. A retained proof here is descriptive, not qualified.
@@ -11,7 +17,8 @@ impl Resources {
         space: &SharedSpace,
         word: &EventWord,
     ) -> Result<String, BootFault> {
-        let slice = word.physical()?;
+        word.check_live()?;
+        let physical = word.physical_address();
         let address = word.address();
         let memory = space
             .lock()
@@ -27,63 +34,72 @@ impl Resources {
             .map(|(range, owner)| (range, owner.0.serial));
         let retained = self
             .aliases
-            .event_producer(slice.address())
+            .event_producer(physical)
             .map(|(value, receipt)| (value, receipt.value()));
         Ok(format!(
             "physical={} pool={} guarded={guarded} guard_generation={:?} cpu_writer={:?} raw_owner={raw:?} retained_event={retained:?}",
-            slice.address(),
+            physical,
             word.backing_serial(),
             state.guards.at(address),
             state.versions.at(address).map(|receipt| receipt.0.value()),
         ))
     }
 
-    pub(in crate::graphics) fn event_producer(
+    pub(in crate::graphics) fn observe_event(
         &self,
         space: &SharedSpace,
         word: &EventWord,
-    ) -> Result<Option<(u32, nvn::Submission)>, BootFault> {
-        let slice = word.physical()?;
+        device_order: bool,
+    ) -> Result<EventValue, BootFault> {
+        word.check_live()?;
         let address = word.address();
-        let memory = space
-            .lock()
-            .map_err(|_| BootFault::Poisoned { what: "memory" })?;
-        if !memory.readable(GuestAddr::new(address), 4) {
-            return Err(BootFault::Memory {
-                detail: memory::Error::Unreadable {
-                    addr: address,
-                    size: 4,
-                },
-            });
-        }
+        let at = GuestAddr::new(address);
+        let memory = locked_space(space)?;
         if !memory
             .cpu_guard()
             .is_some_and(|guard| guard.overlaps(address, 4))
         {
-            return Ok(None);
+            return memory.atomic_load_u32(at).map(EventValue::Cpu).map_err(mem);
+        }
+        if !memory.readable(at, 4) {
+            return Err(mem(memory::Error::Unreadable {
+                addr: address,
+                size: 4,
+            }));
         }
         let state = self.coherence.authority.lock()?;
-        if state.guards.at(address).is_none()
-            || state
+        if device_order
+            && state.guards.at(address).is_some()
+            && state
+                .raw
+                .overlaps(address..address + 4)
+                .next()
+                .is_some_and(|(range, owner)| {
+                    range == (address..address + 4) && owner.0.serial == word.backing_serial()
+                })
+            && state
                 .images
                 .get(&(address & !(PAGE_SIZE - 1)))
-                .is_some_and(|row| {
-                    row.iter().any(|image| {
+                .is_none_or(|row| {
+                    row.iter().all(|image| {
                         image
                             .parts
                             .iter()
-                            .any(|part| part.cpu.start < address + 4 && part.cpu.end > address)
+                            .all(|part| part.cpu.start >= address + 4 || part.cpu.end <= address)
                     })
                 })
+            && let Some((value, receipt)) = self.aliases.event_producer(word.physical_address())
         {
-            return Ok(None);
+            return Ok(EventValue::Device(value, receipt));
         }
-        let Some((range, owner)) = state.raw.overlaps(address..address + 4).next() else {
-            return Ok(None);
-        };
-        if range != (address..address + 4) || owner.0.serial != word.backing_serial() {
-            return Ok(None);
+        if state.canonical_operand(address, 4) {
+            // Same loan from authority through the canonical alias load; the
+            // surrounding page can be GPU-owned without owning these bytes.
+            return memory
+                .canonical_atomic_load_u32(at)
+                .map(EventValue::Cpu)
+                .map_err(mem);
         }
-        Ok(self.aliases.event_producer(slice.address()))
+        Ok(EventValue::Publish)
     }
 }

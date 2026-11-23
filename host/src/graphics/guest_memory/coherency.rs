@@ -5,6 +5,7 @@ pub(super) use authority::Authority;
 use authority::State;
 mod capture;
 mod events;
+pub(in crate::graphics) use events::EventValue;
 mod fault_release;
 mod image_seed;
 mod input_trace;

@@ -378,18 +378,15 @@ impl Gpu<'_> {
             if !matches!(&advance, Advance::Complete) {
                 debug_assert!(native.is_empty());
                 native.retire_owners(self);
-                queue.waiting_word = matches!(&advance, Advance::Blocked(Block::GuestWord(_)));
                 queue.work.push_front(work);
                 return Ok(advance);
             }
             if self.completed_cut(&native) && !queue.work.is_empty() {
                 native.retire_owners(self);
-                queue.waiting_word = false;
                 return Ok(Advance::Runnable);
             }
         }
         issue::idle(queue, self, &mut native)?;
-        queue.waiting_word = false;
         Ok(Advance::Complete)
     }
 }

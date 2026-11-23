@@ -4,7 +4,7 @@
 use super::super::events::{Action, matches_wait};
 use super::super::prefix_trace;
 use super::*;
-use crate::graphics::guest_memory::EventWord;
+use crate::graphics::guest_memory::{EventValue, EventWord};
 use std::time::{Duration, Instant};
 
 pub(super) struct Origin {
@@ -175,59 +175,70 @@ pub(super) fn advance(
             // Commit any preceding native writer before selecting its exact
             // receipt. This cut submits work; it does not wait for completion.
             flush(queue, gpu, native, "wait-event")?;
-            if let Some((current, producer)) = gpu.resources.event_producer(gpu.space, word)? {
-                let ready = matches_wait(current, *value, *wrap);
+            let observed = gpu.resources.observe_event(gpu.space, word, true)?;
+            let observed = match observed {
+                EventValue::Device(current, producer) => {
+                    let ready = matches_wait(current, *value, *wrap);
+                    platform::frame_trace::event(
+                        "nvn_event_device_wait",
+                        format_args!(
+                            "word={} queue_identity={} producer={} current={current} value={value} wrap={wrap} ready={ready}",
+                            word.address(),
+                            queue.identity,
+                            producer.value(),
+                        ),
+                    );
+                    if prefix_trace::issue(queue.identity) {
+                        let edge = origin.edge(word, *value, "wait", Some(producer.value()));
+                        edge.report(
+                            "event-check",
+                            queue.identity,
+                            None,
+                            if ready { "ready" } else { "blocked" },
+                        );
+                        if ready {
+                            native.event_edges.push(edge);
+                        }
+                    }
+                    if ready {
+                        queue.event_wait.clear();
+                        native.wait_after(producer);
+                        return Ok(None);
+                    }
+                    let completed = producer.completed().map_err(fault)?;
+                    blocked(
+                        queue,
+                        gpu,
+                        word,
+                        *value,
+                        *wrap,
+                        Some(current),
+                        "device-proof",
+                        Some((producer.value(), completed)),
+                    );
+                    gpu.event_demands
+                        .blocked(queue.identity, word, *value, *wrap);
+                    return Ok(Some(if completed {
+                        Block::GuestWord(word.address())
+                    } else {
+                        Block::Physical(producer, "event-condition")
+                    }));
+                }
+                EventValue::Cpu(current) => Some((current, matches_wait(current, *value, *wrap))),
+                EventValue::Publish => None,
+            };
+            if platform::frame_trace::event_enabled("nvn_event") {
+                let queue_id = queue.identity;
+                let tail = queue.tail.as_ref().map(nvn::Submission::value);
+                let ready = observed.map(|(_, ready)| ready);
                 platform::frame_trace::event(
-                    "nvn_event_device_wait",
+                    "nvn_event",
                     format_args!(
-                        "word={} queue_identity={} producer={} current={current} value={value} wrap={wrap} ready={ready}",
-                        word.address(),
-                        queue.identity,
-                        producer.value(),
+                        "word={} signal=false ready={ready:?} queue_identity={queue_id} tail={tail:?} value={value} mode={wrap}",
+                        word.address()
                     ),
                 );
-                if prefix_trace::issue(queue.identity) {
-                    let edge = origin.edge(word, *value, "wait", Some(producer.value()));
-                    edge.report(
-                        "event-check",
-                        queue.identity,
-                        None,
-                        if ready { "ready" } else { "blocked" },
-                    );
-                    if ready {
-                        native.event_edges.push(edge);
-                    }
-                }
-                if ready {
-                    queue.event_wait.clear();
-                    native.wait_after(producer);
-                    return Ok(None);
-                }
-                let completed = producer.completed().map_err(fault)?;
-                blocked(
-                    queue,
-                    gpu,
-                    word,
-                    *value,
-                    *wrap,
-                    Some(current),
-                    "device-proof",
-                    Some((producer.value(), completed)),
-                );
-                gpu.event_demands
-                    .blocked(queue.identity, word, *value, *wrap);
-                return Ok(Some(if completed {
-                    Block::GuestWord(word.address())
-                } else {
-                    Block::Physical(producer, "event-condition")
-                }));
             }
-            let observed = action.observe_wait(
-                queue.identity,
-                queue.tail.as_ref().map(nvn::Submission::value),
-                gpu.space,
-                gpu.resources,
-            )?;
             if prefix_trace::issue(queue.identity) {
                 let status = match observed {
                     Some((_, true)) => "canonical-ready",

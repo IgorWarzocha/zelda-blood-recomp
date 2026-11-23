@@ -26,7 +26,6 @@ pub(super) struct Queue {
     context: Arc<Mutex<Context>>,
     pub(super) engine: u8,
     pub(super) work: VecDeque<Work>,
-    pub(super) waiting_word: bool,
     pub(super) event_wait: schedule::DelayedWait,
 }
 
@@ -187,7 +186,6 @@ pub(super) fn invoke(
                     context: Arc::default(),
                     engine: 0,
                     work: VecDeque::new(),
-                    waiting_word: false,
                     event_wait: schedule::DelayedWait::default(),
                 },
             );

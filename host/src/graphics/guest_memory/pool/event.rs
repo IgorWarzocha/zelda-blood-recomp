@@ -9,6 +9,7 @@ use memory::{AddressSpace, GuestAddr};
 pub(in crate::graphics) struct EventWord {
     pool: Arc<Pool>,
     address: u64,
+    physical_address: u64,
 }
 
 impl EventWord {
@@ -20,9 +21,8 @@ impl EventWord {
         self.address
     }
 
-    pub fn physical(&self) -> Result<nvn::PhysicalSlice, BootFault> {
-        self.check_live()?;
-        self.pool.cpu_slice(self.address, 4)
+    pub fn physical_address(&self) -> u64 {
+        self.physical_address
     }
 
     pub fn signal_storage(
@@ -43,22 +43,12 @@ impl EventWord {
             });
         }
         drop(memory);
-        // CPU and GPU addresses belong to the original pool, not to a guessed
-        // identity mapping. A bare pool slice has no guest footprint and would
-        // let the CPU keep reading stale canonical bytes after a native signal.
-        let original = self.pool.cpu_slice(self.address, 4)?;
-        let source = self
-            .pool
-            .source
-            .ok_or_else(|| fault(("NVN event has no CPU storage", self.address)))?;
-        let offset = self
-            .address
-            .checked_sub(source)
-            .ok_or_else(|| fault(("NVN event outside CPU storage", self.address)))?;
-        let guest = self.pool.range(offset, 4)?;
-        let mapped = device.binding(guest, 4).map_err(fault)?;
-        if mapped.address() != original.address() {
-            return Err(fault(("NVN event mapping changed", self.address, guest)));
+        // Event admission requires a CPU-backed direct pool, where the two
+        // addresses agree. Lend the current logical binding, not a bare slice:
+        // the latter would omit the guest write footprint.
+        let mapped = device.binding(self.address, 4).map_err(fault)?;
+        if mapped.address() != self.physical_address {
+            return Err(fault(("NVN event mapping changed", self.address)));
         }
         Ok(mapped)
     }
@@ -71,41 +61,12 @@ impl EventWord {
         }
     }
 
-    pub fn read(&self, space: &SharedSpace, owner: &Resources) -> Result<Option<u32>, BootFault> {
-        if owner.canonical_operand(self.address, 4) {
-            self.check_live()?;
-            let memory = space
-                .lock()
-                .map_err(|_| BootFault::Poisoned { what: "memory" })?;
-            return memory
-                .canonical_atomic_load_u32(GuestAddr::new(self.address))
-                .map(Some)
-                .map_err(|detail| BootFault::Memory { detail });
-        }
-        self.access(space, false, |memory, at| memory.atomic_load_u32(at))
-    }
-
     pub fn signal(
         &self,
         space: &SharedSpace,
         add: bool,
         value: u32,
     ) -> Result<Option<()>, BootFault> {
-        self.access(space, true, |memory, at| {
-            if add {
-                memory.atomic_add_u32(at, value).map(|_| ())
-            } else {
-                memory.atomic_store_u32(at, value)
-            }
-        })
-    }
-
-    fn access<T>(
-        &self,
-        space: &SharedSpace,
-        write: bool,
-        atomic: impl FnOnce(&mut AddressSpace, GuestAddr) -> Result<T, memory::Error>,
-    ) -> Result<Option<T>, BootFault> {
         self.check_live()?;
         let mut memory = space
             .lock()
@@ -115,28 +76,24 @@ impl EventWord {
             .cpu_guard()
             .is_some_and(|guard| guard.overlaps(self.address, 4))
         {
-            let detail = if write {
-                if memory.writable(at, 4) {
-                    return Ok(None);
-                }
-                memory::Error::NotWritable {
-                    addr: self.address,
-                    size: 4,
-                }
+            return if memory.writable(at, 4) {
+                Ok(None)
             } else {
-                if memory.readable(at, 4) {
-                    return Ok(None);
-                }
-                memory::Error::Unreadable {
-                    addr: self.address,
-                    size: 4,
-                }
+                Err(BootFault::Memory {
+                    detail: memory::Error::NotWritable {
+                        addr: self.address,
+                        size: 4,
+                    },
+                })
             };
-            return Err(BootFault::Memory { detail });
         }
-        atomic(&mut memory, at)
-            .map(Some)
-            .map_err(|detail| BootFault::Memory { detail })
+        if add {
+            memory.atomic_add_u32(at, value).map(|_| ())
+        } else {
+            memory.atomic_store_u32(at, value)
+        }
+        .map(Some)
+        .map_err(|detail| BootFault::Memory { detail })
     }
 }
 
@@ -162,6 +119,11 @@ impl Resources {
         {
             return Ok(None);
         }
-        Ok(Some(EventWord { pool, address }))
+        let physical_address = pool.cpu_slice(address, 4)?.address();
+        Ok(Some(EventWord {
+            pool,
+            address,
+            physical_address,
+        }))
     }
 }

@@ -2,7 +2,10 @@
 use super::{BootFault, Call, GuestDevice, State, add, fault};
 use crate::{
     active,
-    graphics::{guest_memory::EventWord, native_backend::publish_native_cpu_range},
+    graphics::{
+        guest_memory::{EventValue, EventWord},
+        native_backend::publish_native_cpu_range,
+    },
 };
 
 use std::sync::{Arc, OnceLock};
@@ -91,35 +94,6 @@ impl Action {
         let _ = native.set(program.clone());
         Ok(program)
     }
-
-    pub(super) fn observe_wait(
-        &self,
-        queue: u32,
-        tail: Option<u64>,
-        space: &crate::map::SharedSpace,
-        owner: &crate::graphics::guest_memory::Resources,
-    ) -> Result<Option<(u32, bool)>, BootFault> {
-        let result = match self {
-            Self::Wait { word, wrap, value } => word
-                .read(space, owner)?
-                .map(|current| (current, matches_wait(current, *value, *wrap))),
-            Self::Signal { .. } => unreachable!("recorded signals execute on the device"),
-        };
-        let (value, mode) = match self {
-            Self::Wait { value, wrap, .. } => (*value, *wrap),
-            Self::Signal { .. } => unreachable!("recorded signals execute on the device"),
-        };
-        let ready = result.map(|(_, ready)| ready);
-        platform::frame_trace::event(
-            "nvn_event",
-            format_args!(
-                "word={} signal={} ready={ready:?} queue_identity={queue} tail={tail:?} value={value} mode={mode}",
-                self.word().address(),
-                matches!(self, Self::Signal { .. })
-            ),
-        );
-        Ok(result)
-    }
 }
 
 pub(super) fn matches_wait(current: u32, expected: u32, wrap: bool) -> bool {
@@ -207,7 +181,7 @@ pub(super) fn invoke(
         "nvnEventGetMemoryOffset" => call.cpu.x[0] = open()?.offset,
         "nvnEventGetValue" => {
             let word = &open()?.word;
-            if let Some(value) = word.read(&space, &guest.resources)? {
+            if let EventValue::Cpu(value) = guest.resources.observe_event(&space, word, false)? {
                 call.cpu.x[0] = u64::from(value);
             } else {
                 return publish(call, word);
