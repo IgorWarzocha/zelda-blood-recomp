@@ -1,0 +1,158 @@
+//! Retain one accepted present intent before the original queue reaches it.
+use super::*;
+use crate::graphics::{
+    Progress, guest_commands::QueueIssue, guest_memory::Resources, native_scene,
+};
+use std::sync::{
+    Arc, OnceLock,
+    atomic::{AtomicBool, Ordering},
+};
+
+pub(super) fn enabled() -> bool {
+    static ENABLED: OnceLock<bool> = OnceLock::new();
+    *ENABLED.get_or_init(|| std::env::var("ZELDA_NVN_QUEUED_PRESENT").as_deref() == Ok("1"))
+}
+
+pub(super) struct Credit {
+    pending: Arc<AtomicBool>,
+    wake: Arc<crate::native_threads::Wake>,
+}
+
+impl Drop for Credit {
+    fn drop(&mut self) {
+        self.pending.store(false, Ordering::Release);
+        self.wake.notify();
+    }
+}
+
+pub(in crate::graphics) struct PresentJob {
+    binding: TextureBinding,
+    storage: nvn::ImageStorage,
+    window: u64,
+    crop: Option<[u32; 4]>,
+    interval: u32,
+    credit: Option<Credit>,
+}
+
+impl PresentJob {
+    pub(super) fn new(window: u64, owner: &Window, slot: &TextureSlot) -> Result<Self, BootFault> {
+        Ok(Self {
+            binding: slot.binding.clone(),
+            storage: slot.binding.present_storage()?,
+            window,
+            crop: owner.crop,
+            interval: owner.interval,
+            credit: None,
+        })
+    }
+
+    pub(in crate::graphics) fn refers_to(&self, pool: &impl nvn::ResourceQuery) -> bool {
+        pool.storage(self.storage)
+    }
+
+    pub(in crate::graphics) fn issue(
+        mut self,
+        device: &mut nvn::Device,
+        renderer: &mut vk::GameRenderer,
+        scene: &mut Option<native_scene::State>,
+        resources: &mut Resources,
+        state: &mut State,
+    ) -> Result<nvn::Submission, BootFault> {
+        let source = self.binding.present_source()?;
+        let pixels = if let Some(scene) = scene.as_mut() {
+            scene.before_present()?;
+            scene.take_pixels().map(|(join, mut samples)| {
+                device.finish_scene_window_trace(&source, &mut samples);
+                (join, samples)
+            })
+        } else {
+            None
+        };
+        let copy = state.display.present(
+            device,
+            renderer,
+            &source,
+            self.window,
+            self.crop,
+            self.interval,
+            pixels,
+            self.credit.take(),
+        )?;
+        if device.postprocess_lineage().is_some() {
+            device.finish_postprocess_lineage(&source, copy.value());
+            resources.set_postprocess_lineage(None);
+        }
+        if let Some(scene) = scene {
+            scene.after_present(device);
+        }
+        Ok(copy)
+    }
+
+    pub(super) fn issue_inline(
+        self,
+        guest: &mut GuestDevice,
+        queue: u64,
+        index: u64,
+    ) -> Result<(), BootFault> {
+        let window = self.window;
+        guest.commands.queue_tail(queue)?;
+        let copy = self.issue(
+            &mut guest.device,
+            &mut guest.renderer,
+            &mut guest.scene,
+            &mut guest.resources,
+            &mut guest.window,
+        )?;
+        guest.commands.record_present_copy(queue, copy.clone())?;
+        guest
+            .window
+            .accept_present(window, index, QueueIssue::issued(Some(copy)));
+        Ok(())
+    }
+}
+
+pub(super) fn enqueue(
+    guest: &mut GuestDevice,
+    call: &mut Call<'_>,
+    progress: &Progress,
+) -> Result<(), BootFault> {
+    let [queue, window, index] = call.cpu.x[..3].try_into().unwrap();
+    let pending = guest.window.present_pending.clone();
+    if pending.load(Ordering::Acquire) {
+        return call
+            .defer_present_credit(move || Ok((!pending.load(Ordering::Acquire)).then_some(None)));
+    }
+    let (owner, slot) = guest.window.present_slot(window, index)?;
+    let mut job = PresentJob::new(window, owner, slot)?;
+    let fixed = slot.binding.present_storage_is_fixed();
+    if !fixed {
+        if guest.commands.defer_queue_issue(call, queue)? {
+            return Ok(());
+        }
+        platform::frame_trace::event(
+            "nvn_queued_present",
+            format_args!("edge=fallback reason=virtual-storage"),
+        );
+    }
+    guest.resources.for_closing(|pool| {
+        if job.refers_to(pool) {
+            return Err(fault((
+                "NVN present uses pool already closing",
+                pool.serial(),
+            )));
+        }
+        Ok(())
+    })?;
+    pending.store(true, Ordering::Release);
+    job.credit = Some(Credit {
+        pending,
+        wake: progress.guest.clone(),
+    });
+    if !fixed {
+        return job.issue_inline(guest, queue, index);
+    }
+    let end = QueueIssue::pending();
+    guest.commands.enqueue_present(queue, job, end.clone())?;
+    guest.window.accept_present(window, index, end);
+    Ok(())
+}

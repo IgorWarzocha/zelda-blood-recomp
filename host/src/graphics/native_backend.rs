@@ -226,6 +226,19 @@ impl Call<'_> {
         })
     }
 
+    /// Concurrent present callers may consume the slot again before this
+    /// caller reenters SDK ownership. Recheck only untouched admission.
+    pub(super) fn defer_present_credit(
+        &mut self,
+        body: impl FnMut() -> Result<Option<Option<u64>>, BootFault> + 'static,
+    ) -> Result<(), BootFault> {
+        self.defer(Deferred::Poll {
+            body: Box::new(body),
+            deadline: None,
+            retry: true,
+        })
+    }
+
     fn defer(&mut self, op: Deferred) -> Result<(), BootFault> {
         if self.deferred.is_some() {
             return Err(fault("multiple native NVN continuations"));

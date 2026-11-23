@@ -131,6 +131,10 @@ fn swizzle(
 }
 
 impl TextureBinding {
+    pub(in crate::graphics) fn present_storage_is_fixed(&self) -> bool {
+        !self.owner.pool.is_virtual()
+    }
+
     pub(in crate::graphics) fn descriptor_target(&self) -> u32 {
         self.view.target(self.desc.target)
     }
@@ -388,13 +392,22 @@ impl TextureBinding {
 }
 
 impl TextureBinding {
-    pub(in crate::graphics) fn present_source(&self) -> Result<nvn::Surface, BootFault> {
+    pub(in crate::graphics) fn present_storage(&self) -> Result<nvn::ImageStorage, BootFault> {
         if !self.owner.pool.is_live() {
             return Err(fault("NVN present texture backing has retired"));
         }
         if !self.owner.single_window_image || self.view != View::default() {
             return Err(unsupported("nvnQueuePresentTexture", "non-2D window image"));
         }
+        Ok(nvn::ImageStorage {
+            pool: self.owner.pool.serial,
+            address: self.storage,
+            bytes: self.layout.size,
+        })
+    }
+
+    pub(in crate::graphics) fn present_source(&self) -> Result<nvn::Surface, BootFault> {
+        self.present_storage()?;
         let image = self.owner.image.lock().map_err(fault)?;
         image
             .surface

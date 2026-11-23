@@ -4,8 +4,11 @@
 mod builder;
 mod frames;
 mod preparation;
+mod queued;
 pub(super) use preparation::Screen;
+pub(super) use queued::PresentJob;
 
+use super::guest_commands::QueueIssue;
 use super::{
     fault,
     guest_memory::TextureBinding,
@@ -14,11 +17,13 @@ use super::{
 use crate::fault::BootFault;
 use input::window::{GameWindow, GraphicsPtr};
 use std::collections::BTreeMap;
+use std::sync::{Arc, atomic::AtomicBool};
 
 #[derive(Default)]
 pub(super) struct State {
     windows: BTreeMap<u64, Window>,
     display: frames::Display,
+    present_pending: Arc<AtomicBool>,
 }
 
 struct Window {
@@ -33,7 +38,7 @@ struct Window {
 struct TextureSlot {
     binding: TextureBinding,
     acquired: bool,
-    consumer: Option<nvn::Submission>,
+    consumer: Option<QueueIssue>,
 }
 
 pub(super) fn open_renderer(cache: &std::path::Path) -> Result<vk::GameRenderer, BootFault> {
@@ -66,6 +71,12 @@ pub(super) fn invoke(
         return Ok(true);
     }
     if name == "nvnQueuePresentTexture" {
+        if queued::enabled() {
+            let progress =
+                crate::active::with_rest(|rest| rest.workers.graphics_progress().clone());
+            queued::enqueue(guest, call, &progress)?;
+            return Ok(true);
+        }
         if !guest.commands.defer_queue_issue(call, x[0])? {
             present(guest, x[0], x[1], x[2])?;
         }
@@ -143,14 +154,11 @@ pub(super) fn invoke(
             let slot = &mut w.textures[index];
             let consumer = slot.consumer.clone();
             if x[1] != 0 {
-                guest.commands.sync_fence(x[1], consumer)?;
-            } else if let Some(copy) = consumer {
-                call.defer_host(move || {
-                    if !copy.wait_timeout(u64::MAX).map_err(fault)? {
-                        return Err(fault("NVN acquire copy timeout"));
-                    }
-                    Ok(None)
-                })?;
+                guest
+                    .commands
+                    .sync_fence(x[1], consumer.unwrap_or_else(|| QueueIssue::issued(None)))?;
+            } else if let Some(consumer) = consumer {
+                consumer.defer_completion(call)?;
             }
             call.write(x[2], &(index as u32).to_le_bytes())?;
             slot.acquired = true;
@@ -181,50 +189,38 @@ impl Window {
 }
 
 fn present(guest: &mut GuestDevice, queue: u64, window: u64, index: u64) -> Result<(), BootFault> {
-    guest.commands.queue_tail(queue)?;
-    let w = guest
-        .window
-        .windows
-        .get_mut(&window)
-        .ok_or_else(|| fault(("unknown NVN window", window)))?;
-    let i = index as u32 as usize;
-    let slot = w
-        .textures
-        .get_mut(i)
-        .filter(|slot| slot.acquired)
-        .ok_or_else(|| fault(("NVN QueuePresentTexture: texture not acquired", window, i)))?;
-    let source = slot.binding.present_source()?;
-    let pixels = if let Some(scene) = &mut guest.scene {
-        scene.before_present()?;
-        scene.take_pixels().map(|(join, mut samples)| {
-            guest
-                .device
-                .finish_scene_window_trace(&source, &mut samples);
-            (join, samples)
-        })
-    } else {
-        None
-    };
-    let copy = guest.window.display.present(
-        &mut guest.device,
-        &mut guest.renderer,
-        &source,
-        window,
-        w.crop,
-        w.interval,
-        pixels,
-    )?;
-    if guest.device.postprocess_lineage().is_some() {
-        guest
-            .device
-            .finish_postprocess_lineage(&source, copy.value());
-        guest.resources.set_postprocess_lineage(None);
+    let (owner, slot) = guest.window.present_slot(window, index)?;
+    PresentJob::new(window, owner, slot)?.issue_inline(guest, queue, index)
+}
+
+impl State {
+    fn present_slot(&self, window: u64, index: u64) -> Result<(&Window, &TextureSlot), BootFault> {
+        let owner = self
+            .windows
+            .get(&window)
+            .ok_or_else(|| fault(("unknown NVN window", window)))?;
+        let index = index as u32 as usize;
+        let slot = owner
+            .textures
+            .get(index)
+            .filter(|slot| slot.acquired)
+            .ok_or_else(|| {
+                fault((
+                    "NVN QueuePresentTexture: texture not acquired",
+                    window,
+                    index,
+                ))
+            })?;
+        Ok((owner, slot))
     }
-    guest.commands.record_present_copy(queue, copy.clone())?;
-    slot.consumer = Some(copy);
-    slot.acquired = false;
-    if let Some(scene) = &mut guest.scene {
-        scene.after_present(&mut guest.device);
+
+    fn accept_present(&mut self, window: u64, index: u64, issue: QueueIssue) {
+        let slot = &mut self
+            .windows
+            .get_mut(&window)
+            .expect("validated window")
+            .textures[index as u32 as usize];
+        slot.consumer = Some(issue);
+        slot.acquired = false;
     }
-    Ok(())
 }

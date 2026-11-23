@@ -79,12 +79,36 @@ impl State {
         Ok(())
     }
 
-    pub(crate) fn sync_fence(
+    pub(crate) fn sync_fence(&mut self, sync: u64, issue: Issue) -> Result<(), BootFault> {
+        self.sync(sync)?.fence(issue)
+    }
+
+    pub(in crate::graphics) fn enqueue_present(
         &mut self,
-        sync: u64,
-        submitted: Option<nvn::Submission>,
+        address: u64,
+        job: super::super::native_window::PresentJob,
+        end: Issue,
     ) -> Result<(), BootFault> {
-        self.sync(sync)?.fence(Issue::issued(submitted))
+        let queue = self
+            .queues
+            .get_mut(&address)
+            .ok_or_else(|| fault(("invalid NVN present queue", address)))?;
+        platform::frame_trace::event(
+            "nvn_queued_present",
+            format_args!(
+                "edge=admit queue_identity={} issue={} predecessors={}",
+                queue.identity,
+                end.trace_key(),
+                queue.work.len()
+            ),
+        );
+        queue.work.push_back(Work::Present {
+            job: Some(Box::new(job)),
+            end,
+        });
+        self.pending.insert(address);
+        self.wake.notify();
+        Ok(())
     }
 
     pub(crate) fn defer_queue_issue(

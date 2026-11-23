@@ -18,7 +18,7 @@ pub(super) enum Kind {
 }
 
 #[derive(Clone)]
-pub(super) struct Issue(Arc<Mutex<Option<Option<nvn::Submission>>>>);
+pub(in crate::graphics) struct Issue(Arc<Mutex<Option<Option<nvn::Submission>>>>);
 
 impl Issue {
     pub(super) fn trace_key(&self) -> usize {

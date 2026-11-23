@@ -174,6 +174,10 @@ impl State {
                 let issue = match work {
                     Work::Batch(batch) => batch.cut(pool)?,
                     Work::Preparing(reservation) => reservation.cut(pool)?,
+                    Work::Present { job, end } => job
+                        .as_ref()
+                        .filter(|job| job.refers_to(pool))
+                        .map(|_| PoolIssue(end.clone())),
                     Work::Wait { .. } => None,
                 };
                 if let Some(issue) = issue {

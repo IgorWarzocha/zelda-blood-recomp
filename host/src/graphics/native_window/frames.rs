@@ -21,6 +21,7 @@ impl Display {
         crop: Option<[u32; 4]>,
         interval: u32,
         pixels: Option<(PixelJoin, nvn::scene::ScenePixelSamples)>,
+        credit: Option<super::queued::Credit>,
     ) -> Result<nvn::Submission, BootFault> {
         let window = GameWindow::attached();
         if window.close_requested() {
@@ -53,6 +54,9 @@ impl Display {
                 spacing,
                 samples,
                 move |result, report| {
+                    // Drop after the actual publication or failure, never at
+                    // copy acceptance. Host redraw does not hold this credit.
+                    let _credit = credit;
                     match result {
                         Ok(vk::PresentOutcome::Displayed(timings)) => {
                             let frame = frames.fetch_add(1, Ordering::Relaxed) + 1;

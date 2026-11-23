@@ -23,6 +23,7 @@ mod schedule;
 pub(in crate::graphics) use schedule::PoolIssue;
 mod state_objects;
 mod sync;
+pub(super) use sync::Issue as QueueIssue;
 mod texture_clear;
 mod texture_copy;
 mod transfer;

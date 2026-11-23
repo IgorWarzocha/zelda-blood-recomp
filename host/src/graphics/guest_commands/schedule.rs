@@ -17,6 +17,8 @@ mod pump;
 pub(super) use pump::pump_one;
 mod retirement;
 pub(in crate::graphics) use retirement::PoolIssue;
+mod work;
+pub(super) use work::Work;
 
 /// Runnable retains an owned queue cursor and requires an immediate resweep.
 /// Only Blocked denotes a dependency that can park the progress worker.
@@ -31,12 +33,6 @@ pub(super) enum Block {
     GuestWord(u64),
     Physical(nvn::Submission, &'static str),
     Publish(u64),
-}
-
-pub(super) enum Work {
-    Batch(Batch),
-    Wait { source: Issue, end: Issue },
-    Preparing(Arc<super::queue::Reservation>),
 }
 
 pub(super) struct Batch {
@@ -54,16 +50,6 @@ pub(super) struct Batch {
 enum SyncAction {
     Fence(Issue),
     Wait(Option<Issue>),
-}
-
-impl Work {
-    pub fn end(&self) -> &Issue {
-        match self {
-            Self::Batch(batch) => &batch.end,
-            Self::Wait { end, .. } => end,
-            Self::Preparing(reservation) => &reservation.end,
-        }
-    }
 }
 
 impl Batch {
@@ -354,6 +340,8 @@ impl Batch {
 pub(super) struct Gpu<'a> {
     pub(super) demand: &'a super::render::Demand,
     pub device: &'a mut nvn::Device,
+    renderer: &'a mut vk::GameRenderer,
+    window: &'a mut crate::graphics::native_window::State,
     pub resources: &'a mut Resources,
     pub scene: &'a mut Option<native_scene::State>,
     pub space: &'a SharedSpace,
@@ -391,6 +379,30 @@ impl Gpu<'_> {
         while let Some(mut work) = queue.work.pop_front() {
             let advance = match &mut work {
                 Work::Batch(batch) => batch.drive(queue, self, &mut native)?,
+                Work::Present { job, end } => {
+                    flush(queue, self, &mut native, "queued-present")?;
+                    let predecessor = queue.tail.as_ref().map(nvn::Submission::value);
+                    let copy = job.take().expect("original queued present").issue(
+                        self.device,
+                        self.renderer,
+                        self.scene,
+                        self.resources,
+                        self.window,
+                    )?;
+                    platform::frame_trace::event(
+                        "nvn_queued_present",
+                        format_args!(
+                            "edge=accepted queue_identity={} issue={} predecessor={predecessor:?} copy={}",
+                            queue.identity,
+                            end.trace_key(),
+                            copy.value()
+                        ),
+                    );
+                    self.accepted_submission = true;
+                    self.publish(end, Some(copy.clone()))?;
+                    queue.tail = Some(copy);
+                    Advance::Complete
+                }
                 Work::Wait { source, end } => {
                     flush(queue, self, &mut native, "queue-wait")?;
                     if queue_wait(queue, self.device, source)? {

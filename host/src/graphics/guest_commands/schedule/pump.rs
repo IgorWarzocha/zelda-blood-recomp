@@ -25,6 +25,8 @@ pub(in crate::graphics::guest_commands) fn pump_one(
     let advance = Gpu {
         demand: render_demand,
         device: &mut guest.device,
+        renderer: &mut guest.renderer,
+        window: &mut guest.window,
         resources: &mut guest.resources,
         scene: &mut guest.scene,
         space,

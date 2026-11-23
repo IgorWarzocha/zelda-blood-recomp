@@ -146,6 +146,7 @@ pub(super) fn event(kind: &str) -> bool {
             | "present_publication"
             | "present_complete"
             | "present_handoff"
+            | "nvn_queued_present"
             | "wsi_acquired"
             | "wsi_unavailable"
             | "wsi_result"
