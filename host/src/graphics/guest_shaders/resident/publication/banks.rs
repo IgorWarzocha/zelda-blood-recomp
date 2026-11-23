@@ -81,8 +81,17 @@ impl Binding {
                 self.data = Default::default();
                 let slice = device.private_data(&bytes.dense()).map_err(fault)?;
                 let indirect = Some(slice.slice(offset, size).map_err(fault)?);
+                // Compute's argument copy publishes this private bank before
+                // its consumer. The shader cannot write or guest-alias it.
+                // Keep the slice writable so copy/read hazards remain tracked.
+                let constant =
+                    if input.artifact.stage == n::Stage::Compute && (offset, size) == (4, 12) {
+                        immutable_constant(slice.address(), slice.size())?
+                    } else {
+                        constant(slice.address(), slice.size())?
+                    };
                 return Ok(Bound {
-                    constant: constant(slice.address(), slice.size())?,
+                    constant,
                     usage: Some(PhysicalUse {
                         range: slice,
                         write: false,

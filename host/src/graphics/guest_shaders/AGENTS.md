@@ -16,6 +16,14 @@
 
 - Keep pointer history and CPU-image acquisition at their original ordered capture cut. Pure planning may evaluate owned source and queued values; it may not acquire guest bytes, descriptor authority or image inputs. GPU-produced handle words remain at their original ordered selection cut. Template identity never replaces those observations.
 - Preserve every installed Guest constant bank, every UBO serialized into C0 and every declared UBO bound used by global READ fallback. A projected dependency must include later pointer, qualifier, scene and fade consumers as well as shader CBUF reads. Compare consumed ranges exactly, and preserve full declared constant-bank mapping/zero-extension semantics even when visibility needs only a prefix.
+- A private indirect-compute C0 bank is read-only to its consuming shader
+  module after the ordered argument copy. CBUF_IMMUTABLE qualifies that consumer
+  promise, not perpetual allocation immutability: keep the PhysicalSlice writable,
+  the full-bank read use, the exact 12-byte patch and the transfer-to-compute
+  dependency. The private bank is absent from guest mappings and writable image
+  descriptors, and helper writes use their own storage. Current source/physical
+  leases prevent reuse through completion. Guest banks retain their existing
+  alias-visible qualification.
 - Stage packets retain the original mapping owners for every physical use, including full declared constant banks and null-check mappings. Reopen only changed incarnations or newly occupied vacancies. An unrelated map revision is not a reason to rebuild immutable roots, type metadata or image materials. Descriptor and pointer qualifications remain separate from mapping validity.
 - Cold catalogue jobs start with original registered-slot receipts from the admitted book. They share compact ordered slots and successful immutable view metadata, choose the first failure in original slot order, and never capture CPU bytes or realize images. Capture image seeds on the ordered actor and keep the monotone admission receipt with the original resource-bearing catalogue.
 - Each material and resource-bearing catalogue has one native builder. Packet jobs share the original constant, sampler and directory owners. Admit a captured draw's stages together on the existing recording pool immediately after its ordered capture, so later capture overlaps their preparation. A StagePackets receipt owns that draw's original results and leases; it does not wait for an unrelated draw window to complete.
