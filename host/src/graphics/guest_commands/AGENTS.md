@@ -111,3 +111,15 @@
 - Graphics assembly lends the original stage combination's aggregate DescriptorLayout and device-qualified schema. Do not reconstruct a host Structure or pin shader artifacts merely to compare the same binding shape. Current StagePackets supply rate selection, roots, materials, null/fault guards and physical effects. Recorder-owned pipeline/input/procedure state retains its independent qualification and actual invocation lifetime.
 
 - Original draw/compute recorder ordinals retain bounded qualified stage procedures. Source identity and the compiled stage's relevant IO prove a variant; an unrelated graphics-interface field or a return to a retained source must not create a fresh StageSite. Each local variant owns its own publication state, while shared StageTemplates remain immutable. Fresh logical capture still admits current descriptors, pointer receipts, mappings and faults. Eviction releases optional variant ownership after the procedure lock and never releases an admitted physical consumer. The existing global shader-publication budget is unchanged.
+
+- Control-slot retirement may transfer a compact procedure product into the
+  next AddControlMemory generation. Nominate only from the exact retired List
+  handle and take only the actually revoked control range. The product owns
+  source-qualified stage cells, device identity and operation-kind positions;
+  it owns no old List, Context or command/input authority. Dynamic draw counts,
+  addresses and dispatch dimensions remain on the current operations. Before
+  lending cells, compare the complete current kind/position sequence and device
+  incarnation; current source/IO, descriptor, mapping, fault and receipt checks
+  still govern capture. Pending products across the book and all recorders share
+  one cell/metadata bound; private publications keep their global storage charge.
+  Replacing cells and releasing old physical products occurs outside the book.

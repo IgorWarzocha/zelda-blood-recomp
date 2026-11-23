@@ -4,6 +4,7 @@
 mod native;
 mod pending;
 mod plan;
+pub(super) mod procedures;
 pub(in crate::graphics::guest_commands) use plan::{LaunchOperands, OwnedGraphicsProjection};
 mod stream;
 mod syncs;
@@ -122,6 +123,7 @@ pub(super) struct List {
     pub device: DeviceRef,
     pub command_bytes: u64,
     pub control: Option<u64>,
+    pub procedures: Option<Arc<procedures::Product>>,
     pub patch: Context,
     parts: Arc<[Part]>,
     plan: std::sync::OnceLock<Arc<plan::ExecutionPlan>>,
@@ -293,11 +295,18 @@ impl Draft {
         }
     }
 
-    pub fn finish(self, device: DeviceRef, control: Option<u64>, summary: Summary) -> List {
+    pub fn finish(
+        self,
+        device: DeviceRef,
+        control: Option<u64>,
+        summary: Summary,
+        procedures: Option<Arc<procedures::Product>>,
+    ) -> List {
         List {
             sources: self.sources.into_iter().collect(),
             device,
             control,
+            procedures,
             command_bytes: self.command_bytes,
             patch: self.context,
             parts: self.parts.into(),

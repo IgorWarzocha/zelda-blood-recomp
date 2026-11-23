@@ -48,6 +48,7 @@ pub(super) struct Buffer {
     next_draw_site: usize,
     compute_sites: Vec<Arc<super::compute::Template>>,
     next_compute_site: usize,
+    control_procedures: super::list::procedures::Transfers,
 }
 
 impl Buffer {
@@ -71,6 +72,7 @@ impl Buffer {
             next_draw_site: 0,
             compute_sites: Vec::new(),
             next_compute_site: 0,
+            control_procedures: Default::default(),
         }
     }
 

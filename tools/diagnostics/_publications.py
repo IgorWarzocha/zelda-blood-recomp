@@ -97,6 +97,16 @@ def summarize(events, boundaries, display, intervals=None):
     sites = ("template_requests", "template_builds", "template_lends", "site_builds",
              "site_lends", "site_returns", "site_interface_lends", "site_evictions")
     packets = _samples(events, "nvn_stage_template", PACKETS, (), window, reasons + sites)
+    control_prefix = "control_procedure_"
+    control = _samples(events, "nvn_recording_owners", tuple(control_prefix + key for key in (
+        "nominated", "lends", "cells_lent", "budget_declines", "device_misses", "length_misses",
+        "shape_misses")), tuple(control_prefix + key for key in (
+            "pending_cells", "pending_metadata_bytes")), window)
+    if control["qualified"]:
+        d = control["delta"]
+        lends = d[control_prefix + "lends"]
+        misses = sum(d[control_prefix + key + "_misses"] for key in ("device", "length", "shape"))
+        control["derived"] = dict(nominated_handoff_match_fraction=_ratio(lends, lends + misses))
     if components["qualified"]:
         d = components["delta"]
         explicit = d["written_bytes"] + d["initialized_bytes"]
@@ -118,7 +128,7 @@ def summarize(events, boundaries, display, intervals=None):
     return dict(
         window=window, available=components["available"] or packets["available"],
         available_intervals=available_intervals, requested_intervals=intervals,
-        components=components, packets=packets,
+        components=components, packets=packets, control_procedures=control,
         display_issues=display["display_issues"], display_limits=display["display_limits"],
         notes=[
             "Cumulative rows are snapshots, never additive work records. Publication samples are emitted "
@@ -126,6 +136,10 @@ def summarize(events, boundaries, display, intervals=None):
             "Each family reports its actual snapshot endpoints and signed offsets from the selected "
             "completed-display boundaries. Rates use that snapshot duration, not display intervals. "
             "Outside snapshots bracket an edge when available; otherwise endpoints fall inside it.",
+            "Control procedure handoffs concern sealed List products, not stage packets. Pending cell "
+            "and metadata gauges cover nominations in the book and all active recorders; native "
+            "publication buffers remain in the component store's existing global charge. No old "
+            "List or Context authority is retained by those products.",
             "Full PhysicalPacket lends bypass component publication calls. Component and packet lend "
             "fractions therefore have separate populations and potentially different sample spans.",
             "written_bytes counts actual changed 32-bit writes, including removed-word clearing and "
@@ -152,7 +166,7 @@ def report(summary):
         return
     print(f"Publications: selected completed-display window {window['start_ns']}.."
           f"{window['end_ns']} ns; {window['intervals']} intervals / {window['seconds']:.9f} s.")
-    for label in ("components", "packets"):
+    for label in ("components", "packets", "control_procedures"):
         sample = summary[label]
         if not sample["available"]:
             print(f"Publications: {label} unavailable; {sample['reason']}.")

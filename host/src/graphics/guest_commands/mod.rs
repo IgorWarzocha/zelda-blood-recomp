@@ -51,6 +51,7 @@ pub(crate) struct Recorders {
     retired_handles: u64,
     lists: BTreeMap<u64, Arc<List>>,
     control_owners: BTreeMap<u64, BTreeSet<u64>>,
+    procedures: list::procedures::Registry,
     next_handle: u64,
 }
 
@@ -112,6 +113,7 @@ pub(super) use buffer::record_local;
 
 pub(in crate::graphics) struct RetiredHandle {
     _list: Arc<List>,
+    _procedure: Option<list::procedures::Nomination>,
 }
 
 impl Recorders {
@@ -136,7 +138,7 @@ impl Recorders {
         platform::frame_trace::event(
             "nvn_recording_owners",
             format_args!(
-                "registry_calls={} registry_waits={} {} sealed_handles={} retired_handles={} buffers={} lists={}",
+                "registry_calls={} registry_waits={} {} sealed_handles={} retired_handles={} buffers={} lists={} {}",
                 self.registry_calls,
                 self.registry_waits,
                 self.recording,
@@ -144,6 +146,7 @@ impl Recorders {
                 self.retired_handles,
                 self.buffers.len(),
                 self.lists.len(),
+                self.procedures,
             ),
         );
     }
@@ -167,7 +170,11 @@ impl Recorders {
             }
         }
         self.retired_handles += 1;
-        Ok(RetiredHandle { _list: list })
+        let retired = self.procedures.retire(id, &list);
+        Ok(RetiredHandle {
+            _list: list,
+            _procedure: retired,
+        })
     }
 }
 

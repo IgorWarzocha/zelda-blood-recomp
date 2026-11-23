@@ -69,24 +69,28 @@ pub(super) fn local(
         "nvnCommandBufferAddControlMemory" => {
             let buffer = recorder.buffer(address)?;
             let end = add(x[1], x[2])?;
-            let retired = call.with_owner(book, "NVN recorder registry", |state, _, waited| {
-                state.note_registry(waited);
-                let keys: Vec<_> = state
-                    .control_owners
-                    .range(x[1]..end)
-                    .map(|(&key, _)| key)
-                    .collect();
-                let mut retired = Vec::new();
-                for key in keys {
-                    for handle in state.control_owners.remove(&key).unwrap() {
-                        if let Some(list) = state.lists.remove(&handle) {
-                            state.retired_handles += 1;
-                            retired.push(list);
+            let (retired, transfers) =
+                call.with_owner(book, "NVN recorder registry", |state, _, waited| {
+                    state.note_registry(waited);
+                    let keys: Vec<_> = state
+                        .control_owners
+                        .range(x[1]..end)
+                        .map(|(&key, _)| key)
+                        .collect();
+                    let mut retired = Vec::new();
+                    for key in keys {
+                        for handle in state.control_owners.remove(&key).unwrap() {
+                            if let Some(list) = state.lists.remove(&handle) {
+                                state.retired_handles += 1;
+                                let prior = state.procedures.retire(handle, &list);
+                                retired.push((list, prior));
+                            }
                         }
                     }
-                }
-                Ok(retired)
-            })?;
+                    let transfers = state.procedures.take(x[1], end);
+                    Ok((retired, transfers))
+                })?;
+            buffer.control_procedures = transfers;
             buffer.control_base = x[1];
             buffer.control_size = x[2];
             buffer.control_used = 0;
@@ -109,6 +113,23 @@ pub(super) fn finish(
     // The buffer owner covers both the walk and publication. No command or
     // binding can change between this immutable summary and its sealed list.
     let summary = buffer.list()?.summary();
+    // This is an optional nomination only. The checked original control/handle
+    // publication and its faults remain inside the registry transaction below.
+    let pos = if buffer.control_used < buffer.control_size {
+        buffer.control_used
+    } else {
+        0
+    };
+    let control = (buffer.control_base != 0)
+        .then(|| buffer.control_base.checked_add(pos))
+        .flatten();
+    let procedures =
+        buffer
+            .control_procedures
+            .prepare(control, &buffer.device, buffer.open.as_mut().unwrap());
+    if let Some(product) = &procedures {
+        product.remember(&mut buffer.draw_sites, &mut buffer.compute_sites);
+    }
     call.with_owner(book, "NVN recorder registry", |state, call, waited| {
         state.note_registry(waited);
         let id = add(state.next_handle, 1)?;
@@ -129,13 +150,12 @@ pub(super) fn finish(
         buffer.control_used = used;
         state.lists.insert(
             id,
-            Arc::new(
-                buffer
-                    .open
-                    .take()
-                    .unwrap()
-                    .finish(buffer.device.clone(), owner, summary),
-            ),
+            Arc::new(buffer.open.take().unwrap().finish(
+                buffer.device.clone(),
+                owner,
+                summary,
+                procedures,
+            )),
         );
         state.recording.include(std::mem::take(counts));
         state.sealed_handles += 1;

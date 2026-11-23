@@ -29,6 +29,10 @@ struct Identity {
 }
 
 impl DeviceRef {
+    pub(in crate::graphics) fn same_owner(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.0, &other.0)
+    }
+
     pub(crate) fn modes(&self) -> Result<DeviceModes, BootFault> {
         let state = self.0.mode.load(Ordering::Acquire);
         if state & FINALIZED != 0 {
