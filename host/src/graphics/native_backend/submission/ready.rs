@@ -48,7 +48,7 @@ impl<'a> Head<'a> {
         wake: &Arc<Wake>,
     ) -> Self {
         let reservation =
-            trace::producer(job.accepted.queue()).then(|| job.accepted.reservation_key());
+            trace::tracks(job.accepted.queue()).then(|| job.accepted.reservation_key());
         let ready = Arc::new(Ready {
             wake: wake.clone(),
             runnable: AtomicBool::new(true),
@@ -121,7 +121,7 @@ pub(super) fn drive(
                     let identity = job.accepted.queue();
                     if !failed.contains(&identity) {
                         let queue = queues.entry(identity).or_default();
-                        if trace::producer(identity) && trace::active() {
+                        if trace::tracks(identity) && trace::active() {
                             let predecessor = queue
                                 .successors
                                 .back()

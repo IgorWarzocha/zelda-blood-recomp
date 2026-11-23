@@ -1,6 +1,7 @@
 //! A recorded draw site retains its source program; each execution supplies operands.
 use super::*;
 use crate::graphics::{
+    guest_commands::prefix_trace::CaptureTiming,
     guest_memory::{DescriptorPool, ReadResources},
     native_backend::Preparation,
 };
@@ -66,8 +67,10 @@ impl State {
         input: StageInvocationRequest<'_>,
         records: &nvn::RecordingPool,
     ) -> Result<StageInvocation, BootFault> {
-        self.recipes.requested(&self.compilation, &self.stable)?;
         let source = &template.source;
+        let mut timing = CaptureTiming::new(source.identity());
+        self.recipes.requested(&self.compilation, &self.stable)?;
+        timing.mark("demand");
         let program = &template.program;
         let (banks, sparse) = program.banks.capture(input.bindings, input.launch, true)?;
         let words = program.handles(source, &banks, input.launch);
@@ -87,6 +90,7 @@ impl State {
             &program.scalar,
         );
         let hints = program.hints(source, &banks, input.launch);
+        timing.mark("roots");
         let directory = Pools::new(resources, input.textures, input.samplers, records);
         let scope = resources.descriptor_scope();
         let selected = if let Some(selected) = input.site.lend(
@@ -113,6 +117,7 @@ impl State {
             input.site.remember(&selected, scope);
             selected
         };
+        timing.mark("material");
         let constant_policy = program.banks.policy.project(input.launch, device.caps());
         let executable = template.executable(
             &selected.material,
@@ -120,6 +125,7 @@ impl State {
             constant_policy,
             device.caps(),
         )?;
+        timing.mark("executable");
         let pointer_witness = roots::indexed::append(
             tables,
             &banks,
@@ -129,11 +135,13 @@ impl State {
             &mut self.recipes.pointers,
             &mut windows,
             device.trace_fault_source(&source.identity()),
-        )
-        .and_then(|witness| {
+        );
+        timing.mark("pointer-witness");
+        let pointer_witness = pointer_witness.and_then(|witness| {
             selected.material.admit_inputs(device)?;
             Ok(witness)
         });
+        timing.mark("image-inputs");
         use std::sync::atomic::Ordering::Relaxed;
         if sparse.banks != 0 {
             template

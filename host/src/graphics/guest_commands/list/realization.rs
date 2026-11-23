@@ -37,23 +37,25 @@ impl Realization<'_> {
     }
 
     pub(super) fn wait_reservation(&self) -> Option<usize> {
-        super::super::prefix_trace::producer(self.queue).then_some(self.reservation)
+        super::super::prefix_trace::tracks(self.queue).then_some(self.reservation)
     }
 
     pub(super) fn run<T>(&mut self, run: impl FnOnce(&mut Realize<'_>) -> T) -> T {
-        let mut caches = self.actor.caches.borrow_mut();
-        let Caches { render, shaders } = &mut *caches;
-        run(&mut Realize {
-            queue: self.queue,
-            samples: self.samples,
-            values: self.values,
-            device: self.device,
-            resources: self.resources,
-            shaders,
-            render,
-            recording_pool: self.recording_pool,
-            modes: self.modes,
-            scene_enabled: self.scene_enabled,
+        prefix_trace::realizing(self.queue, self.reservation, || {
+            let mut caches = self.actor.caches.borrow_mut();
+            let Caches { render, shaders } = &mut *caches;
+            run(&mut Realize {
+                queue: self.queue,
+                samples: self.samples,
+                values: self.values,
+                device: self.device,
+                resources: self.resources,
+                shaders,
+                render,
+                recording_pool: self.recording_pool,
+                modes: self.modes,
+                scene_enabled: self.scene_enabled,
+            })
         })
     }
 }
