@@ -1,6 +1,8 @@
 //! Duration-based overview: retain queue/frame edges, not per-SVC telemetry.
 use std::sync::OnceLock;
 use std::time::Duration;
+mod focus;
+pub(super) use focus::Focus;
 
 pub(super) fn texture_lineage() -> bool {
     static ENABLED: OnceLock<bool> = OnceLock::new();
@@ -58,8 +60,8 @@ pub(super) fn selected_guest(whole: Option<Duration>) -> Result<Option<u64>, Str
     }
 }
 
-pub(super) fn span(kind: &str) -> bool {
-    if texture_lineage() {
+fn span(kind: &str, narrow: bool) -> bool {
+    if narrow {
         return matches!(
             kind,
             "replay_job" | "packet_capture" | "texture_source_visibility"
@@ -103,8 +105,8 @@ pub(super) fn span(kind: &str) -> bool {
     )
 }
 
-pub(super) fn event(kind: &str) -> bool {
-    if texture_lineage() {
+fn event(kind: &str, narrow: bool) -> bool {
+    if narrow {
         return matches!(
             kind,
             "span_begin"

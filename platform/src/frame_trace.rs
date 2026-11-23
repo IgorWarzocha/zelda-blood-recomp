@@ -36,6 +36,7 @@ struct Trace {
     trigger: Option<PathBuf>,
     whole: Option<Duration>,
     whole_on_trigger: bool,
+    focus: whole::Focus,
     selected_guest: Option<u64>,
     probe_phase: phase::Phase,
     state: AtomicU8,
@@ -64,9 +65,13 @@ fn trace() -> Option<&'static Trace> {
             Ok(guest) => guest,
             Err(error) => { eprintln!("frame.causal FAILED {error}"); return None; }
         };
-        eprintln!("frame.causal armed path={path:?} trigger={trigger:?} whole_seconds={whole:?} whole_on_trigger={whole_on_trigger} default_after_first_present_s=10 frames={FRAMES} bounded_collection_cap_s=2; whole mode starts first present unless explicitly on-trigger and filters per-SVC events; private opt-in timing capture, no added waits");
+        let focus = match whole::Focus::new(whole, whole_on_trigger) {
+            Ok(focus) => focus,
+            Err(error) => { eprintln!("frame.causal FAILED {error}"); return None; }
+        };
+        eprintln!("frame.causal armed path={path:?} trigger={trigger:?} whole_seconds={whole:?} whole_on_trigger={whole_on_trigger} texture_lead_seconds={} default_after_first_present_s=10 frames={FRAMES} bounded_collection_cap_s=2; whole mode starts first present unless explicitly on-trigger and filters per-SVC events; private opt-in timing capture, no added waits", focus.lead_seconds());
         Some(Trace {
-            path: path.into(), trigger, whole, whole_on_trigger, selected_guest, state: AtomicU8::new(ARMED),
+            path: path.into(), trigger, whole, whole_on_trigger, focus, selected_guest, state: AtomicU8::new(ARMED),
             probe_phase: phase::Phase::new(),
             control: Mutex::new(Control { first: None, guest_window: 0, guest_frame: 0, window: 0, last_frame: 0, frames: 0 }),
             sender: OnceLock::new(),
@@ -112,9 +117,9 @@ pub fn event_enabled(kind: &'static str) -> bool {
     trace().is_some_and(|trace| {
         trace.state.load(Ordering::Acquire) == ACTIVE
             && if kind.starts_with("texture_") {
-                trace.whole.is_some() && whole::texture_lineage() && whole::event(kind)
+                trace.whole.is_some() && trace.focus.narrow() && trace.focus.event(kind)
             } else {
-                trace.whole.is_none() || whole::event(kind)
+                trace.whole.is_none() || trace.focus.event(kind)
             }
     })
 }
@@ -122,12 +127,12 @@ pub fn event_enabled(kind: &'static str) -> bool {
 /// Opt into the detailed scheduling edges of one selected guest worker.
 pub fn selected_guest_active(guest: u64) -> bool {
     trace().is_some_and(|t| {
-        t.selected_guest == Some(guest) && t.state.load(Ordering::Acquire) == ACTIVE
+        t.selected_guest == Some(guest) && t.state.load(Ordering::Acquire) == ACTIVE && !t.focus.narrow()
     })
 }
 
 pub fn selected_guest_capture_active() -> bool {
-    trace().is_some_and(|t| t.selected_guest.is_some() && t.state.load(Ordering::Acquire) == ACTIVE)
+    trace().is_some_and(|t| t.selected_guest.is_some() && t.state.load(Ordering::Acquire) == ACTIVE && !t.focus.narrow())
 }
 
 pub fn guest_event_enabled(kind: &'static str, guest: u64) -> bool {
@@ -151,7 +156,7 @@ pub fn thread_cpu_ns() -> Option<u64> {
 }
 
 fn send(trace: &Trace, kind: &str, detail: Arguments<'_>, tail: bool) {
-    if trace.whole.is_some() && !whole::event(kind) {
+    if trace.whole.is_some() && !trace.focus.event(kind) {
         return;
     }
     let state = trace.state.load(Ordering::Acquire);
@@ -212,7 +217,7 @@ impl Span {
         let id = trace()
             .filter(|t| {
                 t.state.load(Ordering::Acquire) == ACTIVE
-                    && (t.whole.is_none() || whole::span(kind))
+                    && (t.whole.is_none() || t.focus.span(kind))
             })
             .map_or(0, |t| t.ids.fetch_add(1, Ordering::Relaxed));
         if id != 0 {
@@ -234,7 +239,7 @@ impl Drop for Span {
 
 pub fn gpu_pending() -> bool {
     let Some(trace) = trace() else { return false };
-    if trace.whole.is_some() && whole::texture_lineage() {
+    if trace.whole.is_some() && trace.focus.narrow() {
         return false;
     }
     let Ok(_control) = trace.control.lock() else {
@@ -352,8 +357,8 @@ pub fn guest_presented(
             event(
                 "capture_start",
                 format_args!(
-                    "window={window} boundary_frame={frame} host_frame={host_frame} source={source} displayed={displayed} scope=guest completed_ns={completed_ns} requested_frames={requested_frames} whole_on_trigger={} missing_edges=preexisting_jobs_before_capture",
-                    trace.whole_on_trigger
+                    "window={window} boundary_frame={frame} host_frame={host_frame} source={source} displayed={displayed} scope=guest completed_ns={completed_ns} requested_frames={requested_frames} whole_on_trigger={} texture_lead_seconds={} missing_edges=preexisting_jobs_before_capture",
+                    trace.whole_on_trigger, trace.focus.lead_seconds()
                 ),
             );
         }
@@ -413,14 +418,16 @@ fn writer(trace: &Trace, receiver: mpsc::Receiver<String>, started: Instant) {
         };
         writeln!(
             file,
-            "# frame-causal-v2 scope=guest_present_completion host_display_separate=true cpu_clock=CLOCK_MONOTONIC gpu_ticks=calibrated_DEVICE frames={frame_limit} whole_run={} whole_on_trigger={} texture_lineage={} selected_guest={:?} collection_cap_ns={} records_limit={record_limit} tail_min_ns=20000000 gpu_envelopes_include_dependencies_not_busy_time=true span_end_is_scope_exit_not_success=true",
+            "# frame-causal-v2 scope=guest_present_completion host_display_separate=true cpu_clock=CLOCK_MONOTONIC gpu_ticks=calibrated_DEVICE frames={frame_limit} whole_run={} whole_on_trigger={} texture_lineage={} selected_guest={:?} texture_lead_seconds={} collection_cap_ns={} records_limit={record_limit} tail_min_ns=20000000 gpu_envelopes_include_dependencies_not_busy_time=true span_end_is_scope_exit_not_success=true",
             trace.whole.is_some(),
             trace.whole_on_trigger,
             trace.whole.is_some() && whole::texture_lineage(),
             trace.selected_guest,
+            trace.focus.lead_seconds(),
             cap.as_nanos()
         )?;
         loop {
+            trace.focus.widen(started, &mut file)?;
             trace.probe_phase.poll(&mut phase_poll);
             let control = trace.control.lock().unwrap_or_else(|p| p.into_inner());
             if trace.state.load(Ordering::Acquire) == ACTIVE && started.elapsed() >= cap {
