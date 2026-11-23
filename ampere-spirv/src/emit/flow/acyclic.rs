@@ -4,6 +4,7 @@
 use super::*;
 use crate::instruction::Word;
 
+#[derive(Clone)]
 pub(in crate::emit) struct Block {
     start: usize,
     end: usize,
@@ -16,7 +17,6 @@ pub(super) fn prove(
     start: usize,
     end: usize,
 ) -> Option<Vec<Block>> {
-    let mut boundaries = BTreeSet::from([start, end]);
     for at in start..end {
         let word = words[at];
         let instruction = &instructions[at];
@@ -26,7 +26,14 @@ pub(super) fn prove(
         if !token && !closed::independent(instruction, word) {
             return None;
         }
-        if let Inst::Branch { target, .. } = *instruction {
+    }
+    blocks(instructions, start, end)
+}
+
+pub(super) fn blocks(instructions: &[Inst], start: usize, end: usize) -> Option<Vec<Block>> {
+    let mut boundaries = BTreeSet::from([start, end]);
+    for at in start..end {
+        if let Inst::Branch { target, .. } = instructions[at] {
             if target <= at || target > end {
                 return None;
             }
@@ -52,6 +59,26 @@ pub(super) fn prove(
 }
 
 impl Gen {
+    pub(in crate::emit) fn dispatch_break_join(
+        &mut self,
+        guest: &Guest,
+        instructions: &[Inst],
+        dispatch: &crate::blocks::Plan,
+        start: usize,
+        end: usize,
+        blocks: &[Block],
+    ) -> Result<(), Error> {
+        let flow = Flow {
+            guest,
+            instructions,
+            dispatch,
+            entries: BTreeSet::new(),
+        };
+        self.guest_span(guest, instructions, start, start + 1)?;
+        self.acyclic_scope(&flow, blocks, end - 1)?;
+        self.guest_span(guest, instructions, end - 1, end)
+    }
+
     pub(super) fn acyclic_scope(
         &mut self,
         flow: &Flow<'_>,

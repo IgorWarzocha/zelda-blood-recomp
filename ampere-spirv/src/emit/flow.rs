@@ -1,6 +1,7 @@
 //! Structured guest regions and single-entry natural loops without a PC switch.
 use super::*;
 mod acyclic;
+mod break_join;
 mod closed;
 mod loops;
 mod planner;
@@ -12,6 +13,7 @@ mod table;
 mod tail_merge;
 mod tokens;
 pub(super) use acyclic::Block as AcyclicBlock;
+pub(super) use break_join::prove as break_join_islands;
 pub(super) use closed::prove as closed_regions;
 pub(super) use planner::{plan, qualified as qualified_plan};
 pub(super) use procedures::Procedures;
@@ -19,17 +21,18 @@ pub(super) use qualified::scopes as qualified_scopes;
 pub(super) use reconvergence::prove as reconvergence_islands;
 pub(super) use scopes::prove as forward_scopes;
 
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 pub(super) struct Island {
     pub end: usize,
     pub body: IslandBody,
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 pub(super) enum IslandBody {
     Guarded { split: usize, straight: bool },
     Closed,
     Forward,
+    BreakJoin(Vec<AcyclicBlock>),
 }
 
 #[derive(Clone, Copy)]

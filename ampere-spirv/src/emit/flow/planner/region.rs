@@ -59,7 +59,7 @@ pub(super) fn region(
                 continue;
             }
         }
-        if let Some(&island) = control.islands.get(&at) {
+        if let Some(island) = control.islands.get(&at) {
             if island.end > end {
                 return None;
             }
@@ -98,7 +98,10 @@ pub(super) fn region(
                     compact,
                 });
             } else {
-                nodes.push(Node::Island { start: at, island });
+                nodes.push(Node::Island {
+                    start: at,
+                    island: island.clone(),
+                });
             }
             at = island.end;
             continue;

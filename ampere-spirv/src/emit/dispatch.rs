@@ -131,12 +131,22 @@ impl Gen {
         start: usize,
         island: &flow::Island,
     ) -> Result<(), Error> {
-        let (split, straight) = match island.body {
-            flow::IslandBody::Guarded { split, straight } => (split, straight),
+        let (split, straight) = match &island.body {
+            flow::IslandBody::Guarded { split, straight } => (*split, *straight),
             flow::IslandBody::Closed => {
                 return self.dispatch_interval(guest, instructions, plan, start, island.end);
             }
             flow::IslandBody::Forward => return Err(Error::Code),
+            flow::IslandBody::BreakJoin(blocks) => {
+                return self.dispatch_break_join(
+                    guest,
+                    instructions,
+                    plan,
+                    start,
+                    island.end,
+                    blocks,
+                );
+            }
         };
         let sync = island.end - 1;
         let Inst::Branch { guard, .. } = instructions[split] else {

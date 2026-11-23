@@ -85,6 +85,16 @@ impl SourceFlow {
             // another region still needs dispatch. Forward scopes require the
             // complete native plan and have no fallback-dispatch emitter.
             islands.retain(|_, island| !matches!(island.body, IslandBody::Forward));
+            if guest.stage == Stage::Compute
+                && let Some(calls) = calls
+            {
+                islands.extend(flow::break_join_islands(
+                    &guest.words,
+                    instructions,
+                    &flow::Procedures::new(calls),
+                    &islands,
+                ));
+            }
         }
         let qualified = if structured.is_none() && guest.stage == Stage::Fragment {
             targets
@@ -130,9 +140,11 @@ impl SourceFlow {
         // convergent operation, so retain dispatch for this recovered class.
         let before = self.1.len();
         self.1.retain(|&start, island| {
-            !matches!(island.body, IslandBody::Closed | IslandBody::Forward)
-                || !(barriers.0.intersects(start, island.end - 1)
-                    || barriers.1.intersects(start, island.end - 1))
+            !matches!(
+                island.body,
+                IslandBody::Closed | IslandBody::Forward | IslandBody::BreakJoin(_)
+            ) || !(barriers.0.intersects(start, island.end - 1)
+                || barriers.1.intersects(start, island.end - 1))
         });
         if self.1.len() != before
             || self
@@ -156,6 +168,17 @@ impl SourceFlow {
             .map_or(0, |(nodes, _)| node_bytes(nodes, &mut HashSet::new()));
         structured
             .saturating_add(self.1.len().saturating_mul(size_of::<(usize, Island)>()))
+            .saturating_add(
+                self.1
+                    .values()
+                    .map(|island| match &island.body {
+                        IslandBody::BreakJoin(blocks) => {
+                            blocks.capacity() * size_of::<flow::AcyclicBlock>()
+                        }
+                        _ => 0,
+                    })
+                    .sum::<usize>(),
+            )
             .saturating_add(self.2.as_ref().map_or(0, |qualified| {
                 qualified.scopes.capacity() * size_of::<(usize, usize)>()
                     + node_bytes(&qualified.nodes, &mut HashSet::new())
