@@ -4,7 +4,10 @@ pub(super) mod indexed;
 mod plan;
 use super::{banks::Bank, *};
 pub(super) use plan::{Program as AccessProgram, windows};
-use std::{cmp::Reverse, collections::BinaryHeap};
+use std::{
+    cmp::Reverse,
+    collections::{BTreeMap, BTreeSet, BinaryHeap},
+};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) struct Window {
