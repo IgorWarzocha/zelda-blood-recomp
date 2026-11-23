@@ -94,7 +94,9 @@ def summarize(events, boundaries, display, intervals=None):
     reasons = tuple("packet_miss_" + reason for reason in (
         "empty", "mutable", "unretained", "code", "layout", "material", "roots",
         "driver", "banks", "windows", "hints", "mapping"))
-    packets = _samples(events, "nvn_stage_template", PACKETS, (), window, reasons)
+    sites = ("template_requests", "template_builds", "template_lends", "site_builds",
+             "site_lends", "site_returns", "site_interface_lends", "site_evictions")
+    packets = _samples(events, "nvn_stage_template", PACKETS, (), window, reasons + sites)
     if components["qualified"]:
         d = components["delta"]
         explicit = d["written_bytes"] + d["initialized_bytes"]

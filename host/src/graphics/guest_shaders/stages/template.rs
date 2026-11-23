@@ -10,9 +10,11 @@ mod invocation;
 mod program;
 mod registry;
 mod selection;
+mod sites;
 pub(in crate::graphics) use invocation::{StageInvocation, StageInvocationRequest, StagePackets};
 pub(super) use registry::Registry;
 pub(in crate::graphics) use selection::StageSite;
+pub(in crate::graphics) use sites::{StageProcedure, StageProcedures};
 
 pub(in crate::graphics) struct StageTemplate {
     source: Arc<n::Source>,
@@ -23,6 +25,23 @@ pub(in crate::graphics) struct StageTemplate {
 }
 
 impl StageTemplate {
+    /// The original compiled stage owns this IO proof. Changes in other stages
+    /// do not replace this procedure's publication owner.
+    fn qualifies(
+        &self,
+        source: &Arc<n::Source>,
+        graphics: Option<&Arc<GraphicsInterface>>,
+    ) -> bool {
+        Arc::ptr_eq(&self.source, source)
+            && match (&self.graphics, graphics) {
+                (None, None) => true,
+                (Some(a), Some(b)) => {
+                    Arc::ptr_eq(a, b) || a.same_stage(b, self.program.analysis.program.stage)
+                }
+                _ => false,
+            }
+    }
+
     pub(in crate::graphics) fn scene_origin_reader(&self) -> bool {
         self.program.scene_origin_reader
     }

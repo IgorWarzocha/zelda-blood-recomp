@@ -20,7 +20,8 @@ mod selection;
 mod template;
 mod totals;
 pub(in crate::graphics) use template::{
-    StageInvocation, StageInvocationRequest, StagePackets, StageSite, StageTemplate,
+    StageInvocation, StageInvocationRequest, StagePackets, StageProcedure, StageProcedures,
+    StageSite, StageTemplate,
 };
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]

@@ -5,7 +5,7 @@ use crate::graphics::{
     guest_commands::list::{LaunchOperands, OwnedGraphicsProjection},
     guest_memory::DescriptorPool,
     guest_shaders::{
-        BindingRead, StageInvocation, StageInvocationRequest, StageSite, StageTemplate,
+        BindingRead, StageInvocation, StageInvocationRequest, StageProcedure, StageProcedures,
     },
 };
 use shader::native::Source;
@@ -21,14 +21,7 @@ pub(in crate::graphics::guest_commands) struct DrawTemplate {
 pub(super) struct State {
     pub(super) pipeline: pipelines::Retained,
     inputs: Option<Arc<InputLayout>>,
-    stages: [Option<Arc<StageOwner>>; 4],
-}
-
-struct StageOwner {
-    source: Arc<Source>,
-    interface: Arc<GraphicsInterface>,
-    program: Arc<StageTemplate>,
-    site: StageSite,
+    stages: [StageProcedures; 4],
 }
 
 impl Default for DrawTemplate {
@@ -47,26 +40,17 @@ impl DrawTemplate {
         source: &Arc<Source>,
         interface: &Arc<GraphicsInterface>,
         shaders: &mut guest_shaders::State,
-    ) -> Result<Arc<StageOwner>, BootFault> {
+    ) -> Result<Arc<StageProcedure>, BootFault> {
+        if let Some(owner) = self.state.lock().unwrap().stages[output].lend(source, Some(interface))
         {
-            let state = self.state.lock().unwrap();
-            if let Some(owner) = &state.stages[output]
-                && Arc::ptr_eq(&owner.source, source)
-                && Arc::ptr_eq(&owner.interface, interface)
-            {
-                return Ok(owner.clone());
-            }
+            return Ok(owner);
         }
-        // No capture or byte-derived authority is held in the procedure slot.
-        // A different executable declaration installs a new immutable program.
+        // The original procedure slot owns qualified source/IO variants; fresh
+        // capture still supplies every bank, descriptor and pointer receipt.
         let program = shaders.stage_template(source.clone(), Some(interface.clone()))?;
-        let owner = Arc::new(StageOwner {
-            source: source.clone(),
-            interface: interface.clone(),
-            program,
-            site: StageSite::default(),
-        });
-        self.state.lock().unwrap().stages[output] = Some(owner.clone());
+        let (owner, retired) = self.state.lock().unwrap().stages[output].install(program);
+        drop(retired);
+
         Ok(owner)
     }
 }

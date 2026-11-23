@@ -1,19 +1,15 @@
 //! One recorder-owned compute procedure, qualified by its immutable source.
 use super::*;
 use crate::graphics::guest_commands::list::LaunchOperands;
-use crate::graphics::guest_shaders::{StageInvocationRequest, StageSite, StageTemplate};
+use crate::graphics::guest_shaders::{
+    StageInvocationRequest, StageProcedures, StageSite, StageTemplate,
+};
 use shader::native::Source;
 use std::sync::Mutex;
 
 #[derive(Default)]
 pub(in crate::graphics::guest_commands) struct Template {
-    procedure: Mutex<Option<Procedure>>,
-}
-
-struct Procedure {
-    source: Arc<Source>,
-    program: Arc<StageTemplate>,
-    site: StageSite,
+    procedure: Mutex<StageProcedures>,
 }
 
 impl Template {
@@ -22,22 +18,13 @@ impl Template {
         source: &Arc<Source>,
         shaders: &mut guest_shaders::State,
     ) -> Result<(Arc<StageTemplate>, StageSite, bool), BootFault> {
-        {
-            let retained = self.procedure.lock().unwrap();
-            if let Some(procedure) = &*retained
-                && Arc::ptr_eq(&procedure.source, source)
-            {
-                return Ok((procedure.program.clone(), procedure.site.clone(), true));
-            }
+        if let Some(procedure) = self.procedure.lock().unwrap().lend(source, None) {
+            return Ok((procedure.program.clone(), procedure.site.clone(), true));
         }
         let program = shaders.stage_template(source.clone(), None)?;
-        let site = StageSite::default();
-        *self.procedure.lock().unwrap() = Some(Procedure {
-            source: source.clone(),
-            program: program.clone(),
-            site: site.clone(),
-        });
-        Ok((program, site, false))
+        let (procedure, retired) = self.procedure.lock().unwrap().install(program);
+        drop(retired);
+        Ok((procedure.program.clone(), procedure.site.clone(), false))
     }
 
     pub(in crate::graphics::guest_commands) fn encode(
