@@ -393,7 +393,8 @@ impl Logical {
             None
         };
         let pipeline_capture = capture_request
-            .map(|request| super::pipeline_capture::Capture::new(request, loaded, &device));
+            .map(|request| super::pipeline_capture::Capture::new(request, loaded, &device))
+            .transpose()?;
         eprintln!(
             "vk: host query reset={} (unsupported devices end rendering before GPU query resets)",
             supported12.host_query_reset != 0

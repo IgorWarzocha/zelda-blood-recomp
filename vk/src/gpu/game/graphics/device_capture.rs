@@ -20,20 +20,19 @@ impl RetainedDevice {
         artifacts: &'a [(vk::ShaderStageFlags, [u8; 32])],
     ) -> Option<DeviceGraphicsCapture<'a>> {
         let capture = self.owner.logical.pipeline_capture.as_ref()?;
-        capture
-            .selected_recipe(recipe)
-            .then_some(DeviceGraphicsCapture {
+        (capture.selected_recipe(recipe) || capture.mapping_enabled()).then_some(
+            DeviceGraphicsCapture {
                 capture,
                 recipe,
                 artifacts,
-            })
+            },
+        )
     }
 }
 
 impl DeviceGraphicsCapture<'_> {
     pub(super) fn flags(self) -> vk::PipelineCreateFlags {
-        vk::PipelineCreateFlags::CAPTURE_STATISTICS_KHR
-            | vk::PipelineCreateFlags::CAPTURE_INTERNAL_REPRESENTATIONS_KHR
+        self.capture.recipe_flags(self.recipe)
     }
 
     /// Called only after a successful real create, including a genuine cache hit.
@@ -45,6 +44,16 @@ impl DeviceGraphicsCapture<'_> {
         stages: &[DeviceShaderStage<'_>],
         options: &DeviceGraphicsOptions<'_>,
     ) {
+        if !stages
+            .iter()
+            .map(|stage| stage.stage)
+            .eq(self.artifacts.iter().map(|a| a.0))
+        {
+            eprintln!("vk.rgp_pipeline_map stage identity mismatch; installed executable retained");
+            return;
+        }
+        self.capture
+            .map_native(pipeline, options.trace_id, self.recipe, self.artifacts);
         if !self.capture.first_recipe(self.recipe) {
             return;
         }

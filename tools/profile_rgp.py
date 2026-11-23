@@ -14,7 +14,7 @@ import time
 
 ROOT = Path(__file__).resolve().parents[1]
 SAVED = re.compile(r"RGP capture saved to '([^']+\.rgp)'")
-PREFIXES = ("MESA_VK_TRACE", "RADV_THREAD_TRACE", "RADV_SPM_")
+PREFIXES = ("MESA_VK_TRACE", "RADV_THREAD_TRACE", "RADV_SPM_", "ZELDA_RGP_PIPELINE_MAP")
 
 
 def json_file(path):
@@ -118,7 +118,8 @@ def main():
     env = {key: value for key, value in os.environ.items() if not key.startswith(PREFIXES)}
     env.pop("VK_INSTANCE_LAYERS", None)
     env.pop("VK_LOADER_LAYERS_ENABLE", None)
-    env.update(MESA_VK_TRACE="rgp", MESA_VK_TRACE_TRIGGER=str(trigger))
+    env.update(MESA_VK_TRACE="rgp", MESA_VK_TRACE_TRIGGER=str(trigger),
+               ZELDA_RGP_PIPELINE_MAP=str(out / "pipeline-map"))
     command = ["python3", "tools/run-game.py", "performance", "--private-display",
                "--profile", str(args.profile.resolve()), "--input-delay", "32", "--input-pulses", "3",
                "--seconds", str(args.seconds), "--preparation-seconds", "900",

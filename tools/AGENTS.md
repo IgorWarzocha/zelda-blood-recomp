@@ -19,3 +19,5 @@
   the driver file after it closes and correlate its host-present interval with
   original guest completion markers. Profiling clock/gating state is a recorded
   diagnostic intervention and must be restored before normal FPS acceptance.
+
+- Hardware captures retain a bounded pipeline-hash map from the same process and diagnostic flags. RADV internal shader pointers are not application SPIR-V identities. Separate rendering-bearing host intervals from refresh-only captures, and keep profiler overhead and normal displayed-frame throughput separate.
