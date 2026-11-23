@@ -17,16 +17,24 @@ impl Gen {
     }
 
     pub(in crate::emit) fn native_shuffle(&mut self, value: u32, lane: u32) -> u32 {
+        let lane = self.native_shuffle_index(lane);
+        self.native_shuffle_absolute(value, lane)
+    }
+
+    fn native_shuffle_index(&mut self, lane: u32) -> u32 {
         let mask = self.uconst(31);
         let lane = self.module.with_id(199, self.uint_ty, &[lane, mask]);
-        let lane = if self.native_warp32() {
+        if self.native_warp32() {
             lane
         } else {
             let actual = self.builtin_uint(41);
             let mask = self.uconst(!31);
             let base = self.module.with_id(199, self.uint_ty, &[actual, mask]);
             self.module.with_id(197, self.uint_ty, &[base, lane])
-        };
+        }
+    }
+
+    fn native_shuffle_absolute(&mut self, value: u32, lane: u32) -> u32 {
         let scope = self.uconst(3);
         self.module
             .with_id(345, self.uint_ty, &[scope, value, lane])
@@ -265,22 +273,77 @@ impl Gen {
             self.write(Dest::Ur(word.bits(16, 8) as u8), value, Guard::always());
             return Ok(());
         }
+        let (first, participants) = self.native_r2ur_election(guard);
+        let source = self.reg(word.bits(24, 8) as u8);
+        let value = self.native_shuffle(source, first);
+        let any = self.native_r2ur_any(participants);
+        self.native_r2ur_write(word, value, any);
+        Ok(())
+    }
+
+    /// The caller lends only the current legal-entry interval. No guard,
+    /// barrier or intervening operation may change the executing lane set.
+    /// Source registers may differ between lanes: keep every actual shuffle.
+    pub(in crate::emit) fn native_vertex_r2ur_region(
+        &mut self,
+        instructions: &[Inst],
+        start: usize,
+        available: usize,
+    ) -> usize {
+        if self.native.is_none() || self.native_warp32() {
+            return 0;
+        }
+        let candidates = (start..start + available).map_while(|at| {
+            let Inst::Native { word, guard } = instructions[at] else {
+                return None;
+            };
+            (word.opcode() == 0x3c2
+                && guard.is_always()
+                && !self.shared_load_barrier.contains(&at)
+                && !self.shared_branch_barrier.contains(&at))
+            .then_some(word)
+        });
+        let count = candidates.count();
+        if count < 2 {
+            return 0;
+        }
+        let (first, participants) = self.native_r2ur_election(Guard::always());
+        let lane = self.native_shuffle_index(first);
+        let any = self.native_r2ur_any(participants);
+        for (offset, &inst) in instructions[start..start + count].iter().enumerate() {
+            let Inst::Native { word, .. } = inst else {
+                unreachable!("qualified vertex R2UR interval");
+            };
+            let native = self.native.as_mut().unwrap();
+            native.site = (start + offset) as u32 * 16;
+            native.instruction = Some(word);
+            let source = self.reg(word.bits(24, 8) as u8);
+            let value = self.native_shuffle_absolute(source, lane);
+            self.native_r2ur_write(word, value, any);
+        }
+        count
+    }
+
+    fn native_r2ur_election(&mut self, guard: Guard) -> (u32, u32) {
         let enabled = self.guard(guard);
         let participants = self.native_ballot(enabled);
         let first = self.module.ext(self.int_ty, self.glsl, 73, &[participants]);
         let first = self.bitcast(self.uint_ty, first);
-        let source = self.reg(word.bits(24, 8) as u8);
-        let value = self.native_shuffle(source, first);
-        let any = self
-            .module
-            .with_id(171, self.bool_ty, &[participants, self.zero]);
+        (first, participants)
+    }
+
+    fn native_r2ur_any(&mut self, participants: u32) -> u32 {
+        self.module
+            .with_id(171, self.bool_ty, &[participants, self.zero])
+    }
+
+    fn native_r2ur_write(&mut self, word: Word, value: u32, any: u32) {
         let target = word.bits(16, 8) as usize;
         if target < 63 {
             let old = self.module.load(self.uint_ty, self.urs[target]);
             let value = self.module.with_id(169, self.uint_ty, &[any, value, old]);
             self.store(self.urs[target], value);
         }
-        Ok(())
     }
 
     fn native_round_half(&mut self, value: u32) -> u32 {

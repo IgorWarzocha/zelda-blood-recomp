@@ -143,7 +143,7 @@ pub(super) fn previous_specialization<'a>(
 
 pub(super) fn key(source: &Source, specialization: &Specialization, optimized: bool) -> [u8; 32] {
     let mut bytes = MAGIC.to_vec();
-    bytes.extend_from_slice(env!("ZELDA_DIRECT_COMPILER_ID").as_bytes());
+    bytes.extend_from_slice(super::compiler_identity().as_bytes());
     bytes.push(u8::from(optimized));
     bytes.extend_from_slice(&ABI_VERSION.to_le_bytes());
     bytes.extend_from_slice(&source.identity());
