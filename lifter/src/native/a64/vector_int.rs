@@ -204,7 +204,10 @@ pub(in crate::native) fn lift(pc: u64, word: u32, operation: Operation) -> Optio
                     mask,
                     wide: width == 16,
                 }];
-                stmts.extend(output(d, width == 16, false));
+                stmts.push(Stmt::SetPackedV {
+                    reg: d,
+                    upper: false,
+                });
                 return Some(Insn {
                     addr: pc,
                     word,
@@ -256,34 +259,15 @@ pub(in crate::native) fn lift(pc: u64, word: u32, operation: Operation) -> Optio
         },
         _ => return None,
     };
-    let bits = u16::from(plan.count) * (8u16 << plan.size);
-    let mut stmts = vec![Stmt::VectorInt(Box::new(plan))];
-    stmts.extend(output(d, bits > 64, upper));
+    let stmts = vec![
+        Stmt::VectorInt(Box::new(plan)),
+        Stmt::SetPackedV { reg: d, upper },
+    ];
     Some(Insn {
         addr: pc,
         word,
         stmts,
     })
-}
-
-fn output(d: u8, wide: bool, upper: bool) -> impl Iterator<Item = Stmt> {
-    let lo = (!upper).then(|| Stmt::SetV {
-        reg: d,
-        hi: false,
-        value: t(0),
-    });
-    let hi = Stmt::SetV {
-        reg: d,
-        hi: true,
-        value: if upper {
-            t(0)
-        } else if wide {
-            t(1)
-        } else {
-            c(0)
-        },
-    };
-    lo.into_iter().chain([hi])
 }
 
 fn from_lanes(l: three::Lanes, n: u8, d: u8) -> Option<Plan> {

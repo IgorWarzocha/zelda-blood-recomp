@@ -2,7 +2,7 @@
 // 304a1093114f9ddbe268897e2ddb5576676d9b11.
 // Copyright (c) 2026 The Kirikae authors. MIT; see ../../LICENSE-Kirikae.
 use super::a64::ir::{Expr, Insn, Stmt, SysReg};
-use cranelift_codegen::ir::{InstBuilder, MemFlagsData, Value, types};
+use cranelift_codegen::ir::{Endianness, InstBuilder, MemFlagsData, Value, types};
 use cranelift_frontend::{FunctionBuilder, Variable};
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -11,29 +11,57 @@ use std::{
 
 pub(super) struct Registers {
     vars: BTreeMap<usize, Variable>,
+    packed: BTreeMap<usize, Variable>,
 }
 
 impl Registers {
     pub fn field_count(&self) -> usize {
-        self.vars.len()
+        self.vars.len() + self.packed.len() * 2
     }
 
-    pub fn from_fields(b: &mut FunctionBuilder<'_>, cpu: Value, used: BTreeSet<usize>) -> Self {
+    pub fn from_fields(
+        b: &mut FunctionBuilder<'_>,
+        cpu: Value,
+        mut used: BTreeSet<usize>,
+        candidates: BTreeSet<usize>,
+    ) -> Self {
+        let packed = candidates
+            .into_iter()
+            .filter(|off| {
+                if used.contains(off) && used.contains(&(off + 8)) {
+                    used.remove(off);
+                    used.remove(&(off + 8));
+                    true
+                } else {
+                    false
+                }
+            })
+            .map(|off| (off, b.declare_var(types::I64X2)))
+            .collect();
         let vars = used
             .into_iter()
             .map(|off| (off, b.declare_var(types::I64)))
             .collect();
-        let cache = Self { vars };
+        let cache = Self { vars, packed };
         cache.reload(b, cpu);
         cache
     }
 
     pub fn read(&self, b: &mut FunctionBuilder<'_>, off: usize) -> Value {
+        if let Some((var, lane)) = self.packed_lane(off) {
+            let bits = b.use_var(var);
+            return b.ins().extractlane(bits, lane);
+        }
         b.use_var(self.vars[&off])
     }
 
     pub fn write(&self, b: &mut FunctionBuilder<'_>, off: usize, value: Value) -> bool {
-        if let Some(var) = self.vars.get(&off) {
+        if let Some((var, lane)) = self.packed_lane(off) {
+            let old = b.use_var(var);
+            let bits = b.ins().insertlane(old, value, lane);
+            b.def_var(var, bits);
+            true
+        } else if let Some(var) = self.vars.get(&off) {
             b.def_var(*var, value);
             true
         } else {
@@ -41,9 +69,74 @@ impl Registers {
         }
     }
 
+    fn packed_lane(&self, off: usize) -> Option<(Variable, u8)> {
+        let low = vector_half_base(off)?;
+        Some((*self.packed.get(&low)?, ((off - low) / 8) as u8))
+    }
+
+    pub fn read_vector(&self, b: &mut FunctionBuilder<'_>, reg: u8, wide: bool) -> Value {
+        let low = vector_offset(reg, false);
+        if let Some(&var) = self.packed.get(&low) {
+            let bits = b.use_var(var);
+            return if wide { bits } else { clear_upper(b, bits) };
+        }
+        let lo = self.read(b, low);
+        let bits = b.ins().scalar_to_vector(types::I64X2, lo);
+        if wide {
+            let hi = self.read(b, low + 8);
+            b.ins().insertlane(bits, hi, 1)
+        } else {
+            bits
+        }
+    }
+
+    pub fn write_vector(&self, b: &mut FunctionBuilder<'_>, reg: u8, upper: bool, bits: Value) {
+        let low = vector_offset(reg, false);
+        if let Some(&var) = self.packed.get(&low) {
+            let bits = if upper {
+                // The narrowing producer supplies the new high half in its
+                // low lane. Join directly in SIMD and keep old low unchanged.
+                let old = b.use_var(var);
+                let flags = MemFlagsData::new().with_endianness(Endianness::Little);
+                let old = b.ins().bitcast(types::I8X16, flags, old);
+                let new = b.ins().bitcast(types::I8X16, flags, bits);
+                let mask = b.func.dfg.immediates.push(
+                    [0, 1, 2, 3, 4, 5, 6, 7, 16, 17, 18, 19, 20, 21, 22, 23]
+                        .as_slice()
+                        .into(),
+                );
+                let bits = b.ins().shuffle(old, new, mask);
+                b.ins().bitcast(types::I64X2, flags, bits)
+            } else {
+                bits
+            };
+            b.def_var(var, bits);
+        } else if upper {
+            let value = b.ins().extractlane(bits, 0);
+            assert!(self.write(b, low + 8, value));
+        } else {
+            for lane in 0..2u8 {
+                let value = b.ins().extractlane(bits, lane);
+                assert!(self.write(b, low + 8 * usize::from(lane), value));
+            }
+        }
+    }
+
     pub fn flush(&self, b: &mut FunctionBuilder<'_>, cpu: Value, dirty: &BTreeSet<usize>) {
         for off in dirty {
-            let value = b.use_var(self.vars[off]);
+            if let Some((var, lane)) = self.packed_lane(*off) {
+                let base = *off - 8 * usize::from(lane);
+                if lane == 0 && dirty.contains(&(base + 8)) {
+                    let value = b.use_var(var);
+                    b.ins()
+                        .store(MemFlagsData::trusted(), value, cpu, base as i32);
+                    continue;
+                }
+                if lane == 1 && dirty.contains(&base) {
+                    continue;
+                }
+            }
+            let value = self.read(b, *off);
             b.ins()
                 .store(MemFlagsData::trusted(), value, cpu, *off as i32);
         }
@@ -58,11 +151,32 @@ impl Registers {
                 .load(types::I64, MemFlagsData::trusted(), cpu, *off as i32);
             b.def_var(*var, value);
         }
+        for (&off, &var) in &self.packed {
+            let value = b
+                .ins()
+                .load(types::I64X2, MemFlagsData::trusted(), cpu, off as i32);
+            b.def_var(var, value);
+        }
     }
 
     pub fn reload_fields(&self, b: &mut FunctionBuilder<'_>, cpu: Value, fields: &BTreeSet<usize>) {
         for off in fields {
-            if let Some(var) = self.vars.get(off) {
+            if let Some((var, lane)) = self.packed_lane(*off) {
+                let base = *off - 8 * usize::from(lane);
+                if fields.contains(&(base + if lane == 0 { 8 } else { 0 })) {
+                    if lane == 0 {
+                        let bits =
+                            b.ins()
+                                .load(types::I64X2, MemFlagsData::trusted(), cpu, base as i32);
+                        b.def_var(var, bits);
+                    }
+                } else {
+                    let bits = b
+                        .ins()
+                        .load(types::I64, MemFlagsData::trusted(), cpu, *off as i32);
+                    self.write(b, *off, bits);
+                }
+            } else if let Some(var) = self.vars.get(off) {
                 let value = b
                     .ins()
                     .load(types::I64, MemFlagsData::trusted(), cpu, *off as i32);
@@ -70,6 +184,86 @@ impl Registers {
             }
         }
     }
+}
+
+pub(super) fn clear_upper(b: &mut FunctionBuilder<'_>, bits: Value) -> Value {
+    let zero = b.ins().iconst(types::I64, 0);
+    b.ins().insertlane(bits, zero, 1)
+}
+
+fn vector_half_base(off: usize) -> Option<usize> {
+    let base = offset_of!(cpu::Cpu, v);
+    let delta = off.checked_sub(base)?;
+    (delta < 32 * 16 && delta % 8 == 0).then_some(base + (delta & !15))
+}
+
+/// Choose one representation per register per core. Promote only where
+/// a typed consumer genuinely uses both halves of the same register.
+pub(super) fn packed_inputs<'a>(insns: impl IntoIterator<Item = &'a Insn>) -> BTreeSet<usize> {
+    let mut offsets = BTreeSet::new();
+    for stmt in insns.into_iter().flat_map(|insn| &insn.stmts) {
+        let mut take = |reg| {
+            offsets.insert(vector_offset(reg, false));
+        };
+        match stmt {
+            Stmt::VectorInt(plan) => {
+                for input in [Some(plan.left), plan.right, plan.acc]
+                    .into_iter()
+                    .flatten()
+                {
+                    if input.span(plan.count) == (0, 128) {
+                        take(input.reg);
+                    }
+                }
+            }
+            Stmt::Fp(plan) if plan.lanes * (if plan.wide { 64 } else { 32 }) == 128 => {
+                for operand in &plan.operands {
+                    let Some(first) = operand[0] else { continue };
+                    if operand[..plan.lanes as usize]
+                        .iter()
+                        .enumerate()
+                        .all(|(i, lane)| {
+                            lane.is_some_and(|lane| {
+                                lane.reg == first.reg
+                                    && lane.index as usize == i
+                                    && lane.negate == first.negate
+                            })
+                        })
+                    {
+                        take(first.reg);
+                    }
+                }
+            }
+            Stmt::VectorTable {
+                first,
+                count,
+                indices,
+                keep,
+                wide,
+            } => {
+                for reg in *first..(*first + *count) {
+                    take(reg & 31);
+                }
+                if *wide {
+                    take(*indices);
+                    if let Some(reg) = keep {
+                        take(*reg);
+                    }
+                }
+            }
+            Stmt::VectorShuffle {
+                sources,
+                wide: true,
+                ..
+            } => {
+                for reg in sources {
+                    take(*reg);
+                }
+            }
+            _ => {}
+        }
+    }
+    offsets
 }
 
 pub(super) fn used_fields(insns: &BTreeMap<u64, Insn>) -> BTreeSet<usize> {
@@ -80,9 +274,7 @@ pub(super) fn used_by<'a>(insns: impl IntoIterator<Item = &'a Insn>) -> BTreeSet
     let mut used = BTreeSet::new();
     for insn in insns {
         for stmt in &insn.stmts {
-            if let Some(off) = written_field(stmt) {
-                used.insert(off);
-            }
+            used.extend(written_fields(stmt));
             match stmt {
                 Stmt::Let(_, e)
                 | Stmt::SetReg(_, e)
@@ -155,15 +347,20 @@ pub(super) fn used_by<'a>(insns: impl IntoIterator<Item = &'a Insn>) -> BTreeSet
     used
 }
 
-pub(super) fn written_field(stmt: &Stmt) -> Option<usize> {
-    match stmt {
+pub(super) fn written_fields(stmt: &Stmt) -> impl Iterator<Item = usize> {
+    let primary = match stmt {
         Stmt::SetReg(n, _) => Some(offset_of!(cpu::Cpu, x) + *n as usize * 8),
         Stmt::SetSp(_) => Some(offset_of!(cpu::Cpu, sp)),
         Stmt::SetNzcv(_) => Some(offset_of!(cpu::Cpu, nzcv)),
         Stmt::SetSysReg(reg, _) => Some(tls_offset(*reg)),
         Stmt::SetV { reg, hi, .. } => Some(vector_offset(*reg, *hi)),
+        Stmt::SetPackedV { reg, .. } => Some(vector_offset(*reg, true)),
         _ => None,
-    }
+    };
+    primary.into_iter().chain(match stmt {
+        Stmt::SetPackedV { reg, upper: false } => Some(vector_offset(*reg, false)),
+        _ => None,
+    })
 }
 
 pub(super) fn vector_offset(reg: u8, hi: bool) -> usize {

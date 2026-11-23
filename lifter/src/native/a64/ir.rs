@@ -104,6 +104,12 @@ pub enum Stmt {
     CpuOp(crate::runtime::Operation),
     Fp(Box<super::fp::Arithmetic>),
     VectorInt(Box<super::vector_int::Plan>),
+    /// Commit the preceding typed vector result. Upper-only forms consume
+    /// its low 64 bits and retain the old destination's low half.
+    SetPackedV {
+        reg: u8,
+        upper: bool,
+    },
     VectorTable {
         first: u8,
         count: u8,

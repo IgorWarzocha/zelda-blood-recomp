@@ -1,5 +1,5 @@
 //! Resolve the arithmetic shape, register lanes, and signs at AOT admission.
-use super::ir::{Insn, Stmt, t};
+use super::ir::{Insn, Stmt};
 use crate::bits::bits;
 use crate::runtime::{float, vector_fp};
 use cpu::Fop;
@@ -115,15 +115,9 @@ pub(in crate::native) fn lift(pc: u64, word: u32) -> Option<Insn> {
                 lanes,
                 operands,
             })),
-            Stmt::SetV {
+            Stmt::SetPackedV {
                 reg: d,
-                hi: false,
-                value: t(0),
-            },
-            Stmt::SetV {
-                reg: d,
-                hi: true,
-                value: t(1),
+                upper: false,
             },
         ],
     })

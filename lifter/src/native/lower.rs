@@ -4,7 +4,7 @@ use super::emit::{Emitter, int_type, user_trap};
 use super::imports::{Runtime, Special};
 use super::indirect_thunk::IndirectThunk;
 use super::leaf::LeafCall;
-use super::registers::{tls_offset, vector_offset, written_field};
+use super::registers::{clear_upper, tls_offset, vector_offset, written_fields};
 use super::routes::BoundRoutes;
 use super::writeback::Dirty;
 use cranelift_codegen::ir::{self, InstBuilder, MemFlagsData, Value, types};
@@ -43,11 +43,10 @@ impl Lowering<'_> {
         } = *self;
         let pc = &insn.addr;
         let mut temps = [None; 256];
+        let mut packed = None;
         let mut dirty = incoming.clone();
         for stmt in &insn.stmts {
-            if let Some(off) = written_field(stmt) {
-                dirty.insert(off);
-            }
+            dirty.extend(written_fields(stmt));
             match stmt {
                 Stmt::Let(n, expr) => temps[*n as usize] = Some(e.expr(expr, &temps)),
                 Stmt::SetReg(n, expr) => {
@@ -161,14 +160,14 @@ impl Lowering<'_> {
                     e.cmp_narrow = None;
                 }
                 Stmt::Fp(plan) => {
-                    let [lo, hi] = e.fp_arithmetic(plan, runtime.unwrap().fp_value);
-                    temps[0] = Some(lo);
-                    temps[1] = Some(hi);
+                    packed = Some(e.fp_arithmetic(plan, runtime.unwrap().fp_value));
                 }
                 Stmt::VectorInt(plan) => {
-                    let [lo, hi] = e.integer_vector(plan);
-                    temps[0] = Some(lo);
-                    temps[1] = Some(hi);
+                    packed = Some(e.integer_vector(plan));
+                }
+                Stmt::SetPackedV { reg, upper } => {
+                    e.registers
+                        .write_vector(e.b, *reg, *upper, packed.take().unwrap());
                 }
                 Stmt::VectorTable {
                     first,
@@ -177,9 +176,7 @@ impl Lowering<'_> {
                     keep,
                     wide,
                 } => {
-                    let [lo, hi] = e.vector_table(*first, *count, *indices, *keep, *wide);
-                    temps[0] = Some(lo);
-                    temps[1] = Some(hi);
+                    packed = Some(e.vector_table(*first, *count, *indices, *keep, *wide));
                 }
                 Stmt::VectorShuffle {
                     sources,
@@ -193,10 +190,7 @@ impl Lowering<'_> {
                     let flags = e.b.func.dfg.immediates.push(mask.as_slice().into());
                     let v = e.b.ins().shuffle(a, b, flags);
                     let v = e.little_bitcast(types::I64X2, v);
-                    temps[0] = Some(e.b.ins().extractlane(v, 0));
-                    if *wide {
-                        temps[1] = Some(e.b.ins().extractlane(v, 1));
-                    }
+                    packed = Some(if *wide { v } else { clear_upper(e.b, v) });
                 }
                 Stmt::Service { kind, args, result } => {
                     let r = runtime.unwrap();

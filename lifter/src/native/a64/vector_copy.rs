@@ -111,7 +111,10 @@ fn advsimd(w: u32, kind: Kind) -> Option<Vec<Stmt>> {
             mask,
             wide: q,
         }];
-        out.extend(output(d, t(0), if q { t(1) } else { c(0) }));
+        out.push(Stmt::SetPackedV {
+            reg: d as u8,
+            upper: false,
+        });
         return Some(out);
     }
     if matches!(kind, Kind::Table) {
@@ -122,7 +125,10 @@ fn advsimd(w: u32, kind: Kind) -> Option<Vec<Stmt>> {
             keep: (field(w, 12, 1) != 0).then_some(d as u8),
             wide: q,
         }];
-        out.extend(output(d, t(0), if q { t(1) } else { c(0) }));
+        out.push(Stmt::SetPackedV {
+            reg: d as u8,
+            upper: false,
+        });
         return Some(out);
     }
     let sz = m.trailing_zeros();

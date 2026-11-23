@@ -6,7 +6,9 @@ use super::imports::{Patches, Runtime, Special};
 use super::indirect_thunk::IndirectThunk;
 use super::leaf::LeafCall;
 use super::lower::Lowering;
-use super::registers::{Registers, tls_offset, used_by, vector_offset, written_field};
+use super::registers::{
+    Registers, packed_inputs, tls_offset, used_by, vector_offset, written_fields,
+};
 use super::routes::BoundRoutes;
 use super::writeback::{self, Dirty};
 use cranelift_codegen::ir::{self, InstBuilder, MemFlagsData, Value, types};
@@ -52,10 +54,10 @@ pub(super) fn function(
         fields.extend(reads);
         fields.extend(writes);
     }
-    let registers = Registers::from_fields(b, cpu, fields);
+    let registers = Registers::from_fields(b, cpu, fields, packed_inputs(variants()));
     let indirect_dirty: Dirty = variants()
         .flat_map(|i| &i.stmts)
-        .filter_map(written_field)
+        .flat_map(written_fields)
         .chain(
             leaves
                 .values()

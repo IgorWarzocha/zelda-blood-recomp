@@ -7,7 +7,7 @@ use super::{
         ir::SysReg,
     },
     emit::Emitter,
-    registers::{tls_offset, vector_offset},
+    registers::{clear_upper, tls_offset, vector_offset},
 };
 use crate::runtime::{FP_VALUE_OPERANDS, FP_VALUE_OUTPUT, FP_VALUE_WORDS};
 use cpu::Fop;
@@ -18,7 +18,7 @@ use cranelift_codegen::ir::{
 };
 
 impl Emitter<'_, '_> {
-    pub(super) fn fp_arithmetic(&mut self, plan: &Arithmetic, fallback: FuncRef) -> [Value; 2] {
+    pub(super) fn fp_arithmetic(&mut self, plan: &Arithmetic, fallback: FuncRef) -> Value {
         let scalar = plan.lanes == 1;
         let (i, iv, fv, exp, sign) = if plan.wide {
             (
@@ -104,8 +104,7 @@ impl Emitter<'_, '_> {
         let fast = self.b.create_block();
         let slow = self.b.create_block();
         let join = self.b.create_block();
-        let lo = self.b.append_block_param(join, I64);
-        let hi = self.b.append_block_param(join, I64);
+        let result = self.b.append_block_param(join, I64X2);
         self.b.set_cold_block(slow);
         self.b.ins().brif(reject, slow, &[], fast, &[]);
         self.b.switch_to_block(fast);
@@ -155,19 +154,17 @@ impl Emitter<'_, '_> {
         };
         let packed = if scalar {
             let lo = self.b.ins().bitcast(i, MemFlagsData::new(), v);
-            [if plan.wide { lo } else { self.z64(lo) }, self.iconst(0)]
+            let lo = if plan.wide { lo } else { self.z64(lo) };
+            self.b.ins().scalar_to_vector(I64X2, lo)
         } else {
             let bits = self.little_bitcast(I64X2, v);
-            [
-                self.b.ins().extractlane(bits, 0),
-                if lanes * (if plan.wide { 64 } else { 32 }) == 128 {
-                    self.b.ins().extractlane(bits, 1)
-                } else {
-                    self.iconst(0)
-                },
-            ]
+            if lanes * (if plan.wide { 64 } else { 32 }) == 128 {
+                bits
+            } else {
+                clear_upper(self.b, bits)
+            }
         };
-        self.b.ins().jump(join, &packed.map(Into::into));
+        self.b.ins().jump(join, &[packed.into()]);
         self.b.switch_to_block(slow);
         let recipe = plan.op as i64 | i64::from(plan.wide) << 8 | i64::from(plan.lanes) << 9;
         let recipe = self.b.ins().iconst(I32, recipe);
@@ -200,11 +197,13 @@ impl Emitter<'_, '_> {
         }
         let storage = self.b.ins().stack_addr(I64, slot, 0);
         self.b.ins().call(fallback, &[fpcr, recipe, storage]);
-        let [part0, part1] = [FP_VALUE_OUTPUT, FP_VALUE_OUTPUT + 1]
-            .map(|index| self.b.ins().stack_load(I64, I64, slot, (index * 8) as i32));
-        self.b.ins().jump(join, &[part0.into(), part1.into()]);
+        let packed = self
+            .b
+            .ins()
+            .stack_load(I64, I64X2, slot, (FP_VALUE_OUTPUT * 8) as i32);
+        self.b.ins().jump(join, &[packed.into()]);
         self.b.switch_to_block(join);
-        [lo, hi]
+        result
     }
 
     fn fp_mask(&mut self, ty: Type, bits: i64) -> Value {
@@ -300,14 +299,7 @@ impl Emitter<'_, '_> {
     }
 
     pub(super) fn vector_i64(&mut self, reg: u8, wide: bool) -> Value {
-        let lo = self.load_cpu(vector_offset(reg, false));
-        let value = self.b.ins().scalar_to_vector(I64X2, lo);
-        if wide {
-            let hi = self.load_cpu(vector_offset(reg, true));
-            self.b.ins().insertlane(value, hi, 1)
-        } else {
-            value
-        }
+        self.registers.read_vector(self.b, reg, wide)
     }
 
     pub(super) fn little_bitcast(&mut self, ty: Type, value: Value) -> Value {

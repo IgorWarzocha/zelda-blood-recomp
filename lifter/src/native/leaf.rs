@@ -1,6 +1,6 @@
 //! Effects of native entries that cannot cross a host or dispatch boundary.
 use super::a64::ir::{Control, Insn, Stmt};
-use super::registers::{used_fields, written_field};
+use super::registers::{used_fields, written_fields};
 use cranelift_codegen::ir::FuncRef;
 use cranelift_module::FuncId;
 use std::{
@@ -22,7 +22,7 @@ impl Fields {
             written: insns
                 .values()
                 .flat_map(|insn| &insn.stmts)
-                .filter_map(written_field)
+                .flat_map(written_fields)
                 .collect(),
             leaf: is_leaf(insns),
             depth: 0,

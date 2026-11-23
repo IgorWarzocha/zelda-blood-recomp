@@ -2,7 +2,7 @@
 use super::{
     a64::vector_int::{Input, Op, PairOp, Plan},
     emit::Emitter,
-    registers::vector_offset,
+    registers::{clear_upper, vector_offset},
 };
 use cpu::Lop;
 use cranelift_codegen::ir::{InstBuilder, Type, Value, condcodes::IntCC, types::*};
@@ -15,7 +15,7 @@ impl Emitter<'_, '_> {
         indices: u8,
         keep: Option<u8>,
         wide: bool,
-    ) -> [Value; 2] {
+    ) -> Value {
         let keys = self.vector_i64(indices, wide);
         let keys = self.little_bitcast(I8X16, keys);
         let read_row = |e: &mut Self, reg| {
@@ -46,7 +46,7 @@ impl Emitter<'_, '_> {
         self.pack_integer(output, 0, if wide { 16 } else { 8 })
     }
 
-    pub(super) fn integer_vector(&mut self, plan: &Plan) -> [Value; 2] {
+    pub(super) fn integer_vector(&mut self, plan: &Plan) -> Value {
         let packed = plan.count > 1;
         let ty = lane_type(plan.size, packed);
         // A narrowing instruction computes in the source width. Widening
@@ -201,7 +201,7 @@ impl Emitter<'_, '_> {
         }
     }
 
-    fn pack_integer(&mut self, x: Value, size: u8, count: u8) -> [Value; 2] {
+    fn pack_integer(&mut self, x: Value, size: u8, count: u8) -> Value {
         let scalar = lane_type(size, false);
         let ty = self.b.func.dfg.value_type(x);
         if !ty.is_vector() {
@@ -215,7 +215,7 @@ impl Emitter<'_, '_> {
             } else {
                 lo
             };
-            return [lo, self.iconst(0)];
+            return self.b.ins().scalar_to_vector(I64X2, lo);
         }
         let packed = if ty.lane_type() != scalar {
             // XTN/SHRN discard high bits; x86 signed/unsigned saturating packs
@@ -232,13 +232,11 @@ impl Emitter<'_, '_> {
         } else {
             self.little_bitcast(I64X2, x)
         };
-        let lo = self.b.ins().extractlane(packed, 0);
-        let hi = if u16::from(count) * (8u16 << size) > 64 {
-            self.b.ins().extractlane(packed, 1)
+        if u16::from(count) * (8u16 << size) > 64 {
+            packed
         } else {
-            self.iconst(0)
-        };
-        [lo, hi]
+            clear_upper(self.b, packed)
+        }
     }
 
     fn pair_lanes(&mut self, a: Value, b: Value, size: u8, count: u8) -> (Value, Value) {

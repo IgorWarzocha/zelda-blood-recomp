@@ -1,7 +1,7 @@
 //! Private Cpu fields that may differ from memory at each region edge.
 use super::a64::ir::{Control, Insn, Stmt};
 use super::leaf::LeafCall;
-use super::registers::written_field;
+use super::registers::written_fields;
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 pub(super) type Dirty = BTreeSet<usize>;
@@ -18,9 +18,7 @@ pub(super) fn incoming(
         let insn = &insns[&pc];
         let mut dirty = states[&pc].clone();
         for stmt in &insn.stmts {
-            if let Some(off) = written_field(stmt) {
-                dirty.insert(off);
-            }
+            dirty.extend(written_fields(stmt));
             match stmt {
                 Stmt::Call(target) if leaves.contains_key(target) => {
                     dirty.retain(|off| !leaves[target].fields.used.contains(off));
