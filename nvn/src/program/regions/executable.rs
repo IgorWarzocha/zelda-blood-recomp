@@ -153,9 +153,6 @@ pub(super) fn record(ctx: &Context, region: &mut Region<'_>) -> Result<Body, Err
     if let Some(query) = &query {
         query.reset(cmd);
     }
-    if let Some(rate) = first.draw().and_then(|draw| draw.rate.as_ref()) {
-        rate.convert(cmd);
-    }
     first.begin_generated(cmd, false, false)?;
     if let Some(query) = &query {
         query.begin(cmd);

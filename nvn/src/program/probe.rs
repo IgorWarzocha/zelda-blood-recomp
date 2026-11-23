@@ -361,7 +361,6 @@ fn label(p: &Compiled) -> String {
             "color_store_none",
             "depth_store_none",
             "stencil_store_none",
-            "rate_reopen_reused",
         ]
         .into_iter()
         .zip(encoding.rendering_work)
