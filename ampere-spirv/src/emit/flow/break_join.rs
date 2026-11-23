@@ -39,10 +39,18 @@ pub(in crate::emit) fn prove(
     let mut last_end = 0;
     for (&start, &scope) in &scopes {
         let end = scope.sync + 1;
+        let replaces_closed = islands
+            .get(&start)
+            .is_some_and(|island| island.end == end && matches!(island.body, IslandBody::Closed));
         if start < last_end
-            || islands
-                .iter()
-                .any(|(&at, island)| at < end && island.end > start)
+            || islands.iter().any(|(&at, island)| {
+                at < end
+                    && island.end > start
+                    // A coincident closed dispatcher already shadows its
+                    // children. Retain them as before if a barrier revokes
+                    // this interval. Do not absorb other independent islands.
+                    && !(replaces_closed && at >= start && island.end <= end)
+            })
             || procedures
                 .entries()
                 .any(|entry| (start + 1..end).contains(&entry))
@@ -152,9 +160,10 @@ fn independent(inst: &Inst, word: Word) -> bool {
         || matches!(inst, Inst::ZeroRegs { .. } | Inst::Gather { .. })
         || matches!(inst, Inst::Native { .. } if matches!(
             word.opcode(),
-            // Scalar IMAD, immediate funnel shift and compute TLD4. Operands
-            // and faults remain in the reached block; no fragment helpers.
-            0x224 | 0x424 | 0x624 | 0x824 | 0xa24 | 0xc24 | 0xe24 | 0x419 | 0xb63 | 0xf63
+            0x224 | 0x424 | 0x624 | 0x824 | 0xa24 | 0xc24 | 0xe24 | 0x419
+            // Compute TLD/TLD4 read the reached descriptor at this PC. They
+            // do not write memory, recruit helpers or use lane exchanges.
+            | 0xb63 | 0xf63 | 0xb66 | 0xf66 | 0x367
         ))
 }
 
