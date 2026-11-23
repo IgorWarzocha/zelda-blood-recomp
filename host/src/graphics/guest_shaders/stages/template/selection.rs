@@ -137,25 +137,33 @@ impl StageSite {
 impl nvn::DormantInputs for Site {
     fn reclaim(&self) -> Option<bool> {
         let mut retirement = self.retirement.try_lock().ok()?;
-        let active = retirement
-            .owner
-            .upgrade()
-            .is_some_and(|owner| owner.load(Acquire));
-        if !active {
+        let owner = retirement.owner.upgrade();
+        if owner.as_ref().is_none_or(|owner| !owner.load(Acquire)) {
             retirement.queued = false;
             self.nominated.store(false, Release);
             return Some(false);
         }
         let mut publication = self.publication.try_lock().ok()?;
-        let old = std::mem::take(&mut *publication);
+        let mut payloads = self.payloads.try_lock().ok()?;
+        let mut material = self.material.try_lock().ok()?;
+        if !owner.unwrap().load(Acquire) {
+            retirement.queued = false;
+            self.nominated.store(false, Release);
+            return Some(false);
+        }
+        let old = (
+            std::mem::take(&mut *publication),
+            std::mem::take(&mut *payloads),
+            material.take(),
+        );
         retirement.queued = false;
+        drop(material);
+        drop(payloads);
         drop(publication);
         drop(retirement);
         // Immutable source/IO procedures remain installed. Current packets own
         // every admitted Span; release only this dormant site's cached inputs.
-        let payloads = std::mem::take(&mut *self.payloads.lock().unwrap());
-        let material = self.material.lock().unwrap().take();
-        drop((old, payloads, material));
+        drop(old);
         Some(true)
     }
 }
