@@ -1,42 +1,18 @@
-use std::mem::offset_of;
+use crate::image_abi::RawTableV2;
 use std::{
-    ffi::c_char,
     ptr,
     sync::atomic::{AtomicU32, Ordering},
 };
 
-#[repr(C)]
-pub struct PatchSet {
-    name: *const c_char,
-    env: *const c_char,
-    default_on: u32,
-}
-
-#[repr(C)]
-pub struct PatchTable {
-    version: u32,
-    count: u32,
-    sets: *const PatchSet,
-    page: u64,
-    scene_set: u32,
-    scene_offset: u32,
-}
-
-const _: () = {
-    assert!(size_of::<PatchSet>() == 24);
-    assert!(size_of::<PatchTable>() == 32);
-    assert!(offset_of!(PatchTable, page) == 16);
-};
-
 unsafe extern "C" {
     // Produced by the exact manifest that emitted the linked guest entries.
-    fn cg_patch_metadata() -> *const PatchTable;
+    fn cg_patch_metadata() -> *const RawTableV2;
     // This symbol names the first byte of max(1, count) writable bytes.
     static mut rt_patch_on: u8;
 }
 
 #[unsafe(no_mangle)]
-unsafe extern "C" fn cg_patch_table() -> *const PatchTable {
+unsafe extern "C" fn cg_patch_table() -> *const RawTableV2 {
     cg_patch_metadata()
 }
 
@@ -44,7 +20,7 @@ unsafe extern "C" fn cg_patch_table() -> *const PatchTable {
 #[unsafe(no_mangle)]
 unsafe extern "C" fn cg_configure_patches(flags: *const u8, count: usize) -> i32 {
     let table = cg_patch_metadata();
-    if table.is_null() || count != (*table).count as usize || (count != 0 && flags.is_null()) {
+    if table.is_null() || count != (*table).base.count as usize || (count != 0 && flags.is_null()) {
         return 0;
     }
     for i in 0..count {

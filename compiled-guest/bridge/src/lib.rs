@@ -5,11 +5,15 @@
 
 mod abi;
 mod checkpoint;
+mod cpu_op;
 mod dispatch;
 mod fiber;
 mod fp;
 mod frame;
 mod gateway;
+#[allow(dead_code)]
+#[path = "../../src/image_abi.rs"]
+mod image_abi;
 mod jump;
 mod patches;
 #[cfg(feature = "fp-lane-census")]

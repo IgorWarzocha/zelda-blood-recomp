@@ -386,6 +386,7 @@ version = "0.0.0"
 dependencies = [
  "cpu",
  "libc",
+ "lifter",
 ]
 
 [[package]]

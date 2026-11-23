@@ -10,10 +10,10 @@ symbols local in the DSO version script and reject unresolved symbols.
   `cg_fiber_*` functions in the existing version script, `cg_patch_table`
   and `cg_configure_patches`. The admission ABI remains version 4.
 - Metadata supplies `cg_describe() -> *const Descriptor` (exported),
-  `cg_lookup(u64) -> Option<GuestFn>`, `cg_patch_metadata() -> *const PatchTable`
+  `cg_lookup(u64) -> Option<GuestFn>`, `cg_patch_metadata() -> *const RawTableV2`
   and `rt_patch_on` (a writable byte array of length `max(count, 1)`).
-  Patch table layout is in `src/patches.rs`. Keep the patch flags exclusive to
-  startup configuration until guest workers enter.
+  Patch table layout comes from `../src/image_abi.rs`. Keep the patch flags
+  exclusive to startup configuration until guest workers enter.
 - Keep `--wrap=_setjmp --wrap=longjmp` only for a link using frozen generated C
   execution objects. The bridge resolves those relocations itself. Do not
   link the C bridge, its assembly objects or its FP lane probe. A mixed
@@ -25,6 +25,11 @@ symbols local in the DSO version script and reject unresolved symbols.
   compiled callee and invokes it directly after linking the continuation.
   `rt_guest_longjmp(Cpu*)` consumes the SDK-restored
   guest PC and SP, and `cg_guest_fpcr_sync(Cpu*)` consumes the updated FPCR.
+- `cg_guest_cpu_op(Cpu*, u32 operation, u32 word)` executes one admitted
+  instruction against the published CPU. It returns directly and cannot
+  invoke host services or switch stacks. Link the bridge built against the
+  same lifter revision as the native objects; the bridge does not enable
+  Cranelift.
 
 Host callbacks return stop, fault and reserved fibre targets as replies. Rust
 completes their processing and returns an action before assembly follows
