@@ -2,6 +2,18 @@ use super::*;
 use guest_memory::Sample;
 use memory::{AddressSpace, GuestAddr};
 
+pub(in crate::graphics) fn try_lock_publication(
+    owner: &SharedDevice,
+) -> Result<Option<std::sync::MutexGuard<'_, GuestDevice>>, BootFault> {
+    match owner.gpu.try_lock() {
+        Ok(guest) => Ok(Some(guest)),
+        Err(TryLockError::WouldBlock) => Ok(None),
+        Err(TryLockError::Poisoned(_)) => Err(BootFault::Poisoned {
+            what: "native NVN device",
+        }),
+    }
+}
+
 fn ordinary<const N: usize>(
     space: &AddressSpace,
     address: GuestAddr,

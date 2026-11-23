@@ -1,9 +1,10 @@
 //! Native page faults are serviced without guest TLS or virtual-core handoff.
-use super::native_backend::{GuestDevice, SharedDevice, lock_device};
-use super::{fault, guest_memory::Resources};
+use super::fault;
+use super::guest_memory::PagePublication;
+use super::native_backend::{GuestDevice, SharedDevice, lock_device, try_lock_publication};
 use crate::{fault::BootFault, map::SharedSpace};
-use memory::{CpuGuardBroker, CpuGuardProgress};
-use std::sync::Arc;
+use memory::{CpuGuardBroker, CpuGuardFault, CpuGuardOwner, CpuGuardProgress};
+use std::{sync::TryLockError, time::Duration};
 
 pub(crate) fn start_native(
     space: SharedSpace,
@@ -17,20 +18,155 @@ pub(crate) fn start_native(
         eprintln!("host: native NVN CPU page guards unavailable");
         return Ok(None);
     };
+    let wait = lock_device(&device)?
+        .device
+        .progress_wait()
+        .map_err(fault)?;
     let broker = guard
-        .start_progress(Arc::new(move |page| {
-            admit_native_page(&space, &device, page).map_err(|error| error.to_string())
-        }))
+        .start_progress(Publisher {
+            space,
+            device,
+            wait,
+        })
         .map_err(fault)?;
     eprintln!("host: native NVN broker protects CPU-visible GPU writes");
     Ok(Some(broker))
 }
 
-fn admit_native_page(
+struct Publisher {
+    space: SharedSpace,
+    device: SharedDevice,
+    wait: nvn::ProgressWait,
+}
+
+struct Publication {
+    fault: CpuGuardFault,
+    work: Option<PagePublication>,
+    bytes: u64,
+    wait_value: Option<u64>,
+}
+
+impl CpuGuardOwner for Publisher {
+    type Attempt = Publication;
+    type Receipt = nvn::Submission;
+
+    fn begin(&self, page: CpuGuardFault) -> Result<Publication, String> {
+        admit_native_page(&self.device, page).map_err(|error| error.to_string())
+    }
+
+    fn advance(
+        &self,
+        publication: &mut Publication,
+    ) -> Result<CpuGuardProgress<nvn::Submission>, String> {
+        self.advance_page(publication)
+            .map_err(|error| error.to_string())
+    }
+
+    fn earlier(
+        &self,
+        candidate: &nvn::Submission,
+        current: &nvn::Submission,
+    ) -> Result<bool, String> {
+        if !candidate.same_timeline(current) {
+            return Err(
+                "native page publications disagree on the original graphics timeline".into(),
+            );
+        }
+        Ok(candidate.value() < current.value())
+    }
+
+    fn wait(
+        &self,
+        receipt: &nvn::Submission,
+        changed: &dyn Fn() -> bool,
+        timeout: Duration,
+    ) -> Result<(), String> {
+        self.wait
+            .wait(receipt, changed, timeout.as_nanos() as u64)
+            .map_err(|error| error.to_string())
+    }
+
+    fn interrupt(&self) {
+        self.wait.interrupt();
+    }
+}
+
+impl Publisher {
+    fn advance_page(
+        &self,
+        publication: &mut Publication,
+    ) -> Result<CpuGuardProgress<nvn::Submission>, BootFault> {
+        let Some(work) = publication.work.as_ref() else {
+            return Ok(CpuGuardProgress::Ready);
+        };
+        if let Some(receipt) = work.pending_receipt()? {
+            let value = receipt.value();
+            if publication.wait_value.replace(value) != Some(value) {
+                trace(publication.fault, "wait", Some(value), false);
+            }
+            return Ok(CpuGuardProgress::Waiting(receipt));
+        }
+        let page = publication.fault;
+        let value = publication.wait_value;
+        if work.inline_direct()
+            && let Some(mut guest) = try_lock_publication(&self.device)?
+            && let Some(mut memory) = try_space(&self.space)?
+        {
+            let ready = publication.work.take().unwrap().finish_ready()?;
+            let committed = guest.resources.commit_cpu_page_under(&mut memory, ready)?;
+            trace(page, "inline", value, committed);
+            return Ok(if committed {
+                CpuGuardProgress::Ready
+            } else {
+                CpuGuardProgress::Retry
+            });
+        }
+        let work = publication.work.take().unwrap();
+        let bytes = publication.bytes;
+        let space = self.space.clone();
+        let device = self.device.clone();
+        Ok(CpuGuardProgress::Work(Box::new(move || {
+            let _work = platform::frame_trace::Span::begin(
+                "nvn_native_page_publish",
+                format_args!(
+                    "page={} generation={} fault_tid={} bytes={bytes}",
+                    page.address, page.generation, page.tid
+                ),
+            );
+            let result = (|| {
+                let ready = work.finish_ready()?;
+                let committed = lock_device(&device)?
+                    .resources
+                    .commit_cpu_page(&space, ready)?;
+                trace(page, "worker", value, committed);
+                Ok::<_, BootFault>(())
+            })();
+            result.map_err(|error| error.to_string())
+        })))
+    }
+}
+
+fn try_space(
     space: &SharedSpace,
-    native: &SharedDevice,
-    page: memory::CpuGuardFault,
-) -> Result<CpuGuardProgress, BootFault> {
+) -> Result<Option<std::sync::MutexGuard<'_, memory::AddressSpace>>, BootFault> {
+    match space.try_lock() {
+        Ok(memory) => Ok(Some(memory)),
+        Err(TryLockError::WouldBlock) => Ok(None),
+        Err(TryLockError::Poisoned(_)) => Err(BootFault::Poisoned { what: "memory" }),
+    }
+}
+
+fn trace(page: CpuGuardFault, route: &str, pending: Option<u64>, committed: bool) {
+    platform::frame_trace::event(
+        "nvn_fault_publication",
+        format_args!(
+            "page={} generation={} route={route} pending={pending:?} committed={committed}",
+            page.address, page.generation
+        ),
+    );
+}
+
+fn admit_native_page(native: &SharedDevice, page: CpuGuardFault) -> Result<Publication, BootFault> {
     let address = page.address;
     let _admit = platform::frame_trace::Span::begin(
         "nvn_native_page_admit",
@@ -46,10 +182,7 @@ fn admit_native_page(
         } = &mut *guest;
         resources.begin_cpu_fault(device, page)?
     };
-    let Some(work) = work else {
-        return Ok(CpuGuardProgress::Ready);
-    };
-    if platform::frame_trace::event_enabled("nvn_fault_site") {
+    if work.is_some() && platform::frame_trace::event_enabled("nvn_fault_site") {
         let site = std::fs::read_to_string(format!("/proc/self/task/{}/syscall", page.tid))
             .ok()
             .and_then(|s| {
@@ -67,20 +200,10 @@ fn admit_native_page(
             ),
         );
     }
-    let space = space.clone();
-    let device = native.clone();
-    Ok(CpuGuardProgress::Work(Box::new(move || {
-        let _work = platform::frame_trace::Span::begin(
-            "nvn_native_page_publish",
-            format_args!(
-                "page={address} generation={} fault_tid={} bytes={bytes}",
-                page.generation, page.tid
-            ),
-        );
-        // Neighbouring pages are optional. Publish every still-current result,
-        // but a changed neighbour must not extend this instruction's mandatory
-        // wait: retry only the original faulting page if any receipt changed.
-        Resources::finish_cpu_publication(work, &device, &space, address, 1)
-            .map_err(|error| error.to_string())
-    })))
+    Ok(Publication {
+        fault: page,
+        work,
+        bytes,
+        wait_value: None,
+    })
 }

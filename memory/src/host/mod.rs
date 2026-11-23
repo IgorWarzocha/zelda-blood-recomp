@@ -31,7 +31,9 @@ pub use cpu_watch::{
     CpuSourceBytes, CpuSourceChanges, CpuSourceStamp, CpuSourceStatus, CpuWriteCheckpoint,
     CpuWriteObservation, CpuWriteStamp,
 };
-pub use guard::{CpuGuard, CpuGuardBroker, CpuGuardFault, CpuGuardProgress, CpuGuardWake};
+pub use guard::{
+    CpuGuard, CpuGuardBroker, CpuGuardFault, CpuGuardOwner, CpuGuardProgress, CpuGuardWake,
+};
 
 use std::ffi::c_void;
 use std::os::raw::{c_int, c_ulong};

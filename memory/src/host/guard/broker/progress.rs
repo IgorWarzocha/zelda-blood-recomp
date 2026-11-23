@@ -1,4 +1,5 @@
 //! Fault arrival and producer progress share one lost-wakeup-safe notification.
+use super::CpuGuardFault;
 use crate::host::guard_linux::Event;
 use std::{
     collections::BTreeMap,
@@ -9,16 +10,40 @@ use std::{
 
 pub(super) type Work = Box<dyn FnOnce() -> Result<(), String> + Send>;
 
-/// One nonblocking admission attempt for the original page generation.
-pub enum CpuGuardProgress {
+/// Own one publication from admission through physical readiness. A retry on
+/// producer progress must lend the original attempt, not reconstruct it.
+pub trait CpuGuardOwner: Send + Sync + 'static {
+    type Attempt: Send;
+    type Receipt: Send;
+
+    fn begin(&self, fault: CpuGuardFault) -> Result<Self::Attempt, String>;
+    fn advance(
+        &self,
+        attempt: &mut Self::Attempt,
+    ) -> Result<CpuGuardProgress<Self::Receipt>, String>;
+
+    /// Select the first physical dependency to wait on. Other attempted
+    /// publications stay owned; a newly queued head can interrupt the wait.
+    fn earlier(&self, candidate: &Self::Receipt, current: &Self::Receipt) -> Result<bool, String>;
+    fn wait(
+        &self,
+        receipt: &Self::Receipt,
+        changed: &dyn Fn() -> bool,
+        timeout: Duration,
+    ) -> Result<(), String>;
+    fn interrupt(&self);
+}
+
+pub enum CpuGuardProgress<R> {
     /// Whole-page publication and its original fault verdict are available.
     Ready,
-    /// Its producer has not progressed. Notify the broker when it can retry.
-    Pending,
-    /// Owned materialisation, including publication/commit and its fault verdict.
-    /// Accepted work runs once on the broker's single execution lane, even if
-    /// shutdown starts. Completion causes another admission attempt, not a wake
-    /// of the guest instruction by itself.
+    /// The original physical receipt still has to complete.
+    Waiting(R),
+    /// Commit did not establish the original fault page. Requalify it, but
+    /// don't extend that retry to optional neighbouring observations.
+    Retry,
+    /// Materialise only after physical readiness. Accepted work runs once
+    /// during shutdown too; after the commit, recheck the original page.
     Work(Box<dyn FnOnce() -> Result<(), String> + Send>),
 }
 
@@ -34,6 +59,8 @@ impl CpuGuardWake {
             .lock()
             .expect("native visibility queue poisoned");
         self.0.notify(&mut state);
+        drop(state);
+        self.0.interrupt();
     }
 }
 
@@ -47,13 +74,32 @@ struct State {
     pending: BTreeMap<u64, usize>,
 }
 
-#[derive(Default)]
 pub(super) struct Queue {
     state: Mutex<State>,
     ready: Condvar,
+    interrupt: Box<dyn Fn() + Send + Sync>,
 }
 
 impl Queue {
+    pub(super) fn new(interrupt: impl Fn() + Send + Sync + 'static) -> Self {
+        Self {
+            state: Mutex::default(),
+            ready: Condvar::new(),
+            interrupt: Box::new(interrupt),
+        }
+    }
+
+    pub(super) fn interrupt(&self) {
+        // Vulkan's interrupt lock may enclose changed(). No caller holds
+        // the queue or the guard registry while invoking this callback.
+        (self.interrupt)();
+    }
+
+    pub(super) fn changed(&self, observed: u64) -> bool {
+        self.state()
+            .map_or(true, |state| state.generation != observed)
+    }
+
     fn state(&self) -> io::Result<MutexGuard<'_, State>> {
         self.state
             .lock()
@@ -115,6 +161,8 @@ impl Queue {
         let mut state = self.state()?;
         state.completed.push(address);
         self.notify(&mut state);
+        drop(state);
+        self.interrupt();
         Ok(())
     }
 

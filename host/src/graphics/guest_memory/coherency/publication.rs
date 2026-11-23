@@ -54,9 +54,23 @@ pub(in crate::graphics) struct ReadyPage {
 
 impl PagePublication {
     pub(in crate::graphics) fn finish(self) -> Result<ReadyPage, BootFault> {
+        self.finish_timeout(u64::MAX)
+    }
+
+    pub(in crate::graphics) fn finish_ready(self) -> Result<ReadyPage, BootFault> {
+        self.finish_timeout(0)
+    }
+
+    pub(in crate::graphics) fn inline_direct(&self) -> bool {
+        self.readback.is_none()
+            && self.codecs.is_empty()
+            && matches!(self.pages.as_slice(), [page] if !page.direct.is_empty())
+    }
+
+    fn finish_timeout(self, ns: u64) -> Result<ReadyPage, BootFault> {
         let native = self
             .readback
-            .map(nvn::Readback::publish)
+            .map(|readback| readback.publish_timeout(ns))
             .transpose()
             .map_err(fault)?;
         let mut waited = None;
@@ -70,7 +84,7 @@ impl PagePublication {
                 if waited == Some(release.value()) {
                     continue;
                 }
-                if !release.wait_timeout(u64::MAX).map_err(fault)? {
+                if !release.wait_timeout(ns).map_err(fault)? {
                     return Err(fault("NVN raw publication producer did not complete"));
                 }
                 waited = Some(release.value());
@@ -149,6 +163,15 @@ impl Coherence {
         ready: ReadyPage,
     ) -> Result<bool, BootFault> {
         let mut memory = locked_space(space)?;
+        self.commit_publication_under(aliases, &mut memory, ready)
+    }
+
+    pub(super) fn commit_publication_under(
+        &mut self,
+        aliases: &mut residency::Aliases,
+        memory: &mut memory::AddressSpace,
+        ready: ReadyPage,
+    ) -> Result<bool, BootFault> {
         let mut state = self.authority.lock()?;
         let guard = memory
             .cpu_guard()
@@ -157,7 +180,7 @@ impl Coherence {
         let (mut runs, mut joined) = (0, 0);
         let mut pages = ready.pages.as_slice();
         while let Some((page, rest)) = pages.split_first() {
-            let n = state.publish_run(&mut memory, aliases, &guard, &ready.source, pages)?;
+            let n = state.publish_run(memory, aliases, &guard, &ready.source, pages)?;
             if n != 0 {
                 runs += 1;
                 joined += n;
@@ -185,7 +208,7 @@ impl Coherence {
                     .canonical_write_ranges(GuestAddr::new(address), bytes, ranges)
                     .map_err(mem)?;
             } else if !page.work.direct.is_empty() {
-                publish_direct(&mut memory, address, &page.work.direct)?;
+                publish_direct(memory, address, &page.work.direct)?;
             } else {
                 let (offset, patch) = &page.work.patches[0];
                 memory

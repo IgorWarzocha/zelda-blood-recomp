@@ -2,6 +2,7 @@
 use super::{CpuGuard, CpuGuardFault, PAGE_SIZE, State};
 use crate::host::guard_linux::{self, Event};
 use std::{
+    convert::Infallible,
     io,
     sync::{
         Arc,
@@ -9,13 +10,40 @@ use std::{
         mpsc,
     },
     thread::JoinHandle,
+    time::Duration,
 };
 
 mod observation;
 mod progress;
 mod stream;
 mod visibility;
-pub use progress::{CpuGuardProgress, CpuGuardWake};
+pub use progress::{CpuGuardOwner, CpuGuardProgress, CpuGuardWake};
+
+struct Blocking(Arc<dyn Fn(CpuGuardFault) -> Result<(), String> + Send + Sync>);
+
+impl CpuGuardOwner for Blocking {
+    type Attempt = CpuGuardFault;
+    type Receipt = Infallible;
+
+    fn begin(&self, fault: CpuGuardFault) -> Result<CpuGuardFault, String> {
+        Ok(fault)
+    }
+
+    fn advance(&self, fault: &mut CpuGuardFault) -> Result<CpuGuardProgress<Infallible>, String> {
+        (self.0)(*fault)?;
+        Ok(CpuGuardProgress::Ready)
+    }
+
+    fn earlier(&self, candidate: &Infallible, _: &Infallible) -> Result<bool, String> {
+        match *candidate {}
+    }
+
+    fn wait(&self, receipt: &Infallible, _: &dyn Fn() -> bool, _: Duration) -> Result<(), String> {
+        match *receipt {}
+    }
+
+    fn interrupt(&self) {}
+}
 
 /// Drop after native guest workers stop. Callback failure is fatal: blocked
 /// native instructions can never resume with invented GPU visibility.
@@ -43,23 +71,19 @@ impl CpuGuard {
         &self,
         callback: Arc<dyn Fn(CpuGuardFault) -> Result<(), String> + Send + Sync>,
     ) -> io::Result<CpuGuardBroker> {
-        self.start_progress(Arc::new(move |fault| {
-            callback(fault).map(|()| CpuGuardProgress::Ready)
-        }))
+        self.start_progress(Blocking(callback))
     }
 
-    /// Admission must not wait for a producer. Return Pending with a progress
-    /// notification, or transfer owned blocking work to the execution lane.
-    /// No broker/history lock is retained across either callback or work body.
-    pub fn start_progress(
-        &self,
-        callback: Arc<dyn Fn(CpuGuardFault) -> Result<CpuGuardProgress, String> + Send + Sync>,
-    ) -> io::Result<CpuGuardBroker> {
+    /// Admission owns the first attempt but does not wait for its producer.
+    /// The original receipt waits interruptibly outside publication work.
+    pub fn start_progress(&self, owner: impl CpuGuardOwner) -> io::Result<CpuGuardBroker> {
         if self.0.running.swap(true, Ordering::AcqRel) {
             return Err(io::Error::other("native CPU guard broker already running"));
         }
         let stop = Arc::new(AtomicBool::new(false));
-        let queue = Arc::new(progress::Queue::default());
+        let owner = Arc::new(owner);
+        let interrupt = owner.clone();
+        let queue = Arc::new(progress::Queue::new(move || interrupt.interrupt()));
         let mut broker = CpuGuardBroker {
             guard: self.clone(),
             stop: stop.clone(),
@@ -84,9 +108,7 @@ impl CpuGuard {
             std::thread::Builder::new()
                 .name("guest-page-visibility".into())
                 .spawn(move || {
-                    owned_worker(|| {
-                        visibility::run(guard, stopped, visibility_queue, callback, send)
-                    });
+                    owned_worker(|| visibility::run(guard, stopped, visibility_queue, owner, send));
                 })?,
         );
         let guard = self.clone();
@@ -112,6 +134,9 @@ impl CpuGuard {
                     // A queued same-page predecessor always keeps event order,
                     // even if another owner has already released its guard.
                     streams.finish(self, &mut state, queue, &event)?;
+                } else {
+                    drop(state);
+                    queue.interrupt();
                 }
             }
         }

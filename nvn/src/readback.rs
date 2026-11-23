@@ -157,7 +157,11 @@ impl Readback {
         Ok(self.publish()?.bytes().to_vec())
     }
     pub fn publish(self) -> Result<PublishedReadback, Error> {
-        if !self.ticket.wait_timeout(u64::MAX)? {
+        self.publish_timeout(u64::MAX)
+    }
+
+    pub fn publish_timeout(self, ns: u64) -> Result<PublishedReadback, Error> {
+        if !self.ticket.wait_timeout(ns)? {
             return Err(ash::vk::Result::TIMEOUT.into());
         }
         Ok(PublishedReadback { stage: self.stage })

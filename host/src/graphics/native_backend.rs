@@ -13,6 +13,7 @@ mod metadata;
 mod mutation;
 mod submission;
 mod texture_initialization;
+pub(super) use operand::try_lock_publication;
 pub(crate) use operand::try_zero_pair;
 pub(crate) use submission::Worker as SubmissionWorker;
 pub(crate) mod recorder_service;

@@ -256,6 +256,15 @@ impl Resources {
             .commit_publication(&mut self.aliases, space, ready)
     }
 
+    pub(in crate::graphics) fn commit_cpu_page_under(
+        &mut self,
+        memory: &mut memory::AddressSpace,
+        ready: ReadyPage,
+    ) -> Result<bool, BootFault> {
+        self.coherence
+            .commit_publication_under(&mut self.aliases, memory, ready)
+    }
+
     pub(in crate::graphics) fn finish_cpu_publication(
         publication: PagePublication,
         owner: &SharedDevice,

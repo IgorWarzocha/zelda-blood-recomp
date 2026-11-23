@@ -1,6 +1,6 @@
 //! Check each page head independently while owned materialisation runs elsewhere.
 use super::{
-    CpuGuard, CpuGuardFault, CpuGuardProgress,
+    CpuGuard, CpuGuardFault, CpuGuardOwner, CpuGuardProgress, PAGE_SIZE,
     observation::Observations,
     progress::{Queue, Work},
 };
@@ -16,36 +16,38 @@ use std::{
     time::{Duration, Instant},
 };
 
-pub(super) type Callback = dyn Fn(CpuGuardFault) -> Result<CpuGuardProgress, String> + Send + Sync;
 const VISIBILITY_TIMEOUT: Duration = Duration::from_secs(30);
 
-struct Attempt {
+struct Attempt<T> {
     generation: Option<u64>,
     max_bytes: u64,
     started: Instant,
+    publication: Option<T>,
+    recheck: bool,
 }
 
-struct Pending {
+struct Pending<T> {
     event: Event,
-    attempt: Option<Attempt>,
+    attempt: Option<Attempt<T>>,
     materialising: bool,
+    original_page_only: bool,
 }
 
-enum Progress {
+enum Progress<R> {
     Complete,
-    Pending,
+    Waiting(R),
     Retry,
     Work(Work),
 }
 
-pub(super) fn run(
+pub(super) fn run<O: CpuGuardOwner>(
     guard: CpuGuard,
     stop: Arc<AtomicBool>,
     queue: Arc<Queue>,
-    callback: Arc<Callback>,
+    owner: Arc<O>,
     work: mpsc::Sender<(u64, Work)>,
 ) -> io::Result<()> {
-    let mut pages: BTreeMap<u64, VecDeque<Pending>> = BTreeMap::new();
+    let mut pages: BTreeMap<u64, VecDeque<Pending<O::Attempt>>> = BTreeMap::new();
     let mut observations = Observations::default();
     while !stop.load(Ordering::Acquire) {
         // Snapshot before admission so source notifications racing a Pending
@@ -56,6 +58,7 @@ pub(super) fn run(
                 event,
                 attempt: None,
                 materialising: false,
+                original_page_only: false,
             });
         }
         for address in completed {
@@ -65,8 +68,10 @@ pub(super) fn run(
                 .filter(|pending| pending.materialising)
                 .ok_or_else(|| io::Error::other("native materialisation lost its page owner"))?;
             pending.materialising = false;
+            pending.retry_original();
         }
         let mut progressed = false;
+        let mut earliest = None;
         for (&address, events) in &mut pages {
             let Some(pending) = events.front_mut() else {
                 continue;
@@ -74,14 +79,23 @@ pub(super) fn run(
             if pending.materialising {
                 continue;
             }
-            match poll(&guard, &queue, &mut observations, pending, &*callback)? {
+            match poll(&guard, &queue, &mut observations, pending, &*owner)? {
                 Progress::Complete => {
                     events.pop_front();
                     queue.finish(address)?;
                     progressed = true;
                 }
                 Progress::Retry => progressed = true,
-                Progress::Pending => {}
+                Progress::Waiting(receipt) => {
+                    if match earliest.as_ref() {
+                        None => true,
+                        Some(current) => {
+                            owner.earlier(&receipt, current).map_err(io::Error::other)?
+                        }
+                    } {
+                        earliest = Some(receipt);
+                    }
+                }
                 Progress::Work(body) => {
                     pending.materialising = true;
                     work.send((address, body))
@@ -103,30 +117,63 @@ pub(super) fn run(
         if stop.load(Ordering::Acquire) {
             break;
         }
-        queue.wait(observed, timeout)?;
+        if let Some(receipt) = earliest {
+            owner
+                .wait(
+                    &receipt,
+                    &|| queue.changed(observed),
+                    timeout.unwrap_or(VISIBILITY_TIMEOUT),
+                )
+                .map_err(io::Error::other)?;
+        } else {
+            queue.wait(observed, timeout)?;
+        }
     }
     // Dropping the sole sender drains every accepted body before the owned
     // execution thread exits; shutdown never drops a lent renderer/work owner.
     Ok(())
 }
 
-fn poll(
+impl<T> Pending<T> {
+    fn retry_original(&mut self) {
+        self.original_page_only = true;
+        if let Some(attempt) = &mut self.attempt {
+            attempt.max_bytes = PAGE_SIZE;
+            attempt.publication = None;
+            attempt.recheck = true;
+        }
+    }
+}
+
+fn poll<O: CpuGuardOwner>(
     guard: &CpuGuard,
     queue: &Queue,
     observations: &mut Observations,
-    pending: &mut Pending,
-    callback: &Callback,
-) -> io::Result<Progress> {
+    pending: &mut Pending<O::Attempt>,
+    owner: &O,
+) -> io::Result<Progress<O::Receipt>> {
     if pending.attempt.is_none() {
         let (generation, max_bytes) = observations.select(guard, queue, &pending.event)?;
         pending.attempt = Some(Attempt {
             generation,
-            max_bytes,
+            max_bytes: if pending.original_page_only {
+                PAGE_SIZE
+            } else {
+                max_bytes
+            },
             started: Instant::now(),
+            publication: None,
+            recheck: false,
         });
     }
-    let attempt = pending.attempt.as_ref().expect("admitted native fault");
+    let attempt = pending.attempt.as_mut().expect("admitted native fault");
     let generation = attempt.generation;
+    if std::mem::take(&mut attempt.recheck)
+        && guard.state()?.pages.generation(pending.event.address) != generation
+    {
+        pending.attempt = None;
+        return Ok(Progress::Retry);
+    }
     if let Some(generation) = generation {
         let fault = CpuGuardFault {
             offset: pending.event.offset,
@@ -136,15 +183,25 @@ fn poll(
             write: pending.event.write,
             max_bytes: attempt.max_bytes,
         };
-        match callback(fault).map_err(io::Error::other)? {
+        if attempt.publication.is_none() {
+            attempt.publication = Some(owner.begin(fault).map_err(io::Error::other)?);
+        }
+        let progress = owner
+            .advance(attempt.publication.as_mut().unwrap())
+            .map_err(io::Error::other)?;
+        if !matches!(progress, CpuGuardProgress::Ready)
+            && attempt.started.elapsed() >= VISIBILITY_TIMEOUT
+        {
+            return Err(io::Error::other(format!(
+                "native page visibility stalled: {fault:?}"
+            )));
+        }
+        match progress {
             CpuGuardProgress::Ready => {}
-            CpuGuardProgress::Pending => {
-                if attempt.started.elapsed() >= VISIBILITY_TIMEOUT {
-                    return Err(io::Error::other(format!(
-                        "native page visibility stalled: {fault:?}"
-                    )));
-                }
-                return Ok(Progress::Pending);
+            CpuGuardProgress::Waiting(receipt) => return Ok(Progress::Waiting(receipt)),
+            CpuGuardProgress::Retry => {
+                pending.retry_original();
+                return Ok(Progress::Retry);
             }
             CpuGuardProgress::Work(body) => return Ok(Progress::Work(body)),
         }
@@ -153,6 +210,7 @@ fn poll(
     if state.pages.generation(pending.event.address) != generation {
         // Keep the original attempt and its deadline until it is Ready. Only
         // then can a newer guard begin its own publication attempt.
+        pending.original_page_only = true;
         pending.attempt = None;
         return Ok(Progress::Retry);
     }

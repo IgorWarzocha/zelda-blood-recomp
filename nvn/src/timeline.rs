@@ -87,6 +87,11 @@ impl Submission {
         self.value
     }
 
+    /// Timeline values only order receipts from their original queue.
+    pub fn same_timeline(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.timeline, &other.timeline)
+    }
+
     /// Exact mapped report releases recorded in this physical batch. The
     /// alias owner must still establish current raw authority before use.
     pub fn released_timestamps(&self) -> impl Iterator<Item = std::ops::Range<u64>> + '_ {

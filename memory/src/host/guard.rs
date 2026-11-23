@@ -8,7 +8,7 @@ use super::{MADV_DONTNEED, PAGE_SIZE, madvise};
 
 mod broker;
 pub(super) mod pages;
-pub use broker::{CpuGuardBroker, CpuGuardProgress, CpuGuardWake};
+pub use broker::{CpuGuardBroker, CpuGuardOwner, CpuGuardProgress, CpuGuardWake};
 
 #[derive(Clone, Copy, Debug)]
 pub struct CpuGuardFault {
