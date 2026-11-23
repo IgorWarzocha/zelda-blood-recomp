@@ -1,5 +1,6 @@
 //! Device-generated ordered draw regions: retained layout, changed records, physical leases.
 mod abi;
+pub(crate) mod changes;
 mod layout;
 mod run;
 pub(crate) mod storage;

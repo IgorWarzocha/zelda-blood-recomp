@@ -25,6 +25,8 @@ impl LinkedBatch<'_> {
             let mut generated_refusals = [0u64; 9];
             let mut native_work = [0u64; 10];
             let mut tapes = [0u64; super::super::tapes::WORK];
+            let mut tape_changes = crate::generated::changes::Changes::default();
+            let mut matched_companion_draws = 0;
             for program in self.programs.iter() {
                 let encoding = program.0.encoding().unwrap();
                 for (sum, value) in generated.iter_mut().zip(encoding.generated_work) {
@@ -37,6 +39,14 @@ impl LinkedBatch<'_> {
                     *sum += value;
                 }
                 if encoding.first_linked_use() {
+                    if let Some(changes) = encoding
+                        ._tape
+                        .as_ref()
+                        .and_then(|lease| lease.changes.as_deref())
+                    {
+                        tape_changes.merge(changes);
+                        matched_companion_draws += encoding.tape_work[41];
+                    }
                     first_use += 1;
                     tapes[43] += encoding.tape_work[43];
                     for (sum, value) in tapes[46..].iter_mut().zip(&encoding.tape_work[46..]) {
@@ -93,6 +103,7 @@ impl LinkedBatch<'_> {
                     }
                 }
             }
+            tape_changes.report(receipt.value(), matched_companion_draws);
             if cuts[7..].iter().any(|&count| count != 0) {
                 platform::frame_trace::event(
                     "nvn_render_command_cut",

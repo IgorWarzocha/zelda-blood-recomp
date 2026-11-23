@@ -151,7 +151,7 @@ impl Storage {
         previous: &mut Vec<u8>,
         ranges: impl Iterator<Item = Range<usize>>,
         mut pack: impl FnMut(usize, &mut Vec<u8>) -> Result<(), Error>,
-        mut changed: impl FnMut(usize),
+        mut observe: impl FnMut(usize, bool, &[u8], &[u8]),
     ) -> Result<u64, Error> {
         let first = previous.is_empty();
         let mut next = Vec::new();
@@ -165,7 +165,9 @@ impl Storage {
                 return Err(Error::Invalid("retained tape action stride"));
             }
             let old = &mut previous[range.clone()];
-            if !first && *old == next[..] {
+            let changed = first || *old != next[..];
+            observe(index, changed, old, &next);
+            if !changed {
                 continue;
             }
             unsafe {
@@ -177,7 +179,6 @@ impl Storage {
             }
             old.copy_from_slice(&next);
             written += next.len() as u64;
-            changed(index);
         }
         Ok(written)
     }

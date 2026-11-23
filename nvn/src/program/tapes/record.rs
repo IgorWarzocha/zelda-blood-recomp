@@ -433,6 +433,7 @@ pub(super) fn record(
     Ok(Template {
         command,
         preprocessed: false,
+        physically_retired: false,
         identity: Arc::new(Identity::capture(input)?),
         registry: Default::default(),
         facts,

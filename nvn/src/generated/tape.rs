@@ -2,6 +2,7 @@
 //! Draw boundaries do not dictate allocations, but still dictate execution.
 use super::{
     Shape,
+    changes::Changes,
     layout::{Execution, Layout},
     storage::{RECORD_OFFSET, Storage},
 };
@@ -169,6 +170,7 @@ impl TapeActions {
     pub(crate) fn publish(
         &mut self,
         pack: impl FnMut(usize, &mut Vec<u8>) -> Result<(), Error>,
+        mut changes: Option<&mut Changes>,
     ) -> Result<([u64; 2], bool), Error> {
         let first = self.previous.is_empty();
         let mut explicit_changed = false;
@@ -177,7 +179,17 @@ impl TapeActions {
             &mut self.previous,
             actions.iter().map(|action| action.stream.clone()),
             pack,
-            |index| explicit_changed |= fixed[actions[index].fixed].layout.explicit,
+            |index, changed, old, new| {
+                let layout = &fixed[actions[index].fixed].layout;
+                explicit_changed |= changed && layout.explicit;
+                if let Some(probe) = changes.as_deref_mut() {
+                    probe.row(
+                        &layout.shape,
+                        layout.explicit,
+                        changed.then_some((old, new)),
+                    );
+                }
+            },
         )?;
         let payload = self.stream.size - RECORD_OFFSET as u64;
         let count_bytes = if first { 4 } else { 0 };

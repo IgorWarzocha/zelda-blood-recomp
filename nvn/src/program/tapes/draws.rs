@@ -21,7 +21,7 @@ impl Draws {
         let Some(mut actions) = TapeActions::new(ctx, inputs)? else {
             return Ok(None);
         };
-        let (publication, _) = actions.publish(|i, row| input.pack(i, row))?;
+        let (publication, _) = actions.publish(|i, row| input.pack(i, row), None)?;
         Ok(Some(Self {
             actions,
             publication,

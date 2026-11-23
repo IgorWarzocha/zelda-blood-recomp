@@ -17,7 +17,7 @@ use super::{
 use crate::{
     Error,
     context::Context,
-    generated::{TapeActions, storage::Storage},
+    generated::{TapeActions, changes, storage::Storage},
     timestamp::Engine,
 };
 use ash::vk::{self, Handle};
@@ -36,6 +36,7 @@ struct Template {
     command: command::Command,
     // True only after this original tape completed with these exact records.
     preprocessed: bool,
+    physically_retired: bool,
     identity: Arc<identity::Identity>,
     registry: Weak<Cache>,
     facts: facts::Facts,
@@ -78,7 +79,7 @@ pub(crate) struct Cache(Mutex<Idle>);
 pub(super) struct Lease {
     template: Option<Template>,
     cache: Arc<Cache>,
-    physically_retired: bool,
+    pub(super) changes: Option<Box<changes::Changes>>,
 }
 
 pub(super) struct Product {
@@ -109,7 +110,9 @@ impl Cache {
             let counts = invocation.counts;
             let seeds = invocation.seeds();
             work[43] = 1;
-            return Ok(Some(self.product(template, counts, seeds, true, work)));
+            return Ok(Some(
+                self.product(template, counts, seeds, true, work, None),
+            ));
         }
         let input = match Input::new(ctx, streams.clone())? {
             Ok(Some(input)) => input,
@@ -197,9 +200,14 @@ impl Cache {
             }
         };
         template.last_use = last_use;
+        let mut changes = (reused
+            && template.physically_retired
+            && platform::frame_trace::event_enabled(changes::EVENT))
+        .then(Box::<changes::Changes>::default);
         if reused {
-            let (counts, explicit_changed) =
-                template.actions.publish(|i, row| input.pack(i, row))?;
+            let (counts, explicit_changed) = template
+                .actions
+                .publish(|i, row| input.pack(i, row), changes.as_deref_mut())?;
             template.preprocessed &= !explicit_changed;
             work[4..6].copy_from_slice(&counts);
             template.facts.reports[COHORT_WORK].fill(0);
@@ -225,7 +233,9 @@ impl Cache {
         }
         let seeds = input.seed_images.lend();
         template.exact = exact_key.map(|key| exact::Invocation::new(key, counts, &seeds));
-        Ok(Some(self.product(template, counts, seeds, reused, work)))
+        Ok(Some(
+            self.product(template, counts, seeds, reused, work, changes),
+        ))
     }
 
     fn exact(
@@ -253,11 +263,12 @@ impl Cache {
 
     fn product(
         self: &Arc<Self>,
-        template: Template,
+        mut template: Template,
         counts: exact::Counts,
         seeds: Vec<crate::Surface>,
         reused: bool,
         work: &mut [u64; WORK],
+        changes: Option<Box<changes::Changes>>,
     ) -> Product {
         work[usize::from(reused)] = 1;
         work[2] = counts.draws;
@@ -280,6 +291,7 @@ impl Cache {
             0
         };
         let recorded = template.facts.recorded(counts, seeds, reused);
+        template.physically_retired = false;
         Product {
             command: template.command.buffer,
             preprocess,
@@ -288,7 +300,7 @@ impl Cache {
             lease: Lease {
                 template: Some(template),
                 cache: self.clone(),
-                physically_retired: false,
+                changes,
             },
         }
     }
@@ -296,8 +308,8 @@ impl Cache {
 
 impl Lease {
     pub(super) fn mark_physical_retirement(&mut self) {
-        self.physically_retired = true;
         if let Some(template) = self.template.as_mut() {
+            template.physically_retired = true;
             template.preprocessed = true;
         }
     }
@@ -310,7 +322,7 @@ impl Drop for Lease {
         };
         let mut discarded = Vec::new();
         if let Ok(mut idle) = self.cache.0.lock() {
-            idle.physical_returns += u64::from(self.physically_retired);
+            idle.physical_returns += u64::from(template.physically_retired);
             let expired = template.identity.expired();
             if expired != 0 {
                 idle.note_expired(expired);
