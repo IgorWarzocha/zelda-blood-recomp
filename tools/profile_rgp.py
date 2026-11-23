@@ -104,6 +104,8 @@ def main():
     parser.add_argument("--profile-peak", action="store_true",
                         help="authorised diagnostic stock profiling state, restored on exit")
     parser.add_argument("--build", action="store_true")
+    parser.add_argument("--private-display", action="store_true",
+                        help="use headless Gamescope instead of the watchable workspace 5 window")
     parser.add_argument("--captures", type=int, choices=range(1, 13), default=3)
     parser.add_argument("--after-input", type=float, default=80)
     parser.add_argument("--require-scene-confirmation", action="store_true",
@@ -175,7 +177,8 @@ def main():
     env.update(MESA_VK_TRACE="rgp", MESA_VK_TRACE_TRIGGER=str(trigger),
                ZELDA_RGP_PIPELINE_MAP=str(out / "pipeline-map"))
     env.update(trace_controls)
-    command = ["python3", "tools/run-game.py", "performance", "--private-display",
+    display = "--private-display" if args.private_display else "--visible-gamescope"
+    command = ["python3", "tools/run-game.py", "performance", display,
                "--profile", str(args.profile.resolve()), "--input-delay", "32", "--input-pulses", "3",
                "--seconds", str(args.seconds), "--preparation-seconds", "900",
                "--no-gpu-operation-profile", "--frame-causal-manual",

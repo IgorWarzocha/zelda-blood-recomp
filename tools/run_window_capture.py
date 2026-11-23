@@ -7,9 +7,9 @@ import run_gamescope
 
 
 class WindowCapture:
-    def __init__(self, out, headless=False):
+    def __init__(self, out, gamescope_backend=None):
         self.out = out
-        self.headless = headless
+        self.gamescope_backend = gamescope_backend
         self.request = out / "window-capture-now"
         self.last_at = None
         self.latest = None
@@ -26,13 +26,13 @@ class WindowCapture:
         if not requested and (gate.present_at is None or
                               self.last_at is not None and elapsed < self.last_at + interval):
             return None
-        if self.headless:
+        if self.gamescope_backend:
             try:
                 window = run_gamescope.display(pid)
             except (OSError, ValueError) as error:
                 gate.fail(elapsed, f"private display unavailable: {error}")
                 return None
-            compositor = dict(backend="gamescope-headless", physical_scanout=False, refresh_hz=75)
+            compositor = dict(backend=self.gamescope_backend, physical_scanout=False, refresh_hz=75)
         else:
             window, source = run_window.owned_window(pid)
             if window is not None:
@@ -48,7 +48,7 @@ class WindowCapture:
         path = self.out / f"window-{mark}.png"
         capture_source = dict(started=run_window.timestamp())
         try:
-            if self.headless:
+            if self.gamescope_backend:
                 code = run_gamescope.capture(window, path, stderr)
             else:
                 code = subprocess.run(["grim", "-T", str(window["stableId"]), str(path)],

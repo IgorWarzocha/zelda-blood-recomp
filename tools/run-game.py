@@ -89,8 +89,11 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("mode", choices=("performance", "load"))
     parser.add_argument("--build", action="store_true")
-    parser.add_argument("--private-display", action="store_true",
+    display = parser.add_mutually_exclusive_group()
+    display.add_argument("--private-display", action="store_true",
                         help="profile on a private 1080p75 Gamescope Vulkan display, without physical scanout")
+    display.add_argument("--visible-gamescope", action="store_true",
+                         help="use a 1080p75 Gamescope window on Hyprland workspace 5")
     parser.add_argument("--cpu-limit", type=int, default=75, metavar="PERCENT",
                         help="aggregate workload CPU budget on each machine (1-75 percent; default: 75)")
     parser.add_argument("--host-bda-ledger", action="store_true",
@@ -177,7 +180,8 @@ def main():
         parser.error("report delivery requires hc")
     if len(set(args.report_to)) != len(args.report_to):
         parser.error("--report-to contains a duplicate scope and destination")
-    display_tools = ("gamescope", "gamescopectl") if args.private_display else ("hyprctl", "grim")
+    nested_display = args.private_display or args.visible_gamescope
+    display_tools = ("gamescope", "gamescopectl") if nested_display else ("hyprctl", "grim")
     for tool in (*display_tools, "pgrep", "systemd-run", *( ["gdb"] if args.mode == "load" else [])):
         if not shutil.which(tool):
             parser.error(f"required tool unavailable: {tool}")
@@ -278,9 +282,10 @@ def main():
                     "info registers", "x/24i $pc-32", "bt full", "thread apply all bt",
                     "info proc mappings"]
         command = ["gdb", "-q", "-batch", *sum((["-ex", c] for c in commands), []), command[0]]
-    if args.private_display:
-        command = run_gamescope.wrap(command, env, out)
-    manifest.update(display="gamescope-headless" if args.private_display else "desktop",
+    backend = "gamescope-sdl" if args.visible_gamescope else "gamescope-headless"
+    if nested_display:
+        command = run_gamescope.wrap(command, env, out, visible=args.visible_gamescope)
+    manifest.update(display=backend if nested_display else "desktop",
                     preparation_seconds=args.preparation_seconds,
                     visual_gate=dict(movie_fade_seconds=gate.grace, blank_seconds=gate.blank_seconds,
                                      startup_wall_seconds=gate.startup_seconds),
@@ -308,7 +313,7 @@ def main():
         pid, held = None, False
         presses = 0
         next_press = 0.0
-        window_capture = WindowCapture(out, args.private_display)
+        window_capture = WindowCapture(out, backend if nested_display else None)
         previous_memory = None
         timed_out = False
         interrupted = False
@@ -445,7 +450,7 @@ def main():
                                     reason="no exit after 5s of SIGTERM", signal="SIGKILL")
                     proc.wait()
         code = (run_gamescope.exit_code(out, proc.returncode, interrupted or timed_out or budget_stopped)
-                if args.private_display else proc.returncode)
+                if nested_display else proc.returncode)
         (out / "exit.txt").write_text(str(code) + "\n")
     result, exit_code = finish(out, gate, args.mode, code, timed_out,
                                interrupted, budget_stopped, kill_escalated)
