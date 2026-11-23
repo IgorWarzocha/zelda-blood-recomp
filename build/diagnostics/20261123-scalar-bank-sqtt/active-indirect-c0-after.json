@@ -1,0 +1,288 @@
+{
+  "event": 3823,
+  "pso": "0x4f9709948d5ad88d",
+  "source": "e56708812c5f7f49139149397d651cec85e3764b64e7a0d77fbb89e407eeabef",
+  "artifact": "3ca6f617b851c81a6c04a5735e8c51fa52e97c3176a4ca87a76354c16fb1445e",
+  "sampled_waves": 71,
+  "total_waves": 8574,
+  "dispatch": [
+    2858,
+    1,
+    1
+  ],
+  "shader_us": 1297.465,
+  "second_event": {
+    "event": 3814,
+    "dispatch": [
+      1200,
+      1,
+      1
+    ],
+    "shader_us": 681.251
+  },
+  "pipeline_union_us": 1978.716,
+  "c0": {
+    "sites": 84,
+    "flag_hits": 6358,
+    "scalar_hits": 6358,
+    "mutable_hits": 0,
+    "wait_hits": 0,
+    "wait_cost_percent": 0.0
+  },
+  "active_site_counts": {
+    "before": 57,
+    "after": 58,
+    "both": 57
+  },
+  "unit_percent": {
+    "VALU": 46.8,
+    "SALU": 28.6,
+    "VMEM": 3.5,
+    "SMEM": 0.5,
+    "LDS": 0.0
+  },
+  "instruction_tsv_sha256": "9c9e46c282ecb95ece2d6d3cfce46050bb8e9a5c84ff26c8bcfd398113e081e2",
+  "c0_examples": [
+    {
+      "line": 9,
+      "op": "s_load_b128",
+      "args": "s[12:15], s[2:3], 0x10",
+      "hits": 71,
+      "cost": 0.0,
+      "latency": "13 clk"
+    },
+    {
+      "line": 463,
+      "op": "s_cmp_lt_i32",
+      "args": "s15, 0",
+      "hits": 71,
+      "cost": 0.0,
+      "latency": "11 clk"
+    },
+    {
+      "line": 464,
+      "op": "s_cbranch_scc0",
+      "args": "_L15",
+      "hits": 71,
+      "cost": 0.0,
+      "latency": "4 clk"
+    },
+    {
+      "line": 468,
+      "op": "s_load_b32",
+      "args": "s51, s[56:57], 0x1c0",
+      "hits": 71,
+      "cost": 0.0,
+      "latency": "2 clk"
+    },
+    {
+      "line": 469,
+      "op": "s_branch",
+      "args": "_L16",
+      "hits": 71,
+      "cost": 0.02,
+      "latency": "96 clk"
+    },
+    {
+      "line": 472,
+      "op": "global_load_b32",
+      "args": "v41, v41, s[44:45] offset:448 scope:SCOPE_DEV",
+      "hits": 0,
+      "cost": 0.0,
+      "latency": ""
+    },
+    {
+      "line": 473,
+      "op": "s_wait_loadcnt",
+      "args": "0x0",
+      "hits": 0,
+      "cost": 0.0,
+      "latency": ""
+    },
+    {
+      "line": 513,
+      "op": "s_wait_kmcnt",
+      "args": "0x0",
+      "hits": 71,
+      "cost": 0.01,
+      "latency": "22 clk"
+    },
+    {
+      "line": 521,
+      "op": "s_cmp_lt_i32",
+      "args": "s15, 0",
+      "hits": 71,
+      "cost": 0.0,
+      "latency": "10 clk"
+    },
+    {
+      "line": 522,
+      "op": "s_cbranch_scc0",
+      "args": "_L18",
+      "hits": 71,
+      "cost": 0.0,
+      "latency": "3 clk"
+    },
+    {
+      "line": 526,
+      "op": "s_load_b32",
+      "args": "s51, s[52:53], 0x1c4",
+      "hits": 71,
+      "cost": 0.0,
+      "latency": "1 clk"
+    },
+    {
+      "line": 527,
+      "op": "s_branch",
+      "args": "_L19",
+      "hits": 71,
+      "cost": 0.02,
+      "latency": "77 clk"
+    },
+    {
+      "line": 530,
+      "op": "global_load_b32",
+      "args": "v41, v41, s[44:45] offset:452 scope:SCOPE_DEV",
+      "hits": 0,
+      "cost": 0.0,
+      "latency": ""
+    },
+    {
+      "line": 531,
+      "op": "s_wait_loadcnt",
+      "args": "0x0",
+      "hits": 0,
+      "cost": 0.0,
+      "latency": ""
+    }
+  ],
+  "top_displayed_instruction_cost": [
+    {
+      "op": "s_cbranch_execz",
+      "sites": 443,
+      "hits": 117508,
+      "cost": 33.93
+    },
+    {
+      "op": "v_cmp_eq_i32_e64",
+      "sites": 193,
+      "hits": 241003,
+      "cost": 12.15
+    },
+    {
+      "op": "v_cndmask_b32_e64",
+      "sites": 743,
+      "hits": 722746,
+      "cost": 11.45
+    },
+    {
+      "op": "s_or_b32",
+      "sites": 598,
+      "hits": 335582,
+      "cost": 9.96
+    },
+    {
+      "op": "s_mov_b32",
+      "sites": 928,
+      "hits": 176881,
+      "cost": 5.28
+    },
+    {
+      "op": "v_cmpx_eq_i32_e32",
+      "sites": 209,
+      "hits": 68650,
+      "cost": 4.51
+    },
+    {
+      "op": "s_and_b32",
+      "sites": 822,
+      "hits": 187500,
+      "cost": 3.72
+    },
+    {
+      "op": "s_and_not1_b32",
+      "sites": 440,
+      "hits": 135989,
+      "cost": 2.76
+    },
+    {
+      "op": "s_wait_kmcnt",
+      "sites": 165,
+      "hits": 12769,
+      "cost": 2.22
+    },
+    {
+      "op": "v_dual_mov_b32",
+      "sites": 1723,
+      "hits": 183033,
+      "cost": 1.39
+    },
+    {
+      "op": "v_mov_b32_e32",
+      "sites": 689,
+      "hits": 60191,
+      "cost": 0.95
+    },
+    {
+      "op": "v_cmp_ne_i32_e64",
+      "sites": 100,
+      "hits": 23657,
+      "cost": 0.94
+    },
+    {
+      "op": "s_branch",
+      "sites": 258,
+      "hits": 13407,
+      "cost": 0.91
+    },
+    {
+      "op": "s_wait_samplecnt",
+      "sites": 64,
+      "hits": 3455,
+      "cost": 0.87
+    },
+    {
+      "op": "s_wait_loadcnt",
+      "sites": 285,
+      "hits": 6042,
+      "cost": 0.78
+    }
+  ],
+  "capture_source": "64e92b9c3dd66d4484135323e3337e6792b99acc",
+  "trace_controls": {
+    "RADV_THREAD_TRACE_BUFFER_SIZE": "134217728",
+    "RADV_THREAD_TRACE_INSTRUCTION_TIMING_SE_MASK": "1",
+    "RADV_THREAD_TRACE_CACHE_COUNTERS": "0"
+  },
+  "capture_status": {
+    "status": "complete",
+    "diagnostic_only": true,
+    "runner_exit": 0,
+    "policy_restored": true,
+    "captures_requested": 12,
+    "captures_retained": 12
+  },
+  "controller": "/home/igorw/Documents/zelda-rust/build/diagnostics/20261123T043607.760634Z-rgp-controller",
+  "capture": "host_2026.11.23_04.38.33_frame4497.rgp",
+  "capture_sha256": "3b9347d2c7ead16b9d85907e9d4c10d1fc56c0697c86a2451ccf24c8e742ad05",
+  "same_code": {
+    "symbol": "_amdgpu_cs_main",
+    "bytes": 83148,
+    "sha256": "d625c0ab6e2210925c898c8481da3aca5a40e5ce5464ba972f1d0d96855c92a3",
+    "vgpr_used": 144,
+    "vgpr_allocated": 144,
+    "sgpr_used": 108,
+    "sgpr_allocated": 128,
+    "lds_bytes": 0,
+    "scratch_bytes": 0,
+    "wavefront_size": 32,
+    "theoretical_waves": 10,
+    "maximum_waves": 16
+  },
+  "evidence_sha256": {
+    "pipelines-1960312-0.tsv": "22b37020d2f04056dc6bfa2c4679abce6170e7266e331b728a35421019841669",
+    "frame4497-code-inventory.json": "25ea15fffc20161965a8ff7540ae280b0ceaa97ad83d04e4cb26cc82e4ec83b5",
+    "frame4497-event3823-instructions.tsv": "9c9e46c282ecb95ece2d6d3cfce46050bb8e9a5c84ff26c8bcfd398113e081e2",
+    "frame4497-event3823-c0-sites.json": "2301816648c362e09e6871efd2a5a138f6a30283bab53586c083df76f2e4828a"
+  }
+}
