@@ -44,8 +44,10 @@ pub use descriptor::{
 mod pipeline;
 mod predicate;
 mod preparation;
+mod publication;
 pub use predicate::{PredicateDraw, PredicateLineage, PredicateOperand};
 pub use preparation::Preparation;
+pub use publication::DataPublication;
 mod upload_arena;
 pub use map::{MapVacancy, MapWitness};
 pub use physical::{AllocationWitness, PhysicalSlice, PhysicalUse};

@@ -46,6 +46,7 @@ pub(crate) struct Buffer {
     host: bool,
     pub(crate) raw_host: Option<usize>,
     pub(crate) arena: std::sync::OnceLock<crate::upload_arena::Mapped>,
+    pub(crate) publication: std::sync::OnceLock<crate::publication::PhysicalCharge>,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -257,6 +258,7 @@ impl Buffer {
                 host,
                 raw_host,
                 arena: Default::default(),
+                publication: Default::default(),
             })),
             Err(e) => {
                 unsafe { ctx.vk.destroy_buffer(handle, None) };
