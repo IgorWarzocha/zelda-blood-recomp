@@ -7,6 +7,7 @@ use shader::native::ScenePostprocessStage as Stage;
 use std::sync::Arc;
 
 pub(crate) enum Marker {
+    WorldDepth(super::depth_probe::Candidate),
     /// Insert immediately before the original reader, after the real depth and
     /// camera writes. This typed origin is retained when the variant seals.
     Origin(SceneOrigin),
@@ -40,6 +41,11 @@ pub(crate) enum Materialize {
 impl Marker {
     pub(crate) fn refers_to(&self, query: &impl nvn::ResourceQuery) -> bool {
         match self {
+            Self::WorldDepth(input) => {
+                query.surface(&input.hdr)
+                    || query.surface(&input.depth)
+                    || query.physical(input.bank.address(), input.bank.size())
+            }
             Self::Origin(origin) => origin.refers_to(query),
             Self::Composite { draw, shaders, .. } => {
                 draw.refers_to(query) || shaders.refers_to(query)
@@ -60,6 +66,15 @@ impl Marker {
         resources: &Resources,
     ) -> Result<Materialize, BootFault> {
         let (program, publishes_canvas) = match self {
+            Self::WorldDepth(input) => {
+                if scene.branch.is_some() {
+                    return Ok(Materialize::Unrelated);
+                }
+                let Some(program) = scene.world.capture_depth(device, scene.epoch, input) else {
+                    return Ok(Materialize::Unrelated);
+                };
+                (program, false)
+            }
             Self::Origin(origin) => match scene.begin_origin(device, origin)? {
                 Capture::Unrelated => return Ok(Materialize::Unrelated),
                 Capture::SlotBusy(receipt) => return Ok(Materialize::SlotBusy(receipt)),

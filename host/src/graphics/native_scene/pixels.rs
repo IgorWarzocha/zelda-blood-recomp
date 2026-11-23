@@ -14,7 +14,6 @@ pub(super) struct Capture {
     pub(super) samples: ScenePixelSamples,
 }
 
-#[derive(Debug)]
 pub(in crate::graphics) struct Join {
     pub epoch: u64,
     pub scene: u64,
@@ -25,6 +24,7 @@ pub(in crate::graphics) struct Join {
     pub(super) quality: Option<std::path::PathBuf>,
     pub(super) grid: bool,
     pub(super) world: Option<String>,
+    pub(super) depth_source: Option<std::sync::Arc<super::depth_probe::Sample>>,
 }
 
 impl Capture {
@@ -48,6 +48,7 @@ impl Capture {
                 quality,
                 grid,
                 world: None,
+                depth_source: None,
             },
             samples: ScenePixelSamples::with_grid(grid),
         })

@@ -105,6 +105,7 @@ fn failure_context(list: &Native, query: &PoolUse<'_>) -> String {
             Point::Conditional { .. } => format!("point={index} kind=predicate"),
             Point::Scene(marker) => {
                 let kind = match &**marker {
+                    native_scene::Marker::WorldDepth(_) => "scene_world_depth_probe",
                     native_scene::Marker::Origin(_) => "scene_origin",
                     native_scene::Marker::Composite { .. } => "scene_composite",
                     native_scene::Marker::Compute { .. } => "scene_compute",

@@ -21,6 +21,7 @@ pub(in crate::graphics) fn world_input_enabled() -> bool {
 pub(super) struct World {
     waiting: Option<PathBuf>,
     active: Option<(PathBuf, u64, u64)>,
+    pub(super) depth: Option<std::sync::Arc<super::depth_probe::Sample>>,
 }
 
 impl World {
@@ -42,6 +43,7 @@ impl World {
     }
 
     pub(super) fn next_epoch(&mut self, device: &mut nvn::Device, epoch: u64) {
+        self.depth = None;
         if let Some(path) = &self.waiting {
             match path.join("arm-world").try_exists() {
                 Ok(true) => {
@@ -73,6 +75,37 @@ impl World {
         (*first..=*last)
             .contains(&epoch)
             .then(|| root.join(format!("epoch-{epoch}")))
+    }
+
+    pub(super) fn capture_depth(
+        &mut self,
+        device: &nvn::Device,
+        epoch: u64,
+        candidate: &super::depth_probe::Candidate,
+    ) -> Option<nvn::Program> {
+        if self.depth.is_some() || self.directory(epoch).is_none() {
+            return None;
+        }
+        match candidate.compile(device) {
+            Ok((program, read)) => {
+                self.depth = Some(std::sync::Arc::new(read));
+                Some(program)
+            }
+            Err(error) => {
+                eprintln!("FSR world capture epoch={epoch}: pre-depth read unavailable: {error}");
+                None
+            }
+        }
+    }
+
+    pub(super) fn join_depth(&mut self, actual: &nvn::scene::SceneOrigin) {
+        if self
+            .depth
+            .as_ref()
+            .is_some_and(|sample| !sample.joins(actual))
+        {
+            self.depth = None;
+        }
     }
 }
 
@@ -136,6 +169,7 @@ pub(super) fn publish(
         join.epoch, join.scene, join.hdr_id, join.canvas_id, join.canvas_writer,
     );
     let world = join.world.clone();
+    let depth_source = join.depth_source.clone();
     if let Err(error) = std::thread::Builder::new()
         .name("fsr-capture".into())
         .spawn(move || {
@@ -150,11 +184,27 @@ pub(super) fn publish(
                     #[cfg(not(unix))]
                     fs::create_dir(&path)?;
                     create(&path.join("world-lineage.txt"))?.write_all(world.as_bytes())?;
-                    captured
+                    let origin_projection = captured
                         .with_origin_camera(|bytes| {
-                            create(&path.join("origin-camera.raw"))?.write_all(bytes)
+                            create(&path.join("origin-camera.raw"))?.write_all(bytes)?;
+                            Ok::<_, io::Error>(super::depth_probe::projection(bytes))
                         })
                         .map_err(|e| io::Error::other(e.to_string()))??;
+                    if let Some(source) = depth_source {
+                        // This matched probe was issued before the origin
+                        // marker on the same queue. The fault-validated
+                        // retained-present completion covers that prefix.
+                        let projection = unsafe {
+                            source.read.with_completed_bytes(|bytes| {
+                                create(&path.join("pre-depth-c3.raw"))?.write_all(bytes)?;
+                                Ok::<_, io::Error>(super::depth_probe::projection(bytes))
+                            })
+                        }.map_err(|e| io::Error::other(e.to_string()))??;
+                        writeln!(receipt, "pre-depth-c3.raw: exact 176 bytes physical={:#x}; before selected original VS 794d8482… draw", source.address).unwrap();
+                        writeln!(receipt, "pre_depth_projection={projection:?} origin_projection={origin_projection:?}").unwrap();
+                    } else {
+                        writeln!(receipt, "pre-depth-c3.raw unavailable: no qualified pair-matching source").unwrap();
+                    }
                 }
                 match captured.temporal() {
                     Ok(temporal) => writeln!(receipt, "temporal={temporal:?}").unwrap(),

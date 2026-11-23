@@ -2,6 +2,7 @@
 //! launches are not candidates; no present-time scan selects a color source.
 mod buffers;
 mod composite;
+pub(in crate::graphics) mod depth_probe;
 mod marker;
 mod origin;
 mod pixels;
@@ -137,6 +138,7 @@ impl State {
         {
             SceneAdmission::Retire(receipt) => Ok(Capture::SlotBusy(receipt)),
             SceneAdmission::Frame(frame) => {
+                self.world.join_depth(facts);
                 device.mark_scene_world_origin(
                     self.epoch,
                     facts.hdr_surface(),
@@ -227,6 +229,9 @@ impl State {
             return (None, None);
         };
         pixels.join.world = world;
+        if pixels.join.world.is_some() {
+            pixels.join.depth_source = self.world.depth.take();
+        }
         let capture = if pixels.join.quality.is_some() && pixels.join.hdr_writer.is_some() {
             match FsrCapture::new(device, &composite.frame, pixels.join.world.is_some()) {
                 Ok(capture) => {

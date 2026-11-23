@@ -312,6 +312,19 @@ impl Cache {
         } else {
             None
         };
+        let origin = if origin.is_none()
+            && scene_enabled
+            && modes.negative_one_to_one
+            && super::super::native_scene::world_input_enabled()
+        {
+            super::super::native_scene::depth_probe::Candidate::qualify(&draw, &assembly.stages)
+                .map(|candidate| {
+                    requirements.mappings(candidate.bank.mapping_witnesses());
+                    Marker::WorldDepth(candidate)
+                })
+        } else {
+            origin
+        };
         // Once installed, the executable cannot regress. An unresolved
         // draw (including any operand patch commands) owns a separate
         // recording so its Point::Pipeline cannot hold earlier ready work.

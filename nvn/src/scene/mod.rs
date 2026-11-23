@@ -1,5 +1,6 @@
 //! Temporal reconstruction in the graphics queue, upstream of the actual
 //! original composite. A frame lease is never a reusable guest program.
+mod depth_probe;
 pub(crate) mod diagnostic;
 mod fade;
 mod input;
@@ -22,6 +23,7 @@ pub use crate::{
     readback::{FadeValues, ImageSamples, OperandWords, PixelSummary, VertexInputs},
     renderer::{PresentPixelReport, ScenePixelSamples},
 };
+pub use depth_probe::{WORLD_DEPTH_C3_BYTES, WorldDepthRead};
 pub use diagnostic::{CapturedFsr, CapturedTemporal, FsrCapture};
 pub use fade::{DrawDiagnostics, FADE_FRAGMENT, FADE_VERTEX, FINAL_BLIT, FadeFetch, FadeOperand};
 pub use input::{SceneHdr, SceneOrigin, whole_2d_extent};
