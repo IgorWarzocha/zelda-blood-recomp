@@ -20,8 +20,6 @@ pub(in crate::graphics::guest_shaders) enum PacketBuild {
 }
 
 pub(super) struct Identity {
-    source: Arc<n::Source>,
-    artifact: Arc<n::Artifact>,
     layout: nvn::DescriptorLayout,
     material: std::sync::Weak<Material>,
     banks: Banks,
@@ -30,13 +28,10 @@ pub(super) struct Identity {
     words: stages::RootWords,
     runtime: bool,
     driver_patch: Option<(u64, u64)>,
-    diagnostic: bool,
 }
 impl Identity {
-    pub fn capture(input: &PacketInputs<'_>, diagnostic: bool) -> Self {
+    pub fn capture(input: &PacketInputs<'_>) -> Self {
         Self {
-            source: input.source.clone(),
-            artifact: input.artifact.clone(),
             layout: input.layout.clone(),
             material: Arc::downgrade(input.material),
             banks: input.banks.clone(),
@@ -45,21 +40,16 @@ impl Identity {
             words: input.words,
             runtime: input.runtime_directory,
             driver_patch: input.driver_patch,
-            diagnostic,
         }
     }
     pub fn mismatch(
         &self,
         input: &PacketInputs<'_>,
-        diagnostic: bool,
         omit_first: bool,
         prefixes: &[usize; n::CBUF_COUNT],
         logical_banks: u32,
     ) -> Option<PacketBuild> {
         use PacketBuild::*;
-        if !self.same_code(input, diagnostic) {
-            return Some(Code);
-        }
         if !self.layout.same_owner(input.layout) || self.runtime != input.runtime_directory {
             return Some(Layout);
         }
@@ -101,11 +91,6 @@ impl Identity {
             return Some(Hints);
         }
         None
-    }
-    pub fn same_code(&self, input: &PacketInputs<'_>, diagnostic: bool) -> bool {
-        self.diagnostic == diagnostic
-            && Arc::ptr_eq(&self.source, input.source)
-            && Arc::ptr_eq(&self.artifact, input.artifact)
     }
 }
 pub(super) fn same_bank(a: &Bank, b: &Bank) -> bool {

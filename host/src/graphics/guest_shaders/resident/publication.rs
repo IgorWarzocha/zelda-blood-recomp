@@ -12,9 +12,7 @@ use identity::{Identity, MappingProof};
 
 #[derive(Default)]
 pub(in crate::graphics::guest_shaders) struct Publication {
-    identity: Option<Identity>,
-    current: Option<Arc<PhysicalPacket>>,
-    proof: MappingProof,
+    current: Option<RetainedPacket>,
     banks: [banks::Binding; n::CBUF_COUNT],
     windows: windows::Windows,
     hints: windows::Hints,
@@ -23,13 +21,30 @@ pub(in crate::graphics::guest_shaders) struct Publication {
     qualifier: qualifier::Qualifier,
     facts: Option<Facts>,
 }
+// These products serve only whole-packet lending. Mutable or unretained
+// invocations keep their component owners without constructing this snapshot.
+struct RetainedPacket {
+    packet: Arc<PhysicalPacket>,
+    identity: Identity,
+    proof: MappingProof,
+}
 struct Facts {
+    source: Arc<n::Source>,
+    artifact: Arc<n::Artifact>,
+    diagnostic: bool,
     scene: Option<n::ScenePostprocessStage>,
     origin_reader: bool,
     stage: vk::ShaderStageFlags,
     fault: u64,
     tagged: bool,
     prefixes: [usize; n::CBUF_COUNT],
+}
+impl Facts {
+    fn same_code(&self, input: &PacketInputs<'_>, diagnostic: bool) -> bool {
+        self.diagnostic == diagnostic
+            && Arc::ptr_eq(&self.source, input.source)
+            && Arc::ptr_eq(&self.artifact, input.artifact)
+    }
 }
 impl Publication {
     pub(in crate::graphics::guest_shaders) fn nominate_dormant_inputs(
@@ -46,35 +61,44 @@ impl Publication {
         device: &mut Device,
     ) -> Result<(Arc<StagePacket>, Option<PacketBuild>), BootFault> {
         let diagnostic = device.scene_window_trace_enabled();
-        let reason = if input.physical_driver_patch().is_some() || input.patch_first_group {
+        let same_code = self
+            .facts
+            .as_ref()
+            .is_some_and(|facts| facts.same_code(input, diagnostic));
+        let mutable = input.physical_driver_patch().is_some() || input.patch_first_group;
+        let reason = if mutable {
             Some(PacketBuild::Mutable)
-        } else if let (Some(current), Some(identity)) = (&self.current, &self.identity) {
-            let logical_banks = if diagnostic || current.scene.is_some() {
+        } else if let Some(current) = &mut self.current {
+            let logical_banks = if diagnostic || current.packet.scene.is_some() {
                 u32::MAX
             } else {
                 self.qualifier.captured_banks
             };
-            let reason = identity
-                .mismatch(
-                    input,
-                    diagnostic,
-                    input.omits_first_instance()
-                        && !diagnostic
-                        && current.scene.is_none()
-                        && !self.qualifier.first_instance_input,
-                    &self.facts.as_ref().unwrap().prefixes,
-                    logical_banks,
-                )
-                .or_else(|| (!self.proof.current(device)).then_some(PacketBuild::Mapping));
+            let reason = if same_code {
+                current
+                    .identity
+                    .mismatch(
+                        input,
+                        input.omits_first_instance()
+                            && !diagnostic
+                            && current.packet.scene.is_none()
+                            && !self.qualifier.first_instance_input,
+                        &self.facts.as_ref().unwrap().prefixes,
+                        logical_banks,
+                    )
+                    .or_else(|| (!current.proof.current(device)).then_some(PacketBuild::Mapping))
+            } else {
+                Some(PacketBuild::Code)
+            };
             if reason.is_none() {
-                if !device.owns_physical(&current.uses.last().unwrap().range) {
+                if !device.owns_physical(&current.packet.uses.last().unwrap().range) {
                     return Err(fault(nvn::Error::WrongDevice));
                 }
-                return Ok((StagePacket::admitted(current.clone(), input), None));
+                return Ok((StagePacket::admitted(current.packet.clone(), input), None));
             }
             reason
         } else {
-            Some(if self.identity.is_none() {
+            Some(if self.facts.is_none() {
                 PacketBuild::Empty
             } else {
                 PacketBuild::Unretained
@@ -83,11 +107,7 @@ impl Publication {
         // Return this optional use before publishing changed bytes. Actual
         // recorded consumers still hold their original Buffer leases.
         self.current = None;
-        if self
-            .identity
-            .as_ref()
-            .is_none_or(|key| !key.same_code(input, diagnostic))
-        {
+        if !same_code {
             self.banks = std::array::from_fn(|_| banks::Binding::default());
             self.windows = Default::default();
             self.hints = Default::default();
@@ -96,6 +116,9 @@ impl Publication {
             let (fault_address, tagged) =
                 device.fault_lane(&input.source.identity()).map_err(fault)?;
             self.facts = Some(Facts {
+                source: input.source.clone(),
+                artifact: input.artifact.clone(),
+                diagnostic,
                 scene: input.source.scene_postprocess_stage().map_err(fault)?,
                 origin_reader: input.artifact.stage == n::Stage::Fragment
                     && input.source.original_identity().map_err(fault)? == scene::ORIGIN_SOURCE,
@@ -236,17 +259,22 @@ impl Publication {
             scene_origin_reader: facts.origin_reader,
             fade_operand: fade_operand.map(Box::new),
         });
-        self.proof =
-            MappingProof::capture(device, &packet.uses, &packet.null_checks, &packet.holes);
-        self.identity = Some(Identity::capture(input, diagnostic));
-        if input.physical_driver_patch().is_none()
-            && !input.patch_first_group
+        if !mutable
             && self.root.retained()
             && self.banks.iter().all(banks::Binding::retained)
             && self.windows.retained()
             && self.hints.retained()
         {
-            self.current = Some(packet.clone());
+            self.current = Some(RetainedPacket {
+                identity: Identity::capture(input),
+                proof: MappingProof::capture(
+                    device,
+                    &packet.uses,
+                    &packet.null_checks,
+                    &packet.holes,
+                ),
+                packet: packet.clone(),
+            });
         }
         Ok((StagePacket::admitted(packet, input), reason))
     }
