@@ -183,8 +183,12 @@ def zstd():
 
 
 def artifact_payload(path, expected_sha=None):
-    # shader/src/native/{artifact_store,artifact_codec}.rs
-    data = checked(path, b"TKNSPV01", 49, expected_sha)
+    # Both store versions share the authenticated envelope and the prefix read
+    # here: fingerprint, ABI, stage, SPIR-V and the first Interface field (flow).
+    # Version 2 adds first_instance_constant later in Interface, which this
+    # diagnostic reader deliberately does not interpret or admit at runtime.
+    # See shader/src/native/{artifact_store,artifact_codec}.rs.
+    data = checked(path, (b"TKNSPV01", b"TKNSPV02"), 49, expected_sha)
     if data[8:40].hex() != path.stem:
         raise ValueError("artifact key does not match filename")
     size = struct.unpack_from("<Q", data, 40)[0]
