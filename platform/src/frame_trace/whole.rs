@@ -263,7 +263,6 @@ pub(super) fn event(kind: &str) -> bool {
             | "nvn_vertex_issue"
             | "nvn_issue_cut"
             | "nvn_issue_idle_wait"
-            | "nvn_alias_image_replica"
             | "nvn_retirement"
             | "nvn_predicate_prefix"
             | "nvn_cpu_observation_origin"
