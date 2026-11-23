@@ -10,6 +10,8 @@
 
 ### Timing and CPU
 
+- Normal runs leave callback CPU statistics and per-operation GPU timing off. Use `ZELDA_CPU_STATS=1` or the runner's explicit GPU profiling modes for diagnostic runs.
+
 - Ordinary FPS join: subtract `present.clock_bridge`'s `private_ns` from monotonic before/after to bound private origin. Automatic-input-complete checkpoint keeps original third-release `monotonic_ns` from `input.log`. State offset uncertainty and endpoint choice. Older runs without bridge retain nominal-clock qualification. Startup record does not enable causal accounting.
 - Load-to-world → `tools/profile_causal.py --after-load SECONDS --perf-unprivileged --launch …` around the runner with three pulses and manual whole-on-trigger trace. Check sample overlap, losses and late missing edges. Options → wrap that launch in `tools/profile_options.py --`, no timing inputs across turns.
 - CPU-only attribution without causal accounting → bounded `--after-load` plus `--no-causal-trigger --sample-seconds SECONDS`. Omit all runner causal flags. Keep original auto-input edge, verify no live causal instrumentation or trace, record `sample_begin_ns` and `sample_end_ns`. Claim no causal overlap.

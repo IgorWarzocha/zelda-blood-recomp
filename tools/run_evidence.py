@@ -51,7 +51,6 @@ def environment(inherited, delay=0, *,
                         "ZELDA_VIDEO_AUDIT_", "ZELDA_GPU_OPERATION_PROFILE")
     env = {key: value for key, value in inherited.items()
            if key != "ZELDA_GPU_MEMORY_AUDIT" and not key.startswith(capture_prefixes)}
-    env["ZELDA_CPU_STATS"] = "1"
     if gpu_memory_audit:
         env["ZELDA_GPU_MEMORY_AUDIT"] = "1"
     if gpu_operation_profile:
