@@ -12,6 +12,7 @@ mod coverage;
 mod graphics;
 mod input_inventory;
 mod publication;
+pub(super) use graphics::prepare_selected as prepare_selected_graphics;
 
 #[derive(Debug)]
 pub struct CpuPreparationReport {

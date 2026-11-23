@@ -78,6 +78,13 @@ pub(super) fn run(args: &[String]) -> Result<bool, String> {
         }
         return recipes::prepare_selected(Path::new(source), files, target).map(|()| true);
     }
+    if mode == "--graphics-requests" {
+        if args.len() < 3 || !matches!(scope, "known" | "archive" | "warm") {
+            return Err(USAGE.into());
+        }
+        return stream::prepare_selected_graphics(Path::new(source), &args[2..], target, graphics)
+            .map(|()| true);
+    }
     let [_, _, romfs, cache] = args else {
         return Err(USAGE.into());
     };
@@ -177,7 +184,7 @@ pub(super) fn run(args: &[String]) -> Result<bool, String> {
     Ok(streaming)
 }
 
-const USAGE: &str = "usage: prepare-shaders --stream|--archive REQUEST_TSV ROMFS CACHE\n       prepare-shaders --compute-recipes REQUEST_TSV native-direct/RECIPE.compute ...";
+const USAGE: &str = "usage: prepare-shaders --stream|--archive REQUEST_TSV ROMFS CACHE\n       prepare-shaders --compute-recipes REQUEST_TSV native-direct/RECIPE.compute ...\n       prepare-shaders --graphics-requests REQUEST_TSV REQUEST_SHA256 ...";
 
 /// Both fields are mandatory: a digest read from the plan itself is not a
 /// selected-input proof. Invalid explicit plans fail rather than rediscovering.
