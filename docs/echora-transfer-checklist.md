@@ -38,7 +38,7 @@ The `20261123T103540.672403Z-performance` forest receipt recorded 40,114 reports
 
 ## Present, events and CPU visibility
 
-- [ ] **Asynchronous present.** Trace the real present source, prior consumer and display handoff. Do not require the CPU to finish unrelated replay or read back unrelated GPU outputs to queue a present. References: `6e1d701`, `dd127ac`.
+- [ ] **Asynchronous present.** Trace the real present source, prior consumer and display handoff. Do not require the CPU to finish unrelated replay or read back unrelated GPU outputs to queue a present. References: `6e1d701`, `dd127ac`. The queued-present pilot `ebc0ce33` joined ten consecutive real presents from guest admission through the copy receipt to display. `4dae9fc6` fixes an error at deliberate window close that still needs a live recheck.
 - [ ] **Exact completion point.** Bind each fence, event and CPU observer to the producer that actually releases it. Later unrelated work must not widen its receipt. References: `bd33f63`, `a548381`.
 - [ ] **In-batch observations.** Investigate whether a real early observation can carry visibility, completion and fault verdict at its original producer cut without another physical submission. Echora's host-observable event is one design, not permission to signal completion early. Reference: `af6ca5a`.
 - [ ] **Small actual CPU reads.** Join each helper release to the original writer, byte range and real CPU observer. Fuse or share necessary releases with the existing producer where justified. Do not add speculative releases to every writer. References: `af6ca5a`, `5d797df`, `5a32be2`.
@@ -83,10 +83,10 @@ The title/menu trace joined 36 of 36 explicit waits to their actual present writ
 - [ ] **Reports and visibility.** Execute real occlusion reports, conditional draws and clears without assuming visibility or dropping guest work. Reference: `337198f`.
 - [ ] **Attachments, mips and volumes.** Preserve attachment ordinals and holes, selected mip and array layers, and the full 3D volume. References: `6039671`, `887d714`, `79c89b6`.
 - [ ] **Sampler and geometry limits.** Preserve depth comparison, border colour, packed formats and all valid instance counts. References: `8ecafda`, `d2c7842`, `0926ac1`.
-- [ ] **Transient aliases.** Resolve each image use against the correct ordered storage, format and incarnation. Do not sample a later image merely because it shares an address. References: `1ebed95`, `0ec808a`.
+- [ ] **Transient aliases.** Resolve each image use against the correct ordered storage, format and incarnation. Do not sample a later image merely because it shares an address. References: `1ebed95`, `0ec808a`. Verified one complete Forest chain: Composite consumed the earlier HDR image, Pack overwrote the same backing as RGB9E5, and Neural consumed that later image. `e198b949` removed both preservation transfers before the full Pack overwrite. This does not close other alias classes.
 - [ ] **Compressed alias production.** Follow integer-view writes to compressed image consumers, including the actual required copy and visibility. Reference: `fc66bf5`.
 - [ ] **Real completion and reuse.** Do not let guest frame parameters or storage be overwritten before the actual prior consumer is done. Reference: `66d8fe1`.
-- [ ] **Reconstruction quality.** Verify the selected scene dimensions, original camera and temporal inputs, and reconstruction output against the real target. Echora's adaptive-resolution and fixed-resolution paths are separate from our selected FSR Quality path. Reference: `6d822f3`, `docs/limitations.md`.
+- [ ] **Reconstruction quality.** Verify the selected scene dimensions, original camera and temporal inputs, and reconstruction output against the real target. Echora's adaptive-resolution and fixed-resolution paths are separate from our selected FSR Quality path. Reference: `6d822f3`, `docs/limitations.md`. Original guest projection and depth-qualified history reuse passed targeted real held and moving Forest checks in `87521b94`. Static detail and equivalent full-scene rendering still need work.
 
 ## Investigation workflow
 
