@@ -1,0 +1,219 @@
+{
+  "schema": "zelda-captured-fragment-rga-comparison-v1",
+  "date": "2026-11-23",
+  "scope": "Offline analysis of four exact captured ELF binaries. No driver compilation, game, benchmark or GPU workload.",
+  "tools": {
+    "rga": "2.15.0.30",
+    "shae": "3.2.0",
+    "detected_target": "gfx1201",
+    "command": "rga -s bin --co <captured.elf> --isa <isa.txt> --analysis <stats.csv> --livereg <live.txt> --verbose",
+    "container_reader": "tools/rgp-code-objects.py",
+    "request_reader": "tools/shader_scan_formats.py"
+  },
+  "captures": {
+    "old": {
+      "controller": "20261123T014011.453876Z-rgp-controller",
+      "frame": 7366,
+      "sha256": "2bf3fa3586b3440c304c744516712093d2f02b8f523b3c685a5a47a8652c308f",
+      "source": "802dd136",
+      "pid": 1707646
+    },
+    "current": {
+      "controller": "20261123T043607.760634Z-rgp-controller",
+      "frame": 4497,
+      "sha256": "3b9347d2c7ead16b9d85907e9d4c10d1fc56c0697c86a2451ccf24c8e742ad05",
+      "source": "64e92b9c",
+      "pid": 1960312
+    }
+  },
+  "pairs": [
+    {
+      "source": "2e3f8c6b2a20971cc32c26a3028f6bd81b424fe1ee5532472acdbff0c21dfee8",
+      "recipe": "633fd75f8651751fdcb7f59539d0ba00dc53a2b92dffaeab85c767cc41c3c413",
+      "request": "89a63b7dc053112fa42f2ccf29aa477595376192ca27b9e131f19374faf9b68f",
+      "old": {
+        "pso": "f2bc15c456d35c0c",
+        "artifact": "a9878cedc7a6011eec33205c9a15b4b521476d0a65a8cfcb2e8766f73e1e469f",
+        "code_bytes": 282664,
+        "code_sha256": "1188ab82c7ab2435b11466250586491fa46843f3e93536f825c70d4d5574621d",
+        "scratch_bytes_per_wave": 768,
+        "peak_selector_compare_pc": "0x3d6b8",
+        "vgprs": 256,
+        "sgprs": 108,
+        "wave_size": 32,
+        "lds_bytes": 0,
+        "elf_sha256": "72983846a93db5116309904a8f448b9af4ecba981cd1a342366156775a2f87c3",
+        "static_instruction_counts": {
+          "scratch_load_b32": 17,
+          "scratch_store_b32": 6,
+          "v_writelane_b32": 40,
+          "v_readlane_b32": 328,
+          "v_readfirstlane_b32": 726,
+          "s_cmp_lt_i32": 9,
+          "s_cbranch_scc0": 874,
+          "s_branch": 1014,
+          "s_load_b32": 192,
+          "global_load_b32": 437,
+          "s_wait_kmcnt": 662,
+          "s_wait_loadcnt": 1045
+        },
+        "post_allocation_max_live_vgprs": 256,
+        "post_allocation_rows_at_max": 27,
+        "post_allocation_rows_ge240": 2875,
+        "rga_live_rows": 54205
+      },
+      "current": {
+        "pso": "f3877d72169f04f0",
+        "artifact": "40e844a55fbc6d2c2937d2ab0615d3a958100b5782164cc9f17211c5466ab81d",
+        "code_bytes": 317012,
+        "code_sha256": "bf0df9ab506d566d0d254f87dfef76be5c1e6f875b00c922b7f0d7ed3367d66e",
+        "scratch_bytes_per_wave": 1280,
+        "peak_selector_compare_pc": "0x45b54",
+        "vgprs": 256,
+        "sgprs": 108,
+        "wave_size": 32,
+        "lds_bytes": 0,
+        "elf_sha256": "6cac419f3ac0982c49d96c8956e36a2d539d10f4583f6cd865d604d2a0ebcd44",
+        "static_instruction_counts": {
+          "scratch_load_b32": 21,
+          "scratch_store_b32": 10,
+          "v_writelane_b32": 310,
+          "v_readlane_b32": 829,
+          "v_readfirstlane_b32": 906,
+          "s_cmp_lt_i32": 277,
+          "s_cbranch_scc0": 1376,
+          "s_branch": 1554,
+          "s_load_b32": 666,
+          "global_load_b32": 638,
+          "s_wait_kmcnt": 1030,
+          "s_wait_loadcnt": 1188
+        },
+        "post_allocation_max_live_vgprs": 256,
+        "post_allocation_rows_at_max": 17,
+        "post_allocation_rows_ge240": 2856,
+        "rga_live_rows": 60484
+      },
+      "current_executed": {
+        "capture_frame": 4497,
+        "pipeline_events": 23,
+        "pipeline_union_us": 6684.455,
+        "selected_event": 473,
+        "api": "DrawIndexed(2814,1,0,0,0)",
+        "event_duration_us": 978.068,
+        "event_work_duration_us": 978.068,
+        "ps_waves": 10159,
+        "primitive_waves": 44,
+        "shaded_pixels": 241866,
+        "theoretical_ps_occupancy": "5/16",
+        "sampled_instruction_cost_available": false
+      },
+      "code_growth_percent": 12.151529731412559,
+      "scratch_growth_percent": 66.66666666666667
+    },
+    {
+      "source": "e165769e06a807e0f32ff0a4af22d8155c25887a74b837827107a6944e1cafe0",
+      "recipe": "a720d689e754aadb5000ac1cb55ac67900d2cef06a811078d04f64fb71caf613",
+      "request": "fa11a210e8b58721f4bdca8de13ae138f39f70538bf55b4908fd08a0ac608cf3",
+      "old": {
+        "pso": "a01e1754a72a4de2",
+        "artifact": "960f105f1e4b21e11053bd710cd4f24dde1dbd42e7e0698e18c83cfa8e9f9edd",
+        "code_bytes": 342868,
+        "code_sha256": "0dd345b7abad7c5b4962c6777f549fb3cf880ed457835f4ce199c721b9501b64",
+        "scratch_bytes_per_wave": 2560,
+        "peak_selector_compare_pc": "0x4a864",
+        "vgprs": 256,
+        "sgprs": 108,
+        "wave_size": 32,
+        "lds_bytes": 0,
+        "elf_sha256": "6d5cf03c5444906870cf8b1520f7bb4c2674ed4e1c543191ae2182db858f6528",
+        "static_instruction_counts": {
+          "scratch_load_b32": 29,
+          "scratch_store_b32": 19,
+          "v_writelane_b32": 37,
+          "v_readlane_b32": 461,
+          "v_readfirstlane_b32": 764,
+          "s_cmp_lt_i32": 9,
+          "s_cbranch_scc0": 1065,
+          "s_branch": 1252,
+          "s_load_b32": 271,
+          "global_load_b32": 461,
+          "s_wait_kmcnt": 873,
+          "s_wait_loadcnt": 1115
+        },
+        "post_allocation_max_live_vgprs": 256,
+        "post_allocation_rows_at_max": 18,
+        "post_allocation_rows_ge240": 2964,
+        "rga_live_rows": 65479
+      },
+      "current": {
+        "pso": "65458346af6a46f6",
+        "artifact": "ca0e444fed72043aa9aaf3d6a45b41dacbbf1b189f9fd351c5757594e30646c3",
+        "code_bytes": 375456,
+        "code_sha256": "6e46ca9730088f4b29e00d1aa7564ee7a3a944a9bcb391a29e0912ab3e41f29c",
+        "scratch_bytes_per_wave": 2816,
+        "peak_selector_compare_pc": "0x52674",
+        "vgprs": 256,
+        "sgprs": 108,
+        "wave_size": 32,
+        "lds_bytes": 0,
+        "elf_sha256": "f9332a0ddd25f8ea7bdc2a9dde31011daa73500e565f843ffe690314731fd0d6",
+        "static_instruction_counts": {
+          "scratch_load_b32": 31,
+          "scratch_store_b32": 21,
+          "v_writelane_b32": 63,
+          "v_readlane_b32": 698,
+          "v_readfirstlane_b32": 947,
+          "s_cmp_lt_i32": 294,
+          "s_cbranch_scc0": 1594,
+          "s_branch": 1804,
+          "s_load_b32": 765,
+          "global_load_b32": 663,
+          "s_wait_kmcnt": 1258,
+          "s_wait_loadcnt": 1273
+        },
+        "post_allocation_max_live_vgprs": 254,
+        "post_allocation_rows_at_max": 18,
+        "post_allocation_rows_ge240": 2215,
+        "rga_live_rows": 71045
+      },
+      "current_executed": {
+        "capture_frame": 4497,
+        "pipeline_events": 436,
+        "pipeline_union_us": 4645.354,
+        "sampled_instruction_cost_available": false
+      },
+      "code_growth_percent": 9.50453235647537,
+      "scratch_growth_percent": 10.000000000000009
+    }
+  ],
+  "direct_observations": [
+    "Exact original fragment Source, request and graphics recipe match across each pair. Driver PSO and artifact identities are joined through each capture's own pipeline map; code symbols are hash-verified.",
+    "Source2e3f bank-record prologue at root offsets0x10..0xa0 changes from ten96-bit scalar loads to two512-bit and one256-bit loads:30 to40 scalar words, including the fourth flag word per bank.",
+    "Source2e3f adds two entry scratch slots for native v0/v1 and two inner slots for v32/v33. The latter span native stores0x27f60/0x27f6c to reloads0x43b8c/0x44a18.",
+    "Sourcee165 keeps nine entry slots and expands the inner saved range from ten to twelve words.",
+    "The maximum live-register regions already exist in the old binaries and consist of large conditional register merges. They are not newly introduced bank-load merges.",
+    "The runtime flag branch has both scalar and vector load arms. Source2e3f example at0xac20..0xaca0 loads data offset0x50 via s_load_b32 or global_load_b32 plus v_readfirstlane.",
+    "New scalar-to-vector lane traffic begins in metadata/directory validation before the large state merge, protecting address and validation temporaries."
+  ],
+  "limits": [
+    "Static instruction counts are not execution frequencies or elapsed costs.",
+    "Liveness is computed after register allocation and spilling. Equal or lower measured maximum does not establish equal original pressure.",
+    "RGA's generic spill-count CSV field reports0 for these Mesa binaries and is not used. ISA scratch operations and Mesa's scratch_bytes_per_wave metadata are the evidence.",
+    "No sampled instruction timing was available for selected current PS473 with instruction timing limited to shader engine0.",
+    "The old matching PSOs are installed in the earlier capture; their executed event timing has not been paired. Different host-present intervals and work populations are not a before/after benchmark.",
+    "These historical RGP captures do not substitute for normal Rust1.100 acceptance runs.",
+    "Additional flags and dual paths plausibly cause the changed allocation. A statically qualified artifact comparison is still required to isolate that cause; no blanket readonly guest-memory claim follows."
+  ],
+  "source_urls": [
+    "https://gpuopen.com/learn/occupancy-explained/",
+    "https://gpuopen.com/learn/live-vgpr-analysis-radeon-gpu-analyzer/",
+    "https://gpuopen.com/manuals/rga_manual/help_manual/",
+    "https://gpuopen.com/manuals/rgp_manual/rga_and_rgp_interop/",
+    "https://gpuopen.com/manuals/rgp_manual/events_windows/"
+  ],
+  "scratch_units_proof": {
+    "file": "Mesa26.2.5/src/amd/vulkan/layers/radv_sqtt_layer.c",
+    "line": 1501,
+    "assignment": "shader_data->scratch_memory_size = shader->config.scratch_bytes_per_wave"
+  }
+}
