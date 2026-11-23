@@ -48,7 +48,7 @@ pub(super) fn invoke(
                                 deferred: None,
                                 can_retry,
                             };
-                            guest_commands::handles(book, &call)?;
+                            guest_commands::validate_handles(book, &call)?;
                         }
                         Err(error)
                     }

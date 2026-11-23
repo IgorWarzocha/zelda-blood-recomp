@@ -182,10 +182,14 @@ fn count(raw: u64, max: usize) -> Result<usize, BootFault> {
     arguments::count(raw, max).map_err(arguments::Invalid::fault)
 }
 
-pub(in crate::graphics) fn handles(
+pub(in crate::graphics) fn validate_handles(
     state: &Recorders,
     call: &Call<'_>,
-) -> Result<Vec<Arc<List>>, BootFault> {
+) -> Result<(), BootFault> {
+    handles(state, call).map(|_| ())
+}
+
+fn handles(state: &Recorders, call: &Call<'_>) -> Result<Vec<Arc<List>>, BootFault> {
     let n = count(call.cpu.x[1], 65536)?;
     if n == 0 {
         return Ok(Vec::new());
