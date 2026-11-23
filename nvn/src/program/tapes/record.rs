@@ -3,12 +3,13 @@ use super::super::{
     dependencies,
     images::Images,
     outputs::Cause,
-    rendering::{Cut, Rendering},
+    rendering::{Command as CommandCut, Cut, Rendering},
     timestamps::Batches,
 };
 use super::{
     Template,
     command::Command,
+    compares,
     data::{self, Patch, Table},
     facts::Facts,
     identity::Identity,
@@ -77,6 +78,8 @@ pub(super) fn record(
     let mut draw_index = 0;
     let mut fixed_dispatch_reads = 0;
     let mut helper_wrote = false;
+    let mut precompares = input.precompares.iter().peekable();
+    let mut emitted = None;
     unsafe {
         ctx.vk
             .begin_command_buffer(cmd, &vk::CommandBufferBeginInfo::default())?;
@@ -118,7 +121,7 @@ pub(super) fn record(
                     )?;
                 }
                 dependencies.before(op, ctx, cmd, &mut rendering);
-                rendering.end(ctx, cmd, Cut::Command);
+                rendering.end(ctx, cmd, Cut::Command(CommandCut::Dispatch));
                 // Roots and the indirect location are baked into an ordinary
                 // dispatch. Buffer dependency scopes follow canonical uses,
                 // without retaining live dynamic ranges from adjacent draws.
@@ -164,7 +167,7 @@ pub(super) fn record(
                 }
                 dependencies.before(op, ctx, cmd, &mut rendering);
                 if *copy_gate {
-                    rendering.end(ctx, cmd, Cut::Command);
+                    rendering.end(ctx, cmd, Cut::Command(CommandCut::GateCopy));
                     let source = &entry.gate.unwrap().read().span;
                     let mirror = predicate.address + u64::from(gate.unwrap()) * 4;
                     let table = Table::new(
@@ -218,6 +221,23 @@ pub(super) fn record(
                 if let Err(cut) = continuation {
                     rendering.end(ctx, cmd, cut);
                 }
+                if let Some((head, entries)) = precompares.next_if(|(head, _)| *head == at) {
+                    let ready = !continued && !dependencies.has_order();
+                    rendering.compare_preamble(entries.len() as u64, ready);
+                    if ready {
+                        tables.push(compares::record(
+                            ctx,
+                            &engine,
+                            cmd,
+                            input,
+                            entries,
+                            predicate.address,
+                            buffer_stages,
+                        )?);
+                        buffers[1] += 2;
+                        emitted = Some(*head);
+                    }
+                }
                 let [_, scoped, removed] = images.launch(cmd, launch.image_uses(), continued);
                 rendering.work[2] += scoped;
                 rendering.work[3] += removed;
@@ -267,7 +287,17 @@ pub(super) fn record(
                     &mut samples,
                 )?;
             }
-            Kind::Compare { gate, flush } => {
+            Kind::Compare {
+                gate,
+                flush,
+                anchor,
+            } => {
+                if anchor.is_some() && *anchor == emitted {
+                    // Device execution is already ordered in the preamble.
+                    // Keep the original guest dependency bookkeeping position.
+                    dependencies.record(op);
+                    continue;
+                }
                 let Op::Compare(comparison) = op else {
                     unreachable!()
                 };
@@ -296,7 +326,7 @@ pub(super) fn record(
                     continue;
                 }
                 dependencies.before(op, ctx, cmd, &mut rendering);
-                rendering.end(ctx, cmd, Cut::Command);
+                rendering.end(ctx, cmd, Cut::Command(CommandCut::Compare));
                 let table = Table::new(
                     ctx,
                     &words,
@@ -332,7 +362,7 @@ pub(super) fn record(
                     )?;
                 }
                 dependencies.before(op, ctx, cmd, &mut rendering);
-                rendering.end(ctx, cmd, Cut::Command);
+                rendering.end(ctx, cmd, Cut::Command(CommandCut::BufferTransfer));
                 data::memory(
                     ctx,
                     cmd,
@@ -371,7 +401,7 @@ pub(super) fn record(
                     unreachable!()
                 };
                 dependencies.before(op, ctx, cmd, &mut rendering);
-                rendering.end(ctx, cmd, Cut::Command);
+                rendering.end(ctx, cmd, Cut::Command(CommandCut::ImageTransfer));
                 copy.record(cmd);
                 images.other_read(copy.src.0.handle);
                 images.write(copy.dst.0.handle);

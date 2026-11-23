@@ -31,6 +31,7 @@ pub(super) enum Kind {
     Compare {
         gate: u32,
         flush: bool,
+        anchor: Option<usize>,
     },
     Timestamp((u32, bool)),
     Report((u32, bool)),
@@ -89,6 +90,7 @@ pub(super) struct Input<'a> {
     pub replicas: u64,
     pub sources: Vec<u32>,
     pub predicates: u32,
+    pub precompares: Vec<(usize, Vec<usize>)>,
     pub entry: [u64; 4],
     pub hash: u64,
     pub published_reads: u64,
@@ -164,6 +166,7 @@ impl<'a> Input<'a> {
             replicas: 0,
             sources,
             predicates: 0,
+            precompares: Vec::new(),
             entry: [0; 4],
             hash: 0,
             published_reads: 0,
@@ -300,7 +303,11 @@ impl<'a> Input<'a> {
                     let next = gates.len() as u32;
                     let index = *gates.entry(key).or_insert(next);
                     produced.insert(key);
-                    Kind::Compare { gate: index, flush }
+                    Kind::Compare {
+                        gate: index,
+                        flush,
+                        anchor: None,
+                    }
                 }
                 Op::Timestamp(report) => {
                     pending.record(entry.op);
@@ -373,6 +380,7 @@ impl<'a> Input<'a> {
             return Ok(Ok(None));
         }
         out.predicates = gates.len() as u32;
+        super::compares::plan(&mut out);
         let mut hash = DefaultHasher::new();
         out.sources.hash(&mut hash);
         for kind in &out.kinds {

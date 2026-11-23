@@ -6,7 +6,7 @@ use super::{
     ordered, outputs,
     probe::Marks,
     regions::{Entry, Regions},
-    rendering::{Cut, Rendering},
+    rendering::{Command, Cut, Cuts, Rendering},
     window_trace,
 };
 use crate::{
@@ -39,7 +39,7 @@ pub(super) struct Recorded {
     pub generated_refusals: [u64; 9],
     pub native_work: [u64; 10],
     pub rendering_work: [u64; 9],
-    pub rendering_cuts: [u64; 7],
+    pub rendering_cuts: Cuts,
     pub draw_commands_removed: [u64; 6],
     pub query_work: outputs::Work,
     pub report_work: [u64; 7],
@@ -301,7 +301,7 @@ fn record_prepared<'a>(
                     if marks.is_none()
                         && let Some(run) = tiling::select(op, &mut ops, &outputs)
                     {
-                        rendering.end(ctx, cmd, Cut::Command);
+                        rendering.end(ctx, cmd, Cut::Command(Command::ImageTransfer));
                         summary.detile_work[0] += 1;
                         summary.detile_work[1] += run.len() as u64;
                         entry_index += run.len() - 1;

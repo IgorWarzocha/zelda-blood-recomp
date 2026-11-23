@@ -1,7 +1,7 @@
 //! Attachment order belongs to one rendering instance. End it only when a
 //! changed target or a real dependency requires a command outside rendering.
 use super::images::Images;
-use crate::{TextureView, context::Context, execute::Launch};
+use crate::{TextureView, commands::Op, context::Context, execute::Launch};
 use ash::vk;
 
 #[derive(Clone, Copy)]
@@ -10,10 +10,49 @@ pub(super) enum Cut {
     ImageDependency,
     BufferDependency,
     QueryOutput,
-    Command,
+    Command(Command),
     Finish,
     StorePolicy,
 }
+
+#[derive(Clone, Copy)]
+pub(super) enum Command {
+    Compare,
+    GateCopy,
+    Dispatch,
+    BufferTransfer,
+    ImageTransfer,
+    Barrier,
+    IslandEntry,
+    IslandBody,
+    Observation,
+    Other,
+}
+
+impl Command {
+    pub fn for_op(op: &Op) -> Self {
+        match op {
+            Op::Compare(_) => Self::Compare,
+            Op::Launch(_) => Self::Dispatch,
+            Op::Copy { .. } | Op::Fill { .. } => Self::BufferTransfer,
+            Op::TileTransfer(_)
+            | Op::Image(_)
+            | Op::CopyImage(_)
+            | Op::Regions(_)
+            | Op::ReadBlocks(_)
+            | Op::UploadImage(_)
+            | Op::Astc(_) => Self::ImageTransfer,
+            Op::EventSignal(_) | Op::HostRaw(_) | Op::HostRead(_) | Op::Scene(_) => {
+                Self::Observation
+            }
+            _ => Self::Other,
+        }
+    }
+}
+
+pub(super) const PREAMBLE: usize = 7 + Command::Other as usize + 1;
+pub(super) const CUT_WORK: usize = PREAMBLE + 2;
+pub(super) type Cuts = [u64; CUT_WORK];
 
 #[derive(Default)]
 pub(super) struct Rendering<'a> {
@@ -23,7 +62,7 @@ pub(super) struct Rendering<'a> {
     // Instances, continued draws, scoped acquires, removed attachment acquires,
     // rate conversions/reuse, then color/depth/stencil NONE store operations.
     pub(crate) work: [u64; 9],
-    pub(crate) cuts: [u64; 7],
+    pub(crate) cuts: Cuts,
     pub(crate) draw_commands_removed: [u64; 6],
 }
 
@@ -114,14 +153,34 @@ impl<'a> Rendering<'a> {
     pub(super) fn finished_region(&mut self) {
         self.current = None;
         self.invalidate_draw_state();
-        self.cuts[Cut::Command as usize] += 1;
+        self.count_cut(Cut::Command(Command::IslandBody));
+    }
+
+    pub(super) fn compare_preamble(&mut self, rows: u64, emitted: bool) {
+        self.cuts[PREAMBLE + usize::from(!emitted)] += rows;
+    }
+
+    fn count_cut(&mut self, cut: Cut) {
+        let index = match cut {
+            Cut::Target => 0,
+            Cut::ImageDependency => 1,
+            Cut::BufferDependency => 2,
+            Cut::QueryOutput => 3,
+            Cut::Command(reason) => {
+                self.cuts[7 + reason as usize] += 1;
+                4
+            }
+            Cut::Finish => 5,
+            Cut::StorePolicy => 6,
+        };
+        self.cuts[index] += 1;
     }
 
     pub(super) fn end(&mut self, ctx: &Context, cmd: vk::CommandBuffer, cut: Cut) {
         // Every helper or outside-rendering cut invalidates native heap state.
         self.invalidate_draw_state();
         if self.current.take().is_some() {
-            self.cuts[cut as usize] += 1;
+            self.count_cut(cut);
             unsafe { ctx.vk.cmd_end_rendering(cmd) };
         }
     }

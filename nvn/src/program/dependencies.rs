@@ -1,7 +1,7 @@
 //! Keep guest dependency domains until their consuming work. Exact buffer
 //! ranges and image roles already carry visibility; an API barrier does not
 //! turn unrelated private counter output into an observed result.
-use super::rendering::{Cut, Rendering};
+use super::rendering::{Command, Cut, Rendering};
 use crate::{Barrier, commands::Op, context::Context, hazards::Hazards};
 use ash::vk;
 use vk::{AccessFlags2 as A, PipelineStageFlags2 as P};
@@ -164,7 +164,7 @@ impl Pending {
     ) {
         self.work[6] += 1;
         self.work[7] += u64::from(rendering.active());
-        rendering.end(ctx, cmd, Cut::Command);
+        rendering.end(ctx, cmd, Cut::Command(Command::Barrier));
         let memory = [vk::MemoryBarrier2::default()
             .src_stage_mask(src)
             .dst_stage_mask(dst)

@@ -2,7 +2,7 @@
 use super::{
     buffers,
     images::Images,
-    rendering::{Cut, Rendering},
+    rendering::{Command, Cut, Rendering},
 };
 use crate::{Error, commands::Op, context::Context, hazards::Hazards, surface::Transfer};
 use ash::vk;
@@ -32,7 +32,7 @@ pub(super) fn record_op<'a>(
             Err(Cut::BufferDependency)
         }
     } else {
-        Err(Cut::Command)
+        Err(Cut::Command(Command::for_op(op)))
     };
     let continue_rendering = continuation.is_ok();
     if let Err(cut) = continuation {

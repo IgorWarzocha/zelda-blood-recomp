@@ -1,5 +1,5 @@
 //! Immutable private query effects and weak publication targets accompany replay.
-use super::super::{outputs, stream::Recorded};
+use super::super::{outputs, rendering::Cuts, stream::Recorded};
 use crate::{
     samples::Effects,
     surface::{Image, Surface},
@@ -9,7 +9,7 @@ use std::sync::{Arc, Weak};
 pub(super) struct Facts {
     pub samples: Arc<Effects>,
     pub rendering: [u64; 9],
-    pub cuts: [u64; 7],
+    pub cuts: Cuts,
     pub query: outputs::Work,
     pub reports: [u64; 7],
     pub dependencies: [u64; 12],

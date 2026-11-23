@@ -276,7 +276,11 @@ impl<'a> Region<'a> {
         published_reads: &mut u64,
         buffer_work: &mut [u64; 4],
     ) {
-        rendering.end(ctx, cmd, Cut::Command);
+        rendering.end(
+            ctx,
+            cmd,
+            Cut::Command(super::rendering::Command::IslandEntry),
+        );
         let dependencies = seen.dependencies_iter(self.buffers.iter());
         synchronize_buffers(ctx, cmd, &dependencies, buffer_work);
         seen.record_iter(self.buffers.iter());

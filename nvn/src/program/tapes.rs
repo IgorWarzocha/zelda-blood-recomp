@@ -1,5 +1,6 @@
 //! Retired whole-programme slots separate native structure from current input authority.
 mod command;
+mod compares;
 mod data;
 mod exact;
 mod facts;
