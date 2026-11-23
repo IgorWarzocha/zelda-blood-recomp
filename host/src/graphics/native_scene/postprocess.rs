@@ -231,11 +231,11 @@ impl Lineage {
                 .compact
                 .as_ref()
                 .ok_or_else(|| fault("FSR private tile list is absent"))?;
-            spans.extend(compact.roots(stage == TileClassify, &mut words));
+            spans.extend(compact.roots(stage == TileClassify, &mut words)?);
             if let Some(args) = indirect {
                 compact.indirect(args)?
             } else {
-                (compact.reset(), Dispatch::Direct(groups))
+                (compact.reset()?, Dispatch::Direct(groups))
             }
         } else {
             (Prelude::None, Dispatch::Direct(groups))

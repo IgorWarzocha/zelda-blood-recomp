@@ -10,8 +10,9 @@ const COUNTER: u64 = 0xff00_0001_0000_0000;
 
 pub(super) struct Compaction {
     list: PhysicalSlice,
-    counter: PhysicalSlice,
-    indirect: PhysicalSlice,
+    // [record count, dispatch X, dispatch Y, dispatch Z]. Classify owns
+    // the first two words; indirect consumes the last three in place.
+    control: PhysicalSlice,
     capacity: u32,
 }
 
@@ -20,9 +21,8 @@ pub(super) enum Prelude {
     None,
     Reset(PhysicalSlice),
     Indirect {
-        original: PhysicalSlice,
-        derived: PhysicalSlice,
-        x: PhysicalSlice,
+        guest_yz: PhysicalSlice,
+        companion_yz: PhysicalSlice,
     },
 }
 
@@ -61,17 +61,21 @@ impl Compaction {
         let allocate = |bytes| device.scene_scratch(bytes).map_err(fault);
         Ok(Self {
             list: allocate(bytes)?,
-            counter: allocate(8)?,
-            indirect: allocate(12)?,
+            control: allocate(16)?,
             capacity,
         })
     }
 
-    pub(super) fn roots(&self, classify: bool, words: &mut Vec<(usize, u32)>) -> [SceneSpan; 2] {
+    pub(super) fn roots(
+        &self,
+        classify: bool,
+        words: &mut Vec<(usize, u32)>,
+    ) -> Result<[SceneSpan; 2], BootFault> {
         if classify {
             words.push((0x78, self.capacity));
         }
-        [
+        let counter = self.counter()?;
+        Ok([
             (
                 &self.list,
                 LIST,
@@ -83,7 +87,7 @@ impl Compaction {
                 },
             ),
             (
-                &self.counter,
+                &counter,
                 COUNTER,
                 if classify { 0x120 } else { 0x130 },
                 if classify {
@@ -100,27 +104,29 @@ impl Compaction {
                 range: range.clone(),
                 access,
             }
-        })
+        }))
     }
 
-    pub(super) fn reset(&self) -> Prelude {
-        Prelude::Reset(self.counter.clone())
+    fn counter(&self) -> Result<PhysicalSlice, BootFault> {
+        // C0 gets exactly the original two-word counter span, never the
+        // additional indirect words used by the private consumer.
+        self.control.slice(0, 8).map_err(fault)
+    }
+
+    pub(super) fn reset(&self) -> Result<Prelude, BootFault> {
+        Ok(Prelude::Reset(self.counter()?))
     }
 
     pub(super) fn indirect(
         &self,
         original: PhysicalSlice,
     ) -> Result<(Prelude, Dispatch), BootFault> {
-        let original = original.slice(0, 12).map_err(fault)?;
-        let derived = self.indirect.clone();
-        let x = self.counter.slice(4, 4).map_err(fault)?;
         Ok((
             Prelude::Indirect {
-                original,
-                derived: derived.clone(),
-                x,
+                guest_yz: original.slice(4, 8).map_err(fault)?,
+                companion_yz: self.control.slice(8, 8).map_err(fault)?,
             },
-            Dispatch::Indirect(derived),
+            Dispatch::Indirect(self.control.slice(4, 12).map_err(fault)?),
         ))
     }
 }
@@ -131,15 +137,9 @@ impl Prelude {
             Self::None => Ok(()),
             Self::Reset(counter) => recorder.clear_physical(counter, 0),
             Self::Indirect {
-                original,
-                derived,
-                x,
-            } => {
-                // Preserve the original device-ordered Y/Z. This private X
-                // comes only from the real companion classifier's atomicMax.
-                recorder.copy_physical(original, derived, 12)?;
-                recorder.copy_physical(x, derived, 4)
-            }
+                guest_yz,
+                companion_yz,
+            } => recorder.copy_physical(guest_yz, companion_yz, 8),
         }
     }
 }
