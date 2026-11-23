@@ -18,7 +18,7 @@ const BYTES: u64 = 24;
 const MAGIC: u32 = 0x4152_4753;
 
 pub fn argument_probe_enabled() -> bool {
-    TRIGGER.is_some()
+    TRIGGER.is_some() || super::dispatch::enabled()
 }
 
 pub fn argument_probe_active() -> bool {

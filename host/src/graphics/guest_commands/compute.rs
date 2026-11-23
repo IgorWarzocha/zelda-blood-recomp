@@ -63,6 +63,11 @@ impl Dispatch {
             _ => None,
         };
         let heads = probe.map(|probe| probe.heads(device)).unwrap_or_default();
+        let subgroup = if prepared.subgroup32 {
+            32
+        } else {
+            device.caps().subgroup_size
+        };
         device
             .record(recording, |recorder| {
                 match self {
@@ -74,7 +79,7 @@ impl Dispatch {
                         if let Some(driver) = &prepared.indirect_driver {
                             recorder.copy_physical(arguments, driver, 12)?;
                         }
-                        if let Some(probe) = probe {
+                        if let Some(probe) = probe.filter(|_| nvn::argument_probe_active()) {
                             recorder.probe_arguments(
                                 probe.label(
                                     "dispatch-indirect",
@@ -86,7 +91,21 @@ impl Dispatch {
                                 false,
                             )?;
                         }
+                        let capture = probe.and_then(|probe| {
+                            probe.start_snapshot(
+                                recorder,
+                                &prepared,
+                                &packet,
+                                arguments,
+                                prepared.indirect_driver.as_ref(),
+                                subgroup,
+                                pipeline.identity(),
+                            )
+                        });
                         recorder.dispatch_indirect_planned(plan, &pipeline, &packet, arguments)?;
+                        if let Some(capture) = capture {
+                            capture.finish(recorder);
+                        }
                     }
                 }
                 if let Some(probe) = probe {

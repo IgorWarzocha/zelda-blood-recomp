@@ -236,6 +236,9 @@ impl Program {
             if let Op::HostRead(Release::Arguments(snapshot)) = op {
                 out.push(Item::Arguments(snapshot.clone()));
             }
+            if let Op::HostRead(Release::Dispatch(snapshot)) = op {
+                out.push(Item::Dispatch(snapshot.clone()));
+            }
         }
     }
 

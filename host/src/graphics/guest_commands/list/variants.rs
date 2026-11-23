@@ -18,7 +18,7 @@ impl List {
         runtime: &mut Realization<'_>,
         output: &mut Output<'_>,
     ) -> Result<(Arc<Native>, Context), BootFault> {
-        if self.has_draw || nvn::argument_probe_active() {
+        if self.has_draw || nvn::argument_probe_active() || nvn::dispatch_capture_active() {
             return self
                 .plan
                 .get_or_init(|| plan::ExecutionPlan::compile(self))

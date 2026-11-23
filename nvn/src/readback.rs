@@ -1,7 +1,10 @@
 mod arena;
 mod arguments;
+mod dispatch;
 pub(crate) use arguments::Arguments;
 pub use arguments::{argument_probe_active, argument_probe_enabled};
+pub(crate) use dispatch::DispatchSnapshot;
+pub use dispatch::{DispatchCapture, dispatch_capture_active};
 pub(crate) mod color;
 mod fade;
 mod pixels;
@@ -120,6 +123,7 @@ pub(crate) enum Release {
     Leased(Slice),
     Diagnostic(Span),
     Arguments(Arc<Arguments>),
+    Dispatch(Arc<DispatchSnapshot>),
 }
 
 impl Release {
@@ -128,6 +132,7 @@ impl Release {
             Self::Leased(slice) => slice.span(),
             Self::Diagnostic(span) => span,
             Self::Arguments(args) => &args.span,
+            Self::Dispatch(snapshot) => &snapshot.span,
         }
     }
 }

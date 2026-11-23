@@ -6,22 +6,41 @@ use nvn::{Draw, DrawArgs, Error, PhysicalSlice, Recorder};
 use std::sync::atomic::{AtomicU64, Ordering};
 
 static OCCURRENCE: AtomicU64 = AtomicU64::new(0);
+const PASS12: &str = "d55ebdbe35126662b3c640fda420c450a150ab7211f7cdfb3f572bee7550d589";
+
 pub(super) struct Compute {
     source: String,
     heads: Vec<(usize, u64)>,
     occurrence: u64,
+    pass12: Option<Vec<(usize, u64, u64)>>,
 }
 
 pub(super) fn compute(source: [u8; 32], bindings: &impl BindingRead) -> Option<Compute> {
-    if !nvn::argument_probe_active() {
+    let arguments = nvn::argument_probe_active();
+    let snapshot = nvn::dispatch_capture_active();
+    if !arguments && !snapshot {
         return None;
     }
     let source = hex(&source);
+    let pass12 = (snapshot && source == PASS12).then(|| {
+        // Preserve a missing slot in the request. A prefix or zero-filled
+        // substitute would not describe the actual native membership output.
+        (4..=8)
+            .map(|slot| {
+                bindings
+                    .storage(slot)
+                    .map_or((slot, 0, 0), |range| (slot, range.address, range.size))
+            })
+            .collect()
+    });
+    if !arguments && pass12.is_none() {
+        return None;
+    }
     // Original sources and SSBO roles joined in the retained Talk captures.
     // Slots, rather than historical device addresses, name the current rows.
     let slots: &[usize] = match source.as_str() {
         "524b8fc720db4a785deec3f6d2f8b2f82c934bc10bc43b5dacfae591c65ecef9" => &[1, 2],
-        "d55ebdbe35126662b3c640fda420c450a150ab7211f7cdfb3f572bee7550d589" => &[2, 3, 4, 5],
+        PASS12 => &[2, 3, 4, 5],
         "8489100596070ccf71700284f61b88e95914d065f555413f3906a9d5c44eea16" => &[2, 3, 4],
         "32ef13348c0e051fb5667c97d28f1d3e39ec91ce89c36eed5b525aae9d97b4aa" => &[1, 3],
         "a53389fadcca18f482c3b487ff2f2bfa2919bf44bd954c7a1adbfb8c52250b84" => &[2],
@@ -31,6 +50,7 @@ pub(super) fn compute(source: [u8; 32], bindings: &impl BindingRead) -> Option<C
     };
     let heads = slots
         .iter()
+        .filter(|_| arguments)
         .filter_map(|&slot| {
             let range = bindings.storage(slot).ok()?;
             (range.size >= 12 && range.address.is_multiple_of(4)).then_some((slot, range.address))
@@ -40,10 +60,50 @@ pub(super) fn compute(source: [u8; 32], bindings: &impl BindingRead) -> Option<C
         source,
         heads,
         occurrence: OCCURRENCE.fetch_add(1, Ordering::Relaxed),
+        pass12,
     })
 }
 
 impl Compute {
+    pub(super) fn start_snapshot(
+        &self,
+        recorder: &mut Recorder<'_>,
+        stage: &crate::graphics::guest_shaders::StagePacket,
+        packet: &nvn::ShaderPacket,
+        arguments: &PhysicalSlice,
+        driver: Option<&PhysicalSlice>,
+        subgroup: u32,
+        pipeline: usize,
+    ) -> Option<nvn::DispatchCapture> {
+        let outputs = self.pass12.as_deref()?;
+        if !nvn::dispatch_capture_active() {
+            return None;
+        }
+        if !stage.artifact.interface.images.is_empty()
+            || !stage.artifact.interface.samplers.is_empty()
+            || !stage.descriptors().is_empty()
+        {
+            eprintln!("nvn.pass12_capture unavailable reason=descriptor-backed-input");
+            return None;
+        }
+        let spec = stage.stage().specialization;
+        let mut meta = format!(
+            "source\t{}\nartifact\t{}\ncompiler\t{}\npipeline\t{pipeline:x}\noccurrence\t{}\nsubgroup\t{subgroup}\nlocal_size\t{}\t{}\t{}\n",
+            self.source,
+            hex(&stage.artifact.fingerprint),
+            shader::native::compiler_identity(),
+            self.occurrence,
+            stage.artifact.local_size[0],
+            stage.artifact.local_size[1],
+            stage.artifact.local_size[2],
+        );
+        for (id, value) in spec {
+            use std::fmt::Write;
+            let _ = writeln!(meta, "spec\t{id}\t{value}");
+        }
+        nvn::DispatchCapture::begin(recorder, packet, arguments, driver, outputs, meta)
+    }
+
     pub(super) fn heads(&self, device: &Preparation) -> Vec<(usize, u64, PhysicalSlice)> {
         self.heads
             .iter()
