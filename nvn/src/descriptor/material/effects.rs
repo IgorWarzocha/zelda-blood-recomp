@@ -105,6 +105,38 @@ impl Builder {
     }
 }
 impl Effects {
+    /// Specialize only an invocation-qualified, exclusive writer. The same
+    /// immutable view can still be used as a preserving writer elsewhere.
+    pub(super) fn discard_previous(&mut self, view: &TextureView) -> bool {
+        let id = view.surface().identity();
+        let mut matching = self.segments.iter_mut().filter(|segment| {
+            segment
+                .effects
+                .rows()
+                .iter()
+                .any(|row| row.surface.identity() == id)
+        });
+        let Some(segment) = matching.next() else {
+            return false;
+        };
+        if matching.next().is_some() {
+            return false;
+        }
+        let [row] = segment.effects.rows() else {
+            return false;
+        };
+        if !row.write {
+            return false;
+        }
+        segment.effects = Arc::new(TextureEffects::new(vec![crate::TextureAccess {
+            read: false,
+            overwrite: true,
+            ..row.clone()
+        }]));
+        segment.shared = false;
+        true
+    }
+
     pub fn iter(&self, writes: bool) -> Iter<'_> {
         Iter {
             remaining: if writes { self.writers } else { self.rows },

@@ -41,6 +41,55 @@ impl Original {
             memory,
         })
     }
+
+    /// The exact packed-RGB9E5 original has no image fetch from its writer.
+    /// PC 0x30..0x70 forms x=(lane&7)+16*groupX, x+8, and
+    /// y=(lane>>3)+16*groupY. The two stores (0xb60, 0xbd0) are
+    /// bounded against C0+0x68/0x6c and shifted by +0x70/+0x74.
+    /// Qualify complete tiles only: no edge dispatch, indirect geometry,
+    /// shifted output, multi-view writer, or unresolved material access.
+    pub(super) fn pack_overwrites(
+        &self,
+        materials: &Arc<[DescriptorMaterial]>,
+    ) -> Option<Arc<[DescriptorMaterial]>> {
+        use nvn::abi as vk;
+        let driver = self
+            .driver
+            .as_deref()
+            .filter(|_| self.stage == Stage::Pack)?;
+        let word = |at: usize| Some(u32::from_le_bytes(driver.get(at..at + 4)?.try_into().ok()?));
+        let [material] = materials.as_ref() else {
+            return None;
+        };
+        let mut writers = material.descriptors().iter().filter(|desc| desc.write);
+        let DescriptorValue::Texture(output) = &writers.next()?.value else {
+            return None;
+        };
+        if writers.next().is_some() || output.info().format != vk::Format::R32_UINT {
+            return None;
+        }
+        let [w, h] = nvn::scene::whole_2d_extent(output).ok()?;
+        if w == 0
+            || h == 0
+            || w > 65535
+            || h > 65535
+            || w % 16 != 0
+            || h % 16 != 0
+            || [word(4)?, word(8)?, word(12)?] != [w / 16, h / 16, 1]
+            || [
+                word(0x60)?,
+                word(0x64)?,
+                word(0x68)?,
+                word(0x6c)?,
+                word(0x70)?,
+                word(0x74)?,
+            ] != [0, 0, w - 1, h - 1, 0, 0]
+        {
+            return None;
+        }
+        let qualified = material.with_storage_overwrite(output)?;
+        Some(Arc::new([qualified]))
+    }
 }
 
 pub(crate) struct ScenePatch<'a> {

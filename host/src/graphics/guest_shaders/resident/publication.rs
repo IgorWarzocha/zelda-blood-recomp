@@ -287,6 +287,10 @@ impl Publication {
                 windows.spans.get().unwrap().to_vec(),
             )
         });
+        let materials = scene
+            .as_ref()
+            .and_then(|scene| scene.pack_overwrites(&native.materials))
+            .unwrap_or_else(|| native.materials.clone());
         holes.sort_unstable_by_key(nvn::MapVacancy::identity);
         holes.dedup_by_key(|hole| hole.identity());
         let packet = Arc::new(PhysicalPacket {
@@ -299,7 +303,7 @@ impl Publication {
             root: address,
             uses: uses.into(),
             layout: input.layout.clone(),
-            materials: native.materials.clone(),
+            materials,
             qualifiers,
             indirect_driver,
             indirect_first_group,

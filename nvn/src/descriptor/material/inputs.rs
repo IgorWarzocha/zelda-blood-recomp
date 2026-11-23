@@ -1,6 +1,42 @@
 //! Construct native material inputs once, retaining original binding arrays.
 use super::*;
 impl DescriptorMaterial {
+    /// The caller proved that this invocation writes all texels in this
+    /// storage view without reading its old contents. Leave unrelated reads,
+    /// bindings, and the actual dispatch intact.
+    pub fn with_storage_overwrite(&self, output: &TextureView) -> Option<Self> {
+        if self.0.ordered.is_some() || !self.0.arrays.is_empty() {
+            return None;
+        }
+        let mut found = false;
+        for descriptor in &self.0.descriptors {
+            let view = match &descriptor.value {
+                DescriptorValue::Texture(view) | DescriptorValue::Combined(view, _) => view,
+                _ => continue,
+            };
+            if view.surface().identity() == output.surface().identity() {
+                if found
+                    || !view.same_view(output)
+                    || !descriptor.write
+                    || !view.info().usage.contains(vk::ImageUsageFlags::STORAGE)
+                {
+                    return None;
+                }
+                found = true;
+            }
+        }
+        if !found {
+            return None;
+        }
+        let mut qualified = self
+            .with_replaced_descriptors(self.0.descriptors.to_vec())
+            .ok()?;
+        Arc::get_mut(&mut qualified.0)?
+            .textures
+            .discard_previous(output)
+            .then_some(qualified)
+    }
+
     pub fn new(descriptors: Vec<Descriptor>) -> Self {
         Self::build(
             descriptors,
