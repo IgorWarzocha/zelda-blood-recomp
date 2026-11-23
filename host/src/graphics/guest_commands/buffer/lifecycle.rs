@@ -23,9 +23,10 @@ pub(super) fn initialize(
         bytes[0x20..0x28].copy_from_slice(&u64::MAX.to_le_bytes());
         bytes[0x40..0x48].copy_from_slice(&x[1].to_le_bytes());
         call.write(address, &bytes)?;
-        state
-            .buffers
-            .insert(address, Arc::new(RecorderOwner::new(owner)));
+        state.buffers.insert(
+            address,
+            Arc::new(RecorderOwner::new(owner, guest.device.sealing())),
+        );
         call.cpu.x[0] = 1;
         Ok(true)
     })

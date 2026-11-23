@@ -55,3 +55,10 @@
   a borrowed owner declines without waiting. Retry returned physical slots before
   allocation. Reclamation never revokes an admitted native Span or overwrites a
   live buffer, and does not change the publication or device-memory budget.
+
+- Logical recording completion may retain a narrow Sealing capability from the
+  original preparation owner. Both device-facing and detached completion use
+  the same context/mapping-epoch validation, pending-pipeline checks, current
+  timestamp engine/window state and operation accounting. The capability owns
+  no mapping snapshot and grants no address resolution or submission; each
+  recorded operand and later queue consumer keep their original qualifications.

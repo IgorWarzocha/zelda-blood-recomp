@@ -1,10 +1,5 @@
 use super::Preparation;
-use crate::{
-    Error, Program, Recorder, Recording,
-    map::Maps,
-    program::{Compiled, RecordingMode},
-};
-use std::sync::atomic::Ordering;
+use crate::{Error, Program, Recorder, Recording, map::Maps, program::RecordingMode};
 
 impl Preparation {
     /// The queue-wide dependency has no guest addresses or mapping owner.
@@ -111,15 +106,8 @@ impl Preparation {
         self.finish_mode(owned, RecordingMode::Ordered)
     }
 
-    fn finish_mode(&self, mut owned: Recording, mode: RecordingMode) -> Result<Program, Error> {
-        owned.validate(self.context(), &self.0.mappings)?;
-        if !owned.pipelines_ready()? {
-            return Err(Error::Invalid("recording has an unresolved pipeline"));
-        }
-        let ops = owned.ops.len() as u64;
-        let program = Compiled::finish(owned, self.0.clock.get(), self.window_extent(), mode)?;
-        self.context().work.ops.fetch_add(ops, Ordering::Relaxed);
-        Ok(program)
+    fn finish_mode(&self, owned: Recording, mode: RecordingMode) -> Result<Program, Error> {
+        super::sealing::finish(&self.0, owned, mode)
     }
 
     pub fn compile(

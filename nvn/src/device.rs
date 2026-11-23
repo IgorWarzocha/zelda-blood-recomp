@@ -135,6 +135,11 @@ impl Device {
     pub fn finish(&self, owned: Recording) -> Result<Program, Error> {
         self.preparation.finish(owned)
     }
+    /// Retain only logical recording completion, independently of the queue owner.
+    pub fn sealing(&self) -> crate::Sealing {
+        self.preparation.sealing()
+    }
+
     /// Seal a logical queue source; ordered issue selects its physical group.
     pub fn finish_linkable(&self, owned: Recording) -> Result<Program, Error> {
         self.preparation.finish_linkable(owned)

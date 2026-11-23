@@ -24,3 +24,12 @@
   atomic increments; publish their aggregates only after host FP is restored.
 
 - Nonfaulting SDK CPU pointer reads and partial writes admit their bounded operands before taking recorder/device owners. Mapped invalidation retains GPU authority; actual CPU consumers use the same original page-publication engine. Keep the CPU-argument schema aligned with new ABI readers/writers, including views, array elements and shader control/code. Never repair a guarded read by replaying an SDK operation after it has mutated state. Register-only recorder acceleration needs no CPU publication.
+
+- CallCommands, CopyCommands and EndRecording assemble the original recorder's
+  list under that recorder and the handle book, without borrowing GuestDevice.
+  Its sealing capability retains only the original preparation owner: validate
+  the current mapping epoch, pending pipelines and current clock/window before
+  creating a logical ordered source. Preserve child-handle error precedence,
+  exact called-list Arcs, refill callbacks and source order. CPU operands still
+  use the existing pre-admission and nonfaulting copies; sealing grants no new
+  address resolution, metadata mutation, queue issue or completion authority.

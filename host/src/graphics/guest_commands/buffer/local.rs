@@ -43,6 +43,9 @@ pub(in crate::graphics) fn record_local(
     if lifecycle::local(recorder, book, expected, call, name)? {
         return Ok(());
     }
+    if calls::local(recorder, book, call, name)? {
+        return Ok(());
+    }
     let x = call.cpu.x;
     let address = x[0];
     let buffer = recorder.buffer(address)?;

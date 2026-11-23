@@ -13,9 +13,9 @@ pub(in crate::graphics) struct RecorderOwner {
 }
 
 impl RecorderOwner {
-    pub(super) fn new(device: DeviceRef) -> Self {
+    pub(super) fn new(device: DeviceRef, sealing: nvn::Sealing) -> Self {
         Self {
-            state: Mutex::new(Recorder::new(device)),
+            state: Mutex::new(Recorder::new(device, sealing)),
             registered: AtomicBool::new(true),
         }
     }
@@ -40,9 +40,9 @@ pub(crate) struct Recorder {
 }
 
 impl Recorder {
-    pub(super) fn new(device: DeviceRef) -> Self {
+    pub(super) fn new(device: DeviceRef, sealing: nvn::Sealing) -> Self {
         Self {
-            buffer: Some(Buffer::new(device)),
+            buffer: Some(Buffer::new(device, sealing)),
             counts: Counts::default(),
         }
     }

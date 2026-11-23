@@ -25,6 +25,9 @@ pub(crate) const fn owner(name: &str) -> Owner {
         | b"nvnCommandBufferShadingRateImagePalette"
         | b"nvnCommandBufferBarrier"
         | b"nvnCommandBufferBeginRecording"
+        | b"nvnCommandBufferEndRecording"
+        | b"nvnCommandBufferCallCommands"
+        | b"nvnCommandBufferCopyCommands"
         | b"nvnCommandBufferAddControlMemory"
         | b"nvnCommandBufferFinalize"
         | b"nvnCommandBufferIsRecording" => return Owner::Recorder,

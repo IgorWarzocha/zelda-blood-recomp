@@ -49,7 +49,7 @@ mod predicate;
 mod preparation;
 mod publication;
 pub use predicate::{PredicateDraw, PredicateLineage, PredicateOperand};
-pub use preparation::Preparation;
+pub use preparation::{Preparation, Sealing};
 pub use publication::{DataPublication, DormantInputs};
 mod upload_arena;
 pub use map::{MapVacancy, MapWitness};

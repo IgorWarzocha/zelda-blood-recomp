@@ -36,7 +36,23 @@ pub(super) fn invoke(
                 cpu,
                 &owners.recorders,
                 "NVN recorder registry",
-                |book, _, waited| book.recorder(address, waited),
+                |book, cpu, waited| match book.recorder(address, waited) {
+                    Ok(recorder) => Ok(recorder),
+                    Err(error) => {
+                        if matches!(
+                            name,
+                            "nvnCommandBufferCallCommands" | "nvnCommandBufferCopyCommands"
+                        ) {
+                            let call = Call {
+                                cpu,
+                                deferred: None,
+                                can_retry,
+                            };
+                            guest_commands::handles(book, &call)?;
+                        }
+                        Err(error)
+                    }
+                },
             )?;
             guest_commands::retain_recorder(&owners.recorders, address, &recorder);
             recorder

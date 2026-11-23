@@ -14,6 +14,8 @@ use std::sync::{
 mod data;
 mod mappings;
 mod recording;
+mod sealing;
+pub use sealing::Sealing;
 
 /// Cloneable preparation capability. Every clone uses the same arenas and
 /// helper caches. Only `Device` can change mappings or accept GPU work.
@@ -87,8 +89,7 @@ impl Preparation {
     }
 
     pub(crate) fn window_extent(&self) -> Option<[u32; 2]> {
-        let packed = self.0.window_extent.load(Ordering::Acquire);
-        (packed != 0).then_some([packed as u32, (packed >> 32) as u32])
+        self.0.window_extent()
     }
 
     pub fn scene_window_trace_enabled(&self) -> bool {
@@ -98,5 +99,12 @@ impl Preparation {
     pub fn scene_window_trace_candidate(&self, surface: &crate::Surface) -> bool {
         self.window_extent()
             .is_some_and(|extent| crate::program::window_trace::candidate(surface, extent))
+    }
+}
+
+impl Shared {
+    fn window_extent(&self) -> Option<[u32; 2]> {
+        let packed = self.window_extent.load(Ordering::Acquire);
+        (packed != 0).then_some([packed as u32, (packed >> 32) as u32])
     }
 }
