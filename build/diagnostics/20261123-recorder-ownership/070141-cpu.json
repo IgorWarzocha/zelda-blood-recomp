@@ -1,0 +1,662 @@
+{
+  "runs": {
+    "baseline": {
+      "run": "20261123T062812.515185Z-performance",
+      "window": {
+        "begin_ns": 118112582514051,
+        "end_ns": 118132591365515,
+        "seconds": 20.008851464
+      },
+      "host_sha256": "0ac9358a144220d12cfab79d9cea04c77b5097fe9f9cbc910ea5c5bc36ff9df2",
+      "host_snapshot": "matched",
+      "decoder_sha256": "1eef5486333efae96ee7802ed84a271759fe1da520351bb9f4766d80beb045dc",
+      "causal_inactive": true,
+      "export_after_runner": true,
+      "export_returncodes": [
+        0,
+        0
+      ],
+      "bad_ip_lines": 0,
+      "odd_stack_lines": 0,
+      "unmatched": 0,
+      "unmapped_tids": 0,
+      "samples": 7960,
+      "recovery": {
+        "issue": {
+          "samples": 2102,
+          "zero_frames": 0,
+          "two_plus": 2102,
+          "host_samples": 1269,
+          "host_two_plus": 1269,
+          "kernel_samples": 409,
+          "unknown_kernel_leaf": 42
+        },
+        "other": {
+          "samples": 3924,
+          "zero_frames": 2,
+          "two_plus": 3855,
+          "host_samples": 1545,
+          "host_two_plus": 1489,
+          "kernel_samples": 974,
+          "unknown_kernel_leaf": 37
+        },
+        "prepare": {
+          "samples": 1169,
+          "zero_frames": 0,
+          "two_plus": 1169,
+          "host_samples": 740,
+          "host_two_plus": 740,
+          "kernel_samples": 139,
+          "unknown_kernel_leaf": 4
+        },
+        "workers": {
+          "samples": 765,
+          "zero_frames": 0,
+          "two_plus": 765,
+          "host_samples": 435,
+          "host_two_plus": 435,
+          "kernel_samples": 72,
+          "unknown_kernel_leaf": 0
+        }
+      },
+      "scopes": {
+        "issue": {
+          "capture_gap": 476,
+          "harvest": 360,
+          "native_watch": 359,
+          "pagemap_scan": 241,
+          "native_legacy": 337,
+          "native_union": 337,
+          "issue_prepare": 447,
+          "source_seal": 10
+        },
+        "workers": {
+          "old_materialize": 522,
+          "source_seal": 117
+        },
+        "other": {
+          "native_legacy": 23,
+          "native_union": 23,
+          "source_seal": 5,
+          "capture_gap": 8,
+          "harvest": 5,
+          "native_watch": 5,
+          "pagemap_scan": 3
+        },
+        "prepare": {
+          "old_materialize": 15,
+          "harvest": 3,
+          "native_watch": 3
+        }
+      },
+      "sdk_samples": 1811,
+      "procedures": {
+        "nvnBufferInitialize": {
+          "samples": 216,
+          "gpu_dispatch": 140,
+          "cpu_admission": 21,
+          "guest_read": 29,
+          "guest_write": 39,
+          "handle_lookup": 0,
+          "directory_edit": 27,
+          "metadata_read": 0,
+          "host_handoff": 148,
+          "page_publication": 0,
+          "nonfaulting_kernel_copy": 58,
+          "native_sealing": 0
+        },
+        "nvnBufferFinalize": {
+          "samples": 171,
+          "gpu_dispatch": 98,
+          "cpu_admission": 26,
+          "guest_read": 0,
+          "guest_write": 39,
+          "handle_lookup": 0,
+          "directory_edit": 38,
+          "metadata_read": 0,
+          "host_handoff": 94,
+          "page_publication": 0,
+          "nonfaulting_kernel_copy": 28,
+          "native_sealing": 0
+        },
+        "nvnCommandBufferCallCommands": {
+          "samples": 196,
+          "gpu_dispatch": 144,
+          "cpu_admission": 2,
+          "guest_read": 48,
+          "guest_write": 0,
+          "handle_lookup": 104,
+          "directory_edit": 0,
+          "metadata_read": 0,
+          "host_handoff": 107,
+          "page_publication": 0,
+          "nonfaulting_kernel_copy": 36,
+          "native_sealing": 0
+        },
+        "nvnCommandBufferEndRecording": {
+          "samples": 8,
+          "gpu_dispatch": 6,
+          "cpu_admission": 0,
+          "guest_read": 0,
+          "guest_write": 3,
+          "handle_lookup": 0,
+          "directory_edit": 0,
+          "metadata_read": 0,
+          "host_handoff": 4,
+          "page_publication": 0,
+          "nonfaulting_kernel_copy": 1,
+          "native_sealing": 0
+        },
+        "nvnChannelMaskStateSetChannelMask": {
+          "samples": 122,
+          "gpu_dispatch": 0,
+          "cpu_admission": 16,
+          "guest_read": 44,
+          "guest_write": 33,
+          "handle_lookup": 0,
+          "directory_edit": 0,
+          "metadata_read": 0,
+          "host_handoff": 0,
+          "page_publication": 0,
+          "nonfaulting_kernel_copy": 56,
+          "native_sealing": 0
+        }
+      },
+      "issue_scope_membership_disjoint": {
+        "gap": 368,
+        "none": 967,
+        "native": 320,
+        "gap,prepare": 108,
+        "prepare": 322,
+        "prepare,native": 17
+      }
+    },
+    "candidate": {
+      "run": "20261123T055557.919588Z-performance",
+      "window": {
+        "begin_ns": 116178842411756,
+        "end_ns": 116198851519829,
+        "seconds": 20.009108073
+      },
+      "host_sha256": "9cc7970ebecda9a2c75eb69ce2c279ad598280807648f9da184816d38c0e83ef",
+      "host_snapshot": "matched",
+      "decoder_sha256": "1eef5486333efae96ee7802ed84a271759fe1da520351bb9f4766d80beb045dc",
+      "causal_inactive": true,
+      "export_after_runner": true,
+      "export_returncodes": [
+        0,
+        0
+      ],
+      "bad_ip_lines": 0,
+      "odd_stack_lines": 0,
+      "unmatched": 0,
+      "unmapped_tids": 0,
+      "samples": 7561,
+      "recovery": {
+        "issue": {
+          "samples": 1991,
+          "zero_frames": 0,
+          "two_plus": 1987,
+          "host_samples": 1198,
+          "host_two_plus": 1194,
+          "kernel_samples": 382,
+          "unknown_kernel_leaf": 30
+        },
+        "other": {
+          "samples": 3566,
+          "zero_frames": 1,
+          "two_plus": 3501,
+          "host_samples": 1421,
+          "host_two_plus": 1365,
+          "kernel_samples": 865,
+          "unknown_kernel_leaf": 30
+        },
+        "prepare": {
+          "samples": 1094,
+          "zero_frames": 0,
+          "two_plus": 1094,
+          "host_samples": 669,
+          "host_two_plus": 669,
+          "kernel_samples": 131,
+          "unknown_kernel_leaf": 4
+        },
+        "workers": {
+          "samples": 910,
+          "zero_frames": 0,
+          "two_plus": 910,
+          "host_samples": 532,
+          "host_two_plus": 532,
+          "kernel_samples": 94,
+          "unknown_kernel_leaf": 1
+        }
+      },
+      "scopes": {
+        "issue": {
+          "issue_prepare": 425,
+          "tape_prepare": 169,
+          "tape_record": 104,
+          "native_union": 320,
+          "native_legacy": 150,
+          "capture_gap": 427,
+          "harvest": 307,
+          "native_watch": 303,
+          "pagemap_scan": 202,
+          "tape_input": 24,
+          "source_seal": 6
+        },
+        "prepare": {
+          "publication": 15,
+          "harvest": 1,
+          "native_watch": 1,
+          "pagemap_scan": 1,
+          "publication_storage": 1
+        },
+        "workers": {
+          "publication": 697,
+          "source_seal": 103,
+          "publication_update": 18,
+          "publication_storage": 50
+        },
+        "other": {
+          "native_legacy": 22,
+          "native_union": 22,
+          "publication_storage": 1,
+          "capture_gap": 7,
+          "harvest": 5,
+          "native_watch": 5,
+          "source_seal": 2,
+          "pagemap_scan": 1
+        }
+      },
+      "sdk_samples": 1666,
+      "procedures": {
+        "nvnBufferInitialize": {
+          "samples": 206,
+          "gpu_dispatch": 125,
+          "cpu_admission": 17,
+          "guest_read": 31,
+          "guest_write": 38,
+          "handle_lookup": 0,
+          "directory_edit": 22,
+          "metadata_read": 0,
+          "host_handoff": 141,
+          "page_publication": 0,
+          "nonfaulting_kernel_copy": 55,
+          "native_sealing": 0
+        },
+        "nvnBufferFinalize": {
+          "samples": 138,
+          "gpu_dispatch": 84,
+          "cpu_admission": 13,
+          "guest_read": 0,
+          "guest_write": 44,
+          "handle_lookup": 0,
+          "directory_edit": 25,
+          "metadata_read": 0,
+          "host_handoff": 82,
+          "page_publication": 0,
+          "nonfaulting_kernel_copy": 33,
+          "native_sealing": 0
+        },
+        "nvnCommandBufferCallCommands": {
+          "samples": 165,
+          "gpu_dispatch": 126,
+          "cpu_admission": 1,
+          "guest_read": 45,
+          "guest_write": 0,
+          "handle_lookup": 82,
+          "directory_edit": 0,
+          "metadata_read": 0,
+          "host_handoff": 76,
+          "page_publication": 0,
+          "nonfaulting_kernel_copy": 38,
+          "native_sealing": 0
+        },
+        "nvnCommandBufferEndRecording": {
+          "samples": 60,
+          "gpu_dispatch": 59,
+          "cpu_admission": 0,
+          "guest_read": 0,
+          "guest_write": 6,
+          "handle_lookup": 0,
+          "directory_edit": 0,
+          "metadata_read": 0,
+          "host_handoff": 22,
+          "page_publication": 0,
+          "nonfaulting_kernel_copy": 2,
+          "native_sealing": 0
+        },
+        "nvnChannelMaskStateSetChannelMask": {
+          "samples": 119,
+          "gpu_dispatch": 0,
+          "cpu_admission": 11,
+          "guest_read": 33,
+          "guest_write": 49,
+          "handle_lookup": 0,
+          "directory_edit": 0,
+          "metadata_read": 0,
+          "host_handoff": 0,
+          "page_publication": 0,
+          "nonfaulting_kernel_copy": 67,
+          "native_sealing": 0
+        }
+      },
+      "issue_scope_membership_disjoint": {
+        "prepare": 317,
+        "none": 927,
+        "native": 320,
+        "gap": 319,
+        "gap,prepare": 108
+      }
+    },
+    "combined": {
+      "run": "20261123T070141.273962Z-performance",
+      "window": {
+        "begin_ns": 120155228619695,
+        "end_ns": 120175237581631,
+        "seconds": 20.008961936
+      },
+      "host_sha256": "a1833817e1b23770ec5c6d31c99582a4304708a97a7276717b72db871e73f129",
+      "host_snapshot": "matched",
+      "decoder_sha256": "1eef5486333efae96ee7802ed84a271759fe1da520351bb9f4766d80beb045dc",
+      "causal_inactive": true,
+      "export_after_runner": true,
+      "export_returncodes": [
+        0,
+        0
+      ],
+      "bad_ip_lines": 0,
+      "odd_stack_lines": 0,
+      "unmatched": 0,
+      "unmapped_tids": 0,
+      "samples": 7953,
+      "recovery": {
+        "prepare": {
+          "samples": 1120,
+          "zero_frames": 1,
+          "two_plus": 1119,
+          "host_samples": 685,
+          "host_two_plus": 685,
+          "kernel_samples": 161,
+          "unknown_kernel_leaf": 2
+        },
+        "issue": {
+          "samples": 2029,
+          "zero_frames": 0,
+          "two_plus": 2025,
+          "host_samples": 1198,
+          "host_two_plus": 1194,
+          "kernel_samples": 398,
+          "unknown_kernel_leaf": 37
+        },
+        "other": {
+          "samples": 3862,
+          "zero_frames": 4,
+          "two_plus": 3797,
+          "host_samples": 1483,
+          "host_two_plus": 1435,
+          "kernel_samples": 980,
+          "unknown_kernel_leaf": 30
+        },
+        "workers": {
+          "samples": 942,
+          "zero_frames": 0,
+          "two_plus": 942,
+          "host_samples": 530,
+          "host_two_plus": 530,
+          "kernel_samples": 98,
+          "unknown_kernel_leaf": 0
+        }
+      },
+      "scopes": {
+        "issue": {
+          "native_legacy": 151,
+          "native_union": 323,
+          "tape_prepare": 169,
+          "tape_record": 120,
+          "issue_prepare": 420,
+          "capture_gap": 438,
+          "harvest": 327,
+          "native_watch": 324,
+          "pagemap_scan": 217,
+          "tape_input": 22,
+          "source_seal": 9
+        },
+        "prepare": {
+          "publication": 17,
+          "harvest": 2,
+          "native_watch": 2,
+          "publication_storage": 2
+        },
+        "workers": {
+          "publication": 688,
+          "publication_storage": 97,
+          "source_seal": 115
+        },
+        "other": {
+          "native_legacy": 22,
+          "native_union": 22,
+          "source_seal": 3,
+          "capture_gap": 14,
+          "harvest": 9,
+          "native_watch": 9,
+          "pagemap_scan": 7
+        }
+      },
+      "sdk_samples": 1760,
+      "procedures": {
+        "nvnBufferInitialize": {
+          "samples": 224,
+          "gpu_dispatch": 0,
+          "cpu_admission": 24,
+          "guest_read": 23,
+          "guest_write": 63,
+          "handle_lookup": 0,
+          "directory_edit": 24,
+          "metadata_read": 2,
+          "host_handoff": 134,
+          "page_publication": 0,
+          "nonfaulting_kernel_copy": 56,
+          "native_sealing": 0
+        },
+        "nvnBufferFinalize": {
+          "samples": 134,
+          "gpu_dispatch": 0,
+          "cpu_admission": 18,
+          "guest_read": 0,
+          "guest_write": 30,
+          "handle_lookup": 0,
+          "directory_edit": 32,
+          "metadata_read": 0,
+          "host_handoff": 72,
+          "page_publication": 0,
+          "nonfaulting_kernel_copy": 23,
+          "native_sealing": 0
+        },
+        "nvnCommandBufferCallCommands": {
+          "samples": 220,
+          "gpu_dispatch": 0,
+          "cpu_admission": 41,
+          "guest_read": 44,
+          "guest_write": 0,
+          "handle_lookup": 88,
+          "directory_edit": 0,
+          "metadata_read": 0,
+          "host_handoff": 87,
+          "page_publication": 0,
+          "nonfaulting_kernel_copy": 34,
+          "native_sealing": 0
+        },
+        "nvnCommandBufferEndRecording": {
+          "samples": 58,
+          "gpu_dispatch": 0,
+          "cpu_admission": 4,
+          "guest_read": 0,
+          "guest_write": 5,
+          "handle_lookup": 0,
+          "directory_edit": 0,
+          "metadata_read": 0,
+          "host_handoff": 8,
+          "page_publication": 0,
+          "nonfaulting_kernel_copy": 3,
+          "native_sealing": 0
+        },
+        "nvnChannelMaskStateSetChannelMask": {
+          "samples": 141,
+          "gpu_dispatch": 0,
+          "cpu_admission": 15,
+          "guest_read": 34,
+          "guest_write": 42,
+          "handle_lookup": 0,
+          "directory_edit": 0,
+          "metadata_read": 0,
+          "host_handoff": 0,
+          "page_publication": 0,
+          "nonfaulting_kernel_copy": 61,
+          "native_sealing": 0
+        }
+      },
+      "issue_scope_membership_disjoint": {
+        "native": 323,
+        "prepare": 328,
+        "none": 940,
+        "gap": 346,
+        "gap,prepare": 92
+      }
+    }
+  },
+  "interpretation": {
+    "sample_unit": "CPU samples in qualified enable/disable ACK intervals; not calls or wall waiting",
+    "scope_overlap": "Named subowners are inclusive unless explicitly called disjoint",
+    "work_volume": "Equal-duration windows have different guest progress; CPU windows follow separate FPS windows",
+    "runtime_changes": "No further runtime edit made from this analysis"
+  },
+  "combined_other_thread_families": {
+    "audio": {
+      "samples": 402,
+      "direct_guest": 0,
+      "direct_host": 293,
+      "direct_kernel": 77,
+      "direct_libm": 0,
+      "direct_libc": 28,
+      "direct_vdso": 0,
+      "stack_missing": 0
+    },
+    "guest_execution_threads": {
+      "samples": 3003,
+      "direct_guest": 389,
+      "direct_host": 1124,
+      "direct_kernel": 805,
+      "direct_libm": 141,
+      "direct_libc": 340,
+      "direct_vdso": 182,
+      "stack_missing": 3
+    },
+    "guest-page-mate": {
+      "samples": 269,
+      "direct_guest": 0,
+      "direct_host": 13,
+      "direct_kernel": 25,
+      "direct_libm": 0,
+      "direct_libc": 228,
+      "direct_vdso": 0,
+      "stack_missing": 0
+    },
+    "guest-page-visi": {
+      "samples": 109,
+      "direct_guest": 0,
+      "direct_host": 40,
+      "direct_kernel": 50,
+      "direct_libm": 0,
+      "direct_libc": 14,
+      "direct_vdso": 0,
+      "stack_missing": 1
+    },
+    "presentation_window": {
+      "samples": 40,
+      "direct_guest": 0,
+      "direct_host": 7,
+      "direct_kernel": 5,
+      "direct_libm": 0,
+      "direct_libc": 27,
+      "direct_vdso": 0,
+      "stack_missing": 0
+    },
+    "nvn-reclaim": {
+      "samples": 33,
+      "direct_guest": 0,
+      "direct_host": 5,
+      "direct_kernel": 14,
+      "direct_libm": 0,
+      "direct_libc": 10,
+      "direct_vdso": 0,
+      "stack_missing": 0
+    },
+    "guest-page-disp": {
+      "samples": 6,
+      "direct_guest": 0,
+      "direct_host": 1,
+      "direct_kernel": 4,
+      "direct_libm": 0,
+      "direct_libc": 1,
+      "direct_vdso": 0,
+      "stack_missing": 0
+    }
+  },
+  "combined_other_inclusive_owners": {
+    "audio": {
+      "audio_mix": 320,
+      "audio_sample": 254,
+      "memory_read": 66,
+      "futex_cpu": 13,
+      "memory_write": 12,
+      "cpu_guard": 7
+    },
+    "guest_execution_threads": {
+      "guest_callback": 2269,
+      "guest_host_resume": 73,
+      "futex_cpu": 331,
+      "graphics_sdk": 1760,
+      "guest_host_wait": 366,
+      "memory_write": 326,
+      "memory_read": 248,
+      "state_objects": 331,
+      "cpu_guard": 58,
+      "guest_device_dispatch": 109,
+      "command_sdk": 47,
+      "ioctl_cpu": 30,
+      "memory_sdk": 62
+    },
+    "guest-page-mate": {
+      "finish_scopes": 266,
+      "materialise": 268,
+      "ioctl_cpu": 29,
+      "cpu_guard": 4,
+      "memory_write": 2,
+      "futex_cpu": 5
+    },
+    "guest-page-visi": {
+      "cpu_guard": 12,
+      "ioctl_cpu": 45,
+      "fault_begin": 68,
+      "futex_cpu": 5
+    },
+    "presentation_window": {
+      "ioctl_cpu": 2
+    },
+    "nvn-reclaim": {
+      "ioctl_cpu": 6,
+      "futex_cpu": 5
+    },
+    "guest-page-disp": {
+      "cpu_guard": 6,
+      "futex_cpu": 3
+    }
+  },
+  "combined_source": "33e4d32ea9a7bd49ce9e91511c389e9a79dc81aa",
+  "fps_from_original_clock_join": {
+    "baseline": 2.251853924,
+    "candidate": 2.033197573383,
+    "combined": 2.038216295
+  }
+}

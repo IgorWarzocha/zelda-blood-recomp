@@ -65,3 +65,11 @@ the original owners.
 Rust 1.100 rustfmt and whitespace checks passed; touched handwritten source files
 remain below 500 lines. No test, synthetic workload, host build or game was run
 in the implementation worktree. Root owns the combined real-game acceptance.
+
+
+## Combined run outcome
+
+See [070141-cpu.md](070141-cpu.md) and [070141-cpu.json](070141-cpu.json).
+The new routes are exercised, but the matched run gives 2.038216295 FPS and does
+not establish a speedup. The receipt also qualifies newly exercised recorder
+CPU pre-admission and separates inclusive scheduler handoff from wall waiting.
