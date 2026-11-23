@@ -43,23 +43,24 @@ def binary_identity(binary, expected, env):
 
 
 def environment(inherited, delay=0, *,
-                gpu_operation_profile=True, gpu_operation_causal_profile=False,
+                gpu_operation_profile=False, gpu_operation_causal_profile=False,
                 gpu_memory_audit=False):
     if gpu_operation_causal_profile and not gpu_operation_profile:
         raise ValueError("causal GPU operation profiling requires GPU operation profiling")
-    optimize = inherited.get("ZELDA_NATIVE_SPIRV_OPTIMIZE", "1")
-    if optimize not in ("0", "1"):
-        raise ValueError("ZELDA_NATIVE_SPIRV_OPTIMIZE must be 0 or 1")
-    env = {key: value for key, value in inherited.items() if not key.startswith((
-        "ZELDA_FRAME_CAUSAL_", "ZELDA_GPU_AUDIT_", "ZELDA_VIDEO_AUDIT_",
-        "ZELDA_GPU_OPERATION_PROFILE"))}
-    env.update(ZELDA_NATIVE_SPIRV_OPTIMIZE=optimize,
-               ZELDA_GPU_MEMORY_AUDIT="1" if gpu_memory_audit else "0", ZELDA_CPU_STATS="1",
-               ZELDA_GPU_OPERATION_PROFILE="1" if gpu_operation_profile else "0",
-               ZELDA_GPU_OPERATION_PROFILE_CAUSAL="1" if gpu_operation_causal_profile else "0",
-               ZELDA_GPU_OPERATION_PROFILE_AFTER_PRESENT="1",
-               ZELDA_GPU_OPERATION_PROFILE_AFTER_MS=str(int(delay * 1000)),
-               ZELDA_GPU_OPERATION_PROFILE_DURATION_MS="60000")
+    capture_prefixes = ("ZELDA_FRAME_CAUSAL_", "ZELDA_GPU_AUDIT_",
+                        "ZELDA_VIDEO_AUDIT_", "ZELDA_GPU_OPERATION_PROFILE")
+    env = {key: value for key, value in inherited.items()
+           if key != "ZELDA_GPU_MEMORY_AUDIT" and not key.startswith(capture_prefixes)}
+    env["ZELDA_CPU_STATS"] = "1"
+    if gpu_memory_audit:
+        env["ZELDA_GPU_MEMORY_AUDIT"] = "1"
+    if gpu_operation_profile:
+        env.update(ZELDA_GPU_OPERATION_PROFILE="1",
+                   ZELDA_GPU_OPERATION_PROFILE_AFTER_PRESENT="1",
+                   ZELDA_GPU_OPERATION_PROFILE_AFTER_MS=str(int(delay * 1000)),
+                   ZELDA_GPU_OPERATION_PROFILE_DURATION_MS="60000")
+    if gpu_operation_causal_profile:
+        env["ZELDA_GPU_OPERATION_PROFILE_CAUSAL"] = "1"
     return env
 
 

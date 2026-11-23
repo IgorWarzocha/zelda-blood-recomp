@@ -107,8 +107,8 @@ def main():
     parser.add_argument("--gpu-telemetry-after", type=float, default=0,
                         help="delay the 60-second telemetry window after first guest present")
     operation_profile = parser.add_mutually_exclusive_group()
-    operation_profile.add_argument("--no-gpu-operation-profile", action="store_true",
-                                   help="disable per-operation GPU profiling so native generated draws can run; frame causal tracing is unchanged")
+    operation_profile.add_argument("--gpu-operation-profile", action="store_true",
+                                   help="capture legacy per-operation GPU timings; diagnostic, not timing acceptance")
     operation_profile.add_argument("--gpu-operation-causal-profile", action="store_true",
                                    help="capture up to 4096 draw/dispatch intervals while the bounded causal trace is active; diagnostic, not timing acceptance")
     parser.add_argument("--gpu-dpm-compare", action="store_true",
@@ -206,7 +206,7 @@ def main():
     try:
         env = environment(os.environ, args.gpu_telemetry_after,
                           gpu_memory_audit=args.gpu_memory_audit,
-                          gpu_operation_profile=not args.no_gpu_operation_profile,
+                          gpu_operation_profile=args.gpu_operation_profile or args.gpu_operation_causal_profile,
                           gpu_operation_causal_profile=args.gpu_operation_causal_profile)
     except ValueError as error:
         parser.error(str(error))
@@ -266,9 +266,6 @@ def main():
                str(args.game_root / "oot-update/romfs"), str(args.game_root / "fsr411"),
                "--profile", str(profile) if args.profile is not None else "build/profile-rust",
                "--native-code", str(native_code)]
-    for name in ("RESIDENT_TEXTURE_TRANSFER", "BATCH_CHECKPOINTS", "C_TEXTURE_FENCE_POLICY"):
-        env["ZELDA_EXPERIMENT_" + name] = "1"
-    env.pop("ZELDA_EXPERIMENT_UNGATED_CORES", None)
     # Runner deadlines separate archive preparation from the displayed workload.
     # A host wall-clock budget would expire during a legitimate cold compile.
     env.pop("ZELDA_RUN_LIMIT_MS", None)

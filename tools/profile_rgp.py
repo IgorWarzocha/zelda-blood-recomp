@@ -181,7 +181,7 @@ def main():
     command = ["python3", "tools/run-game.py", "performance", display,
                "--profile", str(args.profile.resolve()), "--input-delay", "32", "--input-pulses", "3",
                "--seconds", str(args.seconds), "--preparation-seconds", "900",
-               "--no-gpu-operation-profile", "--frame-causal-manual",
+               "--frame-causal-manual",
                "--frame-causal-whole-seconds", "40", "--frame-causal-whole-on-trigger"]
     if args.build:
         command.append("--build")
