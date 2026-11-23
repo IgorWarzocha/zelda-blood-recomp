@@ -1,7 +1,8 @@
 //! GPU ordinal indirection consumes original resident descriptor cells.
 use super::{
     GraphicsHeapArray, GraphicsHeapBindingArray, GraphicsHeapPlan, HeapDescriptor,
-    NATIVE_HEAP_BASE, OrdinalClass, RetainedDevice, resident::ResidentHeap, stats::Work,
+    NATIVE_HEAP_BASE, OrdinalClass, OrdinalOperand, RetainedDevice, TAPE_ORDINAL_END,
+    ordinal::TAPE_SELECTED, resident::ResidentHeap, stats::Work,
 };
 use crate::Error;
 use ash::vk;
@@ -14,7 +15,7 @@ pub(super) struct Indexed {
     _arrays: Vec<GraphicsHeapArray>,
     _products: Vec<super::GraphicsHeapBindingProduct>,
     roots: Box<[u8]>,
-    classes: Box<[OrdinalClass]>,
+    operands: Box<[OrdinalOperand]>,
     private_bytes: u64,
 }
 impl Indexed {
@@ -84,7 +85,7 @@ impl Indexed {
             _arrays: Vec::with_capacity(groups.len()),
             _products: Vec::new(),
             roots: vec![0; plan.0.bindings.len() * 8].into_boxed_slice(),
-            classes: vec![OrdinalClass::Empty; plan.0.bindings.len()].into_boxed_slice(),
+            operands: vec![OrdinalOperand::default(); plan.0.bindings.len()].into_boxed_slice(),
         };
         for root in snapshot.roots.chunks_exact_mut(8) {
             root.copy_from_slice(&heap.empty_indices.to_ne_bytes());
@@ -97,10 +98,14 @@ impl Indexed {
                 work.shared += 1;
                 let at = (plan.0.bindings[&binding].push - NATIVE_HEAP_BASE) as usize;
                 snapshot.roots[at..at + 8].copy_from_slice(&array.address().to_ne_bytes());
-                snapshot.classes[at / 8] = if heap.shared {
-                    OrdinalClass::complete(array.count())
-                } else {
-                    OrdinalClass::Private
+                snapshot.operands[at / 8] = OrdinalOperand {
+                    class: if heap.shared {
+                        OrdinalClass::complete(array.count())
+                    } else {
+                        OrdinalClass::Private
+                    },
+                    address: array.address(),
+                    values: array.complete_words(),
                 };
                 snapshot._arrays.push(array);
                 continue;
@@ -117,14 +122,18 @@ impl Indexed {
                 .find(|(b, a)| *b == binding && a.count() >= *end && Arc::ptr_eq(a.heap(), &heap))
                 .map(|(_, a)| a.clone());
             let owned = shared.is_some();
+            let mut projected =
+                (heap.shared && owned && rows.len() <= TAPE_SELECTED && *end <= TAPE_ORDINAL_END)
+                    .then(|| Vec::with_capacity(rows.len()));
             let prepared = shared
-                .map(|array| array.prepare(device, rows, work))
+                .map(|array| array.prepare(device, rows, work, &mut projected))
                 .transpose()?
                 .flatten();
             let array = if let Some(array) = prepared {
                 work.shared += 1;
                 array
             } else {
+                projected = None;
                 let array = GraphicsHeapArray::new(device, heap.clone(), *end, false)?
                     .ok_or(Error::Memory)?;
                 if !matches!(array.publish(rows, work)?, super::array::Publication::Ready) {
@@ -136,10 +145,14 @@ impl Indexed {
             };
             let at = (plan.0.bindings[&binding].push - NATIVE_HEAP_BASE) as usize;
             snapshot.roots[at..at + 8].copy_from_slice(&array.address().to_ne_bytes());
-            snapshot.classes[at / 8] = if heap.shared {
-                OrdinalClass::selected(rows.len(), *end, owned)
-            } else {
-                OrdinalClass::Private
+            snapshot.operands[at / 8] = OrdinalOperand {
+                class: if heap.shared {
+                    OrdinalClass::selected(rows.len(), *end, owned)
+                } else {
+                    OrdinalClass::Private
+                },
+                address: array.address(),
+                values: projected.map(Arc::from),
             };
             snapshot._arrays.push(array);
         }
@@ -178,8 +191,7 @@ impl Indexed {
                 super::product::Address {
                     binding,
                     kind: schema.kind,
-                    address: u64::from_ne_bytes(built.roots[at..at + 8].try_into().unwrap()),
-                    class: built.classes[at / 8],
+                    operand: built.operands[at / 8].clone(),
                 }
             })
             .collect();
@@ -202,7 +214,8 @@ impl Indexed {
         };
         let mut used = vec![false; plan.0.bindings.len()];
         let mut roots = vec![0; plan.0.bindings.len() * 8].into_boxed_slice();
-        let mut classes = vec![OrdinalClass::Empty; plan.0.bindings.len()].into_boxed_slice();
+        let mut operands =
+            vec![OrdinalOperand::default(); plan.0.bindings.len()].into_boxed_slice();
         for product in products {
             if !Arc::ptr_eq(heap, &product.0.heap) {
                 return Ok(None);
@@ -218,8 +231,13 @@ impl Indexed {
                 if std::mem::replace(&mut used[at / 8], true) {
                     return Ok(None);
                 }
-                roots[at..at + 8].copy_from_slice(&row.address.to_ne_bytes());
-                classes[at / 8] = row.class;
+                let address = if row.operand.address == 0 {
+                    heap.empty_indices
+                } else {
+                    row.operand.address
+                };
+                roots[at..at + 8].copy_from_slice(&address.to_ne_bytes());
+                operands[at / 8] = row.operand.clone();
             }
         }
         if used.iter().any(|used| !used) {
@@ -231,7 +249,7 @@ impl Indexed {
             _arrays: Vec::new(),
             _products: products.to_vec(),
             roots,
-            classes,
+            operands,
             private_bytes: 0,
         }))
     }
@@ -254,8 +272,8 @@ impl Indexed {
         &self.roots
     }
 
-    pub(super) fn table_classes(&self) -> &[OrdinalClass] {
-        &self.classes
+    pub(super) fn table_operands(&self) -> &[OrdinalOperand] {
+        &self.operands
     }
 
     pub(super) unsafe fn bind_heap(&self, command: vk::CommandBuffer, same_heap: bool) {

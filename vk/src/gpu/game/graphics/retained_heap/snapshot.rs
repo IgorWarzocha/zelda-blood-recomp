@@ -256,8 +256,10 @@ impl GraphicsHeapSnapshot {
         self.indexed.as_ref().map(|indexed| indexed.table_roots())
     }
 
-    pub fn resident_table_classes(&self) -> Option<&[super::OrdinalClass]> {
-        self.indexed.as_ref().map(|indexed| indexed.table_classes())
+    pub fn resident_table_operands(&self) -> Option<&[super::OrdinalOperand]> {
+        self.indexed
+            .as_ref()
+            .map(|indexed| indexed.table_operands())
     }
 
     /// Bind a resident heap once for a generated region. Per-draw roots are

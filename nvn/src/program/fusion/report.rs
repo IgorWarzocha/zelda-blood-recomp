@@ -107,11 +107,14 @@ impl LinkedBatch<'_> {
                 platform::frame_trace::event(
                     "nvn_tape_root_slots",
                     format_args!(
-                        "batch={} slots={} written_bytes={} fallback_actions={}",
+                        "batch={} slots={} written_bytes={} fallback_actions={} ordinal_slots={} ordinal_written_bytes={} ordinal_fallback_tables={}",
                         receipt.value(),
                         tapes[50],
                         tapes[51],
                         tapes[52],
+                        tapes[53],
+                        tapes[54],
+                        tapes[55],
                     ),
                 );
             }

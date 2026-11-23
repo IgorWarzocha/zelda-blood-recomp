@@ -10,7 +10,7 @@ use crate::{
     gpu::{buffer::Buffer, game::buffer_pool::Kind},
 };
 use std::sync::{
-    Arc, Mutex, Weak,
+    Arc, Mutex, OnceLock, Weak,
     atomic::{AtomicU64, Ordering},
 };
 
@@ -36,6 +36,7 @@ struct Array {
     count: u32,
     // Only published ordinals need CPU metadata. No full catalogue copy or scan.
     cells: Mutex<Cells>,
+    complete_words: OnceLock<Arc<[(u32, u32)]>>,
     retained: bool,
     bytes: u64,
     metadata: AtomicU64,
@@ -90,6 +91,7 @@ impl GraphicsHeapArray {
                 address,
                 count,
                 cells: Mutex::new(Cells::default()),
+                complete_words: OnceLock::new(),
                 retained,
                 bytes,
                 metadata: AtomicU64::new(metadata),
@@ -123,6 +125,18 @@ impl GraphicsHeapArray {
         rows: &[(u32, &HeapDescriptor)],
         work: &mut Work,
     ) -> Result<Publication, Error> {
+        self.publish_selected(rows, work, &mut None)
+    }
+
+    pub(super) fn publish_selected(
+        &self,
+        rows: &[(u32, &HeapDescriptor)],
+        work: &mut Work,
+        projected: &mut Option<Vec<(u32, u32)>>,
+    ) -> Result<Publication, Error> {
+        if let Some(words) = projected.as_mut() {
+            words.clear();
+        }
         let mut cells = self.0.cells.lock().unwrap_or_else(|p| p.into_inner());
         let mut missing = Vec::new();
         let mut lent = 0;
@@ -130,8 +144,11 @@ impl GraphicsHeapArray {
             if element >= self.0.count || descriptor.owner != self.0.heap.owner.owner {
                 return Err(Error::Pipeline);
             }
-            match cells.get(element) {
-                Some(cell) if cell.matches(descriptor) => lent += 1,
+            let offset = match cells.get(element) {
+                Some(cell) if cell.matches(descriptor) => {
+                    lent += 1;
+                    cell.offset
+                }
                 Some(_) => {
                     work.conflicts += 1;
                     return Ok(Publication::Conflict);
@@ -140,13 +157,39 @@ impl GraphicsHeapArray {
                     let Some(cell) = self.0.heap.cell(descriptor)? else {
                         return Ok(Publication::Full);
                     };
+                    let offset = cell.offset;
                     missing.push((element, cell));
+                    offset
                 }
+            };
+            if let Some(words) = projected.as_mut() {
+                words.push((element, offset));
             }
         }
         self.commit(&mut cells, missing, work)?;
         work.lent += lent;
         Ok(Publication::Ready)
+    }
+
+    pub(super) fn complete_words(&self) -> Option<Arc<[(u32, u32)]>> {
+        if !self.0.heap.shared || self.count() as usize > super::ordinal::TAPE_COMPLETE {
+            return None;
+        }
+        Some(
+            self.0
+                .complete_words
+                .get_or_init(|| {
+                    let cells = self.0.cells.lock().unwrap_or_else(|p| p.into_inner());
+                    let words: Arc<[(u32, u32)]> = (0..self.count())
+                        .map(|i| (i, cells.get(i).expect("complete ordinal table").offset))
+                        .collect();
+                    let bytes = std::mem::size_of_val(&*words) as u64;
+                    self.0.metadata.fetch_add(bytes, Ordering::Relaxed);
+                    super::stats::array_metadata(bytes, true);
+                    words
+                })
+                .clone(),
+        )
     }
 
     fn commit(

@@ -15,8 +15,7 @@ pub(super) struct Product {
 pub(super) struct Address {
     pub binding: u32,
     pub kind: vk::DescriptorType,
-    pub address: u64,
-    pub class: super::OrdinalClass,
+    pub operand: super::OrdinalOperand,
 }
 impl GraphicsHeapBindingProduct {
     pub fn allocation_bytes(&self) -> u64 {
@@ -27,6 +26,13 @@ impl GraphicsHeapBindingProduct {
             + 2 * std::mem::size_of::<usize>()
             + self.0.arrays.capacity() * std::mem::size_of::<GraphicsHeapArray>()
             + std::mem::size_of_val(self.0.bindings.as_ref())
+            + self
+                .0
+                .bindings
+                .iter()
+                .filter_map(|binding| binding.operand.values.as_ref())
+                .map(|words| std::mem::size_of_val(&**words) + 2 * std::mem::size_of::<usize>())
+                .sum::<usize>()
     }
     pub fn visit_metadata(&self, visit: &mut dyn FnMut(usize, usize, usize) -> bool) {
         if !visit(Arc::as_ptr(&self.0) as usize, self.metadata_bytes(), 0) {
