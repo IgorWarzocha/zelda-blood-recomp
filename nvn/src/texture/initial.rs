@@ -8,6 +8,7 @@ use crate::{
     guest_layout::{Layout, TexDesc},
     program::storage::Slot,
     surface::Image,
+    tiling::{PackedSeed, capture},
 };
 use ash::vk::{self, AccessFlags2 as A, PipelineStageFlags2 as P};
 use std::sync::Arc;
@@ -23,6 +24,7 @@ enum Payload {
     Linear {
         source: Span,
         regions: Vec<vk::BufferImageCopy>,
+        _capture: Option<Arc<capture::Packed>>,
     },
 }
 
@@ -48,6 +50,30 @@ impl Preparation {
         layout: &Layout,
         source: &[u8],
     ) -> Result<Surface, Error> {
+        self.prepare_initial(info, desc, layout, source, None)
+    }
+
+    pub fn prepare_initial_captured_texture(&self, capture: &PackedSeed) -> Result<Surface, Error> {
+        if !Arc::ptr_eq(self.context(), &capture.source.span().buffer.ctx) {
+            return Err(Error::WrongDevice);
+        }
+        self.prepare_initial(
+            capture.info,
+            &capture.desc,
+            &capture.layout,
+            capture.bytes(),
+            Some(&capture.source),
+        )
+    }
+
+    fn prepare_initial(
+        &self,
+        info: TextureInfo,
+        desc: &TexDesc,
+        layout: &Layout,
+        source: &[u8],
+        capture: Option<&Arc<capture::Packed>>,
+    ) -> Result<Surface, Error> {
         let ctx = self.context();
         let packed = Packed::new(info, desc, layout, source)?;
         let surface = Image::allocate(ctx, info)?;
@@ -60,6 +86,17 @@ impl Preparation {
                 } else {
                     "encoded-transfer"
                 },
+            )
+        } else if let Some(capture) = capture
+            && let Some(regions) = packed.linear_copies(&surface, capture.span())?
+        {
+            (
+                Payload::Linear {
+                    source: capture.span().clone(),
+                    regions,
+                    _capture: Some(capture.clone()),
+                },
+                "captured-linear",
             )
         } else {
             (Payload::linear(&surface, &packed)?, "image-transfer")
@@ -97,6 +134,7 @@ impl Payload {
         Ok(Self::Linear {
             source: packed.staged(&image.0.ctx)?,
             regions,
+            _capture: None,
         })
     }
 
@@ -108,7 +146,9 @@ impl Payload {
                 decode.record(surface, cmd);
                 decode.release_seed_blocks(surface, cmd);
             }
-            Self::Linear { source, regions } => unsafe {
+            Self::Linear {
+                source, regions, ..
+            } => unsafe {
                 image.ctx.vk.cmd_copy_buffer_to_image(
                     cmd,
                     source.buffer.handle,

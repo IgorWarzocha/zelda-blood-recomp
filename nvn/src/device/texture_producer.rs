@@ -346,7 +346,11 @@ impl Preparation {
         if !Arc::ptr_eq(self.context(), &seed.source.span().buffer.ctx) {
             return Err(Error::WrongDevice);
         }
-        self.submit_tiled_seed(&seed.geometry, Input::Captured(&seed.source))
+        let Some(geometry) = &seed.geometry else {
+            decline("graphics-linear");
+            return Ok(None);
+        };
+        self.submit_tiled_seed(geometry, Input::Captured(&seed.source))
     }
 
     /// Only complete, private images may use this lane. A decline has not

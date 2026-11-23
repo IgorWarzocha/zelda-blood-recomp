@@ -65,17 +65,21 @@ impl CpuSeed {
                 match device.create_captured_texture_seed(seed).map_err(fault)? {
                     Some(surface) => surface,
                     None => device
-                        .prepare_initial_packed_texture(
-                            seed.info(),
-                            &owner.desc,
-                            &owner.layout,
-                            seed.bytes(),
-                        )
+                        .prepare_initial_captured_texture(seed)
                         .map_err(fault)?,
                 }
             }
         };
         owner.install_surface(&surface, false)?;
+        platform::frame_trace::event(
+            "nvn_image_seed_realized",
+            format_args!(
+                "seed={:p} image={:x} bytes={}",
+                Arc::as_ptr(self),
+                surface.identity(),
+                packed.bytes().len(),
+            ),
+        );
         *state = SeedState::Image(surface.clone());
         drop(state);
         self.publish(owner, &surface)?;
@@ -198,15 +202,18 @@ impl TextureBinding {
             }
             (Packed::Ram(bytes), "ram")
         };
-        platform::frame_trace::event(
-            "nvn_image_seed_capture",
-            format_args!("route={route} bytes={size} buffer={buffer}"),
-        );
         let seed = Arc::new(CpuSeed {
             key,
             stamp,
             state: Mutex::new(SeedState::Packed(packed)),
         });
+        platform::frame_trace::event(
+            "nvn_image_seed_capture",
+            format_args!(
+                "seed={:p} route={route} bytes={size} buffer={buffer}",
+                Arc::as_ptr(&seed)
+            ),
+        );
         if let Some(key) = key
             && seed.stamp.is_some()
         {

@@ -129,6 +129,8 @@ pub(super) fn event(kind: &str) -> bool {
                 | "nvn_texture_lane_decline"
                 | "nvn_texture_initial_prepared"
                 | "nvn_texture_initial_consumer"
+                | "nvn_image_seed_capture"
+                | "nvn_image_seed_realized"
                 | "nvn_alias_image_replica"
         );
     }
@@ -232,6 +234,7 @@ pub(super) fn event(kind: &str) -> bool {
             | "nvn_prefix_block"
             | "nvn_prefix_edge"
             | "nvn_image_seed_capture"
+            | "nvn_image_seed_realized"
             | "nvn_source_analysis_flight"
             | "nvn_predicate_consumer"
             | "nvn_predicate_device"

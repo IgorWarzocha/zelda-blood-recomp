@@ -1,37 +1,48 @@
 //! Packed CPU snapshots usable directly by the texture producer. A
 //! catalogue may retain unused snapshots much longer than a queue job.
+mod extent;
+
 use super::seed::Geometry;
 use crate::{
     Error, Preparation, TextureInfo,
     allocation::{Buffer, Span},
     context::Context,
-    guest_layout::{Layout, TexDesc},
+    guest_layout::{self, Conversion, Layout, TexDesc},
 };
 use std::{
     mem::MaybeUninit,
+    ops::Range,
     ptr::NonNull,
     sync::{
-        Arc, Mutex,
+        Arc, Mutex, Weak,
         atomic::{AtomicU64, Ordering},
     },
 };
 
-const BYTES: u64 = 256 << 20;
-const PAGES: usize = 256;
-const PAGE: u64 = 4 << 20;
-const MIN_SLOT: u64 = 256;
+// System memory, not BAR/VRAM. Captures replace existing RAM snapshots;
+// catalogue retention, producer jobs and idle pages share this ceiling.
+const BYTES: u64 = 1 << 30;
+const PAGES: usize = 768;
+const IDLE_BYTES: u64 = 32 << 20;
+const MAX_LINEAR: u64 = 128 << 20;
 
 /// A private upload slot reserved before the ordered CPU source observation.
 /// No command or visible bytes exist until the exact capture succeeds.
 pub struct PackedSeedReservation {
-    geometry: Geometry,
+    info: TextureInfo,
+    desc: TexDesc,
+    layout: Layout,
+    geometry: Option<Geometry>,
     slot: Slot,
 }
 
 /// Immutable packed bytes and their original compatible device geometry.
 /// No guest byte authority follows from this retained upload.
 pub struct PackedSeed {
-    pub(crate) geometry: Geometry,
+    pub(crate) info: TextureInfo,
+    pub(crate) desc: TexDesc,
+    pub(crate) layout: Layout,
+    pub(crate) geometry: Option<Geometry>,
     pub(crate) source: Arc<Packed>,
 }
 
@@ -41,6 +52,9 @@ impl PackedSeedReservation {
         fill: impl for<'a> FnOnce(&'a mut [MaybeUninit<u8>]) -> Option<&'a [u8]>,
     ) -> Option<PackedSeed> {
         Some(PackedSeed {
+            info: self.info,
+            desc: self.desc,
+            layout: self.layout,
             geometry: self.geometry,
             source: self.slot.capture(fill)?,
         })
@@ -50,10 +64,6 @@ impl PackedSeedReservation {
 impl PackedSeed {
     pub fn bytes(&self) -> &[u8] {
         self.source.bytes()
-    }
-
-    pub fn info(&self) -> TextureInfo {
-        self.geometry.info
     }
 }
 
@@ -68,16 +78,25 @@ impl Preparation {
         bytes: usize,
     ) -> Option<PackedSeedReservation> {
         let ctx = self.context();
-        let geometry = Geometry::admit(
-            info,
-            desc,
-            geom,
-            bytes,
-            ctx.caps.core.texture_compression_astc_ldr != 0,
-        )
-        .ok()?
-        .ok()?;
+        let native_astc = ctx.caps.core.texture_compression_astc_ldr != 0;
+        let geometry = Geometry::admit(info, desc, geom, bytes, native_astc)
+            .ok()?
+            .ok();
+        if geometry.is_none() {
+            let format = guest_layout::format_info(desc.format).ok()?;
+            if !desc.is_linear()
+                || geom.size > MAX_LINEAR
+                || format.expand_rgb
+                || format.conversion != Conversion::None
+                || (!native_astc && crate::astc::Format::of(info.format).is_some())
+            {
+                return None;
+            }
+        }
         Some(PackedSeedReservation {
+            info,
+            desc: *desc,
+            layout: *geom,
             geometry,
             slot: self.0.seeds.packed.reserve(ctx, bytes)?,
         })
@@ -85,7 +104,7 @@ impl Preparation {
 }
 
 #[derive(Default)]
-pub(crate) struct Bank(Mutex<State>);
+pub(crate) struct Bank(Arc<Mutex<State>>);
 
 #[derive(Default)]
 struct State {
@@ -100,9 +119,8 @@ struct State {
 struct Page {
     buffer: Arc<Buffer>,
     ptr: NonNull<u8>,
-    size_class: u64,
-    count: u32,
-    live: AtomicU64,
+    free: Mutex<extent::Free>,
+    used: AtomicU64,
 }
 
 // A Slot exclusively owns its byte range from reservation until its final
@@ -111,21 +129,29 @@ unsafe impl Send for Page {}
 unsafe impl Sync for Page {}
 
 struct Slot {
-    page: Arc<Page>,
-    index: u32,
+    page: Option<Arc<Page>>,
+    bank: Weak<Mutex<State>>,
+    range: Range<u64>,
     bytes: usize,
+    captured: bool,
 }
 
 pub(crate) struct Packed {
-    slot: Slot,
     span: Span,
+    slot: Slot,
 }
 
 impl Bank {
     fn reserve(&self, ctx: &Arc<Context>, bytes: usize) -> Option<Slot> {
-        let size_class = (bytes as u64).checked_next_power_of_two()?.max(MIN_SLOT);
-        let count = (PAGE / size_class).clamp(1, 64) as u32;
-        let capacity = size_class * u64::from(count);
+        let aligned = (bytes as u64).checked_next_multiple_of(extent::ALIGNMENT)?;
+        if aligned == 0 {
+            return None;
+        }
+        let capacity = match aligned {
+            0..=65536 => 1 << 20,
+            65537..=2097152 => 4 << 20,
+            _ => aligned.checked_next_multiple_of(4096)?,
+        };
         loop {
             let retired = {
                 let mut state = self.0.lock().unwrap();
@@ -133,8 +159,8 @@ impl Bank {
                     return None;
                 }
                 for page in &state.pages {
-                    if page.size_class == size_class
-                        && let Some(slot) = page.take(bytes)
+                    if page.buffer.size >= aligned
+                        && let Some(slot) = page.take(&self.0, bytes, aligned)
                     {
                         return Some(slot);
                     }
@@ -150,9 +176,14 @@ impl Bank {
                     state.pressure += 1;
                     if state.pressure.is_power_of_two() {
                         eprintln!(
-                            "nvn: mapped packed capture declines={} reserved_bytes={} pages={} request={bytes}",
+                            "nvn: mapped packed capture declines={} reserved_bytes={} occupied_bytes={} pages={} request={bytes}",
                             state.pressure,
                             state.reserved,
+                            state
+                                .pages
+                                .iter()
+                                .map(|p| p.used.load(Ordering::Relaxed))
+                                .sum::<u64>(),
                             state.pages.len(),
                         );
                     }
@@ -169,13 +200,13 @@ impl Bank {
         }
         // Allocation is outside both the pool and the address-space loan.
         // A page being created or returned still consumes physical capacity.
-        let result = Page::allocate(ctx, size_class, count, capacity);
+        let result = Page::allocate(ctx, capacity);
         let mut state = self.0.lock().unwrap();
         state.transitioning -= 1;
         match result {
             Ok(page) => {
                 let slot = page
-                    .take(bytes)
+                    .take(&self.0, bytes, aligned)
                     .expect("new packed capture page has a slot");
                 state.pages.push(page);
                 Some(slot)
@@ -199,51 +230,49 @@ impl Bank {
 }
 
 impl Page {
-    fn allocate(
-        ctx: &Arc<Context>,
-        size_class: u64,
-        count: u32,
-        capacity: u64,
-    ) -> Result<Arc<Self>, Error> {
+    fn allocate(ctx: &Arc<Context>, capacity: u64) -> Result<Arc<Self>, Error> {
         let buffer = Buffer::packed_capture(ctx, capacity)?;
         let ptr = buffer.memory.mapped()?;
         Ok(Arc::new(Self {
             buffer,
             ptr,
-            size_class,
-            count,
-            live: AtomicU64::new(0),
+            free: Mutex::new(extent::Free::new(capacity)),
+            used: AtomicU64::new(0),
         }))
     }
 
-    // Only the bank owner sets bits; consumers independently return slots.
-    fn take(self: &Arc<Self>, bytes: usize) -> Option<Slot> {
-        let index = self.live.load(Ordering::Acquire).trailing_ones();
-        if index >= self.count {
+    fn take(
+        self: &Arc<Self>,
+        bank: &Arc<Mutex<State>>,
+        bytes: usize,
+        aligned: u64,
+    ) -> Option<Slot> {
+        if self.buffer.size - self.used.load(Ordering::Relaxed) < aligned {
             return None;
         }
-        self.live.fetch_or(1 << index, Ordering::AcqRel);
+        let mut free = self.free.lock().unwrap();
+        let range = free.take(aligned)?;
+        self.used.fetch_add(aligned, Ordering::Relaxed);
         Some(Slot {
-            page: self.clone(),
-            index,
+            page: Some(self.clone()),
+            bank: Arc::downgrade(bank),
+            range,
             bytes,
+            captured: false,
         })
     }
 }
 
 impl Slot {
-    fn offset(&self) -> u64 {
-        self.page.size_class * u64::from(self.index)
-    }
-
     fn capture(
-        self,
+        mut self,
         fill: impl for<'b> FnOnce(&'b mut [MaybeUninit<u8>]) -> Option<&'b [u8]>,
     ) -> Option<Arc<Packed>> {
         let len = self.bytes;
         let padded = len.next_multiple_of(4);
-        let offset = self.offset();
-        let ptr = unsafe { self.page.ptr.as_ptr().add(offset as usize) };
+        let offset = self.range.start;
+        let page = self.page.as_ref().unwrap();
+        let ptr = unsafe { page.ptr.as_ptr().add(offset as usize) };
         let out = unsafe { std::slice::from_raw_parts_mut(ptr.cast::<MaybeUninit<u8>>(), padded) };
         let (bytes, tail) = out.split_at_mut(len);
         let filled = fill(bytes)?;
@@ -252,25 +281,68 @@ impl Slot {
         }
         tail.write_copy_of_slice(&[0; 3][..tail.len()]);
         let span = Span {
-            buffer: self.page.buffer.clone(),
+            buffer: page.buffer.clone(),
             offset,
             len: padded as u64,
         };
+        self.captured = true;
         Some(Arc::new(Packed { slot: self, span }))
     }
 }
 
 impl Drop for Slot {
     fn drop(&mut self) {
-        self.page
-            .live
-            .fetch_and(!(1 << self.index), Ordering::Release);
+        let page = self.page.take().unwrap();
+        let empty = {
+            let mut free = page.free.lock().unwrap();
+            free.give(self.range.clone());
+            let bytes = self.range.end - self.range.start;
+            page.used.fetch_sub(bytes, Ordering::Relaxed) == bytes
+        };
+        if self.captured
+            && empty
+            && let Some(bank) = self.bank.upgrade()
+        {
+            release_idle(&bank, page);
+        }
     }
+}
+
+fn release_idle(bank: &Mutex<State>, page: Arc<Page>) {
+    let retired = {
+        let Ok(mut state) = bank.try_lock() else {
+            return;
+        };
+        if Arc::strong_count(&page) != 2 {
+            return;
+        }
+        let Some(index) = state.pages.iter().position(|p| Arc::ptr_eq(p, &page)) else {
+            return;
+        };
+        let idle = state
+            .pages
+            .iter()
+            .filter(|p| Arc::strong_count(p) == 1)
+            .map(|p| p.buffer.size)
+            .sum::<u64>();
+        if idle + page.buffer.size <= IDLE_BYTES {
+            return;
+        }
+        state.transitioning += 1;
+        state.pages.swap_remove(index)
+    };
+    let bytes = retired.buffer.size;
+    drop(page);
+    drop(retired);
+    let mut state = bank.lock().unwrap();
+    state.reserved -= bytes;
+    state.transitioning -= 1;
 }
 
 impl Packed {
     pub fn bytes(&self) -> &[u8] {
-        let ptr = unsafe { self.slot.page.ptr.as_ptr().add(self.span.offset as usize) };
+        let page = self.slot.page.as_ref().unwrap();
+        let ptr = unsafe { page.ptr.as_ptr().add(self.span.offset as usize) };
         // capture initialized the entire logical span before publication.
         unsafe { std::slice::from_raw_parts(ptr, self.slot.bytes) }
     }

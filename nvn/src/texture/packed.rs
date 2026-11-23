@@ -129,6 +129,49 @@ impl<'a> Packed<'a> {
         &self.parts
     }
 
+    pub(super) fn linear_copies(
+        &self,
+        image: &Surface,
+        source: &Span,
+    ) -> Result<Option<Vec<vk::BufferImageCopy>>, Error> {
+        if !self.desc.is_linear() || !matches!(self.conversion, Convert::None) {
+            return Ok(None);
+        }
+        let stride = guest_layout::linear_stride(self.desc)
+            .map_err(|_| Error::Invalid("packed texture pitch"))?;
+        let mut copies = Vec::with_capacity(self.parts.len());
+        for part in &self.parts {
+            let g = &part.geometry;
+            let block = g.block.bytes;
+            let start = source.offset + g.base;
+            let end = g
+                .base
+                .checked_add(u64::from(g.rows - 1) * u64::from(stride))
+                .and_then(|n| n.checked_add(g.row_bytes.into()));
+            if g.slices != 1
+                || stride < g.row_bytes
+                || !stride.is_multiple_of(block)
+                || !start.is_multiple_of(u64::from(block))
+                || !start.is_multiple_of(4)
+                || end.is_none_or(|end| end > self.source.len() as u64)
+            {
+                return Ok(None);
+            }
+            let mut copy = part.region.prepare(image)?.copy.buffer_offset(start);
+            if stride != g.row_bytes {
+                let Some(pitch) = (stride / block).checked_mul(g.block.width) else {
+                    return Ok(None);
+                };
+                if stride > i32::MAX as u32 {
+                    return Ok(None);
+                }
+                copy.buffer_row_length = pitch;
+            }
+            copies.push(copy);
+        }
+        Ok(Some(copies))
+    }
+
     pub(crate) fn staged(&self, ctx: &Arc<Context>) -> Result<Span, Error> {
         let mut buffer = Buffer::new(ctx, self.staged_bytes, true)?;
         if !Buffer::fill_new(&mut buffer, |out| {

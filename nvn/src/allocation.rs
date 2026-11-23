@@ -149,10 +149,22 @@ impl Buffer {
         if placement == Placement::Predicate {
             usage |= vk::BufferUsageFlags::CONDITIONAL_RENDERING_EXT;
         }
-        let info = vk::BufferCreateInfo::default()
+        let mut info = vk::BufferCreateInfo::default()
             .size(size)
             .usage(usage)
             .sharing_mode(vk::SharingMode::EXCLUSIVE);
+        let families;
+        if placement == Placement::PackedCapture
+            && let Some(producer) = ctx.renderer.texture_compute_family()
+            && producer != ctx.family
+        {
+            // Disjoint immutable CPU snapshots can be read independently
+            // by either queue. Destination images remain exclusive.
+            families = [ctx.family, producer];
+            info = info
+                .sharing_mode(vk::SharingMode::CONCURRENT)
+                .queue_family_indices(&families);
+        }
         let handle = unsafe { ctx.vk.create_buffer(&info, None) }?;
         let site = std::panic::Location::caller();
         let allocate = || {
