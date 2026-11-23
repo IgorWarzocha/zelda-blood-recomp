@@ -4,7 +4,7 @@ use crate::bits::{bits, sext};
 use cpu::{Cpu, lane_get, lane_set};
 
 #[derive(Clone, Copy)]
-pub(super) enum Kind {
+pub(crate) enum Kind {
     ScalarDup,
     Dup,
     DupGeneral,
@@ -17,7 +17,7 @@ pub(super) enum Kind {
     Table,
 }
 
-pub(super) fn decode(w: u32) -> Option<Kind> {
+pub(crate) fn decode(w: u32) -> Option<Kind> {
     use Kind::*;
     let q = bits(w, 30, 1);
     let op = bits(w, 29, 1);

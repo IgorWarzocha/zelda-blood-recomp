@@ -18,6 +18,10 @@ pub struct RegionCoverage {
     pub atomic_cas: usize,
     pub tls_reads: usize,
     pub tls_writes: usize,
+    pub fp_scalar_alu: usize,
+    pub fp_vector_alu: usize,
+    pub fixed_vector_shuffles: usize,
+    pub general_cpu_callouts: usize,
 }
 
 impl RegionCoverage {
@@ -36,6 +40,10 @@ impl RegionCoverage {
         self.atomic_cas += other.atomic_cas;
         self.tls_reads += other.tls_reads;
         self.tls_writes += other.tls_writes;
+        self.fp_scalar_alu += other.fp_scalar_alu;
+        self.fp_vector_alu += other.fp_vector_alu;
+        self.fixed_vector_shuffles += other.fixed_vector_shuffles;
+        self.general_cpu_callouts += other.general_cpu_callouts;
     }
 }
 
@@ -54,6 +62,10 @@ pub(super) fn inventory(insns: &BTreeMap<u64, Insn>) -> RegionCoverage {
                     counts.tls_reads += 1;
                 }
                 Stmt::SetSysReg(SysReg::TpidrEl0, _) => counts.tls_writes += 1,
+                Stmt::Fp(plan) if plan.lanes == 1 => counts.fp_scalar_alu += 1,
+                Stmt::Fp(_) => counts.fp_vector_alu += 1,
+                Stmt::VectorShuffle { .. } => counts.fixed_vector_shuffles += 1,
+                Stmt::CpuOp(_) => counts.general_cpu_callouts += 1,
                 Stmt::Call(_) => counts.direct_calls += 1,
                 Stmt::CallIndirect(_) => counts.indirect_calls += 1,
                 Stmt::Svc(_) => counts.svc_sites += 1,

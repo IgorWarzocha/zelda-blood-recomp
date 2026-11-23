@@ -325,7 +325,7 @@ impl Emitter<'_, '_> {
     pub(super) fn iconst(&mut self, v: u64) -> Value {
         self.b.ins().iconst(types::I64, v as i64)
     }
-    fn load_cpu(&mut self, off: usize) -> Value {
+    pub(super) fn load_cpu(&mut self, off: usize) -> Value {
         self.registers.read(self.b, off)
     }
     pub(super) fn store_cpu(&mut self, off: usize, v: Value) {

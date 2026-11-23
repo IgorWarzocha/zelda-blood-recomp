@@ -4,7 +4,7 @@ use crate::bits::bits;
 use cpu::{self, Cond, Cpu, Fop};
 
 #[derive(Clone, Copy)]
-pub(super) enum Kind {
+pub(crate) enum Kind {
     Fma,
     Binary(Fop),
     Compare,
@@ -23,7 +23,7 @@ pub(super) enum Kind {
     MoveToVector,
 }
 
-pub(super) fn decode(word: u32) -> Option<Kind> {
+pub(crate) fn decode(word: u32) -> Option<Kind> {
     use Kind::*;
     let sf = bits(word, 31, 1);
     let ty = bits(word, 22, 2);

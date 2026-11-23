@@ -5,6 +5,7 @@ mod bits;
 mod branch;
 mod common;
 pub(super) mod extended;
+pub(super) mod fp;
 mod imm;
 pub mod ir;
 mod memory;
@@ -14,6 +15,7 @@ pub(super) mod pointer_auth;
 mod register;
 mod transfers;
 mod vector;
+pub(super) mod vector_copy;
 
 pub fn lift(pc: u64, w: u32) -> Option<ir::Insn> {
     let stmts = match (w >> 25) & 0xf {

@@ -25,7 +25,7 @@ fn frint_f<F: Fp>(cpu: &Cpu, value: F, mut rm: i32) -> F {
     }
     let rounded = rnd(value, rm);
     if rounded.is_nan() {
-        nan1(cpu, value)
+        nan1(cpu.fpcr, value)
     } else {
         rounded
     }

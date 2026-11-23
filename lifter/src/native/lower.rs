@@ -153,6 +153,24 @@ impl Lowering<'_> {
                     e.registers.reload(e.b, e.cpu);
                     e.cmp_narrow = None;
                 }
+                Stmt::Fp(plan) => {
+                    let [lo, hi] = e.fp_arithmetic(plan, runtime.unwrap().fp_value);
+                    temps[0] = Some(lo);
+                    temps[1] = Some(hi);
+                }
+                Stmt::VectorShuffle {
+                    sources,
+                    mask,
+                    wide,
+                } => {
+                    let [a, b] = sources.map(|reg| e.vector_i64(reg, *wide));
+                    let flags = e.b.func.dfg.immediates.push(mask.as_slice().into());
+                    let v = e.b.ins().shuffle(a, b, flags);
+                    temps[0] = Some(e.b.ins().extractlane(v, 0));
+                    if *wide {
+                        temps[1] = Some(e.b.ins().extractlane(v, 1));
+                    }
+                }
                 Stmt::Service { kind, args, result } => {
                     let r = runtime.unwrap();
                     let f = match kind {

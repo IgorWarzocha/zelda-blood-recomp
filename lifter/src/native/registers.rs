@@ -100,6 +100,23 @@ pub(super) fn used_by<'a>(insns: impl IntoIterator<Item = &'a Insn>) -> BTreeSet
                 }
                 Stmt::Service { args, .. } => args.iter().for_each(|e| reads(e, &mut used)),
                 Stmt::ZeroPair(addr) => reads(addr, &mut used),
+                Stmt::Fp(plan) => {
+                    used.insert(tls_offset(SysReg::Fpcr));
+                    for lane in plan.operands.iter().flatten().flatten() {
+                        used.insert(vector_offset(
+                            lane.reg,
+                            lane.index >= if plan.wide { 1 } else { 2 },
+                        ));
+                    }
+                }
+                Stmt::VectorShuffle { sources, wide, .. } => {
+                    for reg in sources {
+                        used.insert(vector_offset(*reg, false));
+                        if *wide {
+                            used.insert(vector_offset(*reg, true));
+                        }
+                    }
+                }
                 _ => {}
             }
         }

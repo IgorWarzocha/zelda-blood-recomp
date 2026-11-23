@@ -2,14 +2,16 @@
 //! or runtime callback occurs inside a callout.
 mod crypto;
 mod exclusive;
-mod float;
-mod vector_copy;
-mod vector_fp;
+pub(crate) mod float;
+mod fp_value;
+pub(crate) mod vector_copy;
+pub(crate) mod vector_fp;
 mod vector_fp_misc;
 mod vector_int;
 mod vector_int_misc;
 mod vector_memory;
 mod vector_shift;
+pub use fp_value::fp_value;
 
 #[repr(u32)]
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]

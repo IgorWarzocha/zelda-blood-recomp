@@ -8,6 +8,7 @@ mod control;
 mod coverage;
 mod discover;
 mod emit;
+mod fp_emit;
 mod immediates;
 mod imports;
 mod indirect_thunk;
@@ -97,6 +98,9 @@ impl NativeCompiler {
             cranelift_native::builder_with_options(host_native).map_err(|e| e.to_string())?;
         if !host_native {
             isa.enable("x86-64-v3").map_err(|e| e.to_string())?;
+            // The preset enables AVX2/FMA but leaves the independent AVX
+            // switch unset. CLIF's fused lowering needs actual AVX enabled.
+            isa.enable("has_avx").map_err(|e| e.to_string())?;
         }
         let isa = isa
             .finish(settings::Flags::new(flags))

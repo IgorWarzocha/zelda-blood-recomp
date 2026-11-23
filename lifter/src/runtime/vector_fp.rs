@@ -3,7 +3,7 @@ use crate::bits::bits;
 use cpu::{Cpu, Fop, Vf32, Vf64, lane_get, lane_set};
 
 #[derive(Clone, Copy)]
-pub(super) enum Shape {
+pub(crate) enum Shape {
     Binary(Fop),
     Compare(i32),
     Pair(Fop),
@@ -12,13 +12,13 @@ pub(super) enum Shape {
 }
 
 #[derive(Clone, Copy)]
-pub(super) struct Plan {
-    size: u32,
-    lanes: u32,
-    shape: Shape,
+pub(crate) struct Plan {
+    pub size: u32,
+    pub lanes: u32,
+    pub shape: Shape,
 }
 
-pub(super) fn decode(w: u32) -> Option<Plan> {
+pub(crate) fn decode(w: u32) -> Option<Plan> {
     let scalar = super::simd_scalar(w)?;
     let q = bits(w, 30, 1);
     let size = 2 + bits(w, 22, 1);

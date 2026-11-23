@@ -67,19 +67,19 @@ pub(crate) fn fz<F: Fp>(cpu: &Cpu, value: F) -> F {
     }
 }
 
-pub(crate) fn nan1<F: Fp>(cpu: &Cpu, value: F) -> F {
+pub(crate) fn nan1<F: Fp>(fpcr: u64, value: F) -> F {
     let bits = value.bits();
-    if cpu.fpcr & FPCR_DN == 0 && is_nan_bits::<F>(bits) {
+    if fpcr & FPCR_DN == 0 && is_nan_bits::<F>(bits) {
         F::pack(bits | quiet_bit::<F>())
     } else {
         F::pack(default_nan::<F>())
     }
 }
 
-pub(crate) fn nan2<F: Fp>(cpu: &Cpu, a: F, b: F) -> F {
+pub(crate) fn nan2<F: Fp>(fpcr: u64, a: F, b: F) -> F {
     let x = a.bits();
     let y = b.bits();
-    if cpu.fpcr & FPCR_DN == 0 {
+    if fpcr & FPCR_DN == 0 {
         if is_snan::<F>(x) {
             return F::pack(x | quiet_bit::<F>());
         }
@@ -96,11 +96,11 @@ pub(crate) fn nan2<F: Fp>(cpu: &Cpu, a: F, b: F) -> F {
     F::pack(default_nan::<F>())
 }
 
-pub(crate) fn nan3<F: Fp>(cpu: &Cpu, a: F, b: F, d: F) -> F {
+pub(crate) fn nan3<F: Fp>(fpcr: u64, a: F, b: F, d: F) -> F {
     let x = a.bits();
     let y = b.bits();
     let z = d.bits();
-    if cpu.fpcr & FPCR_DN == 0 {
+    if fpcr & FPCR_DN == 0 {
         if is_snan::<F>(x) {
             return F::pack(x | quiet_bit::<F>());
         }

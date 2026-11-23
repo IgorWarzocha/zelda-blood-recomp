@@ -10,6 +10,7 @@ pub(super) struct Special {
 
 pub(super) struct Runtime {
     pub cpu_op: FuncRef,
+    pub fp_value: FuncRef,
     pub udf: FuncRef,
     pub brk: FuncRef,
     pub ticks: FuncRef,
@@ -62,6 +63,13 @@ impl Runtime {
     pub fn declare(m: &mut ObjectModule, f: &mut Function) -> Result<Self, String> {
         Ok(Self {
             cpu_op: import(m, f, "cg_guest_cpu_op", &[I64, I32, I32], &[])?,
+            fp_value: import(
+                m,
+                f,
+                "cg_guest_fp_value",
+                &[I64, I32, I128, I128, I128],
+                &[I128],
+            )?,
             udf: import(m, f, "rt_udf", &[I64, I64], &[])?,
             brk: import(m, f, "rt_brk", &[I64, I32, I64], &[])?,
             ticks: import(m, f, "rt_ticks", &[], &[I64])?,

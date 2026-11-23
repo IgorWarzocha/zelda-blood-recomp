@@ -102,6 +102,12 @@ pub enum Stmt {
     ClearExclusive,
     Svc(u16),
     CpuOp(crate::runtime::Operation),
+    Fp(Box<super::fp::Arithmetic>),
+    VectorShuffle {
+        sources: [u8; 2],
+        mask: [u8; 16],
+        wide: bool,
+    },
     Service {
         kind: Service,
         args: Vec<Expr>,

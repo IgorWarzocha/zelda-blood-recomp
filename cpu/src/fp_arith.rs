@@ -11,7 +11,7 @@ use crate::fp_class::{
     nan1, nan2, nan3, sign,
 };
 use crate::fp_format::Fp;
-use crate::simd::{FPCR_FZ, Fop, fpcr_rmode, simd_directed};
+use crate::simd::{FPCR_FZ, FPCR_RM, Fop, fpcr_rmode};
 use crate::state::Cpu;
 
 fn rsqrts<F: Fp>(a: F, b: F) -> F {
@@ -49,13 +49,13 @@ fn bad<F: Fp>(op: Fop, result: F) -> bool {
     }
 }
 
-fn fix<F: Fp>(cpu: &Cpu, op: Fop, a: F, b: F, d: F) -> F {
+fn fix<F: Fp>(fpcr: u64, op: Fop, a: F, b: F, d: F) -> F {
     let x = a.bits();
     let y = b.bits();
     let z = d.bits();
     let nan = is_nan_bits::<F>(x) || is_nan_bits::<F>(y);
     match op {
-        Fop::Sqrt => nan1(cpu, a),
+        Fop::Sqrt => nan1(fpcr, a),
         Fop::Madd => {
             if is_nan_bits::<F>(x) || is_nan_bits::<F>(y) || is_nan_bits::<F>(z) {
                 let invalid_product = (is_inf_bits::<F>(y) && is_zero_bits::<F>(z))
@@ -63,7 +63,7 @@ fn fix<F: Fp>(cpu: &Cpu, op: Fop, a: F, b: F, d: F) -> F {
                 if is_qnan::<F>(x) && invalid_product {
                     F::pack(default_nan::<F>())
                 } else {
-                    nan3(cpu, a, b, d)
+                    nan3(fpcr, a, b, d)
                 }
             } else {
                 F::pack(default_nan::<F>())
@@ -80,12 +80,12 @@ fn fix<F: Fp>(cpu: &Cpu, op: Fop, a: F, b: F, d: F) -> F {
                 rsqrts(a, b)
             }
         }
-        Fop::Nmul => nan2(cpu, a, b).neg(),
+        Fop::Nmul => nan2(fpcr, a, b).neg(),
         Fop::Abd => {
-            let quieted = nan2(cpu, a, b);
+            let quieted = nan2(fpcr, a, b);
             F::pack(quieted.bits() & !sign::<F>())
         }
-        _ => nan2(cpu, a, b),
+        _ => nan2(fpcr, a, b),
     }
 }
 
@@ -93,7 +93,7 @@ fn is_minmax(op: Fop) -> bool {
     matches!(op, Fop::Max | Fop::Min | Fop::Maxnm | Fop::Minnm)
 }
 
-fn minmax<F: Fp>(cpu: &Cpu, op: Fop, a: F, b: F) -> F {
+fn minmax<F: Fp>(fpcr: u64, op: Fop, a: F, b: F) -> F {
     let x = a.bits();
     let y = b.bits();
     if is_nan_bits::<F>(x) || is_nan_bits::<F>(y) {
@@ -105,7 +105,7 @@ fn minmax<F: Fp>(cpu: &Cpu, op: Fop, a: F, b: F) -> F {
                 return a;
             }
         }
-        return nan2(cpu, a, b);
+        return nan2(fpcr, a, b);
     }
     if matches!(op, Fop::Max | Fop::Maxnm) {
         if a == b {
@@ -229,42 +229,42 @@ fn flush_tiny<F: Fp>(op: Fop, a: F, b: F, d: F, result: F) -> F {
     }
 }
 
-fn slow<F: Fp>(cpu: &Cpu, op: Fop, mut a: F, mut b: F, mut d: F) -> F {
-    if cpu.fpcr & FPCR_FZ != 0 {
+fn slow<F: Fp>(fpcr: u64, op: Fop, mut a: F, mut b: F, mut d: F) -> F {
+    if fpcr & FPCR_FZ != 0 {
         a = flush(a);
         b = flush(b);
         d = flush(d);
     }
     if is_minmax(op) {
-        return minmax(cpu, op, a, b);
+        return minmax(fpcr, op, a, b);
     }
-    let rmode = fpcr_rmode(cpu.fpcr);
+    let rmode = fpcr_rmode(fpcr);
     let mut result = round_eval(rmode, op, a, b, d, true);
     if bad(op, result) {
         result = if rmode == 0 {
-            fix(cpu, op, a, b, d)
+            fix(fpcr, op, a, b, d)
         } else {
             with_rounding(rmode, || {
-                fix(cpu, op, black_box(a), black_box(b), black_box(d))
+                fix(fpcr, op, black_box(a), black_box(b), black_box(d))
             })
         };
     }
-    if cpu.fpcr & FPCR_FZ != 0 {
+    if fpcr & FPCR_FZ != 0 {
         result = flush_tiny(op, a, b, d, result);
     }
     result
 }
 
-fn op_f<F: Fp>(cpu: &Cpu, op: Fop, a: F, b: F, d: F) -> F {
-    if simd_directed(cpu) || cpu.fpcr & FPCR_FZ != 0 {
-        return slow(cpu, op, a, b, d);
+fn op_f<F: Fp>(fpcr: u64, op: Fop, a: F, b: F, d: F) -> F {
+    if fpcr & (FPCR_RM | FPCR_FZ) != 0 {
+        return slow(fpcr, op, a, b, d);
     }
     if is_minmax(op) {
-        return minmax(cpu, op, a, b);
+        return minmax(fpcr, op, a, b);
     }
     let result = fcalc(op, a, b, d);
     if bad(op, result) {
-        fix(cpu, op, a, b, d)
+        fix(fpcr, op, a, b, d)
     } else {
         result
     }
@@ -272,9 +272,19 @@ fn op_f<F: Fp>(cpu: &Cpu, op: Fop, a: F, b: F, d: F) -> F {
 
 /// `op_s`. `a` is the addend for [`Fop::Madd`]. RECPS and RSQRTS expect `a` already negated.
 pub fn op_s(cpu: &Cpu, op: Fop, a: f32, b: f32, d: f32) -> f32 {
-    op_f(cpu, op, a, b, d)
+    op_f(cpu.fpcr, op, a, b, d)
 }
 /// `op_d`.
 pub fn op_d(cpu: &Cpu, op: Fop, a: f64, b: f64, d: f64) -> f64 {
-    op_f(cpu, op, a, b, d)
+    op_f(cpu.fpcr, op, a, b, d)
+}
+
+/// Value-only arithmetic entry for a native core whose Cpu state is in SSA.
+pub fn op_s_fpcr(fpcr: u64, op: Fop, a: f32, b: f32, d: f32) -> f32 {
+    op_f(fpcr, op, a, b, d)
+}
+
+/// Double-precision value-only arithmetic.
+pub fn op_d_fpcr(fpcr: u64, op: Fop, a: f64, b: f64, d: f64) -> f64 {
+    op_f(fpcr, op, a, b, d)
 }
