@@ -1,7 +1,6 @@
 //! Unknown PCs retain every legal entry without merging every register at each one.
 use super::*;
 mod chains;
-mod selector;
 
 struct Region<'a> {
     index: usize,
@@ -53,7 +52,7 @@ impl Gen {
         let direct = chains::Cases::new(regions, plan);
         let head = self.module.id();
         let dispatch = self.module.id();
-        let merge = self.module.id();
+        let after = self.module.id();
         let missing = self.module.id();
         let cont = self.module.id();
         let exit = self.module.id();
@@ -73,18 +72,47 @@ impl Gen {
         }
         self.module.label_id(dispatch);
         let pc = checked_pc.map_or_else(|| self.load(self.fn_uint, self.pc), |(pc, _)| pc);
-        let selector = selector::Dispatch {
-            guest,
-            instructions,
-            plan,
-            regions,
-            labels,
-            successor: &direct.successor,
-            pc,
-            exit,
-            partition: guest.stage == Stage::Compute && self.native_dispatch_can_partition(),
-        };
-        self.dispatch_selector(&selector, &direct.order, merge, missing)?;
+        // A case-to-case destination must immediately follow its predecessor
+        // in OpSwitch's operand order. Preserve every original selectable PC.
+        let cases: Vec<_> = direct
+            .order
+            .iter()
+            .flat_map(|&ordinal| {
+                let region = &regions[ordinal];
+                let label = labels[ordinal];
+                (region.index..region.entry_end).map(move |index| (index as u32, label))
+            })
+            .collect();
+        self.module.selection_merge(after);
+        self.module.switch(pc, missing, &cases);
+        self.module.label_id(missing);
+        if self.native.is_some() {
+            let shift = self.uconst(4);
+            let byte = self.module.with_id(196, self.uint_ty, &[pc, shift]);
+            let address = self.native_widen(byte);
+            self.native_fault(address, 16, crate::interface::ACCESS_EXECUTE, u32::MAX);
+        }
+        self.module.ret();
+        for &ordinal in &direct.order {
+            let region = &regions[ordinal];
+            self.module.label_id(labels[ordinal]);
+            if let Some(island) = region.island {
+                self.dispatch_island(guest, instructions, plan, region.index, island)?;
+            } else if region.entry_end > region.index + 1 {
+                self.dispatch_suffix(guest, instructions, region.index, region.body_end, pc)?;
+            } else {
+                self.guest_span(guest, instructions, region.index, region.body_end)?;
+            }
+            if region.island.is_none() && self.shared_branch_barrier.contains(&region.body_end) {
+                self.subgroup_shared_barrier();
+            }
+            if let Some(next) = direct.successor[ordinal] {
+                self.module.branch(labels[next]);
+            } else {
+                self.term(&region.term, exit, after)?;
+            }
+        }
+        self.module.label_id(after);
         self.module.branch(cont);
         self.module.label_id(cont);
         self.module.branch(head);

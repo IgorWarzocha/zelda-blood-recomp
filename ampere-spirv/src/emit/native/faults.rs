@@ -2,13 +2,6 @@
 use super::*;
 
 impl Gen {
-    pub(in crate::emit) fn native_dispatch_can_partition(&self) -> bool {
-        // Keep one copy of full architectural register capture at an invalid PC.
-        self.native
-            .as_ref()
-            .is_some_and(|native| native.fault_capture.is_none())
-    }
-
     /// Keep a physical failure attached to this command's completion verdict.
     /// First-address fields are written only by the invocation winning count0.
     pub(in crate::emit) fn native_fault(&mut self, guest: u32, bytes: u32, access: u32, site: u32) {
