@@ -1,0 +1,234 @@
+{
+  "schema": "zelda-present-clock-receipt-v1",
+  "run": "20261123T010600.366065Z-performance",
+  "source": "be0bed440c5c66374ed3236663d378175ccd5718",
+  "match": "same guest completion frame ID and player present.counter frame ID",
+  "samples": [
+    {
+      "frame": 3293,
+      "present_ns": 536152763640,
+      "completed_ns": 99149049297476,
+      "offset_ns": 98612896533836,
+      "line": 25227
+    },
+    {
+      "frame": 3295,
+      "present_ns": 537631942938,
+      "completed_ns": 99150528475724,
+      "offset_ns": 98612896532786,
+      "line": 25231
+    },
+    {
+      "frame": 3296,
+      "present_ns": 538482695329,
+      "completed_ns": 99151379227645,
+      "offset_ns": 98612896532316,
+      "line": 25233
+    },
+    {
+      "frame": 3298,
+      "present_ns": 539988367564,
+      "completed_ns": 99152884899760,
+      "offset_ns": 98612896532196,
+      "line": 25235
+    },
+    {
+      "frame": 3299,
+      "present_ns": 540872461343,
+      "completed_ns": 99153768994399,
+      "offset_ns": 98612896533056,
+      "line": 25240
+    },
+    {
+      "frame": 3300,
+      "present_ns": 541754974653,
+      "completed_ns": 99154651507019,
+      "offset_ns": 98612896532366,
+      "line": 25248
+    },
+    {
+      "frame": 3301,
+      "present_ns": 542338166582,
+      "completed_ns": 99155234698778,
+      "offset_ns": 98612896532196,
+      "line": 25250
+    },
+    {
+      "frame": 3302,
+      "present_ns": 543361583410,
+      "completed_ns": 99156258116756,
+      "offset_ns": 98612896533346,
+      "line": 25255
+    },
+    {
+      "frame": 3304,
+      "present_ns": 544841772737,
+      "completed_ns": 99157738304873,
+      "offset_ns": 98612896532136,
+      "line": 25261
+    },
+    {
+      "frame": 3305,
+      "present_ns": 545915231585,
+      "completed_ns": 99158811764761,
+      "offset_ns": 98612896533176,
+      "line": 25269
+    },
+    {
+      "frame": 3306,
+      "present_ns": 546703072684,
+      "completed_ns": 99159599605690,
+      "offset_ns": 98612896533006,
+      "line": 25273
+    },
+    {
+      "frame": 3307,
+      "present_ns": 547365566415,
+      "completed_ns": 99160262099091,
+      "offset_ns": 98612896532676,
+      "line": 25281
+    },
+    {
+      "frame": 3309,
+      "present_ns": 549273909117,
+      "completed_ns": 99162170443503,
+      "offset_ns": 98612896534386,
+      "line": 25284
+    },
+    {
+      "frame": 3309,
+      "present_ns": 549273909117,
+      "completed_ns": 99162170443503,
+      "offset_ns": 98612896534386,
+      "line": 25290
+    },
+    {
+      "frame": 3311,
+      "present_ns": 550939674918,
+      "completed_ns": 99163836208014,
+      "offset_ns": 98612896533096,
+      "line": 25295
+    },
+    {
+      "frame": 3312,
+      "present_ns": 551756827836,
+      "completed_ns": 99164653360242,
+      "offset_ns": 98612896532406,
+      "line": 25299
+    },
+    {
+      "frame": 3313,
+      "present_ns": 552679866575,
+      "completed_ns": 99165576398811,
+      "offset_ns": 98612896532236,
+      "line": 25302
+    },
+    {
+      "frame": 3314,
+      "present_ns": 553340488483,
+      "completed_ns": 99166237020629,
+      "offset_ns": 98612896532146,
+      "line": 25307
+    },
+    {
+      "frame": 3316,
+      "present_ns": 555347074314,
+      "completed_ns": 99168243606810,
+      "offset_ns": 98612896532496,
+      "line": 25309
+    },
+    {
+      "frame": 3317,
+      "present_ns": 555932888222,
+      "completed_ns": 99168829420528,
+      "offset_ns": 98612896532306,
+      "line": 25314
+    },
+    {
+      "frame": 3318,
+      "present_ns": 556756742727,
+      "completed_ns": 99169653275043,
+      "offset_ns": 98612896532316,
+      "line": 25318
+    },
+    {
+      "frame": 3320,
+      "present_ns": 558270241926,
+      "completed_ns": 99171166774382,
+      "offset_ns": 98612896532456,
+      "line": 25320
+    },
+    {
+      "frame": 3321,
+      "present_ns": 559153489180,
+      "completed_ns": 99172050023056,
+      "offset_ns": 98612896533876,
+      "line": 25327
+    },
+    {
+      "frame": 3322,
+      "present_ns": 560218153113,
+      "completed_ns": 99173114686509,
+      "offset_ns": 98612896533396,
+      "line": 25333
+    },
+    {
+      "frame": 3323,
+      "present_ns": 560956757446,
+      "completed_ns": 99173853289612,
+      "offset_ns": 98612896532166,
+      "line": 25339
+    }
+  ],
+  "distinct_frames": 24,
+  "observed_offset_min_ns": 98612896532136,
+  "observed_offset_max_ns": 98612896534386,
+  "input_observed_monotonic_ns": 99038606666749,
+  "nominal_input_complete_elapsed_seconds": 425.77490551500523,
+  "observation_poll_cadence_seconds": 0.2,
+  "normal_window_after_input_seconds": [
+    77,
+    107
+  ],
+  "measurements": {
+    "nominal_elapsed_origin": {
+      "input_private_seconds": 425.77490551500523,
+      "first_frame": 3252,
+      "last_frame": 3288,
+      "first_present_ns": 503144150269,
+      "last_present_ns": 532163730717,
+      "displayed_intervals": 36,
+      "endpoint_seconds": 29.019580448,
+      "displayed_fps": 1.240541711638739
+    },
+    "matched_frame_origin": {
+      "input_private_seconds": 425.710134253,
+      "first_frame": 3252,
+      "last_frame": 3288,
+      "first_present_ns": 503144150269,
+      "last_present_ns": 532163730717,
+      "displayed_intervals": 36,
+      "endpoint_seconds": 29.019580448,
+      "displayed_fps": 1.240541711638739
+    }
+  },
+  "limitations": [
+    "Frame matching measures the completion-to-counter clock offset, including their small call-order latency; the observed offset spread is reported rather than treated as exact zero error.",
+    "The origin is the controller-observed input-complete checkpoint. This does not assert the exact button-release instant.",
+    "FPS uses original first/last logged presentation endpoints within the selected window; matching the clocks does not change those endpoints in this run.",
+    "This receipt contains timing/frame metadata only; no raw game bytes or native resource pointers."
+  ],
+  "compiler_observation": {
+    "before_line": 25068,
+    "after_line": 25202,
+    "before_frame": 3253,
+    "after_frame": 3287,
+    "private_present_span_ns": [
+      503917026222,
+      531359243902
+    ],
+    "compile_begin_rows": 11,
+    "compile_end_rows": 11,
+    "qualification": "stderr line-order bracket by observed HUD/presentation samples; compiler rows have no absolute timestamp, not exact compile CPU overlap"
+  }
+}
