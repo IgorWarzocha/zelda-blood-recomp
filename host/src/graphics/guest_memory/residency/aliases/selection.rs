@@ -62,10 +62,12 @@ pub(super) struct Prepared {
     pub bindings: Vec<nvn::MaterialBinding>,
 }
 
-struct Operands {
-    replacement: Option<Arc<Rows>>,
-    late: bool,
-    surfaces: Option<Vec<u64>>,
+enum Operands {
+    Ordered {
+        replacement: Option<Arc<Rows>>,
+        binding: usize,
+    },
+    Existing(Option<Vec<u64>>),
 }
 
 impl AliasPoint {
@@ -153,13 +155,15 @@ impl AliasPoint {
     pub(super) fn selected_groups<'a>(&'a self, prepared: &'a Prepared) -> Vec<Group<'a>> {
         let mut groups = Vec::new();
         for (group, choice) in self.materials.iter().zip(&prepared.groups) {
-            let rows = if choice.late {
-                &choice.replacement
-            } else {
-                &group.rows
+            let (rows, surfaces) = match choice {
+                Operands::Ordered {
+                    replacement,
+                    binding,
+                } => (replacement, prepared.bindings[*binding].selected_surfaces()),
+                Operands::Existing(surfaces) => (&group.rows, surfaces.as_deref()),
             };
             let Some(rows) = rows else { continue };
-            if let Some(ids) = &choice.surfaces {
+            if let Some(ids) = surfaces {
                 groups.extend(
                     ids.iter()
                         .flat_map(|&id| rows.surface(id))

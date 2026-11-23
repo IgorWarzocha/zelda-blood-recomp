@@ -40,6 +40,7 @@ impl DescriptorMaterial {
             return Ok(resolved.map(|material| MaterialBinding {
                 source: self.clone(),
                 resolved: DescriptorMaterial(material),
+                selected_surfaces: None,
                 omitted_deferred: 0,
                 reused: true,
             }));
@@ -57,13 +58,26 @@ impl DescriptorMaterial {
             .ordered
             .as_ref()
             .ok_or(Error::Invalid("material does not need ordered linking"))?;
-        if selected.is_some_and(|slots| {
-            slots.windows(2).any(|w| w[0] >= w[1])
-                || slots.last().is_some_and(|&i| i >= plan.logical_count)
-        }) {
+        // No valid selected ordinal can equal usize::MAX. Empty selection
+        // remains a distinct product, with no selected alias surfaces.
+        if selected
+            .and_then(|slots| slots.last())
+            .is_some_and(|&i| i >= plan.logical_count)
+        {
             return Err(Error::Invalid("invalid ordered material slots"));
         }
-        let key: Vec<_> = match selected {
+        let key = selected.unwrap_or(&[usize::MAX]);
+        let mut cache = plan
+            .resolved
+            .lock()
+            .map_err(|_| Error::Invalid("ordered descriptor cache poisoned"))?;
+        if let Some((material, effects)) = cache.get(key) {
+            return Ok(Some(self.binding(material, effects, true)));
+        }
+        if selected.is_some_and(|slots| slots.windows(2).any(|w| w[0] >= w[1])) {
+            return Err(Error::Invalid("invalid ordered material slots"));
+        }
+        let optional: Vec<_> = match selected {
             Some(slots) => slots
                 .iter()
                 .copied()
@@ -77,33 +91,20 @@ impl DescriptorMaterial {
                 all
             }
         };
-        let omitted_deferred = plan.deferred
-            - key
-                .iter()
-                .filter(|&&i| {
-                    self.concrete(i)
-                        .is_some_and(|d| matches!(d.value, DescriptorValue::DeferredSampled(_)))
-                        || plan
-                            .group(i)
-                            .and_then(|group| group.lookup(i))
-                            .is_some_and(|(_, row)| matches!(row, SampledRow::Captured(_)))
-                })
-                .count();
         // Exact optional ordinals are validated, unique and bounded above.
         // Equal cardinality therefore proves every original optional row.
-        let complete = key.len() == plan.count;
-        let mut cache = plan
-            .resolved
-            .lock()
-            .map_err(|_| Error::Invalid("ordered descriptor cache poisoned"))?;
-        let (resolved, reused) = if let Some(hit) = cache.get(&key) {
-            (DescriptorMaterial(hit), true)
+        let complete = optional.len() == plan.count;
+        let whole = complete.then(|| cache.complete()).flatten();
+        let reused = whole.is_some();
+        let (resolved, omitted_deferred) = if let Some(material) = whole {
+            (DescriptorMaterial(material), 0)
         } else {
             let mut left = plan.counts.clone();
             let mut ordinals = plan.mandatory.clone();
-            ordinals.extend_from_slice(&key);
+            ordinals.extend_from_slice(&optional);
             ordinals.sort_unstable();
             let mut descriptors = Vec::with_capacity(ordinals.len());
+            let mut omitted_deferred = plan.deferred;
             for &ordinal in &ordinals {
                 let mut descriptor = self
                     .logical(ordinal)
@@ -114,6 +115,7 @@ impl DescriptorMaterial {
                             return Ok(None);
                         };
                         *left.get_mut(&descriptor.binding).unwrap() -= 1;
+                        omitted_deferred -= 1;
                         Some(DescriptorValue::Texture(view))
                     }
                     DescriptorValue::OrderedSampled(view) if !descriptor.write => {
@@ -143,17 +145,39 @@ impl DescriptorMaterial {
                 self.0.arrays.to_vec(),
                 Some(self.0.heap_arrays.clone()),
             );
-            cache.insert(key, &material.0);
-            (material, false)
+            (material, omitted_deferred)
         };
         if complete {
             cache.remember_complete(&resolved.0);
         }
-        Ok(Some(MaterialBinding {
-            source: self.clone(),
-            resolved,
+        let effects = linked::Effects {
+            surfaces: selected.map(|slots| {
+                let mut ids: Vec<_> = slots
+                    .iter()
+                    .filter_map(|&ordinal| resolved.texture_identity(ordinal))
+                    .collect();
+                ids.sort_unstable();
+                ids.dedup();
+                ids.into()
+            }),
             omitted_deferred,
+        };
+        cache.insert(key, &resolved.0, effects.clone());
+        Ok(Some(self.binding(resolved.0, effects, reused)))
+    }
+
+    fn binding(
+        &self,
+        resolved: Arc<Material>,
+        effects: linked::Effects,
+        reused: bool,
+    ) -> MaterialBinding {
+        MaterialBinding {
+            source: self.clone(),
+            resolved: DescriptorMaterial(resolved),
+            selected_surfaces: effects.surfaces,
+            omitted_deferred: effects.omitted_deferred,
             reused,
-        }))
+        }
     }
 }

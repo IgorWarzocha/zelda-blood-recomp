@@ -29,9 +29,16 @@ impl Drop for Retained {
 
 struct Entry {
     material: Weak<Material>,
+    effects: Effects,
     retained: Option<Retained>,
     referenced: bool,
     queued: bool,
+}
+
+#[derive(Clone)]
+pub(super) struct Effects {
+    pub(super) surfaces: Option<Arc<[u64]>>,
+    pub(super) omitted_deferred: usize,
 }
 
 #[derive(Default)]
@@ -54,17 +61,18 @@ impl Selections {
         self.complete = Arc::downgrade(material);
     }
 
-    pub(super) fn get(&mut self, key: &[usize]) -> Option<Arc<Material>> {
+    pub(super) fn get(&mut self, key: &[usize]) -> Option<(Arc<Material>, Effects)> {
         let entry = self.entries.get_mut(key)?;
         let material = entry.material.upgrade()?;
+        let effects = entry.effects.clone();
         entry.referenced = true;
         if entry.retained.is_none() {
             self.keep(key, &material);
         }
-        Some(material)
+        Some((material, effects))
     }
 
-    pub(super) fn insert(&mut self, key: Vec<usize>, material: &Arc<Material>) {
+    pub(super) fn insert(&mut self, key: &[usize], material: &Arc<Material>, effects: Effects) {
         if self.entries.len() >= self.next_cleanup.max(32) {
             self.entries
                 .retain(|_, entry| entry.material.strong_count() != 0);
@@ -73,26 +81,33 @@ impl Selections {
             self.next_cleanup = self.entries.len().saturating_mul(2).max(32);
         }
         let key: Arc<[usize]> = key.into();
-        let entry = self.entries.entry(key.clone()).or_insert_with(|| Entry {
-            material: Weak::new(),
-            retained: None,
-            referenced: false,
-            queued: false,
-        });
-        if let Some(old) = entry.retained.take() {
-            self.bytes -= old.bytes;
-        }
-        entry.material = Arc::downgrade(material);
-        entry.referenced = true;
+        let old = self.entries.insert(
+            key.clone(),
+            Entry {
+                material: Arc::downgrade(material),
+                effects,
+                retained: None,
+                referenced: true,
+                queued: false,
+            },
+        );
+        // Insertion follows a failed weak upgrade: a live retained entry
+        // can't be replaced, nor can it still be in the clock.
+        debug_assert!(old.is_none_or(|entry| entry.retained.is_none() && !entry.queued));
         self.keep(&key, material);
     }
 
     fn keep(&mut self, key: &[usize], material: &Arc<Material>) {
+        let effects = &self.entries.get(key).unwrap().effects;
         let bytes = charge(material)
             + size_of_val(key)
             + 2 * size_of::<usize>()
             + size_of::<Entry>()
-            + 2 * size_of::<Arc<[usize]>>();
+            + 2 * size_of::<Arc<[usize]>>()
+            + effects
+                .surfaces
+                .as_deref()
+                .map_or(0, |ids| size_of_val(ids) + 2 * size_of::<usize>());
         if bytes > LOCAL_BYTES {
             return;
         }

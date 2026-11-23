@@ -44,6 +44,7 @@ pub trait SampledImage: Send + Sync {
 pub struct MaterialBinding {
     pub(crate) source: DescriptorMaterial,
     pub(crate) resolved: DescriptorMaterial,
+    selected_surfaces: Option<Arc<[u64]>>,
     omitted_deferred: usize,
     reused: bool,
 }
@@ -55,6 +56,12 @@ impl MaterialBinding {
 
     pub fn omitted_deferred(&self) -> usize {
         self.omitted_deferred
+    }
+
+    /// Exact operation-local selection, not all rows retained for native linking.
+    /// Surface identity does not qualify current guest mapping or byte authority.
+    pub fn selected_surfaces(&self) -> Option<&[u64]> {
+        self.selected_surfaces.as_deref()
     }
 
     pub fn reused(&self) -> bool {

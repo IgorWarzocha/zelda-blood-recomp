@@ -63,13 +63,11 @@ impl AliasPoint {
         let mut groups = Vec::with_capacity(selected.len());
         for (group, selected) in self.materials.iter().zip(selected) {
             let ordered = group.material.ordered_count();
-            let late = ordered != 0;
-            let mut replacement = None;
-            let material = if late {
+            if ordered != 0 {
                 let Some(binding) = resolve(&group.material, selected.as_deref())? else {
                     return Ok(None);
                 };
-                replacement = images.resolve(binding.material())?;
+                let replacement = images.resolve(binding.material())?;
                 stats.ordered += ordered;
                 stats.deferred += group.material.deferred_count();
                 stats.omitted +=
@@ -78,26 +76,25 @@ impl AliasPoint {
                 stats.reused_materials += usize::from(binding.reused());
                 stats.resolved_materials += 1;
                 stats.full_materials += usize::from(selected.is_none());
+                stats.selected += binding.selected_surfaces().map_or(0, <[u64]>::len);
+                groups.push(Operands::Ordered {
+                    replacement,
+                    binding: bindings.len(),
+                });
                 bindings.push(binding);
-                bindings.last().unwrap().material()
-            } else {
-                &group.material
-            };
+                continue;
+            }
             let surfaces = selected.map(|slots| {
                 let mut ids: Vec<_> = slots
                     .into_iter()
-                    .filter_map(|slot| material.texture_identity(slot))
+                    .filter_map(|slot| group.material.texture_identity(slot))
                     .collect();
                 ids.sort_unstable();
                 ids.dedup();
                 stats.selected += ids.len();
                 ids
             });
-            groups.push(Operands {
-                replacement,
-                late,
-                surfaces,
-            });
+            groups.push(Operands::Existing(surfaces));
         }
         Ok(Some(Prepared { groups, bindings }))
     }
