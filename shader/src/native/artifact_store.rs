@@ -143,13 +143,39 @@ pub(super) fn previous_specialization<'a>(
 
 pub(super) fn key(source: &Source, specialization: &Specialization) -> [u8; 32] {
     let mut bytes = MAGIC.to_vec();
-    bytes.extend_from_slice(super::compiler_identity().as_bytes());
+    let ordinary = env!("ZELDA_DIRECT_COMPILER_ID");
+    let selected = super::compiler_identity();
+    // The pilot consumes consecutive 16-byte R2UR instructions in a vertex
+    // shader on a split guest warp. The vertex header is 16-byte aligned;
+    // scanning the complete original code can overselect header/constants,
+    // but cannot omit a real group. Legal entries, guards and barriers are
+    // still qualified by the decoder/emitter, not by this namespace filter.
+    let compiler = if selected != ordinary
+        && specialization.subgroup_size != 32
+        && source.info().is_ok_and(|info| info.stage == Stage::Vertex)
+        && has_adjacent_r2ur(source.code())
+    {
+        selected
+    } else {
+        ordinary
+    };
+    bytes.extend_from_slice(compiler.as_bytes());
     // Keep the optimized namespace. Old unoptimized records have distinct keys.
     bytes.push(1);
     bytes.extend_from_slice(&ABI_VERSION.to_le_bytes());
     bytes.extend_from_slice(&source.identity());
     specialization.put(&mut bytes);
     crate::sha256::sha256(&bytes)
+}
+
+fn has_adjacent_r2ur(code: &[u8]) -> bool {
+    let mut previous = false;
+    code.chunks_exact(16).any(|word| {
+        let current = u16::from_le_bytes([word[0], word[1]]) & 0xfff == 0x3c2;
+        let adjacent = previous && current;
+        previous = current;
+        adjacent
+    })
 }
 
 pub(super) fn path(root: &Path, key: &[u8; 32]) -> PathBuf {
