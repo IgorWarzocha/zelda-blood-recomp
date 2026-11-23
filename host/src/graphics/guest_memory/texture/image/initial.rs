@@ -1,7 +1,7 @@
 //! A CPU texture seed owns the same packed bytes the eager path would read.
 //! Captured input is neither raw-pool authority nor a descriptor/view owner.
 use super::*;
-use memory::{CpuSourceStamp, GuestAddr};
+use memory::{CpuSourceChanges, CpuSourceStamp, CpuWriteObservation, GuestAddr};
 use std::sync::Mutex;
 
 pub(in crate::graphics::guest_memory::texture) struct CpuSeed {
@@ -93,32 +93,61 @@ impl TextureBinding {
             return Ok(false);
         }
         let key = self.share_key(device)?;
-        if let Some(key) = key
-            && let Some(found) = self
-                .owner
-                .shared
-                .lock()
-                .map_err(fault)?
-                .reuse(key, Some(&mut memory))?
-        {
-            match found {
-                sharing::Shared::Surface(image) => state.surface = Some(image),
-                sharing::Shared::Packed(seed) => state.captured = Some(seed),
-            }
-            return Ok(true);
-        }
         let addr = GuestAddr::new(base);
-        let stamp = if key.is_some() {
-            memory
-                .cpu_source_stamp(addr, size)
+        let len = length(size)?;
+        let mut bytes = Vec::new();
+        let mut stamp = None;
+        let mut route = "guest-read";
+        if let Some(key) = key
+            && let Some(end) = base.checked_add(size)
+        {
+            let range = base..end;
+            if let Some(source) = memory
+                .cpu_source_observe(range.clone(), &mut CpuWriteObservation::default())
                 .map_err(|detail| BootFault::Memory { detail })?
-        } else {
-            None
-        };
-        let mut bytes = vec![0; length(size)?];
-        memory
-            .read(addr, &mut bytes)
-            .map_err(|detail| BootFault::Memory { detail })?;
+            {
+                if let Some(found) = self
+                    .owner
+                    .shared
+                    .lock()
+                    .map_err(fault)?
+                    .reuse(key, Some((source, range.clone())))
+                {
+                    match found {
+                        sharing::Shared::Surface(image) => state.surface = Some(image),
+                        sharing::Shared::Packed(seed) => state.captured = Some(seed),
+                    }
+                    return Ok(true);
+                }
+                let CpuSourceChanges::Whole(current) = source.changes(range, None) else {
+                    unreachable!("first capture of this original image input")
+                };
+                stamp = Some(current);
+                // Read from the checked original backing into owned spare
+                // capacity. Shared pages need no guest PTE installation here.
+                if source.append(addr, len, &mut bytes).is_ok() {
+                    route = if source.diagnostic_mapping(base).3 {
+                        "canonical-shared"
+                    } else {
+                        "canonical-direct"
+                    };
+                } else {
+                    route = "guest-retry";
+                }
+            }
+        }
+        if bytes.len() != len {
+            // The non-affine/untracked or failed canonical copy retains the
+            // original checked guest read under the same address-space loan.
+            bytes.resize(len, 0);
+            memory
+                .read(addr, &mut bytes)
+                .map_err(|detail| BootFault::Memory { detail })?;
+        }
+        platform::frame_trace::event(
+            "nvn_image_seed_capture",
+            format_args!("route={route} bytes={size}"),
+        );
         let seed = Arc::new(CpuSeed {
             key,
             stamp,

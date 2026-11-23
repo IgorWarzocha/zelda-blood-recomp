@@ -1,8 +1,8 @@
 //! Reuse storage, not SDK objects or texture views. The key never crosses
 //! virtual wrappers: their subsequent remap and retirement checks are distinct.
 use super::*;
-use memory::CpuSourceStamp;
-use std::{collections::HashMap, sync::Weak};
+use memory::{CpuSourceBytes, CpuSourceChanges, CpuSourceStamp};
+use std::{collections::HashMap, ops::Range, sync::Weak};
 
 #[derive(Clone, Copy, Eq, Hash, PartialEq)]
 pub(super) struct Key {
@@ -46,11 +46,12 @@ impl TextureBinding {
         } else {
             0
         };
-        self.owner
+        Ok(self
+            .owner
             .shared
             .lock()
             .map_err(fault)?
-            .lend_device(self.storage_key(mapping), virtual_pool)
+            .lend_device(self.storage_key(mapping), virtual_pool))
     }
 
     fn storage_key(&self, mapping: u64) -> Key {
@@ -113,46 +114,42 @@ impl Cache {
     pub fn reuse(
         &mut self,
         key: Key,
-        memory: Option<&mut memory::AddressSpace>,
-    ) -> Result<Option<Shared>, BootFault> {
-        let Some(e) = self.entries.get(&key) else {
-            return Ok(None);
-        };
+        cpu: Option<(CpuSourceBytes<'_>, Range<u64>)>,
+    ) -> Option<Shared> {
+        let e = self.entries.get(&key)?;
         if self.external != e.external {
-            return Ok(None);
+            return None;
         }
-        let unchanged = |memory: &mut memory::AddressSpace, stamp: &CpuSourceStamp| {
-            memory
-                .cpu_source_unchanged(stamp)
-                .map_err(|detail| BootFault::Memory { detail })
+        let unchanged = |source: CpuSourceBytes<'_>, range, stamp: &CpuSourceStamp| {
+            matches!(
+                source.changes(range, Some(stamp)),
+                CpuSourceChanges::Unchanged
+            )
         };
         let surface = match &e.owner {
             Owner::Packed(owner) => {
-                let (Some(initial), Some(memory)) = (owner.upgrade(), memory) else {
-                    return Ok(None);
-                };
-                let Some(stamp) = &initial.stamp else {
-                    return Ok(None);
-                };
-                return Ok(unchanged(memory, stamp)?.then_some(Shared::Packed(initial)));
+                let (source, range) = cpu?;
+                let initial = owner.upgrade()?;
+                let stamp = initial.stamp.as_ref()?;
+                return unchanged(source, range, stamp).then_some(Shared::Packed(initial));
             }
             Owner::Surface {
                 surface,
                 seed,
                 writer,
             } => {
-                let Some(surface) = surface.upgrade() else {
-                    return Ok(None);
-                };
-                let current = match (seed, memory) {
+                let surface = surface.upgrade()?;
+                let current = match (seed, cpu) {
                     (Seed::Device, None) => true,
-                    (Seed::Cpu(stamp), Some(m)) if surface.last_write_value() == *writer => {
-                        unchanged(m, stamp)?
+                    (Seed::Cpu(stamp), Some((source, range)))
+                        if surface.last_write_value() == *writer =>
+                    {
+                        unchanged(source, range, stamp)
                     }
                     _ => false,
                 };
                 if !current {
-                    return Ok(None);
+                    return None;
                 }
                 surface
             }
@@ -165,15 +162,11 @@ impl Cache {
                 self.hits, self.bytes
             );
         }
-        Ok(Some(Shared::Surface(surface)))
+        Some(Shared::Surface(surface))
     }
 
-    fn lend_device(
-        &mut self,
-        key: Key,
-        virtual_pool: bool,
-    ) -> Result<Option<nvn::Surface>, BootFault> {
-        let surface = match self.reuse(key, None)? {
+    fn lend_device(&mut self, key: Key, virtual_pool: bool) -> Option<nvn::Surface> {
+        let surface = match self.reuse(key, None) {
             Some(Shared::Surface(surface)) => Some(surface),
             _ => None,
         };
@@ -195,7 +188,7 @@ impl Cache {
                 ),
             );
         }
-        Ok(surface)
+        surface
     }
 
     pub fn enroll_cpu(&mut self, key: Key, seed: &Arc<image::CpuSeed>) {

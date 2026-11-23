@@ -312,7 +312,7 @@ impl TextureBinding {
             };
         if let Some(key) = key
             && let Some(sharing::Shared::Surface(hit)) =
-                self.owner.shared.lock().map_err(fault)?.reuse(key, None)?
+                self.owner.shared.lock().map_err(fault)?.reuse(key, None)
         {
             state.surface = Some(hit.clone());
             return Ok(hit);
