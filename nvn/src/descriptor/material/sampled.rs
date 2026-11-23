@@ -69,6 +69,10 @@ pub struct SampledGroup {
     binding: u32,
     first: usize,
     exceptions: Box<[usize]>,
+    // Excepted ordinals are supplied by the material's concrete descriptors.
+    // The shared catalogue may retain their old physical views, but this group
+    // cannot execute them or import their backing.
+    surfaces: Arc<[Surface]>,
     deferred: usize,
 }
 
@@ -86,17 +90,43 @@ impl SampledGroup {
         {
             return Err(Error::Invalid("invalid shared sampled material group"));
         }
-        Ok(Self {
+        let mut group = Self {
             deferred: rows.deferred
                 - exceptions
                     .iter()
                     .filter(|&&i| rows.rows[i].deferred())
                     .count(),
+            surfaces: rows.surfaces.clone(),
             rows,
             binding,
             first,
             exceptions: exceptions.into_boxed_slice(),
-        })
+        };
+        if !group.exceptions.is_empty() {
+            let mut surfaces = HashMap::new();
+            for (_, row) in group.optional_rows() {
+                if let SampledRow::Ready(view) = row {
+                    let surface = view.surface();
+                    surfaces
+                        .entry(surface.identity())
+                        .or_insert_with(|| surface.clone());
+                }
+            }
+            // A surface shared with another included ordinal remains a use.
+            // Lend the original inventory when excluding rows removes none.
+            if surfaces.len() != group.rows.surfaces.len() {
+                group.surfaces = surfaces.into_values().collect();
+            }
+        }
+        Ok(group)
+    }
+
+    fn optional_rows(&self) -> impl Iterator<Item = (usize, &SampledRow)> + '_ {
+        self.rows
+            .rows
+            .iter()
+            .enumerate()
+            .filter(|(i, _)| self.exceptions.binary_search(i).is_err())
     }
 
     pub(super) fn range(&self) -> std::ops::Range<usize> {
@@ -104,9 +134,7 @@ impl SampledGroup {
     }
 
     pub(super) fn slots(&self) -> impl Iterator<Item = usize> + '_ {
-        (0..self.rows.rows.len())
-            .filter(|i| self.exceptions.binary_search(i).is_err())
-            .map(|i| self.first + i)
+        self.optional_rows().map(|(i, _)| self.first + i)
     }
 
     pub(super) fn lookup(&self, slot: usize) -> Option<(usize, &SampledRow)> {
@@ -157,12 +185,12 @@ impl SampledGroup {
     }
 
     pub(super) fn surfaces(&self) -> &Arc<[Surface]> {
-        &self.rows.surfaces
+        &self.surfaces
     }
 
     pub(super) fn refers_to(&self, query: &impl crate::ResourceQuery) -> bool {
         self.surfaces().iter().any(|s| query.surface(s))
-            || self.rows.rows.iter().any(|row| match row {
+            || self.optional_rows().any(|(_, row)| match row {
                 SampledRow::Captured(image) => query.storage(image.storage()),
                 _ => false,
             })
@@ -199,6 +227,13 @@ impl SampledGroup {
             );
         }
         self.rows.visit_metadata(visit);
+        if !Arc::ptr_eq(&self.surfaces, &self.rows.surfaces) {
+            visit(
+                self.surfaces.as_ptr() as usize,
+                std::mem::size_of_val(self.surfaces.as_ref()) + 2 * std::mem::size_of::<usize>(),
+                0,
+            );
+        }
     }
 }
 
@@ -215,5 +250,10 @@ impl SampledRows {
 impl SampledGroup {
     pub(super) fn private_bytes(&self) -> usize {
         std::mem::size_of_val(self.exceptions.as_ref())
+            + if Arc::ptr_eq(&self.surfaces, &self.rows.surfaces) {
+                0
+            } else {
+                crate::metadata::arc(&self.surfaces)
+            }
     }
 }
