@@ -1,5 +1,8 @@
 //! Native lists for Zelda. Compilation owns address resolution and Vulkan encoding.
 #![deny(unsafe_op_in_unsafe_fn)]
+// Weak view/pipeline nominations deepen the existing Context/material/slot
+// Send/Sync proof. Allow rustc to close that graph without changing ownership.
+#![recursion_limit = "256"]
 mod allocation;
 mod barrier;
 pub use barrier::Barrier;
