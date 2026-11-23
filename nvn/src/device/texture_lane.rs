@@ -21,6 +21,7 @@ const SLOTS: usize = 16;
 // cover both; no reuse or host wait while its device command is in flight.
 const LIVE_BYTES: u64 = 128 << 20;
 const IDLE_SCRATCH: u64 = 32 << 20;
+const IDLE_CAPTURES: u64 = 16 << 20;
 
 struct Producer {
     value: u64,
@@ -67,7 +68,7 @@ impl Lane {
             timeline: Timeline::new(ctx)?,
             submitted: 0,
             commands: Commands::new(ctx, family)?,
-            captures: Default::default(),
+            captures: Uploads::with_idle_limit(IDLE_CAPTURES),
             pending: Default::default(),
             live_bytes: 0,
             idle_scratch: Vec::new(),

@@ -90,14 +90,14 @@ impl Pages {
         Some(page)
     }
 
-    fn install(&mut self, current: usize, page: Page) {
+    fn install(&mut self, current: usize, page: Page, idle_limit: u64) {
         let Some(previous) = self.current[current].replace(page) else {
             return;
         };
-        if previous.buffer.size > Self::RETAINED_BYTES {
+        if previous.buffer.size > idle_limit {
             return;
         }
-        while self.retired_bytes + previous.buffer.size > Self::RETAINED_BYTES {
+        while self.retired_bytes + previous.buffer.size > idle_limit {
             let oldest = self.retired.pop_front().unwrap();
             self.retired_bytes -= oldest.size;
             self.retired_evictions += 1;
@@ -249,12 +249,25 @@ impl Mapped {
     }
 }
 
-#[derive(Default)]
 pub(crate) struct Uploads {
     pages: Mutex<Pages>,
     shader_data: bool,
+    idle_limit: u64,
+}
+impl Default for Uploads {
+    fn default() -> Self {
+        Self::with_idle_limit(Pages::RETAINED_BYTES)
+    }
 }
 impl Uploads {
+    pub(crate) fn with_idle_limit(idle_limit: u64) -> Self {
+        Self {
+            pages: Mutex::default(),
+            shader_data: false,
+            idle_limit,
+        }
+    }
+
     pub fn shader_data() -> Self {
         Self {
             shader_data: true,
@@ -339,7 +352,7 @@ impl Uploads {
         }) {
             offset
         } else if let Some(page) = slot.take(exact.unwrap_or(n), exact) {
-            slot.install(current, page);
+            slot.install(current, page, self.idle_limit);
             0
         } else {
             let size = page_size;
@@ -360,7 +373,7 @@ impl Uploads {
                     .is_ok()
             );
             slot.created_pages += 1;
-            slot.install(current, Page { buffer, used: 0 });
+            slot.install(current, Page { buffer, used: 0 }, self.idle_limit);
             0
         };
         let p = slot.current[current].as_mut().unwrap();
@@ -389,7 +402,7 @@ impl Uploads {
                     slot.retired_evictions,
                     slot.retired_bytes,
                     slot.retired.len(),
-                    Pages::RETAINED_BYTES,
+                    self.idle_limit,
                 ),
             );
         }
