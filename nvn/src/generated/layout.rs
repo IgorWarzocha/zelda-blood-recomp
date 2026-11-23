@@ -10,6 +10,8 @@ use std::{
     sync::{Arc, Mutex, Weak, atomic::Ordering::Relaxed},
 };
 
+mod pool;
+
 const MAX_IDLE_BYTES: u64 = 64 << 20;
 
 pub(super) struct Layout {
@@ -19,7 +21,7 @@ pub(super) struct Layout {
     pub device: native_vk::graphics::RetainedDevice,
     pub conditional: Option<ash::ext::conditional_rendering::Device>,
     pub stats: Arc<Stats>,
-    slots: Mutex<Vec<Slot>>,
+    slots: Mutex<pool::Pool>,
 }
 pub(super) struct Slot {
     // Native commands must die before the argument/preprocess addresses they name.
@@ -132,48 +134,25 @@ impl Layout {
         count: u32,
         prefer: impl Fn(&dyn std::any::Any) -> bool,
     ) -> Result<Slot, Error> {
-        let mut slots = self.slots.lock().unwrap();
-        slots.retain(|slot| {
-            let live = slot.pipeline.strong_count() != 0;
-            if !live {
+        let (retired, reused) = {
+            let mut slots = self.slots.lock().unwrap();
+            let retired = slots.prune_one();
+            if let Some(retired) = &retired {
+                self.stats.idle_bytes.fetch_sub(retired.bytes, Relaxed);
+            }
+            let reused = slots.take(pipeline, count, prefer, self.stats.idle_bytes.load(Relaxed));
+            if let Some(slot) = &reused {
                 self.stats.idle_bytes.fetch_sub(slot.bytes(), Relaxed);
             }
-            live
-        });
-        let owner = Arc::downgrade(&pipeline.0);
-        let reuse = slots
-            .iter()
-            .enumerate()
-            .filter(|(_, slot)| slot.capacity >= count && slot.pipeline.ptr_eq(&owner))
-            .map(|(index, slot)| {
-                let rank = match slot.native.as_deref() {
-                    Some(native) if prefer(native) => 0,
-                    None => 1,
-                    Some(_) => 2,
-                };
-                (rank, slot.capacity, index)
-            })
-            .min();
-        if let Some((rank, _, index)) = reuse {
-            // An execution slot is not the one mutable owner of every fixed
-            // state variant. Preserve a different retained body while the
-            // shared budget has room for another similarly charged slot.
-            // Final retirement admission still uses the returned slot charge.
-            let preserve = rank == 2
-                && self
-                    .stats
-                    .idle_bytes
-                    .load(Relaxed)
-                    .checked_add(slots[index].bytes())
-                    .is_some_and(|bytes| bytes <= MAX_IDLE_BYTES);
-            if !preserve {
-                let slot = slots.swap_remove(index);
-                self.stats.idle_bytes.fetch_sub(slot.bytes(), Relaxed);
-                self.stats.reused.fetch_add(1, Relaxed);
-                return Ok(slot);
-            }
+            (retired, reused)
+        };
+        // Native primary, buffer and allocation destruction cannot hold the
+        // layout selection lock or block a different physical return.
+        drop(retired);
+        if let Some(slot) = reused {
+            self.stats.reused.fetch_add(1, Relaxed);
+            return Ok(slot);
         }
-        drop(slots);
         let ctx: &Arc<Context> = &pipeline.0.ctx;
         let caps = ctx
             .caps
@@ -232,7 +211,7 @@ impl Layout {
             })
             .is_ok();
         if admitted {
-            self.slots.lock().unwrap().push(slot);
+            self.slots.lock().unwrap().insert(slot);
         } else {
             self.stats.evicted.fetch_add(1, Relaxed);
         }
@@ -240,9 +219,9 @@ impl Layout {
 }
 impl Drop for Layout {
     fn drop(&mut self) {
-        for slot in self.slots.get_mut().unwrap().drain(..) {
-            self.stats.idle_bytes.fetch_sub(slot.bytes(), Relaxed);
-        }
+        let slots = std::mem::take(self.slots.get_mut().unwrap());
+        self.stats.idle_bytes.fetch_sub(slots.bytes(), Relaxed);
+        drop(slots);
         unsafe { (self.api.destroy)(self.device.device().handle(), self.handle, std::ptr::null()) };
     }
 }
