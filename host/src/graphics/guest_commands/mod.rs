@@ -113,7 +113,7 @@ pub(super) use buffer::record_local;
 
 pub(in crate::graphics) struct RetiredHandle {
     _list: Arc<List>,
-    _procedure: Option<list::procedures::Nomination>,
+    _procedure: list::procedures::Retirement,
 }
 
 impl Recorders {

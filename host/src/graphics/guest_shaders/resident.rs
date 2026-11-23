@@ -25,7 +25,7 @@ mod publication;
 mod root_data;
 use mappings::resident_uses;
 pub(super) use material::Material;
-pub(super) use publication::Publication;
+pub(super) use publication::{PacketBuild, Publication};
 
 mod cache;
 pub(super) use cache::{NativeCache, NativeRows, StableCache};

@@ -17,6 +17,10 @@ impl StageProcedures {
     // globally bounded publication store, with ordinary completion leases.
     const VARIANTS: usize = 4;
 
+    pub fn sites(&self) -> impl Iterator<Item = StageSite> + '_ {
+        self.0.iter().map(|owner| owner.site.clone())
+    }
+
     pub fn lend(
         &mut self,
         source: &Arc<n::Source>,

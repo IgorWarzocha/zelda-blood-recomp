@@ -42,3 +42,11 @@
 - Compare template, scalar and material totals by their original request ordinal and report the sampled interval's coverage inside the accepted display window. Separate planned invocations from all-stage material work, and work counts from CPU/GPU time and displayed FPS.
 
 - Size optional material metadata and physical backing ownership together from measured reuse pressure. Logical eviction releases only cache ownership, while descriptor revocation and physical last use keep their independent rules. Retained storage witnesses charge the original shared physical block once. Keep actual row loans, pressure eviction and oversized refusal distinct. Split bounded trace reports by subsystem and join them with the original request ordinal; a truncated or absent field is unavailable, never zero.
+
+- A retired control-slot nomination may expose its original StageSite input
+  products to bounded weak reclamation under native publication pressure.
+  Revoking or consuming the nomination ends that opportunity; a bare site
+  address never grants it. Try-lock current physical publication state and
+  release cached packets, banks, mappings and payloads after every owner lock.
+  Retain immutable source/IO procedures and DrawTemplate pipeline/input products.
+  Current admitted StagePackets and Spans keep their independent physical leases.

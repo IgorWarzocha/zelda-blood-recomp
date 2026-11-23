@@ -2,6 +2,10 @@
 //! Its material nomination remains weak and grants no descriptor authority.
 use super::*;
 use crate::graphics::guest_shaders::banks::Bank;
+use std::sync::atomic::{
+    AtomicBool,
+    Ordering::{Acquire, Release},
+};
 
 #[derive(Clone, Default)]
 pub(in crate::graphics) struct StageSite(Arc<Site>);
@@ -10,7 +14,16 @@ pub(in crate::graphics) struct StageSite(Arc<Site>);
 struct Site {
     material: Mutex<Option<Prior>>,
     publication: Mutex<resident::Publication>,
+    retirement: Mutex<Retirement>,
+    nominated: AtomicBool,
     payloads: Mutex<[Option<crate::graphics::guest_shaders::banks::Payload>; n::CBUF_COUNT]>,
+}
+
+#[derive(Default)]
+struct Retirement {
+    owner: Weak<AtomicBool>,
+    generation: u64,
+    queued: bool,
 }
 
 struct Prior {
@@ -19,10 +32,55 @@ struct Prior {
 }
 
 impl StageSite {
-    pub(super) fn publication(
+    pub(super) fn packet(
         &self,
-    ) -> Result<std::sync::MutexGuard<'_, resident::Publication>, BootFault> {
-        self.0.publication.lock().map_err(fault)
+        input: &resident::PacketInputs<'_>,
+        cache: &resident::NativeCache,
+        device: &mut Preparation,
+    ) -> Result<(Arc<StagePacket>, Option<resident::PacketBuild>), BootFault> {
+        let result = self
+            .0
+            .publication
+            .lock()
+            .map_err(fault)?
+            .packet(input, cache, device);
+        if self.0.nominated.load(Acquire) {
+            self.register(|owner| device.nominate_dormant_inputs(owner));
+        }
+        result
+    }
+
+    /// Only an actual retired control-slot nomination supplies this receipt.
+    /// Consuming or evicting that nomination revokes it without a site walk.
+    pub(in crate::graphics) fn nominate(&self, generation: u64, owner: Weak<AtomicBool>) {
+        {
+            let mut retirement = self.0.retirement.lock().unwrap();
+            if generation < retirement.generation {
+                return;
+            }
+            retirement.generation = generation;
+            retirement.owner = owner;
+        }
+        self.0.nominated.store(true, Release);
+        // Never wait behind an admitted packet while retiring SDK authority.
+        // A currently borrowed site registers after its packet completes.
+        if let Ok(publication) = self.0.publication.try_lock() {
+            self.register(|owner| publication.nominate_dormant_inputs(owner));
+        }
+    }
+
+    fn register(&self, nominate: impl FnOnce(&Arc<dyn nvn::DormantInputs>) -> bool) {
+        let mut retirement = self.0.retirement.lock().unwrap();
+        if !retirement
+            .owner
+            .upgrade()
+            .is_some_and(|owner| owner.load(Acquire))
+        {
+            self.0.nominated.store(false, Release);
+        } else if !retirement.queued {
+            let owner: Arc<dyn nvn::DormantInputs> = self.0.clone();
+            retirement.queued = nominate(&owner);
+        }
     }
 
     /// Input equality is established once at ordered capture. The original
@@ -73,5 +131,31 @@ impl StageSite {
             product: selected.nominate(),
             scope: Arc::downgrade(scope),
         });
+    }
+}
+
+impl nvn::DormantInputs for Site {
+    fn reclaim(&self) -> Option<bool> {
+        let mut retirement = self.retirement.try_lock().ok()?;
+        let active = retirement
+            .owner
+            .upgrade()
+            .is_some_and(|owner| owner.load(Acquire));
+        if !active {
+            retirement.queued = false;
+            self.nominated.store(false, Release);
+            return Some(false);
+        }
+        let mut publication = self.publication.try_lock().ok()?;
+        let old = std::mem::take(&mut *publication);
+        retirement.queued = false;
+        drop(publication);
+        drop(retirement);
+        // Immutable source/IO procedures remain installed. Current packets own
+        // every admitted Span; release only this dormant site's cached inputs.
+        let payloads = std::mem::take(&mut *self.payloads.lock().unwrap());
+        let material = self.material.lock().unwrap().take();
+        drop((old, payloads, material));
+        Some(true)
     }
 }

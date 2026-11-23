@@ -13,6 +13,17 @@ pub(in crate::graphics::guest_commands) struct Template {
 }
 
 impl Template {
+    pub(in crate::graphics::guest_commands) fn nominate_inputs(
+        &self,
+        generation: u64,
+        receipt: std::sync::Weak<std::sync::atomic::AtomicBool>,
+    ) {
+        let sites: Vec<_> = self.procedure.lock().unwrap().sites().collect();
+        for site in sites {
+            site.nominate(generation, receipt.clone());
+        }
+    }
+
     fn program(
         &self,
         source: &Arc<Source>,

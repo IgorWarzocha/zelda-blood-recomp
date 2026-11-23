@@ -47,3 +47,11 @@
 
 - Carry the original guest barrier mask and tiled-cache action through SDK recording, retained plans and native linking. Exact indirect, buffer and image effects own cache visibility. Primitive and fragment ordering may cross attachment-only read-only draws, but must precede a later storage writer, opaque effect or physical completion boundary. Unknown mask bits and internal engine transitions keep their global dependency; a scoped dependency never clears unrelated buffer history. Native tile flushes end rendering, while native Vulkan ownership handles binning and cache metadata.
 - Counter report destinations remain exact deferred writes across known dependency operations and disjoint buffer transfers. An overlapping consumer, alias transfer, unknown effect or real observation still resolves them in original order. Diagnostic copy origins describe physical commands; they never authorize dropping a guest transfer.
+
+- The publication store may reclaim optional inputs from original dormant owners
+  before allocating or falling back at its existing storage bound. Its retirement
+  index is weak and separately bounded, including callbacks temporarily outside
+  the index lock. Run bounded callbacks without a store or recorder-book lock;
+  a borrowed owner declines without waiting. Retry returned physical slots before
+  allocation. Reclamation never revokes an admitted native Span or overwrites a
+  live buffer, and does not change the publication or device-memory budget.

@@ -22,7 +22,7 @@ GAUGES = (
 PACKETS = ("packet_lends", "packet_builds", "indexed_packets")
 
 
-def _samples(events, kind, counters, gauges, window, optional=()):
+def _samples(events, kind, counters, gauges, window, optional=(), optional_gauges=()):
     rows, invalid = [], 0
     for time, _, event, detail in events:
         if event != kind:
@@ -35,6 +35,7 @@ def _samples(events, kind, counters, gauges, window, optional=()):
         return dict(available=False, qualified=False, snapshots=0,
                     invalid_snapshots=invalid, reason="no untruncated counter snapshots")
     counters += tuple(key for key in optional if any(key in values for _, values in rows))
+    gauges += tuple(key for key in optional_gauges if any(key in values for _, values in rows))
     rows.sort(key=lambda row: row[0])
     times = [time for time, _ in rows]
     start, end = window["start_ns"], window["end_ns"]
@@ -90,7 +91,9 @@ def summarize(events, boundaries, display, intervals=None):
         selected = sorted(boundaries)[:intervals + 1]
         window = dict(window, end_ns=selected[-1][0], intervals=intervals,
                       seconds=(selected[-1][0] - selected[0][0]) / 1e9)
-    components = _samples(events, "nvn_data_publication", COUNTERS, GAUGES, window)
+    components = _samples(events, "nvn_data_publication", COUNTERS, GAUGES, window,
+        ("dormant_nominations", "dormant_reclaimed", "dormant_busy", "dormant_expired",
+         "dormant_refused"), ("dormant_pending",))
     reasons = tuple("packet_miss_" + reason for reason in (
         "empty", "mutable", "unretained", "code", "layout", "material", "roots",
         "driver", "banks", "windows", "hints", "mapping"))
@@ -102,12 +105,18 @@ def summarize(events, boundaries, display, intervals=None):
         "nominated", "lends", "cells_lent", "budget_declines", "device_misses", "length_misses",
         "shape_misses")), tuple(control_prefix + key for key in (
             "pending_cells", "pending_metadata_bytes")), window,
-        tuple(control_prefix + key for key in ("receipt_misses", "no_nominee", "recorded_cells", "without_control_cells")))
+        tuple(control_prefix + key for key in ("receipt_misses", "no_nominee", "recorded_cells", "without_control_cells", "evictions",
+            "attempts", "partial_lends", "cells_declined")))
     if control["qualified"]:
         d = control["delta"]
         lends = d[control_prefix + "lends"]
         misses = sum(d[control_prefix + key + "_misses"] for key in ("device", "length", "shape"))
-        control["derived"] = dict(nominated_handoff_match_fraction=_ratio(lends, lends + misses))
+        control["derived"] = dict(nominated_handoff_match_fraction=_ratio(
+            lends, d.get(control_prefix + "attempts", lends + misses)))
+        if control_prefix + "partial_lends" in d:
+            control["derived"]["partial_handoff_fraction"] = _ratio(d[control_prefix + "partial_lends"], lends)
+            control["derived"]["recorded_cells_lent_fraction"] = _ratio(
+                d[control_prefix + "cells_lent"], d[control_prefix + "recorded_cells"])
     if components["qualified"]:
         d = components["delta"]
         explicit = d["written_bytes"] + d["initialized_bytes"]
@@ -138,9 +147,14 @@ def summarize(events, boundaries, display, intervals=None):
             "completed-display boundaries. Rates use that snapshot duration, not display intervals. "
             "Outside snapshots bracket an edge when available; otherwise endpoints fall inside it.",
             "Control procedure handoffs concern sealed List products, not stage packets. Pending cell "
-            "and metadata gauges cover nominations in the book and all active recorders; native "
+            "and metadata gauges cover nominations in the original bounded book; native "
             "publication buffers remain in the component store's existing global charge. No old "
-            "List or Context authority is retained by those products.",
+            "List or Context authority is retained by those products. Later captures count partial "
+            "per-position handoffs independently of their first whole-list mismatch; these categories "
+            "can overlap. Attempts is the denominator when present.",
+            "Dormant input nominations are weak and bounded separately. Reclaimed counts original "
+            "site products released under physical publication pressure; it is not freed VRAM. "
+            "Current submitted consumers retain their Spans until actual completion.",
             "Full PhysicalPacket lends bypass component publication calls. Component and packet lend "
             "fractions therefore have separate populations and potentially different sample spans.",
             "written_bytes counts actual changed 32-bit writes, including removed-word clearing and "

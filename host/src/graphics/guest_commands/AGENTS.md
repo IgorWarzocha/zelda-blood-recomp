@@ -118,8 +118,9 @@
   source-qualified stage cells, device identity and operation-kind positions;
   it owns no old List, Context or command/input authority. Dynamic draw counts,
   addresses and dispatch dimensions remain on the current operations. Before
-  lending cells, compare the complete current kind/position sequence and device
-  incarnation; current source/IO, descriptor, mapping, fault and receipt checks
+  lending cells, qualify the device incarnation and each retained cell's exact
+  current kind/position; unrelated suffix length or other positions do not revoke
+  an unchanged procedure. Current source/IO, descriptor, mapping, fault and receipt checks
   still govern capture. Pending products across the book and all recorders share
   one cell/metadata bound; private publications keep their global storage charge.
   Replacing cells and releasing old physical products occurs outside the book.
@@ -132,3 +133,12 @@
   do not move or reinsert an entire range for each short recording. Compare only
   immutable shape/device metadata under the book and return displaced physical
   owners before dropping them outside it.
+
+- Pending control-slot procedures retain structure separately from physical input
+  products. Actual handle retirement nominates a revocable dormant-input receipt;
+  consuming or evicting that nomination revokes it. Publish and destroy the
+  optional physical products outside the recorder book. Preserve original slot,
+  range, generation and device qualification, fresh typed Parts and source/IO
+  capture. The unchanged cell/metadata bound evicts oldest unused nominations
+  before refusing a newer one. Partial handoffs keep the new list's own shape
+  and independently qualified current cells at every changed position.

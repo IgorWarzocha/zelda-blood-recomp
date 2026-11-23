@@ -32,6 +32,13 @@ struct Facts {
     prefixes: [usize; n::CBUF_COUNT],
 }
 impl Publication {
+    pub(in crate::graphics::guest_shaders) fn nominate_dormant_inputs(
+        &self,
+        owner: &Arc<dyn nvn::DormantInputs>,
+    ) -> bool {
+        self.root.nominate_dormant_inputs(owner)
+    }
+
     pub(in crate::graphics::guest_shaders) fn packet(
         &mut self,
         input: &PacketInputs<'_>,

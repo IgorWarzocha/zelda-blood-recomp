@@ -4,7 +4,7 @@
 use super::*;
 use std::mem::{Discriminant, discriminant, size_of};
 mod retention;
-pub(in crate::graphics::guest_commands) use retention::{Nomination, Receipt, Registry};
+pub(in crate::graphics::guest_commands) use retention::{Receipt, Registry, Retirement};
 
 #[derive(PartialEq, Eq)]
 enum Shape {
@@ -58,9 +58,18 @@ impl Shape {
     }
 }
 
+#[derive(Clone)]
 enum Cell {
     Draw(usize, Arc<render::DrawTemplate>),
     Compute(usize, Arc<compute::Template>),
+}
+
+impl Cell {
+    fn index(&self) -> usize {
+        match self {
+            Self::Draw(index, _) | Self::Compute(index, _) => *index,
+        }
+    }
 }
 
 pub(in crate::graphics::guest_commands) struct Product {
@@ -115,30 +124,58 @@ impl Product {
             None
         }
     }
-    fn install(&self, draft: &mut Draft) -> Vec<Cell> {
-        let mut retired = Vec::with_capacity(self.cells.len());
-        for cell in &self.cells {
-            match cell {
-                Cell::Draw(index, owner) => {
-                    let Part::Launch { site, .. } = &mut draft.parts[*index] else {
+    fn install(&self, current: &mut Self, draft: &mut Draft) -> (usize, Vec<Cell>) {
+        let mut retired = Vec::new();
+        let mut previous = self.cells.iter().peekable();
+        let mut lent = 0;
+        for cell in &mut current.cells {
+            let index = cell.index();
+            while previous.peek().is_some_and(|old| old.index() < index) {
+                previous.next();
+            }
+            let Some(old) = previous.peek().filter(|old| old.index() == index) else {
+                continue;
+            };
+            if self.shape.get(index) != current.shape.get(index) {
+                continue;
+            }
+            match old {
+                Cell::Draw(_, owner) => {
+                    let Part::Launch { site, .. } = &mut draft.parts[index] else {
                         unreachable!()
                     };
                     if let Some(old) = site.replace(owner.clone()) {
-                        retired.push(Cell::Draw(*index, old));
+                        retired.push(Cell::Draw(index, old));
                     }
                 }
-                Cell::Compute(index, owner) => {
-                    let Part::Launch { compute_site, .. } = &mut draft.parts[*index] else {
+                Cell::Compute(_, owner) => {
+                    let Part::Launch { compute_site, .. } = &mut draft.parts[index] else {
                         unreachable!()
                     };
                     if let Some(old) = compute_site.replace(owner.clone()) {
-                        retired.push(Cell::Compute(*index, old));
+                        retired.push(Cell::Compute(index, old));
                     }
                 }
             }
+            retired.push(std::mem::replace(cell, (**old).clone()));
+            lent += 1;
         }
-        retired
+        (lent, retired)
     }
+
+    fn nominate_inputs(
+        &self,
+        generation: u64,
+        receipt: std::sync::Weak<std::sync::atomic::AtomicBool>,
+    ) {
+        for cell in &self.cells {
+            match cell {
+                Cell::Draw(_, owner) => owner.nominate_inputs(generation, receipt.clone()),
+                Cell::Compute(_, owner) => owner.nominate_inputs(generation, receipt.clone()),
+            }
+        }
+    }
+
     pub(in crate::graphics::guest_commands) fn remember(
         &self,
         draws: &mut Vec<Arc<render::DrawTemplate>>,
@@ -162,6 +199,6 @@ impl Product {
         size_of::<Self>()
             + self.shape.len() * size_of::<Shape>()
             + self.cells.len() * size_of::<Cell>()
-            + 128
+            + 256
     }
 }

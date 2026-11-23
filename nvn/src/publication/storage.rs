@@ -109,11 +109,16 @@ impl Retired {
 pub(crate) struct Store {
     retired: Mutex<Retired>,
     counts: Arc<Counts>,
+    dormant: super::retirement::Retirement,
 }
 
 impl Store {
     // Includes a conservative full sparse-word shadow and buffer metadata.
     const LIMIT: u64 = 256 << 20;
+
+    pub(super) fn nominate(&self, owner: &Arc<dyn super::DormantInputs>) -> bool {
+        self.dormant.nominate(owner)
+    }
 
     pub(super) fn retire(&self, slot: Slot) {
         self.retired.lock().unwrap().push(slot);
@@ -132,6 +137,15 @@ impl Store {
             .device_memory_budget()
             .is_some_and(|[used, budget]| budget.saturating_sub(used) < 256 << 20);
         let charge = size.saturating_mul(5).saturating_add(256);
+        if pressure || self.counts.retained.load(Relaxed).saturating_add(charge) > Self::LIMIT {
+            // The original dormant owners release only optional publications.
+            // No store lock or physical consumer lease crosses this callback.
+            self.dormant.reclaim();
+            if let Some(slot) = self.retired.lock().unwrap().take(size) {
+                self.counts.recycled.fetch_add(1, Relaxed);
+                return Ok(Some(slot));
+            }
+        }
         let mut retired = self.retired.lock().unwrap();
         let mut released = Vec::new();
         let mut releasing = 0;
@@ -234,7 +248,7 @@ impl Store {
         platform::frame_trace::event(
             "nvn_data_publication",
             format_args!(
-                "lends={} publications={} written_bytes={} initialized_bytes={} allocations={} recycled={} budget_declines={} retained_charge_bytes={} physical_live_bytes={} physical_live_buffers={} retired_slots={} retired_bytes={} retirement_checks={} retirement_busy={} unretained_publications={} unretained_payload_bytes={}",
+                "lends={} publications={} written_bytes={} initialized_bytes={} allocations={} recycled={} budget_declines={} retained_charge_bytes={} physical_live_bytes={} physical_live_buffers={} retired_slots={} retired_bytes={} retirement_checks={} retirement_busy={} unretained_publications={} unretained_payload_bytes={} {}",
                 c.lends.load(Relaxed),
                 c.publications.load(Relaxed),
                 c.written.load(Relaxed),
@@ -251,6 +265,7 @@ impl Store {
                 retired.busy,
                 c.unretained.load(Relaxed),
                 c.unretained_bytes.load(Relaxed),
+                self.dormant,
             ),
         );
     }

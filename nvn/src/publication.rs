@@ -2,7 +2,9 @@
 //! Buffer ownership, including every native Span, excludes overwrite in flight.
 use crate::{Error, PhysicalSlice, Preparation, allocation::Span};
 use std::sync::Arc;
+mod retirement;
 mod storage;
+pub use retirement::DormantInputs;
 use storage::Slot;
 pub(crate) use storage::{PhysicalCharge, Store};
 
@@ -20,7 +22,19 @@ impl Drop for DataPublication {
     }
 }
 
+impl Preparation {
+    pub fn nominate_dormant_inputs(&self, owner: &Arc<dyn DormantInputs>) -> bool {
+        self.0.publications.nominate(owner)
+    }
+}
+
 impl DataPublication {
+    pub fn nominate_dormant_inputs(&self, owner: &Arc<dyn DormantInputs>) -> bool {
+        self.store
+            .upgrade()
+            .is_some_and(|store| store.nominate(owner))
+    }
+
     pub fn retained(&self) -> bool {
         self.current.is_some()
     }

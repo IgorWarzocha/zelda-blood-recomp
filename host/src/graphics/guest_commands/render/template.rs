@@ -34,6 +34,24 @@ impl Default for DrawTemplate {
 }
 
 impl DrawTemplate {
+    pub(in crate::graphics::guest_commands) fn nominate_inputs(
+        &self,
+        generation: u64,
+        receipt: std::sync::Weak<std::sync::atomic::AtomicBool>,
+    ) {
+        let sites: Vec<_> = self
+            .state
+            .lock()
+            .unwrap()
+            .stages
+            .iter()
+            .flat_map(StageProcedures::sites)
+            .collect();
+        for site in sites {
+            site.nominate(generation, receipt.clone());
+        }
+    }
+
     fn stage(
         &self,
         output: usize,

@@ -3,7 +3,10 @@
 //! nomination retains only cells and their qualified optional physical products;
 //! it owns no old List, Context, descriptor book or control-memory authority.
 use super::*;
-use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering::Relaxed};
+use std::sync::atomic::{
+    AtomicBool, AtomicU64, AtomicUsize,
+    Ordering::{Relaxed, Release},
+};
 
 #[derive(Default)]
 struct Budget {
@@ -20,6 +23,10 @@ struct Budget {
     no_nominee: AtomicU64,
     recorded_cells: AtomicU64,
     without_control_cells: AtomicU64,
+    evictions: AtomicU64,
+    attempts: AtomicU64,
+    partial: AtomicU64,
+    declined_cells: AtomicU64,
 }
 impl Budget {
     fn claim(&self, cells: usize, bytes: usize) -> bool {
@@ -44,9 +51,15 @@ pub(in crate::graphics::guest_commands) struct Nomination {
     generation: u64,
     product: Arc<Product>,
     budget: Arc<Budget>,
+    physical: Arc<AtomicBool>,
+    charged: bool,
 }
-impl Drop for Nomination {
-    fn drop(&mut self) {
+impl Nomination {
+    fn revoke(&mut self) {
+        self.physical.store(false, Release);
+        if !std::mem::take(&mut self.charged) {
+            return;
+        }
         self.budget
             .cells
             .fetch_sub(self.product.cells.len(), Relaxed);
@@ -55,11 +68,31 @@ impl Drop for Nomination {
             .fetch_sub(self.product.metadata_bytes(), Relaxed);
     }
 }
+impl Drop for Nomination {
+    fn drop(&mut self) {
+        self.revoke();
+    }
+}
+
+/// Arm and release optional physical owners after the original book unlocks.
+#[derive(Default)]
+pub(in crate::graphics::guest_commands) struct Retirement {
+    retired: Vec<Nomination>,
+    arm: Option<(Arc<Product>, u64, std::sync::Weak<AtomicBool>)>,
+}
+impl Drop for Retirement {
+    fn drop(&mut self) {
+        if let Some((product, generation, receipt)) = self.arm.take() {
+            product.nominate_inputs(generation, receipt);
+        }
+    }
+}
 
 #[derive(Default)]
 pub(in crate::graphics::guest_commands) struct Registry {
     budget: Arc<Budget>,
     pending: BTreeMap<u64, Nomination>,
+    order: BTreeMap<u64, u64>,
 }
 impl Registry {
     pub fn record(&self, cells: usize, control: bool) {
@@ -74,34 +107,51 @@ impl Registry {
     }
     /// The original book has just revoked this exact handle. Return a displaced
     /// nomination so its native resources are destroyed after that book unlocks.
-    pub fn retire(&mut self, generation: u64, list: &List) -> Option<Nomination> {
-        let control = list.control?;
-        let product = list.procedures.as_ref()?;
+    pub fn retire(&mut self, generation: u64, list: &List) -> Retirement {
+        let mut work = Retirement::default();
+        let (Some(control), Some(product)) = (list.control, list.procedures.as_ref()) else {
+            return work;
+        };
         if self
             .pending
             .get(&control)
             .is_some_and(|old| old.generation >= generation)
         {
-            return None;
+            return work;
         }
-        let retired = self.pending.remove(&control);
-        if self
+        if let Some(mut old) = self.pending.remove(&control) {
+            self.order.remove(&old.generation);
+            old.revoke();
+            work.retired.push(old);
+        }
+        while !self
             .budget
             .claim(product.cells.len(), product.metadata_bytes())
         {
-            self.budget.nominated.fetch_add(1, Relaxed);
-            self.pending.insert(
-                control,
-                Nomination {
-                    generation,
-                    product: product.clone(),
-                    budget: self.budget.clone(),
-                },
-            );
-        } else {
-            self.budget.declines.fetch_add(1, Relaxed);
+            let Some((_, control)) = self.order.pop_first() else {
+                self.budget.declines.fetch_add(1, Relaxed);
+                return work;
+            };
+            let mut old = self.pending.remove(&control).unwrap();
+            old.revoke();
+            work.retired.push(old);
+            self.budget.evictions.fetch_add(1, Relaxed);
         }
-        retired
+        let physical = Arc::new(AtomicBool::new(true));
+        work.arm = Some((product.clone(), generation, Arc::downgrade(&physical)));
+        self.budget.nominated.fetch_add(1, Relaxed);
+        self.order.insert(generation, control);
+        self.pending.insert(
+            control,
+            Nomination {
+                generation,
+                product: product.clone(),
+                budget: self.budget.clone(),
+                physical,
+                charged: true,
+            },
+        );
+        work
     }
     /// Admit the actual control-memory replacement, not a bare future lookup.
     /// Unused nominations stay in this persistent owner when a short recorder
@@ -125,7 +175,6 @@ impl Registry {
     ) -> Applied {
         let mut applied = Applied {
             product: current,
-            previous: None,
             nomination: None,
             retired: Vec::new(),
         };
@@ -143,20 +192,31 @@ impl Registry {
             self.budget.receipt_misses.fetch_add(1, Relaxed);
             return applied;
         }
-        let candidate = self.pending.remove(&control).unwrap();
-        if let Some(reason) = candidate.product.mismatch(&applied.product) {
+        let mut candidate = self.pending.remove(&control).unwrap();
+        self.order.remove(&candidate.generation);
+        candidate.revoke();
+        self.budget.attempts.fetch_add(1, Relaxed);
+        let reason = candidate.product.mismatch(&applied.product);
+        if let Some(reason) = reason {
             self.budget.misses[reason].fetch_add(1, Relaxed);
-        } else {
-            applied.retired = candidate.product.install(draft);
-            applied.previous = Some(std::mem::replace(
-                &mut applied.product,
-                candidate.product.clone(),
-            ));
-            self.budget.lends.fetch_add(1, Relaxed);
-            self.budget
-                .lent_cells
-                .fetch_add(candidate.product.cells.len() as u64, Relaxed);
         }
+        let mut lent = 0;
+        if reason != Some(0) {
+            (lent, applied.retired) = candidate.product.install(
+                Arc::get_mut(&mut applied.product).expect("newly captured procedure product"),
+                draft,
+            );
+        }
+        if lent != 0 {
+            self.budget.lends.fetch_add(1, Relaxed);
+            self.budget.lent_cells.fetch_add(lent as u64, Relaxed);
+            if reason.is_some() {
+                self.budget.partial.fetch_add(1, Relaxed);
+            }
+        }
+        self.budget
+            .declined_cells
+            .fetch_add((applied.product.cells.len() - lent) as u64, Relaxed);
         applied.nomination = Some(candidate);
         applied
     }
@@ -166,7 +226,7 @@ impl std::fmt::Display for Registry {
         let c = &self.budget;
         write!(
             f,
-            "control_procedure_nominated={} control_procedure_lends={} control_procedure_cells_lent={} control_procedure_budget_declines={} control_procedure_device_misses={} control_procedure_length_misses={} control_procedure_shape_misses={} control_procedure_pending_cells={} control_procedure_peak_cells={} control_procedure_pending_metadata_bytes={} control_procedure_peak_metadata_bytes={} control_procedure_receipt_misses={} control_procedure_no_nominee={} control_procedure_recorded_cells={} control_procedure_without_control_cells={}",
+            "control_procedure_nominated={} control_procedure_lends={} control_procedure_cells_lent={} control_procedure_budget_declines={} control_procedure_device_misses={} control_procedure_length_misses={} control_procedure_shape_misses={} control_procedure_pending_cells={} control_procedure_peak_cells={} control_procedure_pending_metadata_bytes={} control_procedure_peak_metadata_bytes={} control_procedure_receipt_misses={} control_procedure_no_nominee={} control_procedure_recorded_cells={} control_procedure_without_control_cells={} control_procedure_evictions={} control_procedure_attempts={} control_procedure_partial_lends={} control_procedure_cells_declined={}",
             c.nominated.load(Relaxed),
             c.lends.load(Relaxed),
             c.lent_cells.load(Relaxed),
@@ -181,7 +241,11 @@ impl std::fmt::Display for Registry {
             c.receipt_misses.load(Relaxed),
             c.no_nominee.load(Relaxed),
             c.recorded_cells.load(Relaxed),
-            c.without_control_cells.load(Relaxed)
+            c.without_control_cells.load(Relaxed),
+            c.evictions.load(Relaxed),
+            c.attempts.load(Relaxed),
+            c.partial.load(Relaxed),
+            c.declined_cells.load(Relaxed)
         )
     }
 }
@@ -195,7 +259,6 @@ pub(in crate::graphics::guest_commands) struct Receipt {
 
 pub(in crate::graphics::guest_commands) struct Applied {
     pub product: Arc<Product>,
-    previous: Option<Arc<Product>>,
     nomination: Option<Nomination>,
     retired: Vec<Cell>,
 }
