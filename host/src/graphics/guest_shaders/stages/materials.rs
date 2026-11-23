@@ -242,8 +242,11 @@ impl Selections {
         Ok(selected)
     }
 
-    pub fn retention_totals(&mut self) -> diagnostics::Snapshot<'_> {
+    pub fn maintain_retention(&mut self) {
         self.release_retired();
+    }
+
+    pub fn retention_totals(&mut self) -> diagnostics::Snapshot<'_> {
         let footprint = self.measure();
         diagnostics::Snapshot {
             totals: &self.retention_totals,

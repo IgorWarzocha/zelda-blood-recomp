@@ -6,7 +6,7 @@ use std::mem::{size_of, size_of_val};
 
 impl Selections {
     pub(super) fn measure(&mut self) -> Reading {
-        if !platform::frame_trace::event_enabled("nvn_stage_preparation") {
+        if !platform::frame_trace::event_enabled("nvn_material_retention") {
             return Reading::default();
         }
         let started = std::time::Instant::now();

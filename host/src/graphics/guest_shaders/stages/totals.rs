@@ -9,6 +9,22 @@ impl Cache {
     ) -> Result<(), BootFault> {
         self.requests += 1;
         if self.requests % 1024 == 0 {
+            // Retired material charges remain maintenance at their original
+            // cadence; constructing an inactive report is not that maintenance.
+            self.selections.maintain_retention();
+            if ![
+                "nvn_stage_template",
+                "nvn_view_effects",
+                "nvn_scalar_preparation",
+                "nvn_material_retention",
+                "nvn_descriptor_residency",
+                "nvn_stage_preparation",
+            ]
+            .into_iter()
+            .any(platform::frame_trace::event_enabled)
+            {
+                return Ok(());
+            }
             self.templates.report(self.requests - 1);
             let [
                 effect_builds,
@@ -79,16 +95,18 @@ impl Cache {
             let misses = &self.misses;
             let planning = &self.planning;
             let recipe_history = &self.recipe_history;
-            let material_retention = self.selections.retention_totals();
             // Every event detail has a 4 KiB bound. Keep these original counters
             // in separately bounded records joined by the request ordinal.
-            platform::frame_trace::event(
-                "nvn_material_retention",
-                format_args!(
-                    "previous_requests={} {material_retention}",
-                    self.requests - 1
-                ),
-            );
+            if platform::frame_trace::event_enabled("nvn_material_retention") {
+                let material_retention = self.selections.retention_totals();
+                platform::frame_trace::event(
+                    "nvn_material_retention",
+                    format_args!(
+                        "previous_requests={} {material_retention}",
+                        self.requests - 1
+                    ),
+                );
+            }
             platform::frame_trace::event(
                 "nvn_descriptor_residency",
                 format_args!(
