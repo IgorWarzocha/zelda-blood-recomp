@@ -277,14 +277,6 @@ impl Buffer {
         let buffer = Self::shader_data(ctx, bytes.len() as u64)?;
         Self::initialize(buffer, &[(0, bytes)])
     }
-    pub(super) fn upload_chunks(
-        ctx: &Arc<Context>,
-        size: u64,
-        chunks: &[(u64, &[u8])],
-    ) -> Result<Arc<Self>, Error> {
-        Self::initialize(Self::new(ctx, size, true)?, chunks)
-    }
-
     fn initialize(buffer: Arc<Self>, chunks: &[(u64, &[u8])]) -> Result<Arc<Self>, Error> {
         Self::seed_private(&buffer, chunks)?;
         Ok(buffer)
@@ -292,12 +284,23 @@ impl Buffer {
 
     /// Seed an untouched private allocation. A retained GPU span must never
     /// observe the host replacing its bytes outside the device command order.
-    pub(crate) fn seed_new(buffer: &mut Arc<Self>, chunks: &[(u64, &[u8])]) -> Result<bool, Error> {
+    pub(crate) fn fill_new(
+        buffer: &mut Arc<Self>,
+        fill: impl FnOnce(&mut [std::mem::MaybeUninit<u8>]) -> Result<(), Error>,
+    ) -> Result<bool, Error> {
         let b = Arc::get_mut(buffer).ok_or(Error::Invalid("initializing a shared buffer"))?;
         if !b.host {
             return Ok(false);
         }
-        Self::seed_private(b, chunks)?;
+        let size = usize::try_from(b.size)
+            .ok()
+            .filter(|size| *size <= isize::MAX as usize)
+            .ok_or(Error::Invalid("packed initialization size"))?;
+        let dest = b.memory.mapped()?;
+        // This sole unpublished Buffer owns a non-overlapping memory lease.
+        // The producer decides the exact initialized ranges before lending it.
+        let out = unsafe { std::slice::from_raw_parts_mut(dest.as_ptr().cast(), size) };
+        fill(out)?;
         Ok(true)
     }
 

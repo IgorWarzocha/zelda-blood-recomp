@@ -2,6 +2,7 @@
 // nvn_deswizzle.c b75be8cf (MIT, Copyright (c) 2026 jhaizhou).
 use super::storage::image_layout;
 use super::{Error, Layout, LevelGeometry, TexDesc, add, blocks, linear_stride, mul};
+use std::mem::MaybeUninit;
 
 /// Offset in a Switch 2 native GOB, not the Switch 1 bit ordering.
 pub fn block_linear_offset(
@@ -161,6 +162,36 @@ pub fn retile_ranges(
 }
 
 impl Layout {
+    /// A checked original level geometry fills every byte of a dense
+    /// destination exactly once, without reading or zeroing that storage.
+    pub(crate) fn detile_dense<'out>(
+        &self,
+        d: &TexDesc,
+        g: &LevelGeometry,
+        storage: &[u8],
+        dst: &'out mut [MaybeUninit<u8>],
+    ) -> Result<&'out [u8], Error> {
+        let bytes = mul(mul(g.row_bytes.into(), g.rows.into())?, g.slices.into())?;
+        if storage.len() < index(self.size)? || index(bytes)? != dst.len() || bytes == 0 {
+            return Err(Error::Bounds);
+        }
+        if d.is_linear() && linear_stride(d)? < g.row_bytes {
+            return Err(Error::Invalid("storage stride"));
+        }
+        chunks(d, g, g.row_bytes as usize, |s, l, n| {
+            let source = storage
+                .get(s..s.checked_add(n).ok_or(Error::Overflow)?)
+                .ok_or(Error::Bounds)?;
+            let target = dst
+                .get_mut(l..l.checked_add(n).ok_or(Error::Overflow)?)
+                .ok_or(Error::Bounds)?;
+            target.write_copy_of_slice(source);
+            Ok(())
+        })?;
+        // Dense row pitch and full level geometry cover every destination byte.
+        Ok(unsafe { dst.assume_init_ref() })
+    }
+
     /// Copy using the allocation retained with its original immutable description.
     pub fn detile(
         &self,

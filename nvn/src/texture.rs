@@ -6,6 +6,7 @@ use std::{
 };
 mod effects;
 pub(crate) mod initial;
+pub(crate) mod packed;
 mod retained;
 mod views;
 pub use effects::TextureEffects;

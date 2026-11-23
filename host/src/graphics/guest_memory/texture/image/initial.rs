@@ -188,47 +188,8 @@ impl TextureBinding {
         if info.depth && info.stencil {
             return Err(unsupported("nvnTexture", "packed depth/stencil CPU upload"));
         }
-        let mut subresources = Vec::new();
-        for layer in 0..self.layout.layers {
-            for level in 0..desc.level_count() {
-                let g = self
-                    .layout
-                    .level_geometry(desc, level, layer)
-                    .map_err(fault)?;
-                let n = u64::from(g.row_bytes) * u64::from(g.rows) * u64::from(g.slices);
-                let mut bytes = vec![0; length(n)?];
-                self.layout
-                    .detile(desc, level, layer, packed, &mut bytes, g.row_bytes as usize)
-                    .map_err(fault)?;
-                if info.expand_rgb {
-                    let n = info.block.bytes as usize;
-                    let mut converted = Vec::with_capacity(bytes.len() / n * (n + n / 3));
-                    for texel in bytes.chunks_exact(n) {
-                        converted.extend_from_slice(texel);
-                        converted.extend_from_slice(&[0; 4][..n / 3]);
-                    }
-                    bytes = converted;
-                } else if info.conversion == layout::Conversion::Depth24ToFloat {
-                    for texel in bytes.chunks_exact_mut(4) {
-                        let bits = u32_at(texel, 0) & 0x00ff_ffff;
-                        texel.copy_from_slice(&(bits as f32 / 16_777_215.0).to_le_bytes());
-                    }
-                }
-                subresources.push((layer, level, bytes));
-            }
-        }
-        let uploads: Vec<_> = subresources
-            .iter()
-            .map(|(layer, level, bytes)| nvn::TextureUpload {
-                level: *level,
-                layer: *layer,
-                extent: extent(desc, *level),
-                aspects: aspect(info),
-                bytes,
-            })
-            .collect();
         device
-            .prepare_initial_texture(native, &uploads)
+            .prepare_initial_packed_texture(native, desc, &self.layout, packed)
             .map_err(fault)
     }
 }

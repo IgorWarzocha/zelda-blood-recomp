@@ -7,7 +7,7 @@ mod workspace;
 
 use crate::{
     Error, PhysicalSlice, Recorder, Surface, TextureRegion, TextureRegionUpload, allocation::Span,
-    commands::Op,
+    commands::Op, texture::packed::Packed,
 };
 use ash::vk;
 pub(crate) use encoded::{Blocks, Plane};
@@ -76,67 +76,51 @@ impl Decoder {
 
     /// Seed the original compressed plane for a virgin texture. Unlike a
     /// retained decode, the private payload need not own its destination.
-    pub(crate) fn initial(
+    pub(crate) fn initial_packed(
         &self,
         image: &Surface,
-        arena: &crate::upload_arena::Uploads,
-        uploads: &[TextureRegionUpload<'_>],
-    ) -> Result<Payload, Error> {
-        let slot = &image.0.encoded;
+        packed: &Packed<'_>,
+    ) -> Result<(Payload, bool), Error> {
         let format = image.0.astc.ok_or(Error::Invalid("initial ASTC target"))?;
-        if uploads.is_empty() {
-            return Err(Error::Invalid("empty initial ASTC upload"));
-        }
-        if slot.get().is_some() {
-            return self.capture(image, format, arena, uploads);
-        }
-        let info = image.0.info;
-        let mut seen = std::collections::HashSet::with_capacity(uploads.len());
-        let mut plans = Vec::with_capacity(uploads.len());
-        for u in uploads {
-            let p = plan::Plan::new(image, format, u.region, 0, 0)?;
-            if p.bytes != u.bytes.len() as u64 {
-                return Err(Error::Invalid("ASTC compressed upload length"));
-            }
-            let r = u.region;
-            if r.offset != [0; 3]
-                || r.extent != info.extent.map(|n| (n >> r.level).max(1))
-                || !seen.insert((r.level, r.layer))
-            {
-                return self.capture(image, format, arena, uploads);
-            }
-            plans.push(p);
-        }
         let mut plane = Plane::new(image, format)?;
-        let seeded = plane.seed(uploads)?;
-        if slot.set(plane).is_err() || !seeded {
-            return self.capture(image, format, arena, uploads);
-        }
-        let plane = slot.get().unwrap();
+        let seeded = plane.seed_packed(packed)?;
+        image
+            .0
+            .encoded
+            .set(plane)
+            .map_err(|_| Error::Invalid("packed initializer requires a virgin ASTC plane"))?;
+        let plane = image.0.encoded.get().unwrap();
+        let staged = (!seeded).then(|| packed.staged(&image.0.ctx)).transpose()?;
         let workspace = self.workspace(image)?;
-        let planned = plans
-            .into_iter()
-            .zip(uploads)
-            .map(|(p, u)| p.bind(plane.blocks(format, u.region)?.span))
+        let uploads = packed
+            .parts()
+            .iter()
+            .map(|part| {
+                let plan = plan::Plan::new(image, format, part.region, 0, 0)?;
+                if plan.bytes != part.bytes {
+                    return Err(Error::Invalid("ASTC packed level extent"));
+                }
+                if let Some(staged) = &staged {
+                    plan.capture(image, format, staged.slice(part.offset, part.bytes))
+                } else {
+                    plan.bind(plane.blocks(format, part.region)?.span)
+                }
+            })
             .collect::<Result<Vec<_>, _>>()?;
-        let layers = plan::LayerBatch::seeded(image, &planned);
-        use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
-        static SEEDED: AtomicU64 = AtomicU64::new(0);
-        static BYTES: AtomicU64 = AtomicU64::new(0);
-        let bytes: u64 = planned.iter().map(|u| u.source.len).sum();
-        let bytes = BYTES.fetch_add(bytes, Relaxed) + bytes;
-        let surfaces = SEEDED.fetch_add(1, Relaxed) + 1;
-        if surfaces.is_power_of_two() {
-            eprintln!(
-                "nvn: ASTC initial uploads seeded in place surfaces={surfaces} copy_bytes_removed={bytes}"
-            );
-        }
-        Ok(Payload {
-            workspace,
-            format,
-            uploads: planned,
-            layers,
-        })
+        let layers = if seeded {
+            plan::LayerBatch::seeded(image, &uploads)
+        } else {
+            Vec::new()
+        };
+        Ok((
+            Payload {
+                workspace,
+                format,
+                uploads,
+                layers,
+            },
+            seeded,
+        ))
     }
 
     fn capture(

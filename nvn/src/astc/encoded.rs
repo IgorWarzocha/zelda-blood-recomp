@@ -1,8 +1,9 @@
 //! Original ASTC blocks are a GPU resource. The RGBA image is only their sampled view.
 use super::{Format, plan::Plan};
 use crate::{
-    Error, Surface, TextureRegion, TextureRegionUpload,
+    Error, Surface, TextureRegion,
     allocation::{Buffer, Span},
+    texture::packed::Packed,
 };
 use ash::vk;
 use std::sync::Arc;
@@ -56,15 +57,18 @@ impl Plane {
         })
     }
 
-    pub(super) fn seed(&mut self, uploads: &[TextureRegionUpload<'_>]) -> Result<bool, Error> {
-        let chunks = uploads
-            .iter()
-            .map(|u| {
-                let m = &self.mips[u.region.level as usize];
-                (m.base + m.layer * u64::from(u.region.layer), u.bytes)
-            })
-            .collect::<Vec<_>>();
-        Buffer::seed_new(&mut self.buffer, &chunks)
+    pub(super) fn seed_packed(&mut self, packed: &Packed<'_>) -> Result<bool, Error> {
+        Buffer::fill_new(&mut self.buffer, |out| {
+            for part in packed.parts() {
+                let m = &self.mips[part.region.level as usize];
+                if part.bytes != m.layer {
+                    return Err(Error::Invalid("packed ASTC plane extent"));
+                }
+                let offset = m.base + m.layer * u64::from(part.region.layer);
+                packed.write(part, offset, out)?;
+            }
+            Ok(())
+        })
     }
 
     pub(super) fn blocks(&self, format: Format, r: TextureRegion) -> Result<Blocks, Error> {
