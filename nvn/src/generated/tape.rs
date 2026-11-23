@@ -4,7 +4,7 @@ use super::{
     Shape,
     changes::Changes,
     layout::{Execution, Layout},
-    storage::{RECORD_OFFSET, Storage},
+    storage::Storage,
 };
 use crate::{Error, Pipeline, context::Context};
 use ash::vk;
@@ -57,7 +57,7 @@ impl TapeActions {
         let mut scratch_groups = Vec::<vk::MemoryRequirements>::new();
         let mut type_groups = HashMap::new();
         let mut actions = Vec::with_capacity(inputs.len());
-        let mut end = RECORD_OFFSET;
+        let mut end = 0usize;
         let mut explicit_draws = 0;
         for (pipeline, shape, explicit) in inputs {
             let key = (Arc::as_ptr(&pipeline.0), shape, explicit);
@@ -140,13 +140,10 @@ impl TapeActions {
         {
             return Ok(None);
         }
-        let mut stream = Storage::new(ctx, end as u64, None)?;
+        let stream = Storage::new(ctx, end as u64, None)?;
         if stream.address == 0 || stream.address % 4 != 0 {
             return Err(Error::Invalid("generated tape argument address alignment"));
         }
-        // Preserve the count-address DGC form, including driver predication.
-        // Every action is one sequence; no GPU path writes this shared word.
-        stream.write_count(1)?;
         let mut scratch = Vec::with_capacity(scratch_groups.len());
         for required in scratch_groups {
             scratch.push(Storage::new(ctx, required.size, Some(required))?);
@@ -172,7 +169,6 @@ impl TapeActions {
         pack: impl FnMut(usize, &mut Vec<u8>) -> Result<(), Error>,
         mut changes: Option<&mut Changes>,
     ) -> Result<([u64; 2], bool), Error> {
-        let first = self.previous.is_empty();
         let mut explicit_changed = false;
         let (actions, fixed) = (&self.actions, &self.fixed);
         let written = self.stream.publish_rows(
@@ -191,12 +187,7 @@ impl TapeActions {
                 }
             },
         )?;
-        let payload = self.stream.size - RECORD_OFFSET as u64;
-        let count_bytes = if first { 4 } else { 0 };
-        Ok((
-            [payload + count_bytes, written + count_bytes],
-            explicit_changed,
-        ))
+        Ok(([self.stream.size, written], explicit_changed))
     }
 
     pub(crate) fn record(
@@ -223,7 +214,9 @@ impl TapeActions {
                     action.stream.len() as u64,
                 ],
                 scratch,
-                count_address: self.stream.address,
+                // One exact sequence; no count load or driver-injected
+                // count predicate. The original guest gate is unchanged.
+                count_address: 0,
                 capacity: 1,
             },
             1,
