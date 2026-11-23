@@ -5,6 +5,7 @@ use super::a64::{
     self,
     ir::{Control, Insn},
 };
+use super::control::{self, Continuations, Successors};
 use std::collections::{BTreeMap, VecDeque};
 
 pub struct CodeSpace<'a> {
@@ -33,11 +34,34 @@ pub fn discover(
     end: u64,
     limit: usize,
 ) -> Result<BTreeMap<u64, Insn>, String> {
+    discover_region(space, entry, end, limit, &Continuations::default(), false)
+}
+
+/// Admit the declared control graph without imposing a function size policy.
+pub fn discover_continuations(
+    space: &CodeSpace<'_>,
+    entry: u64,
+    end: u64,
+    continuations: &Continuations,
+) -> Result<BTreeMap<u64, Insn>, String> {
+    continuations.validate(entry, end)?;
+    discover_region(space, entry, end, usize::MAX, continuations, true)
+}
+
+fn discover_region(
+    space: &CodeSpace<'_>,
+    entry: u64,
+    end: u64,
+    limit: usize,
+    continuations: &Continuations,
+    exact_error: bool,
+) -> Result<BTreeMap<u64, Insn>, String> {
     if entry >= end || entry & 3 != 0 || end & 3 != 0 || limit == 0 {
         return Err("invalid native region bounds".into());
     }
     let mut pending = VecDeque::from([entry]);
     let mut instructions = BTreeMap::new();
+    let mut queued_entire_entry = false;
     while let Some(pc) = pending.pop_front() {
         if instructions.contains_key(&pc) {
             continue;
@@ -49,20 +73,48 @@ pub fn discover(
             return Err("region instruction limit".into());
         }
         let word = space.word(pc).ok_or("unreadable instruction")?;
-        let insn = a64::lift(pc, word).ok_or("instruction class")?;
-        match insn.control() {
-            Control::Jump(target) => pending.push_back(target),
-            Control::JumpIf(target) => {
-                pending.push_back(target);
-                pending.push_back(pc + 4);
+        let describe = |reason: String| {
+            if exact_error {
+                format!("{pc:#x} ({word:08x}): {reason}")
+            } else {
+                reason
             }
-            Control::Fallthrough | Control::Call(_) | Control::CallIndirect => {
-                pending.push_back(pc + 4)
-            }
-            Control::Return | Control::JumpIndirect => {}
-            Control::Undefined => return Err("undefined control".into()),
+        };
+        let insn = a64::lift(pc, word).ok_or_else(|| describe("instruction class".into()))?;
+        if continuations.at(pc).is_some() && insn.control() != Control::JumpIndirect {
+            return Err(format!("{pc:#x}: declared computed branch is not a BR"));
         }
-        super::validate::instruction(&insn)?;
+        if continuations.is_longjmp(pc) && insn.control() != Control::JumpIndirect {
+            return Err(format!("{pc:#x}: declared longjmp is not a BR"));
+        }
+        if let Some(target) = continuations.setjmp_target(pc) {
+            if insn.control() != Control::Call(target) {
+                return Err(format!(
+                    "{pc:#x}: declared setjmp does not match BL target {target:#x}"
+                ));
+            }
+        }
+        if let Some(head) = continuations.spin_target(pc) {
+            if !matches!(insn.control(), Control::Jump(t) | Control::JumpIf(t) if t == head) {
+                return Err(format!(
+                    "{pc:#x}: spin gate does not match branch head {head:#x}"
+                ));
+            }
+        }
+        if insn.control() == Control::Undefined {
+            return Err(describe("undefined control".into()));
+        }
+        super::validate::instruction(&insn).map_err(describe)?;
+        let successors = control::successors(&insn, continuations, entry, end);
+        if matches!(successors, Successors::EntireEntry { .. }) {
+            if !queued_entire_entry {
+                queued_entire_entry = true;
+                pending.clear();
+                successors.for_each(|target| pending.push_back(target));
+            }
+        } else if !queued_entire_entry {
+            successors.for_each(|target| pending.push_back(target));
+        }
         instructions.insert(pc, insn);
     }
     Ok(instructions)

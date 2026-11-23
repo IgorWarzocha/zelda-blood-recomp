@@ -4,6 +4,7 @@ mod a64;
 mod call_graph;
 mod calls;
 mod compare;
+mod control;
 mod coverage;
 mod discover;
 mod emit;
@@ -18,8 +19,9 @@ mod suspended;
 mod validate;
 mod writeback;
 pub use call_graph::CallGraph;
+pub use control::{Continuations, IndirectTargets};
 pub use coverage::RegionCoverage;
-pub use discover::{CodeSpace, discover};
+pub use discover::{CodeSpace, discover, discover_continuations};
 pub use leaf::{direct_call_targets, is_leaf};
 
 use cranelift_codegen::{
@@ -123,7 +125,30 @@ impl NativeCompiler {
         end: u64,
         limit: usize,
     ) -> Result<RegionCoverage, String> {
+        let continuations = Continuations::default();
         let insns = discover(space, entry, end, limit)?;
+        self.define(entry, &insns, &continuations)
+    }
+
+    pub fn compile_continuations(
+        &mut self,
+        space: &CodeSpace<'_>,
+        entry: u64,
+        end: u64,
+        continuations: &Continuations,
+    ) -> Result<RegionCoverage, String> {
+        let insns = discover_continuations(space, entry, end, continuations)?;
+        self.define(entry, &insns, continuations)
+    }
+
+    fn define(
+        &mut self,
+        entry: u64,
+        insns: &BTreeMap<u64, a64::ir::Insn>,
+        continuations: &Continuations,
+    ) -> Result<RegionCoverage, String> {
+        let sites = u32::try_from(continuations.resume_sites(insns).count())
+            .map_err(|_| "too many setjmp sites in one entry")?;
         self.ctx.func.signature = self.module.make_signature();
         self.ctx
             .func
@@ -145,6 +170,13 @@ impl NativeCompiler {
             .signature
             .params
             .push(AbiParam::new(types::I64));
+        if sites != 0 {
+            self.ctx
+                .func
+                .signature
+                .params
+                .push(AbiParam::new(types::I64));
+        }
         self.ctx
             .func
             .signature
@@ -167,8 +199,32 @@ impl NativeCompiler {
         let leaf_admit = self
             .module
             .declare_func_in_func(self.leaf_admit, &mut self.ctx.func);
+        let special = if continuations.has_special() {
+            let mut sig = self.module.make_signature();
+            sig.params.push(AbiParam::new(types::I64));
+            let longjmp = self
+                .module
+                .declare_function("rt_guest_longjmp", Linkage::Import, &sig)
+                .map_err(|e| e.to_string())?;
+            sig.params.push(AbiParam::new(types::I64));
+            let spin = self
+                .module
+                .declare_function("rt_spin_gate", Linkage::Import, &sig)
+                .map_err(|e| e.to_string())?;
+            Some(emit::Special {
+                longjmp: self
+                    .module
+                    .declare_func_in_func(longjmp, &mut self.ctx.func),
+                spin: self.module.declare_func_in_func(spin, &mut self.ctx.func),
+            })
+        } else {
+            None
+        };
         let mut leaves = BTreeMap::new();
-        for target in direct_call_targets(&insns) {
+        for target in direct_call_targets(insns) {
+            if continuations.has_special() {
+                break;
+            }
             if let Some(leaf) = self.leaves.get(&target) {
                 leaves.entry(target).or_insert_with(|| leaf::LeafCall {
                     function: self
@@ -182,7 +238,9 @@ impl NativeCompiler {
             let mut b = FunctionBuilder::new(&mut self.ctx.func, &mut self.frontend);
             emit::function(
                 &mut b,
-                &insns,
+                insns,
+                continuations,
+                special,
                 dispatch,
                 svc,
                 leaf_admit,
@@ -195,12 +253,23 @@ impl NativeCompiler {
         self.module
             .define_function(core, &mut self.ctx)
             .map_err(|e| e.to_string())?;
-        shim::define(&mut self.module, entry_id, core, self.trampoline)?;
+        let trampoline = if sites == 0 {
+            self.trampoline
+        } else {
+            let mut sig = self.module.make_signature();
+            sig.params.push(AbiParam::new(types::I64));
+            self.module
+                .declare_function("cg_native_cont_entry", Linkage::Import, &sig)
+                .map_err(|e| e.to_string())?
+        };
+        shim::define(&mut self.module, entry_id, core, trampoline, sites)?;
         self.module.clear_context(&mut self.ctx);
         // Register effects only after both native definitions exist. A weak
         // baseline body, an unselected entry or an undeclared future function
         // can never satisfy this proof.
-        if let Some(fields) = leaf::Fields::closed(&insns, &self.leaves) {
+        if !continuations.has_special()
+            && let Some(fields) = leaf::Fields::closed(insns, &self.leaves)
+        {
             self.leaves.insert(
                 entry,
                 leaf::Leaf {
@@ -209,11 +278,11 @@ impl NativeCompiler {
                 },
             );
         }
-        let mut coverage = coverage::inventory(&insns);
-        coverage.direct_leaf_calls = direct_call_targets(&insns)
+        let mut coverage = coverage::inventory(insns);
+        coverage.direct_leaf_calls = direct_call_targets(insns)
             .filter(|target| leaves.get(target).is_some_and(|callee| callee.fields.leaf))
             .count();
-        coverage.direct_summary_calls = direct_call_targets(&insns)
+        coverage.direct_summary_calls = direct_call_targets(insns)
             .filter(|target| leaves.get(target).is_some_and(|callee| !callee.fields.leaf))
             .count();
         if !self.thunks.is_empty() {
