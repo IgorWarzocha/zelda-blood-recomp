@@ -2,6 +2,7 @@
 mod abi;
 pub(crate) mod changes;
 mod layout;
+mod ordinals;
 mod roots;
 mod run;
 pub(crate) mod storage;

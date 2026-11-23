@@ -13,7 +13,7 @@ pub use retained_device::{GeneratedCommandsCaps, GpuCaps, RetainedDevice};
 pub use retained_heap::{
     GraphicsHeapArray, GraphicsHeapArrayOwner, GraphicsHeapBindingArray,
     GraphicsHeapBindingProduct, GraphicsHeapIdentity, GraphicsHeapPlan, GraphicsHeapSnapshot,
-    HeapDescriptor, OrdinalClass,
+    HeapDescriptor, OrdinalClass, OrdinalOperand, TAPE_ORDINAL_END,
 };
 mod astc;
 pub use astc::ASTC_TABLES;

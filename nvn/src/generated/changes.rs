@@ -1,6 +1,6 @@
 //! Aggregate changed token classes on a physically retired tape's exact rows.
 use super::{DrawKind, Shape};
-use native_vk::graphics::OrdinalClass;
+use native_vk::graphics::{OrdinalClass, OrdinalOperand};
 use std::fmt;
 
 pub(crate) const EVENT: &str = "nvn_tape_token_changes";
@@ -19,7 +19,7 @@ impl Changes {
         shape: &Shape,
         explicit: bool,
         delta: Option<(&[u8], &[u8])>,
-        ordinal: impl FnOnce() -> &'a [OrdinalClass],
+        ordinal: impl FnOnce() -> &'a [OrdinalOperand],
     ) {
         let mode = usize::from(explicit);
         let mask = delta.map_or(0, |(old, new)| {
@@ -35,7 +35,7 @@ impl Changes {
                     .zip(ordinal())
                 {
                     if old != new {
-                        self.ordinal[mode][*class as usize] += 1;
+                        self.ordinal[mode][class.class as usize] += 1;
                     }
                 }
             }
