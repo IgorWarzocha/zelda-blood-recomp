@@ -65,16 +65,19 @@ pub(crate) fn configure(
         }
         None => None,
     };
-    let jitter = projection
+    // The ordinary scene uses the original guest projection. Injected phase
+    // is diagnostic-only until the world and screen-space consumers can share
+    // it without destabilizing pixels that lack reliable temporal history.
+    let diagnostic_jitter = projection
         && preset == cfg::FsrPreset::Quality
-        && !std::env::var_os("ZELDA_FSR_PROJECTION_JITTER").is_some_and(|v| v == "0");
-    let flags = [enabled, jitter];
+        && std::env::var_os("ZELDA_FSR_PROJECTION_JITTER").is_some_and(|v| v == "1");
+    let flags = [enabled, diagnostic_jitter];
     native
         .configure_patches(&flags[..1 + usize::from(projection)])
         .map_err(|error| fault(error.to_string()))?;
     if preset == cfg::FsrPreset::Quality {
         eprintln!(
-            "resolution: Quality world projection jitter={jitter} generated_owner={projection}"
+            "resolution: Quality world projection jitter={diagnostic_jitter} generated_owner={projection} (host injection is diagnostic-only)"
         );
     }
     eprintln!(
