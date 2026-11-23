@@ -1,6 +1,45 @@
 //! Accept retained programs and their deferred query reductions in queue order.
 use super::*;
 
+/// Keep earlier independent graphics groups before the first relevant wait.
+/// One driver call and one graphics completion still cover the full prefix.
+pub(super) fn queue(
+    ctx: &Context,
+    buffers: &[vk::CommandBufferSubmitInfo<'_>],
+    waits: &[(usize, vk::SemaphoreSubmitInfo<'_>)],
+    epoch: bool,
+    signals: &[vk::SemaphoreSubmitInfo<'_>],
+    value: u64,
+) -> Result<(), vk::Result> {
+    if waits.is_empty() || waits.len() == 1 && waits[0].0 == 0 && !epoch {
+        let wait = waits.first().map(|(_, wait)| wait);
+        let batch = [vk::SubmitInfo2::default()
+            .command_buffer_infos(buffers)
+            .wait_semaphore_infos(wait.map(std::slice::from_ref).unwrap_or_default())
+            .signal_semaphore_infos(signals)];
+        return unsafe { ctx.renderer.submit(&batch, vk::Fence::null(), value) };
+    }
+    let mut batches = Vec::with_capacity(waits.len() + 1);
+    let start = waits[0].0 + usize::from(epoch);
+    if start != 0 {
+        batches.push(vk::SubmitInfo2::default().command_buffer_infos(&buffers[..start]));
+    }
+    for (i, (start, wait)) in waits.iter().enumerate() {
+        let next = waits
+            .get(i + 1)
+            .map(|(index, _)| *index + usize::from(epoch));
+        let commands = &buffers[*start + usize::from(epoch)..next.unwrap_or(buffers.len())];
+        let mut batch = vk::SubmitInfo2::default()
+            .command_buffer_infos(commands)
+            .wait_semaphore_infos(std::slice::from_ref(wait));
+        if next.is_none() {
+            batch = batch.signal_semaphore_infos(signals);
+        }
+        batches.push(batch);
+    }
+    unsafe { ctx.renderer.submit(&batches, vk::Fence::null(), value) }
+}
+
 impl Device {
     /// Accept one or more native programs in one driver call. No guest opcode dispatch.
     pub fn submit(&mut self, lists: &[Program]) -> Result<Submission, Error> {
@@ -105,12 +144,7 @@ impl Device {
                 program.predicate_diagnostics(&mut diagnostics);
             }
         }
-        let seed_acquire = self.seed_acquire(
-            samples
-                .programs
-                .iter()
-                .flat_map(|p| p.0.encoding().unwrap().seed_images.iter().cloned()),
-        )?;
+        let seed_acquire = self.seed_acquires(&samples.programs, probe.is_some())?;
         let receipt = match self.enqueue_seed_consumer(
             buffers,
             seed_acquire,

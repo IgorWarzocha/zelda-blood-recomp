@@ -155,12 +155,13 @@ impl Device {
         }
         self.enqueue(
             Cow::Borrowed(&[]),
-            Some(
+            &[(
+                0,
                 vk::SemaphoreSubmitInfo::default()
                     .semaphore(self.timeline.semaphore)
                     .value(s.value)
                     .stage_mask(vk::PipelineStageFlags2::ALL_COMMANDS),
-            ),
+            )],
             false,
             false,
             Vec::new(),
@@ -169,7 +170,7 @@ impl Device {
     pub(crate) fn after_external_copy(&mut self) -> Result<Submission, Error> {
         // The original renderer has submitted the guest image read on this exact
         // queue. Fence that prefix for guest texture reuse, not compositor WSI.
-        self.enqueue(Cow::Borrowed(&[]), None, false, false, Vec::new())
+        self.enqueue(Cow::Borrowed(&[]), &[], false, false, Vec::new())
     }
     /// Capture the last shader verdict ordered before this WSI blit. Keep this
     /// receipt with the frame; a later lookup would include unrelated producers.
@@ -187,7 +188,7 @@ impl Device {
     fn enqueue(
         &mut self,
         mut buffers: Cow<'_, [vk::CommandBufferSubmitInfo<'_>]>,
-        wait: Option<vk::SemaphoreSubmitInfo>,
+        waits: &[(usize, vk::SemaphoreSubmitInfo<'_>)],
         shaders: bool,
         timestamps: bool,
         diagnostics: Vec<Arc<crate::predicate::diagnostic::Snapshot>>,
@@ -232,11 +233,7 @@ impl Device {
             .semaphore(self.timeline.semaphore)
             .value(value)
             .stage_mask(vk::PipelineStageFlags2::ALL_COMMANDS)];
-        let submit = [vk::SubmitInfo2::default()
-            .command_buffer_infos(&buffers)
-            .wait_semaphore_infos(wait.as_slice())
-            .signal_semaphore_infos(&signals)];
-        let submitted = unsafe { self.ctx.renderer.submit(&submit, vk::Fence::null(), value) };
+        let submitted = submit::queue(&self.ctx, &buffers, waits, epoch.is_some(), &signals, value);
         if let Err(error) = submitted {
             if let Some(slot) = epoch {
                 self.timestamps

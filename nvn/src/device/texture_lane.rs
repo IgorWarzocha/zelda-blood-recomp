@@ -218,14 +218,16 @@ impl Lane {
     pub(super) fn acquire(
         &mut self,
         surfaces: impl Iterator<Item = Surface>,
+        seen: &mut std::collections::HashSet<u64>,
     ) -> Result<Option<Acquire>, Error> {
         let mut wait = 0;
-        let mut seen = std::collections::HashSet::new();
         let surfaces: Vec<_> = surfaces
             .filter(|s| {
-                if let Some(value) = s.pending_seed() {
+                if let Some(value) = s.pending_seed()
+                    && seen.insert(s.identity())
+                {
                     wait = wait.max(value);
-                    seen.insert(s.identity())
+                    true
                 } else {
                     false
                 }
@@ -297,39 +299,73 @@ impl Lane {
 }
 
 impl Device {
-    pub(super) fn seed_acquire(
+    pub(super) fn seed_acquires(
         &mut self,
-        surfaces: impl Iterator<Item = Surface>,
-    ) -> Result<Option<Acquire>, Error> {
-        self.texture_lane
-            .as_mut()
-            .map_or(Ok(None), |lane| lane.acquire(surfaces))
+        programs: &[crate::Program],
+        stamped: bool,
+    ) -> Result<Vec<(usize, Acquire)>, Error> {
+        let Some(lane) = self.texture_lane.as_mut() else {
+            return Ok(Vec::new());
+        };
+        let mut result = Vec::new();
+        let mut seen = std::collections::HashSet::new();
+        let mut before = 0;
+        for program in programs {
+            let encoding = program.0.encoding().expect("prepared physical program");
+            if !encoding.seed_images.is_empty() {
+                match lane.acquire(encoding.seed_images.iter().cloned(), &mut seen) {
+                    Ok(Some(acquire)) => result.push((before, acquire)),
+                    Ok(None) => {}
+                    Err(error) => {
+                        for (_, acquire) in result {
+                            lane.cancel(acquire, false);
+                        }
+                        return Err(error);
+                    }
+                }
+            }
+            before += encoding.command_count() + usize::from(stamped);
+        }
+        Ok(result)
     }
 
     pub(super) fn enqueue_seed_consumer(
         &mut self,
-        mut buffers: Vec<vk::CommandBufferSubmitInfo<'static>>,
-        acquire: Option<Acquire>,
+        buffers: Vec<vk::CommandBufferSubmitInfo<'static>>,
+        acquires: Vec<(usize, Acquire)>,
         shaders: bool,
         timestamps: bool,
         diagnostics: Vec<Arc<crate::predicate::diagnostic::Snapshot>>,
     ) -> Result<crate::Submission, Error> {
-        let wait = acquire.as_ref().map(|first| {
-            buffers.insert(
-                0,
-                vk::CommandBufferSubmitInfo::default().command_buffer(first.command),
+        if acquires.is_empty() {
+            return self.enqueue(
+                std::borrow::Cow::Owned(buffers),
+                &[],
+                shaders,
+                timestamps,
+                diagnostics,
             );
-            first.wait
-        });
+        }
+        let mut commands = Vec::with_capacity(buffers.len() + acquires.len());
+        let mut waits = Vec::with_capacity(acquires.len());
+        let mut previous = 0;
+        let mut src = buffers.into_iter();
+        for (before, acquire) in &acquires {
+            commands.extend(src.by_ref().take(*before - previous));
+            waits.push((commands.len(), acquire.wait));
+            commands.push(vk::CommandBufferSubmitInfo::default().command_buffer(acquire.command));
+            previous = *before;
+        }
+        commands.extend(src);
         let result = self.enqueue(
-            std::borrow::Cow::Owned(buffers),
-            wait,
+            std::borrow::Cow::Owned(commands),
+            &waits,
             shaders,
             timestamps,
             diagnostics,
         );
-        if let Some(acquire) = acquire {
-            let lane = self.texture_lane.as_mut().unwrap();
+        let lane = self.texture_lane.as_mut().unwrap();
+        for (_, acquire) in acquires {
             match &result {
                 Ok(receipt) => lane.accept(acquire, receipt.value()),
                 Err(e) => lane.cancel(
@@ -344,8 +380,22 @@ impl Device {
     /// Present is recorded by the retained renderer outside NVN Programs.
     /// Order this exact cross-family acquire before its same-queue snapshot.
     pub(crate) fn acquire_present_seed(&mut self, surface: &Surface) -> Result<(), Error> {
-        if let Some(acquire) = self.seed_acquire(std::iter::once(surface.clone()))? {
-            self.enqueue_seed_consumer(Vec::new(), Some(acquire), false, false, Vec::new())?;
+        if surface.pending_seed().is_some() {
+            let lane = self
+                .texture_lane
+                .as_mut()
+                .expect("original texture producer");
+            if let Some(acquire) =
+                lane.acquire(std::iter::once(surface.clone()), &mut Default::default())?
+            {
+                self.enqueue_seed_consumer(
+                    Vec::new(),
+                    vec![(0, acquire)],
+                    false,
+                    false,
+                    Vec::new(),
+                )?;
+            }
         }
         Ok(())
     }
