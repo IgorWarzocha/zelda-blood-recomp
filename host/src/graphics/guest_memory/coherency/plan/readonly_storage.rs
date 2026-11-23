@@ -57,10 +57,11 @@ impl Resources {
             decline(0, "unresolved_image_or_material");
             return Ok(None);
         }
-        let Some((stage, original)) = program.readonly_storage_candidate() else {
-            decline(1, "no_single_exclusive_readonly_window");
+        let Some(nomination) = program.readonly_storage_candidate() else {
+            decline(1, "no_exclusive_readonly_window");
             return Ok(None);
         };
+        let original = nomination.range();
         let candidate = (|| {
             let guest = original.diagnostic_guest_address()?;
             let end = guest.checked_add(original.size())?;
@@ -88,7 +89,7 @@ impl Resources {
                 || plan
                     .aliases
                     .iter()
-                    .any(|point| point.has_storage_alias(&physical))
+                    .any(|point| point.has_word_selectors() || point.has_storage_alias(&physical))
                 || !self.aliases.readonly_cpu_storage(physical.clone())
                 || prefix.is_some_and(|prefix| !prefix.readonly_cpu_storage(physical))
                 || pending.gaps(range.clone()).as_slice() != std::slice::from_ref(&range)
@@ -168,25 +169,12 @@ impl Resources {
         {
             variant.clone()
         } else {
-            let variant = program.bind_captured_readonly_storage(
-                device,
-                stage,
-                original,
-                entry.slice.clone(),
-            );
+            let variant =
+                program.bind_captured_readonly_storage(device, nomination, entry.slice.clone());
             let Some(variant) = optional(variant)? else {
                 decline(6, "binding");
                 return Ok(None);
             };
-            if !variant
-                .access_points()
-                .iter()
-                .map(|point| point.index)
-                .eq(program.access_points().iter().map(|point| point.index))
-            {
-                decline(6, "binding");
-                return Ok(None);
-            }
             entry.variant = Some((lifetime, variant.clone()));
             variant
         };

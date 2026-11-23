@@ -12,6 +12,7 @@ pub(super) struct Fragment {
     pub source: Arc<Source>,
     pub bridges: Vec<(usize, Vec<Op>)>,
     pub launches: Vec<Op>,
+    pub storage_override: Option<Arc<super::readonly_storage::Replacement>>,
     pub gate: Option<Arc<crate::predicate::Gate>>,
 }
 
@@ -21,6 +22,7 @@ impl Fragment {
             source: &self.source,
             bridges: &self.bridges,
             launches: &self.launches,
+            storage_override: self.storage_override.as_deref(),
             gate: self.gate.as_deref(),
         }
     }

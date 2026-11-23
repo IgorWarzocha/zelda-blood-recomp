@@ -44,6 +44,7 @@ impl Compiled {
             source,
             _bridges: Vec::new(),
             _launches: Vec::new(),
+            storage_override: None,
             gate: None,
             gate_original: None,
             tail: Box::default(),
@@ -67,6 +68,7 @@ impl Compiled {
                 source,
                 bridges,
                 launches: replacements,
+                storage_override: None,
                 gate: None,
             },
             Box::default(),
@@ -88,12 +90,14 @@ impl Compiled {
             source,
             bridges,
             launches: replacements,
+            storage_override,
             gate,
         } = first;
         let stream = Stream {
             source: &source,
             bridges: &bridges,
             launches: &replacements,
+            storage_override: storage_override.as_deref(),
             gate: gate.as_deref(),
         };
         let streams = std::iter::once(stream).chain(tail.iter().map(|f| f.stream()));
@@ -132,6 +136,7 @@ impl Compiled {
             source,
             _bridges: bridges,
             _launches: replacements,
+            storage_override,
             gate,
             gate_original: None,
             tail,

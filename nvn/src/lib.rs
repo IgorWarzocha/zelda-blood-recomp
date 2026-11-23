@@ -99,6 +99,7 @@ pub use upload_arena::{UploadMiss, UploadWitness};
 
 mod readonly_storage;
 use ash::vk;
+pub use program::ReadonlyStorageCandidate;
 pub use readonly_storage::ReadonlyStorageStage;
 #[derive(Clone, Debug)]
 pub enum Error {

@@ -1,18 +1,16 @@
 //! A narrow binding change to one original direct draw. All other operands,
 //! shader effects, sample/query ownership and draw arguments are unchanged.
 use super::*;
-use crate::{Device, PhysicalUse, Program, ReadonlyStorageStage};
+use crate::{Device, PhysicalUse, ReadonlyStorageStage};
 
 impl Launch {
-    pub(crate) fn readonly_storage_candidate(
+    pub(crate) fn readonly_storage_candidates(
         &self,
-    ) -> Option<(&Arc<dyn ReadonlyStorageStage>, &PhysicalSlice)> {
-        let draw = self.draw()?;
-        if !self.packet.qualifiers.is_empty() || draw.diagnostics.is_some() {
-            return None;
-        }
-        let candidates = self.packet.readonly_storage.as_ref()?;
-        let inputs = || {
+    ) -> impl Iterator<Item = (&Arc<dyn ReadonlyStorageStage>, &PhysicalSlice)> + '_ {
+        let draw = self
+            .draw()
+            .filter(|draw| self.packet.qualifiers.is_empty() && draw.diagnostics.is_none());
+        let inputs = move || {
             self.packet.uses.iter().chain(
                 self.packet
                     .materials
@@ -20,17 +18,21 @@ impl Launch {
                     .flat_map(|material| material.buffers()),
             )
         };
-        candidates
-            .iter()
+        self.packet
+            .readonly_storage
+            .as_deref()
+            .filter(|_| draw.is_some())
+            .into_iter()
+            .flatten()
             .flat_map(|stage| stage.candidates().iter().map(move |slice| (stage, slice)))
-            .filter(|(_, slice)| {
-                slice.mappings_current()
-                    && inputs()
-                        .filter(|input| input.range.span.overlaps(&slice.span))
-                        .exactly_one_read(slice)
-                    && !draw.inputs().any(|input| input.span.overlaps(&slice.span))
+            .filter(move |(_, slice)| {
+                inputs()
+                    .filter(|input| input.range.span.overlaps(&slice.span))
+                    .exactly_one_read(slice)
+                    && draw.is_some_and(|draw| {
+                        !draw.inputs().any(|input| input.span.overlaps(&slice.span))
+                    })
             })
-            .max_by_key(|(_, slice)| slice.size())
     }
 
     pub(crate) fn use_readonly_storage(
@@ -39,7 +41,7 @@ impl Launch {
         stage: &Arc<dyn ReadonlyStorageStage>,
         original: &PhysicalSlice,
         captured: PhysicalSlice,
-    ) -> Result<Program, Error> {
+    ) -> Result<Arc<Launch>, Error> {
         let draw = self
             .draw()
             .ok_or(Error::Invalid("storage replacement is not a draw"))?;
@@ -77,9 +79,6 @@ impl Launch {
         let plan = self.plan.as_ref().and_then(plan::WeakPlan::upgrade);
         let mut recording = device.begin_recording();
         device.record(&mut recording, |r| {
-            // The alternate binding removes the physical read, not the
-            // original mapping's liveness requirement at queue acceptance.
-            r.admit_physical(original, false, false, false, crate::InputRole::Other)?;
             r.launch(
                 &self.pipeline,
                 &packet,
@@ -88,7 +87,14 @@ impl Launch {
                 plan.as_ref(),
             )
         })?;
-        device.preparation().sealing().finish_linkable(recording)
+        // The ordered source keeps every original mapping and completion
+        // obligation; only this physical launch is overlaid at its old index.
+        match recording.ops.pop() {
+            Some(Op::Launch(launch)) if recording.ops.is_empty() => Ok(launch),
+            _ => Err(Error::Invalid(
+                "readonly storage produced a different launch shape",
+            )),
+        }
     }
 }
 

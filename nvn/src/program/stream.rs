@@ -29,6 +29,7 @@ pub(super) struct Stream<'a> {
     pub source: &'a Source,
     pub bridges: &'a [(usize, Vec<Op>)],
     pub launches: &'a [Op],
+    pub storage_override: Option<&'a super::readonly_storage::Replacement>,
     pub gate: Option<&'a crate::predicate::Gate>,
 }
 
@@ -412,6 +413,11 @@ fn record_prepared<'a>(
 
 impl<'a> Stream<'a> {
     pub fn ops(self) -> impl Iterator<Item = &'a Op> {
-        ordered::interleaved(self.source, self.bridges, self.launches)
+        ordered::interleaved(
+            self.source,
+            self.bridges,
+            self.launches,
+            self.storage_override,
+        )
     }
 }

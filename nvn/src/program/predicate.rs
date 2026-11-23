@@ -85,7 +85,11 @@ fn shape(program: &Program, device: &Device) -> Result<(), &'static str> {
     }
     // with_gpu_gate retains this original source. Already linked physical
     // products must not lose their replacements, bridges or later fragments.
-    if !body._bridges.is_empty() || !body._launches.is_empty() || !body.tail.is_empty() {
+    if !body._bridges.is_empty()
+        || !body._launches.is_empty()
+        || !body.tail.is_empty()
+        || body.storage_override.is_some()
+    {
         return Err("draw-linked");
     }
     if body.gate.is_some() {
