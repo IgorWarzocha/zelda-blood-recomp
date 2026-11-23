@@ -236,6 +236,16 @@ impl Device {
             .collect::<Result<Vec<_>, _>>()?;
         let mut parts = Vec::new();
         for group in transfers.chunk_by(|a, b| a.before == b.before) {
+            if group.iter().all(|transfer| transfer.replica.is_some()) {
+                // The selected image replica is already a checked native
+                // operation. It needs no Recorder or temporary footprint.
+                let ops = group
+                    .iter()
+                    .map(|transfer| transfer.replica.unwrap().operation(self.context()))
+                    .collect::<Result<Vec<_>, _>>()?;
+                parts.push((group[0].before, ops));
+                continue;
+            }
             let mut recording = self.begin_recording();
             self.record(&mut recording, |r| {
                 for transfer in group {

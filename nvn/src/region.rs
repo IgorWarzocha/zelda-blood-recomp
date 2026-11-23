@@ -6,7 +6,7 @@ use crate::{
 };
 use ash::vk;
 use std::sync::Arc;
-#[derive(Copy, Clone)]
+#[derive(Copy, Clone, Eq, PartialEq, Hash)]
 pub struct TextureRegion {
     pub level: u32,
     pub layer: u32,

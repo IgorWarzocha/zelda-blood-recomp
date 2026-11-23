@@ -16,6 +16,7 @@ pub(super) struct Identity {
     dispatch: Vec<(usize, DispatchIdentity)>,
     counters: Vec<Option<Samples>>,
     copies: Vec<(usize, Vec<Weak<Buffer>>)>,
+    replicas: Vec<(usize, [crate::WeakSurface; 2])>,
     pub charges: Vec<(usize, u64)>,
 }
 
@@ -33,7 +34,12 @@ impl Identity {
                     .iter()
                     .flat_map(|(_, owners)| owners)
                     .any(|owner| owner.strong_count() == 0)
-                    || self.dispatch.iter().any(|(_, dispatch)| !dispatch.live()),
+                    || self.dispatch.iter().any(|(_, dispatch)| !dispatch.live())
+                    || self
+                        .replicas
+                        .iter()
+                        .flat_map(|(_, images)| images)
+                        .any(|image| !image.is_live()),
             ) << 4)
     }
 
@@ -47,6 +53,7 @@ impl Identity {
         charges.dedup_by_key(|(owner, _)| *owner);
         let mut counters = Vec::new();
         let mut copies = Vec::new();
+        let mut replicas = Vec::new();
         let mut dispatch = Vec::new();
         for (at, entry) in input.entries.iter().enumerate() {
             if matches!(input.kinds[at], Kind::Dispatch { .. }) {
@@ -64,6 +71,9 @@ impl Identity {
             if !owners.is_empty() {
                 copies.push((at, owners.into_iter().map(Arc::downgrade).collect()));
             }
+            if let Op::CopyImage(copy) = entry.op {
+                replicas.push((at, [copy.src.downgrade(), copy.dst.downgrade()]));
+            }
         }
         Ok(Self {
             kinds: input.kinds.clone(),
@@ -73,6 +83,7 @@ impl Identity {
             dispatch,
             counters,
             copies,
+            replicas,
             charges,
         })
     }
@@ -122,6 +133,10 @@ impl Identity {
                         .iter()
                         .zip(now)
                         .all(|(old, now)| old.as_ptr() == Arc::as_ptr(now))
+            })
+            || !self.replicas.iter().all(|(at, [src, dst])| {
+                matches!(input.entries[*at].op, Op::CopyImage(copy)
+                    if src.matches(&copy.src) && dst.matches(&copy.dst))
             })
         {
             return Some(24);

@@ -324,6 +324,20 @@ pub(super) fn record(
                 helper_wrote = true;
                 dependencies.record(op);
             }
+            Kind::ImageReplica { .. } => {
+                let Op::CopyImage(copy) = op else {
+                    unreachable!()
+                };
+                dependencies.before(op, ctx, cmd, &mut rendering);
+                rendering.end(ctx, cmd, Cut::Command);
+                copy.record(cmd);
+                images.other_read(copy.src.0.handle);
+                images.write(copy.dst.0.handle);
+                writes
+                    .entry(copy.dst.0.handle)
+                    .or_insert_with(|| copy.dst.clone());
+                dependencies.record(op);
+            }
         }
     }
     outputs.flush(ctx, cmd, &mut rendering, &mut buffers)?;

@@ -261,19 +261,27 @@ impl ImageReplica {
             command: Command::Replica(region),
         }))
     }
+
+    pub(crate) fn operation(&self, ctx: &Arc<crate::context::Context>) -> Result<Op, Error> {
+        if !Arc::ptr_eq(ctx, &self.0.src.0.ctx) {
+            return Err(Error::WrongDevice);
+        }
+        Ok(Op::CopyImage(self.0.clone()))
+    }
 }
 
 impl Recorder<'_> {
     pub fn replicate_image(&mut self, copy: &ImageReplica) -> Result<(), Error> {
-        if !Arc::ptr_eq(self.ctx, &copy.0.src.0.ctx) {
-            return Err(Error::WrongDevice);
-        }
-        self.ops.push(Op::CopyImage(copy.0.clone()));
+        self.ops.push(copy.operation(self.ctx)?);
         Ok(())
     }
 }
 
 impl ImageCopy {
+    pub(crate) fn retained_replica(&self) -> bool {
+        matches!(self.command, Command::Replica(_))
+    }
+
     pub fn record(&self, cmd: vk::CommandBuffer) {
         let stage = match self.command {
             Command::Blocks(ref blocks) => return blocks.record(cmd),

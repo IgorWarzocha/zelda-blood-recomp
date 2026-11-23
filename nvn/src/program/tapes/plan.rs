@@ -32,6 +32,10 @@ pub(super) enum Kind {
     Report((u32, bool)),
     Boundary(bool),
     Barrier([u32; 3]),
+    ImageReplica {
+        targets: [u64; 2],
+        regions: [crate::TextureRegion; 2],
+    },
     Copy {
         operands: [u64; 5],
         flush: bool,
@@ -78,6 +82,7 @@ pub(super) struct Input<'a> {
     pub draws: Vec<Draw>,
     pub record_bytes: u64,
     pub dispatches: u64,
+    pub replicas: u64,
     pub sources: Vec<u32>,
     pub predicates: u32,
     pub entry: [u64; 4],
@@ -120,11 +125,11 @@ impl<'a> Input<'a> {
             .collect::<Vec<_>>();
         let mut targets = HashMap::new();
         for entry in &entries {
+            let mut fixed = |surface: &crate::Surface| {
+                let next = targets.len() as u64;
+                targets.entry(surface.0.handle).or_insert(next);
+            };
             if let Op::Launch(launch) = entry.op {
-                let mut fixed = |surface: &crate::Surface| {
-                    let next = targets.len() as u64;
-                    targets.entry(surface.0.handle).or_insert(next);
-                };
                 if let Some(draw) = launch.draw() {
                     for view in draw
                         .colors
@@ -139,6 +144,11 @@ impl<'a> Input<'a> {
                         fixed(&use_.surface);
                     }
                 }
+            } else if let Op::CopyImage(copy) = entry.op
+                && copy.retained_replica()
+            {
+                fixed(&copy.src);
+                fixed(&copy.dst);
             }
         }
         let mut out = Self {
@@ -147,6 +157,7 @@ impl<'a> Input<'a> {
             draws: Vec::new(),
             record_bytes: 0,
             dispatches: 0,
+            replicas: 0,
             sources,
             predicates: 0,
             entry: [0; 4],
@@ -317,6 +328,15 @@ impl<'a> Input<'a> {
                         barrier.tiled_action().unwrap_or(u32::MAX),
                         u32::from(barrier.global_scope()),
                     ])
+                }
+                Op::CopyImage(copy) if copy.retained_replica() => {
+                    out.replicas += 1;
+                    out.seed_images.add(&copy.src);
+                    out.seed_images.add(&copy.dst);
+                    Kind::ImageReplica {
+                        targets: [targets[&copy.src.0.handle], targets[&copy.dst.0.handle]],
+                        regions: [copy.from, copy.to],
+                    }
                 }
                 Op::Copy { src, dst, origin } => {
                     let flush = overlaps(entry.op);
