@@ -1,6 +1,10 @@
 //! Seal each operation's exact transfer footprint once for ownership and encoding.
 use super::{BootFault, Bridge, Image, unsupported, writes};
-use std::{collections::BTreeMap, ops::Range, sync::Arc};
+use std::{
+    collections::{BTreeMap, HashMap, HashSet},
+    ops::Range,
+    sync::Arc,
+};
 
 type Groups = BTreeMap<usize, (Image, Vec<Range<u64>>)>;
 
@@ -8,6 +12,13 @@ type Groups = BTreeMap<usize, (Image, Vec<Range<u64>>)>;
 pub(super) struct Copies {
     to_raw: Groups,
     to_image: Groups,
+    direct: BTreeMap<usize, Direct>,
+}
+
+struct Direct {
+    src: Arc<Image>,
+    dst: Image,
+    copy: Box<nvn::ImageReplica>,
 }
 
 /// Sorted disjoint runs preserve the original group/direction order. Only
@@ -16,6 +27,7 @@ pub(super) struct Copies {
 pub(super) struct SealedCopies {
     to_raw: Groups,
     to_image: Groups,
+    direct: Vec<Direct>,
     source_ranges: usize,
 }
 
@@ -28,7 +40,56 @@ impl Copies {
         group(&mut self.to_image, image, range);
     }
 
+    pub fn direct(&mut self, src: &Arc<Image>, dst: &Image, copy: nvn::ImageReplica) {
+        self.direct
+            .entry(Arc::as_ptr(&dst.geometry) as usize)
+            .or_insert_with(|| Direct {
+                src: src.clone(),
+                dst: dst.clone(),
+                copy: Box::new(copy),
+            });
+    }
+
     pub fn seal(mut self) -> SealedCopies {
+        // The old bridge acquires all source images before any replica is
+        // overwritten. Retain that snapshot rule if a proposed native copy's
+        // source is also any destination, or its destination overlaps another
+        // acquisition in this operation.
+        let mut direct = Vec::with_capacity(self.direct.len());
+        if !self.direct.is_empty() {
+            let ordinary = self
+                .to_image
+                .values()
+                .map(|(image, _)| image.surface.identity())
+                .collect::<HashSet<_>>();
+            let mut destinations = ordinary.clone();
+            let key = |entry: &Direct| {
+                (
+                    entry.dst.surface.identity(),
+                    entry.dst.geometry.region.as_ref().unwrap().subresource(),
+                )
+            };
+            let mut counts = HashMap::new();
+            for entry in self.direct.values() {
+                let where_ = key(entry);
+                destinations.insert(where_.0);
+                *counts.entry(where_).or_insert(0usize) += 1;
+            }
+            for entry in std::mem::take(&mut self.direct).into_values() {
+                let where_ = key(&entry);
+                if destinations.contains(&entry.src.surface.identity())
+                    || ordinary.contains(&where_.0)
+                    || counts[&where_] != 1
+                {
+                    for part in &entry.dst.geometry.ranges {
+                        self.raw(&entry.src, part.clone());
+                        self.image(&entry.dst, part.clone());
+                    }
+                } else {
+                    direct.push(entry);
+                }
+            }
+        }
         let mut source_ranges = 0;
         for (_, ranges) in self.to_raw.values_mut().chain(self.to_image.values_mut()) {
             source_ranges += ranges.len();
@@ -37,6 +98,7 @@ impl Copies {
         SealedCopies {
             to_raw: self.to_raw,
             to_image: self.to_image,
+            direct,
             source_ranges,
         }
     }
@@ -60,6 +122,11 @@ impl SealedCopies {
                     .values()
                     .map(|(image, ranges)| (image, ranges.as_slice(), false)),
             )
+            .chain(
+                self.direct
+                    .iter()
+                    .map(|d| (&d.dst, d.dst.geometry.ranges.as_slice(), false)),
+            )
     }
 
     pub fn append(self, index: usize, out: &mut Vec<Bridge>) -> Result<(), BootFault> {
@@ -79,6 +146,7 @@ impl SealedCopies {
                     image,
                     mask,
                     to_raw: direction,
+                    replica: None,
                 });
             }
             // Raw acquisitions share one original operation cut. Preserve
@@ -92,6 +160,13 @@ impl SealedCopies {
                 });
             }
         }
+        out.extend(self.direct.into_iter().map(|d| Bridge {
+            index,
+            image: d.dst,
+            mask: Vec::new(),
+            to_raw: false,
+            replica: Some(d.copy),
+        }));
         Ok(())
     }
 }

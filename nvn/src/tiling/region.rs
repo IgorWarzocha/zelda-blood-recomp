@@ -152,6 +152,21 @@ impl Region {
         (self.image.level, self.image.layer)
     }
 
+    /// Prove a coordinate-preserving copy for two interpretations of the
+    /// same physical texels, not merely equal run envelopes or extents.
+    pub(crate) fn same_coordinates(&self, other: &Self) -> bool {
+        let (a, b) = (self.geometry, other.geometry);
+        self.format.format == other.format.format
+            && self.image.offset == other.image.offset
+            && self.image.extent == other.image.extent
+            && self.image.aspects == other.image.aspects
+            && self.stride == other.stride
+            && (a.base, a.row_bytes, a.rows, a.slices, a.tile_h, a.tile_d)
+                == (b.base, b.row_bytes, b.rows, b.slices, b.tile_h, b.tile_d)
+            && (a.block.bytes, a.block.width, a.block.height)
+                == (b.block.bytes, b.block.width, b.block.height)
+    }
+
     /// Work the alias kernel would dispatch, not the number of authoritative bytes.
     pub fn dispatch_shape(&self, mask: &[Range<u64>]) -> (u64, usize, vk::Format, bool) {
         let partial = mask != self.ranges();
@@ -242,7 +257,11 @@ pub(super) fn intersection(a: &[Range<u64>], b: &[Range<u64>]) -> Vec<Range<u64>
 }
 
 impl Region {
-    pub(super) fn aspect(&self) -> vk::ImageAspectFlags {
+    pub(crate) fn texture_region(&self) -> TextureRegion {
+        self.image
+    }
+
+    pub(crate) fn aspect(&self) -> vk::ImageAspectFlags {
         self.image.aspects
     }
 }

@@ -99,6 +99,10 @@ impl Resources {
         let work = device
             .compile(|r| {
                 for transfer in &bridges {
+                    if let Some(replica) = &transfer.replica {
+                        r.replicate_image(replica)?;
+                        continue;
+                    }
                     let geometry = &transfer.image.geometry;
                     let shape = geometry.region.as_ref().unwrap();
                     let surface = &transfer.image.surface;

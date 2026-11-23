@@ -76,11 +76,19 @@ pub(in crate::graphics::guest_memory) struct AliasBatch<'a> {
     pending: Pending,
     bridges: usize,
     bytes: u64,
+    direct: usize,
 }
 
 impl AliasBatch<'_> {
     pub fn submit(&self, device: &mut nvn::Device) -> Result<nvn::Submission, BootFault> {
-        self.programs.submit(device).map_err(fault)
+        let receipt = self.programs.submit(device).map_err(fault)?;
+        if self.direct != 0 {
+            platform::frame_trace::event(
+                "nvn_alias_image_replica",
+                format_args!("batch={} copies={}", receipt.value(), self.direct,),
+            );
+        }
+        Ok(receipt)
     }
 }
 
@@ -139,8 +147,8 @@ impl Aliases {
         if batch.bridges != 0 && self.reported < 4 {
             self.reported += 1;
             eprintln!(
-                "nvn: accepted {} ordered GPU image/raw alias transfers, {} exact texel bytes",
-                batch.bridges, batch.bytes,
+                "nvn: accepted {} ordered GPU alias transfers ({} direct image replicas), {} exact texel bytes",
+                batch.bridges, batch.direct, batch.bytes,
             );
         }
     }
@@ -216,6 +224,18 @@ pub(super) struct Bridge {
     pub image: Image,
     pub mask: Vec<Range<u64>>,
     pub to_raw: bool,
+    pub replica: Option<Box<nvn::ImageReplica>>,
+}
+
+impl Bridge {
+    fn bytes(&self) -> u64 {
+        let ranges = if self.replica.is_some() {
+            &self.image.geometry.ranges
+        } else {
+            &self.mask
+        };
+        ranges.iter().map(|r| r.end - r.start).sum()
+    }
 }
 
 fn overlap(a: &Range<u64>, b: &Range<u64>) -> bool {

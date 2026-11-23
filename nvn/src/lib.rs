@@ -44,6 +44,7 @@ pub use descriptor::{
     SampledRow, SampledRows, Sampler, SamplerArray, SamplerGroup, ShaderPacket, TextureInput,
     TextureInputOrigin, TextureQualifier, binding_product_totals,
 };
+pub use texture_copy::ImageReplica;
 mod pipeline;
 mod predicate;
 mod preparation;

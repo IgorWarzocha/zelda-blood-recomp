@@ -9,7 +9,7 @@ struct Ready {
     bounds: Range<u64>,
     /// Every exact geometry run is currently owned by this Image plane.
     /// Matching contents alone, including a mirror, never proves this.
-    /// A foreign read acquisition must revoke this through `mirrored` before
+    /// A foreign read acquisition must revoke this before
     /// admitting its replica, so a retained producer has no stale read aliases.
     producer: bool,
     readers: Vec<Weak<AtomicBool>>,
@@ -133,9 +133,9 @@ impl Replicas {
         }
     }
 
-    /// Transfers preserve image contents. Only producers intersecting the
-    /// original copied runs lose raw/image owner-plane proof.
-    pub(super) fn mirrored(&mut self, ranges: &[Range<u64>]) {
+    /// A new representation preserves bytes but ends the no-foreign-replica
+    /// proof on intersecting producers, whether or not raw was materialised.
+    pub(super) fn represented_elsewhere(&mut self, ranges: &[Range<u64>]) {
         let Some(first) = ranges.first() else {
             return;
         };

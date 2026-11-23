@@ -37,6 +37,9 @@ impl Audit {
         let mut encoded_partial_or_reverse = false;
         let previous_spans = self.spans;
         for b in transfers {
+            if b.replica.is_some() {
+                continue;
+            }
             let shape = b.image.geometry.region.as_ref().map_err(fault)?;
             let (bytes, chunks, format, partial) = shape.dispatch_shape(&b.mask);
             self.chunks += chunks;
@@ -137,11 +140,7 @@ impl Audit {
         let mut by_operation: Vec<_> = bridges
             .chunk_by(|a, b| a.index == b.index)
             .map(|group| {
-                let exact: u64 = group
-                    .iter()
-                    .flat_map(|b| &b.mask)
-                    .map(|r| r.end - r.start)
-                    .sum();
+                let exact: u64 = group.iter().map(Bridge::bytes).sum();
                 (exact, group)
             })
             .collect();
@@ -165,7 +164,7 @@ impl Audit {
                 let shape = bridge.image.geometry.region.as_ref().unwrap();
                 *formats
                     .entry(shape.dispatch_shape(&bridge.mask).2.as_raw())
-                    .or_insert(0u64) += bridge.mask.iter().map(|r| r.end - r.start).sum::<u64>();
+                    .or_insert(0u64) += bridge.bytes();
             }
             let mut formats: Vec<_> = formats.into_iter().collect();
             formats.sort_unstable_by_key(|(_, bytes)| std::cmp::Reverse(*bytes));

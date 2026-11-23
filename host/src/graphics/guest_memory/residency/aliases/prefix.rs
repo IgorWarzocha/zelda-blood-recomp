@@ -312,6 +312,7 @@ impl AliasPrefix {
         let mut linked = nvn::OrderedBatch::new(device, programs).map_err(fault)?;
         let mut count = 0;
         let mut bytes = 0;
+        let mut direct = 0;
         for (index, step) in self.steps.iter().enumerate() {
             if step.bridges.is_empty() && !programs[index].needs_linking() {
                 continue;
@@ -324,7 +325,8 @@ impl AliasPrefix {
                 .iter()
                 .map(|b| {
                     let shape = &b.image.geometry;
-                    bytes += b.mask.iter().map(|r| r.end - r.start).sum::<u64>();
+                    bytes += b.bytes();
+                    direct += usize::from(b.replica.is_some());
                     nvn::AliasTransfer {
                         before: b.index,
                         image: &b.image.surface,
@@ -332,6 +334,7 @@ impl AliasPrefix {
                         region: shape.region.as_ref().unwrap(),
                         mask: &b.mask,
                         to_raw: b.to_raw,
+                        replica: b.replica.as_deref(),
                     }
                 })
                 .collect();
@@ -348,6 +351,7 @@ impl AliasPrefix {
             pending: Cut::new(accepted, self.state).finish(),
             bridges: count,
             bytes,
+            direct,
         })
     }
 }

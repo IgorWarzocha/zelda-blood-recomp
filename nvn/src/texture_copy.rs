@@ -199,11 +199,14 @@ fn offsets(r: TextureRegion) -> Result<[vk::Offset3D; 2], Error> {
     };
     Ok([xyz(false)?, xyz(true)?])
 }
+#[derive(Clone)]
 enum Command {
     Blocks(Arc<crate::astc::Decode>),
     Copy(vk::ImageCopy),
+    Replica(vk::ImageCopy),
     Blit(vk::ImageBlit),
 }
+#[derive(Clone)]
 pub(crate) struct ImageCopy {
     pub src: Surface,
     pub dst: Surface,
@@ -211,19 +214,93 @@ pub(crate) struct ImageCopy {
     pub to: TextureRegion,
     command: Command,
 }
+
+/// A native representation copy, qualified from the original surfaces and
+/// their identical texel coordinates. The ordered owner still proves that
+/// every requested byte belongs to src at this occurrence.
+pub struct ImageReplica(ImageCopy);
+
+impl ImageReplica {
+    pub fn qualify(
+        (src, src_raw, from): (&Surface, &PhysicalSlice, &crate::tiling::Region),
+        (dst, dst_raw, to): (&Surface, &PhysicalSlice, &crate::tiling::Region),
+    ) -> Option<Self> {
+        let a = &src.0;
+        let b = &dst.0;
+        if Arc::ptr_eq(a, b)
+            || !Arc::ptr_eq(&a.ctx, &b.ctx)
+            || a.format != b.format
+            || a.info.kind != b.info.kind
+            || a.info.samples != 1
+            || b.info.samples != 1
+            || a.astc.is_some()
+            || b.astc.is_some()
+            || from.aspect() != vk::ImageAspectFlags::COLOR
+            || !a.info.usage.contains(vk::ImageUsageFlags::TRANSFER_SRC)
+            || !b.info.usage.contains(vk::ImageUsageFlags::TRANSFER_DST)
+            || !src_raw.same_range(dst_raw)
+            || !from.same_coordinates(to)
+        {
+            return None;
+        }
+        let from = from.texture_region();
+        let to = to.texture_region();
+        let source = from.prepare(src).ok()?.copy;
+        let destination = to.prepare(dst).ok()?.copy;
+        let region = vk::ImageCopy::default()
+            .src_offset(source.image_offset)
+            .src_subresource(source.image_subresource)
+            .dst_offset(destination.image_offset)
+            .dst_subresource(destination.image_subresource)
+            .extent(source.image_extent);
+        Some(Self(ImageCopy {
+            src: src.clone(),
+            dst: dst.clone(),
+            from,
+            to,
+            command: Command::Replica(region),
+        }))
+    }
+}
+
+impl Recorder<'_> {
+    pub fn replicate_image(&mut self, copy: &ImageReplica) -> Result<(), Error> {
+        if !Arc::ptr_eq(self.ctx, &copy.0.src.0.ctx) {
+            return Err(Error::WrongDevice);
+        }
+        self.ops.push(Op::CopyImage(copy.0.clone()));
+        Ok(())
+    }
+}
+
 impl ImageCopy {
     pub fn record(&self, cmd: vk::CommandBuffer) {
         let stage = match self.command {
             Command::Blocks(ref blocks) => return blocks.record(cmd),
-            Command::Copy(_) => vk::PipelineStageFlags2::COPY,
+            Command::Copy(_) | Command::Replica(_) => vk::PipelineStageFlags2::COPY,
             Command::Blit(_) => vk::PipelineStageFlags2::BLIT,
         };
-        self.src
-            .0
-            .barrier(cmd, false, stage, vk::AccessFlags2::TRANSFER_READ);
-        self.dst
-            .0
-            .barrier(cmd, false, stage, vk::AccessFlags2::TRANSFER_WRITE);
+        for (image, region, access) in [
+            (&self.src.0, self.from, vk::AccessFlags2::TRANSFER_READ),
+            (&self.dst.0, self.to, vk::AccessFlags2::TRANSFER_WRITE),
+        ] {
+            if matches!(self.command, Command::Replica(_)) {
+                image.barrier_range(
+                    cmd,
+                    false,
+                    stage,
+                    access,
+                    vk::ImageSubresourceRange::default()
+                        .aspect_mask(region.aspects)
+                        .base_mip_level(region.level)
+                        .level_count(1)
+                        .base_array_layer(region.layer)
+                        .layer_count(1),
+                );
+            } else {
+                image.barrier(cmd, false, stage, access);
+            }
+        }
         let src = self.src.0.handle;
         let dst = self.dst.0.handle;
         let gpu = &self.src.0.ctx.vk;
@@ -231,7 +308,9 @@ impl ImageCopy {
         unsafe {
             match self.command {
                 Command::Blocks(_) => unreachable!(),
-                Command::Copy(r) => gpu.cmd_copy_image(cmd, src, layout, dst, layout, &[r]),
+                Command::Copy(r) | Command::Replica(r) => {
+                    gpu.cmd_copy_image(cmd, src, layout, dst, layout, &[r])
+                }
                 Command::Blit(r) => {
                     gpu.cmd_blit_image(cmd, src, layout, dst, layout, &[r], vk::Filter::NEAREST)
                 }

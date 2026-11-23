@@ -78,6 +78,7 @@ pub struct AliasTransfer<'a> {
     pub region: &'a tiling::Region,
     pub mask: &'a [Range<u64>],
     pub to_raw: bool,
+    pub replica: Option<&'a crate::ImageReplica>,
 }
 
 #[derive(Clone)]

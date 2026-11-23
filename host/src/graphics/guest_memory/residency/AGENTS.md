@@ -6,7 +6,7 @@
 - Canonical plane maintains exact unmirrored-Image membership index at set/sparse set/removal/overlay commit. Pending non-image masks accepted producers. Preserve order and holes. Index nominates, never owns bytes.
 - Once per issue operation qualify live guest registration. Share plain access values across selection, alias planning and producers while rows/receipts and SDK issue owner live. No reuse across retirement or owner intervals.
 - Geometry → exact layout/runs, never current content. CPU visibility, producer completion and writes qualify at original ordered boundaries. Equal binding/owner isn't a content proof.
-- One sorted disjoint texel-run footprint → geometry + bridge masks. Image-to-raw → Mirrored on exact runs. Raw-to-image reads preserve authority, add replica readiness. Keep directions/order, revocations and write journals. Current raw read doesn't rebuild authority or invalidate unchanged CPU observation.
+- One sorted disjoint texel-run footprint → geometry + bridge masks. Complete positive authority of one compatible image may feed a coordinate-preserving native replica copy. Preserve original image authority and revoke its no-foreign-replica proof; add destination readiness only. Conflicting same-cut bridge destinations and mixed coverage keep the raw bridge. Only actual image-to-raw copies establish Mirrored raw bytes.
 
 - Ready interval owns incremental alias/word cut. Extend once per original programme. Retain selected products, transfer masks and source owners through link. No prefix or selector replay.
 - Optional GPU gate → selected rows with ready native views only. Keep Prepared groups/LaunchMaterials through alias and link. Cold or failed qualification → original CPU condition. Unused warm rows irrelevant.

@@ -146,6 +146,9 @@ impl Recorder<'_> {
     }
 
     pub(crate) fn insert_alias(&mut self, t: &crate::AliasTransfer<'_>) -> Result<(), Error> {
+        if let Some(replica) = t.replica {
+            return self.replicate_image(replica);
+        }
         if !t.raw.is_pool_slice() {
             return Err(Error::Invalid("alias transfer needs a retained pool slice"));
         }

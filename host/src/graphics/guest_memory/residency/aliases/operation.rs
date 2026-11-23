@@ -90,6 +90,18 @@ impl Cut<'_> {
                     self.state.saved_probes += image.geometry.ranges.len();
                     continue;
                 }
+                if let Some((prior, replica)) = self.direct_replica(image) {
+                    if AUDIT {
+                        source_visits[2] += image
+                            .geometry
+                            .ranges
+                            .iter()
+                            .map(|r| r.end - r.start)
+                            .sum::<u64>();
+                    }
+                    work.direct(prior, image, replica);
+                    continue;
+                }
                 self.accepted.current.visible_ranges(
                     &self.state.pending.current,
                     &image.geometry.ranges,
@@ -128,7 +140,7 @@ impl Cut<'_> {
             self.state.pending.words.invalidate(span.clone());
         }
         for (image, spans, to_raw) in work.groups() {
-            self.state.pending.replicas.mirrored(spans);
+            self.state.pending.replicas.represented_elsewhere(spans);
             self.state.mirror_ranges += spans.len();
             if !to_raw {
                 // Reading current raw bytes into an image does not replace
@@ -169,8 +181,8 @@ impl Cut<'_> {
             let bounds = replicas::bounds(&access.image);
             self.state.pending.words.invalidate(bounds.clone());
             if retained {
-                // Foreign reads first mirror their bytes, revoking this exact
-                // producer proof. Raw writes revoke it too. Other-surface
+                // Foreign reads first acquire a representation, revoking
+                // this exact producer proof. Raw writes revoke it too. Other-surface
                 // writers cannot overlap by the preceding writer proof, and
                 // same-surface views observe the same write. No replica of the
                 // written bytes can have become stale while this proof holds.
@@ -198,6 +210,45 @@ impl Cut<'_> {
             }
         }
         Ok(work)
+    }
+
+    /// The anchor nominates a producer, but is not proof for the remaining
+    /// runs. Either borrow its retained exact producer certificate or cover
+    /// all requested bytes in the accepted+pending plane, including holes
+    /// and partial overrides. The native receipt checks coordinate identity.
+    fn direct_replica(&self, dst: &Image) -> Option<(&Arc<Image>, nvn::ImageReplica)> {
+        let ranges = &dst.geometry.ranges;
+        let first = ranges.first()?.start;
+        let accepted = &self.accepted.current;
+        let pending = &self.state.pending.current;
+        let source = pending.at(first).or_else(|| accepted.at(first))?;
+        let OwnerPlane::Image(src) = source else {
+            return None;
+        };
+        let copy = nvn::ImageReplica::qualify(
+            (
+                &src.surface,
+                &src.geometry.backing,
+                src.geometry.region.as_ref().ok()?,
+            ),
+            (
+                &dst.surface,
+                &dst.geometry.backing,
+                dst.geometry.region.as_ref().ok()?,
+            ),
+        )?;
+        if !self.state.pending.replicas.owns(src) {
+            let mut owned = 0;
+            accepted.visible_ranges(pending, ranges, |part, owner| {
+                if owner == source {
+                    owned += part.end - part.start;
+                }
+            });
+            if owned != ranges.iter().map(|r| r.end - r.start).sum::<u64>() {
+                return None;
+            }
+        }
+        Some((src, copy))
     }
 }
 
