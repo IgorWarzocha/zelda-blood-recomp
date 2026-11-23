@@ -1,6 +1,6 @@
-//! Only certified nearest/gradual arithmetic reaches the native FP ALU.
-//! The exceptional arm consumes the same architectural values, not a Cpu,
-//! so neither arm can publish state, call services or invalidate other SSA.
+//! The native ALU borrows the bridge's guest FP mode after proving that it
+//! implements the instruction's exact scalar or packed rounding behaviour.
+//! The exact fallback consumes values and FPCR, never a published Cpu.
 use super::{
     a64::{
         fp::{Arithmetic, Lane},
@@ -38,14 +38,20 @@ impl Emitter<'_, '_> {
             )
         };
         let fpcr = self.load_cpu(tls_offset(SysReg::Fpcr));
-        let mode = self
-            .b
-            .ins()
-            .band_imm_u(fpcr, (cpu::FPCR_FZ | cpu::FPCR_RM) as i64);
+        let multiply = matches!(plan.op, Fop::Mul | Fop::Mulx | Fop::Nmul);
+        // For add/sub/absolute difference, a value near the smallest
+        // normal is exact: same-sign additions are above it, and close
+        // nonzero magnitudes cancel exactly. Sqrt of any nonzero input
+        // is above that boundary. The bridge installs DAZ and FTZ, which
+        // handle signed zero inputs and outputs for these operations.
+        let admit_fz = multiply || matches!(plan.op, Fop::Add | Fop::Sub | Fop::Abd | Fop::Sqrt);
+        let mode_mask = cpu::FPCR_RM | if admit_fz { 0 } else { cpu::FPCR_FZ };
+        let mode = self.b.ins().band_imm_u(fpcr, mode_mask as i64);
         let bad_mode = self.b.ins().icmp_imm_u(IntCC::NotEqual, mode, 0);
         let lanes = usize::from(plan.lanes);
         let mut args = Vec::new();
         let mut bad_lanes = None;
+        let mut product_exp = [None; 2];
         let exp_mask = self.fp_mask(iv, exp);
         for (index, operand) in plan.operands.iter().enumerate() {
             if operand[0].is_none() {
@@ -77,6 +83,9 @@ impl Emitter<'_, '_> {
                 bad_lanes = Some(self.merge_fp_reject(bad_lanes, denormal));
             }
             let exponent = self.b.ins().band(value, exp_mask);
+            if multiply {
+                product_exp[index] = Some(exponent);
+            }
             let nonfinite = self.b.ins().icmp(IntCC::Equal, exponent, exp_mask);
             bad_lanes = Some(self.merge_fp_reject(bad_lanes, nonfinite));
             args.push(value);
@@ -93,6 +102,11 @@ impl Emitter<'_, '_> {
             let zero = self.fp_mask(iv, 0);
             let invalid = self.b.ins().icmp(IntCC::SignedLessThan, args[0], zero);
             bad_lanes = Some(self.merge_fp_reject(bad_lanes, invalid));
+        }
+        if multiply {
+            let [ea, eb] = product_exp.map(Option::unwrap);
+            let small_fz = self.fp_product_boundary(ea, eb, fpcr, iv);
+            bad_lanes = Some(self.merge_fp_reject(bad_lanes, small_fz));
         }
         let bad_lanes = bad_lanes.unwrap();
         let bad_value = if scalar {
@@ -204,6 +218,34 @@ impl Emitter<'_, '_> {
         self.b.ins().jump(join, &[packed.into()]);
         self.b.switch_to_block(join);
         result
+    }
+
+    fn fp_product_boundary(&mut self, a: Value, b: Value, fpcr: Value, ty: Type) -> Value {
+        // The sum of the unbiased exponents bounds the exact product
+        // below: mantissas of normal inputs are >= 1. Exponent zero is
+        // signed zero under DAZ. Infinity/NaN are covered by the old guard.
+        let cutoff = self.b.ins().band_imm_u(fpcr, cpu::FPCR_FZ as i64);
+        // At the smallest normal product the biased sum is 128 for f32
+        // or 1024 for f64. Shift FPCR.FZ into that single exponent bit;
+        // zero is a trivially satisfied lower bound in gradual mode.
+        let shift = if ty.lane_type() == I32 { 6 } else { 38 };
+        let cutoff = self.b.ins().ishl_imm_u(cutoff, shift);
+        let cutoff = if ty.lane_type() == I32 {
+            self.r32(cutoff)
+        } else {
+            cutoff
+        };
+        let cutoff = if ty.is_vector() {
+            self.b.ins().splat(ty, cutoff)
+        } else {
+            cutoff
+        };
+        let sum = self.b.ins().iadd(a, b);
+        let near = self.b.ins().icmp(IntCC::UnsignedLessThan, sum, cutoff);
+        let min = self.b.ins().umin(a, b);
+        let zero = self.fp_mask(ty, 0);
+        let normal = self.b.ins().icmp(IntCC::NotEqual, min, zero);
+        self.b.ins().band(near, normal)
     }
 
     fn fp_mask(&mut self, ty: Type, bits: i64) -> Value {
