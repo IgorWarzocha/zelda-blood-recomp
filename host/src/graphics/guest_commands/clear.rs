@@ -142,13 +142,7 @@ fn record_target(
     let prepared = binding.prepare_view(TextureUsage::Attachment)?;
     let info = prepared.info();
     let layer_count = u32::try_from(info.layers.len()).map_err(fault)?;
-    let level = info.levels.start;
-    let mip = |n: u32| n.checked_shr(level).unwrap_or(0).max(1);
-    let area = raster::scissor(
-        graphics,
-        [mip(binding.desc.width), mip(binding.desc.height)],
-        modes.upper_left,
-    )?;
+    let area = raster::scissor(graphics, prepared.extent, modes.upper_left)?;
     if area.extent.width == 0 || area.extent.height == 0 {
         return Ok(());
     }

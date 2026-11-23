@@ -102,6 +102,18 @@ impl AliasBatch {
                 format_args!("batch={} copies={}", receipt.value(), self.direct,),
             );
         }
+        if self.bridges != 0 {
+            platform::frame_trace::event(
+                "nvn_alias_transfers_accepted",
+                format_args!(
+                    "batch={} transfers={} direct={} exact_bytes={}",
+                    receipt.value(),
+                    self.bridges,
+                    self.direct,
+                    self.bytes,
+                ),
+            );
+        }
         Ok(receipt)
     }
 }

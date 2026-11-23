@@ -292,6 +292,10 @@ impl Device {
         }
         let count = self.pending.partition_point(|p| p.0 <= value);
         if count != 0 {
+            platform::frame_trace::event(
+                "nvn_graphics_transfer_retirement",
+                format_args!("completed={value} physical_owners={count}"),
+            );
             let completed = self
                 .pending
                 .drain(..count)

@@ -170,12 +170,14 @@ impl Recorder<'_> {
         if !info.usage.contains(required) {
             return Err(Error::Invalid("clear requires attachment view"));
         }
-        for (offset, size, limit) in [
-            (area.offset.x, area.extent.width, image.extent.width),
-            (area.offset.y, area.extent.height, image.extent.height),
+        let [bw, bh] = view.compressed_attachment_scale().unwrap_or([1, 1]);
+        for (offset, size, limit, step) in [
+            (area.offset.x, area.extent.width, image.extent.width, bw),
+            (area.offset.y, area.extent.height, image.extent.height, bh),
         ] {
             if offset < 0
-                || u64::from(offset as u32) + u64::from(size) > u64::from((limit >> level).max(1))
+                || u64::from(offset as u32) + u64::from(size)
+                    > u64::from((limit >> level).max(1).div_ceil(step))
             {
                 return Err(Error::Invalid("clear rectangle outside attachment"));
             }

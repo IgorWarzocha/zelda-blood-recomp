@@ -135,6 +135,10 @@ pub(super) fn event(kind: &str) -> bool {
                 | "nvn_image_seed_capture"
                 | "nvn_image_seed_realized"
                 | "nvn_alias_image_replica"
+                | "nvn_tile_alias_window"
+                | "nvn_compressed_attachment_region"
+                | "nvn_alias_transfers_accepted"
+                | "nvn_graphics_transfer_retirement"
         );
     }
     matches!(
@@ -211,6 +215,10 @@ pub(super) fn event(kind: &str) -> bool {
             | "nvn_astc_direct_seed"
             | "nvn_astc_direct_decline"
             | "nvn_alias_image_replica"
+            | "nvn_tile_alias_window"
+            | "nvn_compressed_attachment_region"
+            | "nvn_alias_transfers_accepted"
+            | "nvn_graphics_transfer_retirement"
             | "nvn_alias_geometry"
             | "nvn_resident_heap"
             | "nvn_physical_accesses"

@@ -5,6 +5,7 @@ mod packed;
 mod record;
 mod region;
 pub(crate) mod seed;
+mod window;
 mod workspace;
 
 pub use capture::{PackedSeed, PackedSeedReservation};
@@ -271,10 +272,19 @@ impl Recorder<'_> {
         };
         let workspace = self.tiling.get(self.ctx)?;
         let mut chunks = Vec::new();
+        let mut previous_bytes = 0u64;
+        let mut issued_bytes = 0u64;
         for c in &region.chunks {
             if masked && !intersects(&c.ranges, exact) {
                 continue;
             }
+            previous_bytes += u64::from(c.size);
+            let c = if masked {
+                window::Window::narrow(region, c, exact).unwrap_or_else(|| window::Window::full(c))
+            } else {
+                window::Window::full(c)
+            };
+            issued_bytes += u64::from(c.size);
             let prepared = c.image.prepare(image)?;
             debug_assert_eq!(prepared.size, u64::from(c.size));
             let [x, y, z] = c.origin;
@@ -327,6 +337,19 @@ impl Recorder<'_> {
                     u32::from(aligned),
                 ],
             });
+        }
+        if masked {
+            platform::frame_trace::event(
+                "nvn_tile_alias_window",
+                format_args!(
+                    "image={:x} format={} reverse={reverse} encoded={} chunks={} previous_bytes={previous_bytes} issued_bytes={issued_bytes} ranges={}",
+                    image.identity(),
+                    info.format.as_raw(),
+                    image.0.astc.is_some(),
+                    chunks.len(),
+                    exact.len(),
+                ),
+            );
         }
         let addresses = [
             buffer.address + aligned,

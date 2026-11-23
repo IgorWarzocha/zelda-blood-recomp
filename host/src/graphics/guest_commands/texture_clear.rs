@@ -88,14 +88,17 @@ impl ClearTexture {
             (false, false) => vk::ImageViewType::TYPE_2D_ARRAY,
         };
         let view = device.texture_view(&surface, view).map_err(fault)?;
+        // The validated SDK rectangle names compressed-parent texels.
+        // Vulkan's integer attachment instead addresses one texel per block.
+        let [bw, bh] = view.compressed_attachment_scale().unwrap_or([1, 1]);
         let area = vk::Rect2D {
             offset: vk::Offset2D {
-                x: r.offset[0] as i32,
-                y: r.offset[1] as i32,
+                x: (r.offset[0] / bw) as i32,
+                y: (r.offset[1] / bh) as i32,
             },
             extent: vk::Extent2D {
-                width: r.extent[0],
-                height: r.extent[1],
+                width: r.extent[0].div_ceil(bw),
+                height: r.extent[1].div_ceil(bh),
             },
         };
         device
