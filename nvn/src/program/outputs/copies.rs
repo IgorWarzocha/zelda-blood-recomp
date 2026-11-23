@@ -6,6 +6,7 @@ use vk::{AccessFlags2 as A, PipelineStageFlags2 as P};
 pub(in crate::program) struct Copy {
     pub pool: vk::QueryPool,
     pub slot: u32,
+    pub timestamp: bool,
     pub raw: Span,
 }
 
@@ -14,7 +15,7 @@ pub(in crate::program) fn record(
     cmd: vk::CommandBuffer,
     mut copies: Vec<Copy>,
     buffer_work: &mut [u64; 4],
-) -> (u64, u64) {
+) -> (u64, u64, u64) {
     copies.sort_unstable_by_key(|row| (row.pool.as_raw(), row.slot));
     copies.dedup_by(|a, b| {
         a.pool == b.pool
@@ -52,7 +53,9 @@ pub(in crate::program) fn record(
         })
         .collect::<Vec<_>>();
     super::synchronize_buffers(ctx, cmd, &barriers, buffer_work);
+    let mut timestamp_calls = 0;
     for run in &copies {
+        timestamp_calls += u64::from(run.timestamp);
         unsafe {
             ctx.vk.cmd_copy_query_pool_results(
                 cmd,
@@ -71,7 +74,7 @@ pub(in crate::program) fn record(
         std::mem::swap(&mut barrier.src_access_mask, &mut barrier.dst_access_mask);
     }
     super::synchronize_buffers(ctx, cmd, &barriers, buffer_work);
-    (copies.len() as u64, values)
+    (copies.len() as u64, values, timestamp_calls)
 }
 
 fn barrier(

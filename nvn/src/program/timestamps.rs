@@ -3,7 +3,7 @@
 use super::Source;
 use crate::{
     Error,
-    timestamp::{Batch, Engine},
+    timestamp::{Batch, Engine, POOLED_SLOTS},
 };
 use ash::vk;
 use std::sync::Arc;
@@ -17,10 +17,29 @@ impl Batches {
         clock: Option<&Arc<Engine>>,
     ) -> Result<Self, Error> {
         let mut batches = Vec::new();
-        for (index, source) in sources.enumerate() {
-            if source.timestamp_count != 0 {
-                let clock = clock.ok_or(Error::Invalid("NVN timestamp clock not installed"))?;
-                batches.push((index, Batch::new(clock, source.timestamp_count)?));
+        let mut sources = sources
+            .enumerate()
+            .filter_map(|(index, source)| {
+                (source.timestamp_count != 0).then_some((index, source.timestamp_count))
+            })
+            .peekable();
+        let mut group = Vec::new();
+        while let Some(first) = sources.next() {
+            let clock = clock.ok_or(Error::Invalid("NVN timestamp clock not installed"))?;
+            let mut count = first.1;
+            group.push(first);
+            // A larger original source gets one exact unpooled lease.
+            while let Some(next) =
+                sources.next_if(|(_, len)| *len <= POOLED_SLOTS.saturating_sub(count))
+            {
+                count += next.1;
+                group.push(next);
+            }
+            let owner = Batch::new(clock, count)?;
+            let mut offset = 0;
+            for (index, len) in group.drain(..) {
+                batches.push((index, owner.view(offset, len)));
+                offset += len;
             }
         }
         Ok(Self(batches.into()))

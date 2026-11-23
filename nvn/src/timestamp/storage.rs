@@ -4,6 +4,8 @@ use crate::{Error, allocation::Buffer, context::Context};
 use ash::vk::{self, Handle};
 use std::{collections::BTreeMap, sync::Arc};
 
+pub(crate) const POOLED_SLOTS: u32 = 64;
+
 pub(super) struct Page {
     pub raw: Arc<Buffer>,
     pub pool: vk::QueryPool,
@@ -50,7 +52,7 @@ impl Storage {
         if count == 0 {
             return Err(Error::Invalid("empty timestamp query range"));
         }
-        let lease = if count > 64 {
+        let lease = if count > POOLED_SLOTS {
             let page = Page::new(ctx, count)?;
             self.pages_created += 1;
             Lease {

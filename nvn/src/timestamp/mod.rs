@@ -14,6 +14,7 @@ use std::sync::Arc;
 
 pub(crate) use epoch::Clock;
 pub(crate) use query::{Batch, Read};
+pub(crate) use storage::POOLED_SLOTS;
 
 pub(crate) struct Support {
     pub api: ext::calibrated_timestamps::Device,

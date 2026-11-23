@@ -51,6 +51,7 @@ impl Step {
             copies.push(Copy {
                 pool: read.pool,
                 slot: read.slot,
+                timestamp: true,
                 raw: read.raw.clone(),
             });
             (
@@ -64,7 +65,12 @@ impl Step {
             for query in &reduction.queries()[self.queries.clone()] {
                 let (pool, slot, raw) = query.result();
                 pointers.push(raw.buffer.address + raw.offset);
-                copies.push(Copy { pool, slot, raw });
+                copies.push(Copy {
+                    pool,
+                    slot,
+                    timestamp: false,
+                    raw,
+                });
             }
         }
         let kind = if self.reset {

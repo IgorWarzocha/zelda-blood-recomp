@@ -7,7 +7,8 @@ use crate::{
     context::Context,
     program::{
         outputs::{
-            COHORT_WORK, Cause, FUSED_COMPARE, ReportWork, Work, copies, count_flush, step::Step,
+            COHORT_WORK, Cause, FUSED_COMPARE, ReportWork, TIMESTAMP_COPIES, Work, copies,
+            count_flush, step::Step,
         },
         rendering::{Cut, Rendering},
     },
@@ -213,7 +214,8 @@ impl Pending {
         );
         // No fixed current guest buffer handle or range enters the dependency.
         buffer_work[1] += 1;
-        let (copy_calls, query_values) = copies::record(ctx, cmd, copies, buffer_work);
+        let (copy_calls, query_values, timestamp_copies) =
+            copies::record(ctx, cmd, copies, buffer_work);
         self.engine
             .report_commands_address(cmd, table.address(), count as u32);
         self.report_work[0] += 1;
@@ -221,6 +223,7 @@ impl Pending {
         self.report_work[2] += query_values;
         self.report_work[3] += table.input_bytes();
         self.report_work[4] = self.report_work[4].max(count as u64);
+        self.report_work[TIMESTAMP_COPIES] += timestamp_copies;
         for (sum, value) in self.report_work[COHORT_WORK]
             .iter_mut()
             .zip(table.cohort_work())

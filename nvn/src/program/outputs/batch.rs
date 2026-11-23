@@ -1,5 +1,8 @@
 //! Owned, bounded helper work at an existing observer or completion cut.
-use super::{COHORT_WORK, Item, ReportWork, cohort, copies, step::Step, synchronize_buffers};
+use super::{
+    COHORT_WORK, Item, ReportWork, TIMESTAMP_COPIES, cohort, copies, step::Step,
+    synchronize_buffers,
+};
 use crate::{
     Error,
     allocation::Span,
@@ -171,7 +174,7 @@ impl<'a> Recorder<'a> {
         let uses = uses.finish();
         let dependencies = self.seen.dependencies(&uses);
         synchronize_buffers(self.ctx, self.cmd, &dependencies, self.buffer_work);
-        let (copy_calls, query_values) =
+        let (copy_calls, query_values, timestamp_copies) =
             copies::record(self.ctx, self.cmd, copies, self.buffer_work);
         self.engine.report_commands(self.cmd, &table, count as u32);
         self.seen.record(&uses);
@@ -180,6 +183,7 @@ impl<'a> Recorder<'a> {
         self.work[2] += query_values;
         self.work[3] += bytes.len() as u64;
         self.work[4] = self.work[4].max(count as u64);
+        self.work[TIMESTAMP_COPIES] += timestamp_copies;
         self.completed.push(ReportBatch {
             _table: table,
             _steps: steps,

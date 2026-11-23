@@ -12,8 +12,9 @@ pub(super) use batch::ReportBatch;
 pub(super) use cut::flush as count_flush;
 pub(super) use cut::{Cause, FUSED_COMPARE, WORK, Work, Writes};
 
-pub(super) type ReportWork = [u64; 10];
+pub(super) type ReportWork = [u64; 11];
 pub(super) const COHORT_WORK: std::ops::Range<usize> = 7..10;
+pub(super) const TIMESTAMP_COPIES: usize = 10;
 
 use super::{
     buffers,
@@ -44,7 +45,7 @@ pub(super) struct Pending<'a, 'b> {
     // Sample reports, timestamps, resets, physical flushes, peak pending items.
     pub work: Work,
     // Dispatches, WAIT copies, query values, table bytes, peak steps, cap/large
-    // splits, parallel chunks and lanes, ordered chunks due to aliasing.
+    // splits, parallel chunks and lanes, ordered chunks due to aliasing, timestamp WAIT copies.
     pub report_work: ReportWork,
     pub reports: Vec<ReportBatch>,
 }

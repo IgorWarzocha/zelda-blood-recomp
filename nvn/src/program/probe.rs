@@ -423,6 +423,7 @@ fn label(p: &Compiled) -> String {
                 "report_parallel_chunks",
                 "report_parallel_lanes",
                 "report_parallel_alias_declines",
+                "report_timestamp_copies",
             ]
             .into_iter()
             .zip(encoding.report_work),
