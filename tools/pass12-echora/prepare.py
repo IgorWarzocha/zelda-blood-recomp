@@ -38,7 +38,7 @@ unsafe_code = "deny"
 """
 
 
-def verify(source_root, selection):
+def verify(source_root, selection, *, require_builtin=True):
     original, task = origin_link(source_root, SOURCE)
     record = source_record(source_root, original)
     validate_native(record, SOURCE, task)
@@ -59,7 +59,7 @@ def verify(source_root, selection):
         raise ValueError("no selected and recorded indirect PASS12 stage")
     lower = bounded(selection.parent / f"stage-{stage}.lower", 512)
     fields = lower.split()
-    if not fields or fields[0] != b"builtin-compute-v1":
+    if not fields or (require_builtin and fields[0] != b"builtin-compute-v1"):
         raise ValueError("selected PASS12 stage is not the built-in untyped compute variant")
     if len(selected) < 20 or len(selected) % 4 or u32(selected, 0) != 0x07230203:
         raise ValueError("invalid selected SPIR-V")
