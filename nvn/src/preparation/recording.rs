@@ -107,10 +107,10 @@ impl Preparation {
         });
         match (result.is_ok(), prefix) {
             (true, Some(_)) => {
-                for (start, end, read, write, overwrite) in owned.journal.uses.drain(..) {
+                for (start, end, read, write, overwrite, operand) in owned.journal.uses.drain(..) {
                     owned
                         .footprint
-                        .use_bytes(start, end, read, write, overwrite);
+                        .use_operand(start, end, read, write, overwrite, operand);
                 }
                 owned.journal.new_mappings.clear();
                 owned.poisoned = false;

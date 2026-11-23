@@ -229,6 +229,15 @@ impl Device {
 pub struct PhysicalUse {
     pub range: PhysicalSlice,
     pub write: bool,
+    pub read_role: PhysicalReadRole,
+}
+
+#[derive(Clone, Copy)]
+pub enum PhysicalReadRole {
+    Private,
+    Uniform,
+    Storage,
+    DescriptorBuffer(u32),
 }
 impl Recorder<'_> {
     pub fn clear_physical(&mut self, s: &PhysicalSlice, word: u32) -> Result<(), Error> {
@@ -266,7 +275,7 @@ impl Recorder<'_> {
         write: bool,
         overwrite: bool,
     ) -> Result<(), Error> {
-        self.admit_physical(s, read, write, overwrite)?;
+        self.admit_physical(s, read, write, overwrite, crate::InputRole::Other)?;
         if !s.private_data {
             crate::program::note(
                 self.physical,
@@ -288,6 +297,7 @@ impl Recorder<'_> {
         read: bool,
         write: bool,
         overwrite: bool,
+        role: crate::InputRole,
     ) -> Result<(), Error> {
         if !Arc::ptr_eq(self.ctx, &s.span.buffer.ctx) {
             return Err(Error::WrongDevice);
@@ -317,13 +327,14 @@ impl Recorder<'_> {
                 }
             }
             let va = origin.va + (s.span.offset - origin.offset);
+            let operand = self.trace_operand(read, role);
             if let Some(journal) = &mut self.detached {
                 journal
                     .uses
-                    .push((va, va + s.size(), read, write, overwrite));
+                    .push((va, va + s.size(), read, write, overwrite, operand));
             } else {
                 self.footprint
-                    .use_bytes(va, va + s.size(), read, write, overwrite);
+                    .use_operand(va, va + s.size(), read, write, overwrite, operand);
             }
         }
         Ok(())

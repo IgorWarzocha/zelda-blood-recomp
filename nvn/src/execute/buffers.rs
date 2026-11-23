@@ -1,7 +1,7 @@
 //! Retain the stage and access meaning at the launch that owns each input.
 use super::ShaderPacket;
 use crate::{
-    Draw, DrawArgs, Error, PhysicalSlice, Recorder,
+    Draw, DrawArgs, Error, InputRole, PhysicalReadRole, PhysicalSlice, Pipeline, Recorder,
     hazards::{Scope, Use, Uses},
 };
 use ash::vk;
@@ -48,8 +48,9 @@ impl Capture {
         recorder: &mut Recorder<'_>,
         range: &PhysicalSlice,
         scope: Scope,
+        role: InputRole,
     ) -> Result<(), Error> {
-        recorder.admit_physical(range, true, scope.write, false)?;
+        recorder.admit_physical(range, true, scope.write, false, role)?;
         // Private, non-writable leases are initialized once in coherent host
         // memory. Submit already requires their preparation receipt; packets
         // retain the allocation through physical completion. No GPU writer
@@ -66,9 +67,11 @@ impl Capture {
         &mut self,
         recorder: &mut Recorder<'_>,
         packet: &ShaderPacket,
-        stages: S,
+        pipeline: &Pipeline,
+        graphics: bool,
     ) -> Result<(), Error> {
-        let stages = shader_stages(stages);
+        let stages = shader_stages(pipeline.0.stages);
+        let trace_roles = crate::input_authority_diagnostics();
         for use_ in packet
             .uses
             .iter()
@@ -85,6 +88,11 @@ impl Capture {
                 recorder,
                 &use_.range,
                 Scope::new(stages, access, use_.write),
+                if trace_roles {
+                    role(use_.read_role, pipeline, graphics, use_.write)
+                } else {
+                    InputRole::Other
+                },
             )?;
         }
         Ok(())
@@ -96,6 +104,7 @@ impl Capture {
                 recorder,
                 vertex,
                 Scope::new(P::VERTEX_ATTRIBUTE_INPUT, A::VERTEX_ATTRIBUTE_READ, false),
+                InputRole::Vertex,
             )?;
         }
         if let Some((index, _)) = &draw.index {
@@ -103,6 +112,7 @@ impl Capture {
                 recorder,
                 index,
                 Scope::new(P::INDEX_INPUT, A::INDEX_READ, false),
+                InputRole::Index,
             )?;
         }
         if let DrawArgs::Indirect { source, .. } | DrawArgs::MeshIndirect { source } = &draw.args {
@@ -120,10 +130,33 @@ impl Capture {
             recorder,
             source,
             Scope::new(P::DRAW_INDIRECT, A::INDIRECT_COMMAND_READ, false),
+            InputRole::Indirect,
         )
     }
 
     pub fn finish(self) -> Vec<Use> {
         self.uses.finish()
+    }
+}
+
+fn role(owner: PhysicalReadRole, pipeline: &Pipeline, graphics: bool, write: bool) -> InputRole {
+    let owner = match owner {
+        PhysicalReadRole::DescriptorBuffer(binding) => {
+            match pipeline.0.bindings.get(&binding).map(|b| b.kind) {
+                Some(vk::DescriptorType::UNIFORM_BUFFER) => PhysicalReadRole::Uniform,
+                Some(vk::DescriptorType::STORAGE_BUFFER) => PhysicalReadRole::Storage,
+                _ => owner,
+            }
+        }
+        _ => owner,
+    };
+    match (owner, graphics, write) {
+        (PhysicalReadRole::Storage, true, false) => InputRole::GraphicsStorage,
+        (PhysicalReadRole::Storage, true, true) => InputRole::GraphicsStorageWrite,
+        (PhysicalReadRole::Storage, false, false) => InputRole::ComputeStorage,
+        (PhysicalReadRole::Storage, false, true) => InputRole::ComputeStorageWrite,
+        (PhysicalReadRole::Uniform, _, _) => InputRole::Uniform,
+        (PhysicalReadRole::DescriptorBuffer(_), _, _) => InputRole::DescriptorBuffer,
+        (PhysicalReadRole::Private, _, _) => InputRole::Other,
     }
 }

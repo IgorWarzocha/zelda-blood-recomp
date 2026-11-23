@@ -163,7 +163,9 @@ impl Resources {
             &mut loan,
             chosen,
         )?;
-        preparation.inputs.admit(input);
+        preparation
+            .inputs
+            .admit(input, program.predicates_image_writes());
         preparation.programs.push(program.clone());
         Ok(())
     }

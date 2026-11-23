@@ -99,6 +99,7 @@ impl StagePacket {
             .map(|use_| PhysicalUse {
                 range: use_.range.clone(),
                 write: false,
+                read_role: use_.read_role,
             })
             .collect();
         let materials = replace_images(self, &request)?;
@@ -129,6 +130,7 @@ impl StagePacket {
             uses.push(PhysicalUse {
                 range: slice,
                 write: false,
+                read_role: nvn::PhysicalReadRole::Private,
             });
         }
         let slice = device
@@ -139,6 +141,7 @@ impl StagePacket {
         uses.push(PhysicalUse {
             range: slice,
             write: false,
+            read_role: nvn::PhysicalReadRole::Private,
         });
         Ok(SceneStage {
             shader: ShaderPacket {
@@ -262,6 +265,7 @@ fn rewrite_memory(
         uses.push(PhysicalUse {
             range: allocation.range.clone(),
             write: access & n::ACCESS_WRITE != 0,
+            read_role: nvn::PhysicalReadRole::Private,
         });
     }
     let mut spans: Vec<_> = original
@@ -284,6 +288,7 @@ fn rewrite_memory(
         uses.push(PhysicalUse {
             range: slice,
             write: false,
+            read_role: nvn::PhysicalReadRole::Private,
         });
     }
     Ok(())

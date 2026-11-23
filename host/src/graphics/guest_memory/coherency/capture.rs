@@ -1,6 +1,7 @@
 //! Capture only the CPU-owned holes. A single write-watch harvest covers a
 //! contiguous source; a changed witness reopens precisely its changed pages.
 use super::*;
+use input_trace::Origin;
 use staging::CaptureSource;
 
 impl Coherence {
@@ -36,9 +37,16 @@ impl Coherence {
         if pool.source.is_none() {
             return Ok(());
         }
-        let gaps = self.authority.lock()?.raw.gaps(range);
+        let gaps = self.authority.lock()?.raw.gaps(range.clone());
+        if staged.trace_plan.is_some() {
+            trace_exclusions(staged, pool, range, &gaps, Origin::AcceptedRawGpu);
+        }
         for gap in gaps {
-            for hole in pending.gaps(gap) {
+            let holes = pending.gaps(gap.clone());
+            if staged.trace_plan.is_some() {
+                trace_exclusions(staged, pool, gap, &holes, Origin::PendingGpu);
+            }
+            for hole in holes {
                 self.capture_gap(space, pool, hole, false, observation, staged, Some(pending))?;
             }
         }
@@ -85,6 +93,7 @@ impl Coherence {
                 );
             }
             staged.capture(CaptureSource::Canonical(space), pool, range.clone(), None)?;
+            staged.trace(pool, range.clone(), || Origin::CanonicalCopy);
             staged.stamps.push((pool.serial, range, None));
             return Ok(());
         };
@@ -111,7 +120,10 @@ impl Coherence {
     ) -> Result<(), BootFault> {
         let bytes = range.end - range.start;
         match source.changes(range.clone(), old) {
-            memory::CpuSourceChanges::Unchanged => staged.reused_bytes += bytes,
+            memory::CpuSourceChanges::Unchanged => {
+                staged.reused_bytes += bytes;
+                trace_reuse(staged, pool, source, range, old);
+            }
             memory::CpuSourceChanges::Whole(stamp) => {
                 let stamp = Arc::new(stamp);
                 staged.capture(
@@ -120,11 +132,16 @@ impl Coherence {
                     range.clone(),
                     Some(&stamp),
                 )?;
+                staged.trace(pool, range.clone(), || Origin::Copied {
+                    mapping: source.diagnostic_mapping(range.start),
+                    stamp: stamp.diagnostic_epochs(),
+                });
                 staged.stamps.push((pool.serial, range, Some(stamp)));
             }
             memory::CpuSourceChanges::Partial { stamp, ranges } => {
                 let stamp = Arc::new(stamp);
                 let mut reused = bytes;
+                let mut cursor = range.start;
                 for run in ranges {
                     reused -= run.end - run.start;
                     staged.capture(
@@ -133,13 +150,51 @@ impl Coherence {
                         run.clone(),
                         Some(&stamp),
                     )?;
+                    trace_reuse(staged, pool, source, cursor..run.start, old);
+                    staged.trace(pool, run.clone(), || Origin::Copied {
+                        mapping: source.diagnostic_mapping(run.start),
+                        stamp: stamp.diagnostic_epochs(),
+                    });
+                    cursor = run.end;
                     staged.stamps.push((pool.serial, run, Some(stamp.clone())));
                 }
+                trace_reuse(staged, pool, source, cursor..range.end, old);
                 staged.reused_bytes += reused;
             }
         }
         Ok(())
     }
+}
+
+fn trace_reuse(
+    staged: &mut Staging,
+    pool: &Pool,
+    source: memory::CpuSourceBytes<'_>,
+    range: Range<u64>,
+    old: Option<&CpuSourceStamp>,
+) {
+    let at = range.start;
+    staged.trace(pool, range, || Origin::StampReuse {
+        mapping: source.diagnostic_mapping(at),
+        stamp: old
+            .expect("source reuse always retains the original stamp")
+            .diagnostic_epochs(),
+    });
+}
+
+fn trace_exclusions(
+    staged: &mut Staging,
+    pool: &Pool,
+    range: Range<u64>,
+    holes: &[Range<u64>],
+    origin: Origin,
+) {
+    let mut cursor = range.start;
+    for hole in holes {
+        staged.trace(pool, cursor..hole.start, || origin);
+        cursor = hole.end;
+    }
+    staged.trace(pool, cursor..range.end, || origin);
 }
 
 fn split(range: &Range<u64>) -> Option<u64> {

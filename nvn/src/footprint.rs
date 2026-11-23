@@ -10,27 +10,76 @@ pub struct BufferAccess {
     pub write: bool,
 }
 
+/// Origin of a read, before the canonical byte union erases operand roles.
+#[derive(Clone, Copy, Debug, Ord, PartialOrd, PartialEq, Eq)]
+pub enum InputRole {
+    Other,
+    Vertex,
+    Index,
+    Indirect,
+    Uniform,
+    GraphicsStorage,
+    GraphicsStorageWrite,
+    ComputeStorage,
+    ComputeStorageWrite,
+    DescriptorBuffer,
+}
+
+pub fn input_authority_diagnostics() -> bool {
+    static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ENABLED.get_or_init(|| std::env::var("ZELDA_NVN_INPUT_AUTHORITY").as_deref() == Ok("1"))
+}
+
+#[derive(Clone, Copy)]
+pub struct InputRead {
+    pub start: u64,
+    pub end: u64,
+    pub operation: usize,
+    pub role: InputRole,
+}
+
+#[derive(Default)]
+pub(crate) struct InputReads {
+    pub(crate) rows: Vec<InputRead>,
+    pub(crate) truncated: bool,
+}
+
 #[derive(Default)]
 pub(crate) struct Footprint {
     input: Ranges,
     writes: Ranges,
     overwritten: Ranges,
+    trace: InputReads,
 }
 impl Footprint {
-    pub(crate) fn use_bytes(
+    pub(crate) fn use_operand(
         &mut self,
         start: u64,
         end: u64,
         read: bool,
         write: bool,
         full_overwrite: bool,
+        operand: Option<(usize, InputRole)>,
     ) {
         if start == end {
             return;
         }
         if read {
-            self.overwritten
-                .gaps(start, end, |l, r| self.input.insert(l, r));
+            self.overwritten.gaps(start, end, |l, r| {
+                self.input.insert(l, r);
+                if let Some((operation, role)) = operand {
+                    if self.trace.rows.len() < 4096 {
+                        self.trace.rows.push(InputRead {
+                            start: l,
+                            end: r,
+                            operation,
+                            role,
+                        });
+                    } else {
+                        self.trace.truncated = true;
+                    }
+                }
+            });
         }
         if write {
             self.writes.insert(start, end)
@@ -39,7 +88,7 @@ impl Footprint {
             self.overwritten.insert(start, end)
         }
     }
-    pub(crate) fn seal(self) -> Vec<BufferAccess> {
+    pub(crate) fn seal(self) -> (Vec<BufferAccess>, InputReads) {
         let mut edges = BTreeMap::<u64, u8>::new();
         for (mask, set) in [(1, self.input), (2, self.writes)] {
             for (a, b) in set.into_iter() {
@@ -62,6 +111,6 @@ impl Footprint {
             mask ^= delta;
             last = pos;
         }
-        spans
+        (spans, self.trace)
     }
 }

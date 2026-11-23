@@ -54,7 +54,7 @@ pub use preparation::{Preparation, Sealing};
 pub use publication::{DataPublication, DormantInputs, SparseData};
 mod upload_arena;
 pub use map::{MapVacancy, MapWitness};
-pub use physical::{AllocationWitness, PhysicalSlice, PhysicalUse};
+pub use physical::{AllocationWitness, PhysicalReadRole, PhysicalSlice, PhysicalUse};
 pub use pipeline::{
     BindingLayout, GraphicsIdentity, GraphicsJob, GraphicsStage, Pipeline, PipelineCompiler,
 };
@@ -76,7 +76,7 @@ mod resource_read;
 mod resource_use;
 pub use resource_use::{ImageStorage, ResourceMatch, ResourceQuery};
 pub mod scene;
-pub use footprint::BufferAccess;
+pub use footprint::{BufferAccess, InputRead, InputRole, input_authority_diagnostics};
 pub use readback::{PublishedReadback, Readback, argument_probe_active, argument_probe_enabled};
 pub use resource_read::ReadResource;
 mod surface;

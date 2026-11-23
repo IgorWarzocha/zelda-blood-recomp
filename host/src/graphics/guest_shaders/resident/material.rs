@@ -188,11 +188,13 @@ impl Material {
         uses.extend(lookup.rows.iter().cloned().map(|range| PhysicalUse {
             range,
             write: false,
+            read_role: nvn::PhysicalReadRole::Private,
         }));
         let entry = (slice.address(), (slice.size() / 16) as u32);
         uses.push(PhysicalUse {
             range: slice,
             write: false,
+            read_role: nvn::PhysicalReadRole::Private,
         });
         Ok(entry)
     }

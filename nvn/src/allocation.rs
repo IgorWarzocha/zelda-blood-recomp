@@ -27,6 +27,10 @@ impl Pool {
     pub fn has_raw_host_mapping(&self) -> bool {
         self.0.raw_host.is_some()
     }
+
+    pub fn memory_properties(&self) -> vk::MemoryPropertyFlags {
+        self.0.memory.block.flags
+    }
 }
 impl Pool {
     pub fn size(&self) -> u64 {

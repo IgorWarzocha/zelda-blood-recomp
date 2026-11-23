@@ -93,7 +93,14 @@ pub struct Recording {
 #[derive(Default)]
 pub(crate) struct DetachedAccesses {
     pub(crate) new_mappings: Vec<u64>,
-    pub(crate) uses: Vec<(u64, u64, bool, bool, bool)>,
+    pub(crate) uses: Vec<(
+        u64,
+        u64,
+        bool,
+        bool,
+        bool,
+        Option<(usize, crate::InputRole)>,
+    )>,
 }
 impl Recording {
     /// Exact guest mappings consumed before this recording is sealed or
@@ -181,7 +188,9 @@ impl Recorder<'_> {
             .maps
             .ok_or(Error::Invalid("guest address needs live NVN map"))?;
         let spans = maps.resolve(va, n, self.used)?;
-        self.footprint.use_bytes(va, va + n, read, write, overwrite);
+        let operand = self.trace_operand(read, crate::InputRole::Other);
+        self.footprint
+            .use_operand(va, va + n, read, write, overwrite, operand);
         Ok(spans)
     }
 
@@ -257,8 +266,9 @@ impl Recorder<'_> {
             .maps
             .ok_or(Error::Invalid("guest address needs live NVN map"))?;
         let spans = maps.resolve(base, size, self.used)?;
+        let operand = self.trace_operand(!overwrite, crate::InputRole::Other);
         self.footprint
-            .use_bytes(base, base + size, !overwrite, overwrite, overwrite);
+            .use_operand(base, base + size, !overwrite, overwrite, overwrite, operand);
         let direct = spans.len() == 1 && spans[0].offset % 4 == 0;
         let linear = if direct {
             spans[0].clone()
@@ -295,6 +305,13 @@ impl Recorder<'_> {
         let src = self.resolve_access(source, target.len, true, false, false)?;
         self.copy_spans(&src, std::slice::from_ref(&target), CopyOrigin::Helper);
         Ok(())
+    }
+    pub(crate) fn trace_operand(
+        &self,
+        read: bool,
+        role: crate::InputRole,
+    ) -> Option<(usize, crate::InputRole)> {
+        (read && crate::input_authority_diagnostics()).then(|| (self.ops.len(), role))
     }
     fn copy_spans(&mut self, src: &[Span], dst: &[Span], origin: CopyOrigin) {
         let (mut i, mut j, mut a, mut b) = (0, 0, 0, 0);

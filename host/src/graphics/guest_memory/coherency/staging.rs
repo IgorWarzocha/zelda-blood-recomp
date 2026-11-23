@@ -51,6 +51,8 @@ pub(super) struct Staging<'a> {
     pub(super) direct_bytes: u64,
     pub(super) runs: Vec<Run>,
     pub(super) stamps: sources::Updates,
+    pub(super) trace_plan: Option<&'a input_trace::Plan>,
+    pub(super) trace_rows: input_trace::Rows,
 }
 
 pub(super) struct Run {
@@ -68,11 +70,26 @@ impl<'a> Staging<'a> {
             direct_bytes: 0,
             runs: Vec::new(),
             stamps: Vec::new(),
+            trace_plan: None,
+            trace_rows: input_trace::Rows::default(),
         }
     }
 
     pub(super) fn copied(&self) -> u64 {
         self.runs.iter().map(|run| run.payload.len()).sum()
+    }
+
+    pub(super) fn trace(
+        &mut self,
+        pool: &Pool,
+        range: Range<u64>,
+        origin: impl FnOnce() -> input_trace::Origin,
+    ) {
+        if let Some(plan) = self.trace_plan
+            && !range.is_empty()
+        {
+            self.trace_rows.record(plan, pool, range, origin());
+        }
     }
 
     pub(super) fn capture(

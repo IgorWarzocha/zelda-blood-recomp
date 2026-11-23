@@ -47,6 +47,10 @@ pub(crate) struct Resident {
     pub owners: Owners,
 }
 impl Mapping {
+    pub(crate) fn contains(&self, address: u64) -> bool {
+        self.start <= address && address < self.end
+    }
+
     pub(crate) fn current(&self) -> bool {
         self.live.load(Ordering::Acquire)
     }

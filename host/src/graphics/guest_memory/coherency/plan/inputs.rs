@@ -13,6 +13,8 @@ pub(in crate::graphics) struct IssueInputs {
     copied: u64,
     reused: u64,
     copies: usize,
+    direct: u64,
+    trace: input_trace::Accepted,
 }
 
 /// The original plan and bytes of one candidate. Capture grants no write
@@ -21,7 +23,8 @@ pub(in crate::graphics) struct OperationInput {
     original: nvn::Program,
     pub(super) plan: Arc<Plan>,
     seed: Option<seed::Seed>,
-    counts: Option<(u64, u64, usize)>,
+    counts: Option<(u64, u64, usize, u64)>,
+    trace: Option<input_trace::Rows>,
 }
 
 impl OperationInput {
@@ -52,10 +55,11 @@ impl IssueInputs {
     /// The caller inserts this seed at the current physical program boundary
     /// before taking it. It does not admit a possibly skipped body's writers.
     pub(in crate::graphics) fn admit_seed(&mut self, input: &mut OperationInput) {
-        if let Some((copied, reused, copies)) = input.counts.take() {
+        if let Some((copied, reused, copies, direct)) = input.counts.take() {
             self.copied += copied;
             self.reused += reused;
             self.copies += copies;
+            self.direct += direct;
         }
         if let Some(mut seed) = input.seed.take() {
             self.sources.stage(std::mem::take(&mut seed.stamps));
@@ -63,8 +67,11 @@ impl IssueInputs {
         }
     }
 
-    pub(in crate::graphics) fn admit(&mut self, mut input: OperationInput) {
+    pub(super) fn admit(&mut self, mut input: OperationInput, gpu_gated: bool) {
         self.admit_seed(&mut input);
+        if let Some(trace) = input.trace.take() {
+            self.trace.admit(trace, gpu_gated);
+        }
         for write in &input.plan.writes {
             self.raw
                 .set(write.range.clone(), Backing(write.pool.clone()));
@@ -125,6 +132,7 @@ impl Resources {
             &plan.images,
         )?;
         let mut staged = Staging::new(device);
+        staged.trace_plan = input_trace::active().then_some(&plan.trace);
         let needs_loan = !plan.reads.is_empty()
             || plan
                 .aliases
@@ -148,7 +156,17 @@ impl Resources {
                 )?;
             }
         }
-        let counts = Some((staged.copied(), staged.reused_bytes, staged.runs.len()));
+        let counts = Some((
+            staged.copied(),
+            staged.reused_bytes,
+            staged.runs.len(),
+            staged.direct_bytes,
+        ));
+        let trace = staged.trace_plan.is_some().then(|| {
+            let mut rows = std::mem::take(&mut staged.trace_rows);
+            rows.identify(program);
+            rows
+        });
         let seed = self.coherence.seed(device, space, staged)?;
         Ok((
             OperationInput {
@@ -156,6 +174,7 @@ impl Resources {
                 plan,
                 seed,
                 counts,
+                trace,
             },
             WordLoan::new(Some(space), memory),
         ))
@@ -175,19 +194,17 @@ impl Resources {
             "nvn_issue",
             format_args!("input_operations={}", inputs.operations),
         );
-        platform::frame_trace::event(
-            "nvn_input_bytes",
-            format_args!(
-                "programs={} copied={} unchanged={} copies={}",
-                inputs.operations, inputs.copied, inputs.reused, inputs.copies
-            ),
-        );
         let IssueInputs {
             raw,
             images,
             seeds,
             sources,
-            ..
+            operations,
+            copied,
+            reused,
+            copies,
+            direct,
+            trace,
         } = inputs;
         let writes: Writes = raw
             .into_ranges()
@@ -248,6 +265,16 @@ impl Resources {
         self.coherence
             .authority
             .commit(armed, guards, &receipt, writes, images)?;
+        if nvn::input_authority_diagnostics() {
+            platform::frame_trace::event(
+                "nvn_input_bytes",
+                format_args!(
+                    "batch={} programs={operations} copied={copied} unchanged={reused} copies={copies} direct={direct}",
+                    receipt.value(),
+                ),
+            );
+            trace.emit(receipt.value());
+        }
         Ok(receipt)
     }
 }

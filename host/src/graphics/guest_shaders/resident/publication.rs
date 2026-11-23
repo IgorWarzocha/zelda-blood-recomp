@@ -265,6 +265,7 @@ impl Publication {
         uses.push(PhysicalUse {
             range: root,
             write: false,
+            read_role: nvn::PhysicalReadRole::Private,
         });
         let defer = input.runtime_directory
             && device.caps().partial_descriptors

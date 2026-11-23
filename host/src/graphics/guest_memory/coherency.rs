@@ -6,6 +6,7 @@ use authority::State;
 mod capture;
 mod events;
 mod image_seed;
+mod input_trace;
 mod operand;
 pub(in crate::graphics) use operand::Sample;
 mod plan;

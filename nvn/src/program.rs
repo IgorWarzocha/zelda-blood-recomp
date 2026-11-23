@@ -154,6 +154,22 @@ impl Program {
     pub fn buffer_accesses(&self) -> &[crate::BufferAccess] {
         &self.0.source.metadata().accesses
     }
+
+    pub fn input_read_provenance(&self) -> (u64, &[crate::InputRead], bool) {
+        let source = &self.0.source;
+        let input = &source.metadata().input_reads;
+        (source.identity, &input.rows, input.truncated)
+    }
+
+    /// Original sealed mapping owner at this sampled caller VA, not a relookup.
+    pub fn input_mapping_identity(&self, caller: u64) -> Option<usize> {
+        let rows = &self.0.source.mappings;
+        let first = rows
+            .partition_point(|row| row.start <= caller)
+            .checked_sub(1)?;
+        let row = &rows[first];
+        row.contains(caller).then(|| Arc::as_ptr(row) as usize)
+    }
     pub fn native_commands(&self) -> usize {
         self.0.source.ops.len()
     }

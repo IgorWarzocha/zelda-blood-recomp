@@ -143,12 +143,6 @@ impl Index {
 
     /// Native validation establishes complete mappings, including virtual
     /// aliases. Coherency only selects independently CPU-backed intersections.
-    pub fn cpu_spans(&self, start: u64, end: u64, mut visit: impl FnMut(&Arc<Pool>, u64, u64)) {
-        self.cpu_aliases(start, end, |pool, raw_start, raw_end, cpu| {
-            visit(pool, cpu, cpu + (raw_end - raw_start));
-        });
-    }
-
     pub fn cpu_aliases(
         &self,
         start: u64,

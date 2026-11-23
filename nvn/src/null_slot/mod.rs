@@ -88,10 +88,12 @@ impl Preparation {
                     PhysicalUse {
                         range: slot,
                         write: false,
+                        read_role: crate::PhysicalReadRole::Private,
                     },
                     PhysicalUse {
                         range: element,
                         write: true,
+                        read_role: crate::PhysicalReadRole::Private,
                     },
                 ]),
                 materials: Default::default(),

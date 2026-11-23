@@ -25,6 +25,7 @@ struct Plan {
     map_revision: Option<u64>,
     image_epoch: Option<u64>,
     pools: Vec<u64>,
+    trace: input_trace::Plan,
 }
 
 #[derive(Default)]
@@ -75,17 +76,26 @@ impl Plans {
             map_revision: None,
             image_epoch: None,
             pools: Vec::new(),
+            trace: input_trace::Plan::default(),
         };
+        let provenance = input_trace::Provenance::new(program);
         for access in program.buffer_accesses() {
-            pools.cpu_spans(
+            pools.cpu_aliases(
                 access.address,
                 access.address + access.size,
-                |pool, lo, hi| {
+                |pool, caller, end, lo| {
+                    let hi = lo + (end - caller);
                     plan.pools.push(pool.serial);
                     if access.read {
                         plan.reads.push((pool.clone(), lo..hi));
+                        if let Some(provenance) = &provenance {
+                            plan.trace.project(provenance, pool.serial, caller..end, lo);
+                        }
                     }
                     if access.write {
+                        if provenance.is_some() {
+                            plan.trace.write(pool.serial, lo..hi);
+                        }
                         plan.writes.push(CpuSpan {
                             pool: pool.clone(),
                             range: lo..hi,
@@ -93,6 +103,9 @@ impl Plans {
                     }
                 },
             );
+        }
+        if let Some(provenance) = provenance {
+            plan.trace.finish(provenance, revision);
         }
         if images.append_writes(
             pools,

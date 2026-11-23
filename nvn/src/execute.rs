@@ -312,7 +312,7 @@ impl Recorder<'_> {
             check.record(self)?;
         }
         let mut capture = buffers::Capture::default();
-        capture.packet(self, packet, p.0.stages)?;
+        capture.packet(self, packet, p, graphics)?;
         match &action {
             Action::Indirect(s) => capture.indirect(self, s)?,
             Action::Draw(d) => {

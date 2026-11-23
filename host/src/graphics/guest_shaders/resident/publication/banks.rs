@@ -101,6 +101,7 @@ impl Binding {
                     usage: Some(PhysicalUse {
                         range: slice,
                         write: false,
+                        read_role: nvn::PhysicalReadRole::Uniform,
                     }),
                     indirect,
                     ..Bound::default()
@@ -127,6 +128,7 @@ impl Binding {
                 usage: Some(PhysicalUse {
                     range: slice,
                     write: false,
+                    read_role: nvn::PhysicalReadRole::Uniform,
                 }),
                 ..Bound::default()
             });
@@ -205,6 +207,7 @@ impl Binding {
             Some(PhysicalUse {
                 range,
                 write: false,
+                read_role: nvn::PhysicalReadRole::Uniform,
             })
         } else {
             None

@@ -20,6 +20,11 @@ impl CpuSourceStamp {
         (crate::GuestAddr::new(self.addr), self.len)
     }
 
+    /// Capture-time lineage only; these epochs say nothing about later stores.
+    pub fn diagnostic_epochs(&self) -> (u64, u64) {
+        (self.native.clock, self.canonical)
+    }
+
     fn status(
         &self,
         mapping: &Mapping,
@@ -74,6 +79,17 @@ pub struct CpuSourceBytes<'a> {
 }
 
 impl CpuSourceBytes<'_> {
+    /// Original reservation/backing, without another lookup or file lease.
+    /// The process-local identity is valid while that reservation is live.
+    pub fn diagnostic_mapping(self, address: u64) -> (usize, u64, u64, bool) {
+        let mapping = self.mapping;
+        (
+            Arc::as_ptr(&mapping.identity) as usize,
+            address - mapping.addr,
+            mapping.observation_topology,
+            mapping.shared.is_some(),
+        )
+    }
     /// Compare the exact subrange against its original witness without
     /// re-observing the enclosing mapping or widening canonical writes.
     pub fn changes(self, range: Range<u64>, original: Option<&CpuSourceStamp>) -> CpuSourceChanges {

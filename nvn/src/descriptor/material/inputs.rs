@@ -186,6 +186,7 @@ impl DescriptorMaterial {
                 DescriptorValue::Buffer(range) => buffers.push(PhysicalUse {
                     range: range.clone(),
                     write: d.write,
+                    read_role: crate::PhysicalReadRole::DescriptorBuffer(d.binding),
                 }),
                 _ => {}
             }

@@ -81,6 +81,7 @@ impl Windows {
                     uses.push(PhysicalUse {
                         range: slice.clone(),
                         write,
+                        read_role: nvn::PhysicalReadRole::Storage,
                     });
                     slice.address()
                 } else {
@@ -89,6 +90,7 @@ impl Windows {
                         uses.push(PhysicalUse {
                             range: slice.clone(),
                             write,
+                            read_role: nvn::PhysicalReadRole::Storage,
                         });
                         index
                     });
@@ -126,6 +128,7 @@ impl Windows {
             uses.push(PhysicalUse {
                 range: slice,
                 write: false,
+                read_role: nvn::PhysicalReadRole::Private,
             });
             memory
         };
@@ -192,6 +195,7 @@ impl Hints {
                 Some(PhysicalUse {
                     range: slice.clone(),
                     write: false,
+                    read_role: nvn::PhysicalReadRole::Private,
                 }),
             )
         });
