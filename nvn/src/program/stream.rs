@@ -38,7 +38,7 @@ pub(super) struct Recorded {
     pub generated_work: [u64; 10],
     pub generated_refusals: [u64; 9],
     pub native_work: [u64; 10],
-    pub rendering_work: [u64; 9],
+    pub rendering_work: [u64; super::rendering::WORK],
     pub rendering_cuts: Cuts,
     pub draw_commands_removed: [u64; 6],
     pub query_work: outputs::Work,
@@ -188,6 +188,9 @@ fn record_prepared<'a>(
     let entry_barriers = access::entry(&buffer_uses.finish(), &ctx.caps);
     summary.buffer_work[0] = entry_barriers.len() as u64;
     loop {
+        // An independently recorded island owns its own conversion and is
+        // not a transferable material-content proof for the next segment.
+        images.begin_rate_segment();
         let next_region = chain.segment(|cmd| {
             if first_segment {
                 if let Some(marks) = marks {

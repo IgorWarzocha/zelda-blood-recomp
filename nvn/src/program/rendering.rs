@@ -4,6 +4,8 @@ use super::images::Images;
 use crate::{TextureView, commands::Op, context::Context, execute::Launch};
 use ash::vk;
 
+pub(crate) const WORK: usize = 10;
+
 #[derive(Clone, Copy)]
 pub(super) enum Cut {
     Target,
@@ -60,8 +62,8 @@ pub(super) struct Rendering<'a> {
     heap: Option<usize>,
     native_state: bool,
     // Instances, continued draws, scoped acquires, removed attachment acquires,
-    // rate conversions/reuse, then color/depth/stencil NONE store operations.
-    pub(crate) work: [u64; 9],
+    // rate conversions/reuse, color/depth/stencil NONE stores, reused reopens.
+    pub(crate) work: [u64; WORK],
     pub(crate) cuts: Cuts,
     pub(crate) draw_commands_removed: [u64; 6],
 }
@@ -126,23 +128,37 @@ impl<'a> Rendering<'a> {
         self.current.filter(|_| self.native_state)
     }
 
+    pub(super) fn prepare_rate(
+        &mut self,
+        cmd: vk::CommandBuffer,
+        images: &mut Images,
+        launch: &Launch,
+        continued: bool,
+    ) {
+        let Some(rate) = launch.draw().and_then(|draw| draw.rate.as_ref()) else {
+            return;
+        };
+        if !continued && images.prepare_rate(cmd, rate) {
+            self.work[4] += 1;
+        } else {
+            self.work[5] += 1;
+            self.work[9] += u64::from(!continued);
+        }
+    }
+
     pub(super) fn invalidate_draw_state(&mut self) {
         self.native_state = false;
         self.heap = None;
     }
 
     pub(super) fn accept(&mut self, launch: &'a Launch, continued: bool, heap: Option<usize>) {
-        let draw = launch.draw().unwrap();
         let stores = launch.attachment_stores();
         self.heap = heap;
         self.native_state = true;
         self.current = Some(launch);
         self.work[usize::from(continued)] += 1;
-        if draw.rate.is_some() {
-            self.work[4 + usize::from(continued)] += 1;
-        }
         if !continued {
-            for (sum, count) in self.work[6..].iter_mut().zip(stores.none_counts()) {
+            for (sum, count) in self.work[6..9].iter_mut().zip(stores.none_counts()) {
                 *sum += count;
             }
         }

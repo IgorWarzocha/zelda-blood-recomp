@@ -242,6 +242,7 @@ pub(super) fn record(
                 rendering.work[2] += scoped;
                 rendering.work[3] += removed;
                 let heap = launch.resident_heap_identity();
+                rendering.prepare_rate(cmd, &mut images, launch, continued);
                 launch.begin_generated(cmd, continued, continued && rendering.same_heap(heap))?;
                 samples.begin_draw(cmd, launch.samples.as_ref())?;
                 if let Some(gate) = gate {

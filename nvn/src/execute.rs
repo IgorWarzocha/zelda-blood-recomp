@@ -254,12 +254,6 @@ impl Launch {
             None
         };
         let vk = &p.ctx.vk;
-        if let Action::Draw(d) = &self.action
-            && !continue_rendering
-            && let Some(rate) = &d.rate
-        {
-            rate.convert(cmd)
-        }
         unsafe {
             if let Some(handle) = handle {
                 vk.cmd_bind_pipeline(cmd, p.point, handle);

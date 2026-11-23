@@ -46,6 +46,7 @@ pub(super) fn record_op<'a>(
         rendering.work[2] += scoped;
         rendering.work[3] += removed;
         before_execute();
+        rendering.prepare_rate(cmd, images, l, continue_rendering);
         let heap = l.resident_heap_identity();
         let same_heap = continue_rendering && rendering.same_heap(heap);
         // This proof ends with the rendering instance, which excludes every

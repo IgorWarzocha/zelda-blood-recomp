@@ -136,9 +136,6 @@ impl Launch {
             .pipeline
             .executable()?
             .ok_or(Error::Invalid("unresolved generated executable"))?;
-        if !continue_rendering && let Some(rate) = &draw.rate {
-            rate.convert(cmd);
-        }
         unsafe {
             p.ctx.vk.cmd_bind_pipeline(cmd, p.point, pipeline);
             if !heap.descriptor_free() && !heap.bind_resident_heap(cmd, same_resident_heap) {

@@ -308,7 +308,7 @@ pub(crate) struct Encoding {
     pub(crate) generated_refusals: [u64; 9],
     pub(crate) native_work: [u64; 10],
     last_generated_use: AtomicU64,
-    pub(crate) rendering_work: [u64; 9],
+    pub(crate) rendering_work: [u64; rendering::WORK],
     pub(crate) rendering_cuts: rendering::Cuts,
     draw_commands_removed: [u64; 6],
     pub(crate) query_work: outputs::Work,

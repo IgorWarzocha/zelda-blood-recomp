@@ -302,6 +302,9 @@ impl<'a> Region<'a> {
     pub fn account(&self, rendering: &mut Rendering<'a>) {
         let heap = self.launches[0].resident_heap_identity();
         for (index, launch) in self.launches.iter().enumerate() {
+            if launch.draw().is_some_and(|draw| draw.rate.is_some()) {
+                rendering.work[4 + usize::from(index != 0)] += 1;
+            }
             rendering.accept(launch, index != 0, heap);
         }
         rendering.finished_region();
