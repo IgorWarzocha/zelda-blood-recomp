@@ -1,5 +1,5 @@
 //! Owned, bounded helper work at an existing observer or completion cut.
-use super::{Item, copies, step::Step, synchronize_buffers};
+use super::{COHORT_WORK, Item, ReportWork, cohort, copies, step::Step, synchronize_buffers};
 use crate::{
     Error,
     allocation::Span,
@@ -27,7 +27,7 @@ pub(super) struct Recorder<'a> {
     engine: Arc<Engine>,
     seen: &'a mut Hazards,
     buffer_work: &'a mut [u64; 4],
-    work: &'a mut [u64; 7],
+    work: &'a mut ReportWork,
     completed: &'a mut Vec<ReportBatch>,
     steps: Vec<Step>,
     query_values: usize,
@@ -40,7 +40,7 @@ impl<'a> Recorder<'a> {
         engine: Arc<Engine>,
         seen: &'a mut Hazards,
         buffer_work: &'a mut [u64; 4],
-        work: &'a mut [u64; 7],
+        work: &'a mut ReportWork,
         completed: &'a mut Vec<ReportBatch>,
     ) -> Self {
         Self {
@@ -156,6 +156,13 @@ impl<'a> Recorder<'a> {
             words.extend(row);
         }
         words.extend(pointers);
+        if compared.is_none()
+            && let Some(cohort) = cohort::Plan::append(&mut words, count)
+        {
+            for (sum, value) in self.work[COHORT_WORK].iter_mut().zip(cohort.work(&words)) {
+                *sum += value;
+            }
+        }
         let bytes = words
             .iter()
             .flat_map(|word| word.to_ne_bytes())

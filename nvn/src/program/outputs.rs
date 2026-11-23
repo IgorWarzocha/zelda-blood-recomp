@@ -4,12 +4,16 @@
 //! dependency domains do not observe them. Queue/host observations are physical
 //! cuts, so no unresolved guest output escapes a recording.
 mod batch;
+pub(super) mod cohort;
 pub(super) mod copies;
 mod cut;
 pub(super) mod step;
 pub(super) use batch::ReportBatch;
 pub(super) use cut::flush as count_flush;
 pub(super) use cut::{Cause, FUSED_COMPARE, WORK, Work, Writes};
+
+pub(super) type ReportWork = [u64; 10];
+pub(super) const COHORT_WORK: std::ops::Range<usize> = 7..10;
 
 use super::{
     buffers,
@@ -39,8 +43,9 @@ pub(super) struct Pending<'a, 'b> {
     writes: Writes,
     // Sample reports, timestamps, resets, physical flushes, peak pending items.
     pub work: Work,
-    // Dispatches, WAIT copies, query values, table bytes, peak steps, cap/large splits.
-    pub report_work: [u64; 7],
+    // Dispatches, WAIT copies, query values, table bytes, peak steps, cap/large
+    // splits, parallel chunks and lanes, ordered chunks due to aliasing.
+    pub report_work: ReportWork,
     pub reports: Vec<ReportBatch>,
 }
 
@@ -98,9 +103,22 @@ impl<'a, 'b> Pending<'a, 'b> {
             Op::Copy { .. } | Op::Fill { .. } => self.writes.touches(op).then_some(Cause::Transfer),
             Op::Barrier(barrier) => barrier.global_scope().then_some(Cause::Barrier),
             Op::HostRaw(_) | Op::HostRead(_) | Op::EventSignal(_) => Some(Cause::Observation),
-            // Image alias bridges, standalone sample reductions, and opaque
-            // helpers can access state beyond the exact buffer-use inventory.
-            _ => Some(Cause::AliasOrOpaque),
+            // These representation transfers list their exact raw side.
+            Op::Image(_)
+            | Op::Regions(_)
+            | Op::TileTransfer(_)
+            | Op::ReadBlocks(_)
+            | Op::Astc(_) => self.writes.touches(op).then_some(Cause::AliasOrOpaque),
+            Op::Clear(_) => gate
+                .and_then(|gate| gate.read_for(op))
+                .is_some_and(|read| self.writes.overlaps(&read.span))
+                .then_some(Cause::Gate),
+            Op::ClearTexture(_) | Op::CopyImage(_) | Op::InitializeImage(_) => None,
+            // Standalone sample reductions and opaque helpers keep the cut.
+            Op::SampleReduce(_) | Op::Scene(_) => Some(Cause::AliasOrOpaque),
+            Op::Timestamp(_) | Op::SampleReport(..) | Op::SampleBoundary(..) => {
+                unreachable!("semantic output is queued before consumer qualification")
+            }
         }
     }
 

@@ -11,7 +11,7 @@ pub(super) struct Facts {
     pub rendering: [u64; super::super::rendering::WORK],
     pub cuts: Cuts,
     pub query: outputs::Work,
-    pub reports: [u64; 7],
+    pub reports: outputs::ReportWork,
     pub dependencies: [u64; 12],
     pub copies: [u64; 5],
     pub buffers: [u64; 4],

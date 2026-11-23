@@ -43,7 +43,7 @@ pub(super) struct Recorded {
     pub rendering_cuts: Cuts,
     pub draw_commands_removed: [u64; 6],
     pub query_work: outputs::Work,
-    pub report_work: [u64; 7],
+    pub report_work: outputs::ReportWork,
     pub reports: Vec<outputs::ReportBatch>,
     pub dependency_work: [u64; 12],
     pub copy_work: [u64; 5],

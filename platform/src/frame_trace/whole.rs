@@ -235,6 +235,7 @@ pub(super) fn event(kind: &str) -> bool {
             | "nvn_predicate_device"
             | "nvn_predicate_transfer_body"
             | "nvn_query_output_cut"
+            | "nvn_query_report_cohort"
             | "nvn_render_command_cut"
             | "nvn_predicate_private_setup"
             | "nvn_predicate_first_authority"

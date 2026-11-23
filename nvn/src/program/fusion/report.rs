@@ -17,7 +17,7 @@ impl LinkedBatch<'_> {
             let mut draw_commands_removed = [0u64; 6];
             let mut cuts = [0u64; super::super::rendering::CUT_WORK];
             let mut query = [0u64; super::super::outputs::WORK];
-            let mut reports = [0u64; 7];
+            let mut reports = super::super::outputs::ReportWork::default();
             let mut dependencies = [0u64; 12];
             let mut copies = [0u64; 5];
             let mut generated = [0u64; 10];
@@ -130,6 +130,18 @@ impl LinkedBatch<'_> {
                         query[12],
                         query[13],
                         query[14],
+                    ),
+                );
+            }
+            if reports[7] != 0 || reports[9] != 0 {
+                platform::frame_trace::event(
+                    "nvn_query_report_cohort",
+                    format_args!(
+                        "batch={} parallel_chunks={} parallel_lanes={} alias_declines={}",
+                        receipt.value(),
+                        reports[7],
+                        reports[8],
+                        reports[9],
                     ),
                 );
             }

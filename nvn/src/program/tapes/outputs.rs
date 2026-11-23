@@ -6,7 +6,9 @@ use crate::{
     commands::Op,
     context::Context,
     program::{
-        outputs::{Cause, FUSED_COMPARE, Work, copies, count_flush, step::Step},
+        outputs::{
+            COHORT_WORK, Cause, FUSED_COMPARE, ReportWork, Work, copies, count_flush, step::Step,
+        },
         rendering::{Cut, Rendering},
     },
     samples::{Boundary, Recording},
@@ -24,7 +26,7 @@ pub(super) struct Pending {
     steps: Vec<(usize, Step)>,
     pending_items: usize,
     pub work: Work,
-    pub report_work: [u64; 7],
+    pub report_work: ReportWork,
     pub tables: Vec<Table>,
 }
 impl Pending {
@@ -35,7 +37,7 @@ impl Pending {
             steps: Vec::new(),
             pending_items: 0,
             work: [0; super::super::outputs::WORK],
-            report_work: [0; 7],
+            report_work: ReportWork::default(),
             tables: Vec::new(),
         }
     }
@@ -196,7 +198,11 @@ impl Pending {
             words.extend(compare.words);
         }
         words.extend(pointers);
-        let table = Table::new(ctx, &words, patches)?;
+        let table = if compare.is_some() {
+            Table::new(ctx, &words, patches)?
+        } else {
+            Table::reports(ctx, words, patches, count)?
+        };
         data::memory(
             ctx,
             cmd,
@@ -215,6 +221,12 @@ impl Pending {
         self.report_work[2] += query_values;
         self.report_work[3] += table.input_bytes();
         self.report_work[4] = self.report_work[4].max(count as u64);
+        for (sum, value) in self.report_work[COHORT_WORK]
+            .iter_mut()
+            .zip(table.cohort_work())
+        {
+            *sum += value;
+        }
         self.tables.push(table);
         Ok(())
     }

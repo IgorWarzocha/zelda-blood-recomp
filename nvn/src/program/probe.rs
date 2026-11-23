@@ -420,6 +420,9 @@ fn label(p: &Compiled) -> String {
                 "max_report_steps",
                 "report_chunk_splits",
                 "report_reduction_splits",
+                "report_parallel_chunks",
+                "report_parallel_lanes",
+                "report_parallel_alias_declines",
             ]
             .into_iter()
             .zip(encoding.report_work),

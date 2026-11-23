@@ -227,12 +227,13 @@ when its mechanism is resolved. Keep run numbers and raw receipts with captures.
   arrays merely because an image combination creates a new material wrapper.
 - **Query report amplification.** Bounded ReportBatch chunks now process ordered
   timestamp conversion, precise-count reductions, resets and count writes at
-  the original observation/completion cuts. Query leases and immutable command
-  tables remain retained until physical retirement. Remaining query-copy calls
-  and rendering breaks need their actual dependency reason. Attribute them inside completed
-  GPU programs before changing those boundaries. Do not sweep unavailable slots
-  into copies, move a promised writer past completion or equate fewer helper
-  dispatches with removed observation cuts.
+  the original observation/completion cuts. Compare and gate cuts use exact
+  physical overlap. If completion dominates, inspect the work inside its
+  cohorts: disjoint reset phases can resolve without inter-phase memory
+  barriers, but live SUM, aliasing and fused compares keep their ordered path.
+  Distinguish admitted parallel lanes, query-copy calls, actual rendering
+  breaks and GPU time. Do not sweep unavailable slots into copies or move a
+  promised writer past completion.
 - **Native rendering coverage.** Audit issued recipes and exact shader products
   against the actual device, including render/upscale extents, compression,
   shading-rate output values and arithmetic precision. Keep the requested

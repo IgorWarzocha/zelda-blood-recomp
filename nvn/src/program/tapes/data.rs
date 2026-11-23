@@ -1,5 +1,5 @@
 //! Stable device tables retain scalar operands, never current guest input leases.
-use super::super::regions::Entry;
+use super::super::{outputs::cohort, regions::Entry};
 use crate::{Error, commands::Op, context::Context, generated::storage::Storage};
 use ash::vk;
 use std::sync::Arc;
@@ -27,10 +27,30 @@ pub(super) struct Table {
     bytes: Vec<u8>,
     previous: Vec<u8>,
     patches: Vec<Patch>,
+    cohort: Option<cohort::Plan>,
 }
 
 impl Table {
     pub fn new(ctx: &Arc<Context>, words: &[u64], patches: Vec<Patch>) -> Result<Self, Error> {
+        Self::capture(ctx, words.to_vec(), patches, None)
+    }
+
+    pub fn reports(
+        ctx: &Arc<Context>,
+        mut words: Vec<u64>,
+        patches: Vec<Patch>,
+        count: usize,
+    ) -> Result<Self, Error> {
+        let cohort = cohort::Plan::append(&mut words, count);
+        Self::capture(ctx, words, patches, cohort)
+    }
+
+    fn capture(
+        ctx: &Arc<Context>,
+        words: Vec<u64>,
+        patches: Vec<Patch>,
+        cohort: Option<cohort::Plan>,
+    ) -> Result<Self, Error> {
         let bytes = words
             .iter()
             .flat_map(|word| word.to_ne_bytes())
@@ -40,10 +60,11 @@ impl Table {
         storage.write_changed(&bytes, 8, &mut previous)?;
         Ok(Self {
             storage,
-            words: words.to_vec(),
+            words,
             bytes,
             previous,
             patches,
+            cohort,
         })
     }
 
@@ -56,9 +77,17 @@ impl Table {
     pub fn bytes(&self) -> u64 {
         self.storage.size
             + (self.words.capacity() * 8 + self.bytes.capacity() + self.previous.capacity()) as u64
+            + self.cohort.as_ref().map_or(0, cohort::Plan::bytes)
+    }
+
+    pub fn cohort_work(&self) -> [u64; 3] {
+        self.cohort
+            .as_ref()
+            .map_or([0; 3], |plan| plan.work(&self.words))
     }
 
     pub fn update(&mut self, entries: &[Entry<'_>]) -> Result<[u64; 2], Error> {
+        let mut reports_changed = false;
         for patch in &self.patches {
             match *patch {
                 Patch::Report { entry, word } => {
@@ -66,7 +95,9 @@ impl Table {
                     else {
                         return Err(Error::Invalid("retained report position"));
                     };
-                    self.words[word] = report.dst.buffer.address + report.dst.offset;
+                    let address = report.dst.buffer.address + report.dst.offset;
+                    reports_changed |= self.words[word] != address;
+                    self.words[word] = address;
                 }
                 Patch::Compare {
                     entry,
@@ -104,6 +135,9 @@ impl Table {
                     ]);
                 }
             }
+        }
+        if reports_changed && let Some(plan) = &mut self.cohort {
+            plan.refresh(&mut self.words);
         }
         for (dst, word) in self.bytes.chunks_exact_mut(8).zip(&self.words) {
             dst.copy_from_slice(&word.to_ne_bytes());

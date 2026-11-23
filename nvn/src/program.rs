@@ -330,7 +330,7 @@ pub(crate) struct Encoding {
     pub(crate) rendering_cuts: rendering::Cuts,
     draw_commands_removed: [u64; 6],
     pub(crate) query_work: outputs::Work,
-    pub(crate) report_work: [u64; 7],
+    pub(crate) report_work: [u64; 10],
     _reports: Vec<outputs::ReportBatch>,
     pub(crate) dependency_work: [u64; 12],
     pub(crate) copy_work: [u64; 5],

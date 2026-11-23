@@ -10,6 +10,7 @@ mod outputs;
 mod plan;
 mod record;
 use super::{
+    outputs::COHORT_WORK,
     stream::{Recorded, Stream},
     timestamps::Batches,
 };
@@ -201,10 +202,17 @@ impl Cache {
                 template.actions.publish(|i, row| input.pack(i, row))?;
             template.preprocessed &= !explicit_changed;
             work[4..6].copy_from_slice(&counts);
+            template.facts.reports[COHORT_WORK].fill(0);
             for table in &mut template.tables {
                 let counts = table.update(&input.entries)?;
                 work[4] += counts[0];
                 work[5] += counts[1];
+                for (sum, value) in template.facts.reports[COHORT_WORK]
+                    .iter_mut()
+                    .zip(table.cohort_work())
+                {
+                    *sum += value;
+                }
             }
             work[17] = work[4];
             work[18] = work[5];

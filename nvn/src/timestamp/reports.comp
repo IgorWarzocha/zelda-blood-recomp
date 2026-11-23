@@ -2,7 +2,7 @@
 #version 450
 #extension GL_EXT_buffer_reference : require
 #extension GL_EXT_shader_explicit_arithmetic_types_int64 : require
-layout(local_size_x = 1) in;
+layout(local_size_x = 32) in;
 
 layout(buffer_reference, std430, buffer_reference_align = 8) readonly buffer Epoch {
     uint64_t gpu;
@@ -26,7 +26,51 @@ layout(push_constant) uniform Params {
     uint count;
 } p;
 
+uint64_t sum(uint at, uint64_t total) {
+    uint first = uint(p.table.words[at + 5]);
+    uint count = uint(p.table.words[at + 6]);
+    for (uint q = 0; q < count; ++q)
+        total += Value(p.table.words[first + q]).word;
+    return total;
+}
+
+void report(uint at, uint64_t total) {
+    Epoch epoch = Epoch(p.table.words[at + 3]);
+    uint64_t tick = Value(p.table.words[at + 4]).word;
+    uint64_t ticks = (tick - epoch.gpu) & epoch.mask;
+    uint64_t guest = epoch.guest
+        + uint64_t(floor(double(ticks) * epoch.scale + 0.5));
+    uint64_t dst = p.table.words[at + 2];
+    Value(dst).word = total;
+    Value(dst + 8ul).word = guest;
+}
+
+// Every lane starts at a reset or has only timestamps. All live guest stores
+// are disjoint; only the last reset phase of a SUM publishes that SUM.
+void cohort(uint64_t directory) {
+    for (uint lane = gl_LocalInvocationIndex; lane < uint(directory >> 32); lane += gl_WorkGroupSize.x) {
+        uint64_t phase = p.table.words[uint(directory) + lane];
+        uint first = uint(phase) & 0xffffu;
+        uint end = uint(phase >> 16) & 0xffffu;
+        uint64_t total = 0ul;
+        for (uint row = first; row < end; ++row) {
+            uint at = row * 8;
+            uint kind = uint(p.table.words[at]);
+            if (kind == 1 || kind == 3) total = sum(at, total);
+            if (kind == 2 || kind == 3) report(at, kind == 2 ? 0ul : total);
+        }
+        if ((phase >> 32) != 0ul)
+            Value(p.table.words[first * 8 + 1]).word = total;
+    }
+}
+
 void main() {
+    uint64_t directory = p.table.words[7];
+    if (directory != 0ul) {
+        cohort(directory);
+        return;
+    }
+    if (gl_LocalInvocationIndex != 0) return;
     for (uint i = 0; i < p.count; ++i) {
         uint at = i * 8;
         uint kind = uint(p.table.words[at]);
@@ -46,23 +90,10 @@ void main() {
         } else {
             uint64_t total = 0ul;
             if (counter != 0ul) {
-                total = Value(counter).word;
-                uint first = uint(p.table.words[at + 5]);
-                uint count = uint(p.table.words[at + 6]);
-                for (uint q = 0; q < count; ++q)
-                    total += Value(p.table.words[first + q]).word;
-                if (count != 0) Value(counter).word = total;
+                total = sum(at, Value(counter).word);
+                if (p.table.words[at + 6] != 0ul) Value(counter).word = total;
             }
-            if (kind >= 2) {
-                Epoch epoch = Epoch(p.table.words[at + 3]);
-                uint64_t tick = Value(p.table.words[at + 4]).word;
-                uint64_t ticks = (tick - epoch.gpu) & epoch.mask;
-                uint64_t guest = epoch.guest
-                    + uint64_t(floor(double(ticks) * epoch.scale + 0.5));
-                uint64_t dst = p.table.words[at + 2];
-                Value(dst).word = total;
-                Value(dst + 8ul).word = guest;
-            }
+            if (kind >= 2) report(at, total);
         }
         memoryBarrierBuffer();
     }
