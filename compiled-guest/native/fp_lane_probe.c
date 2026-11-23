@@ -39,9 +39,7 @@ __attribute__((constructor)) static void open_probe(void) {
     }
     close(fd);
     if (!probe) return;
-#ifdef CG_FP_LANE_FDIV_CENSUS
     probe->div_census = 1;
-#endif
     memcpy(probe->magic, "CGFPLN1", sizeof(probe->magic));
 }
 

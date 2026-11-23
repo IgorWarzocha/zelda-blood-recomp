@@ -12,5 +12,9 @@ enum CgFpLaneRoute {
 
 enum CgFpLaneShape { CG_FP_LANE_2S, CG_FP_LANE_4S, CG_FP_LANE_2D, CG_FP_LANE_SHAPES };
 
+#ifdef CG_FP_LANE_FDIV_CENSUS
 void cg_fp_lane_observe(enum CgFpLaneRoute route, enum CgFpLaneShape shape,
                         unsigned op, unsigned mask);
+#else
+#define cg_fp_lane_observe(route, shape, op, mask) ((void)(route), (void)(shape), (void)(op), (void)(mask))
+#endif

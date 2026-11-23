@@ -224,10 +224,11 @@ def main():
                  args.server_jobs, args.server_clang, work)
     generated_glue = work / 'tables.c'
     generated_glue.write_text(table_source)
-    for source in [root / 'native/island.c', root / 'native/execution.c', root / 'native/services.c',
-                   root / 'native/fp_lane_probe.c',
-                   root / 'native/fiber.c', root / 'native/fiber.S',
-                   root / 'native/jump.S', root / 'native/native_entry.S', generated_glue]:
+    bridge_sources = ['island.c', 'execution.c', 'services.c', 'fiber.c', 'fiber.S',
+                      'jump.S', 'native_entry.S']
+    if args.fp_lane_div_census:
+        bridge_sources.append('fp_lane_probe.c')
+    for source in [*(root / 'native' / name for name in bridge_sources), generated_glue]:
         obj = work / (source.name.replace('.', '_') + '.o')
         run([args.clang, *flags, '-Wall', '-Wextra', '-Werror', '-c', source, '-o', obj])
         objects.append(obj)
