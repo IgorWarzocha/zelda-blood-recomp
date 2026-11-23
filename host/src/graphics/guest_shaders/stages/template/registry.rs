@@ -15,7 +15,8 @@ pub(super) struct Counts {
     pub sparse_banks: AtomicU64,
     pub sparse_dense_bytes: AtomicU64,
     pub sparse_words: AtomicU64,
-    pub root_upload_bytes: AtomicU64,
+    pub packet_lends: AtomicU64,
+    pub packet_builds: AtomicU64,
     pub executable_hits: AtomicU64,
     pub executable_builds: AtomicU64,
     pub executable_owner_hits: AtomicU64,
@@ -118,7 +119,7 @@ impl Registry {
         platform::frame_trace::event(
             "nvn_stage_template",
             format_args!(
-                "previous_requests={previous_requests} template_requests={} template_builds={} template_lends={} source_program_builds={} source_program_lends={} invocation_captures={} executable_hits={} executable_builds={} executable_owner_hits={} executable_type_checks={} program_live_bytes={} program_peak_bytes={} indexed_packets={} indexed_material_lends={} sparse_banks={} sparse_dense_bytes={} sparse_words={} root_upload_bytes={}",
+                "previous_requests={previous_requests} template_requests={} template_builds={} template_lends={} source_program_builds={} source_program_lends={} invocation_captures={} executable_hits={} executable_builds={} executable_owner_hits={} executable_type_checks={} program_live_bytes={} program_peak_bytes={} indexed_packets={} indexed_material_lends={} sparse_banks={} sparse_dense_bytes={} sparse_words={} packet_lends={} packet_builds={}",
                 c.template_requests.load(Relaxed),
                 c.template_builds.load(Relaxed),
                 c.template_lends.load(Relaxed),
@@ -136,7 +137,8 @@ impl Registry {
                 c.sparse_banks.load(Relaxed),
                 c.sparse_dense_bytes.load(Relaxed),
                 c.sparse_words.load(Relaxed),
-                c.root_upload_bytes.load(Relaxed),
+                c.packet_lends.load(Relaxed),
+                c.packet_builds.load(Relaxed),
             ),
         );
     }

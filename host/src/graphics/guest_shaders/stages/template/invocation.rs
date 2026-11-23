@@ -7,7 +7,7 @@ pub(in crate::graphics) use packets::StagePackets;
 pub(in crate::graphics) struct StageInvocationRequest<'a> {
     pub bindings: &'a dyn BindingRead,
     pub launch: Launch,
-    pub indexed: Option<&'a StageSite>,
+    pub site: &'a StageSite,
     pub words: RootWords,
     pub textures: Option<&'a DescriptorPool>,
     pub samplers: Option<&'a DescriptorPool>,
@@ -30,7 +30,7 @@ struct Values {
     hints: Vec<Option<u64>>,
     words: RootWords,
     launch: Launch,
-    indexed: bool,
+    site: StageSite,
 }
 
 impl StageInvocation {
@@ -45,7 +45,7 @@ impl StageInvocation {
         hints: Vec<Option<u64>>,
         words: RootWords,
         launch: Launch,
-        indexed: bool,
+        site: StageSite,
     ) -> Self {
         Self(Box::new(Values {
             template,
@@ -57,7 +57,7 @@ impl StageInvocation {
             hints,
             words,
             launch,
-            indexed,
+            site,
         }))
     }
 
@@ -65,7 +65,7 @@ impl StageInvocation {
         &self,
         cache: &resident::NativeCache,
         device: &mut Preparation,
-        records: Option<&nvn::RecordingPool>,
+        _records: Option<&nvn::RecordingPool>,
     ) -> Result<Arc<StagePacket>, BootFault> {
         let values = &*self.0;
         let link = &values.executable.link;
@@ -91,26 +91,18 @@ impl StageInvocation {
                 }
             ),
             witnesses: &values.material.selected.witnesses,
-            bank_plan: values
-                .indexed
-                .then(|| values.template.program.banks.packet_plan()),
+            bank_plan: Some(values.template.program.banks.packet_plan()),
         };
-        let packet = inputs.materialize(cache, device, records)?;
-        if values.indexed {
-            use std::sync::atomic::Ordering::Relaxed;
-            let counts = &values.template.counts;
-            counts.indexed_packets.fetch_add(1, Relaxed);
-            counts.root_upload_bytes.fetch_add(
-                packet
-                    .uses
-                    .last()
-                    .expect("completed shader root")
-                    .range
-                    .size(),
-                Relaxed,
-            );
+        let (packet, lent) = values.site.publication()?.packet(&inputs, cache, device)?;
+        use std::sync::atomic::Ordering::Relaxed;
+        let counts = &values.template.counts;
+        counts.indexed_packets.fetch_add(1, Relaxed);
+        if lent {
+            counts.packet_lends.fetch_add(1, Relaxed);
+        } else {
+            counts.packet_builds.fetch_add(1, Relaxed);
         }
-        Ok(Arc::new(packet))
+        Ok(packet)
     }
 
     fn finish(lease: MaterialLease, cache: &mut Cache) {

@@ -50,10 +50,8 @@ impl State {
         self.recipes.requested(&self.compilation, &self.stable)?;
         let source = &template.source;
         let program = &template.program;
-        let (banks, sparse) =
-            program
-                .banks
-                .capture(input.bindings, input.launch, input.indexed.is_some())?;
+        let (mut banks, sparse) = program.banks.capture(input.bindings, input.launch, true)?;
+        input.site.canonicalize(&mut banks);
         let words = program.handles(source, &banks, input.launch);
         let mut windows = program.windows.capture(
             &program.analysis,
@@ -73,14 +71,12 @@ impl State {
         let hints = program.hints(source, &banks, input.launch);
         let directory = Pools::new(resources, input.textures, input.samplers, records);
         let scope = resources.descriptor_scope();
-        let selected = if let Some(selected) = input.indexed.and_then(|site| {
-            site.lend(
-                &words,
-                directory.identities(program.descriptors),
-                device.caps().null_descriptor,
-                scope,
-            )
-        }) {
+        let selected = if let Some(selected) = input.site.lend(
+            &words,
+            directory.identities(program.descriptors),
+            device.caps().null_descriptor,
+            scope,
+        ) {
             template
                 .counts
                 .indexed_material_lends
@@ -96,9 +92,7 @@ impl State {
                 device.caps(),
                 Some(&program.qualification),
             )?;
-            if let Some(site) = input.indexed {
-                site.remember(&selected, scope);
-            }
+            input.site.remember(&selected, scope);
             selected
         };
         let executable =
@@ -141,7 +135,7 @@ impl State {
             hints,
             input.words,
             input.launch,
-            input.indexed.is_some(),
+            input.site.clone(),
         ))
     }
 }

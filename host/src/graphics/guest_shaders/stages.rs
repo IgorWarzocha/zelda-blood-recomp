@@ -45,7 +45,7 @@ pub(super) struct Recipe {
     pub words: RootWords,
     pub driver_patch: Option<(u64, u64)>,
     pub patch_first_group: bool,
-    pub resident: std::sync::Mutex<Option<resident::RetainedPacket>>,
+    pub resident: std::sync::Mutex<resident::Publication>,
     pub witnesses: Arc<[DescriptorWitness]>,
 }
 

@@ -55,7 +55,7 @@ impl Assembly {
 
     pub(super) fn matches(&self, stages: &pipelines::StageSet<Arc<StagePacket>>) -> bool {
         self.stages.iter().zip(stages).all(|(a, b)| match (a, b) {
-            (Some(a), Some(b)) => Arc::ptr_eq(a, b),
+            (Some(a), Some(b)) => a.same_physical(b),
             (None, None) => true,
             _ => false,
         })

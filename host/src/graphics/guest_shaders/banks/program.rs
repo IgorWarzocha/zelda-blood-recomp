@@ -129,37 +129,20 @@ pub(in crate::graphics::guest_shaders) struct Program {
     packet: PacketPlan,
 }
 
-/// Byte offsets of all inline banks, independent of the current values and
-/// mappings. Indexed direct draws never replace an inline bank with scratch.
+/// The source-owned set of admitted logical banks. Each physical component
+/// publishes independently of changing invocation root words.
 #[derive(Clone, Copy)]
 pub(in crate::graphics::guest_shaders) struct PacketPlan {
     pub slots: u32,
-    pub inline_at: [u16; n::CBUF_COUNT],
-    pub inline_end: usize,
 }
 
 impl PacketPlan {
     fn new(operations: &[(usize, Operation)]) -> Self {
-        let mut plan = Self {
-            slots: 0,
-            inline_at: [0; n::CBUF_COUNT],
-            inline_end: n::ROOT_WORDS * 4,
-        };
-        for &(slot, _) in operations {
-            plan.slots |= 1 << slot;
+        Self {
+            slots: operations
+                .iter()
+                .fold(0, |slots, (slot, _)| slots | (1 << slot)),
         }
-        // Resident packets visit banks in bank ordinal order, regardless of
-        // the source encounter order used for ordered binding errors.
-        for slot in 0..n::CBUF_COUNT {
-            if let Some((_, Operation::Bytes(bytes))) =
-                operations.iter().find(|(bank, _)| *bank == slot)
-            {
-                let at = plan.inline_end.next_multiple_of(16);
-                plan.inline_at[slot] = u16::try_from(at).expect("bounded NVN constant bank layout");
-                plan.inline_end = at + bytes.len;
-            }
-        }
-        plan
     }
 }
 

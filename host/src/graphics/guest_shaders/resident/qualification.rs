@@ -158,6 +158,20 @@ struct BoundSelector {
 }
 
 impl Selector {
+    pub(super) fn first_instance_input(&self) -> bool {
+        self.plan
+            .dependencies
+            .iter()
+            .any(|&(bank, byte)| bank == 0 && byte < 0x648 && byte.saturating_add(4) > 0x644)
+    }
+
+    pub(super) fn bank_mask(&self) -> u32 {
+        self.plan
+            .dependencies
+            .iter()
+            .fold(0, |mask, &(bank, _)| mask | (1 << bank))
+    }
+
     pub(super) fn bind(
         self: &Arc<Self>,
         recipe: &PacketInputs<'_>,

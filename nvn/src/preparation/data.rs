@@ -56,6 +56,15 @@ impl Preparation {
             .map(|s| PhysicalSlice::private(s, false))
     }
 
+    /// Retained GPU-patched lookup words must not pin transient invocation pages.
+    /// Their actual reads/writes still enter ordinary native dependency ordering.
+    pub fn retained_private_data(&self, bytes: &[u8]) -> Result<PhysicalSlice, Error> {
+        Ok(PhysicalSlice::private(
+            self.0.shader_data.capture_retained(self.context(), bytes)?,
+            true,
+        ))
+    }
+
     pub fn private_data(&self, bytes: &[u8]) -> Result<PhysicalSlice, Error> {
         Ok(PhysicalSlice::private(
             self.0.shader_data.capture(self.context(), bytes)?,

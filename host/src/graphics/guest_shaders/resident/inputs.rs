@@ -42,3 +42,16 @@ impl<'a> From<&'a Recipe> for PacketInputs<'a> {
         }
     }
 }
+
+impl PacketInputs<'_> {
+    pub(super) fn omits_first_instance(&self) -> bool {
+        self.artifact.stage != n::Stage::Compute && !self.artifact.interface.first_instance_constant
+    }
+
+    /// Logical GPU-produced C0 words still constrain late CPU selection.
+    /// Native builtin lowering removes only their physical patch target.
+    pub(super) fn physical_driver_patch(&self) -> Option<(u64, u64)> {
+        self.driver_patch
+            .filter(|&patch| patch != (0x644, 4) || self.artifact.interface.first_instance_constant)
+    }
+}

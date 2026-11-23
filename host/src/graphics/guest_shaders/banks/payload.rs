@@ -8,6 +8,7 @@ pub(in crate::graphics::guest_shaders) enum Payload {
     Sparse(Arc<Patch>),
 }
 
+#[derive(PartialEq)]
 pub(in crate::graphics::guest_shaders) struct Patch {
     len: usize,
     words: Vec<(u16, u32)>,
@@ -28,6 +29,75 @@ impl Patch {
 }
 
 impl Payload {
+    pub fn same(&self, other: &Self) -> bool {
+        match (self, other) {
+            (Self::Dense(a), Self::Dense(b)) => Arc::ptr_eq(a, b) || a == b,
+            (Self::Sparse(a), Self::Sparse(b)) => Arc::ptr_eq(a, b) || a == b,
+            _ => false,
+        }
+    }
+
+    pub fn same_ignoring(&self, other: &Self, ignored: Option<u32>) -> bool {
+        let Some(ignored) = ignored else {
+            return self.same(other);
+        };
+        if self.len() != other.len() {
+            return false;
+        }
+        if u64::from(ignored) + 4 > self.len() as u64 {
+            return self.same(other);
+        }
+        match (self, other) {
+            (Self::Dense(a), Self::Dense(b)) => {
+                Arc::ptr_eq(a, b) || {
+                    let at = ignored as usize;
+                    a.get(..at) == b.get(..at) && a.get(at + 4..) == b.get(at + 4..)
+                }
+            }
+            (Self::Sparse(a), Self::Sparse(b)) => {
+                Arc::ptr_eq(a, b)
+                    || a.words
+                        .iter()
+                        .filter(|(at, _)| u32::from(*at) != ignored)
+                        .eq(b.words.iter().filter(|(at, _)| u32::from(*at) != ignored))
+            }
+            _ => false,
+        }
+    }
+
+    pub fn publish(
+        &self,
+        publication: &mut nvn::DataPublication,
+        device: &nvn::Preparation,
+        ignored: Option<u32>,
+    ) -> Result<nvn::PhysicalSlice, nvn::Error> {
+        match self {
+            Self::Dense(bytes) => publication.publish(
+                device,
+                bytes.len(),
+                bytes
+                    .chunks_exact(4)
+                    .enumerate()
+                    .map(|(i, bytes)| {
+                        (
+                            (i * 4) as u32,
+                            u32::from_le_bytes(bytes.try_into().unwrap()),
+                        )
+                    })
+                    .filter(|(at, _)| Some(*at) != ignored),
+            ),
+            Self::Sparse(patch) => publication.publish(
+                device,
+                patch.len,
+                patch
+                    .words
+                    .iter()
+                    .map(|&(at, word)| (u32::from(at), word))
+                    .filter(|(at, _)| Some(*at) != ignored),
+            ),
+        }
+    }
+
     pub fn len(&self) -> usize {
         match self {
             Self::Dense(bytes) => bytes.len(),

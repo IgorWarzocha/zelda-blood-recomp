@@ -171,7 +171,9 @@ impl Material {
             return Ok((0, 0));
         } else {
             // The checked slot and writable ordinals belong to this packet's mapping.
-            let slice = device.private_data(&lookup.template).map_err(fault)?;
+            let slice = device
+                .retained_private_data(&lookup.template)
+                .map_err(fault)?;
             for &(at, offset) in &lookup.guards {
                 checks.push(
                     device

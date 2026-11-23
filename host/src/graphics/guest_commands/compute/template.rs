@@ -1,7 +1,7 @@
 //! One recorder-owned compute procedure, qualified by its immutable source.
 use super::*;
 use crate::graphics::guest_commands::list::LaunchOperands;
-use crate::graphics::guest_shaders::{StageInvocationRequest, StageTemplate};
+use crate::graphics::guest_shaders::{StageInvocationRequest, StageSite, StageTemplate};
 use shader::native::Source;
 use std::sync::Mutex;
 
@@ -13,6 +13,7 @@ pub(in crate::graphics::guest_commands) struct Template {
 struct Procedure {
     source: Arc<Source>,
     program: Arc<StageTemplate>,
+    site: StageSite,
 }
 
 impl Template {
@@ -20,21 +21,23 @@ impl Template {
         &self,
         source: &Arc<Source>,
         shaders: &mut guest_shaders::State,
-    ) -> Result<(Arc<StageTemplate>, bool), BootFault> {
+    ) -> Result<(Arc<StageTemplate>, StageSite, bool), BootFault> {
         {
             let retained = self.procedure.lock().unwrap();
             if let Some(procedure) = &*retained
                 && Arc::ptr_eq(&procedure.source, source)
             {
-                return Ok((procedure.program.clone(), true));
+                return Ok((procedure.program.clone(), procedure.site.clone(), true));
             }
         }
         let program = shaders.stage_template(source.clone(), None)?;
+        let site = StageSite::default();
         *self.procedure.lock().unwrap() = Some(Procedure {
             source: source.clone(),
             program: program.clone(),
+            site: site.clone(),
         });
-        Ok((program, false))
+        Ok((program, site, false))
     }
 
     pub(in crate::graphics::guest_commands) fn encode(
@@ -52,7 +55,7 @@ impl Template {
         let source = operands.source(5).ok_or_else(|| {
             fault("NVN dispatch has no compute program in its resolved queue state")
         })?;
-        let (program, retained) = self.program(source, shaders)?;
+        let (program, site, retained) = self.program(source, shaders)?;
         let bindings = operands.bindings(5);
         let invocation = shaders.capture_template(
             &program,
@@ -61,7 +64,7 @@ impl Template {
             StageInvocationRequest {
                 bindings: &bindings,
                 launch: dispatch.launch(),
-                indexed: None,
+                site: &site,
                 words: RootWords::default(),
                 textures: operands.textures(),
                 samplers: operands.samplers(),

@@ -131,8 +131,7 @@ impl Cache {
                 StageInvocationRequest {
                     bindings: &bindings,
                     launch: input.launch,
-                    indexed:
-                        matches!(next.command, Command::Indexed { .. }).then_some(&procedure.site),
+                    site: &procedure.site,
                     words: RootWords {
                         flags: (graphics.color().unwrap_or(COLOR) >> 12) & 15,
                         alpha_reference: graphics.alpha_ref().unwrap_or_default().to_bits(),
