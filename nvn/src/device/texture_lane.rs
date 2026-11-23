@@ -20,6 +20,38 @@ impl Acquire {
 }
 
 #[derive(Default)]
+struct Inputs {
+    surfaces: Vec<Surface>,
+    initial: Vec<Surface>,
+    wait: u64,
+}
+
+impl Inputs {
+    fn transfer(&mut self, surface: &Surface, producer: u64) {
+        self.surfaces.push(surface.clone());
+        self.wait = self.wait.max(producer);
+    }
+
+    fn join_completed(&mut self, mut ready: Self) {
+        debug_assert!(ready.initial.is_empty());
+        self.surfaces.append(&mut ready.surfaces);
+        self.wait = self.wait.max(ready.wait);
+    }
+}
+
+pub(super) struct AcquirePlan {
+    entries: Vec<(usize, Acquire)>,
+    counts: Option<AcquireCounts>,
+}
+
+struct AcquireCounts {
+    completed: u64,
+    ready_images: usize,
+    original_acquires: usize,
+    recorded_acquires: usize,
+}
+
+#[derive(Default)]
 pub(super) struct Consumers {
     graphics_commands: Option<Commands>,
     graphics: VecDeque<(u64, Acquire)>,
@@ -66,9 +98,7 @@ impl Consumers {
         surfaces: impl Iterator<Item = &'a Surface>,
         seen: &mut std::collections::HashSet<u64>,
     ) -> Result<Option<Acquire>, Error> {
-        let mut wait = 0;
-        let mut initial = Vec::new();
-        let mut transfers = Vec::new();
+        let mut inputs = Inputs::default();
         for surface in surfaces {
             let Some(value) = surface.pending_seed() else {
                 continue;
@@ -77,13 +107,22 @@ impl Consumers {
                 continue;
             }
             match value {
-                PendingSeed::Initial => initial.push(surface.clone()),
-                PendingSeed::Transfer(value) => {
-                    wait = wait.max(value);
-                    transfers.push(surface.clone());
-                }
+                PendingSeed::Initial => inputs.initial.push(surface.clone()),
+                PendingSeed::Transfer(value) => inputs.transfer(surface, value),
             }
         }
+        self.encode(seeds, inputs)
+    }
+
+    fn encode(
+        &mut self,
+        seeds: &super::texture_producer::Seeds,
+        Inputs {
+            surfaces: transfers,
+            initial,
+            wait,
+        }: Inputs,
+    ) -> Result<Option<Acquire>, Error> {
         if transfers.is_empty() {
             return Ok((!initial.is_empty()).then_some(Acquire {
                 surfaces: transfers,
@@ -180,13 +219,52 @@ impl Device {
     pub(super) fn seed_acquires<'a>(
         &mut self,
         groups: impl Iterator<Item = (usize, &'a [Surface])>,
-    ) -> Result<Vec<(usize, Acquire)>, Error> {
+    ) -> Result<AcquirePlan, Error> {
         let lane = &mut self.texture_consumers;
         let seeds = &self.preparation.0.seeds;
-        let mut result = Vec::new();
+        // A physical observation proves these waits cannot hold up the
+        // earlier cut. The wait itself and the matching acquire barriers
+        // still establish Vulkan memory visibility and queue ownership.
+        let completed = seeds.timeline.observed();
+        let mut ready = Inputs::default();
+        let mut ready_at = None;
+        let mut plan = Vec::new();
+        let mut original_waits = 0;
         let mut seen = std::collections::HashSet::new();
-        for (before, images) in groups {
-            match lane.acquire(seeds, images.iter(), &mut seen) {
+        for (at, images) in groups {
+            let mut exact = Inputs::default();
+            let mut ready_here = false;
+            for image in images {
+                let Some(seed) = image.pending_seed() else {
+                    continue;
+                };
+                if !seen.insert(image.identity()) {
+                    continue;
+                }
+                match seed {
+                    PendingSeed::Initial => exact.initial.push(image.clone()),
+                    PendingSeed::Transfer(value) if value <= completed => {
+                        ready.transfer(image, value);
+                        ready_here = true;
+                    }
+                    PendingSeed::Transfer(value) => exact.transfer(image, value),
+                }
+            }
+            original_waits += usize::from(ready_here || exact.wait != 0);
+            if ready_here && ready_at.is_none() {
+                ready_at = Some(plan.len());
+            } else if exact.initial.is_empty() && exact.wait == 0 {
+                continue;
+            }
+            plan.push((at, exact));
+        }
+        let ready_images = ready.surfaces.len();
+        if let Some(index) = ready_at {
+            plan[index].1.join_completed(ready);
+        }
+        let mut result = Vec::new();
+        for (before, inputs) in plan {
+            match lane.encode(seeds, inputs) {
                 Ok(Some(acquire)) => result.push((before, acquire)),
                 Ok(None) => {}
                 Err(error) => {
@@ -197,13 +275,25 @@ impl Device {
                 }
             }
         }
-        Ok(result)
+        let counts = (original_waits != 0).then(|| AcquireCounts {
+            completed,
+            ready_images,
+            original_acquires: original_waits,
+            recorded_acquires: result.iter().filter(|(_, a)| a.command.is_some()).count(),
+        });
+        Ok(AcquirePlan {
+            entries: result,
+            counts,
+        })
     }
 
     pub(super) fn enqueue_seed_consumer(
         &mut self,
         buffers: Vec<vk::CommandBufferSubmitInfo<'static>>,
-        acquires: Vec<(usize, Acquire)>,
+        AcquirePlan {
+            entries: acquires,
+            counts,
+        }: AcquirePlan,
         graphics_waits: Vec<(usize, vk::SemaphoreSubmitInfo<'static>)>,
         shaders: bool,
         timestamps: bool,
@@ -255,6 +345,19 @@ impl Device {
             timestamps,
             diagnostics,
         );
+        if let (Ok(receipt), Some(c)) = (&result, counts) {
+            platform::frame_trace::event(
+                "nvn_texture_acquire_plan",
+                format_args!(
+                    "batch={} completed={} ready_images={} original_acquires={} recorded_acquires={}",
+                    receipt.value(),
+                    c.completed,
+                    c.ready_images,
+                    c.original_acquires,
+                    c.recorded_acquires,
+                ),
+            );
+        }
         let lane = &mut self.texture_consumers;
         for (_, acquire) in acquires {
             match &result {
@@ -281,7 +384,10 @@ impl Device {
         {
             self.enqueue_seed_consumer(
                 Vec::new(),
-                vec![(0, acquire)],
+                AcquirePlan {
+                    entries: vec![(0, acquire)],
+                    counts: None,
+                },
                 Vec::new(),
                 false,
                 false,
