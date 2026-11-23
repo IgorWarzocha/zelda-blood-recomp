@@ -1,5 +1,5 @@
-- Presentation consumes the retained source and its exact producer/fault receipt. Host redraw uses fault-validated private copies and never acknowledges new guest work. Keep stable presentation resources across redraws; serialize actual queue calls, not independent recording.
-- Do not acquire the replay renderer from host callbacks. Transfer the original copy/resource lease through the last physical read, ordering it on the exact producer timeline. Borrowed diagnostic sources still require a copy when no retained ownership transfers.
-- End the guest frame timestamp at its retained source copy rather than deferred WSI. Host GPU work interleaved within a later guest span makes that duration unavailable; it does not become guest execution time.
-- Only a real guest Displayed result postpones idle refresh. A failed guest attempt may replace pixels but cannot postpone host retries or count as a successful frame.
-- Replace a lost surface through the startup factory, with SDL creation on the video thread. Surface loss is distinct from device fault, and window size does not define guest scene resolution.
+- Present retained source with exact producer/fault receipt. Host redraw uses fault-validated private copy, no new guest acknowledgment. Reuse resources; serialize queue calls, not recording.
+- Host callback never acquires replay renderer. Transfer original copy/resource lease through last physical read on exact producer timeline. Borrowed diagnostic source still copied if no ownership transfers.
+- Guest frame timestamp ends at retained source copy, not deferred WSI. Host GPU work inside later guest span → duration unavailable, not guest time.
+- Only guest Displayed postpones idle refresh. Failure may replace pixels, never delay retries or count as success.
+- Lost surface → startup factory, SDL creation on video thread. Surface loss ≠ device fault. Window size ≠ guest scene resolution.

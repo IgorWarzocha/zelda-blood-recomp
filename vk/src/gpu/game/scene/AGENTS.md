@@ -1,6 +1,6 @@
-- Retain immutable scene pipeline/layout products separately from each invocation's camera, depth, target extent and completion lease. Capture original GPU camera/depth inputs at their defining draw and reconstruct only at the proven HDR consumer; a host snapshot does not establish current GPU-written uniforms.
-- Keep history on the renderer's logical device and ordered queue. A slot can be reused only after its previous physical/fault receipt permits it, not because a recording ordinal or frontend frame advanced.
-- Recorded bodies retain their extent-specific Context through completion, resize and failed-submit teardown. Private views and mapped FSR constants are invocation resources, not objects to drop at queue acceptance or recreate per consumer.
-- The full-canvas output is an ordinary native image. Preserve the original consumer's alpha-one contract through the separate identity-swizzled storage view. Internal reconstruction raster work does not contribute to guest counters.
-- Camera validation is GPU-produced and joins the normal immutable physical-completion verdict. Publish guest bytes, events and presentation only after that verdict passes; cached scene products do not bypass it.
-- Exercise scene-specific semantics in the integrator's combined real-game run. Movie/UI progress alone does not cover this path, and duplicate per-owner scene runs add no independent proof.
+- Separate scene pipeline/layout from camera/depth/extent/completion lease. Capture original GPU inputs at defining draw, reconstruct only at proven HDR consumer. Host snapshot ≠ current GPU uniforms.
+- History on renderer device and ordered queue. Reuse slot only on previous physical/fault receipt, not recording/frontend ordinal.
+- Body retains extent-specific Context through completion, resize and failed submit. Private views/FSR mapped constants stay with invocation, no drop at acceptance or per-consumer recreation.
+- Full-canvas output ordinary native image. Separate identity-swizzled storage view preserves consumer alpha-one contract. Exclude internal reconstruction raster from guest counters.
+- GPU camera validation joins normal immutable completion verdict. Bytes/events/present only after pass, even on cache hit.
+- Exercise in integrator's combined real-game run. Movie/UI does not cover scene. No duplicate per-owner runs.

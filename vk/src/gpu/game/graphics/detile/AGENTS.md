@@ -1,5 +1,5 @@
-- Retain the exact transfer geometry and sorted surviving runs with the original source/image owner. Use that footprint directly for masks, hazards and publication instead of rebuilding it through each descriptor or alias adapter.
-- Hazards cover actual padded descriptor words, including atomic read/modify/write tails. Publication covers only owned texel bytes, never padding or holes selected by an envelope.
-- Reverse mode 5 requires zeroed scratch for narrow atomic tails. Direct writes require proven word-aligned rows, bases, strides and offsets plus the complete surviving footprint. Reuse the qualification while its physical and layout owners remain unchanged.
-- Mode 6 writes only caller-proven surviving aligned words. Stage all run tables before the first pool store so an upload split cannot interrupt the transfer; retain all source bytes and table leases until their consuming completion.
-- After GLSL changes regenerate owned SPIR-V with build.sh and validate it for Vulkan 1.4. Shader changes preserve source identity, exact byte responsibility and fault publication.
+- Original source/image owns exact geometry and sorted surviving runs. Borrow for masks, hazards and publication, no descriptor/alias rebuild.
+- Hazards cover padded descriptor words and atomic RMW tails. Publish only owned texels, no padding/envelope holes.
+- Reverse mode 5 narrow atomic tail → zeroed scratch. Direct only with word-aligned rows/bases/strides/offsets and full surviving footprint. Reuse proof until physical/layout owner changes.
+- Mode 6 writes caller-proven surviving aligned words only. Stage all run tables before first pool store → no upload split mid-transfer. Retain source/table leases through completion.
+- GLSL edit → regenerate owned SPIR-V with `build.sh`, validate Vulkan 1.4. Preserve source identity, exact bytes and fault publication.

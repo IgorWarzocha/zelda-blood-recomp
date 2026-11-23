@@ -1,4 +1,4 @@
-- Follow declared BAHS binary/program/macro ownership, including ordinary graphics and compute. Pair task and mesh by declared ownership and exact digests, never record proximity.
-- BNSH 2.4.1 task/mesh extensions use header slots 7/8, not stage ordinals. Validate native control kind and do not extrapolate that layout to other versions.
-- Inventory membership belongs to the complete selected-archive manifest. Group receipts lend already admitted products but do not by themselves prove whole-inventory membership. Reuse a complete inventory only with that manifest proof; otherwise derive membership from the current selection while retaining valid groups. Validate original bytes at ingestion and reopen only identities that changed.
-- Inventory seed/warm comparison: `python3 tools/benchmark-native-inventory.py ROMFS NATIVE_SOURCE_ROOT --output FRESH_DIR`. It updates normal receipts and checks both inventories against the game's existing inventory.
+- Follow declared BAHS binary/program/macro ownership for graphics and compute. Pair task and mesh by ownership + exact digests, never proximity.
+- BNSH 2.4.1 task/mesh extensions use header slots 7/8, not stage ordinals. Check native control kind. Do not extrapolate to other versions.
+- Complete selected-archive manifest proves inventory membership. Group receipts lend admitted products only. No manifest proof → derive membership from current selection and keep valid groups. Validate original bytes at ingestion. Reopen changed identities only.
+- Compare seed and warm inventory: `python3 tools/benchmark-native-inventory.py ROMFS NATIVE_SOURCE_ROOT --output FRESH_DIR`. Updates normal receipts and checks both against existing game inventory.

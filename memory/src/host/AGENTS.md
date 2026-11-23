@@ -1,38 +1,10 @@
-# Memory ownership and visibility
-
-Carry the original mapping, range and generation through admitted memory work.
-Separate metadata lifetime, CPU authority and physical producer completion so an
-unrelated operation can proceed without taking the whole address-space owner.
-Reuse established proofs within their scope and reopen only facts changed by a
-mapping, permission, write or ownership transition.
-
-- Arm native GPU ownership through `AddressSpace::arm_gpu_write`. Revoke PTEs only
-  in newly guarded gaps, then harvest synchronous WP dirtiness or invalidate async
-  PTE proofs. Publish and release the exact admitted pages of the original
-  generation; a live alias or allocation alone does not establish CPU authority.
-- Canonical aliases serve internal ownership transfers. Guarded atomic loads
-  require the internal shared-alias SeqCst path's exact producer/publication proof.
-  Keep that proof distinct from admission of an ordinary guest CPU access.
-- Give bulk CPU copies their pins and NVN admission, then release AddressSpace
-  across broker waits: even unguarded shmem may have missing PTEs. Locked guest
-  pointer copies use nonfaulting kernel I/O. A typed shared-alias copy retains
-  exact source/destination exclusion and cannot publish a destination page.
-  Retained buffer neighbours validate their original proof before the store and
-  renew it under their locks and the same AddressSpace loan. Record the CPU store
-  while retaining PTE guards.
-- Take AddressSpace before history. The broker's history path takes no AddressSpace
-  lock. Preserve original generations before mutation, and publish historical
-  bytes only after the complete admitted read; partial history cannot be supplied
-  from newer RAM.
-- Let unowned WP/COW progress independently of GPU admission. Return Pending and
-  subscribe to the producer's notifications. Preserve same-page order through
-  materialisation, then restore only the original generation after whole-page
-  publication and its fault verdict. Keep the broker able to finish during drain.
-- Synchronous write minor faults preserve COW, mark dirtiness and resume writable.
-  Re-arm through the owned capture/harvest path; resuming write-protected repeats
-  the fault. Promote to synchronous COW before GPU use while retaining registration
-  of GPU-owned pages.
-- Punch holes for shared decommit. Check `MADV_DONTDUMP` when creating guest
-  reservations and canonical aliases, because core dumps can populate sparse
-  guest memfds. Raw fork/clone paths that resume process-VM I/O must invalidate or
-  bypass its cached PID; libc's child hook covers only libc fork.
+- Carry original mapping, range and generation through admitted work. Separate metadata lifetime, CPU authority and physical completion. Let unrelated work proceed without the whole AddressSpace owner. Reuse proofs in scope. Reopen only facts changed by mapping, permission, write or ownership transitions.
+- Arm GPU writes via `AddressSpace::arm_gpu_write`: revoke PTEs only in newly guarded gaps → harvest synchronous WP dirtiness or invalidate async PTE proofs. Publish and release exact admitted pages of the original generation. Live alias/allocation alone does not confer CPU authority.
+- Canonical aliases serve internal transfers. Guarded atomic loads need the internal shared-alias SeqCst path's exact producer/publication proof. Keep it distinct from ordinary guest CPU admission.
+- Bulk copy: pin + NVN admission → release AddressSpace before broker waits. Even unguarded shmem can lack PTEs. Locked guest-pointer copies use nonfaulting kernel I/O. Typed shared-alias copies retain exact source/destination exclusion and cannot publish destination pages.
+- Retained buffer neighbours: validate original proof before store → renew under neighbour locks and the same AddressSpace loan. Record the CPU store with PTE guards still held.
+- Lock order: AddressSpace → history. Broker history path takes no AddressSpace lock. Save original generations before mutation. Publish history only after the complete admitted read. Never fill partial history from newer RAM.
+- Let unowned WP/COW progress independently of GPU admission. Return Pending → subscribe to producer. Preserve same-page materialisation order. Restore only the original generation after whole-page publication and fault verdict. Broker must finish during drain.
+- Synchronous write-minor fault: preserve COW → mark dirty → resume writable. Re-arm via owned capture/harvest. Resuming WP repeats the fault. Promote to synchronous COW before GPU use and retain GPU-owned page registration.
+- Punch holes for shared decommit. Check `MADV_DONTDUMP` on guest reservations and canonical aliases. Dumps can populate sparse memfds.
+- Raw fork/clone resuming process-VM I/O → invalidate or bypass cached PID. Libc child hook covers libc fork only.

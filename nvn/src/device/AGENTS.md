@@ -1,10 +1,6 @@
-# Accepted native command chains
-
-- A Program remains one source, resource and semantic observation owner even when its Encoding submits an ordered chain of primary command buffers. Flatten the chain exactly once at queue submission; retain the complete original Program through the accepted physical receipt.
-- Generated primary command buffers cannot execute simultaneously. Check every generated member for duplicates across the accepted batch and require the prior physical timeline receipt to have completed. Ordinary commands shared outside these exclusive members retain their existing rules.
-- Diagnostic endpoint stamps bracket each complete original Program, including every interior command. Per-operation replacement is only eligible for a single ordinary command buffer; never replace one member of a generated or mixed command chain.
-- `nvn_command_chain_submit` counts accepted Program owners and their actual primary commands, plus diagnostic endpoint commands. Fault-verdict and timestamp-epoch auxiliaries appended by Device::enqueue are outside those counts.
-
-- Physical completion may return a whole-tape lease early only when its Compiled owner is exclusive and consumed into a non-submittable retired-source wrapper. Heavy source destruction can then run asynchronously. Shared or resubmittable Programs keep their original lease; completion does not consume query results or weaken the normal semantic ledger.
-
-- Admit completed physical programmes once at the beginning of each ordered-linking cut, before retained tape lookup. This is a nonblocking timeline poll at the issue owner, not a wait or per-draw probe. Keep the ordinary helper-enqueue cleanup cadence for paths outside ordered linking.
+- Program owns sources, resources and observations across its Encoding's primary chain. Flatten once at queue submit; retain complete Program through accepted physical receipt.
+- Generated primaries → no simultaneous execution. Reject duplicates across batch and require prior physical timeline completion. Ordinary shared commands keep existing rules.
+- Diagnostic stamps bracket whole original Program including interior commands. Per-op replacement only for one ordinary buffer, never one member of generated/mixed chain.
+- `nvn_command_chain_submit` counts accepted Programs, actual primaries and diagnostic endpoint commands. Exclude Device::enqueue fault-verdict and timestamp-epoch auxiliaries.
+- Completed exclusive Compiled → consume into non-submittable retired-source wrapper → return tape early → destroy heavy source asynchronously. Shared/resubmittable Programs keep lease. Physical completion does not consume query results.
+- Admit completed programmes once per ordered-linking cut before tape lookup. Nonblocking timeline poll at issue, no waits/per-draw probes. Outside linking keep ordinary helper-enqueue cleanup cadence.

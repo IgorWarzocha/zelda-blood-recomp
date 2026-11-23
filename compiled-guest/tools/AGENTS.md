@@ -1,37 +1,8 @@
-# Build exact native execution artifacts
-
-Pipeline independent build units as soon as their inputs are admitted. Preserve
-validated execution objects across bridge-only changes so iteration does not
-repeat compilation whose source and ABI dependencies are unchanged.
-
-- Use the requested machine scope. `build.py` normally distributes generated
-  Clang chunks through `--compile-server`; `--desktop-only` selects one machine.
-  Admit each verified remote lane while local work proceeds. Preprocessing,
-  transfer, compilation and checking can overlap across independent units; a
-  missing or mismatched configured server remains a visible failure.
-- Preprocess the exact routed compilation, including its weak/noinline header.
-  Cache identity binds those bytes, emission flags and actual Clang/LLVM bytes.
-  Carry the validated input/object owner through later phases; names and mtimes
-  identify lookup candidates, not equivalent code.
-- With `--native-compiler`, use a release compiler and preserve the prior routed
-  inventory through `--native-retain-entries` when expanding support. Recompile
-  routed baseline chunks with the matching header. Native selection and final
-  mixed linking remain local.
-- Reuse mixed execution objects through `--reuse-execution-objects DIR
-  --execution-revision COMMIT`. Its source boundaries, tables, original link
-  inventory and object hashes establish eligibility; keep those receipts intact.
-  Rebuild when an execution compiler, Cpu, helper or generated-input dependency
-  changes. AGENTS.md instructions are documentation, not execution inputs. Record
-  those excluded paths while retaining the true execution revision and exact
-  object hashes. Check deletions and new source paths as well as tracked edits.
-  A bridge-only rebuild can retain eligible execution objects. When the
-  exact objects are unavailable, create a fresh candidate and distinguish its
-  host-selected ISA/toolchain from the previous artifact.
-- Use the existing `run_resources`/`cpu_envelope` ownership for concurrent work.
-  Builds and preparation share the parent CPU envelope; cleanup stops the owned
-  child scope. Choose worker admission from that live budget instead of retaining
-  a fixed count from an earlier machine or experiment.
-- Keep preprocessed inputs, object caches and distribution receipts private.
-  Build a separate candidate library, preserve the accepted output for rollback,
-  and hand the exact artifact to game acceptance. Compiler job success establishes
-  compilation, while the integrating owner establishes runtime behaviour.
+- Admit independent build units → pipeline immediately. Retain validated execution objects across bridge-only changes when source and ABI inputs match.
+- Honour requested machine scope. `build.py` normally distributes generated Clang chunks through `--compile-server`. `--desktop-only` selects one machine. Admit verified remote lanes while local work proceeds. Overlap preprocessing, transfer, compilation and checks across units. Missing or mismatched configured server → visible failure.
+- Preprocess exact routed inputs, including weak/noinline header. Key preprocessed bytes + emission flags + actual Clang/LLVM bytes. Carry validated input/object owner downstream. Names and mtimes identify candidates only.
+- `--native-compiler` needs a release compiler. Expanding support → `--native-retain-entries` preserves prior routing. Recompile routed baseline chunks with matching header. Native selection and final mixed link stay local.
+- Reuse mixed objects with `--reuse-execution-objects DIR --execution-revision COMMIT`. Keep source boundaries, tables, original link inventory and object-hash receipts. Rebuild for changed execution compiler, Cpu, helper or generated inputs. Check deletions and new paths too. AGENTS.md files are docs, not inputs. Record exclusions, true execution revision and exact object hashes.
+- Eligible bridge-only rebuilds retain objects. Exact objects unavailable → fresh candidate. Distinguish its host-selected ISA/toolchain from the previous artifact.
+- Concurrent work uses `run_resources` and `cpu_envelope`. Build and preparation share parent CPU budget. Admit from live capacity, not a historic count. Cleanup stops only the owned child scope.
+- Keep preprocessed inputs, object caches and distribution receipts private. Separate candidate library from accepted rollback output. Hand exact artifact to integrator. Job success proves compilation, not runtime behaviour.

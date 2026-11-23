@@ -1,26 +1,6 @@
-# Scheduler authority
-
-Keep eligibility, ownership and wake publication at the kernel boundary. Publish
-bounded capabilities that let an unchanged native owner continue without rescanning
-all threads. Update indexes and invalidate affected capabilities at the transition
-that changes their facts.
-
-- Native preemption is cooperative (`InheritOnly`). Preserve TLR preemption-disable
-  state, per-core scratch and the live owner's stop handshake before reassigning
-  its core. Host worker capacity is separate from guest affinity and priority.
-- A retained native grant requires the live owner and its original scheduler
-  horizon. Yield and core queries consume that grant; eligible waiters send a
-  yield back through the kernel priority decision. Only an actual scheduler drive
-  publishes a new horizon.
-- Maintain wait indexes on actual phase transitions. Sync waits follow the readable
-  object's identity across duplicated handles and retain its incarnation. A wake
-  makes the thread eligible; core admission and result publication still use
-  their respective owners.
-- Preserve creation order for due timers and sync wakes. Mutex, condvar and address
-  signals use current raw priority followed by the original wait sequence.
-  Condvar broadcast freezes that order, while mutex ownership and donation remain
-  live facts.
-- Re-evaluate preemption when priority, affinity or donation changes. Retain donor
-  membership across a decision, and read each relevant native mutex owner on
-  first touch in creation order. Keep donation evaluation nonrecursive and expose
-  the changed dependency instead of broadly rebuilding unrelated scheduler state.
+- Kernel owns eligibility, admission and wake publication. Lend bounded capabilities to unchanged native owners. No full thread rescan. Update indexes and revoke affected facts at the transition that changes them.
+- Cooperative native preemption (`InheritOnly`). Preserve TLR preemption-disable state, per-core scratch and the live owner's stop handshake before core reassignment. Host capacity is separate from guest affinity and priority.
+- Retained grant needs live owner + original horizon. Yield and core queries consume it. Eligible waiters route yield through kernel priority. Only a scheduler drive publishes a new horizon.
+- Update indexes at wait phase changes. Sync waits follow readable-object identity and incarnation across duplicate handles. Wake → eligibility only. Keep core admission and result publication with their owners.
+- Due timers and sync wakes → creation order. Mutex, condvar and address signals → current raw priority, then original wait sequence. Freeze broadcast order, not mutex ownership or donation.
+- Priority, affinity or donation change → reconsider preemption. Retain donor membership through the decision. Read each relevant native mutex owner at first touch in creation order. Evaluate donation nonrecursively. Expose changed dependencies without rebuilding unrelated state.

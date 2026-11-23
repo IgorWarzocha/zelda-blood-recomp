@@ -1,3 +1,3 @@
-- Retain immutable block geometry and qualified physical source windows at their original owner. Bind aligned resident blocks directly within the device's storage-descriptor window; otherwise use the bounded scratch copy. Key reuse by physical creation identity and exact window, not guest address or repeated byte hashing.
-- Direct input is a COMPUTE reader and staged input a COPY reader. Carry shared scratch hazards across bodies and preserve the original image/producer identity. Reusing layout metadata does not prove current byte authority.
-- Retire replaced descriptor sets and buffers at their actual last physical use. Keep active invocation leases independent of cache eviction and do not recopy already retained immutable blocks merely to cross a host layer.
+- Original owner keeps block geometry and qualified source window. Aligned resident blocks within storage descriptor window → direct. Else bounded scratch. Key physical creation and exact window, not guest address/hash.
+- Direct COMPUTE read, staged COPY read. Carry scratch hazards across bodies and original image/producer identity. Layout proof ≠ byte authority.
+- Retire replaced sets/buffers at actual last use. Active lease survives eviction. No recopy retained immutable blocks just to cross host layer.

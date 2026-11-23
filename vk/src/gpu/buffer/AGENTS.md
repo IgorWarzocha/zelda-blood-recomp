@@ -1,6 +1,6 @@
-- Separate immutable physical allocation/shape receipts from each invocation's access and completion lease. Reuse established alignment, range and residency facts until their actual owner changes; do not reconstruct them on every lookup or turn allocation identity into authority over guest bytes.
-- Sparse chunk overcoverage is allocation granularity, not guest admission. Preserve exact consumed ranges and holes; never rely on unbound reads returning zero. Sparse backing retirement waits for both actual uses and the last bind.
-- Account physical memory until explicit Vulkan destruction, including cached, deferred and failed-idle owners. A cache drops its own ownership without ending a consuming body's lease. Arena slices keep their own zero-relative VkBuffer; readback reuse also waits for the CPU owner.
-- fill_snapshot initializes fresh unpublished private coherent snapshots only. Initialize every exposed byte once before publication, then retain the immutable receipt. A capability fallback does not turn allocation failure into successful work.
-- Cached copy sources stay outside the general mutable registry. Keep their exact initialized extent and TRANSFER_SRC-only usage; they are not shader or destination admission.
-- Private fault evidence keeps pending identities through the original verdict and bounds the complete output. Low48 address matches identify allocation candidates, not a guilty producer; use the actual lifetime and source join.
+- Immutable allocation/shape receipt ≠ invocation access/completion lease. Reuse alignment/range/residency until owner changes. No rescans or guest-byte authority from allocation ID.
+- Sparse overcoverage is allocation granularity only. Admit exact consumed ranges/holes; no unbound zero assumption. Retire backing after last bind and actual use.
+- Charge physical bytes until Vulkan destruction, including cached/deferred/failed-idle owners. Eviction drops cache lease only. Arena slices have zero-relative VkBuffer. Readback reuse also waits for CPU.
+- fill_snapshot only for fresh unpublished private coherent snapshots. Initialise all exposed bytes once → immutable receipt. Capability fallback never masks alloc failure.
+- Cached copy sources outside mutable registry, exact initialized extent and TRANSFER_SRC only. No shader/destination admission.
+- Fault evidence retains pending identities through original verdict; bound complete output. Low48 matches nominate allocations, not culprit. Join actual lifetime and source.

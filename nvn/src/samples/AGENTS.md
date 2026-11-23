@@ -1,4 +1,4 @@
-- A retained native query token owns only its physical pool/index, an independently retained Vulkan device and a weak original counter. Current Query leases own the counter and result backing. Never retain Context or allocation::Buffer strongly from the idle generated-command cache.
-- Keep one physical identity across bindings of a cached query token. GPU completion alone does not authorise resetting an unread precise result. Every bound invocation enters the normal issue ledger, which resolves the previous semantic consumer before the next reset.
-- Return a physical query index to its general free list only after both native template ownership and every current/result consumer have returned. A new source occurrence still receives a distinct slot unless it is an exclusive sequential binding of that same retained physical command.
-- Counter-owned result pages keep exact copied-result addresses alive while the counter is live. Rebinding an idle token must match that original counter and retain its current result buffer without introducing a counter-to-cache ownership cycle.
+- Idle retained query token owns pool/index, independent device and weak original counter only. Live Query leases own counter and backing. No strong Context or allocation::Buffer from cache.
+- Same token → same physical index. Normal issue ledger resolves previous unread precise result before reset; GPU completion alone is insufficient.
+- Free index only after template and all invocation/result users return. Distinct slot per source occurrence except exclusive sequential binding of same retained command.
+- Counter-owned result pages keep exact copy addresses live. Rebind only to original counter; retain current result buffer without counter-to-cache cycle.
