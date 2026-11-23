@@ -31,7 +31,7 @@ mod native;
 mod object_id;
 mod phase;
 mod return_ticket;
-pub use return_ticket::NativeReturn;
+pub use return_ticket::{NativeReturn, NativeReturnState};
 mod preempt;
 mod priorities;
 mod progress;

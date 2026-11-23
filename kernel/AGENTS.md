@@ -1,6 +1,7 @@
 - Kernel owns eligibility, admission and wake publication. Lend bounded capabilities to unchanged native owners. No full thread rescan. Update indexes and revoke affected facts at the transition that changes them.
 - Guest scratch is indexed by virtual core. Reassign a live owner's exclusive core only at its cooperative handoff. Preserve TLR preemption-disable state, affinity and priority inheritance independently of host capacity.
 - Retained grant needs live owner + original horizon. Yield and core queries consume it. Eligible waiters route yield through kernel priority. Only a scheduler drive publishes a new horizon.
+- A parked native return can lend an untimed CoreWait receipt only while it has no assigned core. Publish the grant or fallback before notifying its Wake. A deadline still needs a clock drive; a target-change wake alone is not a grant.
 - Update indexes at wait phase changes. Sync waits follow readable-object identity and incarnation across duplicate handles. Wake → eligibility only. Keep core admission and result publication with their owners.
 - Due timers and sync wakes → creation order. Mutex, condvar and address signals → current raw priority, then original wait sequence. Freeze broadcast order, not mutex ownership or donation.
 - Priority, affinity or donation change → reconsider preemption. Retain donor membership through the decision. Read each relevant native mutex owner at first touch in creation order. Evaluate donation nonrecursively. Expose changed dependencies without rebuilding unrelated state.

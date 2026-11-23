@@ -3,11 +3,17 @@ use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
 
 use cpu::Cpu;
-use kernel::{Phase, Registers, Stop, SvcHandled, SvcStep};
+use kernel::{NativeReturn, NativeReturnState, Phase, Registers, Stop, SvcHandled, SvcStep};
 
 use super::{Wake, Workers};
 use crate::active;
 use crate::fault::BootFault;
+
+pub(super) struct ReturnWait {
+    pub(super) observed: u64,
+    pub(super) deadline: Option<u64>,
+    pub(super) ticket: Option<NativeReturn>,
+}
 
 impl Workers {
     /// Park the current C continuation in place until its SVC is complete.
@@ -26,7 +32,7 @@ impl Workers {
         cpu: &Cpu,
         regs: &mut Registers,
         imm: u32,
-        mut ticket: Option<kernel::NativeReturn>,
+        admission: Option<(&Wake, ReturnWait)>,
     ) -> Result<(SvcHandled, bool), BootFault> {
         let thread = active::with_rest(|rest| rest.thread);
         let _trace = platform::frame_trace::Interval::begin(
@@ -37,23 +43,50 @@ impl Workers {
                 regs.pc
             ),
         );
-        let wake = self.guest_wake(thread);
+        let late_wake;
+        let (wake, mut ticket) = match admission {
+            Some((wake, wait)) => {
+                self.wait_progress(wake, wait.observed, wait.deadline, None);
+                (wake, wait.ticket)
+            }
+            None => {
+                late_wake = self.guest_wake(thread);
+                (&*late_wake, None)
+            }
+        };
+        let entry_x0 = regs.x[0] as i64;
+        let entry_lr = regs.x[30];
+        let mut polls = 0u64;
+        let mut core_waits = 0u64;
         let mut trace_wait_recorded = false;
         loop {
             let observed = wake.snapshot();
             self.check_stop(cpu.pc)?;
-            if let Some((handled, result)) = ticket.as_ref().and_then(kernel::NativeReturn::consume)
-            {
-                *regs = result;
-                let cpu_ns = platform::frame_trace::selected_guest_active(thread.raw())
-                    .then(platform::frame_trace::thread_cpu_ns)
-                    .flatten();
-                platform::frame_trace::event(
-                    "guest_gate_handoff",
-                    format_args!("guest={} svc={imm} cpu_ns={cpu_ns:?}", thread.raw()),
-                );
-                return Ok((handled, true));
+            match ticket.as_ref().map(|ticket| ticket.observe(regs)) {
+                Some(NativeReturnState::Ready(handled)) => {
+                    if platform::frame_trace::event_enabled("guest_gate_handoff") {
+                        let cpu_ns = platform::frame_trace::selected_guest_active(thread.raw())
+                            .then(platform::frame_trace::thread_cpu_ns)
+                            .flatten();
+                        platform::frame_trace::event(
+                            "guest_gate_handoff",
+                            format_args!(
+                                "guest={} svc={imm} pc={} entry_lr={entry_lr} entry_x0={entry_x0} polls={polls} core_waits={core_waits} cpu_ns={cpu_ns:?}",
+                                thread.raw(),
+                                regs.pc
+                            ),
+                        );
+                    }
+                    return Ok((handled, true));
+                }
+                Some(NativeReturnState::CoreWait) => {
+                    core_waits += 1;
+                    self.wait_progress(wake, observed, None, None);
+                    continue;
+                }
+                Some(NativeReturnState::Poll) | None => {}
             }
+            polls += 1;
             let (step, retained, deadline) = active::with_kernel(|kernel| {
                 kernel
                     .advance_to(self.now())
@@ -102,14 +135,14 @@ impl Workers {
                         "guest_gate_resume",
                         thread.raw(),
                         format_args!(
-                            "svc={imm} pc={} lr={} x0={} cpu_ns={cpu_ns:?}",
+                            "svc={imm} pc={} lr={} x0={} entry_x0={entry_x0} polls={polls} core_waits={core_waits} cpu_ns={cpu_ns:?}",
                             regs.pc, regs.x[30], regs.x[0]
                         ),
                     );
                     return Ok((handled, retained));
                 }
                 SvcStep::Stopped(stop) => return Err(BootFault::Stopped { pc: regs.pc, stop }),
-                SvcStep::Parked => self.wait_progress(&wake, observed, deadline, None),
+                SvcStep::Parked => self.wait_progress(wake, observed, deadline, None),
             }
         }
     }
@@ -205,21 +238,34 @@ impl Workers {
         guest_deadline: Option<u64>,
         host_deadline: Option<Instant>,
     ) {
+        if wake.snapshot() != observed {
+            return;
+        }
         let _trace = platform::frame_trace::Interval::begin(
             "host_park",
             format_args!(
                 "wake_generation={observed} guest_deadline={guest_deadline:?} host_deadline={host_deadline:?}"
             ),
         );
-        let timeout = [
-            guest_deadline.map(|end| Duration::from_nanos(end.saturating_sub(self.now()))),
-            host_deadline.map(|end| end.saturating_duration_since(Instant::now())),
-            self.run_limit_ms
-                .map(|ms| Duration::from_millis(ms).saturating_sub(self.epoch.elapsed())),
-        ]
-        .into_iter()
-        .flatten()
-        .min();
+        let timeout =
+            if guest_deadline.is_some() || host_deadline.is_some() || self.run_limit_ms.is_some() {
+                let at = Instant::now();
+                let elapsed = at.saturating_duration_since(self.epoch);
+                [
+                    guest_deadline.map(|end| Duration::from_nanos(end).saturating_sub(elapsed)),
+                    host_deadline.map(|end| end.saturating_duration_since(at)),
+                    self.run_limit_ms
+                        .map(|ms| Duration::from_millis(ms).saturating_sub(elapsed)),
+                ]
+                .into_iter()
+                .flatten()
+                .min()
+            } else {
+                None
+            };
+        if timeout.is_some_and(|time| time.is_zero()) {
+            return;
+        }
         wake.wait(observed, timeout);
     }
 

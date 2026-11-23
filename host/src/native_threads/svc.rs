@@ -5,15 +5,12 @@ use std::sync::Arc;
 use cpu::Cpu;
 use kernel::{Kernel, Phase, Registers, Stop, SvcHandled, SvcStep, ThreadId};
 
-use super::Workers;
+use super::{Workers, gate::ReturnWait};
 use crate::{active, fault::BootFault};
 
 enum Admission {
     NeedCore(Option<u64>),
-    WaitForReturn {
-        deadline: Option<u64>,
-        ticket: Option<kernel::NativeReturn>,
-    },
+    WaitForReturn(ReturnWait),
     Complete(SvcStep, bool),
 }
 
@@ -79,18 +76,19 @@ impl Workers {
                     let ticket = (!matches!(imm, 0x09 | 0x16 | 0x27))
                         .then(|| kernel.arm_native_return(thread))
                         .flatten();
-                    return Ok(Admission::WaitForReturn {
+                    return Ok(Admission::WaitForReturn(ReturnWait {
+                        observed,
                         deadline: kernel.next_wake_ns(thread),
                         ticket,
-                    });
+                    }));
                 }
                 Ok(Admission::Complete(step, retained))
             })?;
             match admission {
                 Admission::Complete(step, retained) => return Ok((step, retained)),
-                Admission::WaitForReturn { deadline, ticket } => {
-                    self.wait_progress(&wake, observed, deadline, None);
-                    let (handled, retained) = self.resume_gate(cpu, regs, imm, ticket)?;
+                Admission::WaitForReturn(wait) => {
+                    let (handled, retained) =
+                        self.resume_gate(cpu, regs, imm, Some((&wake, wait)))?;
                     return Ok((SvcStep::Returned(handled), retained));
                 }
                 Admission::NeedCore(deadline) => {

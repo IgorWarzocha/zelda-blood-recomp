@@ -101,10 +101,9 @@ impl Workers {
             }
             kernel.process_exit_code().is_some()
         };
-        kernel.publish_dispatch_horizon(result.is_ok() && delivered.is_ok(), crate::native::GRANT_NS);
-        if result.is_ok() && delivered.is_ok() {
-            kernel.publish_native_returns(&wakes);
-        }
+        let healthy = result.is_ok() && delivered.is_ok();
+        kernel.publish_dispatch_horizon(healthy, crate::native::GRANT_NS);
+        kernel.publish_native_returns(&wakes, healthy);
         drop(kernel);
         drop(pending);
         self.notify_guests(wakes, exited);
@@ -150,9 +149,7 @@ impl Workers {
         let wakes = kernel.take_native_wakes();
         let exited = kernel.process_exit_code().is_some();
         kernel.publish_dispatch_horizon(result.is_ok(), crate::native::GRANT_NS);
-        if result.is_ok() {
-            kernel.publish_native_returns(&wakes);
-        }
+        kernel.publish_native_returns(&wakes, result.is_ok());
         drop(kernel);
         drop(pending);
         self.notify_guests(wakes, exited);
