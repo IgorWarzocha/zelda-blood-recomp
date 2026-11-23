@@ -33,3 +33,12 @@
   exact called-list Arcs, refill callbacks and source order. CPU operands still
   use the existing pre-admission and nonfaulting copies; sealing grants no new
   address resolution, metadata mutation, queue issue or completion authority.
+
+- Buffer wrapper initialization/finalization use the original immutable directory
+  owner under a short metadata read lease. Pool retirement/remapping keep their
+  existing metadata writer. Clone the current pool incarnation from the sole
+  live object registry and release its guard before directory mutation; never
+  substitute an admitted address snapshot. Keep ABI stores and directory changes
+  in one wrapper transaction, with the original CPU pre-admission/nonfaulting
+  copy path. Actual owner contention releases the vCPU grant. No GPU queue owner
+  or preparation-wide writer is needed to create or remove a wrapper.

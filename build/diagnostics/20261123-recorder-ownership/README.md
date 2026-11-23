@@ -49,7 +49,16 @@ refill retry, prefix/context progression, source order, ABI writes and tombstone
 Guest pointer operations remain the existing nonfaulting kernel copies after
 bounded CPU admission. The unused generic shared-alias-copy API supplies no
 proof for replacing those accesses. No raw pointer or retained guest-object
-value was introduced. Buffer wrapper ownership is a separate coordinated change.
+value was introduced. The companion buffer wrapper change uses the sole original live pool-object map
+and existing immutable buffer directory. BufferInitialize/Finalize hold a short
+original metadata read lease through directory acquisition and their ABI+directory
+transaction. Retirement/remapping retain their existing writer. The current Pool
+Arc is cloned under the entries lock, and that guard ends before directory edits.
+No admitted address snapshot supplies current object identity. Actual metadata or
+directory contention uses the existing vCPU grant handoff; uncontended wrapper
+work no longer acquires GuestDevice. Pool mappings, byte authority, observer
+revocations, failed ABI-write order and physical allocation ownership remain with
+the original owners.
 
 ## Validation state
 

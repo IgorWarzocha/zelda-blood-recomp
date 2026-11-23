@@ -1,5 +1,6 @@
 //! Host SDK entry for the native NVN device. This route cannot admit legacy commands.
 mod abi;
+mod buffers;
 mod cpu_inputs;
 pub(crate) use cpu_inputs::{
     admit_cpu_ranges, admit_cpu_write_ranges, admit_host_cpu_ranges, admit_svc_cpu_ranges,
@@ -32,6 +33,7 @@ pub(crate) type SharedDevice = Arc<Owners>;
 
 pub(crate) struct Owners {
     gpu: Mutex<GuestDevice>,
+    buffers: guest_memory::BufferObjects,
     recorders: Arc<Mutex<guest_commands::Recorders>>,
     // The preparation worker owns the metadata read lease from accepted
     // reservation through realization. Visibility and queue progress stay free.
@@ -45,6 +47,7 @@ impl Owners {
     pub(super) fn open(cache: &std::path::Path) -> Result<SharedDevice, BootFault> {
         let gpu = GuestDevice::open(cache)?;
         Ok(Arc::new(Self {
+            buffers: gpu.resources.buffer_objects(),
             recorders: gpu.commands.recorders.clone(),
             gpu: Mutex::new(gpu),
             submissions: std::sync::OnceLock::new(),
@@ -107,6 +110,7 @@ impl GuestDevice {
             | Owner::Sampler
             | Owner::StateObject
             | Owner::ResourceAbi
+            | Owner::BufferObject
             | Owner::Recorder => {
                 unreachable!("CPU-only NVN device ABI does not use graphics ownership")
             }
@@ -308,6 +312,8 @@ fn invoke_checked(owner: Owner, name: &str, cpu: &mut cpu::Cpu) -> Result<(), Bo
     loop {
         let deferred = if matches!(owner, Owner::Recorder) {
             recording::invoke(cpu, &device, name, !retry)?
+        } else if matches!(owner, Owner::BufferObject) {
+            buffers::invoke(cpu, &device, name, !retry)?
         } else if name == "nvnTextureInitialize" {
             texture_initialization::invoke(cpu, &device, !retry)?
         } else if mutation::required(owner, name) {

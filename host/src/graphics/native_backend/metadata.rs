@@ -20,6 +20,21 @@ pub(super) struct Read(Arc<Metadata>);
 pub(super) struct Write(Arc<Metadata>);
 
 impl Metadata {
+    pub(super) fn try_read(self: &Arc<Self>) -> Result<Option<Read>, BootFault> {
+        let mut state = self
+            .state
+            .lock()
+            .map_err(|_| fault("NVN metadata owner poisoned"))?;
+        if state.writing || state.waiting_writers != 0 {
+            return Ok(None);
+        }
+        state.readers = state
+            .readers
+            .checked_add(1)
+            .ok_or_else(|| fault("NVN metadata reader count exhausted"))?;
+        Ok(Some(Read(self.clone())))
+    }
+
     pub(super) fn read(self: &Arc<Self>) -> Result<Read, BootFault> {
         let mut state = self
             .state

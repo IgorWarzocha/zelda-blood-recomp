@@ -8,6 +8,7 @@ pub(crate) enum Owner {
     StateObject,
     Resource,
     ResourceAbi,
+    BufferObject,
     Shader,
     Sampler,
     Window,
@@ -18,6 +19,7 @@ pub(crate) const fn owner(name: &str) -> Owner {
     let name = name.as_bytes();
     match name {
         b"nvnQueuePresentTexture" => return Owner::Window,
+        b"nvnBufferInitialize" | b"nvnBufferFinalize" => return Owner::BufferObject,
         b"nvnMemoryPoolGetSize" | b"nvnMemoryPoolGetBufferAddress" | b"nvnMemoryPoolGetFlags" => {
             return Owner::ResourceAbi;
         }
