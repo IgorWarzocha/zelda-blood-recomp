@@ -41,6 +41,7 @@ impl ScalarExpr {
                 },
                 depth: 1,
                 nodes: 1,
+                flags: RANGE | INDEPENDENT | VARYING,
             }
         }
     }
@@ -65,6 +66,7 @@ impl ScalarExpr {
             }))),
             depth,
             nodes,
+            flags: RANGE | INDEPENDENT | VARYING,
         })
     }
 
@@ -81,18 +83,7 @@ impl ScalarExpr {
     }
 
     pub fn contains_range(&self) -> bool {
-        match &*self.node() {
-            Node::Range(_) => true,
-            Node::Binary(_, a, b) | Node::Compare { a, b, .. } => {
-                a.contains_range() || b.contains_range()
-            }
-            Node::Float(_, source) | Node::FirstActive { source, .. } => source.contains_range(),
-            Node::Select { yes, no, .. } => yes.contains_range() || no.contains_range(),
-            Node::Conditional { condition, yes, no } => {
-                condition.contains_range() || yes.contains_range() || no.contains_range()
-            }
-            _ => false,
-        }
+        self.flags & RANGE != 0
     }
 
     /// Geometry-independent bounds for forgetting relations across a CFG edge.
@@ -119,34 +110,34 @@ impl ScalarExpr {
 
     /// Allowed unsigned domain on one branch edge. Only a direct current-value
     /// identity authorizes refinement; equal ranges are not equal values.
-    pub fn constrained_by(&self, condition: &Self, truth: bool) -> Option<(u32, u32)> {
-        if let Node::Binary(ScalarOp::Xor, a, b) = &*condition.node()
-            && b.as_constant() == Some(1)
-        {
-            return self.constrained_by(a, !truth);
-        }
-        let condition_node = condition.node();
-        let Node::Compare {
-            cmp,
-            signed: false,
-            a,
-            b,
-        } = &*condition_node
-        else {
-            return None;
+    pub(crate) fn unsigned_edge_constraint(&self, mut truth: bool) -> Option<(Self, u32, u32)> {
+        let mut condition = self.clone();
+        let (cmp, subject, limit) = loop {
+            match &*condition.node() {
+                Node::Binary(ScalarOp::Xor, a, b) if b.as_constant() == Some(1) => {
+                    condition = a.clone();
+                    truth = !truth;
+                }
+                Node::Compare {
+                    cmp,
+                    signed: false,
+                    a,
+                    b,
+                } => {
+                    break (*cmp, a.clone(), b.as_constant()?);
+                }
+                _ => return None,
+            }
         };
-        if !self.same_value(a) {
-            return None;
-        }
-        let limit = b.as_constant()?;
         use ScalarCmp::*;
-        match (*cmp, truth) {
+        let (min, max) = match (cmp, truth) {
             (Less, true) | (GreaterEqual, false) => Some((0, limit.checked_sub(1)?)),
             (LessEqual, true) | (Greater, false) => Some((0, limit)),
             (Greater, true) | (LessEqual, false) => Some((limit.checked_add(1)?, u32::MAX)),
             (GreaterEqual, true) | (Less, false) => Some((limit, u32::MAX)),
             (Equal, true) | (NotEqual, false) => Some((limit, limit)),
             _ => None,
-        }
+        }?;
+        Some((subject, min, max))
     }
 }

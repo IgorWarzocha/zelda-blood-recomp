@@ -1,10 +1,9 @@
 //! Carried pointer offsets follow the same current-value names as path facts.
 use super::*;
-use crate::interface::ScalarExpr;
-use std::collections::BTreeMap;
+use crate::interface::Rebinding;
 
-fn rebound(origins: &Origins, replacements: &BTreeMap<usize, ScalarExpr>) -> Option<Origins> {
-    if replacements.is_empty() {
+fn rebound(origins: &Origins, rebinding: &mut Rebinding) -> Option<Origins> {
+    if rebinding.is_empty() {
         return None;
     }
     let mut result: Option<Origins> = None;
@@ -12,7 +11,7 @@ fn rebound(origins: &Origins, replacements: &BTreeMap<usize, ScalarExpr>) -> Opt
         if let Some(delta) = &origin.delta {
             for (term_index, term) in delta.terms.iter().enumerate() {
                 if term.contains_range()
-                    && let Some(rebound) = term.rebound(replacements)
+                    && let Some(rebound) = rebinding.apply(term)
                     && rebound.runtime_identity() != term.runtime_identity()
                 {
                     let changed = result.get_or_insert_with(|| origins.clone());
@@ -32,24 +31,24 @@ fn rebound(origins: &Origins, replacements: &BTreeMap<usize, ScalarExpr>) -> Opt
 pub(super) fn merge<const PAGES: usize, const WORDS: usize>(
     bank: &mut Bank<Origins, PAGES, WORDS>,
     incoming: &Bank<Origins, PAGES, WORDS>,
-    replacements: &BTreeMap<usize, ScalarExpr>,
+    rebinding: &mut Rebinding,
 ) -> bool {
-    bank.merge(incoming, replacements.is_empty(), |a, b| {
-        a.joined(rebound(b, replacements).as_ref().unwrap_or(b))
+    bank.merge(incoming, rebinding.is_empty(), |a, b| {
+        a.joined(rebound(b, rebinding).as_ref().unwrap_or(b))
     })
 }
 
 impl State {
-    pub(super) fn rebind_origins(&mut self, replacements: &BTreeMap<usize, ScalarExpr>) {
-        if replacements.is_empty() {
+    pub(super) fn rebind_origins(&mut self, mut rebinding: Rebinding) {
+        if rebinding.is_empty() {
             return;
         }
         self.origins
-            .update(|_, origins| rebound(origins, replacements));
+            .update(|_, origins| rebound(origins, &mut rebinding));
         self.uniform
-            .update(|_, origins| rebound(origins, replacements));
+            .update(|_, origins| rebound(origins, &mut rebinding));
         for bank in &mut self.carries {
-            bank.update(|_, origins| rebound(origins, replacements));
+            bank.update(|_, origins| rebound(origins, &mut rebinding));
         }
     }
 }

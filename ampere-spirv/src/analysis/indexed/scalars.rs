@@ -1,5 +1,5 @@
 //! Scalar value facts, separate from correlated CB64 pointer origins and carries.
-use crate::interface::{ScalarBuiltin, ScalarExpr, ScalarOp};
+use crate::interface::{Rebinding, ScalarBuiltin, ScalarExpr, ScalarOp};
 use crate::{
     decode::{Alu, ConversionRound, Dest, Inst, Operand, Val},
     instruction::Word,
@@ -18,12 +18,6 @@ type Value = Option<ScalarExpr>;
 pub(super) struct Snapshot {
     registers: banks::Bank<16>,
     uniforms: banks::Bank<4>,
-}
-
-impl Snapshot {
-    fn iter(&self) -> impl Iterator<Item = &Value> + Clone {
-        self.registers.iter().chain(self.uniforms.iter())
-    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -78,9 +72,8 @@ impl State {
             self.uniforms.get(register).cloned().flatten()
         }
     }
-    pub(super) fn merge(&mut self, other: &Self) -> bool {
+    pub(super) fn merge(&mut self, other: &Self) -> (bool, Rebinding, Rebinding) {
         let old_values = self.current_values();
-        let old_reached = self.reached.clone();
         let mut changed = self.sampled.merge(&other.sampled);
         if let Some(sources) = &mut self.image_sources {
             if let Some(incoming) = &other.image_sources {
@@ -91,10 +84,10 @@ impl State {
         }
         changed |= self
             .registers
-            .update(|index, left| ranges::merge_value(left, &other.registers[index]));
+            .update_pairs(&other.registers, ranges::merge_value);
         changed |= self
             .uniforms
-            .update(|index, left| ranges::merge_value(left, &other.uniforms[index]));
+            .update_pairs(&other.uniforms, ranges::merge_value);
         for (left, right) in self
             .predicates
             .iter_mut()
@@ -106,8 +99,10 @@ impl State {
                 changed = true;
             }
         }
-        self.merge_reached(&old_values, other);
-        changed | (old_reached != self.reached)
+        let mut prior = self.rebindings_from(&old_values.registers, &old_values.uniforms);
+        let mut incoming = self.rebindings_from(&other.registers, &other.uniforms);
+        changed |= self.merge_reached(&other.reached, &mut prior, &mut incoming);
+        (changed, prior, incoming)
     }
     fn read(&self, register: u32, uniform: bool) -> Value {
         if uniform {

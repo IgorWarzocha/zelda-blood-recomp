@@ -2,6 +2,7 @@
 
 ### Operand proofs
 
+- A scalar CFG transition owns one rebinding per incoming direction. Keep every agreeing alias, including unchanged pages, and retain old witnesses until consuming predicates and pointer origins finish. Share unchanged and failed DAG rewrites, not productive rewrites whose fresh noncorrelated identities were scoped to one root.
 - Share reached scalar prefixes as immutable node, word, variable and source-ID blocks. Continuation owns only its suffix, retains prefix lifetime and charge. Preserve first-visit dense IDs, dependency order and unseen-expression fallback. Keep numeric facts and budgets private. Weak nomination lends only an already-owned continuation. Charge source indexes once. Count prefixes held by descendants/evaluators against source and global bounds.
 - Source provenance and scalar plans retain candidates and dependency structure. Each queued op supplies CB words, geometry and admitted owners → establish current offsets and residency there. Replay required CB32 dependencies on evaluator reuse. Unknown offsets never authorise nested pointer reads.
 - `interface.rs` owns V/TC/TE/G/F/C/T/M root ABI, not NVN order. Slots follow `Analysis::global_hint_keys()`. Qualify full dynamic address, width and permission at every reached hint access. Miss → directory. Source/evaluator structure proves no dynamic access.

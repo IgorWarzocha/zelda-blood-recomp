@@ -29,21 +29,16 @@ impl Default for State {
 
 impl State {
     fn merge(&mut self, other: &Self) -> bool {
-        let mut changed = false;
-        let before = self.scalars.current_values();
-        changed |= self.scalars.merge(&other.scalars);
-        let replacements = self.scalars.value_rebindings(&before);
-        self.rebind_origins(&replacements);
-        let incoming_values = other.scalars.current_values();
-        let incoming_replacements = self.scalars.value_rebindings(&incoming_values);
+        let (mut changed, prior, mut incoming) = self.scalars.merge(&other.scalars);
+        self.rebind_origins(prior);
         changed |= self.indices.merge(&other.indices, true, |a, b| {
             let mut value = *a;
             value.merge(b).then_some(value)
         });
-        changed |= values::merge(&mut self.origins, &other.origins, &incoming_replacements);
-        changed |= values::merge(&mut self.uniform, &other.uniform, &incoming_replacements);
+        changed |= values::merge(&mut self.origins, &other.origins, &mut incoming);
+        changed |= values::merge(&mut self.uniform, &other.uniform, &mut incoming);
         for (a, b) in self.carries.iter_mut().zip(&other.carries) {
-            changed |= values::merge(a, b, &incoming_replacements);
+            changed |= values::merge(a, b, &mut incoming);
         }
         changed
     }
@@ -77,9 +72,8 @@ pub(super) fn analyze(
     for (block, state) in incoming.into_iter().enumerate() {
         let mut state = state.unwrap();
         if let Some(bound) = &bounds[block] {
-            let before = state.scalars.current_values();
-            state.scalars.pin_bounds(bound);
-            state.rebind_origins(&state.scalars.value_rebindings(&before));
+            let rebinding = state.scalars.pin_bounds(bound);
+            state.rebind_origins(rebinding);
         }
         run(
             words,
@@ -138,9 +132,8 @@ fn propagate(
             queued[block] = false;
             let mut state = incoming[block].as_ref().unwrap().as_ref().clone();
             if let Some(Some(bound)) = bounds.get(block) {
-                let before = state.scalars.current_values();
-                state.scalars.pin_bounds(bound);
-                state.rebind_origins(&state.scalars.value_rebindings(&before));
+                let rebinding = state.scalars.pin_bounds(bound);
+                state.rebind_origins(rebinding);
             }
             // Transfer all facts, but do not materialise transient consumers or
             // their scalar extent DAGs. Only converged states supply coverage.
@@ -163,10 +156,9 @@ fn propagate(
                 } else {
                     output.take().unwrap()
                 };
-                if branch.is_some() {
-                    let before = edge.scalars.current_values();
-                    edge.scalars.edge(branch);
-                    edge.rebind_origins(&edge.scalars.value_rebindings(&before));
+                if let Some((guard, truth)) = branch {
+                    let rebinding = edge.scalars.edge(guard, truth);
+                    edge.rebind_origins(rebinding);
                 }
                 let changed = if let Some(old) = incoming[successor].as_mut() {
                     old.merge(&edge)
@@ -191,18 +183,16 @@ fn run(
     range: std::ops::Range<usize>,
     mut facts: Option<&mut consumer::Facts>,
 ) {
-    let before = state.scalars.current_values();
+    // Block entry initializes only unknown words; no old witness can rename.
     state.scalars.enter_block();
-    state.rebind_origins(&state.scalars.value_rebindings(&before));
     let mut index = range.start;
     while index < range.end {
         let mut instruction = instructions[index];
         let guard = instruction.take_guard();
         let before = (!guard.is_always()).then(|| state.clone());
         if before.is_some() {
-            let values = state.scalars.current_values();
-            state.scalars.edge(Some((guard, true)));
-            state.rebind_origins(&state.scalars.value_rebindings(&values));
+            let rebinding = state.scalars.edge(guard, true);
+            state.rebind_origins(rebinding);
         }
         loop {
             if let Some(facts) = facts.as_deref_mut()
@@ -245,9 +235,8 @@ fn run(
             // Joining its skipped path after each instruction destroys the
             // correlation between an indexed CB64 load and its guarded use.
             state.merge(&before);
-            let values = state.scalars.current_values();
-            state.scalars.forget_modified_ranges(&before.scalars);
-            state.rebind_origins(&state.scalars.value_rebindings(&values));
+            let rebinding = state.scalars.forget_modified_ranges(&before.scalars);
+            state.rebind_origins(rebinding);
         }
     }
 }

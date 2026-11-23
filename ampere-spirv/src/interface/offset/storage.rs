@@ -1,5 +1,5 @@
 //! Independent numeric domains stay inline; other expressions share DAG nodes.
-use super::{Node, ScalarExpr, range::RangeValue};
+use super::{Node, ScalarBuiltin, ScalarExpr, VARYING, range::RangeValue};
 use std::{
     borrow::Cow,
     cell::Cell,
@@ -43,10 +43,16 @@ pub(super) fn fresh_identity() -> usize {
 
 impl ScalarExpr {
     pub(super) fn leaf(node: Node) -> Self {
+        let flags = match node {
+            Node::Constant(_) | Node::Cbuf { .. } | Node::Builtin(ScalarBuiltin::Group(_)) => 0,
+            Node::Builtin(_) => VARYING,
+            _ => unreachable!("compound expression in scalar leaf constructor"),
+        };
         Self {
             node: Storage::Shared(Arc::new(node)),
             depth: 1,
             nodes: 1,
+            flags,
         }
     }
 

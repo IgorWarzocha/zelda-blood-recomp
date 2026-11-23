@@ -1,39 +1,46 @@
 //! Necessary predicates for a consumer reached through source CFG edges.
 use super::*;
 use crate::decode::Guard;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 
 impl State {
-    pub(in super::super) fn current_values(&self) -> Snapshot {
+    pub(super) fn current_values(&self) -> Snapshot {
         Snapshot {
             registers: self.registers.clone(),
             uniforms: self.uniforms.clone(),
         }
     }
 
-    pub(in super::super) fn value_rebindings(
+    pub(super) fn rebindings_from(
         &self,
-        before: &Snapshot,
-    ) -> BTreeMap<usize, ScalarExpr> {
-        rebindings(before, &self.registers, &self.uniforms)
+        registers: &banks::Bank<16>,
+        uniforms: &banks::Bank<4>,
+    ) -> Rebinding {
+        rebindings(registers, uniforms, &self.registers, &self.uniforms)
     }
 
-    pub(super) fn rebind_reached(&mut self, before: &Snapshot) {
-        if !self.reached.is_empty() {
-            self.reached = rebound_facts(&self.reached, before, &self.current_values());
+    pub(super) fn rebind_reached(&mut self, before: &Snapshot) -> Rebinding {
+        let mut rebinding = self.rebindings_from(&before.registers, &before.uniforms);
+        if !rebinding.is_empty() {
+            self.reached = rebound_facts(&self.reached, &mut rebinding);
         }
+        rebinding
     }
 
-    pub(super) fn merge_reached(&mut self, before: &Snapshot, other: &Self) {
-        if self.reached.is_empty() || other.reached.is_empty() {
+    pub(super) fn merge_reached(
+        &mut self,
+        other: &[ScalarExpr],
+        prior: &mut Rebinding,
+        incoming: &mut Rebinding,
+    ) -> bool {
+        if self.reached.is_empty() || other.is_empty() {
+            let changed = !self.reached.is_empty();
             self.reached.clear();
-            return;
+            return changed;
         }
-        let current = self.current_values();
-        let incoming = rebound_facts(&other.reached, &other.current_values(), &current);
-        self.reached = rebound_facts(&self.reached, before, &current);
-        let common: Vec<_> = self
-            .reached
+        let incoming = rebound_facts(other, incoming);
+        let prior = rebound_facts(&self.reached, prior);
+        let mut common: Vec<_> = prior
             .iter()
             .filter(|fact| incoming.contains(fact))
             .cloned()
@@ -51,7 +58,7 @@ impl State {
                     }
                 })
         };
-        let alternatives = residual(&self.reached)
+        let alternatives = residual(&prior)
             .zip(residual(&incoming))
             .and_then(|(a, b)| {
                 if a.as_constant() == Some(1) || b.as_constant() == Some(1) {
@@ -60,13 +67,15 @@ impl State {
                     ScalarExpr::disjunction(a, b)
                 }
             });
-        self.reached = common;
         // A bypass edge need not satisfy the guarded path's predicates. Keep
         // their disjunction, not the intersection or either individual path.
         // If its DAG exceeds the budget, only this refinement is forgotten.
         if let Some(alternatives) = alternatives {
-            self.reached.push(alternatives);
+            common.push(alternatives);
         }
+        let changed = self.reached != common;
+        self.reached = common;
+        changed
     }
 
     pub(super) fn assume_reached(&mut self, condition: ScalarExpr, truth: bool) {
@@ -107,58 +116,66 @@ impl State {
     }
 }
 
-fn rebound_facts(facts: &[ScalarExpr], before: &Snapshot, after: &Snapshot) -> Vec<ScalarExpr> {
-    let replacements = rebindings(before, &after.registers, &after.uniforms);
+fn rebound_facts(facts: &[ScalarExpr], rebinding: &mut Rebinding) -> Vec<ScalarExpr> {
     facts
         .iter()
-        .filter_map(|fact| fact.rebound(&replacements))
+        .filter_map(|fact| rebinding.apply(fact))
         .collect()
 }
 
 fn rebindings(
-    before: &Snapshot,
+    old_registers: &banks::Bank<16>,
+    old_uniforms: &banks::Bank<4>,
     registers: &banks::Bank<16>,
     uniforms: &banks::Bank<4>,
-) -> BTreeMap<usize, ScalarExpr> {
-    let mut candidates = BTreeSet::new();
-    for (old, new) in before
-        .registers
+) -> Rebinding {
+    let mut candidates = BTreeMap::<usize, Candidate>::new();
+    for (old, new) in old_registers
         .differences(registers)
-        .chain(before.uniforms.differences(uniforms))
+        .chain(old_uniforms.differences(uniforms))
     {
         if let (Some(old), Some(new)) = (old, new)
             && old.runtime_identity() != new.runtime_identity()
         {
-            candidates.insert(old.runtime_identity());
+            candidates
+                .entry(old.runtime_identity())
+                .or_insert(Candidate::Unseen);
         }
     }
-    let mut replacements = BTreeMap::<usize, ScalarExpr>::new();
     if candidates.is_empty() {
-        return replacements;
+        return Rebinding::default();
     }
-    let mut ambiguous = BTreeSet::new();
     // Unchanged pages can alias values on changed pages. The ambiguity pass
     // must still visit them before accepting any value-name substitution.
-    for (old, new) in before.iter().zip(registers.iter().chain(uniforms.iter())) {
-        if let (Some(old), Some(new)) = (old, new) {
-            let id = old.runtime_identity();
-            if !candidates.contains(&id) {
-                continue;
-            }
-            // A changed alias must still agree with every unchanged alias of
-            // its old value. Filtering identity pairs themselves would rename
-            // a historical witness to two different current values.
-            if let Some(previous) = replacements.get(&id)
-                && !previous.same_value(new)
-            {
-                ambiguous.insert(id);
-            }
-            replacements.insert(id, new.clone());
+    let before = old_registers.iter().chain(old_uniforms.iter());
+    let after = registers.iter().chain(uniforms.iter());
+    for (old, new) in before.zip(after) {
+        if let (Some(old), Some(new)) = (old, new)
+            && let Some(candidate) = candidates.get_mut(&old.runtime_identity())
+        {
+            *candidate = match candidate {
+                Candidate::Ambiguous => continue,
+                Candidate::Alias(_, previous) if !previous.same_value(new) => Candidate::Ambiguous,
+                // The last agreeing alias supplies the exact current name.
+                Candidate::Unseen | Candidate::Alias(..) => Candidate::Alias(old, new),
+            };
         }
     }
-    for id in ambiguous {
-        replacements.remove(&id);
-    }
-    replacements.retain(|id, value| *id != value.runtime_identity());
-    replacements
+    Rebinding::new(
+        candidates
+            .into_iter()
+            .filter_map(|(id, candidate)| match candidate {
+                Candidate::Alias(old, new) if id != new.runtime_identity() => {
+                    Some((id, (old.clone(), new.clone())))
+                }
+                _ => None,
+            })
+            .collect(),
+    )
+}
+
+enum Candidate<'a> {
+    Unseen,
+    Alias(&'a ScalarExpr, &'a ScalarExpr),
+    Ambiguous,
 }

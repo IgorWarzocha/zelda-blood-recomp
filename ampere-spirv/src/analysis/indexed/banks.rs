@@ -42,22 +42,22 @@ impl<T: Clone, const PAGES: usize, const WORDS: usize> Bank<T, PAGES, WORDS> {
     pub(super) fn update(&mut self, mut replace: impl FnMut(usize, &T) -> Option<T>) -> bool {
         let mut changed = false;
         for (page_index, page) in self.0.iter_mut().enumerate() {
-            let first = (0..WORDS).find_map(|word| {
-                replace(page_index * WORDS + word, &page[word]).map(|value| (word, value))
+            changed |= update_page(page, |word, value| {
+                replace(page_index * WORDS + word, value)
             });
-            let Some((word, value)) = first else {
-                continue;
-            };
-            // After the first actual write, retain this page's exclusive COW
-            // reference instead of repeating Arc's atomic uniqueness probe for
-            // every remaining word in the same page.
-            let page = Arc::make_mut(page);
-            page[word] = value;
-            changed = true;
-            for word in word + 1..WORDS {
-                if let Some(value) = replace(page_index * WORDS + word, &page[word]) {
-                    page[word] = value;
-                }
+        }
+        changed
+    }
+
+    pub(super) fn update_pairs(
+        &mut self,
+        other: &Self,
+        mut replace: impl FnMut(&T, &T) -> Option<T>,
+    ) -> bool {
+        let mut changed = false;
+        for (page, incoming) in self.0.iter_mut().zip(&other.0) {
+            if !Arc::ptr_eq(page, incoming) {
+                changed |= update_page(page, |word, value| replace(value, &incoming[word]));
             }
         }
         changed
@@ -67,6 +67,25 @@ impl<T: Clone, const PAGES: usize, const WORDS: usize> Bank<T, PAGES, WORDS> {
         let page = Arc::new(std::array::from_fn(|_| value.clone()));
         self.0 = std::array::from_fn(|_| page.clone());
     }
+}
+
+fn update_page<T: Clone, const WORDS: usize>(
+    page: &mut Arc<[T; WORDS]>,
+    mut replace: impl FnMut(usize, &T) -> Option<T>,
+) -> bool {
+    let first = (0..WORDS).find_map(|word| replace(word, &page[word]).map(|value| (word, value)));
+    let Some((word, value)) = first else {
+        return false;
+    };
+    // After the first write, retain the exclusive COW reference for the page.
+    let page = Arc::make_mut(page);
+    page[word] = value;
+    for word in word + 1..WORDS {
+        if let Some(value) = replace(word, &page[word]) {
+            page[word] = value;
+        }
+    }
+    true
 }
 
 impl<T: Clone + PartialEq, const PAGES: usize, const WORDS: usize> Bank<T, PAGES, WORDS> {

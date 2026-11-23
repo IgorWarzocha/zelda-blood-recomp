@@ -6,6 +6,7 @@ mod queued;
 pub use evaluate::{ScalarDomainWork, ScalarEvaluator, ScalarProgram, ScalarProgramWork};
 mod range;
 mod rebind;
+pub(crate) use rebind::Rebinding;
 mod retained;
 mod storage;
 use storage::Storage;
@@ -14,6 +15,9 @@ use storage::Storage;
 // nodes and bounds its Cartesian domains independently of this source budget.
 const MAX_DEPTH: u8 = 64;
 const MAX_NODES: u16 = 4096;
+const RANGE: u8 = 1;
+const INDEPENDENT: u8 = 2;
+const VARYING: u8 = 4;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum ScalarOp {
@@ -97,6 +101,8 @@ pub struct ScalarExpr {
     node: Storage,
     depth: u8,
     nodes: u16,
+    // Exact properties of this immutable expression, never of queued values.
+    flags: u8,
 }
 
 impl ScalarExpr {
@@ -118,31 +124,10 @@ impl ScalarExpr {
         }
     }
     pub fn invocation_invariant(&self) -> bool {
-        match &*self.node() {
-            Node::Constant(_) | Node::Cbuf { .. } | Node::Builtin(ScalarBuiltin::Group(_)) => true,
-            Node::Builtin(_) | Node::Range(_) => false,
-            Node::Binary(_, a, b) => a.invocation_invariant() && b.invocation_invariant(),
-            Node::Float(_, source) => source.invocation_invariant(),
-            Node::FirstActive { .. } | Node::Select { .. } => false,
-            Node::Compare { a, b, .. } => a.invocation_invariant() && b.invocation_invariant(),
-            Node::Conditional { condition, yes, no } => {
-                condition.invocation_invariant()
-                    && yes.invocation_invariant()
-                    && no.invocation_invariant()
-            }
-        }
+        self.flags & VARYING == 0
     }
     fn correlated(&self) -> bool {
-        match &*self.node() {
-            Node::FirstActive { .. } | Node::Select { .. } | Node::Range(_) => false,
-            Node::Binary(_, a, b) => a.correlated() && b.correlated(),
-            Node::Float(_, source) => source.correlated(),
-            Node::Compare { a, b, .. } => a.correlated() && b.correlated(),
-            Node::Conditional { condition, yes, no } => {
-                condition.correlated() && yes.correlated() && no.correlated()
-            }
-            _ => true,
-        }
+        self.flags & INDEPENDENT == 0
     }
     fn unary(op: FloatOp, source: Self) -> Option<Self> {
         if let Some(value) = source.as_constant() {
@@ -154,6 +139,7 @@ impl ScalarExpr {
             return None;
         }
         Some(Self {
+            flags: source.flags,
             node: Storage::Shared(Arc::new(Node::Float(op, source))),
             depth,
             nodes,
@@ -185,6 +171,7 @@ impl ScalarExpr {
             return None;
         }
         Some(Self {
+            flags: source.flags | INDEPENDENT | VARYING,
             node: Storage::Shared(Arc::new(Node::FirstActive { site, source })),
             depth,
             nodes,
@@ -200,6 +187,7 @@ impl ScalarExpr {
             return None;
         }
         Some(Self {
+            flags: yes.flags | no.flags | INDEPENDENT | VARYING,
             node: Storage::Shared(Arc::new(Node::Select { site, yes, no })),
             depth,
             nodes,
@@ -214,6 +202,7 @@ impl ScalarExpr {
             return None;
         }
         Some(Self {
+            flags: a.flags | b.flags,
             node: Storage::Shared(Arc::new(Node::Compare { cmp, signed, a, b })),
             depth,
             nodes,
@@ -236,6 +225,7 @@ impl ScalarExpr {
             return None;
         }
         Some(Self {
+            flags: condition.flags | yes.flags | no.flags,
             node: Storage::Shared(Arc::new(Node::Conditional { condition, yes, no })),
             depth,
             nodes,
@@ -289,6 +279,7 @@ impl ScalarExpr {
             return None;
         }
         Some(Self {
+            flags: a.flags | b.flags,
             node: Storage::Shared(Arc::new(Node::Binary(op, a, b))),
             depth,
             nodes,

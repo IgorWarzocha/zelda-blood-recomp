@@ -39,14 +39,14 @@ pub(super) fn merge_value(left: &Value, right: &Value) -> Option<Value> {
 }
 
 impl State {
-    pub(in super::super) fn pin_bounds(&mut self, bounds: &Self) {
+    pub(in super::super) fn pin_bounds(&mut self, bounds: &Self) -> Rebinding {
         let old_values = self.current_values();
         pin(&mut self.registers, &bounds.registers);
         pin(&mut self.uniforms, &bounds.uniforms);
-        self.rebind_reached(&old_values);
+        self.rebind_reached(&old_values)
     }
 
-    pub(in super::super) fn forget_modified_ranges(&mut self, before: &Self) {
+    pub(in super::super) fn forget_modified_ranges(&mut self, before: &Self) -> Rebinding {
         let old_values = self.current_values();
         forget(&mut self.registers, &before.registers);
         forget(&mut self.uniforms, &before.uniforms);
@@ -60,7 +60,7 @@ impl State {
                 *value = None;
             }
         }
-        self.rebind_reached(&old_values);
+        self.rebind_reached(&old_values)
     }
 
     pub(in super::super) fn enter_block(&mut self) {
@@ -73,22 +73,25 @@ impl State {
         self.uniforms.update(initialize);
     }
 
-    pub(in super::super) fn edge(&mut self, branch: Option<(Guard, bool)>) {
+    pub(in super::super) fn edge(&mut self, guard: Guard, truth: bool) -> Rebinding {
+        let Some(condition) = self.predicate(guard) else {
+            return Rebinding::default();
+        };
+        let constraint = condition.unsigned_edge_constraint(truth);
+        self.assume_reached(condition, truth);
+        let Some((subject, min, max)) = constraint else {
+            return Rebinding::default();
+        };
         let old_values = self.current_values();
-        if let Some((guard, truth)) = branch
-            && let Some(condition) = self.predicate(guard)
-        {
-            self.assume_reached(condition.clone(), truth);
-            let constrain = |_: usize, value: &Value| {
-                value
-                    .as_ref()
-                    .and_then(|v| v.constrained_by(&condition, truth))
-                    .map(|range| Some(ScalarExpr::bounded(range.0, range.1)))
-            };
-            self.registers.update(constrain);
-            self.uniforms.update(constrain);
-        }
-        self.rebind_reached(&old_values);
+        let constrain = |_: usize, value: &Value| {
+            value
+                .as_ref()
+                .is_some_and(|value| value.same_value(&subject))
+                .then(|| Some(ScalarExpr::bounded(min, max)))
+        };
+        self.registers.update(constrain);
+        self.uniforms.update(constrain);
+        self.rebind_reached(&old_values)
     }
 }
 
@@ -100,8 +103,8 @@ fn pin<const PAGES: usize>(values: &mut banks::Bank<PAGES>, bounds: &banks::Bank
 }
 
 fn forget<const PAGES: usize>(values: &mut banks::Bank<PAGES>, before: &banks::Bank<PAGES>) {
-    values.update(|index, value| {
-        (value != &before[index] && value.as_ref().is_some_and(ScalarExpr::contains_range))
+    values.update_pairs(before, |value, old| {
+        (value != old && value.as_ref().is_some_and(ScalarExpr::contains_range))
             .then(|| independent(value))
     });
 }
