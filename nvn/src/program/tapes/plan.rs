@@ -32,6 +32,31 @@ pub(super) enum Kind {
     },
 }
 
+impl Kind {
+    /// Copy addresses remain exact native operands, but variants share the same
+    /// structural bucket so the owner can distinguish operand churn from eviction.
+    fn hash_structure(&self, hash: &mut impl Hasher) {
+        match self {
+            Self::Copy {
+                operands,
+                flush,
+                origin,
+            } => {
+                8u32.hash(hash);
+                operands[4].hash(hash);
+                flush.hash(hash);
+                origin.hash(hash);
+            }
+            Self::Fill { operands, flush } => {
+                9u32.hash(hash);
+                operands[2].hash(hash);
+                flush.hash(hash);
+            }
+            _ => self.hash(hash),
+        }
+    }
+}
+
 pub(super) struct Draw {
     pub at: usize,
     pub records: Range<usize>,
@@ -285,7 +310,9 @@ impl<'a> Input<'a> {
         out.predicates = gates.len() as u32;
         let mut hash = DefaultHasher::new();
         out.sources.hash(&mut hash);
-        out.kinds.hash(&mut hash);
+        for kind in &out.kinds {
+            kind.hash_structure(&mut hash);
+        }
         for draw in &out.draws {
             let launch = match out.entries[draw.at].op {
                 Op::Launch(launch) => launch,

@@ -18,6 +18,7 @@ pub(crate) struct Run {
     executable: vk::Pipeline,
     count: u32,
     recorded: AtomicBool,
+    publication: [u64; 2],
 }
 impl Run {
     pub fn prepare(
@@ -74,8 +75,13 @@ impl Run {
             executable,
             count,
             recorded: AtomicBool::new(false),
+            publication: [records.len() as u64 + 4, written as u64],
         })))
     }
+    pub fn publication(&self) -> [u64; 2] {
+        self.publication
+    }
+
     /// Update only under the exclusive retired whole-programme lease.
     pub fn update(&mut self, records: &[u8], count: u32) -> Result<[u64; 2], Error> {
         let slot = self.slot.as_mut().unwrap();

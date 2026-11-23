@@ -38,8 +38,12 @@ impl LinkedBatch<'_> {
                 }
                 if encoding.first_linked_use() {
                     first_use += 1;
-                    for (sum, value) in tapes.iter_mut().zip(encoding.tape_work) {
-                        *sum += value;
+                    for (at, value) in encoding.tape_work.into_iter().enumerate() {
+                        if at >= 29 {
+                            tapes[at] = tapes[at].max(value);
+                        } else {
+                            tapes[at] += value;
+                        }
                     }
                     generated_new[0] += encoding.generated_work[1];
                     generated_new[1] += encoding.generated_work[2];
@@ -84,7 +88,7 @@ impl LinkedBatch<'_> {
             platform::frame_trace::event(
                 "nvn_ordered_batch",
                 format_args!(
-                    "batch={} logical={} physical={physical} linked={} reused={} recorded={} fused_members={} first_use={first_use} repeat_use={} shader_read_acquires_removed={read_acquires_removed} shader_read_releases={image_releases} source_linkable={} source_preencoded={} timestamp_sources={} scene_sources={} window_sources={} oversize_sources={} linked_preencoded={} grouped_recordings={} max_group_members={} fused_timestamp_sources={} record_wall_ns={} render_scopes={} render_continued={} image_scoped_acquires={} attachment_acquires_removed={} rate_conversions={} rate_reused={} color_store_none={} depth_store_none={} stencil_store_none={} cut_target={} cut_image={} cut_buffer={} cut_query_output={} cut_command={} cut_finish={} cut_store_policy={} sample_reports={} timestamp_outputs={} sample_resets={} query_flushes={} max_pending_outputs={} report_chunks={} report_query_copies={} report_query_values={} report_table_bytes={} max_report_steps={} report_chunk_splits={} report_reduction_splits={} guest_barriers={} primitive_barriers={} fragment_barriers={} indirect_barriers={} cache_barriers={} deferred_barriers={} dependency_barriers={} barrier_scope_ends={} unknown_barriers={} tiled_actions={} tiled_flushes={} barrier_readonly_crossings={} copy_guest={} copy_uniform={} copy_operand={} copy_upload={} copy_helper={} pipeline_removed={pipeline} viewport_removed={viewport} scissor_removed={scissor} vertex_input_removed={vertex_input} vertex_bind_removed={vertex} index_bind_removed={index} generated_candidates={} generated_regions={} generated_draws={} generated_argument_bytes={} generated_unsupported={} generated_fixed_state_cuts={} generated_query_owner_cuts={} generated_dependency_cuts={} generated_singletons={} generated_record_leases={} generated_new_regions={} generated_new_draws={} generated_unsupported_args={} generated_dynamic_stride={} generated_vertex_bounds={} generated_index_bounds={} generated_duplicate_binding={} generated_resident_heap={} generated_push_bounds={} generated_native_recorded={} generated_native_reused={} generated_native_mixed={} generated_native_sampled={} generated_native_observed={} generated_native_no_region={} generated_native_identity={} generated_native_mismatch={} generated_native_sample_regions={} generated_native_predicate_copies={} tape_recorded={} tape_reused={} tape_draws={} tape_ops={} tape_input_bytes={} tape_written_bytes={} tape_capability={} tape_operation={} tape_arguments={} tape_storage={} tape_diagnostic={} tape_window={} tape_no_draw={} tape_no_clock={} tape_generated_decline={}",
+                    "batch={} logical={} physical={physical} linked={} reused={} recorded={} fused_members={} first_use={first_use} repeat_use={} shader_read_acquires_removed={read_acquires_removed} shader_read_releases={image_releases} source_linkable={} source_preencoded={} timestamp_sources={} scene_sources={} window_sources={} oversize_sources={} linked_preencoded={} grouped_recordings={} max_group_members={} fused_timestamp_sources={} record_wall_ns={} render_scopes={} render_continued={} image_scoped_acquires={} attachment_acquires_removed={} rate_conversions={} rate_reused={} color_store_none={} depth_store_none={} stencil_store_none={} cut_target={} cut_image={} cut_buffer={} cut_query_output={} cut_command={} cut_finish={} cut_store_policy={} sample_reports={} timestamp_outputs={} sample_resets={} query_flushes={} max_pending_outputs={} report_chunks={} report_query_copies={} report_query_values={} report_table_bytes={} max_report_steps={} report_chunk_splits={} report_reduction_splits={} guest_barriers={} primitive_barriers={} fragment_barriers={} indirect_barriers={} cache_barriers={} deferred_barriers={} dependency_barriers={} barrier_scope_ends={} unknown_barriers={} tiled_actions={} tiled_flushes={} barrier_readonly_crossings={} copy_guest={} copy_uniform={} copy_operand={} copy_upload={} copy_helper={} pipeline_removed={pipeline} viewport_removed={viewport} scissor_removed={scissor} vertex_input_removed={vertex_input} vertex_bind_removed={vertex} index_bind_removed={index} generated_candidates={} generated_regions={} generated_draws={} generated_argument_bytes={} generated_unsupported={} generated_fixed_state_cuts={} generated_query_owner_cuts={} generated_dependency_cuts={} generated_singletons={} generated_record_leases={} generated_new_regions={} generated_new_draws={} generated_unsupported_args={} generated_dynamic_stride={} generated_vertex_bounds={} generated_index_bounds={} generated_duplicate_binding={} generated_resident_heap={} generated_push_bounds={} generated_native_recorded={} generated_native_reused={} generated_native_mixed={} generated_native_sampled={} generated_native_observed={} generated_native_no_region={} generated_native_identity={} generated_native_mismatch={} generated_native_sample_regions={} generated_native_predicate_copies={} tape_recorded={} tape_reused={} tape_draws={} tape_ops={} tape_input_bytes={} tape_written_bytes={} tape_capability={} tape_operation={} tape_arguments={} tape_storage={} tape_diagnostic={} tape_window={} tape_no_draw={} tape_no_clock={} tape_generated_decline={} tape_record_input_bytes={} tape_record_written_bytes={} tape_replay_input_bytes={} tape_replay_written_bytes={} tape_cache_empty={} tape_cache_shape={} tape_cache_graphics={} tape_cache_counter={} tape_cache_scope={} tape_cache_copy={} tape_cache_busy={} tape_cache_evicted={} tape_cache_returned={} tape_cache_unretained={} tape_cache_idle_bytes={} tape_cache_largest_bytes={} tape_cache_live_templates={}",
                     receipt.value(),
                     self.logical,
                     self.stats.linked,
@@ -192,6 +196,23 @@ impl LinkedBatch<'_> {
                     tapes[12],
                     tapes[13],
                     tapes[14],
+                    tapes[15],
+                    tapes[16],
+                    tapes[17],
+                    tapes[18],
+                    tapes[19],
+                    tapes[20],
+                    tapes[21],
+                    tapes[22],
+                    tapes[23],
+                    tapes[24],
+                    tapes[25],
+                    tapes[26],
+                    tapes[27],
+                    tapes[28],
+                    tapes[29],
+                    tapes[30],
+                    tapes[31],
                 ),
             );
         }

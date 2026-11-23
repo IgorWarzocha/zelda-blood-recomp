@@ -42,24 +42,41 @@ impl Identity {
     }
 
     pub fn matches(&self, input: &Input<'_>) -> bool {
-        self.sources == input.sources
-            && self.kinds == input.kinds
-            && self.entry == input.entry
-            && self
-                .graphics
-                .iter()
-                .enumerate()
-                .all(|(i, identity)| identity.matches(input.launch(i)))
-            && self
-                .counters
-                .iter()
-                .zip(&input.entries)
-                .all(|(old, entry)| match (old, counter(entry.op)) {
-                    (None, None) => true,
-                    (Some(old), Some(now)) => old.same(now),
-                    _ => false,
-                })
-            && self.copies.iter().all(|(at, old)| {
+        self.difference(input).is_none()
+    }
+
+    pub fn difference(&self, input: &Input<'_>) -> Option<usize> {
+        if self.sources != input.sources
+            || self.kinds.len() != input.kinds.len()
+            || self.graphics.len() != input.draws.len()
+        {
+            return Some(20);
+        }
+        if !self
+            .graphics
+            .iter()
+            .enumerate()
+            .all(|(i, id)| id.matches(input.launch(i)))
+        {
+            return Some(21);
+        }
+        if !self
+            .counters
+            .iter()
+            .zip(&input.entries)
+            .all(|(old, entry)| match (old, counter(entry.op)) {
+                (None, None) => true,
+                (Some(old), Some(now)) => old.same(now),
+                _ => false,
+            })
+        {
+            return Some(22);
+        }
+        if self.entry != input.entry {
+            return Some(23);
+        }
+        if self.kinds != input.kinds
+            || !self.copies.iter().all(|(at, old)| {
                 let now = fixed_buffers(input.entries[*at].op);
                 old.len() == now.len()
                     && old
@@ -67,6 +84,10 @@ impl Identity {
                         .zip(now)
                         .all(|(old, now)| old.as_ptr() == Arc::as_ptr(now))
             })
+        {
+            return Some(24);
+        }
+        None
     }
 }
 

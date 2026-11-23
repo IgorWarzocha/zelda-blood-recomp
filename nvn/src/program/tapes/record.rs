@@ -311,7 +311,8 @@ pub(super) fn record(
         + facts.samples.slots.len() as u64 * 64;
     Ok(Some(Template {
         command,
-        identity: Identity::capture(input)?,
+        identity: Arc::new(Identity::capture(input)?),
+        registry: Default::default(),
         facts,
         timestamps,
         runs,
