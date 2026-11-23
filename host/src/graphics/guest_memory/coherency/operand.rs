@@ -17,38 +17,37 @@ impl Resources {
         self.sample_raw_observed(mem, at).map(|(sample, _)| sample)
     }
 
+    /// Lend a resident word or an already completed CPU observation. A native
+    /// predicate preview must not poll completion or create a host observation.
+    pub(in crate::graphics::guest_memory) fn preview_raw_operand<const N: usize>(
+        &self,
+        mem: &memory::AddressSpace,
+        at: u64,
+    ) -> Result<Sample<N>, BootFault> {
+        let state = self.coherence.authority.lock()?;
+        let Some(slice) = state.raw_operand::<N>(mem, at)? else {
+            return Ok(Sample::Unavailable);
+        };
+        if slice.has_raw_host_mapping()
+            && let Some(release) = self
+                .aliases
+                .host_observation(slice.address()..slice.address() + slice.size())
+            && let Some(value) = release.observed(slice.address())?
+        {
+            return Ok(Sample::Value(value));
+        }
+        Ok(Sample::Device(slice))
+    }
+
     pub(in crate::graphics::guest_memory) fn sample_raw_observed<const N: usize>(
         &self,
         mem: &memory::AddressSpace,
         at: u64,
     ) -> Result<(Sample<N>, bool), BootFault> {
-        let Some(end) = at.checked_add(N as u64) else {
-            return Ok((Sample::Unavailable, false));
-        };
-        let page = at & !(PAGE_SIZE - 1);
         let state = self.coherence.authority.lock()?;
-        if N == 0
-            || end - page > PAGE_SIZE
-            || state.guards.at(page).is_none()
-            || !mem.readable(GuestAddr::new(at), N as u64)
-            || state.images.get(&page).is_some_and(|row| {
-                row.iter().any(|image| {
-                    image
-                        .parts
-                        .iter()
-                        .any(|part| part.cpu.start < end && part.cpu.end > at)
-                })
-            })
-        {
-            return Ok((Sample::Unavailable, false));
-        }
-        let Some((range, owner)) = state.raw.overlaps(at..end).next() else {
+        let Some(slice) = state.raw_operand::<N>(mem, at)? else {
             return Ok((Sample::Unavailable, false));
         };
-        if range != (at..end) {
-            return Ok((Sample::Unavailable, false));
-        }
-        let slice = owner.0.cpu_slice(at, N as u64)?;
         if !slice.has_raw_host_mapping() {
             return Ok((Sample::Device(slice), false));
         }
@@ -73,5 +72,42 @@ impl Resources {
         unsafe { slice.copy_host_raw(&mut value) }.map_err(fault)?;
         release.remember(slice.address(), &value)?;
         Ok((Sample::Value(value), false))
+    }
+}
+
+impl authority::State {
+    /// Both preview and CPU observation qualify the same guarded physical bytes.
+    /// Their caller keeps this authority loan for the observation it performs.
+    fn raw_operand<const N: usize>(
+        &self,
+        mem: &memory::AddressSpace,
+        at: u64,
+    ) -> Result<Option<nvn::PhysicalSlice>, BootFault> {
+        let Some(end) = at.checked_add(N as u64) else {
+            return Ok(None);
+        };
+        let page = at & !(PAGE_SIZE - 1);
+        if N == 0
+            || end - page > PAGE_SIZE
+            || self.guards.at(page).is_none()
+            || !mem.readable(GuestAddr::new(at), N as u64)
+            || self.images.get(&page).is_some_and(|row| {
+                row.iter().any(|image| {
+                    image
+                        .parts
+                        .iter()
+                        .any(|part| part.cpu.start < end && part.cpu.end > at)
+                })
+            })
+        {
+            return Ok(None);
+        }
+        let Some((range, owner)) = self.raw.overlaps(at..end).next() else {
+            return Ok(None);
+        };
+        if range != (at..end) {
+            return Ok(None);
+        }
+        owner.0.cpu_slice(at, N as u64).map(Some)
     }
 }
