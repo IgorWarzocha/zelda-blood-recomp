@@ -283,9 +283,10 @@ impl TapeActions {
     }
 
     pub(crate) fn retained_bytes(&self) -> u64 {
-        self.stream.size
+        self.stream.leased_bytes()
             + self.previous.capacity() as u64
-            + self.scratch.iter().map(|s| s.size).sum::<u64>()
+            + (self.scratch.capacity() * std::mem::size_of::<Storage>()) as u64
+            + self.scratch.iter().map(Storage::leased_bytes).sum::<u64>()
             + self.roots.as_ref().map_or(0, roots::Roots::retained_bytes)
             + self
                 .ordinals

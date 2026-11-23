@@ -20,6 +20,10 @@ pub(crate) struct Storage {
     device: native_vk::graphics::RetainedDevice,
 }
 impl Storage {
+    pub(crate) fn leased_bytes(&self) -> u64 {
+        self.memory.bytes
+    }
+
     pub(crate) fn new(
         ctx: &Arc<Context>,
         size: u64,

@@ -102,13 +102,8 @@ impl Roots {
     pub fn retained_bytes(&self) -> u64 {
         // Charge every held publication shadow conservatively, even if
         // different slots physically share the same original Arc.
-        self.storage.size
+        self.storage.leased_bytes()
             + (self.rows.capacity() * std::mem::size_of::<Row>()) as u64
-            + self
-                .rows
-                .iter()
-                .filter_map(|row| row.previous.as_ref())
-                .map(|old| (old.words.len() * 4) as u64)
-                .sum::<u64>()
+            + self.rows.iter().map(|row| row.len as u64).sum::<u64>()
     }
 }

@@ -109,7 +109,7 @@ impl Slots {
     }
 
     pub fn retained_bytes(&self) -> u64 {
-        self.storage.size
+        self.storage.leased_bytes()
             + (self.slots.capacity() * std::mem::size_of::<Slot>()) as u64
             + self
                 .slots

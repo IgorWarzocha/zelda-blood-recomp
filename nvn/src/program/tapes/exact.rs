@@ -2,6 +2,7 @@
 //! already-recorded tape and operands. The idle index retains no Source.
 use super::*;
 use crate::{Surface, WeakSurface};
+use ash::vk::Handle;
 
 pub(super) type Key = Arc<[u64]>;
 
@@ -68,7 +69,7 @@ impl Invocation {
 
 impl Idle {
     pub(super) fn take_exact(&mut self, key: &[u64], engine: &Arc<Engine>) -> Option<Template> {
-        let (_, hash, command) = *self.exact.get(key)?;
+        let (_, _, hash, command) = *self.exact.get(key)?;
         let rows = self.rows.get_mut(&hash)?;
         let at = rows.iter().position(|row| {
             row.command.buffer().as_raw() == command && Arc::ptr_eq(&row._engine, engine)
@@ -79,16 +80,5 @@ impl Idle {
         }
         self.remove(&tape);
         Some(tape)
-    }
-
-    pub(super) fn remove(&mut self, template: &Template) {
-        self.remove_charge(template);
-        let recency = template.recency();
-        self.recency.remove(&recency);
-        if let Some(exact) = &template.exact
-            && self.exact.get(&exact.key) == Some(&recency)
-        {
-            self.exact.remove(&exact.key);
-        }
     }
 }

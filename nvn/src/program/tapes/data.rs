@@ -75,8 +75,9 @@ impl Table {
         self.bytes.len() as u64
     }
     pub fn bytes(&self) -> u64 {
-        self.storage.size
+        self.storage.leased_bytes()
             + (self.words.capacity() * 8 + self.bytes.capacity() + self.previous.capacity()) as u64
+            + (self.patches.capacity() * std::mem::size_of::<Patch>()) as u64
             + self.cohort.as_ref().map_or(0, cohort::Plan::bytes)
     }
 

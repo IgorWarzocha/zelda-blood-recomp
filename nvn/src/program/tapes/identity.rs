@@ -21,6 +21,34 @@ pub(super) struct Identity {
 }
 
 impl Identity {
+    pub fn private_bytes(&self) -> u64 {
+        fn vec_bytes<T>(v: &Vec<T>) -> usize {
+            v.capacity() * std::mem::size_of::<T>()
+        }
+        (std::mem::size_of::<Self>()
+            + vec_bytes(&self.kinds)
+            + vec_bytes(&self.sources)
+            + vec_bytes(&self.graphics)
+            + vec_bytes(&self.dispatch)
+            + vec_bytes(&self.counters)
+            + vec_bytes(&self.copies)
+            + vec_bytes(&self.replicas)
+            + vec_bytes(&self.charges)
+            + self
+                .kinds
+                .iter()
+                .map(|kind| match kind {
+                    Kind::Draw { images, .. } => vec_bytes(images),
+                    _ => 0,
+                })
+                .sum::<usize>()
+            + self
+                .copies
+                .iter()
+                .map(|(_, owners)| vec_bytes(owners))
+                .sum::<usize>()) as u64
+    }
+
     pub fn live(&self) -> bool {
         self.expired() == 0
     }

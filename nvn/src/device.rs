@@ -7,6 +7,7 @@ use std::{
     borrow::Cow,
     collections::VecDeque,
     sync::{Arc, atomic::Ordering},
+    time::{Duration, Instant},
 };
 
 mod aux_commands;
@@ -22,6 +23,7 @@ pub(crate) mod texture_producer;
 pub struct Device {
     samples: crate::samples::Ledger,
     pub(crate) native_tapes: Arc<crate::program::tapes::Cache>,
+    last_tape_budget: Option<Instant>,
     retirement: crate::retirement::Retirement,
     pub(crate) preparation: Preparation,
     pub(crate) timestamps: Option<crate::timestamp::Clock>,
@@ -76,6 +78,7 @@ impl Device {
         Ok(Self {
             samples: Default::default(),
             native_tapes: Default::default(),
+            last_tape_budget: None,
             retirement: crate::retirement::Retirement::start()?,
             preparation,
             timestamps: None,
@@ -258,6 +261,13 @@ impl Device {
     pub(crate) fn retire_for_linking(&mut self) -> Result<(), Error> {
         if !self.pending.is_empty() {
             self.retire()?;
+        }
+        if self
+            .last_tape_budget
+            .is_none_or(|at| at.elapsed() >= Duration::from_millis(500))
+        {
+            self.last_tape_budget = Some(Instant::now());
+            self.native_tapes.refresh(&self.ctx, &self.retirement)?;
         }
         Ok(())
     }

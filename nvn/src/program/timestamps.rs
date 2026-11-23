@@ -49,6 +49,17 @@ impl Batches {
         self.0.is_empty()
     }
 
+    pub fn retained_bytes(&self) -> u64 {
+        // Count the private raw query words without charging the whole page
+        // to every disjoint tape lease. Driver-side query state is opaque.
+        std::mem::size_of_val(self.0.as_ref()) as u64
+            + self
+                .0
+                .iter()
+                .map(|(_, batch)| u64::from(batch.slots().2) * 8)
+                .sum::<u64>()
+    }
+
     pub fn for_source(&self, index: usize) -> Option<&Batch> {
         self.0
             .binary_search_by_key(&index, |(source, _)| *source)

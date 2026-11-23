@@ -6,6 +6,7 @@ mod draws;
 mod exact;
 mod facts;
 mod identity;
+mod idle;
 mod outputs;
 mod plan;
 mod record;
@@ -20,16 +21,13 @@ use crate::{
     generated::{TapeActions, changes, storage::Storage},
     timestamp::Engine,
 };
-use ash::vk::{self, Handle};
+use ash::vk;
 pub(crate) use command::Recycler as CommandRecycler;
 use data::Table;
+use idle::Idle;
 use plan::Input;
-use std::{
-    collections::{BTreeSet, HashMap},
-    sync::{Arc, Mutex, Weak},
-};
+use std::sync::{Arc, Mutex, Weak};
 
-const IDLE_BYTES: u64 = 256 * 1024 * 1024;
 const ROOT_WORK: std::ops::Range<usize> = 50..56;
 pub(super) const WORK: usize = ROOT_WORK.end;
 
@@ -51,36 +49,21 @@ struct Template {
     hash: u64,
     bytes: u64,
     last_use: u64,
-}
-
-#[derive(Default)]
-struct Idle {
-    rows: HashMap<u64, Vec<Template>>,
-    recency: BTreeSet<(u64, u64, u64)>,
-    exact: HashMap<exact::Key, (u64, u64, u64)>,
-    clock: u64,
-    bytes: u64,
-    shared: HashMap<usize, (usize, u64)>,
-    fixed_bytes: u64,
-    active: HashMap<u64, Vec<Weak<identity::Identity>>>,
-    live: u64,
-    returned: u64,
-    evicted: u64,
-    unretained: u64,
-    largest: u64,
-    expired: u64,
-    physical_returns: u64,
-    expired_classes: [u64; 5],
+    // Only a second genuine physical use earns protection, not a lookup.
+    protected: bool,
 }
 
 /// This owner belongs to Device, not Context. Private physical query and pipeline
 /// owners can survive idle retention without creating a Context cache cycle.
 #[derive(Default)]
-pub(crate) struct Cache(Mutex<Idle>);
+pub(crate) struct Cache {
+    idle: Mutex<Idle>,
+}
 
 pub(super) struct Lease {
     template: Option<Template>,
     cache: Arc<Cache>,
+    reused: bool,
     pub(super) changes: Option<Box<changes::Changes>>,
 }
 
@@ -93,6 +76,23 @@ pub(super) struct Product {
 }
 
 impl Cache {
+    pub(crate) fn refresh(
+        &self,
+        ctx: &Context,
+        retirement: &crate::retirement::Retirement,
+    ) -> Result<(), Error> {
+        let sample = ctx.renderer.device_memory_budget();
+        let discarded = self
+            .idle
+            .lock()
+            .map_err(|_| Error::Invalid("retained tape cache poisoned"))?
+            .refresh(sample);
+        if !discarded.is_empty() {
+            retirement.release("tape-capacity", discarded.len(), discarded, || sample);
+        }
+        Ok(())
+    }
+
     pub(super) fn prepare<'a>(
         self: &Arc<Self>,
         ctx: &Arc<Context>,
@@ -131,7 +131,7 @@ impl Cache {
         let mut discarded = Vec::new();
         let (prior, last_use) = {
             let mut idle = self
-                .0
+                .idle
                 .lock()
                 .map_err(|_| Error::Invalid("retained tape cache poisoned"))?;
             idle.clock = idle.clock.saturating_add(1);
@@ -154,7 +154,7 @@ impl Cache {
             for template in &discarded {
                 idle.note_expired(template.identity.expired());
             }
-            if selected.is_none() {
+            if selected.is_none() && platform::frame_trace::event_enabled("nvn_ordered_batch") {
                 let reason = idle
                     .active
                     .get(&input.hash)
@@ -190,7 +190,7 @@ impl Cache {
                 let mut template = record::record(ctx, &input, timestamps, engine.clone(), draws)?;
                 template.registry = Arc::downgrade(self);
                 let mut idle = self
-                    .0
+                    .idle
                     .lock()
                     .map_err(|_| Error::Invalid("retained tape cache poisoned"))?;
                 idle.active
@@ -252,7 +252,7 @@ impl Cache {
         work: &mut [u64; WORK],
     ) -> Result<Option<Template>, Error> {
         let mut idle = self
-            .0
+            .idle
             .lock()
             .map_err(|_| Error::Invalid("retained tape cache poisoned"))?;
         let found = idle.take_exact(key, engine);
@@ -298,6 +298,7 @@ impl Cache {
             0
         };
         let recorded = template.facts.recorded(counts, seeds, reused);
+        let reuse_of_retired = reused && template.physically_retired;
         template.physically_retired = false;
         Product {
             command: template.command.buffer(),
@@ -307,6 +308,7 @@ impl Cache {
             lease: Lease {
                 template: Some(template),
                 cache: self.clone(),
+                reused: reuse_of_retired,
                 changes,
             },
         }
@@ -318,6 +320,7 @@ impl Lease {
         if let Some(template) = self.template.as_mut() {
             template.physically_retired = true;
             template.preprocessed = true;
+            template.protected |= self.reused;
         }
     }
 }
@@ -327,91 +330,15 @@ impl Drop for Lease {
         let Some(template) = self.template.take() else {
             return;
         };
-        let mut discarded = Vec::new();
-        if let Ok(mut idle) = self.cache.0.lock() {
-            idle.physical_returns += u64::from(template.physically_retired);
-            let expired = template.identity.expired();
-            if expired != 0 {
-                idle.note_expired(expired);
-                return;
-            }
-            if template.total_bytes() > IDLE_BYTES {
-                idle.unretained += 1;
-                return;
-            }
-            idle.returned += 1;
-            idle.add_charge(&template);
-            let recency = template.recency();
-            idle.recency.insert(recency);
-            if let Some(exact) = &template.exact {
-                idle.exact.insert(exact.key.clone(), recency);
-            }
-            idle.rows.entry(template.hash).or_default().push(template);
-            while idle.bytes > IDLE_BYTES {
-                let (_, hash, command) = idle.recency.pop_first().unwrap();
-                let rows = idle.rows.get_mut(&hash).unwrap();
-                let index = rows
-                    .iter()
-                    .position(|row| row.command.buffer().as_raw() == command)
-                    .unwrap();
-                let old = rows.swap_remove(index);
-                if rows.is_empty() {
-                    idle.rows.remove(&hash);
-                }
-                idle.remove(&old);
-                idle.evicted += 1;
-                discarded.push(old);
-            }
-        }
-        // No native destruction under the short ownership-transfer lock.
+        // Rejected or evicted products can release driver command pools. Drop
+        // them only after giving back the tape directory.
+        let discarded = self
+            .cache
+            .idle
+            .lock()
+            .ok()
+            .map(|mut idle| idle.give(template));
         drop(discarded);
-    }
-}
-
-impl Idle {
-    fn report(&mut self, work: &mut [u64; WORK]) {
-        work[26] = std::mem::take(&mut self.evicted);
-        work[27] = std::mem::take(&mut self.returned);
-        work[28] = std::mem::take(&mut self.unretained);
-        work[29] = self.bytes;
-        work[30] = self.largest;
-        work[31] = self.live;
-        work[32] = std::mem::take(&mut self.expired);
-        work[33] = std::mem::take(&mut self.physical_returns);
-        work[34..39].copy_from_slice(&std::mem::take(&mut self.expired_classes));
-        work[39] = self.fixed_bytes;
-    }
-
-    fn add_charge(&mut self, template: &Template) {
-        self.bytes += template.private_bytes();
-        for &(owner, bytes) in &template.identity.charges {
-            let charge = self.shared.entry(owner).or_insert((0, bytes));
-            if charge.0 == 0 {
-                self.bytes += bytes;
-                self.fixed_bytes += bytes;
-            }
-            charge.0 += 1;
-        }
-    }
-
-    fn remove_charge(&mut self, template: &Template) {
-        self.bytes -= template.private_bytes();
-        for &(owner, _) in &template.identity.charges {
-            let charge = self.shared.get_mut(&owner).unwrap();
-            charge.0 -= 1;
-            if charge.0 == 0 {
-                self.bytes -= charge.1;
-                self.fixed_bytes -= charge.1;
-                self.shared.remove(&owner);
-            }
-        }
-    }
-
-    fn note_expired(&mut self, classes: u8) {
-        self.expired += 1;
-        for (bit, count) in self.expired_classes.iter_mut().enumerate() {
-            *count += u64::from(classes & (1 << bit) != 0);
-        }
     }
 }
 
@@ -429,16 +356,12 @@ impl Template {
     fn private_bytes(&self) -> u64 {
         self.bytes + self.exact.as_ref().map_or(0, exact::Invocation::bytes)
     }
-
-    fn recency(&self) -> (u64, u64, u64) {
-        (self.last_use, self.hash, self.command.buffer().as_raw())
-    }
 }
 
 impl Drop for Template {
     fn drop(&mut self) {
         if let Some(cache) = self.registry.upgrade()
-            && let Ok(mut idle) = cache.0.lock()
+            && let Ok(mut idle) = cache.idle.lock()
         {
             if let Some(rows) = idle.active.get_mut(&self.hash) {
                 rows.retain(|row| row.as_ptr() != Arc::as_ptr(&self.identity));

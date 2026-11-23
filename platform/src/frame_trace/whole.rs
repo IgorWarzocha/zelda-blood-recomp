@@ -269,6 +269,7 @@ pub(super) fn event(kind: &str) -> bool {
             | "nvn_upload_arena"
             | "nvn_data_publication"
             | "nvn_ordered_retention"
+            | "nvn_tape_retention"
             | "nvn_projected_launch"
             | "nvn_map_memory"
             | "nvn_readback_arena"

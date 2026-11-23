@@ -425,16 +425,23 @@ pub(super) fn record(
             .collect(),
     };
     tables.extend(outputs.tables);
+    let identity = Arc::new(Identity::capture(input)?);
+    // The driver does not expose its recorded command buffer allocation.
+    // Keep that part an estimate, separate from charged buffer leases.
     let bytes = 16384 * (1 + u64::from(command.preprocess().is_some()))
-        + predicate.size
+        + std::mem::size_of::<Template>() as u64
+        + identity.private_bytes()
+        + predicate.leased_bytes()
         + draws.actions.retained_bytes()
+        + (tables.capacity() * std::mem::size_of::<Table>()) as u64
         + tables.iter().map(Table::bytes).sum::<u64>()
+        + timestamps.retained_bytes()
         + facts.samples.slots.len() as u64 * 64;
     Ok(Template {
         command,
         preprocessed: false,
         physically_retired: false,
-        identity: Arc::new(Identity::capture(input)?),
+        identity,
         registry: Default::default(),
         facts,
         exact: None,
@@ -446,6 +453,7 @@ pub(super) fn record(
         hash: input.hash,
         bytes,
         last_use: 0,
+        protected: false,
     })
 }
 
