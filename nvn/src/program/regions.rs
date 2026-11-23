@@ -254,10 +254,13 @@ impl<'a> Region<'a> {
         self.launches.len()
     }
 
-    pub fn before_outputs(&self, outputs: &super::outputs::Pending) -> bool {
+    pub fn before_outputs(
+        &self,
+        outputs: &super::outputs::Pending,
+    ) -> Option<super::outputs::Cause> {
         self.launches
             .iter()
-            .any(|launch| outputs.before_launch(launch))
+            .find_map(|launch| outputs.before_launch(launch, self.gate))
     }
 
     /// Admit every current operand once in the fresh predecessor command.

@@ -23,30 +23,31 @@ impl Step {
         self.queries.len() + usize::from(self.report.is_some())
     }
 
-    pub fn encode(
-        &self,
-        words: &mut Vec<u64>,
-        pointers: &mut Vec<u64>,
-        copies: &mut Vec<Copy>,
-        uses: &mut Uses,
-    ) {
-        let counter = self.counter.as_ref().map_or(0, |owner| {
-            let span = owner.words();
+    pub fn track(&self, uses: &mut Uses) {
+        if let Some(owner) = &self.counter {
             uses.add(
-                span,
+                owner.words(),
                 Scope::new(
                     P::COMPUTE_SHADER,
                     A::SHADER_STORAGE_READ | A::SHADER_STORAGE_WRITE,
                     true,
                 ),
             );
-            span.buffer.address + span.offset
-        });
-        let (dst, epoch, tick) = self.report.as_ref().map_or((0, 0, 0), |(read, dst)| {
+        }
+        if let Some((_, dst)) = &self.report {
             uses.add(
                 dst,
                 Scope::new(P::COMPUTE_SHADER, A::SHADER_STORAGE_WRITE, true),
             );
+        }
+    }
+
+    pub fn encode(&self, words: &mut Vec<u64>, pointers: &mut Vec<u64>, copies: &mut Vec<Copy>) {
+        let counter = self.counter.as_ref().map_or(0, |owner| {
+            let span = owner.words();
+            span.buffer.address + span.offset
+        });
+        let (dst, epoch, tick) = self.report.as_ref().map_or((0, 0, 0), |(read, dst)| {
             copies.push(Copy {
                 pool: read.pool,
                 slot: read.slot,

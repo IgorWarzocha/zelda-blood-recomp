@@ -146,6 +146,10 @@ impl Query {
     }
 
     pub(crate) fn reset(&self, cmd: vk::CommandBuffer) {
+        self.reset_run(cmd, 1);
+    }
+
+    pub(super) fn reset_run(&self, cmd: vk::CommandBuffer, count: u32) {
         let (pool, index) = self.location();
         unsafe {
             self.0
@@ -153,7 +157,7 @@ impl Query {
                 .page
                 .device
                 .device()
-                .cmd_reset_query_pool(cmd, pool, index, 1)
+                .cmd_reset_query_pool(cmd, pool, index, count)
         };
     }
 

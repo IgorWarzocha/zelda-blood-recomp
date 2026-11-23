@@ -16,7 +16,7 @@ impl LinkedBatch<'_> {
             let mut rendering = [0u64; 9];
             let mut draw_commands_removed = [0u64; 6];
             let mut cuts = [0u64; 7];
-            let mut query = [0u64; 5];
+            let mut query = [0u64; super::super::outputs::WORK];
             let mut reports = [0u64; 7];
             let mut dependencies = [0u64; 12];
             let mut copies = [0u64; 5];
@@ -89,6 +89,25 @@ impl LinkedBatch<'_> {
                         query[at] += value;
                     }
                 }
+            }
+            if query[5..].iter().any(|&count| count != 0) {
+                platform::frame_trace::event(
+                    "nvn_query_output_cut",
+                    format_args!(
+                        "batch={} compare={} gate={} draw={} dispatch={} transfer={} alias_or_opaque={} observation={} barrier={} finish={} compare_fused={}",
+                        receipt.value(),
+                        query[5],
+                        query[6],
+                        query[7],
+                        query[8],
+                        query[9],
+                        query[10],
+                        query[11],
+                        query[12],
+                        query[13],
+                        query[14],
+                    ),
+                );
             }
             let [pipeline, viewport, scissor, vertex_input, vertex, index] = draw_commands_removed;
             platform::frame_trace::event(

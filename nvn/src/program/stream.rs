@@ -41,7 +41,7 @@ pub(super) struct Recorded {
     pub rendering_work: [u64; 9],
     pub rendering_cuts: [u64; 7],
     pub draw_commands_removed: [u64; 6],
-    pub query_work: [u64; 5],
+    pub query_work: outputs::Work,
     pub report_work: [u64; 7],
     pub reports: Vec<outputs::ReportBatch>,
     pub dependency_work: [u64; 12],
@@ -210,13 +210,15 @@ fn record_prepared<'a>(
                 let op = entry.op;
                 let timestamps = timestamps.for_source(entry.source);
                 if let Some(region) = regions.selected.get(&entry_index) {
-                    if region.before_outputs(&outputs) {
+                    if let Some(cause) = region.before_outputs(&outputs) {
                         outputs.flush(
                             ctx,
                             cmd,
                             &mut seen,
                             &mut rendering,
                             &mut summary.buffer_work,
+                            cause,
+                            None,
                         )?;
                     }
                     dependencies.before(op, ctx, cmd, &mut rendering);
@@ -252,6 +254,8 @@ fn record_prepared<'a>(
                             &mut seen,
                             &mut rendering,
                             &mut summary.buffer_work,
+                            outputs::Cause::Barrier,
+                            None,
                         )?;
                     }
                     if let Some(marks) = marks {
@@ -266,14 +270,27 @@ fn record_prepared<'a>(
                     }
                     outputs.queue(cmd, op, timestamps, &mut samples)?;
                 } else {
-                    if outputs.before(op) {
-                        outputs.flush(
+                    if let Some(cause) = outputs.before(op, entry.gate) {
+                        // The row reads the exact original operands after the
+                        // report shader's intra-dispatch buffer dependency.
+                        // Scoped guest order and diagnostic endpoints still
+                        // require the original separate compare position.
+                        let compare = (matches!(cause, outputs::Cause::Compare)
+                            && marks.is_none()
+                            && !dependencies.has_order())
+                        .then_some(op);
+                        if outputs.flush(
                             ctx,
                             cmd,
                             &mut seen,
                             &mut rendering,
                             &mut summary.buffer_work,
-                        )?;
+                            cause,
+                            compare,
+                        )? {
+                            dependencies.record(op);
+                            continue;
+                        }
                     }
                     if let Some(marks) = marks {
                         marks.after_outputs(ctx, cmd, mark_index);
@@ -322,6 +339,8 @@ fn record_prepared<'a>(
                 &mut seen,
                 &mut rendering,
                 &mut summary.buffer_work,
+                outputs::Cause::Finish,
+                None,
             )?;
             dependencies.finish(ctx, cmd, &mut rendering);
             rendering.end(ctx, cmd, Cut::Finish);

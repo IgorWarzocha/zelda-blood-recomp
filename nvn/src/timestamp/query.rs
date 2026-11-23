@@ -36,7 +36,12 @@ impl Batch {
         &self.0.engine
     }
 
-    pub fn begin(&self, cmd: vk::CommandBuffer) {
+    pub fn slots(&self) -> (vk::QueryPool, u32, u32) {
+        let owner = &self.0;
+        (owner.lease.page.pool, owner.lease.first, owner.count)
+    }
+
+    pub fn reset_run(&self, cmd: vk::CommandBuffer, count: u32) {
         // Reset defines dependencies on this query incarnation, not a global wait.
         let owner = &self.0;
         unsafe {
@@ -44,7 +49,7 @@ impl Batch {
                 cmd,
                 owner.lease.page.pool,
                 owner.lease.first,
-                owner.count,
+                count,
             )
         }
     }

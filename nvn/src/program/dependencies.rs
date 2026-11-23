@@ -44,6 +44,10 @@ fn destinations(bits: u32) -> P {
 }
 
 impl Pending {
+    pub fn has_order(&self) -> bool {
+        self.order != 0
+    }
+
     pub fn queue(
         &mut self,
         barrier: Barrier,

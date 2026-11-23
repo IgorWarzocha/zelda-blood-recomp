@@ -9,13 +9,6 @@ pub(in crate::program) struct Copy {
     pub raw: Span,
 }
 
-struct Run {
-    pool: vk::QueryPool,
-    first: u32,
-    count: u32,
-    raw: Span,
-}
-
 pub(in crate::program) fn record(
     ctx: &Context,
     cmd: vk::CommandBuffer,
@@ -30,28 +23,23 @@ pub(in crate::program) fn record(
             && a.raw.offset == b.raw.offset
     });
     let values = copies.len() as u64;
-    let mut runs: Vec<Run> = Vec::new();
-    for copy in copies {
-        if let Some(run) = runs.last_mut()
-            && run.pool == copy.pool
-            && run.first + run.count == copy.slot
+    // Compact the admitted rows in place. A retained run starts at its
+    // first issued slot, and the result span records its full extent.
+    copies.dedup_by(|copy, run| {
+        if run.pool == copy.pool
+            && u64::from(run.slot) + run.raw.len / 8 == u64::from(copy.slot)
             && run.raw.buffer.handle == copy.raw.buffer.handle
             && run.raw.offset + run.raw.len == copy.raw.offset
         {
-            run.count += 1;
-            run.raw.len += 8;
+            run.raw.len += copy.raw.len;
+            true
         } else {
-            runs.push(Run {
-                pool: copy.pool,
-                first: copy.slot,
-                count: 1,
-                raw: copy.raw,
-            });
+            false
         }
-    }
+    });
     // A retained physical encoding may execute again. Its original result
     // storage cannot be overwritten until every earlier shader reader finishes.
-    let before = runs
+    let mut barriers = copies
         .iter()
         .map(|run| {
             barrier(
@@ -63,14 +51,14 @@ pub(in crate::program) fn record(
             )
         })
         .collect::<Vec<_>>();
-    super::synchronize_buffers(ctx, cmd, &before, buffer_work);
-    for run in &runs {
+    super::synchronize_buffers(ctx, cmd, &barriers, buffer_work);
+    for run in &copies {
         unsafe {
             ctx.vk.cmd_copy_query_pool_results(
                 cmd,
                 run.pool,
-                run.first,
-                run.count,
+                run.slot,
+                (run.raw.len / 8) as u32,
                 run.raw.buffer.handle,
                 run.raw.offset,
                 8,
@@ -78,20 +66,12 @@ pub(in crate::program) fn record(
             );
         }
     }
-    let after = runs
-        .iter()
-        .map(|run| {
-            barrier(
-                &run.raw,
-                P::COPY,
-                A::TRANSFER_WRITE,
-                P::COMPUTE_SHADER,
-                A::SHADER_STORAGE_READ,
-            )
-        })
-        .collect::<Vec<_>>();
-    super::synchronize_buffers(ctx, cmd, &after, buffer_work);
-    (runs.len() as u64, values)
+    for barrier in &mut barriers {
+        std::mem::swap(&mut barrier.src_stage_mask, &mut barrier.dst_stage_mask);
+        std::mem::swap(&mut barrier.src_access_mask, &mut barrier.dst_access_mask);
+    }
+    super::synchronize_buffers(ctx, cmd, &barriers, buffer_work);
+    (copies.len() as u64, values)
 }
 
 fn barrier(

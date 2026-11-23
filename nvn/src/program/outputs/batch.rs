@@ -116,21 +116,44 @@ impl<'a> Recorder<'a> {
     }
 
     pub fn flush(&mut self) -> Result<(), Error> {
-        if self.steps.is_empty() {
-            return Ok(());
+        self.finish(None)?;
+        Ok(())
+    }
+
+    pub fn finish(&mut self, compare: Option<&Op>) -> Result<bool, Error> {
+        let compared = if let Some(op @ Op::Compare(comparison)) = compare {
+            let span = comparison.result();
+            comparison
+                .tape_words(span.buffer.address + span.offset)
+                .map(|words| (op, words))
+        } else {
+            None
+        };
+        if compared.is_some() && self.steps.len() == MAX_STEPS {
+            self.flush()?;
+            return Ok(false);
+        }
+        if self.steps.is_empty() && compared.is_none() {
+            return Ok(false);
         }
         let steps = std::mem::take(&mut self.steps);
-        self.query_values = 0;
-        let mut words = Vec::with_capacity(steps.len() * 8);
-        let mut pointers = Vec::new();
-        let mut copies = Vec::new();
+        let values = std::mem::take(&mut self.query_values);
+        let count = steps.len() + usize::from(compared.is_some());
+        let mut words = Vec::with_capacity(count * 8 + values);
+        let mut pointers = Vec::with_capacity(values);
+        let mut copies = Vec::with_capacity(values);
         let mut uses = Uses::default();
         for step in &steps {
-            step.encode(&mut words, &mut pointers, &mut copies, &mut uses);
+            step.track(&mut uses);
+            step.encode(&mut words, &mut pointers, &mut copies);
         }
-        let pointer_base = words.len() as u64;
+        let pointer_base = count as u64 * 8;
         for row in words.chunks_exact_mut(8) {
             row[5] += pointer_base;
+        }
+        if let Some((op, row)) = compared {
+            super::buffers::visit(op, |span, scope| uses.add(span, scope));
+            words.extend(row);
         }
         words.extend(pointers);
         let bytes = words
@@ -143,18 +166,17 @@ impl<'a> Recorder<'a> {
         synchronize_buffers(self.ctx, self.cmd, &dependencies, self.buffer_work);
         let (copy_calls, query_values) =
             copies::record(self.ctx, self.cmd, copies, self.buffer_work);
-        self.engine
-            .report_commands(self.cmd, &table, steps.len() as u32);
+        self.engine.report_commands(self.cmd, &table, count as u32);
         self.seen.record(&uses);
         self.work[0] += 1;
         self.work[1] += copy_calls;
         self.work[2] += query_values;
         self.work[3] += bytes.len() as u64;
-        self.work[4] = self.work[4].max(steps.len() as u64);
+        self.work[4] = self.work[4].max(count as u64);
         self.completed.push(ReportBatch {
             _table: table,
             _steps: steps,
         });
-        Ok(())
+        Ok(compared.is_some())
     }
 }

@@ -19,6 +19,7 @@ pub(super) enum Kind {
     Draw {
         gate: Option<u32>,
         copy_gate: bool,
+        gate_flush: bool,
         flush: bool,
         images: Vec<[u64; 4]>,
     },
@@ -27,7 +28,10 @@ pub(super) enum Kind {
         writes: bool,
         flush: bool,
     },
-    Compare(u32),
+    Compare {
+        gate: u32,
+        flush: bool,
+    },
     Timestamp((u32, bool)),
     Report((u32, bool)),
     Boundary(bool),
@@ -167,7 +171,7 @@ impl<'a> Input<'a> {
         };
         let mut gates = HashMap::new();
         let mut produced = HashSet::new();
-        let mut pending = Vec::<&crate::allocation::Span>::new();
+        let mut pending = super::super::outputs::Writes::default();
         let shaders = shaders(&ctx.caps);
         let writers = shaders | P::ALL_TRANSFER;
         let readers = writers | P::VERTEX_ATTRIBUTE_INPUT | P::INDEX_INPUT | P::DRAW_INDIRECT;
@@ -193,17 +197,6 @@ impl<'a> Input<'a> {
                 out.entry[2] |= scope.stages.as_raw();
                 out.entry[3] |= scope.access.as_raw();
             });
-            let overlaps = |op: &Op| {
-                let mut overlap = false;
-                buffers::visit(op, |span, _| {
-                    overlap |= pending.iter().any(|old| {
-                        old.buffer.handle == span.buffer.handle
-                            && old.offset < span.offset + span.len
-                            && span.offset < old.offset + old.len
-                    })
-                });
-                overlap
-            };
             let kind = match entry.op {
                 Op::Launch(launch) if launch.draw().is_none() => {
                     if entry.gate.is_some() || launch.needs_materials() {
@@ -216,7 +209,7 @@ impl<'a> Input<'a> {
                         scope[1] |= use_.scope.access.as_raw();
                         writes |= use_.scope.write;
                     }
-                    let flush = overlaps(entry.op);
+                    let flush = pending.touches(entry.op);
                     if flush {
                         pending.clear();
                     }
@@ -242,10 +235,7 @@ impl<'a> Input<'a> {
                     {
                         return Ok(Err(Decline::Storage));
                     }
-                    let flush = overlaps(entry.op);
-                    if flush {
-                        pending.clear();
-                    }
+                    let flush = pending.touches(entry.op);
                     let (gate, copy_gate) = if let Some(gate) = entry.gate {
                         let key = gate as *const _ as usize;
                         let next = gates.len() as u32;
@@ -258,7 +248,9 @@ impl<'a> Input<'a> {
                     } else {
                         (None, false)
                     };
-                    if copy_gate {
+                    let gate_flush =
+                        copy_gate && pending.overlaps(&entry.gate.unwrap().read().span);
+                    if flush || gate_flush {
                         pending.clear();
                     }
                     let mut images = Vec::new();
@@ -291,7 +283,8 @@ impl<'a> Input<'a> {
                     Kind::Draw {
                         gate,
                         copy_gate,
-                        flush: flush || copy_gate,
+                        gate_flush,
+                        flush,
                         images,
                     }
                 }
@@ -299,24 +292,26 @@ impl<'a> Input<'a> {
                     if comparison.tape_words(0).is_none() {
                         return Ok(Err(Decline::Diagnostic));
                     }
-                    pending.clear();
+                    let flush = pending.touches(entry.op);
+                    if flush {
+                        pending.clear();
+                    }
                     let key = comparison.gate_identity();
                     let next = gates.len() as u32;
                     let index = *gates.entry(key).or_insert(next);
                     produced.insert(key);
-                    Kind::Compare(index)
+                    Kind::Compare { gate: index, flush }
                 }
                 Op::Timestamp(report) => {
-                    pending.push(&report.dst);
+                    pending.record(entry.op);
                     Kind::Timestamp(report.position())
                 }
-                Op::SampleReport(owner, report) => {
-                    pending.push(&report.dst);
-                    pending.push(owner.words());
+                Op::SampleReport(_, report) => {
+                    pending.record(entry.op);
                     Kind::Report(report.position())
                 }
-                Op::SampleBoundary(owner, boundary) => {
-                    pending.push(owner.words());
+                Op::SampleBoundary(_, boundary) => {
+                    pending.record(entry.op);
                     Kind::Boundary(matches!(boundary, Boundary::Reset))
                 }
                 Op::Barrier(barrier) => {
@@ -339,7 +334,7 @@ impl<'a> Input<'a> {
                     }
                 }
                 Op::Copy { src, dst, origin } => {
-                    let flush = overlaps(entry.op);
+                    let flush = pending.touches(entry.op);
                     if flush {
                         pending.clear();
                     }
@@ -356,7 +351,7 @@ impl<'a> Input<'a> {
                     }
                 }
                 Op::Fill { dst, word } => {
-                    let flush = overlaps(entry.op);
+                    let flush = pending.touches(entry.op);
                     if flush {
                         pending.clear();
                     }

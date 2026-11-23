@@ -5,8 +5,11 @@
 //! cuts, so no unresolved guest output escapes a recording.
 mod batch;
 pub(super) mod copies;
+mod cut;
 pub(super) mod step;
 pub(super) use batch::ReportBatch;
+pub(super) use cut::flush as count_flush;
+pub(super) use cut::{Cause, FUSED_COMPARE, WORK, Work, Writes};
 
 use super::{
     buffers,
@@ -17,12 +20,12 @@ use crate::{
     Error,
     commands::Op,
     context::Context,
-    hazards::{Hazards, Ranges},
+    hazards::Hazards,
     samples::{Boundary, Recording, Reduction},
     timestamp::Batch,
 };
 use ash::vk;
-use std::{collections::HashMap, sync::Arc};
+use std::sync::Arc;
 
 struct Item<'a, 'b> {
     op: &'a Op,
@@ -33,9 +36,9 @@ struct Item<'a, 'b> {
 #[derive(Default)]
 pub(super) struct Pending<'a, 'b> {
     items: Vec<Item<'a, 'b>>,
-    writes: HashMap<vk::Buffer, Ranges>,
+    writes: Writes,
     // Sample reports, timestamps, resets, physical flushes, peak pending items.
-    pub work: [u64; 5],
+    pub work: Work,
     // Dispatches, WAIT copies, query values, table bytes, peak steps, cap/large splits.
     pub report_work: [u64; 7],
     pub reports: Vec<ReportBatch>,
@@ -71,14 +74,10 @@ impl<'a, 'b> Pending<'a, 'b> {
             }
             _ => return Ok(false),
         };
-        buffers::visit(op, |span, scope| {
-            if scope.write {
-                self.writes
-                    .entry(span.buffer.handle)
-                    .or_default()
-                    .insert(span.offset, span.offset + span.len);
-            }
-        });
+        if matches!(op, Op::SampleBoundary(_, Boundary::Report)) && reduction.is_none() {
+            return Ok(true);
+        }
+        self.writes.record(op);
         self.items.push(Item {
             op,
             timestamp,
@@ -88,43 +87,39 @@ impl<'a, 'b> Pending<'a, 'b> {
         Ok(true)
     }
 
-    pub fn before(&self, op: &Op) -> bool {
+    pub fn before(&self, op: &Op, gate: Option<&crate::predicate::Gate>) -> Option<Cause> {
         if self.items.is_empty() {
-            return false;
+            return None;
         }
-        if let Op::Launch(launch) = op
-            && launch.draw().is_some()
-        {
-            return self.before_launch(launch);
+        match op {
+            Op::Launch(launch) if launch.draw().is_some() => self.before_launch(launch, gate),
+            Op::Launch(_) => self.writes.touches(op).then_some(Cause::Dispatch),
+            Op::Compare(_) => self.writes.touches(op).then_some(Cause::Compare),
+            Op::Copy { .. } | Op::Fill { .. } => self.writes.touches(op).then_some(Cause::Transfer),
+            Op::Barrier(barrier) => barrier.global_scope().then_some(Cause::Barrier),
+            Op::HostRaw(_) | Op::HostRead(_) | Op::EventSignal(_) => Some(Cause::Observation),
+            // Image alias bridges, standalone sample reductions, and opaque
+            // helpers can access state beyond the exact buffer-use inventory.
+            _ => Some(Cause::AliasOrOpaque),
         }
-        if matches!(op, Op::Copy { .. } | Op::Fill { .. }) {
-            let mut overlap = false;
-            buffers::visit(op, |span, _| {
-                overlap |= self
-                    .writes
-                    .get(&span.buffer.handle)
-                    .is_some_and(|ranges| ranges.overlaps(span.offset, span.offset + span.len));
-            });
-            return overlap;
-        }
-        if let Op::Barrier(barrier) = op {
-            return barrier.global_scope();
-        }
-        // Includes alias representation transfers: if a deferred raw output
-        // is consumed through an image, its original ordered alias bridge
-        // must complete here before that image is read or partially written.
-        true
     }
 
-    pub fn before_launch(&self, launch: &crate::execute::Launch) -> bool {
-        !self.items.is_empty()
-            && launch.buffer_uses().iter().any(|u| {
-                self.writes
-                    .get(&u.span.buffer.handle)
-                    .is_some_and(|ranges| {
-                        ranges.overlaps(u.span.offset, u.span.offset + u.span.len)
-                    })
-            })
+    pub fn before_launch(
+        &self,
+        launch: &crate::execute::Launch,
+        gate: Option<&crate::predicate::Gate>,
+    ) -> Option<Cause> {
+        if self.items.is_empty() {
+            return None;
+        }
+        if gate.is_some_and(|gate| self.writes.overlaps(&gate.read().span)) {
+            return Some(Cause::Gate);
+        }
+        launch
+            .buffer_uses()
+            .iter()
+            .any(|u| self.writes.overlaps(&u.span))
+            .then_some(Cause::Draw)
     }
 
     pub fn flush(
@@ -134,16 +129,19 @@ impl<'a, 'b> Pending<'a, 'b> {
         seen: &mut Hazards,
         rendering: &mut Rendering<'_>,
         buffer_work: &mut [u64; 4],
-    ) -> Result<(), Error> {
+        cause: Cause,
+        compare: Option<&Op>,
+    ) -> Result<bool, Error> {
         if self.items.is_empty() {
-            return Ok(());
+            return Ok(false);
         }
+        cut::flush(&mut self.work, cause, rendering.active());
         rendering.end(ctx, cmd, Cut::QueryOutput);
-        self.work[3] += 1;
         let engine = self
             .items
             .iter()
             .find_map(|item| item.timestamp.map(|batch| batch.engine().clone()));
+        let mut compared = false;
         if let Some(engine) = engine {
             let mut recorder = batch::Recorder::new(
                 ctx,
@@ -157,7 +155,7 @@ impl<'a, 'b> Pending<'a, 'b> {
             for item in self.items.drain(..) {
                 recorder.append(item)?;
             }
-            recorder.flush()?;
+            compared = recorder.finish(compare)?;
         } else {
             // Counter-only streams do not require a calibrated timestamp engine.
             // The normal report path above always has its original engine.
@@ -179,6 +177,7 @@ impl<'a, 'b> Pending<'a, 'b> {
             }
         }
         self.writes.clear();
-        Ok(())
+        self.work[FUSED_COMPARE] += u64::from(compared);
+        Ok(compared)
     }
 }

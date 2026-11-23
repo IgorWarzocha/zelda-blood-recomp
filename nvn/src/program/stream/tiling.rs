@@ -19,13 +19,13 @@ pub(super) fn select<'a>(
     let Op::TileTransfer(second) = next else {
         return None;
     };
-    if outputs.before(next) {
+    if outputs.before(next, None).is_some() {
         return None;
     }
     let mut run = DetileRun::start(first, second)?;
     remaining.next();
     while let Some(&next @ Op::TileTransfer(transfer)) = remaining.peek() {
-        if outputs.before(next) || !run.push(transfer) {
+        if outputs.before(next, None).is_some() || !run.push(transfer) {
             break;
         }
         remaining.next();

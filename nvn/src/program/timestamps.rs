@@ -38,8 +38,20 @@ impl Batches {
     }
 
     pub fn begin(&self, cmd: vk::CommandBuffer) {
-        for (_, batch) in self.0.iter() {
-            batch.begin(cmd);
+        // Reset contiguous leased spans only; no rounded-up slot or
+        // source-local timestamp index changes ownership.
+        let mut batches = self.0.iter().map(|(_, batch)| batch).peekable();
+        while let Some(batch) = batches.next() {
+            let (pool, first, mut count) = batch.slots();
+            while let Some(next) = batches.peek() {
+                let (next_pool, next_first, next_count) = next.slots();
+                if (next_pool, next_first) != (pool, first + count) {
+                    break;
+                }
+                count += next_count;
+                batches.next();
+            }
+            batch.reset_run(cmd, count);
         }
     }
 }

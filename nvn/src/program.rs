@@ -249,7 +249,7 @@ pub(crate) struct Encoding {
     pub(crate) rendering_work: [u64; 9],
     pub(crate) rendering_cuts: [u64; 7],
     draw_commands_removed: [u64; 6],
-    pub(crate) query_work: [u64; 5],
+    pub(crate) query_work: outputs::Work,
     pub(crate) report_work: [u64; 7],
     _reports: Vec<outputs::ReportBatch>,
     pub(crate) dependency_work: [u64; 12],

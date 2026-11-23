@@ -5,9 +5,8 @@ use crate::{
     Error,
     commands::Op,
     context::Context,
-    hazards::Uses,
     program::{
-        outputs::{copies, step::Step},
+        outputs::{Cause, FUSED_COMPARE, Work, copies, count_flush, step::Step},
         rendering::{Cut, Rendering},
     },
     samples::{Boundary, Recording},
@@ -24,7 +23,7 @@ pub(super) struct Pending {
     buffer_stages: P,
     steps: Vec<(usize, Step)>,
     pending_items: usize,
-    pub work: [u64; 5],
+    pub work: Work,
     pub report_work: [u64; 7],
     pub tables: Vec<Table>,
 }
@@ -35,7 +34,7 @@ impl Pending {
             buffer_stages,
             steps: Vec::new(),
             pending_items: 0,
-            work: [0; 5],
+            work: [0; super::super::outputs::WORK],
             report_work: [0; 7],
             tables: Vec::new(),
         }
@@ -82,9 +81,12 @@ impl Pending {
             }
             _ => return Err(Error::Invalid("non-output in native tape report queue")),
         };
+        let count = reduction.as_ref().map_or(0, |r| r.queries().len());
+        if !reset && report.is_none() && count == 0 {
+            return Ok(());
+        }
         self.pending_items += 1;
         self.work[4] = self.work[4].max(self.pending_items as u64);
-        let count = reduction.as_ref().map_or(0, |r| r.queries().len());
         let stamp = usize::from(report.is_some());
         let mut first = 0;
         while count - first + stamp > MAX_QUERY_VALUES {
@@ -125,27 +127,35 @@ impl Pending {
         cmd: vk::CommandBuffer,
         rendering: &mut Rendering<'_>,
         buffer_work: &mut [u64; 4],
-    ) -> Result<(), Error> {
+        cause: Cause,
+        compare: Option<Compare>,
+    ) -> Result<bool, Error> {
         if self.pending_items == 0 {
-            return Ok(());
+            return Ok(false);
         }
+        count_flush(&mut self.work, cause, rendering.active());
         rendering.end(ctx, cmd, Cut::QueryOutput);
         self.pending_items = 0;
-        self.work[3] += 1;
         let mut chunk = Vec::new();
         let mut values = 0;
         for item in std::mem::take(&mut self.steps) {
             let required = item.1.query_values();
             if chunk.len() == MAX_STEPS || values + required > MAX_QUERY_VALUES {
                 self.report_work[5] += 1;
-                self.record(ctx, cmd, &chunk, buffer_work)?;
+                self.record(ctx, cmd, &chunk, None, buffer_work)?;
                 chunk.clear();
                 values = 0;
             }
             values += required;
             chunk.push(item);
         }
-        self.record(ctx, cmd, &chunk, buffer_work)
+        if compare.is_some() && chunk.len() == MAX_STEPS {
+            self.record(ctx, cmd, &chunk, None, buffer_work)?;
+            return Ok(false);
+        }
+        self.record(ctx, cmd, &chunk, compare, buffer_work)?;
+        self.work[FUSED_COMPARE] += u64::from(compare.is_some());
+        Ok(compare.is_some())
     }
 
     fn record(
@@ -153,6 +163,7 @@ impl Pending {
         ctx: &Arc<Context>,
         cmd: vk::CommandBuffer,
         steps: &[(usize, Step)],
+        compare: Option<Compare>,
         buffer_work: &mut [u64; 4],
     ) -> Result<(), Error> {
         if steps.is_empty() {
@@ -162,7 +173,6 @@ impl Pending {
         let mut pointers = Vec::new();
         let mut copies = Vec::new();
         let mut patches = Vec::new();
-        let mut uses = Uses::default();
         for (entry, step) in steps {
             if step.report.is_some() {
                 patches.push(Patch::Report {
@@ -170,14 +180,20 @@ impl Pending {
                     word: words.len() + 2,
                 });
             }
-            step.encode(&mut words, &mut pointers, &mut copies, &mut uses);
+            step.encode(&mut words, &mut pointers, &mut copies);
         }
-        // The current destination ranges qualify this invocation elsewhere.
-        // They must never become fixed barriers or owners of the idle tape.
-        drop(uses);
-        let pointer_base = words.len() as u64;
+        let count = steps.len() + usize::from(compare.is_some());
+        let pointer_base = count as u64 * 8;
         for row in words.chunks_exact_mut(8) {
             row[5] += pointer_base;
+        }
+        if let Some(compare) = compare {
+            patches.push(Patch::Compare {
+                entry: compare.entry,
+                word: words.len(),
+                mirror: compare.mirror,
+            });
+            words.extend(compare.words);
         }
         words.extend(pointers);
         let table = Table::new(ctx, &words, patches)?;
@@ -193,13 +209,20 @@ impl Pending {
         buffer_work[1] += 1;
         let (copy_calls, query_values) = copies::record(ctx, cmd, copies, buffer_work);
         self.engine
-            .report_commands_address(cmd, table.address(), steps.len() as u32);
+            .report_commands_address(cmd, table.address(), count as u32);
         self.report_work[0] += 1;
         self.report_work[1] += copy_calls;
         self.report_work[2] += query_values;
         self.report_work[3] += table.input_bytes();
-        self.report_work[4] = self.report_work[4].max(steps.len() as u64);
+        self.report_work[4] = self.report_work[4].max(count as u64);
         self.tables.push(table);
         Ok(())
     }
+}
+
+#[derive(Clone, Copy)]
+pub(super) struct Compare {
+    pub entry: usize,
+    pub mirror: u64,
+    pub words: [u64; 8],
 }

@@ -1,6 +1,7 @@
 //! A query brackets a guest draw or a compatible draw region. Resets
 //! precede rendering; reductions are semantic report outputs, not draw cuts.
 use super::*;
+use ash::vk::Handle;
 use std::collections::{BTreeMap, HashMap};
 
 #[derive(Default)]
@@ -66,8 +67,26 @@ impl Recording {
     }
 
     pub(crate) fn reset(&self, cmd: vk::CommandBuffer) {
-        for query in &self.effects.slots {
-            query.reset(cmd);
+        // All slots reset before their first begin. Sorting here changes
+        // only native reset commands, never the issue/draw ledger order.
+        let mut slots = self
+            .effects
+            .slots
+            .iter()
+            .map(|q| (q.location(), q))
+            .collect::<Vec<_>>();
+        slots.sort_unstable_by_key(|&((pool, slot), _)| (pool.as_raw(), slot));
+        let mut at = 0;
+        while let Some(&((pool, first), q)) = slots.get(at) {
+            let mut count = 1;
+            while slots
+                .get(at + count as usize)
+                .is_some_and(|&(location, _)| location == (pool, first + count))
+            {
+                count += 1;
+            }
+            q.reset_run(cmd, count);
+            at += count as usize;
         }
     }
 

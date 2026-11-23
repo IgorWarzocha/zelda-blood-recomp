@@ -2,6 +2,7 @@
 use super::super::{
     dependencies,
     images::Images,
+    outputs::Cause,
     rendering::{Cut, Rendering},
     timestamps::Batches,
 };
@@ -11,7 +12,7 @@ use super::{
     data::{self, Patch, Table},
     facts::Facts,
     identity::Identity,
-    outputs::Pending,
+    outputs::{Compare, Pending},
     plan::{Input, Kind},
 };
 use crate::{
@@ -107,7 +108,14 @@ pub(super) fn record(
                     unreachable!()
                 };
                 if *flush {
-                    outputs.flush(ctx, cmd, &mut rendering, &mut buffers)?;
+                    outputs.flush(
+                        ctx,
+                        cmd,
+                        &mut rendering,
+                        &mut buffers,
+                        Cause::Dispatch,
+                        None,
+                    )?;
                 }
                 dependencies.before(op, ctx, cmd, &mut rendering);
                 rendering.end(ctx, cmd, Cut::Command);
@@ -140,12 +148,18 @@ pub(super) fn record(
             Kind::Draw {
                 gate,
                 copy_gate,
+                gate_flush,
                 flush,
                 ..
             } => {
                 let launch = input.launch(draw_index);
-                if *flush || *copy_gate {
-                    outputs.flush(ctx, cmd, &mut rendering, &mut buffers)?;
+                if *flush || *gate_flush {
+                    let cause = if *gate_flush {
+                        Cause::Gate
+                    } else {
+                        Cause::Draw
+                    };
+                    outputs.flush(ctx, cmd, &mut rendering, &mut buffers, cause, None)?;
                     helper_wrote = true;
                 }
                 dependencies.before(op, ctx, cmd, &mut rendering);
@@ -253,17 +267,39 @@ pub(super) fn record(
                     &mut samples,
                 )?;
             }
-            Kind::Compare(gate) => {
-                outputs.flush(ctx, cmd, &mut rendering, &mut buffers)?;
-                dependencies.before(op, ctx, cmd, &mut rendering);
-                rendering.end(ctx, cmd, Cut::Command);
+            Kind::Compare { gate, flush } => {
                 let Op::Compare(comparison) = op else {
                     unreachable!()
                 };
                 let mirror = predicate.address + u64::from(*gate) * 4;
+                let words = comparison.tape_words(mirror).unwrap();
+                let fused = if *flush {
+                    let compare = (!dependencies.has_order()).then_some(Compare {
+                        entry: at,
+                        mirror,
+                        words,
+                    });
+                    outputs.flush(
+                        ctx,
+                        cmd,
+                        &mut rendering,
+                        &mut buffers,
+                        Cause::Compare,
+                        compare,
+                    )?
+                } else {
+                    false
+                };
+                helper_wrote = true;
+                if fused {
+                    dependencies.record(op);
+                    continue;
+                }
+                dependencies.before(op, ctx, cmd, &mut rendering);
+                rendering.end(ctx, cmd, Cut::Command);
                 let table = Table::new(
                     ctx,
-                    &comparison.tape_words(mirror).unwrap(),
+                    &words,
                     vec![Patch::Compare {
                         entry: at,
                         word: 0,
@@ -273,7 +309,6 @@ pub(super) fn record(
                 helper_before(ctx, cmd, buffer_stages);
                 engine.report_commands_address(cmd, table.address(), 1);
                 tables.push(table);
-                helper_wrote = true;
                 dependencies.record(op);
             }
             Kind::Barrier(_) => {
@@ -281,13 +316,20 @@ pub(super) fn record(
                     unreachable!()
                 };
                 if barrier.global_scope() {
-                    outputs.flush(ctx, cmd, &mut rendering, &mut buffers)?;
+                    outputs.flush(ctx, cmd, &mut rendering, &mut buffers, Cause::Barrier, None)?;
                 }
                 dependencies.queue(*barrier, ctx, cmd, &mut seen, &mut rendering);
             }
             Kind::Copy { flush, .. } | Kind::Fill { flush, .. } => {
                 if *flush {
-                    outputs.flush(ctx, cmd, &mut rendering, &mut buffers)?;
+                    outputs.flush(
+                        ctx,
+                        cmd,
+                        &mut rendering,
+                        &mut buffers,
+                        Cause::Transfer,
+                        None,
+                    )?;
                 }
                 dependencies.before(op, ctx, cmd, &mut rendering);
                 rendering.end(ctx, cmd, Cut::Command);
@@ -340,7 +382,7 @@ pub(super) fn record(
             }
         }
     }
-    outputs.flush(ctx, cmd, &mut rendering, &mut buffers)?;
+    outputs.flush(ctx, cmd, &mut rendering, &mut buffers, Cause::Finish, None)?;
     dependencies.finish(ctx, cmd, &mut rendering);
     rendering.end(ctx, cmd, Cut::Finish);
     let releases = writes
