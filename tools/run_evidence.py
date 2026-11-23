@@ -40,7 +40,31 @@ def native_code_identity(library, receipt):
     identity["product"] = dict(receipt=str(receipt), backend=product["backend"],
                                build_id=build_ids[0], manifest=product["manifest"],
                                execution_revision=product["execution_revision"])
+    if capture := product.get("native_capture"):
+        identity["product"]["native_capture"] = capture
     return identity
+
+
+def prepare_slice_capture(native, env, out):
+    """Only a verified diagnostic product gets this run's private output name."""
+    env.pop("ZELDA_SLICE_RECEIPT", None)
+    product = native.get("product", {})
+    if not product.get("native_capture"):
+        return None
+    env["ZELDA_SLICE_RECEIPT"] = str(out / "native-slice.private.bin")
+    return dict(build_id=product["build_id"], sha256=native["sha256"],
+                selector=product["native_capture"])
+
+
+def finish_slice_capture(out, capture, launch_ns, end_ns, input_a3_ns):
+    if capture is None:
+        return
+    path = out / "native-slice.private.bin"
+    capture.update(launch_monotonic_ns=launch_ns, end_monotonic_ns=end_ns,
+                   input_a3_release_monotonic_ns=input_a3_ns,
+                   record_sha256=(hashlib.sha256(path.read_bytes()).hexdigest()
+                                  if path.is_file() and path.stat().st_size == 88 else None))
+    (out / "native-slice-run.private.json").write_text(json.dumps(capture, indent=2) + "\n")
 
 
 def binary_identity(binary, expected, env):

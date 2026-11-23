@@ -15,7 +15,10 @@ import sys
 import time
 
 from run_reports import destination, publish
-from run_evidence import binary_identity, environment, finish, native_code_identity, select_profile, verification
+from run_evidence import (
+    binary_identity, environment, finish, finish_slice_capture, native_code_identity,
+    prepare_slice_capture, select_profile, verification,
+)
 import run_capture
 import run_gamescope
 import run_host_build
@@ -213,6 +216,7 @@ def main():
                           gpu_operation_causal_profile=args.gpu_operation_causal_profile)
     except ValueError as error:
         parser.error(str(error))
+    slice_capture = prepare_slice_capture(native_identity, env, out)
     if args.mode == "load":
         env["ZELDA_GUEST_ORDINARY_RX"] = "1"
     causal_trigger = run_capture.causal_environment(args, env, out)
@@ -316,11 +320,12 @@ def main():
         print("Shader compilation: desktop startup and live cold misses; server preparation is offline only", flush=True)
         gpu_telemetry = GpuTelemetry(out, args.gpu_telemetry_pci, args.gpu_telemetry_after) if args.gpu_telemetry_pci else None
         gpu_dpm = cleanup.enter_context(GpuDpmComparison(gpu_telemetry)) if args.gpu_dpm_compare else None
+        launch_ns = time.monotonic_ns() if slice_capture else None
         proc = subprocess.Popen(scoped, env=env, stdout=stdout,
                                 stderr=subprocess.STDOUT if args.mode == "load" else stderr,
                                 start_new_session=True)
         start = time.monotonic()
-        pid, held = None, False
+        pid, held, input_a3_ns = None, False, None
         presses = 0
         next_press = 0.0
         window_capture = WindowCapture(out, backend if nested_display else None)
@@ -397,6 +402,8 @@ def main():
                     inputs.write(json.dumps(dict(monotonic_ns=edge, host_pid=pid,
                                                  press=presses, buttons="A" if held else "")) + "\n")
                     inputs.flush()
+                    if not held and presses == 3:
+                        input_a3_ns = edge
                     if not held and args.input_pulses is not None and presses >= args.input_pulses:
                         gate.checkpoint("automatic-input-complete", elapsed, monotonic_ns=edge, presses=presses,
                                         meaning="input released; scene awaits inspection, not verified gameplay")
@@ -459,6 +466,8 @@ def main():
                     gate.checkpoint("runner-escalated-stop", time.monotonic() - start,
                                     reason="no exit after 5s of SIGTERM", signal="SIGKILL")
                     proc.wait()
+        if slice_capture:
+            finish_slice_capture(out, slice_capture, launch_ns, time.monotonic_ns(), input_a3_ns)
         code = (run_gamescope.exit_code(out, proc.returncode, interrupted or timed_out or budget_stopped)
                 if nested_display else proc.returncode)
         (out / "exit.txt").write_text(str(code) + "\n")

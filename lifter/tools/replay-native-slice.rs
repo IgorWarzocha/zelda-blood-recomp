@@ -10,7 +10,27 @@ use std::{
 
 type Replay = unsafe extern "C" fn(*const u8, *mut u8);
 
+// Same pointer loads, store and call/frame shape as the lifted leaf,
+// but no guest arithmetic. Used only to show the cost floor, not subtracted.
+std::arch::global_asm!(
+    ".pushsection .text.cg_replay_slice_floor, \"ax\"",
+    ".hidden cg_replay_slice_floor",
+    ".type cg_replay_slice_floor,@function",
+    "cg_replay_slice_floor:",
+    "push rbp",
+    "mov rbp, rsp",
+    "vmovdqu xmm1, [rdi]",
+    "vmovdqu xmm0, [rdi + 16]",
+    "vmovdqu [rsi], xmm0",
+    "mov rsp, rbp",
+    "pop rbp",
+    "ret",
+    ".size cg_replay_slice_floor, .-cg_replay_slice_floor",
+    ".popsection",
+);
+
 unsafe extern "C" {
+    fn cg_replay_slice_floor(input: *const u8, output: *mut u8);
     fn dlopen(path: *const std::ffi::c_char, flags: i32) -> *mut c_void;
     fn dlsym(handle: *mut c_void, name: *const std::ffi::c_char) -> *mut c_void;
     fn dlerror() -> *const std::ffi::c_char;
@@ -89,19 +109,21 @@ fn main() {
         );
     }
     println!("Both complete 128-bit guest writes match capture. No other guest effects admitted.");
-    for f in functions {
+    let calibrations = [
+        ("baseline_round_trip", functions[0]),
+        ("candidate_round_trip", functions[1]),
+        ("call_and_move_floor", cg_replay_slice_floor as Replay),
+    ];
+    for (_, f) in calibrations {
         black_box(measure(f, input, 100_000));
     }
-    println!("pass,product,calls,tsc_ticks_per_call,ns_per_call");
+    println!("pass,scope,calls,tsc_ticks_per_call,ns_per_call");
     for pass in 0..12 {
-        for offset in 0..2 {
-            let j = (pass + offset) % 2;
+        for offset in 0..3 {
+            let (scope, function) = calibrations[(pass + offset) % 3];
             let count = 1_000_000;
-            let (ticks, ns) = measure(functions[j], input, count);
-            println!(
-                "{pass},{},{count},{ticks:.6},{ns:.6}",
-                ["baseline", "candidate"][j]
-            );
+            let (ticks, ns) = measure(function, input, count);
+            println!("{pass},{scope},{count},{ticks:.6},{ns:.6}");
         }
     }
 }

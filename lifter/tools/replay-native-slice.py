@@ -34,12 +34,26 @@ def receipt(args):
     magic, entry, pc, word, *_lanes, timestamp = struct.unpack('<8s10Q', data)
     if magic != b'ZSRSRA\0\x01' or [entry, pc, word] != [int(x, 16) for x in selector[1:]]:
         raise ValueError('raw receipt does not match the original capture selector')
-    # The raw record can move between hosts, but not between game runs.
-    events = [json.loads(line) for line in (args.run / 'checkpoints.jsonl').read_text().splitlines()]
-    if not min(e['monotonic_ns'] for e in events) <= timestamp <= max(
-            e['monotonic_ns'] for e in events):
-        raise ValueError('slice timestamp falls outside the observed real run')
-    return selector, timestamp
+    # The runner chooses the private path and hashes the exclusive 88-byte
+    # write after its child exits. Sparse checkpoints are not process bounds.
+    observed = read(args.run / 'native-slice-run.private.json')
+    begin = observed['launch_monotonic_ns']
+    end = observed['end_monotonic_ns']
+    anchor = observed['input_a3_release_monotonic_ns']
+    if (
+        observed['selector'] != selector or observed['build_id'] != product['linked']['build_id']
+        or observed['sha256'] != product['linked']['sha256']
+        or observed['record_sha256'] != hashlib.sha256(data).hexdigest()
+        or not begin <= timestamp <= end or (anchor is not None and not begin <= anchor <= end)
+    ):
+        raise ValueError('slice receipt does not belong to the observed diagnostic game run')
+    if anchor is not None:
+        edges = [json.loads(line) for line in (args.run / 'input.log').read_text().splitlines()
+                 if line.startswith('{')]
+        releases = [e['monotonic_ns'] for e in edges if e['press'] == 3 and e['buttons'] == '']
+        if releases != [anchor]:
+            raise ValueError('runner anchor does not match the original third A release')
+    return selector, timestamp, anchor, [begin, end]
 
 
 def main():
@@ -51,7 +65,7 @@ def main():
     parser.add_argument('--clang', default='clang')
     args = parser.parse_args()
     os.umask(0o077)
-    selector, taken_ns = receipt(args)
+    selector, taken_ns, input_a3_ns, window_ns = receipt(args)
     module, *site = selector
     os.sched_setaffinity(0, {args.cpu})
     args.out.mkdir(mode=0o700)
@@ -79,7 +93,9 @@ def main():
     cpu = next(part for part in source if part.splitlines()
                and part.splitlines()[0].split()[-1] == str(args.cpu))
     provenance = dict(capture_sha256=digest(args.sample), selector=selector,
-                      capture_monotonic_ns=taken_ns, cpu=args.cpu, cpu_identity=cpu,
+                      capture_monotonic_ns=taken_ns, game_process_window_ns=window_ns,
+                      capture_relative_to_a3_ns=None if input_a3_ns is None else taken_ns-input_a3_ns,
+                      cpu=args.cpu, cpu_identity=cpu,
                       isa=isa[0], outputs=compiled)
     (args.out / 'replay.json').write_text(json.dumps(provenance, indent=2) + '\n')
     with (args.out / 'execution.csv').open('x') as stream:
