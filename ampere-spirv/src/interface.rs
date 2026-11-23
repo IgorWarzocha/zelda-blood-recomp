@@ -287,7 +287,10 @@ pub struct Io {
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub struct Interface {
     pub control_flow: ControlFlow,
+    /// Physical banks still consumed by emitted shader memory operations.
     pub constants: Vec<ConstantUse>,
+    /// C0 firstInstance still needs publication, including indirect GPU copies.
+    pub first_instance_constant: bool,
     pub images: Vec<ImageBinding>,
     pub samplers: Vec<SamplerBinding>,
     pub image_uses: Vec<ImageUse>,
@@ -334,7 +337,11 @@ pub use offset::*;
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Analysis {
     pub program: ProgramInfo,
+    /// Original logical inputs, including CPU resource and pointer selection.
     pub constants: Vec<ConstantUse>,
+    /// Source-owned physical requirements after native draw-input lowering.
+    pub native_constants: Vec<ConstantUse>,
+    pub first_instance_constant: bool,
     pub images: Vec<ImageUse>,
     /// Complete register producers; runtime still proves current queued inputs,
     /// singleton values and disjointness from this operation's writes.

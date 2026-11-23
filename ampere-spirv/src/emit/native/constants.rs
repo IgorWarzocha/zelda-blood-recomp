@@ -13,6 +13,20 @@ impl Gen {
     }
 
     pub(super) fn native_cbuf_typed(&mut self, bank: u32, byte: u32, site: u32, bytes: u32) -> u32 {
+        // Match literal IDs only: indexed/partial accesses keep their original
+        // bank guards, faults and indirect firstInstance publication.
+        if self.stage == Stage::Vertex
+            && bytes == 4
+            && self.uints.get(&0) == Some(&bank)
+            && self
+                .uints
+                .get(&crate::analysis::constants::FIRST_INSTANCE_BYTE)
+                == Some(&byte)
+        {
+            return self
+                .module
+                .load(self.uint_ty, self.inputs[&Slot::BaseInstance]);
+        }
         if let Some(value) = self.native_qualified_cbuf(bank, byte, bytes) {
             return value;
         }

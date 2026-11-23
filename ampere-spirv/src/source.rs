@@ -83,6 +83,7 @@ impl Prepared {
         bytes = bytes.saturating_add(self.shared_barriers.0.retained_bytes());
         bytes = bytes.saturating_add(self.shared_barriers.1.retained_bytes());
         bytes = bytes.saturating_add(vector_bytes(&self.analysis.constants));
+        bytes = bytes.saturating_add(vector_bytes(&self.analysis.native_constants));
         bytes = bytes.saturating_add(vector_bytes(&self.analysis.images));
         bytes = bytes.saturating_add(vector_bytes(&self.analysis.image_handle_sources));
         bytes = bytes.saturating_add(vector_bytes(&self.analysis.global_roots));

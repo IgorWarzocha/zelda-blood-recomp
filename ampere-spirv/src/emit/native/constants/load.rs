@@ -41,7 +41,11 @@ impl Gen {
             word.bits(38, 16)
         };
         let offset = self.uconst(offset);
-        let address = self.module.with_id(128, self.uint_ty, &[base, offset]);
+        let address = if indexed {
+            self.module.with_id(128, self.uint_ty, &[base, offset])
+        } else {
+            offset
+        };
         let site = self.native.as_ref().unwrap().site;
         let vector_done = if components > 1 {
             let (bank, byte) = self.native_cbuf_coordinates(address, word.bits(54, 5), mode == 2);
@@ -56,8 +60,12 @@ impl Gen {
         };
         let mut values = Vec::new();
         for component in 0..components {
-            let bump = self.uconst(component * 4);
-            let byte = self.module.with_id(128, self.uint_ty, &[address, bump]);
+            let byte = if indexed {
+                let bump = self.uconst(component * 4);
+                self.module.with_id(128, self.uint_ty, &[address, bump])
+            } else {
+                self.uconst(word.bits(38, 16) + component * 4)
+            };
             let (bank, byte) = if mode == 2 {
                 let shift = self.uconst(16);
                 let bank = self.module.with_id(194, self.uint_ty, &[byte, shift]);

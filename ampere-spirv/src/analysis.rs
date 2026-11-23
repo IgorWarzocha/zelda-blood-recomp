@@ -21,32 +21,21 @@ pub(crate) fn analyze_program(
     dispatch: &crate::blocks::Plan,
     calls: Option<&BTreeMap<usize, crate::blocks::Call>>,
 ) -> Analysis {
-    let mut banks: BTreeMap<u8, ConstantUse> = BTreeMap::new();
+    let mut banks = constants::Banks::new(guest.stage);
     let mut images = Vec::new();
     let mut global_access = 0;
-    let mut bank = |bank: u32, byte: u32, bytes: u32, indexed: bool| {
-        if bank < CBUF_COUNT as u32 {
-            let used = banks.entry(bank as u8).or_insert(ConstantUse {
-                bank: bank as u8,
-                minimum_bytes: 0,
-                indexed: false,
-            });
-            used.minimum_bytes = used.minimum_bytes.max(byte.saturating_add(bytes));
-            used.indexed |= indexed;
-        }
-    };
     for (index, instruction) in instructions.iter().enumerate() {
         let raw = guest.words[index];
         if let Some(image) = image_use(raw, index as u32 * 16) {
             if let ImageHandle::Constant { bank: b, byte } = image.handle {
-                bank(u32::from(b), byte, 8, false);
+                banks.add(u32::from(b), byte, 8, false, false);
             }
             images.push(image);
             continue;
         }
         let mut operand = |operand: Operand| {
             if let Val::CBuf { bank: b, byte } = operand.val {
-                bank(b, byte, 4, false);
+                banks.add(b, byte, 4, false, true);
             }
         };
         match *instruction {
@@ -66,7 +55,9 @@ pub(crate) fn analyze_program(
                 index,
                 ..
             } => {
-                bank(b, byte, u32::from(words) * 4, index.is_some());
+                for word in 0..words {
+                    banks.add(b, byte + u32::from(word) * 4, 4, index.is_some(), true);
+                }
             }
             Inst::Ldc {
                 bank: b,
@@ -77,10 +68,10 @@ pub(crate) fn analyze_program(
             } => {
                 if flat {
                     for b in 0..CBUF_COUNT as u32 {
-                        bank(b, 0, 0, true);
+                        banks.add(b, 0, 0, true, false);
                     }
                 } else {
-                    bank(b, offset.max(0) as u32, u32::from(words) * 4, true);
+                    banks.add(b, offset.max(0) as u32, u32::from(words) * 4, true, false);
                 }
             }
             Inst::Mem { store, .. } => {
@@ -90,7 +81,7 @@ pub(crate) fn analyze_program(
             Inst::Native { word, .. } => match word.opcode() {
                 0xb82 if word.bits(78, 2) == 2 => {
                     for b in 0..CBUF_COUNT as u32 {
-                        bank(b, 0, 0, true);
+                        banks.add(b, 0, 0, true, false);
                     }
                 }
                 0xb82 | 0xab9 | 0xabb => {
@@ -102,22 +93,24 @@ pub(crate) fn analyze_program(
                     } else {
                         4 << (width - 4)
                     };
-                    bank(
+                    banks.add(
                         word.bits(54, 5),
                         word.bits(38, 16),
                         bytes,
                         word.opcode() != 0xab9,
+                        bytes == 4,
                     );
                 }
                 0x630 | 0x631 | 0x634 | 0xa31 | 0xa32 | 0xa10 | 0xa12 | 0xa09 | 0xa19 => {
-                    bank(word.bits(54, 5), word.bits(38, 16), 4, false)
+                    banks.add(word.bits(54, 5), word.bits(38, 16), 4, false, true)
                 }
                 0xa11 | 0xa24 | 0x624 | 0xa27 | 0x625 => {
-                    bank(
+                    banks.add(
                         word.bits(54, 5),
                         word.bits(38, 16),
                         if word.opcode() == 0x625 { 8 } else { 4 },
                         false,
+                        word.opcode() != 0x625,
                     );
                 }
                 0x381 | 0x981 | 0xfae => global_access |= ACCESS_READ,
@@ -133,9 +126,12 @@ pub(crate) fn analyze_program(
         indexed::roots(&guest.words, &instructions, dispatch, calls);
     // Only final exhaustive consumer facts supersede older may-candidates.
     global_roots.retain(|root| !covered.contains(&root.instruction));
+    let (constants, native_constants, first_instance_constant) = banks.finish();
     Analysis {
         program: guest.info,
-        constants: banks.into_values().collect(),
+        constants,
+        native_constants,
+        first_instance_constant,
         images,
         image_handle_sources,
         global_access,
@@ -146,6 +142,7 @@ pub(crate) fn analyze_program(
     }
 }
 
+pub(crate) mod constants;
 mod indexed;
 mod provenance;
 

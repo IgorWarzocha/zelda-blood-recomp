@@ -60,6 +60,20 @@ impl Gen {
         let mut inputs = BTreeMap::new();
         let mut outputs = BTreeMap::new();
         let mut builtins = BTreeMap::new();
+        if native.is_some() && guest.stage == Stage::Vertex {
+            module.capability_raw(4427); // DrawParameters
+            builtin_var(
+                module,
+                &mut inputs,
+                "base_instance",
+                uint_ty,
+                bool_ty,
+                vec2,
+                vec4,
+                4425,
+                1,
+            );
+        }
         if specialization.is_some_and(|spec| spec.fault_capture) {
             if guest.stage == Stage::Fragment {
                 declare_builtin(module, &mut builtins, uint_ty, vec3u, bool_ty, 19, true);

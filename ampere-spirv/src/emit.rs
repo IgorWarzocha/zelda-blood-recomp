@@ -156,7 +156,7 @@ fn module_inner(
             dispatch,
             qualified,
             &prepared.flow.1,
-            &analysis.constants,
+            &analysis.native_constants,
         )?;
     } else {
         code.dispatch_flow(guest, insts, dispatch, &prepared.flow.1)?;

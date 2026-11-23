@@ -235,6 +235,7 @@ record!(RequiredFeatures {
 record!(Interface {
     control_flow,
     constants,
+    first_instance_constant,
     images,
     samplers,
     image_uses,

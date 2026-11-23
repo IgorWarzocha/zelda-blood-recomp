@@ -123,7 +123,8 @@ fn compile_using(
         program: guest.info,
         interface: Interface {
             control_flow,
-            constants: analysis.constants.clone(),
+            constants: analysis.native_constants.clone(),
+            first_instance_constant: analysis.first_instance_constant,
             images: specialization.images.clone(),
             samplers: specialization.samplers.clone(),
             image_uses: analysis.images.clone(),
