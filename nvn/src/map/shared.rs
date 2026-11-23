@@ -1,5 +1,5 @@
 //! One synchronized mapping index, shared only for admitted address lookups.
-use super::{Epoch, Index, MapVacancy, Mapping, Resident, Rows, query};
+use super::{Epoch, Index, MapVacancy, Mapping, Parts, Resident, Rows, query};
 use crate::{Error, Pool, allocation::Span};
 use std::{
     collections::BTreeMap,
@@ -50,14 +50,18 @@ impl Maps {
         })
     }
 
-    pub fn tail(&self, guest: u64) -> Result<(Arc<Mapping>, Span, u64), Error> {
+    pub fn tail(&self, guest: u64) -> Result<(Arc<Mapping>, Span), Error> {
         if let Some(admitted) = &self.admitted {
-            let (row, span) = query::tail(&admitted.rows, guest)?;
-            return Ok((row, span, admitted.revision));
+            return query::tail(&admitted.rows, guest);
         }
-        let index = self.lock()?;
-        let (row, span) = index.tail(guest)?;
-        Ok((row, span, index.revision))
+        self.lock()?.tail(guest)
+    }
+
+    pub fn required(&self, start: u64, len: u64) -> Result<Resident, Error> {
+        if let Some(admitted) = &self.admitted {
+            return query::required(&admitted.rows, start, len);
+        }
+        query::required(&self.lock()?.rows, start, len)
     }
 
     pub fn covered(
@@ -65,34 +69,32 @@ impl Maps {
         start: u64,
         len: u64,
         missing: &mut Vec<MapVacancy>,
-    ) -> Result<(Vec<Resident>, u64), Error> {
-        let mut index = self.lock()?;
+    ) -> Result<Parts, Error> {
         if let Some(admitted) = &self.admitted {
-            if Arc::ptr_eq(&admitted.rows, &index.rows) {
-                return Ok((index.covered(start, len, missing)?, admitted.revision));
-            }
-            let rows = query::covered(&admitted.rows, start, len, |lo, hi| {
-                missing.push(index.vacancy(lo, hi));
+            let mut vacancies = Vec::new();
+            let parts = query::covered(&admitted.rows, start, len, |_, lo, hi| {
+                vacancies.push((lo, hi));
+                Ok(())
             })?;
-            return Ok((rows, admitted.revision));
+            if !vacancies.is_empty() {
+                let mut index = self.lock()?;
+                let same = Arc::ptr_eq(&admitted.rows, &index.rows);
+                missing.extend(vacancies.into_iter().map(|(lo, hi)| {
+                    if same {
+                        index.register_vacancy(lo, hi)
+                    } else {
+                        index.vacancy(lo, hi)
+                    }
+                }));
+            }
+            return Ok(parts);
         }
-        Ok((index.covered(start, len, missing)?, index.revision))
-    }
-
-    pub fn resolve_at(
-        &self,
-        start: u64,
-        len: u64,
-        used: &mut BTreeMap<u64, Arc<Mapping>>,
-    ) -> Result<(Vec<Span>, u64), Error> {
-        if let Some(admitted) = &self.admitted {
-            return Ok((
-                query::resolve(&admitted.rows, start, len, used)?,
-                admitted.revision,
-            ));
-        }
-        let index = self.lock()?;
-        Ok((index.resolve(start, len, used)?, index.revision))
+        let mut index = self.lock()?;
+        let rows = Arc::clone(&index.rows);
+        query::covered(&rows, start, len, |_, lo, hi| {
+            missing.push(index.register_vacancy(lo, hi));
+            Ok(())
+        })
     }
 
     pub fn revision(&self) -> u64 {
@@ -161,6 +163,9 @@ impl Maps {
         len: u64,
         used: &mut BTreeMap<u64, Arc<Mapping>>,
     ) -> Result<Vec<Span>, Error> {
-        self.resolve_at(start, len, used).map(|(spans, _)| spans)
+        if let Some(admitted) = &self.admitted {
+            return query::resolve(&admitted.rows, start, len, used);
+        }
+        self.lock()?.resolve(start, len, used)
     }
 }

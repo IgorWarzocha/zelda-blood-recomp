@@ -9,6 +9,14 @@ pub(in crate::graphics) struct Preparation {
     owner: SharedDevice,
     mappings: Cell<usize>,
     cold_images: Cell<usize>,
+    coverage: Cell<[usize; 3]>,
+}
+
+#[derive(Clone, Copy)]
+pub(in crate::graphics) struct Counts {
+    pub mappings: usize,
+    pub cold_images: usize,
+    pub coverage: [usize; 3],
 }
 
 impl Preparation {
@@ -18,6 +26,7 @@ impl Preparation {
             owner,
             mappings: Cell::new(0),
             cold_images: Cell::new(0),
+            coverage: Cell::new([0; 3]),
         }
     }
 
@@ -31,9 +40,15 @@ impl Preparation {
         Self::new(self.owner.clone(), self.native.clone())
     }
 
-    pub(in crate::graphics) fn include_counters(&self, (mappings, images): (usize, usize)) {
-        self.mappings.set(self.mappings.get() + mappings);
-        self.cold_images.set(self.cold_images.get() + images);
+    pub(in crate::graphics) fn include_counters(&self, counts: Counts) {
+        self.mappings.set(self.mappings.get() + counts.mappings);
+        self.cold_images
+            .set(self.cold_images.get() + counts.cold_images);
+        let mut coverage = self.coverage.get();
+        for (out, value) in coverage.iter_mut().zip(counts.coverage) {
+            *out += value;
+        }
+        self.coverage.set(coverage);
     }
 
     fn mapped<T>(
@@ -58,8 +73,12 @@ impl Preparation {
         create(&mut guest.device)
     }
 
-    pub(in crate::graphics) fn counters(&self) -> (usize, usize) {
-        (self.mappings.get(), self.cold_images.get())
+    pub(in crate::graphics) fn counters(&self) -> Counts {
+        Counts {
+            mappings: self.mappings.get(),
+            cold_images: self.cold_images.get(),
+            coverage: self.coverage.get(),
+        }
     }
 
     pub fn binding(&self, at: u64, bytes: u64) -> Result<nvn::PhysicalSlice, nvn::Error> {
@@ -70,13 +89,19 @@ impl Preparation {
         self.mapped(|device| device.binding_tail(at))
     }
 
-    pub fn binding_parts(
+    pub fn binding_coverage(
         &self,
         at: u64,
         bytes: u64,
         holes: &mut Vec<nvn::MapVacancy>,
-    ) -> Result<Vec<(u64, nvn::PhysicalSlice)>, nvn::Error> {
-        self.mapped(|device| device.binding_parts(at, bytes, holes))
+    ) -> Result<nvn::BindingCoverage, nvn::Error> {
+        let before = holes.len();
+        let result = self.mapped(|device| device.binding_coverage(at, bytes, holes))?;
+        let mut coverage = self.coverage.get();
+        coverage[usize::from(matches!(&result, nvn::BindingCoverage::Sparse(_)))] += 1;
+        coverage[2] += holes.len() - before;
+        self.coverage.set(coverage);
+        Ok(result)
     }
 
     pub fn null_check(

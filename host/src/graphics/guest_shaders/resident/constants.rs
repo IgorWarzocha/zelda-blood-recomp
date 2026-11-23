@@ -10,24 +10,16 @@ pub(super) fn binding(
     range: Range,
     holes: &mut Vec<nvn::MapVacancy>,
 ) -> Result<Option<PhysicalSlice>, BootFault> {
-    let slice = match device.binding(range.address, range.size) {
-        Ok(slice) => slice,
-        Err(nvn::Error::Address(_) | nvn::Error::DiscontiguousBinding) => {
-            let mut parts = device
-                .binding_parts(range.address, range.size, holes)
-                .map_err(fault)?
-                .into_iter();
-            let Some((address, slice)) = parts.next() else {
-                return Ok(None);
-            };
-            if address != range.address || slice.size() != range.size || parts.next().is_some() {
-                return Err(fault(("fragmented NVN shader constant bank", slot, range)));
-            }
-            slice
+    match device
+        .binding_coverage(range.address, range.size, holes)
+        .map_err(fault)?
+    {
+        nvn::BindingCoverage::Dense((_, slice)) => Ok(Some(slice)),
+        nvn::BindingCoverage::Sparse(parts) if parts.is_empty() => Ok(None),
+        nvn::BindingCoverage::Sparse(_) => {
+            Err(fault(("fragmented NVN shader constant bank", slot, range)))
         }
-        Err(error) => return Err(fault(error)),
-    };
-    Ok(Some(slice))
+    }
 }
 
 #[derive(Default)]

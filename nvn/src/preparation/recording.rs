@@ -93,7 +93,6 @@ impl Preparation {
             timestamp_count: &mut owned.timestamp_count,
             ctx: self.context(),
             maps,
-            revision: owned.revision,
             uploads: &self.0.uploads,
             astc: &self.0.astc,
             tiling: &self.0.tiling,

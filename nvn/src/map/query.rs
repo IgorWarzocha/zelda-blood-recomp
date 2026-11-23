@@ -1,54 +1,129 @@
-//! Address resolution borrows an immutable row owner and its original mappings.
+//! Resolve once against admitted immutable rows. A positive span does not
+//! require a visit to the live vacancy registry.
 use super::{Error, Mapping, Owners, Resident, Rows, Span};
-use std::{collections::BTreeMap, sync::Arc};
+use std::{collections::BTreeMap, ops::Bound, sync::Arc};
+
+#[derive(Default)]
+pub(crate) enum Parts {
+    #[default]
+    Empty,
+    One(Resident),
+    Many(Vec<Resident>),
+}
+
+impl Parts {
+    fn push(&mut self, row: &Arc<Mapping>, lo: u64, hi: u64) {
+        let span = row.buffer.slice(lo - row.start, hi - lo);
+        let last = match self {
+            Self::Empty => None,
+            Self::One(last) => Some(last),
+            Self::Many(rows) => rows.last_mut(),
+        };
+        if let Some(last) = last
+            && last.guest + last.span.len == lo
+            && Arc::ptr_eq(&last.span.buffer, &span.buffer)
+            && last.span.offset + last.span.len == span.offset
+        {
+            last.span.len += span.len;
+            last.owners.push(row.clone());
+            return;
+        }
+        let part = Resident {
+            guest: lo,
+            span,
+            owners: Owners::One(row.clone()),
+        };
+        match self {
+            Self::Empty => *self = Self::One(part),
+            Self::One(_) => {
+                let Self::One(first) = std::mem::take(self) else {
+                    unreachable!()
+                };
+                *self = Self::Many(vec![first, part]);
+            }
+            Self::Many(rows) => rows.push(part),
+        }
+    }
+}
 
 pub(super) fn covered(
     rows: &Rows,
     start: u64,
     len: u64,
-    mut vacancy: impl FnMut(u64, u64),
-) -> Result<Vec<Resident>, Error> {
-    let end = start.checked_add(len).ok_or(Error::Address(start))?;
-    let mut result = Vec::<Resident>::new();
-    let mut at = start;
-    while at < end {
-        let previous = rows.range(..=at).next_back().map(|(_, row)| row);
-        if let Some(row) = previous.filter(|row| at < row.end) {
-            let until = end.min(row.end);
-            let span = row.buffer.slice(at - row.start, until - at);
-            if let Some(last) = result.last_mut()
-                && last.guest + last.span.len == at
-                && Arc::ptr_eq(&last.span.buffer, &span.buffer)
-                && last.span.offset + last.span.len == span.offset
-            {
-                last.span.len += span.len;
-                last.owners.push(row.clone());
-            } else {
-                result.push(Resident {
-                    guest: at,
-                    span,
-                    owners: Owners::One(row.clone()),
-                });
-            }
-            at = until;
-        } else {
-            let lo = previous.map_or(0, |row| row.end);
-            let hi = rows.range(at..).next().map_or(u64::MAX, |(&base, _)| base);
-            vacancy(lo, hi);
-            at = end.min(hi);
+    mut vacancy: impl FnMut(u64, u64, u64) -> Result<(), Error>,
+) -> Result<Parts, Error> {
+    let mut parts = Parts::default();
+    scan(rows, start, len, |part| match part {
+        Segment::Mapped(row, lo, hi) => {
+            parts.push(row, lo, hi);
+            Ok(())
         }
+        Segment::Vacant(at, lo, hi) => vacancy(at, lo, hi),
+    })?;
+    Ok(parts)
+}
+
+pub(super) fn required(rows: &Rows, start: u64, len: u64) -> Result<Resident, Error> {
+    match covered(rows, start, len, |at, _, _| Err(Error::Address(at)))? {
+        Parts::One(part) => Ok(part),
+        _ => Err(Error::DiscontiguousBinding),
     }
-    Ok(result)
 }
 
 pub(super) fn tail(rows: &Rows, va: u64) -> Result<(Arc<Mapping>, Span), Error> {
-    let row = rows
-        .range(..=va)
-        .next_back()
-        .map(|(_, row)| row)
+    let row = at_or_before(rows, va)
         .filter(|row| va < row.end)
         .ok_or(Error::Address(va))?;
     Ok((row.clone(), row.buffer.slice(va - row.start, row.end - va)))
+}
+
+fn at_or_before(rows: &Rows, va: u64) -> Option<&Arc<Mapping>> {
+    rows.range(..=va).next_back().map(|(_, row)| row)
+}
+
+enum Segment<'a> {
+    Mapped(&'a Arc<Mapping>, u64, u64),
+    // First requested missing byte; then the full frozen vacancy boundary.
+    Vacant(u64, u64, u64),
+}
+
+fn scan(
+    rows: &Rows,
+    start: u64,
+    len: u64,
+    mut visit: impl FnMut(Segment<'_>) -> Result<(), Error>,
+) -> Result<(), Error> {
+    let end = start.checked_add(len).ok_or(Error::Address(start))?;
+    if len == 0 {
+        return Ok(());
+    }
+    let previous = at_or_before(rows, start);
+    let mut vacancy_start = previous.map_or(0, |row| row.end);
+    let mut at = start;
+    if let Some(row) = previous.filter(|row| start < row.end) {
+        at = end.min(row.end);
+        visit(Segment::Mapped(row, start, at))?;
+        if at == end {
+            return Ok(());
+        }
+    }
+    for (_, row) in rows.range((Bound::Excluded(start), Bound::Unbounded)) {
+        if at < row.start {
+            visit(Segment::Vacant(at, vacancy_start, row.start))?;
+            if row.start >= end {
+                return Ok(());
+            }
+            at = row.start;
+        }
+        let stop = end.min(row.end);
+        visit(Segment::Mapped(row, at, stop))?;
+        at = stop;
+        if at == end {
+            return Ok(());
+        }
+        vacancy_start = row.end;
+    }
+    visit(Segment::Vacant(at, vacancy_start, u64::MAX))
 }
 
 pub(super) fn resolve(
@@ -57,27 +132,23 @@ pub(super) fn resolve(
     len: u64,
     used: &mut BTreeMap<u64, Arc<Mapping>>,
 ) -> Result<Vec<Span>, Error> {
-    let end = start.checked_add(len).ok_or(Error::Address(start))?;
-    let mut from = start;
     let mut spans: Vec<Span> = Vec::new();
-    while from < end {
-        let (_, row) = rows
-            .range(..=from)
-            .next_back()
-            .filter(|(_, row)| from < row.end)
-            .ok_or(Error::Address(from))?;
+    scan(rows, start, len, |part| {
+        let (row, lo, hi) = match part {
+            Segment::Mapped(row, lo, hi) => (row, lo, hi),
+            Segment::Vacant(at, _, _) => return Err(Error::Address(at)),
+        };
         used.entry(row.start).or_insert_with(|| row.clone());
-        let n = end.min(row.end) - from;
-        let part = row.buffer.slice(from - row.start, n);
+        let part = row.buffer.slice(lo - row.start, hi - lo);
         if let Some(last) = spans.last_mut()
             && Arc::ptr_eq(&last.buffer, &part.buffer)
             && last.offset + last.len == part.offset
         {
-            last.len += n;
+            last.len += part.len;
         } else {
             spans.push(part);
         }
-        from += n;
-    }
+        Ok(())
+    })?;
     Ok(spans)
 }

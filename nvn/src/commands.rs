@@ -167,7 +167,6 @@ pub struct Recorder<'a> {
     pub(crate) uploads: &'a crate::upload_arena::Uploads,
     pub(crate) ctx: &'a Arc<Context>,
     pub(crate) maps: Option<&'a Maps>,
-    pub(crate) revision: u64,
     pub(crate) used: &'a mut BTreeMap<u64, Arc<Mapping>>,
     pub(crate) ops: &'a mut Vec<Op>,
     pub(crate) pending: &'a mut Vec<crate::Pipeline>,

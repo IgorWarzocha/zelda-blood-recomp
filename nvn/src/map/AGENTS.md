@@ -1,4 +1,4 @@
-- Device publishes map/unmap. Queue admission lends immutable mapping rows with exact holes. Operands retain original Mapping incarnations. Preparation borrows both, no live-index reacquire or witness rebuild.
+- Device publishes map/unmap. Queue admission lends immutable rows with exact holes. Dense and sparse consumers take one coverage result; full single-row bindings retain the original Mapping without an invocation-local owner. Keep every row on a narrowed affine binding.
 - Copy rows only to preserve admitted versions across mutation. Disjoint insert keeps existing positive receipts. Removal/replacement marks old mapping dead before new epoch.
 - Validate new receipt against captured owner/revision. Reopen only mappings reachable by mutation, not whole footprint on global epoch change. Recording and issue reject genuinely stale consumed mappings.
-- Vacancy reuse under mutable index lock. Filling a hole does not grant reuse in earlier admissions. No index lock during recording, submit or destruction.
+- Only actual vacancies from a frozen map visit the mutable index, after the immutable scan. Filling a hole revokes its old reuse proof without changing its captured absence. Never hold the index across native command encoding, submit or destruction.

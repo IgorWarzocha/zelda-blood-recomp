@@ -13,6 +13,7 @@ use std::sync::{
 
 mod data;
 mod mappings;
+pub use mappings::BindingCoverage;
 mod recording;
 mod sealing;
 pub use sealing::Sealing;

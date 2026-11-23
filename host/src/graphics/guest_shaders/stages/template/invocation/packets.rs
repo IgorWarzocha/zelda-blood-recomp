@@ -1,6 +1,7 @@
 //! One captured draw's stages may finish independently of later captures.
 use super::*;
 use crate::graphics::guest_commands::prefix_trace;
+use crate::graphics::native_backend::PreparationCounts;
 use std::task::{Context, Poll};
 
 async fn wait_receipt(
@@ -36,7 +37,7 @@ type Completed = (
 );
 type Captures = [Option<StageInvocation>; 4];
 type Rows = [Option<Completed>; 4];
-type Batch = (Rows, (usize, usize));
+type Batch = (Rows, PreparationCounts);
 
 struct Deferred {
     invocations: Captures,

@@ -2,6 +2,7 @@
 use crate::{Error, Pool, allocation::Span};
 
 mod query;
+pub(crate) use query::Parts;
 mod shared;
 pub(crate) use shared::Maps;
 use std::{
@@ -26,13 +27,6 @@ pub(crate) enum Owners {
 }
 
 impl Owners {
-    pub fn rows(&self) -> &[Arc<Mapping>] {
-        match self {
-            Self::One(row) => std::slice::from_ref(row),
-            Self::Run(rows) => rows,
-        }
-    }
-
     fn push(&mut self, row: Arc<Mapping>) {
         match self {
             Self::One(first) => *self = Self::Run(vec![first.clone(), row]),
@@ -53,6 +47,11 @@ impl Mapping {
 
     pub(crate) fn current(&self) -> bool {
         self.live.load(Ordering::Acquire)
+    }
+
+    pub(crate) fn guest_at(&self, offset: u64) -> Option<u64> {
+        self.start
+            .checked_add(offset.checked_sub(self.buffer.offset)?)
     }
 
     pub(crate) fn referred_by(&self, query: &impl crate::ResourceQuery) -> bool {
@@ -193,22 +192,6 @@ impl Index {
         }
     }
 
-    pub fn covered(
-        &mut self,
-        start: u64,
-        len: u64,
-        missing: &mut Vec<MapVacancy>,
-    ) -> Result<Vec<Resident>, Error> {
-        let rows = self.rows.clone();
-        query::covered(&rows, start, len, |lo, hi| {
-            let (_, proof) = self
-                .holes
-                .entry(lo)
-                .or_insert_with(|| (hi, MapVacancy(Arc::new(AtomicBool::new(true)))));
-            missing.push(proof.clone());
-        })
-    }
-
     /// A retained row owner can contain a hole filled by a later publication.
     /// Preserve that old absence, but never publish it as current reuse proof.
     fn vacancy(&mut self, lo: u64, hi: u64) -> MapVacancy {
@@ -226,6 +209,10 @@ impl Index {
             .next_back()
             .map_or(0, |(_, row)| row.end);
         let end = self.rows.range(lo..).next().map_or(u64::MAX, |(&at, _)| at);
+        self.register_vacancy(begin, end)
+    }
+
+    fn register_vacancy(&mut self, begin: u64, end: u64) -> MapVacancy {
         self.holes
             .entry(begin)
             .or_insert_with(|| (end, MapVacancy(Arc::new(AtomicBool::new(true)))))

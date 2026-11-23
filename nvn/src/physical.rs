@@ -1,37 +1,48 @@
 //! Retained device addresses. A guest-derived address carries its original mapping incarnation.
-use crate::{Device, Error, Pool, Recorder, allocation::Span, map::Owners};
+use crate::{
+    Device, Error, Pool, Recorder,
+    allocation::Span,
+    map::{Mapping, Owners},
+};
 use std::sync::Arc;
 mod allocation;
 pub use allocation::AllocationWitness;
-struct Origin {
-    va: u64,
-    offset: u64,
-    revision: u64,
-    owners: Owners,
+#[derive(Clone)]
+enum Origin {
+    Anonymous,
+    Row(Arc<Mapping>),
+    Affine(Arc<Vec<Arc<Mapping>>>),
+    Prepared(Arc<crate::program::shader_data::Receipt>),
+}
+
+impl Origin {
+    fn mappings(&self) -> &[Arc<Mapping>] {
+        match self {
+            Self::Row(row) => std::slice::from_ref(row),
+            Self::Affine(rows) => rows.as_slice(),
+            _ => &[],
+        }
+    }
 }
 #[derive(Clone)]
 pub struct PhysicalSlice {
     pub(crate) span: Span,
-    origin: Option<Arc<Origin>>,
+    origin: Origin,
     private_data: bool,
     draw_operand: bool,
     pub(crate) writable: bool,
-    prepared: Option<Arc<crate::program::shader_data::Receipt>>,
 }
 impl PhysicalSlice {
-    pub(crate) fn bound(guest: u64, span: Span, owners: Owners, revision: u64) -> Self {
+    pub(crate) fn bound(span: Span, owners: Owners) -> Self {
         Self {
-            origin: Some(Arc::new(Origin {
-                va: guest,
-                offset: span.offset,
-                revision,
-                owners,
-            })),
+            origin: match owners {
+                Owners::One(row) => Origin::Row(row),
+                Owners::Run(rows) => Origin::Affine(Arc::new(rows)),
+            },
             span,
             private_data: false,
             draw_operand: false,
             writable: true,
-            prepared: None,
         }
     }
 
@@ -39,8 +50,8 @@ impl PhysicalSlice {
     /// physical read footprint of a larger declared guest binding.
     pub fn mapping_witnesses(&self) -> impl Iterator<Item = crate::MapWitness> + '_ {
         self.origin
+            .mappings()
             .iter()
-            .flat_map(|origin| origin.owners.rows())
             .map(|mapping| crate::MapWitness(Arc::clone(mapping)))
     }
 
@@ -48,19 +59,18 @@ impl PhysicalSlice {
     /// This grants no current-byte, alias, device or vacant-range authority.
     pub fn mappings_current(&self) -> bool {
         self.origin
-            .as_ref()
-            .is_none_or(|origin| origin.owners.rows().iter().all(|mapping| mapping.current()))
+            .mappings()
+            .iter()
+            .all(|mapping| mapping.current())
     }
 
     pub(crate) fn referred_by(&self, query: &impl crate::ResourceQuery) -> bool {
         query.physical(self.address(), self.size())
-            || self.origin.as_ref().is_some_and(|origin| {
-                origin
-                    .owners
-                    .rows()
-                    .iter()
-                    .any(|mapping| mapping.referred_by(query))
-            })
+            || self
+                .origin
+                .mappings()
+                .iter()
+                .any(|mapping| mapping.referred_by(query))
     }
 
     pub(crate) fn private(span: Span, writable: bool) -> Self {
@@ -80,11 +90,10 @@ impl PhysicalSlice {
     ) -> Self {
         Self {
             span,
-            origin: None,
+            origin: prepared.map_or(Origin::Anonymous, Origin::Prepared),
             private_data: true,
             draw_operand: false,
             writable,
-            prepared,
         }
     }
     pub(crate) fn same_range(&self, other: &Self) -> bool {
@@ -99,10 +108,7 @@ impl PhysicalSlice {
     /// Address of this slice in its original admitted NVN mapping, if any.
     /// Diagnostic identity only; no CPU visibility or mapping grant.
     pub fn diagnostic_guest_address(&self) -> Option<u64> {
-        let origin = self.origin.as_ref()?;
-        origin
-            .va
-            .checked_add(self.span.offset.checked_sub(origin.offset)?)
+        self.origin.mappings().first()?.guest_at(self.span.offset)
     }
     pub fn is_private_data(&self) -> bool {
         self.private_data
@@ -111,10 +117,7 @@ impl PhysicalSlice {
     pub fn immutable_word(&self, offset: u64) -> Option<u32> {
         if !self.private_data
             || self.writable
-            || self
-                .prepared
-                .as_ref()
-                .is_some_and(|state| state.ready().ok() != Some(true))
+            || matches!(&self.origin, Origin::Prepared(state) if state.ready().ok() != Some(true))
         {
             return None;
         }
@@ -127,7 +130,7 @@ impl PhysicalSlice {
         crate::UploadWitness::transfer(&self.span)
     }
     pub(crate) fn is_pool_slice(&self) -> bool {
-        self.origin.is_none() && !self.private_data
+        matches!(&self.origin, Origin::Anonymous) && !self.private_data
     }
     pub fn size(&self) -> u64 {
         self.span.len
@@ -142,7 +145,6 @@ impl PhysicalSlice {
             private_data: self.private_data,
             draw_operand: self.draw_operand,
             writable: self.writable,
-            prepared: self.prepared.clone(),
         })
     }
 }
@@ -157,11 +159,10 @@ impl Pool {
                 offset,
                 len: size,
             },
-            origin: None,
+            origin: Origin::Anonymous,
             private_data: false,
             draw_operand: false,
             writable: true,
-            prepared: None,
         })
     }
 }
@@ -172,15 +173,6 @@ impl Device {
 
     pub fn mapping_revision(&self) -> u64 {
         self.maps.revision()
-    }
-
-    pub fn binding_parts(
-        &mut self,
-        guest: u64,
-        size: u64,
-        missing: &mut Vec<crate::MapVacancy>,
-    ) -> Result<Vec<(u64, PhysicalSlice)>, Error> {
-        self.preparation.binding_parts(guest, size, missing)
     }
 
     pub fn binding(&self, guest: u64, size: u64) -> Result<PhysicalSlice, Error> {
@@ -305,7 +297,7 @@ impl Recorder<'_> {
         if write && !s.writable {
             return Err(Error::Invalid("write to immutable GPU data"));
         }
-        if let Some(prepared) = &s.prepared
+        if let Origin::Prepared(prepared) = &s.origin
             && !self
                 .prepared_uploads
                 .iter()
@@ -313,20 +305,24 @@ impl Recorder<'_> {
         {
             self.prepared_uploads.push(prepared.clone());
         }
-        if let Some(origin) = &s.origin {
-            for m in origin.owners.rows() {
-                if origin.revision != self.revision && !m.current() {
-                    return Err(Error::StaleMapping);
-                }
-                if let std::collections::btree_map::Entry::Vacant(entry) = self.used.entry(m.start)
-                {
-                    entry.insert(m.clone());
-                    if let Some(journal) = &mut self.detached {
-                        journal.new_mappings.push(m.start);
+        if let [first, ..] = s.origin.mappings() {
+            for m in s.origin.mappings() {
+                use std::collections::btree_map::Entry;
+                match self.used.entry(m.start) {
+                    // The recorder qualified its retained set at entry.
+                    Entry::Occupied(entry) if Arc::ptr_eq(entry.get(), m) => {}
+                    Entry::Vacant(entry) if m.current() => {
+                        entry.insert(m.clone());
+                        if let Some(journal) = &mut self.detached {
+                            journal.new_mappings.push(m.start);
+                        }
                     }
+                    _ => return Err(Error::StaleMapping),
                 }
             }
-            let va = origin.va + (s.span.offset - origin.offset);
+            let va = first
+                .guest_at(s.span.offset)
+                .ok_or(Error::Invalid("affine mapping origin"))?;
             let operand = self.trace_operand(read, role);
             if let Some(journal) = &mut self.detached {
                 journal
