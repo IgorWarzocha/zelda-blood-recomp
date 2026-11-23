@@ -121,6 +121,7 @@ def source_record(root, original):
         native.update(struct.pack("<Q", len(part)))
         native.update(part)
     return dict(stage=kind, start=start, code=code[:length], native=native,
+                declared_control=control, declared_gpu_bytes=code,
                 task_id=task_id)
 
 
