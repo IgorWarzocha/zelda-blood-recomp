@@ -1,7 +1,8 @@
 //! One armed guest epoch of native writer lineage, joined at the actual scene origin.
-use crate::{Device, Program, Surface, WeakSurface, commands::Op};
+use crate::{Device, PhysicalSlice, Program, Surface, WeakSurface, commands::Op};
 use ash::vk;
 use std::{collections::HashSet, fmt::Write};
+mod projection;
 
 const MAX_OPS: usize = 65_536;
 const MAX_IMAGES_PER_OP: usize = 128;
@@ -12,6 +13,7 @@ pub(crate) struct Trace {
     clipped: usize,
     rows: Vec<Row>,
     origin: Option<Origin>,
+    projection: projection::Projection,
 }
 
 struct Origin {
@@ -56,6 +58,7 @@ impl Trace {
                     return;
                 }
                 self.scanned += 1;
+                self.projection.note((value, program, op), action);
                 let mut r = Row {
                     at: (value, program, op),
                     writes: Vec::new(),
@@ -185,6 +188,7 @@ impl Trace {
             self.clipped,
             selected.len(),
         );
+        self.projection.report(&mut out);
         for (index, row) in selected.into_iter().rev() {
             let cut = if index < origin.cut {
                 "before_origin"
@@ -220,6 +224,7 @@ impl Device {
             clipped: 0,
             rows: Vec::new(),
             origin: None,
+            projection: Default::default(),
         }));
     }
 
@@ -234,6 +239,20 @@ impl Device {
                 depth_writer: depth.last_write_value(),
                 cut: trace.rows.len(),
             });
+        }
+    }
+
+    pub fn mark_scene_projection_source(
+        &mut self,
+        epoch: u64,
+        label: &'static str,
+        bank: &PhysicalSlice,
+        cpu_watch_base: impl FnOnce() -> Option<u64>,
+    ) {
+        if let Some(trace) = &mut self.world_trace
+            && trace.epoch == epoch
+        {
+            trace.projection.cut(label, bank, cpu_watch_base());
         }
     }
 

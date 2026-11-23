@@ -60,6 +60,10 @@ impl SceneOrigin {
         self.depth.surface()
     }
 
+    pub fn diagnostic_camera(&self) -> &PhysicalSlice {
+        &self.camera
+    }
+
     /// The camera is consumed by the scene marker before its ordinary draw.
     pub fn mapping_witnesses(&self) -> impl Iterator<Item = crate::MapWitness> + '_ {
         self.camera.mapping_witnesses()

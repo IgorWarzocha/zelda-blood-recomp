@@ -86,6 +86,15 @@ impl PhysicalSlice {
     pub fn address(&self) -> u64 {
         self.span.buffer.address + self.span.offset
     }
+
+    /// Address of this slice in its original admitted NVN mapping, if any.
+    /// Diagnostic identity only; no CPU visibility or mapping grant.
+    pub fn diagnostic_guest_address(&self) -> Option<u64> {
+        let origin = self.origin.as_ref()?;
+        origin
+            .va
+            .checked_add(self.span.offset.checked_sub(origin.offset)?)
+    }
     pub fn is_private_data(&self) -> bool {
         self.private_data
     }

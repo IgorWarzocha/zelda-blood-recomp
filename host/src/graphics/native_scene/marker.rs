@@ -73,15 +73,24 @@ impl Marker {
                 let Some(program) = scene.world.capture_depth(device, scene.epoch, input) else {
                     return Ok(Materialize::Unrelated);
                 };
+                device.mark_scene_projection_source(scene.epoch, "pre_depth", &input.bank, || {
+                    resources.projection_watch_address(&input.bank)
+                });
                 (program, false)
             }
             Self::Origin(origin) => match scene.begin_origin(device, origin)? {
                 Capture::Unrelated => return Ok(Materialize::Unrelated),
                 Capture::SlotBusy(receipt) => return Ok(Materialize::SlotBusy(receipt)),
-                Capture::Ready(frame) => (
-                    device.compile(|r| r.capture_scene(&frame)).map_err(fault)?,
-                    false,
-                ),
+                Capture::Ready(frame) => {
+                    let bank = origin.diagnostic_camera();
+                    device.mark_scene_projection_source(scene.epoch, "fsr_origin", bank, || {
+                        resources.projection_watch_address(bank)
+                    });
+                    (
+                        device.compile(|r| r.capture_scene(&frame)).map_err(fault)?,
+                        false,
+                    )
+                }
             },
             Self::Composite {
                 draw,
