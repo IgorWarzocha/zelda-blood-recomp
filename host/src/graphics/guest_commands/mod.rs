@@ -14,6 +14,7 @@ mod events;
 mod graphics;
 mod list;
 mod predicate;
+pub(super) mod prefix_trace;
 mod queue;
 mod raster;
 mod render;

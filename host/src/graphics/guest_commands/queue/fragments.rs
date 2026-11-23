@@ -45,8 +45,9 @@ impl Reservation {
         &self,
         native: Arc<Native>,
         syncs: &mut SyncPlan,
-    ) -> Result<(usize, usize), BootFault> {
-        let (fragment, queued) = {
+        trace: bool,
+    ) -> Result<(usize, usize, Option<u64>), BootFault> {
+        let receipt = {
             let mut inbox = self.lock()?;
             if inbox.closed {
                 return Err(fault(
@@ -55,13 +56,17 @@ impl Reservation {
             }
             // Admission precedes fence publication. Once constructed, this
             // batch has an infallible insertion into its owned FIFO.
-            let batch = Batch::new(vec![native], syncs)?;
+            let batch = Batch::new(vec![native], syncs, self.end.trace_key())?;
             let fragment = batch.end.trace_key();
             inbox.batches.push_back(batch);
-            (fragment, inbox.batches.len())
+            (
+                fragment,
+                inbox.batches.len(),
+                trace.then(platform::frame_trace::now_ns),
+            )
         };
         self.wake.notify();
-        Ok((fragment, queued))
+        Ok(receipt)
     }
 
     pub(in crate::graphics::guest_commands) fn next(&self) -> Result<Fragment, BootFault> {

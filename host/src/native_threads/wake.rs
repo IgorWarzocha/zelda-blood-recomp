@@ -129,6 +129,12 @@ impl Wake {
     }
 
     pub(crate) fn wait(&self, observed: u64, timeout: Option<Duration>) {
+        self.wait_registered(observed, timeout);
+    }
+
+    /// Reports whether this caller registered for a wait, not whether the OS
+    /// descheduled it. A changed generation before registration returns false.
+    pub(crate) fn wait_registered(&self, observed: u64, timeout: Option<Duration>) -> bool {
         let state = self.state.lock().unwrap_or_else(|e| e.into_inner());
         // Measure only a sampled callback's eligible condvar wait, not wake
         // mutex contention or a generation that already changed. This span
@@ -156,6 +162,7 @@ impl Wake {
         drop(registered);
         drop(state);
         crate::native::statistics::park_exit(park);
+        eligible
     }
 }
 

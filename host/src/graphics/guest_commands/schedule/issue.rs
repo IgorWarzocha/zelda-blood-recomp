@@ -17,6 +17,7 @@ pub(super) struct Ready {
     owned_programs: usize,
     gpu_gates: usize,
     producer: Option<nvn::Submission>,
+    pub(super) event_edges: Vec<super::events::Edge>,
     pub preparation: IssuePreparation,
 }
 
@@ -186,6 +187,7 @@ pub(super) fn flush(
         )?
     };
     gpu.accepted_submission = true;
+    trace_event_receipts(queue, batch, receipt.value(), "submitted");
     platform::frame_trace::event(
         "nvn_issue_cut",
         format_args!(
@@ -213,6 +215,7 @@ pub(super) fn idle(
         && let Some(producer) = batch.producer.take()
     {
         let receipt = gpu.device.defer_graphics_wait(&producer).map_err(fault)?;
+        trace_event_receipts(queue, batch, receipt.value(), "deferred");
         platform::frame_trace::event(
             "nvn_issue_idle_wait",
             format_args!(
@@ -227,6 +230,12 @@ pub(super) fn idle(
         return finish(queue, gpu, batch);
     }
     flush(queue, gpu, batch, "queue-idle")
+}
+
+fn trace_event_receipts(queue: &Queue, ready: &mut Ready, receipt: u64, status: &str) {
+    for edge in ready.event_edges.drain(..) {
+        edge.report("event-receipt", queue.identity, Some(receipt), status);
+    }
 }
 
 fn finish(queue: &Queue, gpu: &Gpu<'_>, batch: &mut Ready) -> Result<(), BootFault> {

@@ -11,6 +11,7 @@ use std::task::{Context, Poll, Waker};
 type Job = Box<dyn FnOnce() + Send>;
 enum State<U> {
     Pending {
+        serial: usize,
         receive: mpsc::Receiver<Result<Vec<U>, Error>>,
         inline: Option<Job>,
         wake: Arc<Mutex<Option<Waker>>>,
@@ -27,6 +28,14 @@ pub struct PreparedBatch<U> {
 }
 
 impl<U> PreparedBatch<U> {
+    /// Same original job identity used by the producer's preparation span.
+    pub fn pending_serial(&self) -> Option<usize> {
+        match &self.state {
+            State::Pending { serial, .. } => Some(*serial),
+            _ => None,
+        }
+    }
+
     pub fn ready(&mut self) -> bool {
         let State::Pending {
             receive, inline, ..
@@ -206,6 +215,7 @@ impl RecordingPool {
         );
         Ok(PreparedBatch {
             state: State::Pending {
+                serial,
                 receive,
                 inline,
                 wake,

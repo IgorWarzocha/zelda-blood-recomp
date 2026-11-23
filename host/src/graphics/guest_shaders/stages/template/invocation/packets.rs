@@ -1,5 +1,33 @@
 //! One captured draw's stages may finish independently of later captures.
 use super::*;
+use crate::graphics::guest_commands::prefix_trace;
+use std::task::{Context, Poll};
+
+async fn wait_receipt(
+    target: Option<(usize, usize)>,
+    kind: &'static str,
+    mut poll: impl FnMut(&mut Context<'_>) -> Poll<()>,
+) {
+    let mut suspended = false;
+    std::future::poll_fn(|cx| {
+        let status = poll(cx);
+        if let Some((reservation, receipt)) = target
+            && (status.is_pending() || suspended)
+        {
+            let edge = if status.is_pending() {
+                "stage-pending"
+            } else {
+                "stage-ready"
+            };
+            prefix_trace::event(format_args!(
+                "edge={edge} reservation={reservation} kind={kind} receipt={receipt}"
+            ));
+        }
+        suspended |= status.is_pending();
+        status
+    })
+    .await;
+}
 
 type Completed = (
     Result<Arc<StagePacket>, BootFault>,
@@ -48,7 +76,11 @@ impl StagePackets {
         self.deferred.is_none() && self.pending.as_mut().is_none_or(nvn::PreparedBatch::ready)
     }
 
-    pub(in crate::graphics) async fn wait_ready(&mut self, records: &nvn::RecordingPool) {
+    pub(in crate::graphics) async fn wait_ready(
+        &mut self,
+        records: &nvn::RecordingPool,
+        reservation: Option<usize>,
+    ) {
         if let Some(deferred) = self.deferred.as_ref() {
             // Complete the original capture verdicts first. A later mapping
             // or native packet fault cannot overtake any prior capture fault.
@@ -56,7 +88,12 @@ impl StagePackets {
             let mut failure = None;
             for invocation in &deferred.invocations {
                 if let Some(pending) = invocation.pending() {
-                    std::future::poll_fn(|cx| pending.poll(cx)).await;
+                    wait_receipt(
+                        reservation.map(|reservation| (reservation, pending.flight_key())),
+                        "compiler-flight",
+                        |cx| pending.poll(cx),
+                    )
+                    .await;
                 }
                 if let Err(error) = invocation.captured(device.caps()) {
                     failure = Some(error);
@@ -78,7 +115,10 @@ impl StagePackets {
             );
         }
         if let Some(batch) = self.pending.as_mut() {
-            std::future::poll_fn(|cx| batch.poll_ready(records, cx)).await;
+            wait_receipt(reservation.zip(batch.pending_serial()), "metadata", |cx| {
+                batch.poll_ready(records, cx)
+            })
+            .await;
         }
     }
 

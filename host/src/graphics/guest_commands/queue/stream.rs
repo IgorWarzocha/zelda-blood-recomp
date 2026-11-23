@@ -14,6 +14,7 @@ use crate::graphics::{
 struct Stream {
     owner: SharedDevice,
     address: u64,
+    identity: u32,
     reservation: Arc<Reservation>,
     syncs: SyncPlan,
     check_closing: bool,
@@ -36,15 +37,19 @@ impl Publisher for Stream {
         }
         let programs = native.programs.len();
         let points = native.points.len();
-        let (fragment, queued) = self.reservation.publish(native, &mut self.syncs)?;
+        let (fragment, queued, published_ns) = self.reservation.publish(
+            native,
+            &mut self.syncs,
+            super::super::prefix_trace::issue(self.identity),
+        )?;
         self.fragments += 1;
         self.native_programs += programs;
         let reservation = self.reservation.end.trace_key();
         platform::frame_trace::event(
             "nvn_prefix_accepted",
             format_args!(
-                "queue={} reservation={reservation} fragment={fragment} ordinal={} programs={programs} points={points} publication=inbox queued_fragments={queued}",
-                self.address, self.fragments,
+                "queue={} queue_identity={} reservation={reservation} fragment={fragment} ordinal={} programs={programs} points={points} publication=inbox queued_fragments={queued} published_ns={published_ns:?}",
+                self.address, self.identity, self.fragments,
             ),
         );
         Ok(())
@@ -156,6 +161,10 @@ impl Accepted {
         self.identity
     }
 
+    pub(in crate::graphics) fn reservation_key(&self) -> usize {
+        self.reservation.end.trace_key()
+    }
+
     pub(in crate::graphics) async fn issue(
         self,
         shared: SharedDevice,
@@ -201,6 +210,7 @@ async fn submit(
     let mut output = Stream {
         owner: shared.clone(),
         address,
+        identity,
         reservation,
         syncs,
         check_closing,

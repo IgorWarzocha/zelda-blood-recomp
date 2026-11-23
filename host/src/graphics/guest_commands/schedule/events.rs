@@ -2,9 +2,60 @@
 //! can satisfy a GPU wait through its real retained receipt; CPU observers and
 //! unproved/external conditions keep canonical publication and the original wait.
 use super::super::events::Action;
+use super::super::prefix_trace;
 use super::*;
 use crate::graphics::guest_memory::EventWord;
 use std::time::{Duration, Instant};
+
+pub(super) struct Origin {
+    pub reservation: usize,
+    pub fragment: usize,
+    pub list: usize,
+    pub point: usize,
+}
+
+pub(super) struct Edge {
+    origin: Origin,
+    word: u64,
+    backing: u64,
+    value: u32,
+    operation: &'static str,
+    producer: Option<u64>,
+}
+
+impl Edge {
+    pub fn report(&self, edge: &str, queue: u32, batch: Option<u64>, status: &str) {
+        let Origin {
+            reservation,
+            fragment,
+            list,
+            point,
+        } = self.origin;
+        prefix_trace::event(format_args!(
+            "edge={edge} queue_identity={queue} reservation={reservation} fragment={fragment} list={list} point={point} operation={} word={} backing={} value={} producer={:?} batch={batch:?} status={status}",
+            self.operation, self.word, self.backing, self.value, self.producer,
+        ));
+    }
+}
+
+impl Origin {
+    fn edge(
+        self,
+        word: &EventWord,
+        value: u32,
+        operation: &'static str,
+        producer: Option<u64>,
+    ) -> Edge {
+        Edge {
+            origin: self,
+            word: word.address(),
+            backing: word.backing_serial(),
+            value,
+            operation,
+            producer,
+        }
+    }
+}
 
 /// Diagnostic state belongs to one original queue and never authorizes work.
 /// Only existing false/unknown condition rechecks consult it; no timer or new
@@ -75,6 +126,7 @@ pub(super) fn advance(
     queue: &mut Queue,
     gpu: &mut Gpu<'_>,
     native: &mut Ready,
+    origin: Origin,
 ) -> Result<Option<Block>, BootFault> {
     match action {
         Action::Signal {
@@ -96,6 +148,14 @@ pub(super) fn advance(
                 }
             };
             native.push(program);
+            if prefix_trace::issue(queue.identity) {
+                native.event_edges.push(origin.edge(
+                    word,
+                    *value,
+                    if *add { "add" } else { "set" },
+                    None,
+                ));
+            }
             if native.full() {
                 flush(queue, gpu, native, "ready-limit")?;
             }
@@ -128,6 +188,18 @@ pub(super) fn advance(
                         producer.value(),
                     ),
                 );
+                if prefix_trace::issue(queue.identity) {
+                    let edge = origin.edge(word, *value, "wait", Some(producer.value()));
+                    edge.report(
+                        "event-check",
+                        queue.identity,
+                        None,
+                        if ready { "ready" } else { "blocked" },
+                    );
+                    if ready {
+                        native.event_edges.push(edge);
+                    }
+                }
                 if ready {
                     queue.event_wait.clear();
                     native.wait_after(producer);
@@ -150,12 +222,26 @@ pub(super) fn advance(
                     Block::Physical(producer, "event-condition")
                 }));
             }
-            match action.observe_wait(
+            let observed = action.observe_wait(
                 queue.identity,
                 queue.tail.as_ref().map(nvn::Submission::value),
                 gpu.space,
                 gpu.resources,
-            )? {
+            )?;
+            if prefix_trace::issue(queue.identity) {
+                let status = match observed {
+                    Some((_, true)) => "canonical-ready",
+                    Some((_, false)) => "canonical-blocked",
+                    None => "canonical-publication",
+                };
+                origin.edge(word, *value, "wait", None).report(
+                    "event-check",
+                    queue.identity,
+                    None,
+                    status,
+                );
+            }
+            match observed {
                 Some((_, true)) => {
                     queue.event_wait.clear();
                     Ok(None)

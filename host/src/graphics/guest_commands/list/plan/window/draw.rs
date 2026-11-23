@@ -53,8 +53,12 @@ impl Captured {
         self.packets.ready()
     }
 
-    pub(super) async fn wait_ready(&mut self, records: &nvn::RecordingPool) {
-        self.packets.wait_ready(records).await;
+    pub(super) async fn wait_ready(
+        &mut self,
+        records: &nvn::RecordingPool,
+        reservation: Option<usize>,
+    ) {
+        self.packets.wait_ready(records, reservation).await;
     }
 
     pub(super) fn record(
@@ -143,9 +147,13 @@ impl Conditional {
         self.draw.as_mut().is_none_or(Captured::ready)
     }
 
-    pub(super) async fn wait_ready(&mut self, records: &nvn::RecordingPool) {
+    pub(super) async fn wait_ready(
+        &mut self,
+        records: &nvn::RecordingPool,
+        reservation: Option<usize>,
+    ) {
         if let Some(draw) = self.draw.as_mut() {
-            draw.wait_ready(records).await;
+            draw.wait_ready(records, reservation).await;
         }
     }
 

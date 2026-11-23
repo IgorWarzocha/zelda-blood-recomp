@@ -49,11 +49,11 @@ impl Entry {
         }
     }
 
-    async fn wait_ready(&mut self, records: &nvn::RecordingPool) {
+    async fn wait_ready(&mut self, records: &nvn::RecordingPool, reservation: Option<usize>) {
         match self {
-            Self::Draw(draw) => draw.wait_ready(records).await,
-            Self::Conditional(body) => body.wait_ready(records).await,
-            Self::Dispatch(body) => body.packets.wait_ready(records).await,
+            Self::Draw(draw) => draw.wait_ready(records, reservation).await,
+            Self::Conditional(body) => body.wait_ready(records, reservation).await,
+            Self::Dispatch(body) => body.packets.wait_ready(records, reservation).await,
             _ => {}
         }
     }
@@ -218,7 +218,7 @@ impl Window {
                 self.entries
                     .front_mut()
                     .unwrap()
-                    .wait_ready(runtime.recording_pool)
+                    .wait_ready(runtime.recording_pool, runtime.wait_reservation())
                     .await;
             }
             if matches!(self.entries.front(), Some(Entry::Conditional(_))) {
@@ -302,7 +302,9 @@ impl Window {
 
     pub(super) async fn finish_unrecorded(&mut self, runtime: &mut Realization<'_>) {
         while let Some(mut entry) = self.entries.pop_front() {
-            entry.wait_ready(runtime.recording_pool).await;
+            entry
+                .wait_ready(runtime.recording_pool, runtime.wait_reservation())
+                .await;
             runtime.run(|owner| match entry {
                 Entry::Draw(draw) => draw.finish(owner),
                 Entry::Conditional(body) => body.finish(owner),

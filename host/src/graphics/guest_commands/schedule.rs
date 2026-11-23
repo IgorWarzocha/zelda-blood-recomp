@@ -43,6 +43,7 @@ pub(super) struct Batch {
     point: usize,
     program: usize,
     pub end: Issue,
+    reservation: usize,
     retiring: retirement::Cuts,
 }
 
@@ -65,6 +66,7 @@ impl Batch {
     pub fn new(
         lists: Vec<Arc<Native>>,
         plan: &mut super::sync::SyncPlan,
+        reservation: usize,
     ) -> Result<Self, BootFault> {
         // Logical fence Issues already belong to this accepted producer.
         // Qualify the whole fragment before consuming its ordered occurrences.
@@ -92,6 +94,7 @@ impl Batch {
             point: 0,
             program: 0,
             end: Issue::pending(),
+            reservation,
             retiring: retirement::Cuts::default(),
         })
     }
@@ -269,7 +272,15 @@ impl Batch {
                         }
                         None
                     }
-                    Point::Event(action) => events::advance(action, queue, gpu, native)?,
+                    Point::Event(action) => {
+                        let origin = events::Origin {
+                            reservation: self.reservation,
+                            fragment: self.end.trace_key(),
+                            list: self.list,
+                            point: self.point,
+                        };
+                        events::advance(action, queue, gpu, native, origin)?
+                    }
                     Point::Scene(marker) => {
                         flush(queue, gpu, native, "scene-marker")?;
                         let Some(scene) = gpu.scene.as_mut() else {
@@ -383,10 +394,18 @@ impl Gpu<'_> {
                 }
                 Work::Preparing(reservation) => match reservation.next()? {
                     super::queue::Fragment::Batch(batch) => {
+                        let trace = super::prefix_trace::issue(queue.identity);
+                        let key = trace.then(|| (batch.reservation, batch.end.trace_key()));
                         // The reservation remains after every published prefix.
                         // Later queue work cannot pass its unfinished suffix.
                         queue.work.push_front(work);
                         queue.work.push_front(Work::Batch(batch));
+                        if let Some((reservation, fragment)) = key {
+                            super::prefix_trace::event(format_args!(
+                                "edge=fifo queue_identity={} reservation={reservation} fragment={fragment}",
+                                queue.identity,
+                            ));
+                        }
                         continue;
                     }
                     super::queue::Fragment::Closed => {

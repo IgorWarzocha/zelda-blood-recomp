@@ -22,6 +22,10 @@ pub(super) struct Pending {
 }
 
 impl Pending {
+    pub fn flight_key(&self) -> usize {
+        Arc::as_ptr(&self.flight) as usize
+    }
+
     pub fn ready(&self) -> bool {
         self.flight.get().is_some()
     }

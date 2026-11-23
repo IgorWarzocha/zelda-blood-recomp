@@ -23,6 +23,10 @@ pub(in crate::graphics::guest_commands) struct Realization<'a> {
 }
 
 impl Realization<'_> {
+    pub(super) fn wait_reservation(&self) -> Option<usize> {
+        super::super::prefix_trace::producer(self.queue).then_some(self.reservation)
+    }
+
     pub(super) fn run<T>(&mut self, run: impl FnOnce(&mut Realize<'_>) -> T) -> T {
         let mut caches = self.caches.borrow_mut();
         let Caches { render, shaders } = &mut *caches;
