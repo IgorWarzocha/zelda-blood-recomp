@@ -34,6 +34,10 @@ impl Ranges {
         self.0.is_empty()
     }
 
+    pub(crate) fn ranges(&self) -> impl Iterator<Item = std::ops::Range<u64>> + '_ {
+        self.0.iter().map(|(&start, &end)| start..end)
+    }
+
     pub(crate) fn intersections(&self, a: u64, b: u64, mut visit: impl FnMut(u64, u64)) {
         if a >= b {
             return;

@@ -22,6 +22,15 @@ impl<T: Clone + PartialEq> Intervals<T> {
         !self.0.is_empty()
     }
 
+    pub fn any_overlap(&self, range: Range<u64>) -> bool {
+        !range.is_empty()
+            && self
+                .0
+                .range(..range.end)
+                .next_back()
+                .is_some_and(|(_, (end, _))| *end > range.start)
+    }
+
     pub fn at(&self, addr: u64) -> Option<&T> {
         self.0
             .range(..=addr)

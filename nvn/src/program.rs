@@ -109,6 +109,11 @@ impl Program {
             .overlaps(start, end)
     }
 
+    /// The sealed source's exact, coalesced may-write footprint.
+    pub fn raw_write_ranges(&self) -> impl Iterator<Item = std::ops::Range<u64>> + '_ {
+        self.0.source.metadata().publication.raw_writers.ranges()
+    }
+
     pub(crate) fn imported_readonly_storage(&self) -> impl Iterator<Item = (u64, u64)> + '_ {
         self.0
             .ops()

@@ -2,6 +2,7 @@
 use super::*;
 use crate::map::SharedSpace;
 use memory::GuestAddr;
+mod writers;
 
 pub(in crate::graphics) enum Operand {
     Ready(u64),
@@ -69,6 +70,7 @@ impl DeviceWords {
 pub(in crate::graphics) struct PredicatePrefix {
     recent: std::collections::VecDeque<Probe>,
     tail: Option<u64>,
+    writers: writers::Writers,
     attempted: u64,
     cpu_backed: u64,
     independent: u64,
@@ -86,8 +88,6 @@ struct Probe {
     // GPU samples remain immutable while this drive holds the device lock.
     // Ordinary CPU words can change between predicates and are never cached.
     sampled: [Option<u64>; 2],
-    checked: usize,
-    raw: [bool; 2],
     unknown_alias: bool,
 }
 
@@ -126,6 +126,7 @@ impl PredicatePrefix {
         // this prefix's original sampled words or writer evidence.
         if self.tail != tail {
             self.recent.clear();
+            self.writers = writers::Writers::default();
             self.tail = tail;
         }
         let mut probe = if let Some(at) = self.recent.iter().position(|p| p.address == address) {
@@ -158,33 +159,13 @@ impl PredicatePrefix {
         if probe.unknown_alias {
             return None;
         }
-        for program in &programs[probe.checked..] {
-            self.program_visits += 1;
-            for (index, word) in words.iter().enumerate() {
-                probe.raw[index] |= program.writes_raw(word.physical, word.physical + 8);
-            }
-            for access in program.texture_writes() {
-                // Whole storage is a conservative bound for tiled image writes.
-                // Fragmented virtual storage or an unknown owner takes the cut.
-                if resources
-                    .scene_image_key(&access.surface)
-                    .ok()
-                    .flatten()
-                    .is_none_or(|image| {
-                        words.iter().any(|w| {
-                            w.serial == image.generation
-                                && w.offset < image.offset + image.size
-                                && image.offset < w.offset + 8
-                        })
-                    })
-                {
-                    probe.unknown_alias = true;
-                    return None;
-                }
-            }
+        self.program_visits += self.writers.extend(resources, programs) as u64;
+        if self.writers.image_overlap(words) {
+            probe.unknown_alias = true;
+            return None;
         }
-        probe.checked = programs.len();
-        self.independent += u64::from(probe.raw == [false; 2]);
+        let raw = words.map(|word| self.writers.raw_overlap(word));
+        self.independent += u64::from(raw == [false; 2]);
         let mem = space.lock().ok()?;
         let mut operand = |index: usize| {
             let word = words[index];
@@ -203,7 +184,7 @@ impl PredicatePrefix {
                     _ => return None,
                 },
             };
-            Some(if probe.raw[index] {
+            Some(if raw[index] {
                 Word::Raw(word)
             } else {
                 Word::Immediate(value)
