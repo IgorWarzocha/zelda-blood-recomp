@@ -84,6 +84,7 @@ impl Preparation {
             packet: ShaderPacket {
                 diagnostic_sources: None,
                 roots,
+                immutable_roots: Default::default(),
                 uses: Arc::from([
                     PhysicalUse {
                         range: slot,

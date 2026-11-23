@@ -103,6 +103,18 @@ impl LinkedBatch<'_> {
                     }
                 }
             }
+            if tapes[50..].iter().any(|&count| count != 0) {
+                platform::frame_trace::event(
+                    "nvn_tape_root_slots",
+                    format_args!(
+                        "batch={} slots={} written_bytes={} fallback_actions={}",
+                        receipt.value(),
+                        tapes[50],
+                        tapes[51],
+                        tapes[52],
+                    ),
+                );
+            }
             tape_changes.report(receipt.value(), matched_companion_draws);
             if cuts[7..].iter().any(|&count| count != 0) {
                 platform::frame_trace::event(

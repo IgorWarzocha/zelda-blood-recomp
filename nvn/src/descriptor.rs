@@ -41,6 +41,7 @@ pub struct ShaderPacket {
     pub diagnostic_sources: Option<Arc<[[u8; 32]]>>,
     pub null_checks: Arc<[crate::NullCheck]>,
     pub roots: [u64; 8],
+    pub immutable_roots: Arc<[(u8, crate::ImmutableRoot)]>,
     pub uses: Arc<[PhysicalUse]>,
     pub materials: Arc<[DescriptorMaterial]>,
     pub qualifiers: Arc<[Arc<dyn TextureQualifier>]>,

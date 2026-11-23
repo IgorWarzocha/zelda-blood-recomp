@@ -179,6 +179,7 @@ pub(super) fn event(kind: &str) -> bool {
             | "nvn_ordered_encoding"
             | "nvn_ordered_batch"
             | "nvn_tape_token_changes"
+            | "nvn_tape_root_slots"
             | "nvn_ordered_material"
             | "nvn_word_projection"
             | "nvn_predicate_values"

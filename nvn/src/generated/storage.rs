@@ -104,6 +104,21 @@ impl Storage {
         unsafe { mapped.as_ptr().cast::<u32>().write_unaligned(count) };
         Ok(())
     }
+
+    /// The caller owns a disjoint range in an unissued or retired arena.
+    pub(super) fn write_private(&mut self, offset: usize, data: &[u8]) -> Result<(), Error> {
+        if offset
+            .checked_add(data.len())
+            .is_none_or(|end| end as u64 > self.size)
+        {
+            return Err(Error::Invalid("generated private data bounds"));
+        }
+        let mapped = self.memory.mapped()?;
+        unsafe {
+            std::ptr::copy_nonoverlapping(data.as_ptr(), mapped.as_ptr().add(offset), data.len());
+        }
+        Ok(())
+    }
     pub(crate) fn write_changed(
         &mut self,
         bytes: &[u8],

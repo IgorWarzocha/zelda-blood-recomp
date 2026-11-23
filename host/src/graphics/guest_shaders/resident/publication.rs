@@ -239,14 +239,29 @@ impl Publication {
         state.hint_address = hint_address;
         state.hint_count = hint_count;
         let root_words = state.words();
-        let root = if input.patch_first_group {
-            device
-                .draw_operand_data(&roots::words(root_words))
-                .map_err(fault)?
+        let (root, immutable_root) = if input.patch_first_group {
+            (
+                device
+                    .draw_operand_data(&roots::words(root_words))
+                    .map_err(fault)?,
+                None,
+            )
+        } else if input.graphics_request.is_some()
+            && !mutable
+            && facts.scene.is_none()
+            && !facts.origin_reader
+            && !fade_vertex
+            && !fade_fragment
+            && !facts.tagged
+        {
+            self.root.publish_root(device, root_words).map_err(fault)?
         } else {
-            self.root
-                .publish_rows(device, std::slice::from_ref(&root_words), |words| *words)
-                .map_err(fault)?
+            (
+                self.root
+                    .publish_rows(device, std::slice::from_ref(&root_words), |words| *words)
+                    .map_err(fault)?,
+                None,
+            )
         };
         if fade_vertex {
             fade_operand = fade::vertex(input, windows.spans.get().unwrap(), &uses);
@@ -308,6 +323,7 @@ impl Publication {
             graphics_request: input.graphics_request,
             rate_selector: input.rate_selector,
             root: address,
+            immutable_root,
             uses: uses.into(),
             layout: input.layout.clone(),
             materials,

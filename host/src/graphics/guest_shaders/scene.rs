@@ -226,6 +226,7 @@ impl StagePacket {
             diagnostic_sources: self.diagnostic_sources.clone(),
             null_checks: self.null_checks.clone(),
             roots,
+            immutable_roots: Default::default(),
             uses: uses.into(),
             materials,
             qualifiers: Default::default(),

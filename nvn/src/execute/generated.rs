@@ -29,6 +29,10 @@ impl Launch {
         &self.pipeline
     }
 
+    pub(crate) fn immutable_stage_roots(&self) -> &[(u8, crate::ImmutableRoot)] {
+        &self.packet.immutable_roots
+    }
+
     fn generated_qualification(&self) -> &Result<Shape, &'static str> {
         self.generated.get_or_init(|| {
             let draw = self.draw().ok_or("unsupported_args")?;

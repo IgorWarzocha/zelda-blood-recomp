@@ -12,6 +12,23 @@ pub use sparse::SparseData;
 use storage::Slot;
 pub(crate) use storage::{PhysicalCharge, Store};
 
+/// Original CPU-published words for a shader root whose address is private
+/// and whose header cannot be patched by a GPU producer.
+#[derive(Clone)]
+pub struct ImmutableRoot {
+    pub(crate) source_address: u64,
+    pub(crate) words: Arc<[u32]>,
+    pub(crate) len: usize,
+}
+
+impl ImmutableRoot {
+    pub(crate) fn bytes(&self) -> &[u8] {
+        // Publication's exact words in the runtime's little-endian ABI.
+        assert!(cfg!(target_endian = "little"));
+        unsafe { std::slice::from_raw_parts(self.words.as_ptr().cast(), self.len) }
+    }
+}
+
 #[derive(Default)]
 pub struct DataPublication {
     current: Option<Slot>,
@@ -117,6 +134,25 @@ impl DataPublication {
             len,
             words::Dense::new(len, rows.iter().flat_map(words))?,
         )
+    }
+
+    pub fn publish_root<const WORDS: usize>(
+        &mut self,
+        device: &Preparation,
+        words: [u32; WORDS],
+    ) -> Result<(PhysicalSlice, Option<ImmutableRoot>), Error> {
+        let root = self.publish_rows(device, std::slice::from_ref(&words), |words| *words)?;
+        let receipt = self.current.as_ref().and_then(|slot| {
+            let words::Shadow::Dense(words) = &slot.shadow else {
+                return None;
+            };
+            Some(ImmutableRoot {
+                source_address: root.address(),
+                words: words.clone(),
+                len: slot.len,
+            })
+        });
+        Ok((root, receipt))
     }
 
     fn publish_input(

@@ -29,7 +29,8 @@ use std::{
 };
 
 const IDLE_BYTES: u64 = 256 * 1024 * 1024;
-pub(super) const WORK: usize = 50;
+const ROOT_WORK: std::ops::Range<usize> = 50..53;
+pub(super) const WORK: usize = ROOT_WORK.end;
 
 struct Template {
     // Both primaries die before any resource whose physical address they embed.
@@ -182,7 +183,8 @@ impl Cache {
                     work[14] = 1;
                     return Ok(None);
                 };
-                work[46..].copy_from_slice(&draws.actions.recording_work());
+                work[46..50].copy_from_slice(&draws.actions.recording_work());
+                work[ROOT_WORK].copy_from_slice(&draws.root_work);
                 work[4..6].copy_from_slice(&draws.publication);
                 let mut template = record::record(ctx, &input, timestamps, engine.clone(), draws)?;
                 template.registry = Arc::downgrade(self);
@@ -205,9 +207,12 @@ impl Cache {
             && platform::frame_trace::event_enabled(changes::EVENT))
         .then(Box::<changes::Changes>::default);
         if reused {
-            let (counts, explicit_changed) = template
-                .actions
-                .publish(|i, row| input.pack(i, row), changes.as_deref_mut())?;
+            let (counts, explicit_changed) = template.actions.publish(
+                |i, row| input.pack(i, row),
+                |i| input.launch(i).immutable_stage_roots(),
+                changes.as_deref_mut(),
+                (&mut work[ROOT_WORK]).try_into().unwrap(),
+            )?;
             template.preprocessed &= !explicit_changed;
             work[4..6].copy_from_slice(&counts);
             template.facts.reports[COHORT_WORK].fill(0);

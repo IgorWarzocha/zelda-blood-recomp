@@ -4,9 +4,10 @@ use super::{
     Shape,
     changes::Changes,
     layout::{Execution, Layout},
+    roots,
     storage::Storage,
 };
-use crate::{Error, Pipeline, context::Context};
+use crate::{Error, ImmutableRoot, Pipeline, context::Context};
 use ash::vk;
 use std::{collections::HashMap, ops::Range, sync::Arc};
 
@@ -26,6 +27,7 @@ struct Action {
     fixed: usize,
     stream: Range<usize>,
     scratch: Option<Scratch>,
+    roots: Range<usize>,
 }
 
 pub(crate) struct TapeActions {
@@ -35,12 +37,15 @@ pub(crate) struct TapeActions {
     stream: Storage,
     scratch: Vec<Storage>,
     previous: Vec<u8>,
+    roots: Option<roots::Roots>,
 }
 
 impl TapeActions {
     pub(crate) fn new<'a>(
         ctx: &Arc<Context>,
-        inputs: impl ExactSizeIterator<Item = (&'a Pipeline, &'a Shape, bool)>,
+        inputs: impl ExactSizeIterator<
+            Item = (&'a Pipeline, &'a Shape, bool, &'a [(u8, ImmutableRoot)]),
+        >,
     ) -> Result<Option<Self>, Error> {
         let Some(engine) = &ctx.generated else {
             return Ok(None);
@@ -59,7 +64,8 @@ impl TapeActions {
         let mut actions = Vec::with_capacity(inputs.len());
         let mut end = 0usize;
         let mut explicit_draws = 0;
-        for (pipeline, shape, explicit) in inputs {
+        let mut roots = roots::Plan::default();
+        for (pipeline, shape, explicit, inputs) in inputs {
             let key = (Arc::as_ptr(&pipeline.0), shape, explicit);
             let (index, required, group) = if let Some(&entry) = qualifications.get(&key) {
                 entry
@@ -131,6 +137,11 @@ impl TapeActions {
                 fixed: index,
                 stream: end..next,
                 scratch,
+                roots: if explicit {
+                    roots.add(inputs, shape.push_bytes.min(64))
+                } else {
+                    0..0
+                },
             });
             explicit_draws += u64::from(explicit);
             end = next;
@@ -155,6 +166,7 @@ impl TapeActions {
             stream,
             scratch,
             previous: Vec::new(),
+            roots: roots.allocate(ctx)?,
         }))
     }
 
@@ -164,17 +176,36 @@ impl TapeActions {
 
     /// The tape is exclusive and either unissued or physically retired. Return
     /// publication counts and whether explicit preprocess no longer matches.
-    pub(crate) fn publish(
+    pub(crate) fn publish<'a>(
         &mut self,
-        pack: impl FnMut(usize, &mut Vec<u8>) -> Result<(), Error>,
+        mut pack: impl FnMut(usize, &mut Vec<u8>) -> Result<(), Error>,
+        immutable_roots: impl Fn(usize) -> &'a [(u8, ImmutableRoot)],
         mut changes: Option<&mut Changes>,
+        root_work: &mut [u64; 3],
     ) -> Result<([u64; 2], bool), Error> {
         let mut explicit_changed = false;
         let (actions, fixed) = (&self.actions, &self.fixed);
+        let roots = &mut self.roots;
         let written = self.stream.publish_rows(
             &mut self.previous,
             actions.iter().map(|action| action.stream.clone()),
-            pack,
+            |index, row| {
+                pack(index, row)?;
+                let action = &actions[index];
+                if fixed[action.fixed].layout.explicit {
+                    let patched = match roots.as_mut() {
+                        Some(roots) if !action.roots.is_empty() => roots.pack(
+                            action.roots.clone(),
+                            immutable_roots(index),
+                            row,
+                            root_work,
+                        )?,
+                        _ => false,
+                    };
+                    root_work[2] += u64::from(!patched);
+                }
+                Ok(())
+            },
             |index, changed, old, new| {
                 let layout = &fixed[actions[index].fixed].layout;
                 explicit_changed |= changed && layout.explicit;
@@ -227,6 +258,7 @@ impl TapeActions {
         self.stream.size
             + self.previous.capacity() as u64
             + self.scratch.iter().map(|s| s.size).sum::<u64>()
+            + self.roots.as_ref().map_or(0, roots::Roots::retained_bytes)
             + (self.fixed.capacity() * std::mem::size_of::<Fixed>()
                 + self.actions.capacity() * std::mem::size_of::<Action>()) as u64
     }

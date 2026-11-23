@@ -26,8 +26,19 @@ impl Assembly {
         let mut qualifiers = Vec::new();
         let mut diagnostic_sources: Option<Vec<[u8; 32]>> = None;
         let mut roots = [0; 8];
+        let mut immutable_roots = Vec::new();
+        let mut all_immutable = true;
         for stage in stages.iter().flatten() {
-            roots[stage.artifact.stage.native_index()] = stage.root;
+            let slot = stage.artifact.stage.native_index();
+            roots[slot] = stage.root;
+            immutable_roots.extend(
+                stage
+                    .immutable_root
+                    .iter()
+                    .cloned()
+                    .map(|root| (slot as u8, root)),
+            );
+            all_immutable &= stage.immutable_root.is_some();
             uses.extend_from_slice(&stage.uses);
             null_checks.extend_from_slice(&stage.null_checks);
             qualifiers.extend_from_slice(&stage.qualifiers);
@@ -44,6 +55,11 @@ impl Assembly {
                 diagnostic_sources: diagnostic_sources.map(Into::into),
                 null_checks: null_checks.into(),
                 roots,
+                immutable_roots: if all_immutable {
+                    immutable_roots.into()
+                } else {
+                    Arc::default()
+                },
                 uses: uses.into(),
                 materials,
                 qualifiers: qualifiers.into(),
