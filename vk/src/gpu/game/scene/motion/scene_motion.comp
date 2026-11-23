@@ -14,6 +14,8 @@ layout(std140, set=0, binding=5) uniform Camera {
     vec4 extent;
     vec4 jitter; // previous minus current projection jitter, in render pixels
     vec4 depth;  // near, far, history-valid
+    mat4 previous_from_current;
+    vec4 previous_eye_in_current_clip;
 } camera;
 layout(push_constant) uniform History { uint reset; } history;
 
@@ -50,9 +52,91 @@ uint visibility(ivec2 xy, ivec2 size, vec2 prev, float expected_z) {
     return error<9.0*(0.003+0.25*contrast) ? 0u : 1u;
 }
 
-void publish(ivec2 xy, vec2 raster_delta, uint reject) {
+const float layer_depth_tolerance=0.006;
+
+// Keep only previous taps on the layer seen by the current sample. Weights
+// still matter for visibility: a tiny matching corner behind another layer
+// cannot supply the center's history. This measures correspondence only;
+// none of this filtered color is written to the reconstruction input.
+bool sample_layer(ivec2 size, vec2 prev, float expected_z, out vec2 sample_value) {
+    if (!all(greaterThanEqual(prev,vec2(0)))
+        || !all(lessThan(prev,vec2(size)-1.0))) return false;
+    ivec2 anchor=ivec2(floor(prev));
+    vec2 fraction=fract(prev);
+    float coverage=0, occlusion=0;
+    vec2 accum=vec2(0);
+    for (int y=0;y<=1;y++) for (int x=0;x<=1;x++) {
+        float weight=(x==0 ? 1.0-fraction.x : fraction.x)
+            *(y==0 ? 1.0-fraction.y : fraction.y);
+        vec2 tap=texelFetch(previous_surface,anchor+ivec2(x,y),0).rg;
+        if (any(isnan(tap)) || any(isinf(tap))) return false;
+        float error=tap.y-expected_z;
+        if (abs(error)<layer_depth_tolerance) {
+            coverage+=weight;
+            accum+=tap*weight;
+        } else if (error<0.0) {
+            occlusion+=weight;
+        }
+    }
+    if (coverage<0.60 || occlusion>0.08) return false;
+    sample_value=accum/coverage;
+    return abs(sample_value.y-expected_z)<0.004;
+}
+
+vec4 camera_point(ivec2 xy, ivec2 size, float d) {
+    vec2 uv=(vec2(xy)+0.5)/vec2(size);
+    return vec4(uv.x*2.0-1.0,1.0-uv.y*2.0,d*2.0-1.0,1);
+}
+
+bool same_visible_layer(
+    ivec2 xy, ivec2 size, vec2 prev, float old_w, vec4 current_clip
+) {
+    vec2 center=texelFetch(current_surface,xy,0).rg, old_center;
+    if (!sample_layer(size,prev,log2(old_w),old_center)) return false;
+
+    // The measured previous depth picks a point on the projected ray from
+    // the previous eye. Transform that point back to the current screen
+    // without assigning a motion vector from a depth or color guess.
+    float ratio=exp2(old_center.y)/old_w;
+    vec4 returned=mix(camera.previous_eye_in_current_clip,current_clip,ratio);
+    if (!(returned.w>0.0)) return false;
+    vec2 returned_xy=(vec2(returned.x,-returned.y)/returned.w*0.5+0.5)*vec2(size)-0.5;
+    if (!(length(returned_xy-vec2(xy))<=0.35)) return false;
+
+    float first=abs(center.x-old_center.x);
+    if (!(first<0.025)) return false;
+    float residual=first, contrast=0;
+    int count=1;
+    vec4 homogeneous_row=vec4(camera.inverse_current[0].w,camera.inverse_current[1].w,
+        camera.inverse_current[2].w,camera.inverse_current[3].w);
+    for (int y=-1;y<=1;y++) for (int x=-1;x<=1;x++) {
+        if (x==0 && y==0) continue;
+        ivec2 at=xy+ivec2(x,y);
+        vec2 here=texelFetch(current_surface,at,0).rg;
+        if (!(abs(here.y-center.y)<layer_depth_tolerance)) continue;
+        float d=texelFetch(current_depth,at,0).r;
+        if (!(d>=0.0 && d<1.0)) continue;
+        vec4 now=camera_point(at,size,d);
+        vec4 old=camera.previous_from_current*now;
+        float world_w=dot(homogeneous_row,now);
+        if (!(world_w>1e-8 && old.w>1e-8)) continue;
+        vec2 projected=(vec2(old.x,-old.y)/old.w*0.5+0.5)*vec2(size)-0.5;
+        vec2 there;
+        if (!sample_layer(size,projected,log2(old.w/world_w),there)) continue;
+        float error=abs(here.x-there.x);
+        if (!(error<0.025)) return false;
+        residual+=error;
+        contrast=max(contrast,abs(here.x-center.x));
+        count++;
+    }
+    return count>=4 && first<0.004+0.30*contrast
+        && residual<float(count)*(0.003+0.25*contrast);
+}
+
+void publish(ivec2 xy, vec2 raster_delta, uint reject, bool same_layer) {
     vec2 invalid=min(camera.extent.xy*4.0,vec2(60000.0));
-    imageStore(evidence_out,xy,vec4(raster_delta,reject==0 ? 1.0 : 0.0,reject==0 ? 64.0 : float(reject)));
+    imageStore(evidence_out,xy,vec4(raster_delta,reject==0 ? 1.0 : 0.0,
+        reject==0 ? (same_layer ? 128.0 : 64.0) : float(reject)));
     // FSR history is unjittered. An out-of-frame previous position disables
     // the actual AMD prepass history/recurrent sample, not just host confidence.
     vec2 m=reject==0 ? raster_delta-camera.jitter.xy : invalid;
@@ -63,26 +147,29 @@ void main() {
     ivec2 xy=ivec2(gl_GlobalInvocationID.xy), size=imageSize(motion_out);
     if (any(greaterThanEqual(xy,size))) return;
     if (history.reset!=0 || camera.depth.z==0.0) {
-        publish(xy,vec2(0),16u);
+        publish(xy,vec2(0),16u,false);
         return;
     }
     float d=texelFetch(current_depth,xy,0).r;
     if (!(d>=0.0 && d<1.0)) {
-        publish(xy,vec2(0),32u);
+        publish(xy,vec2(0),32u,false);
         return;
     }
-    vec2 uv=(vec2(xy)+0.5)/vec2(size);
-    vec4 world=camera.inverse_current*vec4(uv.x*2.0-1.0,1.0-uv.y*2.0,d*2.0-1.0,1);
+    vec4 current=camera_point(xy,size,d);
+    vec4 world=camera.inverse_current*current;
     if (abs(world.w)<1e-8 || any(isnan(world)) || any(isinf(world))) {
-        publish(xy,vec2(0),32u);
+        publish(xy,vec2(0),32u,false);
         return;
     }
     vec4 clip=camera.previous_clip*(world/world.w);
     if (clip.w<=1e-8 || any(isnan(clip)) || any(isinf(clip))) {
-        publish(xy,vec2(0),32u);
+        publish(xy,vec2(0),32u,false);
         return;
     }
     vec2 prev=(vec2(clip.x,-clip.y)/clip.w*0.5+0.5)*vec2(size)-0.5;
     uint reject=visibility(xy,size,prev,log2(clip.w));
-    publish(xy,reject==32 ? vec2(0) : prev-vec2(xy),reject);
+    bool same_layer=(reject==1u || reject==8u)
+        && same_visible_layer(xy,size,prev,clip.w,current/world.w);
+    if (same_layer) reject=0u;
+    publish(xy,reject==32u ? vec2(0) : prev-vec2(xy),reject,same_layer);
 }

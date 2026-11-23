@@ -9,6 +9,7 @@ mod pass;
 mod resources;
 mod sync;
 
+use super::camera::MOTION_CAMERA_BYTES;
 use crate::Error;
 use ash::vk;
 use depth::DepthCaptures;
@@ -19,8 +20,8 @@ const SLOTS: usize = 8;
 
 pub(super) struct MotionCamera {
     /// GPU-produced, immutable through completion; one std140 Camera block.
-    /// 176 bytes: inverse_current, previous_clip, extent, jitter,
-    /// depth (near, far, history-valid, padding). Matrices are column-major;
+    /// See camera.comp. Includes clip transforms for reciprocal surface checks.
+    /// Matrices are column-major;
     /// guest clip Z is [-W,+W], screen Y points down. Jitter is previous-current
     /// in full-render pixels. The producer orders shader writes to uniform reads.
     pub buffer: vk::Buffer,
@@ -203,7 +204,7 @@ impl Motion {
             || source_color == vk::Image::null()
             || camera.buffer == vk::Buffer::null()
             || camera.offset % self.uniform_alignment != 0
-            || camera.offset.checked_add(176).is_none()
+            || camera.offset.checked_add(MOTION_CAMERA_BYTES).is_none()
         {
             return Err(Error::Unsupported);
         }
@@ -226,7 +227,7 @@ impl Motion {
         let camera_uniform = vk::DescriptorBufferInfo {
             buffer: camera.buffer,
             offset: camera.offset,
-            range: 176,
+            range: MOTION_CAMERA_BYTES,
         };
         self.prepare.bind(
             command,

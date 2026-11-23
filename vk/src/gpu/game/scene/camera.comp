@@ -42,11 +42,17 @@ void main() {
     vec2 jitter=vec2(-current[7].z,current[8].z)*size*0.5;
     vec2 old_jitter=reset ? jitter : vec2(-previous[7].z,previous[8].z)*size*0.5;
     mat4 old_clip=reset ? now : clip(true);
+    mat4 old_from_current=old_clip*inverse_now;
+    vec3 old_eye=reset ? vec3(current[11].w,current[12].w,current[13].w)
+        : vec3(previous[11].w,previous[12].w,previous[13].w);
+    vec4 old_eye_in_current_clip=now*vec4(old_eye,1);
     uint base=p.constants;
     for (uint c=0;c<4;c++) for (uint r=0;r<4;r++) {
         put(base+c*4+r,inverse_now[c][r]);
         put(base+16+c*4+r,old_clip[c][r]);
+        put(base+44+c*4+r,old_from_current[c][r]);
     }
+    for (uint r=0;r<4;r++) put(base+60+r,old_eye_in_current_clip[r]);
     put(base+32,size.x); put(base+33,size.y); put(base+34,0); put(base+35,0);
     put(base+36,old_jitter.x-jitter.x); put(base+37,old_jitter.y-jitter.y);
     put(base+38,0); put(base+39,0);

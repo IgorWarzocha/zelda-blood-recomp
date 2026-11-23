@@ -2,6 +2,8 @@
 use crate::{Error, gpu::buffer::Buffer};
 use ash::vk;
 
+pub(super) const MOTION_CAMERA_BYTES: u64 = 256;
+
 pub(super) struct Camera {
     device: ash::Device,
     buffers: Vec<Buffer>,
@@ -21,7 +23,7 @@ impl Camera {
         capture: Option<super::super::graphics::DeviceComputeCapture<'_>>,
     ) -> Result<Self, Error> {
         let constants = 336u64.div_ceil(alignment) * alignment;
-        let temporal = constants + 176u64.div_ceil(alignment) * alignment;
+        let temporal = constants + MOTION_CAMERA_BYTES.div_ceil(alignment) * alignment;
         let mut result = Self {
             device,
             buffers: Vec::new(),
