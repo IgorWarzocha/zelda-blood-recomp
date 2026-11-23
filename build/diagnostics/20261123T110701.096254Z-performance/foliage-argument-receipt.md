@@ -1,0 +1,18 @@
+# Kokiri foliage argument census
+
+Run `110701.096254Z-performance`, integrated host revision `da94e97e`, exited cleanly. Native NVN, FSR Quality at 1280×720 to 1920×1080. The retained game-window capture `window-242.png` shows Link at the Kokiri Talk prompt, facing the same trail and hut landmarks as the historical Talk route. The argument samples were earlier, around displayed sequence 4109–4118, with no route input after the automatic Load sequence. The camera UBO was not captured with the arguments, so the historical comparison is scene-matched, not a bit-exact camera or equal-work comparison.
+
+The one-shot probe emitted 231 clean rows from batches 152625–154977: 36 indirect dispatch grids, 84 selected SSBO heads and 111 1D mesh arguments. Each mesh row carried the original guest 8-byte pair and the consumed native 12-byte triple. All 111 had `native = { guest.count, 1, 1 }`, with 57 color and 54 depth-only rows. The per-class recording budget does not imply 240 submitted or completed observations. Log line order can differ from queue order; joins use accepted submission value, the original occurrence and physical argument identity including allocation and offset.
+
+| Joined main-color family | Current GPU-authored mesh X | Historical family comparison |
+| --- | ---: | --- |
+| Canopy, mesh `a4d2415e`, pass12 SSBO4 | 286, 285, 285 | Stored C 289; no evidence of excess |
+| Shrub, mesh `573e0e94`, pass12 SSBO5 | 39, 39, 39 | Stored C 35; +4 groups in the sampled draws |
+| Impostor, mesh `31df17d9`, pass13 SSBO4 | 22, 2, 22 | Stored Rust 23 at an earlier pose sample; no paired C figure |
+| Ground cover, mesh `8906c501`, final writer SSBO4 | 595, 602, 593 | Stored C range 571–584; +9 to +31 groups across range endpoints, about 1.5–5.4% |
+
+Each of the three cover draws joins the matching first, append and final writer on the same physical argument header. Their X chains were `521→570→595`, `521→570→602` and `520→569→593`. Across six producer iterations the seed's SSBO3 head matched the first cover writer's actual dispatch argument at the same physical address, offset and allocation. That grid was X503–505 versus historical Rust X484 and C X467 for the same class. It is about 8% above the C reference, but a group count is not a count of generated records. The current seed's input grid was X177 versus prior Rust X175.
+
+The draw-list producer ran X169 and pass12 consumed X971–974. The latter is above X924/933 in the retained 225337 Rust input headers. It is not comparable to the historical C count of 915 **distinct candidate IDs**: the current run did not read the candidate list. Neither observation proves a host draw-distance or LOD error. The draw-list producer and pass12 have no sampled texture sites in their authenticated original sources. Pass13 and cover shaders do sample textures, but no bound image has been tied to a scene-depth producer and compare. Their argument counts measure work forwarded through compaction and expansion, not Hi-Z rejection.
+
+The stored C values are family-level Talk references from `20261120T220244.895427Z-performance/foliage-unsigned-scan-receipt.json` and `20261120T225337.238702Z-performance/ground-cover-loop-receipt.json`. The current rows use exact original Rust mesh sources and attachment roles. The historical receipts join the writer families and counts, not a bit-exact cross-implementation mesh executable. No historical pairing was established for the current depth-only, other color or terrain rows. Do not sum those into camera visibility. This run does not measure primitive output, depth-test rejection, LOD bins, raster pressure or normal FPS.
