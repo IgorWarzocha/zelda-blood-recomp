@@ -324,6 +324,8 @@ def main():
     ap.add_argument('--big-fn', type=int, default=300000, help='estimated bytes of C from which a function gets '
                                                                'its own chunk')
     ap.add_argument('--patches', type=Path, help='code patch table (recomp/patches.py)')
+    ap.add_argument('--execution-manifest', action='store_true',
+                    help='emit the checked guest execution manifest, without generating C')
     ap.add_argument('--reg-locals', type=int, default=regs.LOCALS,
                     help=f'guest registers per function kept in C locals (recomp/regs.py; default {regs.LOCALS}, 0: none)')
     ap.add_argument('--no-callee-saved-trust', action='store_true',
@@ -334,7 +336,6 @@ def main():
 
     t0 = time.perf_counter()
     mods = layout(args.exefs)
-    write_layout(mods, args.out)
     table = patches.load(args.patches, mods) if args.patches else patches.Table()
     want = args.modules.split(',')
     unknown = set(want) - {n for n, _, _ in mods}
@@ -343,7 +344,14 @@ def main():
     omitted = (table.images.keys() | table.builds.keys()) - set(want)
     if omitted:
         raise patches.PatchError(f'guarded image modules must be generated: {", ".join(sorted(omitted))}')
+    if args.execution_manifest:
+        if args.limit:
+            ap.error('execution manifests require the complete declared entry inventory')
+        from execution_manifest import write
+        write(args.exefs, args.out, mods, want, table, discover, write_if_changed)
+        return 0
 
+    write_layout(mods, args.out)
     paths, starts_abs, info, tasks = {}, {}, {}, []
     for name, base, _ in mods:
         if name not in want:
