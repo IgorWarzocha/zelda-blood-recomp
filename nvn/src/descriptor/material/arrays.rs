@@ -231,6 +231,9 @@ impl SampledBinding {
             && self.first == other.first
             && Arc::ptr_eq(&self.rows, &other.rows)
     }
+    pub(super) fn launch_key(&self) -> (u32, usize, usize) {
+        (self.binding, self.first, Arc::as_ptr(&self.rows) as usize)
+    }
     pub(super) fn visit_metadata(&self, visit: &mut dyn FnMut(usize, usize, usize) -> bool) {
         self.rows.visit_metadata(visit);
     }

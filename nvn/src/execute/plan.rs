@@ -1,7 +1,7 @@
 //! A sealed draw site owns resource shape; roots, arguments and query effects
 //! belong to each invocation. Ordered sampled choices are bound at their byte cut.
 use super::{Action, ImageUse, Pipeline, ShaderPacket, buffers, images};
-use crate::{DescriptorMaterial, Error, ResourceQuery, TextureEffects, descriptor::Bound};
+use crate::{DescriptorMaterial, Error, TextureEffects, descriptor::Bound};
 use std::{
     collections::VecDeque,
     sync::{Arc, Mutex, Weak},
@@ -11,11 +11,12 @@ mod interface;
 pub(crate) mod lifetime;
 mod local;
 mod retention;
+pub(crate) use retention::Cache;
 mod stats;
 use inputs::Inputs;
 use interface::Interface;
 use local::Local;
-use retention::{Entry, retain};
+use retention::{Key, Product};
 
 #[derive(Clone, Default)]
 pub struct LaunchPlan(Arc<Mutex<State>>);
@@ -30,8 +31,6 @@ impl WeakPlan {
 
 #[derive(Default)]
 struct State {
-    local: VecDeque<Entry<Local>>,
-    bindings: VecDeque<Entry<Binding>>,
     generated: VecDeque<Weak<super::GeneratedIdentity>>,
 }
 
@@ -63,38 +62,6 @@ impl LaunchPlan {
 
     pub fn identity(&self) -> usize {
         Arc::as_ptr(&self.0) as usize
-    }
-
-    /// Only cached ownership is removed. Existing invocations keep their leases.
-    pub fn clear(&self) {
-        let retired = std::mem::take(&mut *self.0.lock().unwrap());
-        drop(retired);
-    }
-
-    pub fn refers_to(&self, query: &impl ResourceQuery) -> bool {
-        let state = self.0.lock().unwrap();
-        state.local.iter().any(|e| e.value.refers_to(query))
-            || state.bindings.iter().any(|e| e.value.refers_to(query))
-    }
-
-    /// Conservative private cache charge; shared resource allocations are owned
-    /// by their original receipts. Heap bytes include implementation reservations.
-    pub fn retained_bytes(&self) -> (usize, u64) {
-        let state = self.0.lock().unwrap();
-        state
-            .local
-            .iter()
-            .map(|e| e.charge.bytes())
-            .chain(state.bindings.iter().map(|e| e.charge.bytes()))
-            .fold(
-                (
-                    std::mem::size_of::<State>()
-                        + state.generated.capacity()
-                            * std::mem::size_of::<Weak<super::GeneratedIdentity>>(),
-                    0,
-                ),
-                |(h, d), (a, b)| (h + a, d + b),
-            )
     }
 
     pub(super) fn generated_state(
@@ -132,34 +99,27 @@ impl LaunchPlan {
         capture: buffers::Capture,
     ) -> Result<Invocation, Error> {
         stats::request(plan.is_some());
-        let local = if let Some(plan) = plan {
-            let mut state = plan
-                .0
-                .lock()
-                .map_err(|_| Error::Invalid("native launch plan poisoned"))?;
-            if let Some(at) = state.local.iter().position(|e| e.value.matches(p, action)) {
-                let value = touch(&mut state.local, at);
-                stats::local_hit(value.lends_roles(p), false);
-                value
-            } else if let Some(value) = state.bindings.iter().find_map(|entry| {
-                entry
-                    .value
-                    .local
-                    .matches(p, action)
-                    .then(|| entry.value.local.clone())
-            }) {
-                // The binding still owns the original product after the local
-                // retention lane released it. Lend that same identity directly.
-                stats::local_hit(value.lends_roles(p), true);
-                value
-            } else {
-                stats::local_build();
-                let value = Arc::new(Local::new(p, action));
-                retain(&mut state.local, value.clone(), value.bytes(), 0, || {
-                    value.watch(plan)
-                });
-                value
-            }
+        let cache = plan.and_then(|_| device_cache(p));
+        let site = plan.map_or(0, LaunchPlan::identity);
+        let local_key = cache.as_ref().map_or(0, |_| Local::key(p, action));
+        let local = if let Some(cache) = &cache {
+            cache.product(
+                Key::Local(local_key),
+                site,
+                &p.0.ctx,
+                |product| match product {
+                    Product::Local(local) if local.matches(p, action) => {
+                        stats::local_hit(local.lends_roles(p), false);
+                        Some(local.clone())
+                    }
+                    _ => None,
+                },
+                || {
+                    stats::local_build();
+                    let value = Arc::new(Local::new(p, action));
+                    Ok((value.clone(), Product::Local(value)))
+                },
+            )?
         } else {
             Arc::new(Local::new(p, action))
         };
@@ -170,7 +130,15 @@ impl LaunchPlan {
             stats::deferred();
             None
         } else {
-            Some(Self::bind(plan, p, packet, action, local.clone())?)
+            Some(Self::bind(
+                cache.as_deref(),
+                site,
+                local_key,
+                p,
+                packet,
+                action,
+                local.clone(),
+            )?)
         };
         Ok(Invocation {
             local,
@@ -180,54 +148,60 @@ impl LaunchPlan {
     }
 
     fn bind(
-        plan: Option<&Self>,
+        cache: Option<&Cache>,
+        site: usize,
+        local_key: u64,
         p: &Pipeline,
         packet: &ShaderPacket,
         action: &Action,
         local: Arc<Local>,
     ) -> Result<Arc<Binding>, Error> {
+        let Some(cache) = cache else {
+            return Ok(Arc::new(Binding::new(p, packet, action, local)?));
+        };
         let layouts = action.binding_layouts();
-        if let Some(plan) = plan {
-            let mut state = plan
-                .0
-                .lock()
-                .map_err(|_| Error::Invalid("native launch plan poisoned"))?;
-            let mut miss = stats::BindingMiss::Empty;
-            if let Some(at) = state.bindings.iter().position(|e| {
-                match e.value.matches(p, &packet.materials, layouts, &local) {
-                    Ok(()) => true,
-                    Err(reason) => {
-                        miss = miss.max(reason);
-                        false
+        let mut key = std::hash::DefaultHasher::new();
+        use std::hash::{Hash, Hasher};
+        (
+            local_key,
+            Interface::key(p),
+            layouts.map(crate::DescriptorLayout::launch_key),
+        )
+            .hash(&mut key);
+        for material in packet.materials.iter() {
+            material.launch_key().hash(&mut key);
+        }
+        let miss = std::cell::Cell::new(stats::BindingMiss::Empty);
+        cache.product(
+            Key::Binding(key.finish()),
+            site,
+            &p.0.ctx,
+            |product| match product {
+                Product::Binding(binding) => {
+                    match binding.matches(p, &packet.materials, layouts, action, &local) {
+                        Ok(()) => {
+                            stats::binding_hit(binding.interface.lends_schema(p));
+                            Some(binding.clone())
+                        }
+                        Err(reason) => {
+                            miss.set(reason);
+                            None
+                        }
                     }
                 }
-            }) {
-                let value = touch(&mut state.bindings, at);
-                stats::binding_hit(value.interface.lends_schema(p));
-                return Ok(value);
-            }
-            stats::binding_build(miss);
-            let value = Arc::new(Binding::new(p, packet, action, local)?);
-            let heap = value.bound.as_ref().map_or(0, |b| b.retained_heap_bytes());
-            retain(
-                &mut state.bindings,
-                value.clone(),
-                value.bytes(),
-                heap,
-                || value.watch(plan),
-            );
-            Ok(value)
-        } else {
-            Ok(Arc::new(Binding::new(p, packet, action, local)?))
-        }
+                _ => None,
+            },
+            || {
+                stats::binding_build(miss.get());
+                let value = Arc::new(Binding::new(p, packet, action, local.clone())?);
+                Ok((value.clone(), Product::Binding(value)))
+            },
+        )
     }
 }
 
-fn touch<T>(entries: &mut VecDeque<Entry<T>>, at: usize) -> Arc<T> {
-    let entry = entries.remove(at).unwrap();
-    let value = entry.value.clone();
-    entries.push_back(entry);
-    value
+fn device_cache(p: &Pipeline) -> Option<Arc<Cache>> {
+    p.0.ctx.launch_cache.get().and_then(Weak::upgrade)
 }
 
 impl Binding {
@@ -256,13 +230,14 @@ impl Binding {
         p: &Pipeline,
         materials: &[DescriptorMaterial],
         layouts: Option<&crate::DescriptorLayout>,
+        action: &Action,
         local: &Arc<Local>,
     ) -> Result<(), stats::BindingMiss> {
         use stats::BindingMiss as M;
         if !self.interface.matches(p) {
             return Err(M::Schema);
         }
-        if !Arc::ptr_eq(&self.local, local) {
+        if !Arc::ptr_eq(&self.local, local) && !self.local.matches(p, action) {
             return Err(M::Targets);
         }
         if self.layouts.as_ref() != layouts {
@@ -278,10 +253,6 @@ impl Binding {
             return Err(M::Rows);
         }
         Ok(())
-    }
-
-    fn refers_to(&self, query: &impl ResourceQuery) -> bool {
-        self.local.refers_to(query) || self.materials.iter().any(|m| query.material(m))
     }
 
     fn bytes(&self) -> usize {
@@ -311,11 +282,15 @@ impl Invocation {
     ) -> Result<Self, Error> {
         // Ordered resolution changes only read-only sampled rows. The exact
         // admitted buffer operands and attachment effects remain this invocation's.
+        let cache = plan.and_then(|_| device_cache(p));
+        let site = plan.map_or(0, LaunchPlan::identity);
         Ok(Self {
             local: self.local.clone(),
             inputs: self.inputs.clone(),
             binding: Some(LaunchPlan::bind(
-                plan,
+                cache.as_deref(),
+                site,
+                Local::key(p, action),
                 p,
                 packet,
                 action,

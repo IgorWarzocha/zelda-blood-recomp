@@ -31,6 +31,44 @@ fn same(a: &Option<TextureView>, b: Option<&TextureView>) -> bool {
 }
 
 impl Local {
+    pub(super) fn watch_into<'a>(&'a self, watch: &mut lifetime::Watch<'a>) {
+        if let Some(draw) = &self.draw {
+            let views = draw
+                .colors
+                .iter()
+                .flatten()
+                .chain(draw.depth.iter())
+                .chain(draw.stencil.iter())
+                .chain(draw.rate.iter());
+            for view in views {
+                watch.image(view.surface());
+            }
+        }
+    }
+    pub fn key(p: &Pipeline, action: &Action) -> u64 {
+        use std::hash::{Hash, Hasher};
+        let Action::Draw(draw) = action else { return 0 };
+        let mut hash = std::hash::DefaultHasher::new();
+        p.0.output.as_ref().unwrap().roles().hash(&mut hash);
+        let area = draw.area;
+        (
+            area.offset.x,
+            area.offset.y,
+            area.extent.width,
+            area.extent.height,
+        )
+            .hash(&mut hash);
+        Output::runs(draw).hash(&mut hash);
+        let key = |v: Option<&TextureView>| v.map(|v| Arc::as_ptr(&v.0));
+        draw.colors.len().hash(&mut hash);
+        for color in draw.colors.iter() {
+            key(color.as_ref()).hash(&mut hash);
+        }
+        key(draw.depth.as_ref()).hash(&mut hash);
+        key(draw.stencil.as_ref()).hash(&mut hash);
+        key(draw.rate.as_ref().map(|r| r.source())).hash(&mut hash);
+        hash.finish()
+    }
     pub fn new(p: &Pipeline, action: &Action) -> Self {
         let mut accesses = ImageFootprint::default();
         let draw = if let Action::Draw(d) = action {
@@ -95,13 +133,6 @@ impl Local {
             .as_ref()
             .zip(p.0.output.as_ref())
             .is_some_and(|(d, output)| !Arc::ptr_eq(&d.roles, output.roles()))
-    }
-
-    pub fn refers_to(&self, query: &impl ResourceQuery) -> bool {
-        self.accesses
-            .accesses()
-            .iter()
-            .any(|a| query.surface(&a.surface))
     }
 
     pub fn bytes(&self) -> usize {

@@ -30,17 +30,23 @@ pub(super) enum BindingMiss {
 static DEFERRED: AtomicU64 = AtomicU64::new(0);
 static EVICTED: AtomicU64 = AtomicU64::new(0);
 static UNRETAINED: AtomicU64 = AtomicU64::new(0);
+static RETIRED: AtomicU64 = AtomicU64::new(0);
+static RACES: AtomicU64 = AtomicU64::new(0);
+static AFTER_EVICTION: AtomicU64 = AtomicU64::new(0);
+static ACROSS_SITES: [AtomicU64; 2] = [const { AtomicU64::new(0) }; 2];
+static DECLINES: [AtomicU64; 4] = [const { AtomicU64::new(0) }; 4];
+static EVICTIONS: [AtomicU64; 3] = [const { AtomicU64::new(0) }; 3];
 
 pub(super) fn request(planned: bool) {
     PLANNED.fetch_add(u64::from(planned), Ordering::Relaxed);
     let requests = REQUESTS.fetch_add(1, Ordering::Relaxed) + 1;
     if requests % 1024 == 0 && platform::frame_trace::event_enabled("nvn_launch_plan") {
         let get = |n: &AtomicU64| n.load(Ordering::Relaxed);
-        let (entries, host, heap) = super::retention::totals();
+        let (entries, host, heap, backing) = super::retention::totals();
         platform::frame_trace::event(
             "nvn_launch_plan",
             format_args!(
-                "requests={requests} planned={} local_hits={} local_builds={} local_role_lends={} local_binding_lends={} input_effects={} input_operands={} input_ranges={} watch_requests={} watch_owners={} binding_hits={} binding_builds={} binding_schema_lends={} binding_miss_empty={} binding_miss_schema={} binding_miss_targets={} binding_miss_layout={} binding_miss_rows={} deferred={} evicted={} unretained={} entries={entries} host_bytes={host} heap_bytes={heap}",
+                "requests={requests} planned={} local_hits={} local_builds={} local_role_lends={} local_binding_lends={} input_effects={} input_operands={} input_ranges={} watch_requests={} watch_owners={} binding_hits={} binding_builds={} binding_schema_lends={} binding_miss_empty={} binding_miss_schema={} binding_miss_targets={} binding_miss_layout={} binding_miss_rows={} deferred={} evicted={} unretained={} entries={entries} host_bytes={host} heap_bytes={heap} backing_bytes={backing} cross_site_local={} cross_site_binding={} repeat_evicted_key={} revoked={} publish_races={} decline_collision={} decline_oversize={} decline_retired={} decline_backing={} evict_entries={} evict_host={} evict_heap={}",
                 get(&PLANNED),
                 get(&LOCAL_HITS),
                 get(&LOCAL_BUILDS),
@@ -62,6 +68,18 @@ pub(super) fn request(planned: bool) {
                 get(&DEFERRED),
                 get(&EVICTED),
                 get(&UNRETAINED),
+                get(&ACROSS_SITES[0]),
+                get(&ACROSS_SITES[1]),
+                get(&AFTER_EVICTION),
+                get(&RETIRED),
+                get(&RACES),
+                get(&DECLINES[0]),
+                get(&DECLINES[1]),
+                get(&DECLINES[2]),
+                get(&DECLINES[3]),
+                get(&EVICTIONS[0]),
+                get(&EVICTIONS[1]),
+                get(&EVICTIONS[2]),
             ),
         );
     }
@@ -100,9 +118,36 @@ pub(super) fn binding_build(reason: BindingMiss) {
 pub(super) fn deferred() {
     DEFERRED.fetch_add(1, Ordering::Relaxed);
 }
-pub(super) fn evicted() {
+pub(super) fn evicted(reason: &str) {
     EVICTED.fetch_add(1, Ordering::Relaxed);
+    EVICTIONS[match reason {
+        "entries" => 0,
+        "host" => 1,
+        "heap" => 2,
+        _ => unreachable!(),
+    }]
+    .fetch_add(1, Ordering::Relaxed);
 }
-pub(super) fn unretained() {
+pub(super) fn decline(reason: &str) {
     UNRETAINED.fetch_add(1, Ordering::Relaxed);
+    DECLINES[match reason {
+        "collision" => 0,
+        "oversize" => 1,
+        "retired" => 2,
+        "backing" => 3,
+        _ => unreachable!(),
+    }]
+    .fetch_add(1, Ordering::Relaxed);
+}
+pub(super) fn revoked() {
+    RETIRED.fetch_add(1, Ordering::Relaxed);
+}
+pub(super) fn raced() {
+    RACES.fetch_add(1, Ordering::Relaxed);
+}
+pub(super) fn repeat_eviction() {
+    AFTER_EVICTION.fetch_add(1, Ordering::Relaxed);
+}
+pub(super) fn shared_site(binding: bool) {
+    ACROSS_SITES[usize::from(binding)].fetch_add(1, Ordering::Relaxed);
 }

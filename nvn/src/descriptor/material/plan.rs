@@ -1,18 +1,56 @@
 //! Physical binding equivalence after the current invocation qualified rows.
 //! Eligibility remains with that invocation's original descriptor scope.
 use super::*;
+use std::hash::{Hash, Hasher};
 
 impl DescriptorMaterial {
-    pub(crate) fn watch_launch_plan(
-        &self,
-        watch: &mut crate::execute::plan::lifetime::Watch<'_>,
-    ) -> Option<()> {
+    /// Cached on the exact immutable native material, never recomputed per
+    /// candidate or draw. Equality remains the final collision check.
+    pub(crate) fn launch_key(&self) -> u64 {
+        *self.0.launch_key.get_or_init(|| {
+            let m = &self.0;
+            let mut hash = std::hash::DefaultHasher::new();
+            m.sparse.hash(&mut hash);
+            m.ordinals.hash(&mut hash);
+            m.arrays.len().hash(&mut hash);
+            for group in &m.arrays {
+                group.launch_key().hash(&mut hash);
+            }
+            m.samplers.len().hash(&mut hash);
+            for group in &m.samplers {
+                group.launch_key().hash(&mut hash);
+            }
+            m.descriptors.len().hash(&mut hash);
+            for d in &m.descriptors {
+                (d.binding, d.element, d.write).hash(&mut hash);
+                std::mem::discriminant(&d.value).hash(&mut hash);
+                use DescriptorValue as V;
+                match &d.value {
+                    V::Texture(view) => Arc::as_ptr(&view.0).hash(&mut hash),
+                    V::Sampler(sampler) => Arc::as_ptr(&sampler.0).hash(&mut hash),
+                    V::Combined(view, sampler) => {
+                        Arc::as_ptr(&view.0).hash(&mut hash);
+                        Arc::as_ptr(&sampler.0).hash(&mut hash);
+                    }
+                    V::Buffer(slice) => {
+                        Arc::as_ptr(&slice.span.buffer).hash(&mut hash);
+                        (slice.span.offset, slice.span.len).hash(&mut hash);
+                    }
+                    _ => {}
+                }
+            }
+            hash.finish()
+        })
+    }
+    pub(crate) fn watch_launch_plan<'a>(
+        &'a self,
+        watch: &mut crate::execute::plan::lifetime::Watch<'a>,
+    ) {
         for d in self.0.descriptors.iter() {
             if let DescriptorValue::Buffer(slice) = &d.value {
-                watch.buffer(slice)?;
+                watch.buffer(slice);
             }
         }
-        Some(())
     }
 
     pub(crate) fn same_bindings(&self, other: &Self) -> bool {

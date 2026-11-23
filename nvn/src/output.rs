@@ -10,7 +10,7 @@ pub(crate) struct Output {
 }
 
 /// Immutable attachment writers, independent of shader and raster executable identity.
-#[derive(PartialEq, Eq)]
+#[derive(PartialEq, Eq, Hash)]
 pub(crate) struct Roles {
     colors: Box<[bool]>,
     depth: bool,

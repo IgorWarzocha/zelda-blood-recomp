@@ -20,6 +20,7 @@ static ROWS: AtomicU64 = AtomicU64::new(0);
 pub struct DescriptorLayout(Arc<Layout>);
 struct Layout {
     rows: Arc<[BindingLayout]>,
+    launch_key: std::sync::OnceLock<u64>,
     qualified: Mutex<VecDeque<Arc<Qualified>>>,
     graphics: Mutex<graphics::Combinations>,
 }
@@ -29,6 +30,14 @@ pub(super) struct Qualified {
     pub bindings: BTreeMap<u32, BindingLayout>,
 }
 impl DescriptorLayout {
+    pub(crate) fn launch_key(&self) -> u64 {
+        *self.0.launch_key.get_or_init(|| {
+            use std::hash::{Hash, Hasher};
+            let mut hash = std::hash::DefaultHasher::new();
+            self.0.rows.hash(&mut hash);
+            hash.finish()
+        })
+    }
     pub fn same_owner(&self, other: &Self) -> bool {
         Arc::ptr_eq(&self.0, &other.0)
     }
@@ -117,6 +126,7 @@ impl From<Arc<[BindingLayout]>> for DescriptorLayout {
     fn from(rows: Arc<[BindingLayout]>) -> Self {
         BUILDS.fetch_add(1, Relaxed);
         Self(Arc::new(Layout {
+            launch_key: Default::default(),
             rows,
             qualified: Mutex::new(VecDeque::with_capacity(QUALIFICATIONS)),
             graphics: Mutex::default(),

@@ -134,6 +134,9 @@ impl SamplerGroup {
             && self.first == other.first
             && Arc::ptr_eq(&self.rows.0, &other.rows.0)
     }
+    pub(super) fn launch_key(&self) -> (u32, usize, usize) {
+        (self.binding, self.first, Arc::as_ptr(&self.rows.0) as usize)
+    }
     pub(super) fn visit_metadata(&self, visit: &mut dyn FnMut(usize, usize, usize) -> bool) {
         self.rows.visit_metadata(visit);
     }

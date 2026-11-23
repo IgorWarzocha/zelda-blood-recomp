@@ -1,111 +1,364 @@
-//! Bound retained plan ownership independently of active invocation leases.
+//! One device-wide working set, independent of recorder site and invocation
+//! leases. Exact resource owners can remove just their cached variants.
 use super::*;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::{
+    collections::{BTreeSet, HashMap},
+    sync::atomic::{AtomicU64, Ordering::Relaxed},
+};
+
+const SHARDS: usize = 8;
+const HOST_LIMIT: usize = (64 << 20) / SHARDS;
+const HEAP_LIMIT: u64 = (256 << 20) / SHARDS;
+const ENTRY_LIMIT: usize = 32768 / SHARDS;
+// A device-wide bound on distinct backing pinned by optional cache entries.
+// Shared images and raw allocations only count once, including across shards.
+const BACKING_LIMIT: u64 = 2 << 30;
+const FREE_RESERVE_DIVISOR: u64 = 5;
 
 static HOST: AtomicU64 = AtomicU64::new(0);
 static HEAP: AtomicU64 = AtomicU64::new(0);
 static ENTRIES: AtomicU64 = AtomicU64::new(0);
-const HOST_LIMIT: u64 = 64 * 1024 * 1024;
-const HEAP_LIMIT: u64 = 256 * 1024 * 1024;
-const ENTRY_LIMIT: u64 = 32768;
-const VARIANTS: usize = 4;
+static BACKING: AtomicU64 = AtomicU64::new(0);
 
-pub(super) struct Entry<T> {
-    pub value: Arc<T>,
-    pub charge: Charge,
-    _links: Vec<super::lifetime::Lease>,
+#[derive(Default)]
+pub(crate) struct Cache {
+    shards: [Arc<Mutex<Shard>>; SHARDS],
+    backing: Arc<Mutex<Backing>>,
 }
 
-pub(super) struct Charge {
-    host: u64,
-    heap: u64,
-}
-
-fn take(counter: &AtomicU64, amount: u64, limit: u64) -> bool {
-    counter
-        .try_update(Ordering::Relaxed, Ordering::Relaxed, |n| {
-            n.checked_add(amount).filter(|&n| n <= limit)
-        })
-        .is_ok()
-}
-
-impl Charge {
-    fn new(host: usize, heap: u64) -> Option<Self> {
-        if !take(&ENTRIES, 1, ENTRY_LIMIT) {
-            return None;
-        }
-        if !take(&HOST, host as u64, HOST_LIMIT) {
-            ENTRIES.fetch_sub(1, Ordering::Relaxed);
-            return None;
-        }
-        if !take(&HEAP, heap, HEAP_LIMIT) {
-            HOST.fetch_sub(host as u64, Ordering::Relaxed);
-            ENTRIES.fetch_sub(1, Ordering::Relaxed);
-            return None;
-        }
-        Some(Self {
-            host: host as u64,
-            heap,
-        })
-    }
-
-    fn add_metadata(&mut self, bytes: usize) -> bool {
-        if !take(&HOST, bytes as u64, HOST_LIMIT) {
-            return false;
-        }
-        self.host += bytes as u64;
-        true
-    }
-
-    pub fn bytes(&self) -> (usize, u64) {
-        (self.host as usize, self.heap)
-    }
-}
-
-impl Drop for Charge {
-    fn drop(&mut self) {
-        HOST.fetch_sub(self.host, Ordering::Relaxed);
-        HEAP.fetch_sub(self.heap, Ordering::Relaxed);
-        ENTRIES.fetch_sub(1, Ordering::Relaxed);
-    }
-}
-
-pub(super) fn retain<T>(
-    entries: &mut VecDeque<Entry<T>>,
-    value: Arc<T>,
+#[derive(Default)]
+struct Shard {
+    clock: u64,
+    order: BTreeSet<(u64, Key)>,
+    evicted_keys: VecDeque<Key>,
+    evicted_index: BTreeSet<Key>,
+    rows: HashMap<Key, Entry>,
     host: usize,
     heap: u64,
-    watch: impl FnOnce() -> Option<Vec<super::lifetime::Lease>>,
-) {
-    if entries.len() == VARIANTS {
-        entries.pop_front();
-        stats::evicted();
-    }
-    // Reserve the product before walking resource owners. A refused cache
-    // admission must not construct and immediately destroy revocation links.
-    let Some(mut charge) = Charge::new(host, heap) else {
-        stats::unretained();
-        return;
-    };
-    let Some(links) = watch() else {
-        stats::unretained();
-        return;
-    };
-    if !charge.add_metadata(links.capacity() * std::mem::size_of::<super::lifetime::Lease>()) {
-        stats::unretained();
-        return;
-    }
-    entries.push_back(Entry {
-        value,
-        charge,
-        _links: links,
-    });
 }
 
-pub(super) fn totals() -> (u64, u64, u64) {
+#[derive(Clone, Copy, Eq, PartialEq, Ord, PartialOrd, Hash)]
+pub(super) enum Key {
+    Local(u64),
+    Binding(u64),
+}
+impl Key {
+    fn shard(self) -> usize {
+        let (Self::Local(hash) | Self::Binding(hash)) = self;
+        (hash % SHARDS as u64) as usize
+    }
+}
+
+pub(super) enum Product {
+    Local(Arc<Local>),
+    Binding(Arc<Binding>),
+}
+
+struct Entry {
+    value: Product,
+    installed: u64,
+    site: usize,
+    use_clock: u64,
+    host: usize,
+    heap: u64,
+    _backing: BackingLease,
+    _links: Vec<lifetime::Lease>,
+    _revoke: Arc<dyn Fn() + Send + Sync>,
+}
+
+#[derive(Default)]
+struct Backing {
+    bytes: u64,
+    entries: HashMap<usize, (u64, usize)>,
+    pressure: Option<(std::time::Instant, bool)>,
+}
+
+struct BackingLease {
+    owner: Arc<Mutex<Backing>>,
+    keys: Box<[usize]>,
+}
+
+impl Drop for BackingLease {
+    fn drop(&mut self) {
+        let mut owner = self.owner.lock().unwrap();
+        for key in self.keys.iter() {
+            let (bytes, uses) = owner.entries.get_mut(key).unwrap();
+            *uses -= 1;
+            if *uses == 0 {
+                let bytes = *bytes;
+                owner.entries.remove(key);
+                owner.bytes -= bytes;
+                BACKING.fetch_sub(bytes, Relaxed);
+            }
+        }
+    }
+}
+
+impl Drop for Entry {
+    fn drop(&mut self) {
+        HOST.fetch_sub(self.host as u64, Relaxed);
+        HEAP.fetch_sub(self.heap, Relaxed);
+        ENTRIES.fetch_sub(1, Relaxed);
+    }
+}
+
+impl Shard {
+    fn remove(&mut self, key: Key) -> Option<Entry> {
+        let entry = self.rows.remove(&key)?;
+        self.order.remove(&(entry.use_clock, key));
+        self.host -= entry.host;
+        self.heap -= entry.heap;
+        Some(entry)
+    }
+
+    fn evict(&mut self, key: Key, retired: &mut Vec<Entry>) {
+        let mut entry = self.remove(key).unwrap();
+        entry._backing.release();
+        retired.push(entry);
+        if self.evicted_index.insert(key) {
+            self.evicted_keys.push_back(key);
+            if self.evicted_keys.len() > ENTRY_LIMIT {
+                self.evicted_index
+                    .remove(&self.evicted_keys.pop_front().unwrap());
+            }
+        }
+    }
+    fn touch(&mut self, key: Key) {
+        // Cohorts at this granularity have no useful recency ordering amongst
+        // themselves. Avoid churning two tree nodes for hot repeated uses.
+        self.clock += 1;
+        let entry = self.rows.get_mut(&key).unwrap();
+        if self.clock - entry.use_clock < 64 {
+            return;
+        }
+        self.order.remove(&(entry.use_clock, key));
+        entry.use_clock = self.clock;
+        self.order.insert((self.clock, key));
+    }
+}
+
+impl Cache {
+    pub(super) fn product<T>(
+        &self,
+        key: Key,
+        site: usize,
+        ctx: &crate::context::Context,
+        lend: impl Fn(&Product) -> Option<T>,
+        build: impl FnOnce() -> Result<(T, Product), Error>,
+    ) -> Result<T, Error> {
+        let shard = &self.shards[key.shard()];
+        let mut state = shard
+            .lock()
+            .map_err(|_| Error::Invalid("launch working set poisoned"))?;
+        if let Some((hit, origin)) = state
+            .rows
+            .get(&key)
+            .and_then(|entry| Some((lend(&entry.value)?, entry.site)))
+        {
+            if site != origin {
+                stats::shared_site(matches!(key, Key::Binding(_)));
+            }
+            state.touch(key);
+            return Ok(hit);
+        }
+        // Native allocation/descriptor work never holds the hash shard.
+        drop(state);
+        let (result, product) = build()?;
+        let mut state = shard.lock().unwrap();
+        if let Some((hit, origin)) = state
+            .rows
+            .get(&key)
+            .and_then(|entry| Some((lend(&entry.value)?, entry.site)))
+        {
+            if site != origin {
+                stats::shared_site(matches!(key, Key::Binding(_)));
+            }
+            state.touch(key);
+            stats::raced();
+            return Ok(hit);
+        }
+        if state.rows.contains_key(&key) {
+            stats::decline("collision");
+            return Ok(result);
+        }
+        if state.evicted_index.contains(&key) {
+            stats::repeat_eviction();
+        }
+        let (host, heap) = product.bytes();
+        if host > HOST_LIMIT || heap > HEAP_LIMIT {
+            stats::decline("oversize");
+            return Ok(result);
+        }
+        state.clock += 1;
+        let installed = state.clock;
+        let weak = Arc::downgrade(shard);
+        let revoke: Arc<dyn Fn() + Send + Sync> = Arc::new(move || {
+            if let Some(shard) = weak.upgrade() {
+                let entry = {
+                    let mut shard = shard.lock().unwrap();
+                    if shard
+                        .rows
+                        .get(&key)
+                        .is_some_and(|entry| entry.installed == installed)
+                    {
+                        shard.remove(key)
+                    } else {
+                        None
+                    }
+                };
+                if entry.is_some() {
+                    stats::revoked();
+                }
+                drop(entry);
+            }
+        });
+        let mut watch = lifetime::Watch::default();
+        product.watch(&mut watch);
+        let host = host
+            + std::mem::size_of::<Entry>()
+            + watch.len()
+                * (std::mem::size_of::<usize>() * 2 + std::mem::size_of::<lifetime::Lease>());
+        if host > HOST_LIMIT {
+            stats::decline("oversize");
+            return Ok(result);
+        }
+        let mut retired = Vec::new();
+        while state.rows.len() >= ENTRY_LIMIT
+            || state.host + host > HOST_LIMIT
+            || state.heap + heap > HEAP_LIMIT
+        {
+            let &(_, victim) = state.order.first().unwrap();
+            let reason = if state.rows.len() >= ENTRY_LIMIT {
+                "entries"
+            } else if state.host + host > HOST_LIMIT {
+                "host"
+            } else {
+                "heap"
+            };
+            state.evict(victim, &mut retired);
+            stats::evicted(reason);
+        }
+        let Some(backing) = self.acquire_backing(ctx, &watch) else {
+            stats::decline("backing");
+            drop(state);
+            drop(retired);
+            return Ok(result);
+        };
+        let Some(links) = watch.register(&revoke) else {
+            stats::decline("retired");
+            drop(state);
+            drop(retired);
+            return Ok(result);
+        };
+        state.clock += 1;
+        let use_clock = state.clock;
+        state.host += host;
+        state.heap += heap;
+        HOST.fetch_add(host as u64, Relaxed);
+        HEAP.fetch_add(heap, Relaxed);
+        ENTRIES.fetch_add(1, Relaxed);
+        state.order.insert((use_clock, key));
+        state.rows.insert(
+            key,
+            Entry {
+                value: product,
+                installed,
+                site,
+                use_clock,
+                host,
+                heap,
+                _links: links,
+                _backing: backing,
+                _revoke: revoke,
+            },
+        );
+        drop(state);
+        drop(retired);
+        Ok(result)
+    }
+
+    fn acquire_backing(
+        &self,
+        ctx: &crate::context::Context,
+        watch: &lifetime::Watch<'_>,
+    ) -> Option<BackingLease> {
+        let mut backing = self.backing.lock().unwrap();
+        let new: u64 = watch
+            .footprints()
+            .filter(|(key, _)| !backing.entries.contains_key(key))
+            .map(|(_, bytes)| bytes)
+            .sum();
+        if new > 0 {
+            if backing.bytes.saturating_add(new) > BACKING_LIMIT {
+                return None;
+            }
+            let now = std::time::Instant::now();
+            let pressured = if let Some((_, value)) = backing
+                .pressure
+                .filter(|(at, _)| now.duration_since(*at) < std::time::Duration::from_millis(25))
+            {
+                value
+            } else {
+                let value = ctx
+                    .renderer
+                    .device_memory_budget()
+                    .is_some_and(|[used, cap]| {
+                        cap.saturating_sub(used) <= cap / FREE_RESERVE_DIVISOR
+                    });
+                backing.pressure = Some((now, value));
+                value
+            };
+            if pressured {
+                return None;
+            }
+        }
+        let keys = watch.footprints().map(|(key, _)| key).collect();
+        for (key, bytes) in watch.footprints() {
+            backing.entries.entry(key).or_insert((bytes, 0)).1 += 1;
+        }
+        backing.bytes += new;
+        BACKING.fetch_add(new, Relaxed);
+        Some(BackingLease {
+            owner: self.backing.clone(),
+            keys,
+        })
+    }
+}
+
+impl BackingLease {
+    fn release(&mut self) {
+        let keys = std::mem::take(&mut self.keys);
+        drop(Self {
+            owner: self.owner.clone(),
+            keys,
+        });
+    }
+}
+
+impl Product {
+    fn bytes(&self) -> (usize, u64) {
+        match self {
+            Self::Local(value) => (value.bytes(), 0),
+            Self::Binding(value) => (
+                value.bytes(),
+                value.bound.as_ref().map_or(0, |b| b.retained_heap_bytes()),
+            ),
+        }
+    }
+
+    fn watch<'a>(&'a self, watch: &mut lifetime::Watch<'a>) {
+        match self {
+            Self::Local(value) => value.watch_into(watch),
+            Self::Binding(value) => value.watch_into(watch),
+        }
+    }
+}
+
+pub(super) fn totals() -> (u64, u64, u64, u64) {
     (
-        ENTRIES.load(Ordering::Relaxed),
-        HOST.load(Ordering::Relaxed),
-        HEAP.load(Ordering::Relaxed),
+        ENTRIES.load(Relaxed),
+        HOST.load(Relaxed),
+        HEAP.load(Relaxed),
+        BACKING.load(Relaxed),
     )
 }

@@ -24,6 +24,7 @@ pub struct Preparation(pub(crate) Arc<Shared>, pub(crate) Maps);
 
 pub(crate) struct Shared {
     pub ctx: Arc<Context>,
+    _launch_cache: Arc<crate::execute::plan::Cache>,
     pub mappings: Epoch,
     pub barrier: Mutex<Option<crate::Program>>,
     pub scoped_barriers: Mutex<std::collections::VecDeque<(crate::Barrier, crate::Program)>>,
@@ -49,9 +50,12 @@ impl Preparation {
     ) -> Result<Self, Error> {
         let fault = Bank::new(&ctx)?;
         let seeds = crate::device::texture_producer::Seeds::new(&ctx, graphics)?;
+        let launch_cache = Arc::<crate::execute::plan::Cache>::default();
+        let _ = ctx.launch_cache.set(Arc::downgrade(&launch_cache));
         Ok(Self(
             Arc::new(Shared {
                 ctx,
+                _launch_cache: launch_cache,
                 mappings: maps.epoch.clone(),
                 barrier: Default::default(),
                 scoped_barriers: Default::default(),

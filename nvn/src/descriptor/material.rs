@@ -73,6 +73,7 @@ struct Material {
     products: products::Products,
     measurement: std::sync::OnceLock<charge::Measurement>,
     predicate: std::sync::OnceLock<Result<predicate::Proof, &'static str>>,
+    launch_key: std::sync::OnceLock<u64>,
     samplers: Box<[SamplerGroup]>,
     arrays: Box<[SampledBinding]>,
     heap_arrays: heap::Arrays,

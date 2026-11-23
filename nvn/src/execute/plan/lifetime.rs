@@ -9,7 +9,7 @@ pub(crate) struct Links(Arc<Mutex<Live>>);
 #[derive(Default)]
 struct Live {
     retired: bool,
-    plans: HashMap<usize, (Weak<Mutex<State>>, usize)>,
+    plans: HashMap<usize, Weak<dyn Fn() + Send + Sync>>,
 }
 
 pub(crate) struct Lease {
@@ -23,26 +23,18 @@ impl Drop for Lease {
             return;
         };
         let mut live = owner.lock().unwrap();
-        if let Some((_, count)) = live.plans.get_mut(&self.plan) {
-            *count -= 1;
-            if *count == 0 {
-                live.plans.remove(&self.plan);
-            }
-        }
+        live.plans.remove(&self.plan);
     }
 }
 
 impl Links {
-    fn watch(&self, plan: &LaunchPlan) -> Option<Lease> {
+    fn watch(&self, revoke: &Arc<dyn Fn() + Send + Sync>) -> Option<Lease> {
         let mut live = self.0.lock().unwrap();
         if live.retired {
             return None;
         }
-        let id = plan.identity();
-        live.plans
-            .entry(id)
-            .or_insert_with(|| (Arc::downgrade(&plan.0), 0))
-            .1 += 1;
+        let id = Arc::as_ptr(revoke) as *const () as usize;
+        live.plans.insert(id, Arc::downgrade(revoke));
         Some(Lease {
             owner: Arc::downgrade(&self.0),
             plan: id,
@@ -56,81 +48,62 @@ impl Links {
             std::mem::take(&mut live.plans)
         };
         // Cold admission takes plan -> resource. Never invert those locks.
-        for plan in plans.into_values().filter_map(|(p, _)| p.upgrade()) {
-            LaunchPlan(plan).clear();
+        for revoke in plans.into_values().filter_map(|p| p.upgrade()) {
+            revoke();
         }
     }
 }
 
 /// One cached product needs one revocation link per original resource owner.
+#[derive(Default)]
 pub(crate) struct Watch<'a> {
-    plan: &'a LaunchPlan,
-    leases: Vec<Lease>,
+    owners: HashMap<usize, (&'a Links, u64)>,
     requests: usize,
 }
 
 impl<'a> Watch<'a> {
-    fn new(plan: &'a LaunchPlan) -> Self {
-        Self {
-            plan,
-            leases: Vec::new(),
-            requests: 0,
-        }
-    }
-
-    fn add(&mut self, owner: &Links) -> Option<()> {
+    fn add(&mut self, owner: &'a Links, bytes: u64) {
         self.requests += 1;
-        if self
-            .leases
-            .iter()
-            .any(|lease| lease.owner.as_ptr() == Arc::as_ptr(&owner.0))
-        {
-            return Some(());
-        }
-        self.leases.push(owner.watch(self.plan)?);
-        Some(())
+        self.owners
+            .entry(Arc::as_ptr(&owner.0) as usize)
+            .or_insert((owner, bytes));
     }
 
-    pub(crate) fn buffer(&mut self, slice: &crate::PhysicalSlice) -> Option<()> {
-        self.add(&slice.span.buffer.plans)
+    pub(crate) fn buffer(&mut self, slice: &'a crate::PhysicalSlice) {
+        let buffer = &slice.span.buffer;
+        self.add(&buffer.plans, buffer.size)
     }
 
-    fn image(&mut self, image: &crate::Surface) -> Option<()> {
-        self.add(&image.0.plans)
+    pub(super) fn image(&mut self, image: &'a crate::Surface) {
+        self.add(&image.0.plans, image.allocation_bytes())
     }
 
-    fn finish(self) -> Vec<Lease> {
-        stats::watch_owners(self.requests, self.leases.len());
-        self.leases
-    }
-}
-
-impl Local {
-    fn watch_into(&self, watch: &mut Watch<'_>) -> Option<()> {
-        for access in self.accesses.accesses() {
-            watch.image(&access.surface)?;
-        }
-        Some(())
+    pub(super) fn footprints(&self) -> impl Iterator<Item = (usize, u64)> + '_ {
+        self.owners.iter().map(|(&key, &(_, bytes))| (key, bytes))
     }
 
-    pub(super) fn watch(&self, plan: &LaunchPlan) -> Option<Vec<Lease>> {
-        let mut watch = Watch::new(plan);
-        self.watch_into(&mut watch)?;
-        Some(watch.finish())
+    pub(super) fn len(&self) -> usize {
+        self.owners.len()
+    }
+
+    pub(super) fn register(self, revoke: &Arc<dyn Fn() + Send + Sync>) -> Option<Vec<Lease>> {
+        stats::watch_owners(self.requests, self.owners.len());
+        self.owners
+            .values()
+            .map(|(owner, _)| owner.watch(revoke))
+            .collect()
     }
 }
 
 impl Binding {
-    pub(super) fn watch(&self, plan: &LaunchPlan) -> Option<Vec<Lease>> {
-        let mut watch = Watch::new(plan);
-        self.local.watch_into(&mut watch)?;
+    pub(super) fn watch_into<'a>(&'a self, watch: &mut Watch<'a>) {
+        self.local.watch_into(watch);
         for image in self.images.iter() {
-            watch.image(&image.surface)?;
+            watch.image(&image.surface);
         }
         for material in self.materials.iter() {
-            material.watch_launch_plan(&mut watch)?;
+            material.watch_launch_plan(watch);
         }
-        Some(watch.finish())
     }
 }
 

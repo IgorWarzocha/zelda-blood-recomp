@@ -15,6 +15,12 @@ pub(super) enum Interface {
 }
 
 impl Interface {
+    pub fn key(p: &Pipeline) -> (bool, usize, u32) {
+        match &p.0.heap {
+            Some(schema) => (true, Arc::as_ptr(schema) as usize, p.0.stages.as_raw()),
+            None => (false, p.identity(), 0),
+        }
+    }
     pub fn new(p: &Pipeline) -> Self {
         match &p.0.heap {
             Some(schema) => Self::Heap {

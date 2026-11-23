@@ -276,6 +276,7 @@ impl DescriptorMaterial {
             products: Default::default(),
             measurement: Default::default(),
             predicate: Default::default(),
+            launch_key: Default::default(),
             samplers: samplers.into_boxed_slice(),
             arrays: arrays.into_boxed_slice(),
             heap_arrays,
