@@ -66,6 +66,7 @@ impl<'a> Watch<'a> {
         self.requests += 1;
         self.owners
             .entry(Arc::as_ptr(&owner.0) as usize)
+            .and_modify(|(_, old)| *old = (*old).max(bytes))
             .or_insert((owner, bytes));
     }
 
@@ -78,8 +79,14 @@ impl<'a> Watch<'a> {
         self.add(&image.0.plans, image.allocation_bytes())
     }
 
+    pub(super) fn image_identity(&mut self, image: &'a crate::Surface) {
+        self.add(&image.0.plans, 0)
+    }
+
     pub(super) fn footprints(&self) -> impl Iterator<Item = (usize, u64)> + '_ {
-        self.owners.iter().map(|(&key, &(_, bytes))| (key, bytes))
+        self.owners
+            .iter()
+            .filter_map(|(&key, &(_, bytes))| (bytes != 0).then_some((key, bytes)))
     }
 
     pub(super) fn len(&self) -> usize {
@@ -97,7 +104,6 @@ impl<'a> Watch<'a> {
 
 impl Binding {
     pub(super) fn watch_into<'a>(&'a self, watch: &mut Watch<'a>) {
-        self.local.watch_into(watch);
         for image in self.images.iter() {
             watch.image(&image.surface);
         }

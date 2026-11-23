@@ -36,6 +36,7 @@ struct State {
 
 pub(super) struct Invocation {
     local: Arc<Local>,
+    accesses: Arc<TextureEffects>,
     inputs: Arc<Inputs>,
     binding: Option<Arc<Binding>>,
 }
@@ -102,25 +103,32 @@ impl LaunchPlan {
         let cache = plan.and_then(|_| device_cache(p));
         let site = plan.map_or(0, LaunchPlan::identity);
         let local_key = cache.as_ref().map_or(0, |_| Local::key(p, action));
-        let local = if let Some(cache) = &cache {
+        let (local, built) = if let Some(cache) = &cache {
             cache.product(
                 Key::Local(local_key),
                 site,
+                action,
                 |product| match product {
                     Product::Local(local) if local.matches(p, action) => {
                         stats::local_hit(local.lends_roles(p), false);
-                        Some(local.clone())
+                        Some((local.clone(), None))
                     }
                     _ => None,
                 },
                 || {
                     stats::local_build();
-                    let value = Arc::new(Local::new(p, action));
-                    Ok((value.clone(), Product::Local(value)))
+                    let (local, effects) = Local::new(p, action);
+                    let value = Arc::new(local);
+                    Ok(((value.clone(), Some(effects)), Product::Local(value)))
                 },
             )?
         } else {
-            Arc::new(Local::new(p, action))
+            let (local, effects) = Local::new(p, action);
+            (Arc::new(local), Some(effects))
+        };
+        let accesses = match built {
+            Some(effects) => effects,
+            None => local.effects()?,
         };
         // Exact current buffer operands belong to this invocation. Its packet
         // and action retain their admitted slices through physical completion.
@@ -141,6 +149,7 @@ impl LaunchPlan {
         };
         Ok(Invocation {
             local,
+            accesses,
             inputs,
             binding,
         })
@@ -174,6 +183,7 @@ impl LaunchPlan {
         cache.product(
             Key::Binding(key.finish()),
             site,
+            action,
             |product| match product {
                 Product::Binding(binding) => {
                     match binding.matches(p, &packet.materials, layouts, action, &local) {
@@ -284,6 +294,7 @@ impl Invocation {
         let site = plan.map_or(0, LaunchPlan::identity);
         Ok(Self {
             local: self.local.clone(),
+            accesses: self.accesses.clone(),
             inputs: self.inputs.clone(),
             binding: Some(LaunchPlan::bind(
                 cache.as_deref(),
@@ -297,7 +308,7 @@ impl Invocation {
         })
     }
     pub(super) fn accesses(&self) -> &Arc<TextureEffects> {
-        &self.local.accesses
+        &self.accesses
     }
     pub(super) fn buffers(&self) -> &Arc<[crate::hazards::Use]> {
         &self.inputs.uses

@@ -4,6 +4,7 @@ static REQUESTS: AtomicU64 = AtomicU64::new(0);
 static PLANNED: AtomicU64 = AtomicU64::new(0);
 static LOCAL_HITS: AtomicU64 = AtomicU64::new(0);
 static LOCAL_BUILDS: AtomicU64 = AtomicU64::new(0);
+static LOCAL_REHYDRATES: AtomicU64 = AtomicU64::new(0);
 static LOCAL_ROLE_LENDS: AtomicU64 = AtomicU64::new(0);
 static LOCAL_BINDING_LENDS: AtomicU64 = AtomicU64::new(0);
 static INPUT_EFFECTS: AtomicU64 = AtomicU64::new(0);
@@ -46,10 +47,11 @@ pub(super) fn request(planned: bool) {
         platform::frame_trace::event(
             "nvn_launch_plan",
             format_args!(
-                "requests={requests} planned={} local_hits={} local_builds={} local_role_lends={} local_binding_lends={} input_effects={} input_operands={} input_ranges={} watch_requests={} watch_owners={} binding_hits={} binding_builds={} binding_schema_lends={} binding_miss_empty={} binding_miss_schema={} binding_miss_targets={} binding_miss_layout={} binding_miss_rows={} deferred={} evicted={} unretained={} entries={entries} host_bytes={host} heap_bytes={heap} backing_bytes={backing} cross_site_local={} cross_site_binding={} repeat_evicted_key={} revoked={} publish_races={} decline_collision={} decline_oversize={} decline_retired={} decline_backing={} evict_entries={} evict_host={} evict_heap={} evict_backing={}",
+                "requests={requests} planned={} local_hits={} local_builds={} local_rehydrates={} local_role_lends={} local_binding_lends={} input_effects={} input_operands={} input_ranges={} watch_requests={} watch_owners={} binding_hits={} binding_builds={} binding_schema_lends={} binding_miss_empty={} binding_miss_schema={} binding_miss_targets={} binding_miss_layout={} binding_miss_rows={} deferred={} evicted={} unretained={} entries={entries} host_bytes={host} heap_bytes={heap} backing_bytes={backing} cross_site_local={} cross_site_binding={} repeat_evicted_key={} revoked={} publish_races={} decline_collision={} decline_oversize={} decline_retired={} decline_backing={} evict_entries={} evict_host={} evict_heap={} evict_backing={}",
                 get(&PLANNED),
                 get(&LOCAL_HITS),
                 get(&LOCAL_BUILDS),
+                get(&LOCAL_REHYDRATES),
                 get(&LOCAL_ROLE_LENDS),
                 get(&LOCAL_BINDING_LENDS),
                 get(&INPUT_EFFECTS),
@@ -96,6 +98,9 @@ pub(super) fn local_hit(roles: bool, binding: bool) {
 }
 pub(super) fn local_build() {
     LOCAL_BUILDS.fetch_add(1, Ordering::Relaxed);
+}
+pub(super) fn local_rehydrate() {
+    LOCAL_REHYDRATES.fetch_add(1, Ordering::Relaxed);
 }
 pub(super) fn input_effects(operands: usize, ranges: usize) {
     INPUT_EFFECTS.fetch_add(1, Ordering::Relaxed);

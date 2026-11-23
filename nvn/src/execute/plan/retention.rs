@@ -140,6 +140,7 @@ impl Cache {
         &self,
         key: Key,
         site: usize,
+        action: &Action,
         lend: impl Fn(&Product) -> Option<T>,
         build: impl FnOnce() -> Result<(T, Product), Error>,
     ) -> Result<T, Error> {
@@ -209,7 +210,10 @@ impl Cache {
             }
         });
         let mut watch = lifetime::Watch::default();
-        product.watch(&mut watch);
+        Local::watch_targets(action, &mut watch);
+        if let Product::Binding(binding) = &product {
+            binding.watch_into(&mut watch);
+        }
         let host = host
             + std::mem::size_of::<Entry>()
             + watch.len()
@@ -362,13 +366,6 @@ impl Product {
                 value.bytes(),
                 value.bound.as_ref().map_or(0, |b| b.retained_heap_bytes()),
             ),
-        }
-    }
-
-    fn watch<'a>(&'a self, watch: &mut lifetime::Watch<'a>) {
-        match self {
-            Self::Local(value) => value.watch_into(watch),
-            Self::Binding(value) => value.watch_into(watch),
         }
     }
 }
