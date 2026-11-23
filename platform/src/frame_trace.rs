@@ -126,6 +126,10 @@ pub fn selected_guest_active(guest: u64) -> bool {
     })
 }
 
+pub fn selected_guest_capture_active() -> bool {
+    trace().is_some_and(|t| t.selected_guest.is_some() && t.state.load(Ordering::Acquire) == ACTIVE)
+}
+
 pub fn guest_event_enabled(kind: &'static str, guest: u64) -> bool {
     selected_guest_active(guest) || event_enabled(kind)
 }

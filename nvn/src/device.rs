@@ -10,6 +10,7 @@ use std::{
 };
 
 mod aux_commands;
+mod raw_observer_probe;
 mod submit;
 mod texture_lane;
 
@@ -27,6 +28,7 @@ pub struct Device {
     pub(crate) predicates: Option<Arc<crate::predicate::Engine>>,
     pub(crate) events: Option<Arc<crate::event::Engine>>,
     probe: crate::program::probe::Probe,
+    raw_observer_probe: raw_observer_probe::Probe,
     pub(crate) window_trace: window_trace::Trace,
     pub(crate) world_trace: Option<Box<crate::program::world_trace::Trace>>,
     submitted: u64,
@@ -65,6 +67,7 @@ impl Device {
             predicates: None,
             events: None,
             probe: Default::default(),
+            raw_observer_probe: Default::default(),
             window_trace: Default::default(),
             world_trace: None,
             readbacks: Default::default(),
@@ -81,6 +84,11 @@ impl Device {
     /// Capture GPU program endpoints only during the host's diagnostic window.
     pub fn profile_programs(&mut self, generation: fn() -> u64) {
         self.probe.arm(generation);
+    }
+    /// Capture original writers to this observed release's storage in the
+    /// selected causal trace. Returns its allocation identity for trace joins.
+    pub fn watch_raw_host_observer(&mut self, slice: &crate::PhysicalSlice) -> usize {
+        self.raw_observer_probe.watch(slice)
     }
     pub fn name(&self) -> &str {
         &self.ctx.name

@@ -197,6 +197,7 @@ impl Device {
                 format_args!("producer={} batch={}", producer.value(), receipt.value()),
             );
         }
+        self.raw_observer_probe.accepted(receipt.value(), lists);
         platform::frame_trace::event(
             "nvn_command_chain_submit",
             format_args!(

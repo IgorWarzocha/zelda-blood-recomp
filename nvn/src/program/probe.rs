@@ -322,6 +322,19 @@ impl Program {
     pub fn diagnostic_label(&self) -> String {
         label(&self.0)
     }
+
+    pub(crate) fn trace_raw_writers(
+        &self,
+        mut visit: impl FnMut(usize, &'static str, &crate::allocation::Span),
+    ) {
+        for (index, op) in self.0.ops().enumerate() {
+            super::buffers::visit(op, |span, scope| {
+                if scope.write {
+                    visit(index, kind(op), span);
+                }
+            });
+        }
+    }
 }
 
 fn label(p: &Compiled) -> String {

@@ -3,13 +3,29 @@ use super::*;
 impl Resources {
     /// An actual CPU consumer selects its visibility work. Raw acquisition and
     /// the host release are ordered together, with no speculative writer suffix.
+    #[track_caller]
     pub(in crate::graphics) fn prepare_host_read(
         &mut self,
         device: &mut nvn::Device,
         spans: &[nvn::PhysicalSlice],
     ) -> Result<nvn::Submission, BootFault> {
+        let caller = std::panic::Location::caller();
         let receipt = self.with_texel_read(device, spans, None, |device, prefix| {
-            device.release_host_raw_after(prefix, spans).map_err(fault)
+            let receipt = device.release_host_raw_after(prefix, spans).map_err(fault)?;
+            if let [span] = spans
+                && span.size() == 16
+                && platform::frame_trace::selected_guest_capture_active()
+            {
+                let allocation = device.watch_raw_host_observer(span);
+                platform::frame_trace::event(
+                    "nvn_raw_observer_probe",
+                    format_args!(
+                        "release={} allocation={allocation} physical={} bytes=16 alias_programs={} caller={caller}",
+                        receipt.value(), span.address(), prefix.len(),
+                    ),
+                );
+            }
+            Ok(receipt)
         })?;
         let mut ranges = spans
             .iter()

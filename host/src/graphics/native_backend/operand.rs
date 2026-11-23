@@ -21,6 +21,7 @@ fn ordinary<const N: usize>(
 }
 
 impl Call<'_> {
+    #[track_caller]
     pub(in crate::graphics) fn observe_array<const N: usize>(
         &mut self,
         address: u64,
@@ -30,11 +31,13 @@ impl Call<'_> {
             platform::frame_trace::event("nvn_operand", format_args!("bytes={N} source=ordinary"));
             return Ok(bytes);
         }
-        let (space, native, workers) = active::with_rest(|r| {
+        let caller = std::panic::Location::caller();
+        let (space, native, workers, guest) = active::with_rest(|r| {
             (
                 r.space.clone(),
                 r.native_graphics.clone(),
                 r.workers.clone(),
+                r.thread.raw(),
             )
         });
         self.cpu.gpu_operand_page = address / memory::PAGE_SIZE;
@@ -62,6 +65,16 @@ impl Call<'_> {
                 let work = match work {
                     Ok(page) => page,
                     Err(receipt) => {
+                        let _wait = (N == 16 && platform::frame_trace::selected_guest_active(guest))
+                            .then(|| {
+                                platform::frame_trace::Span::begin(
+                                    "nvn_raw_observer_wait",
+                                    format_args!(
+                                        "guest={guest} release={} address={address} bytes={N} caller={caller}",
+                                        receipt.value()
+                                    ),
+                                )
+                            });
                         if !receipt.wait_timeout(u64::MAX).map_err(fault)? {
                             return Err(fault("native operand producer did not complete"));
                         }
