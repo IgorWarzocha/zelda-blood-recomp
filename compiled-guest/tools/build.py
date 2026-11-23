@@ -91,6 +91,8 @@ def main():
                         help='extra native slots per module reserved for profiled entries')
     parser.add_argument('--native-indirect-thunks', action='store_true',
                         help='fuse selected native import thunks across guarded static calls')
+    parser.add_argument('--fp-lane-div-census', action='store_true',
+                        help='diagnostic guest build counting successful FDIV .2S as well as FP vector retries')
     parser.add_argument('--jobs', type=int,
                         help='desktop Clang workers (default and ceiling: 75%% of available CPUs)')
     parser.add_argument('--compile-server', default='server',
@@ -106,6 +108,10 @@ def main():
     args = parser.parse_args()
     if args.reuse_execution_objects and (args.native_compiler or args.objects):
         parser.error('execution reuse cannot be combined with --objects or --native-compiler')
+    if args.fp_lane_div_census and (args.objects or args.reuse_execution_objects):
+        parser.error('--fp-lane-div-census needs fresh generated execution objects')
+    if args.reuse_execution_objects and (args.reuse_execution_objects / 'fp-lane-div-census.h').exists():
+        parser.error('FP lane census objects are only for their original diagnostic artifact')
     if args.native_retain_entries and not args.native_compiler:
         parser.error('native entry retention requires --native-compiler')
     if args.native_indirect_thunks and not args.native_compiler:
@@ -143,6 +149,12 @@ def main():
     flags = ['-O1', '-fPIC', '-fno-strict-aliasing', '-march=x86-64-v3',
              '-fvisibility=hidden', '-Wno-unused-label', '-Wno-return-type',
              '-I', root / 'native/include', '-I', generated, '-I', root / 'native']
+    census = work / 'fp-lane-div-census.h'
+    if args.fp_lane_div_census:
+        census.write_text('#define CG_FP_LANE_FDIV_CENSUS 1\n')
+        flags += ['-include', census]
+    elif census.exists():
+        parser.error('provide a separate --out for a non-census guest build')
     for module in layout:
         name = module['name']
         if not re.fullmatch('[a-z][a-z0-9_]*', name) or name not in hashes:
@@ -188,6 +200,7 @@ def main():
     generated_glue = work / 'tables.c'
     generated_glue.write_text(table_source)
     for source in [root / 'native/island.c', root / 'native/execution.c', root / 'native/services.c',
+                   root / 'native/fp_lane_probe.c',
                    root / 'native/fiber.c', root / 'native/fiber.S',
                    root / 'native/jump.S', root / 'native/native_entry.S', generated_glue]:
         obj = work / (source.name.replace('.', '_') + '.o')

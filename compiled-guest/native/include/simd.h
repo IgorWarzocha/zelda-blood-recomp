@@ -14,6 +14,7 @@
 #include <math.h>
 
 #include "cpu.h"
+#include "fp_lane_probe.h"
 
 typedef __uint128_t u128;
 #define SI static inline __attribute__((always_inline))
@@ -55,7 +56,7 @@ typedef u128 __attribute__((aligned(1), may_alias)) u128u;
 #define FPCR_RM (3u << 22)
 
 enum { FOP_ADD, FOP_SUB, FOP_MUL, FOP_MULX, FOP_NMUL, FOP_DIV, FOP_ABD, FOP_SQRT, FOP_MADD, FOP_RECPS, FOP_RSQRTS,
-       FOP_MAX, FOP_MIN, FOP_MAXNM, FOP_MINNM };
+       FOP_MAX, FOP_MIN, FOP_MAXNM, FOP_MINNM, FOP_COUNT };
 
 static const uint8_t simd_recip_tab[256] = {
     255, 253, 251, 249, 247, 245, 243, 241, 240, 238, 236, 234, 232, 230, 229, 227,
@@ -299,11 +300,11 @@ SI void fp_fma_d(Cpu *c, int na, int nn, int d, int n, int m, int a) {
 
 #include "simd_integer.h"
 
-// ---- FP vector helpers: lanes of the 64-bit form are computed on a zero upper half
+// ---- FP vector helpers: Q selects the active lanes; VW clears the rest of the register.
 SI vf32 vsplat_s(vf32 v, int i, int Q) { float x = v[i]; return Q ? (vf32){x, x, x, x} : (vf32){x, x, 0, 0}; }
 SI vf64 vsplat_d(vf64 v, int i, int Q) { double x = v[i]; (void)Q; return (vf64){x, x}; }
-#define SV_FOP_S(op, Q, d, n, m, a) VW(vf32, Q, d, vop_s(c, op, n, m, a))
-#define SV_FOP_D(op, Q, d, n, m, a) VW(vf64, Q, d, vop_d(c, op, n, m, a))
+#define SV_FOP_S(op, Q, d, n, m, a) VW(vf32, Q, d, vop_s(c, op, Q, n, m, a))
+#define SV_FOP_D(op, Q, d, n, m, a) VW(vf64, Q, d, vop_d(c, op, Q, n, m, a))
 SI vf32 vneg_s(vf32 v) { return (vf32)((vu32)v ^ 0x80000000u); }
 SI vf64 vneg_d(vf64 v) { return (vf64)((vu64)v ^ 0x8000000000000000ull); }
 SI float pair_s(Cpu *c, int op, float a, float b) { return op_s(c, op, a, b, 0); }

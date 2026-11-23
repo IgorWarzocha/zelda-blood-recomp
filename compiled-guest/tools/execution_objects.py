@@ -5,7 +5,8 @@ from pathlib import Path
 import subprocess
 
 BRIDGE_OBJECTS = {'island_c.o', 'execution_c.o', 'services_c.o', 'fiber_c.o',
-                  'fiber_S.o', 'jump_S.o', 'native_entry_S.o', 'tables_c.o'}
+                  'fiber_S.o', 'jump_S.o', 'native_entry_S.o', 'tables_c.o',
+                  'fp_lane_probe_c.o'}
 
 
 def reuse(directory, revision, root, table_source, work):

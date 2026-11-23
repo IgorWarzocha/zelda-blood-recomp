@@ -177,9 +177,14 @@ SI T FN(op)(Cpu *c, int op, T a, T b, T d) {
     return r;
 }
 
-SN VT FN(vslow)(Cpu *c, int op, VT a, VT b, VT d) {
-    VT r;
-    for (int i = 0; i < NL; i++) r[i] = FN(op)(c, op, a[i], b[i], d[i]);
+SI enum CgFpLaneShape FN(vshape)(unsigned lanes) {
+    return NB == 64 ? CG_FP_LANE_2D : lanes == 2 ? CG_FP_LANE_2S : CG_FP_LANE_4S;
+}
+
+SN VT FN(vslow)(Cpu *c, int op, unsigned lanes, VT a, VT b, VT d, enum CgFpLaneRoute reason) {
+    cg_fp_lane_observe(reason, FN(vshape)(lanes), op, (1u << lanes) - 1);
+    VT r = {};
+    for (unsigned i = 0; i < lanes; i++) r[i] = FN(op)(c, op, a[i], b[i], d[i]);
     return r;
 }
 
@@ -193,23 +198,67 @@ SI VT FN(vflush)(VT a) {
     return (VT)FN(vsel)(den, u & SGN, u);
 }
 
-// Vector FP op: native lanes; any lane FREDO flags (or FPCR.RMode) reruns all lanes through the scalar path.
-SI VT FN(vop)(Cpu *c, int op, VT a, VT b, VT d) {
-    if (simd_directed(c)) return FN(vslow)(c, op, a, b, d);
-    VT r;
+SI VT FN(vminmax)(int op, VT a, VT b) {
+    VTU x = (VTU)a, y = (VTU)b;
+    if (op == FOP_MAX || op == FOP_MAXNM)
+        return (VT)FN(vsel)(a > b, x, FN(vsel)(a == b, x & y, y));
+    return (VT)FN(vsel)(a < b, x, FN(vsel)(a == b, x | y, y));
+}
+
+SI VTS FN(vactive)(int q, VTS bad) {
+    return q ? bad : (VTS)((u128)bad & UINT64_MAX);
+}
+
+// The original packed and scalar FCALC use the same nearest/FTZ/DAZ environment.
+// Successful lanes therefore need no replay; tiny-boundary, NaN/invalid and RSQRTS
+// overflow repairs still use the original scalar helpers with the original operands.
+SN VT FN(vrepair)(Cpu *c, int op, unsigned lanes, VT a, VT b, VT d, VT r, VTS bad) {
+    if (c->fpcr & ~(uint64_t)(FPCR_AHP | FPCR_DN | FPCR_FZ | FPCR_RM))
+        return FN(vslow)(c, op, lanes, a, b, d, CG_FP_LANE_OTHER_MODE);
+    unsigned mask = NB == 32 ? (unsigned)_mm_movemask_ps((__m128)bad)
+                             : (unsigned)_mm_movemask_pd((__m128d)bad);
+    if (FMINMAX(op)) {
+        cg_fp_lane_observe(CG_FP_LANE_MINMAX_NAN, FN(vshape)(lanes), op, mask);
+        r = FN(vminmax)(op, a, b);
+        for (; mask; mask &= mask - 1) {
+            unsigned i = __builtin_ctz(mask);
+            r[i] = FN(minmax)(c, op, a[i], b[i]);
+        }
+    } else {
+        cg_fp_lane_observe(c->fpcr & FPCR_FZ ? CG_FP_LANE_ARITHMETIC_FZ : CG_FP_LANE_ARITHMETIC,
+                           FN(vshape)(lanes), op, mask);
+        for (; mask; mask &= mask - 1) {
+            unsigned i = __builtin_ctz(mask);
+            r[i] = FN(redo)(c, op, a[i], b[i], d[i], r[i]);
+        }
+    }
+    return r;
+}
+
+SI VT FN(vop)(Cpu *c, int op, int q, VT a, VT b, VT d) {
+    unsigned lanes = q ? NL : NL / 2;
+    if (simd_directed(c)) return FN(vslow)(c, op, lanes, a, b, d, CG_FP_LANE_DIRECTED);
     if (FMINMAX(op)) {
         if (c->fpcr & FPCR_FZ) a = FN(vflush)(a), b = FN(vflush)(b);
-        if (__builtin_expect(__builtin_reduce_or((a != a) | (b != b)) != 0, 0)) return FN(vslow)(c, op, a, b, d);
-        VTU x = (VTU)a, y = (VTU)b;
-        if (op == FOP_MAX || op == FOP_MAXNM)
-            r = (VT)FN(vsel)(a > b, x, FN(vsel)(a == b, x & y, y));
-        else
-            r = (VT)FN(vsel)(a < b, x, FN(vsel)(a == b, x | y, y));
-        return r;
+        VTS bad = FN(vactive)(q, (a != a) | (b != b));
+        if (__builtin_expect(__builtin_reduce_or(bad) != 0, 0))
+            return FN(vrepair)(c, op, lanes, a, b, d, (VT){}, bad);
+        return FN(vminmax)(op, a, b);
     }
-    r = FCALC(op, a, b, d, VK);
-    if (__builtin_expect(op == FOP_RSQRTS ? __builtin_reduce_or(FREDO(op, r)) != 0 : __builtin_reduce_and(FOK(r)) == 0, 0))
-        return FN(vslow)(c, op, a, b, d);
+    if (!q && op == FOP_DIV) {
+        // VQ zeros the inactive numerator. Use 0/1 there, not 0/0, so padding
+        // cannot raise invalid in packed FDIV or force a scalar retry.
+        const VTU lo = (VTU)(u128)UINT64_MAX;
+        b = (VT)(((VTU)b & lo) | ((VTU)VK(1) & ~lo));
+    }
+    VT r = FCALC(op, a, b, d, VK);
+    VTS bad = FN(vactive)(q, op == FOP_RSQRTS ? FREDO(op, r) : ~FOK(r));
+    if (__builtin_expect(__builtin_reduce_or(bad) != 0, 0))
+        return FN(vrepair)(c, op, lanes, a, b, d, r, bad);
+#ifdef CG_FP_LANE_FDIV_CENSUS
+    if (NB == 32 && !q && op == FOP_DIV)
+        cg_fp_lane_observe(CG_FP_LANE_DIV_ACCEPT, CG_FP_LANE_2S, op, 0);
+#endif
     return r;
 }
 
