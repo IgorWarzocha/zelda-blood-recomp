@@ -161,21 +161,14 @@ impl Publication {
         let mut state = roots::state(constants, windows.memory, image, facts.fault, input.words);
         state.hint_address = hint_address;
         state.hint_count = hint_count;
+        let root_words = state.words();
         let root = if input.patch_first_group {
             device
-                .private_data(&roots::words(state.words()))
+                .private_data(&roots::words(root_words))
                 .map_err(fault)?
         } else {
             self.root
-                .publish(
-                    device,
-                    n::ROOT_WORDS * 4,
-                    state
-                        .words()
-                        .into_iter()
-                        .enumerate()
-                        .map(|(i, word)| ((i * 4) as u32, word)),
-                )
+                .publish_record(device, n::ROOT_WORDS * 4, root_words.iter().copied())
                 .map_err(fault)?
         };
         if fade_vertex {

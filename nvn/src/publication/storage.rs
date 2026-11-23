@@ -1,4 +1,5 @@
 //! Optional ownership is globally bounded; physical consumers remain independent.
+use super::words::{Form, Shadow};
 use crate::{Error, allocation::Buffer, context::Context};
 use std::{
     collections::{BTreeMap, VecDeque},
@@ -42,7 +43,7 @@ impl Drop for PhysicalCharge {
 pub(super) struct Slot {
     pub buffer: Arc<Buffer>,
     pub len: usize,
-    pub words: Vec<(u32, u32)>,
+    pub shadow: Shadow,
     pub counts: Arc<Counts>,
     charge: u64,
 }
@@ -54,7 +55,7 @@ impl Drop for Slot {
 
 #[derive(Default)]
 struct Retired {
-    sizes: BTreeMap<u64, VecDeque<Slot>>,
+    sizes: BTreeMap<(u64, Form), VecDeque<Slot>>,
     charge: u64,
     count: usize,
     bytes: u64,
@@ -67,12 +68,13 @@ impl Retired {
         self.count += 1;
         self.bytes += slot.buffer.size;
         self.sizes
-            .entry(slot.buffer.size)
+            .entry((slot.buffer.size, slot.shadow.form()))
             .or_default()
             .push_back(slot);
     }
-    fn take(&mut self, size: u64) -> Option<Slot> {
-        let slots = self.sizes.get_mut(&size)?;
+    fn take(&mut self, size: u64, form: Form) -> Option<Slot> {
+        let key = (size, form);
+        let slots = self.sizes.get_mut(&key)?;
         // Bound retirement work while earlier native consumers remain active.
         for _ in 0..slots.len().min(32) {
             let slot = slots.pop_front().unwrap();
@@ -82,7 +84,7 @@ impl Retired {
                 self.count -= 1;
                 self.bytes -= slot.buffer.size;
                 if slots.is_empty() {
-                    self.sizes.remove(&size);
+                    self.sizes.remove(&key);
                 }
                 return Some(slot);
             }
@@ -113,7 +115,7 @@ pub(crate) struct Store {
 }
 
 impl Store {
-    // Includes a conservative full sparse-word shadow and buffer metadata.
+    // Native bytes, two bounded sparse-word blocks, and slot metadata.
     const LIMIT: u64 = 256 << 20;
 
     pub(super) fn nominate(&self, owner: &Arc<dyn super::DormantInputs>) -> bool {
@@ -124,9 +126,14 @@ impl Store {
         self.retired.lock().unwrap().push(slot);
     }
 
-    pub(super) fn acquire(&self, ctx: &Arc<Context>, len: usize) -> Result<Option<Slot>, Error> {
+    pub(super) fn acquire(
+        &self,
+        ctx: &Arc<Context>,
+        len: usize,
+        form: Form,
+    ) -> Result<Option<Slot>, Error> {
         let size = (len as u64).next_multiple_of(256);
-        if let Some(slot) = self.retired.lock().unwrap().take(size) {
+        if let Some(slot) = self.retired.lock().unwrap().take(size, form) {
             self.counts.recycled.fetch_add(1, Relaxed);
             return Ok(Some(slot));
         }
@@ -141,7 +148,7 @@ impl Store {
             // The original dormant owners release only optional publications.
             // No store lock or physical consumer lease crosses this callback.
             self.dormant.reclaim();
-            if let Some(slot) = self.retired.lock().unwrap().take(size) {
+            if let Some(slot) = self.retired.lock().unwrap().take(size, form) {
                 self.counts.recycled.fetch_add(1, Relaxed);
                 return Ok(Some(slot));
             }
@@ -213,7 +220,7 @@ impl Store {
         Ok(Some(Slot {
             buffer,
             len,
-            words: Vec::new(),
+            shadow: Shadow::new(form, size as usize),
             counts: self.counts.clone(),
             charge,
         }))

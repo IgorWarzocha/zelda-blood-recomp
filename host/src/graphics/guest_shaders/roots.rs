@@ -4,10 +4,7 @@ pub(super) mod indexed;
 mod plan;
 use super::{banks::Bank, *};
 pub(super) use plan::{Program as AccessProgram, windows};
-use std::{
-    cmp::Reverse,
-    collections::{BTreeMap, BTreeSet},
-};
+use std::{cmp::Reverse, collections::BinaryHeap};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) struct Window {
@@ -53,30 +50,28 @@ pub(super) fn state(
 /// range owner across interior edges when it proves continuity over that edge.
 /// Adjacency of guest or physical addresses alone does not prove it.
 pub(super) fn disjoint(windows: &[ResolvedWindow]) -> Vec<n::MemorySpan> {
-    #[derive(Default)]
-    struct Edge {
-        added: Vec<usize>,
-        removed: Vec<usize>,
-    }
-    let mut edges = BTreeMap::<u64, Edge>::new();
+    // One sorted event array replaces per-edge tree nodes and added/removed
+    // vectors. The heap chooses the same longest-lived original range owner.
+    let mut edges = Vec::with_capacity(windows.len() * 2);
     for (i, window) in windows.iter().enumerate() {
-        edges.entry(window.range.address).or_default().added.push(i);
-        edges
-            .entry(window.range.address + window.range.size)
-            .or_default()
-            .removed
-            .push(i);
+        if window.range.size == 0 {
+            continue;
+        }
+        edges.push((window.range.address, true, i));
+        edges.push((window.range.address + window.range.size, false, i));
     }
-    let mut spans = Vec::<n::MemorySpan>::new();
-    let mut owners = BTreeSet::<(Reverse<u64>, usize)>::new();
+    edges.sort_unstable();
+    let mut spans = Vec::<n::MemorySpan>::with_capacity(windows.len());
+    let mut owners = BinaryHeap::<(u64, Reverse<usize>)>::with_capacity(windows.len());
     let mut active = [0; 2];
     let mut previous = 0;
     let mut previous_owner = None;
-    for (address, edge) in edges {
+    for edge in edges.chunk_by(|a, b| a.0 == b.0) {
+        let address = edge[0].0;
         let access = (if active[0] > 0 { n::ACCESS_READ } else { 0 })
             | (if active[1] > 0 { n::ACCESS_WRITE } else { 0 });
         if access != 0
-            && let Some(&(_, owner)) = owners.first()
+            && let Some(&(_, Reverse(owner))) = owners.peek()
         {
             let window = &windows[owner];
             if previous_owner == Some(owner)
@@ -96,21 +91,21 @@ pub(super) fn disjoint(windows: &[ResolvedWindow]) -> Vec<n::MemorySpan> {
             previous_owner = Some(owner);
         }
         previous = address;
-        for (delta, ids) in [(-1, edge.removed), (1, edge.added)] {
-            for id in ids {
-                let window = &windows[id];
-                let owner = (Reverse(window.range.address + window.range.size), id);
-                if delta < 0 {
-                    owners.remove(&owner);
-                } else {
-                    owners.insert(owner);
-                }
-                for (i, bit) in [n::ACCESS_READ, n::ACCESS_WRITE].into_iter().enumerate() {
-                    if window.access & bit != 0 {
-                        active[i] += delta;
-                    }
+        for &(_, added, id) in edge {
+            let window = &windows[id];
+            if added {
+                owners.push((window.range.address + window.range.size, Reverse(id)));
+            }
+            for (i, bit) in [n::ACCESS_READ, n::ACCESS_WRITE].into_iter().enumerate() {
+                if window.access & bit != 0 {
+                    active[i] += if added { 1 } else { -1 };
                 }
             }
+        }
+        // Shorter expired ranges cannot outrank the live maximum. Remove them
+        // when they reach the top, without per-end tree lookup/removal.
+        while owners.peek().is_some_and(|(end, _)| *end <= address) {
+            owners.pop();
         }
     }
     spans

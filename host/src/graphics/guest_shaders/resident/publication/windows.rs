@@ -59,15 +59,10 @@ impl Windows {
             let bytes = spans.len() * n::MEMORY_SPAN_WORDS * 4;
             let slice = self
                 .data
-                .publish(
+                .publish_record(
                     device,
                     bytes,
-                    spans
-                        .iter()
-                        .copied()
-                        .flat_map(n::MemorySpan::words)
-                        .enumerate()
-                        .map(|(i, word)| ((i * 4) as u32, word)),
+                    spans.iter().copied().flat_map(n::MemorySpan::words),
                 )
                 .map_err(fault)?;
             let memory = (slice.address(), spans.len() as u32);
@@ -119,15 +114,10 @@ impl Hints {
             if !spans.is_empty() {
                 self.current = Some(
                     self.data
-                        .publish(
+                        .publish_record(
                             device,
                             spans.len() * n::MEMORY_SPAN_WORDS * 4,
-                            spans
-                                .iter()
-                                .copied()
-                                .flat_map(n::MemorySpan::words)
-                                .enumerate()
-                                .map(|(i, word)| ((i * 4) as u32, word)),
+                            spans.iter().copied().flat_map(n::MemorySpan::words),
                         )
                         .map_err(fault)?,
                 );
