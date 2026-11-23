@@ -1,7 +1,7 @@
 //! The original stage site owns physical products, while each admission owns
 //! its current descriptor and pointer receipts. Reopen only changed components.
 use super::*;
-use ash::vk;
+use nvn::abi as vk;
 mod banks;
 mod identity;
 mod lookup;
