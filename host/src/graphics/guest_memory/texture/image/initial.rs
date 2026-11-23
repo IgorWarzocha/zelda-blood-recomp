@@ -11,8 +11,22 @@ pub(in crate::graphics::guest_memory::texture) struct CpuSeed {
 }
 
 enum SeedState {
-    Packed(Vec<u8>),
+    Packed(Packed),
     Image(nvn::Surface),
+}
+
+enum Packed {
+    Ram(Vec<u8>),
+    Mapped(nvn::tiling::PackedSeed),
+}
+
+impl Packed {
+    fn bytes(&self) -> &[u8] {
+        match self {
+            Self::Ram(bytes) => bytes,
+            Self::Mapped(seed) => seed.bytes(),
+        }
+    }
 }
 
 pub(super) enum SeedResidency {
@@ -23,7 +37,7 @@ pub(super) enum SeedResidency {
 impl CpuSeed {
     pub(super) fn residency(&self) -> Result<SeedResidency, BootFault> {
         Ok(match &*self.state.lock().map_err(fault)? {
-            SeedState::Packed(bytes) => SeedResidency::Packed(bytes.len() as u64),
+            SeedState::Packed(packed) => SeedResidency::Packed(packed.bytes().len() as u64),
             SeedState::Image(surface) => SeedResidency::Image(surface.identity()),
         })
     }
@@ -34,16 +48,33 @@ impl CpuSeed {
         device: &nvn::Preparation,
     ) -> Result<nvn::Surface, BootFault> {
         let mut state = self.state.lock().map_err(fault)?;
-        let bytes = match &*state {
-            SeedState::Packed(bytes) => bytes,
+        let packed = match &*state {
+            SeedState::Packed(packed) => packed,
             SeedState::Image(surface) => return Ok(surface.clone()),
         };
         let _span = platform::frame_trace::Span::begin(
             "nvn_prepare_image_seed_producer",
-            format_args!("packed_bytes={}", bytes.len()),
+            format_args!("packed_bytes={}", packed.bytes().len()),
         );
-        let (native, info) = owner.native_texture()?;
-        let surface = owner.prepare_initial_surface(device, native, bytes, info)?;
+        let surface = match packed {
+            Packed::Ram(bytes) => {
+                let (native, info) = owner.native_texture()?;
+                owner.prepare_initial_surface(device, native, bytes, info)?
+            }
+            Packed::Mapped(seed) => {
+                match device.create_captured_texture_seed(seed).map_err(fault)? {
+                    Some(surface) => surface,
+                    None => device
+                        .prepare_initial_packed_texture(
+                            seed.info(),
+                            &owner.desc,
+                            &owner.layout,
+                            seed.bytes(),
+                        )
+                        .map_err(fault)?,
+                }
+            }
+        };
         owner.install_surface(&surface, false)?;
         *state = SeedState::Image(surface.clone());
         drop(state);
@@ -84,6 +115,21 @@ impl TextureBinding {
         };
         let base = add(source, self.storage - self.owner.pool.address)?;
         let size = self.layout.size;
+        // Optional storage only. Reserve outside SharedSpace so allocation,
+        // placement and Vulkan mapping cannot extend the canonical read loan.
+        // Geometry/fallback faults still belong to the original use.
+        let reservation = (|| {
+            if self.owner.pool.is_virtual() {
+                return None;
+            }
+            let (native, _) = self.native_texture().ok()?;
+            device.reserve_packed_texture_seed(
+                native,
+                &self.desc,
+                &self.layout,
+                usize::try_from(size).ok()?,
+            )
+        })();
         let mut memory = self
             .owner
             .space
@@ -96,6 +142,7 @@ impl TextureBinding {
         let addr = GuestAddr::new(base);
         let len = length(size)?;
         let mut bytes = Vec::new();
+        let mut mapped = None;
         let mut stamp = None;
         let mut route = "guest-read";
         if let Some(key) = key
@@ -123,9 +170,11 @@ impl TextureBinding {
                     unreachable!("first capture of this original image input")
                 };
                 stamp = Some(current);
-                // Read from the checked original backing into owned spare
-                // capacity. Shared pages need no guest PTE installation here.
-                if source.append(addr, len, &mut bytes).is_ok() {
+                // Capture at the original checked cut into the final upload
+                // slot where offered, otherwise the ordinary RAM snapshot.
+                mapped =
+                    reservation.and_then(|slot| slot.capture(|out| source.capture(addr, out).ok()));
+                if mapped.is_some() || source.append(addr, len, &mut bytes).is_ok() {
                     route = if source.diagnostic_mapping(base).3 {
                         "canonical-shared"
                     } else {
@@ -136,22 +185,27 @@ impl TextureBinding {
                 }
             }
         }
-        if bytes.len() != len {
-            // The non-affine/untracked or failed canonical copy retains the
-            // original checked guest read under the same address-space loan.
-            bytes.resize(len, 0);
-            memory
-                .read(addr, &mut bytes)
-                .map_err(|detail| BootFault::Memory { detail })?;
-        }
+        let (packed, buffer) = if let Some(mapped) = mapped {
+            (Packed::Mapped(mapped), "mapped")
+        } else {
+            if bytes.len() != len {
+                // Non-affine/untracked or a failed canonical copy retains
+                // the original guest read under the same address-space loan.
+                bytes.resize(len, 0);
+                memory
+                    .read(addr, &mut bytes)
+                    .map_err(|detail| BootFault::Memory { detail })?;
+            }
+            (Packed::Ram(bytes), "ram")
+        };
         platform::frame_trace::event(
             "nvn_image_seed_capture",
-            format_args!("route={route} bytes={size}"),
+            format_args!("route={route} bytes={size} buffer={buffer}"),
         );
         let seed = Arc::new(CpuSeed {
             key,
             stamp,
-            state: Mutex::new(SeedState::Packed(bytes)),
+            state: Mutex::new(SeedState::Packed(packed)),
         });
         if let Some(key) = key
             && seed.stamp.is_some()

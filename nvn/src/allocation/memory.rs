@@ -79,11 +79,21 @@ pub(super) fn memory_type(
 }
 
 pub(super) fn system_buffer_type(ctx: &Context, r: vk::MemoryRequirements) -> Option<u32> {
+    system_buffer_type_with(ctx, r, vk::MemoryPropertyFlags::empty())
+}
+
+pub(super) fn system_buffer_type_with(
+    ctx: &Context,
+    r: vk::MemoryRequirements,
+    flags: vk::MemoryPropertyFlags,
+) -> Option<u32> {
     (0..ctx.heaps.memory_type_count).find(|&i| {
         let t = ctx.heaps.memory_types[i as usize];
         r.memory_type_bits & (1 << i) != 0
             && t.property_flags.contains(
-                vk::MemoryPropertyFlags::HOST_VISIBLE | vk::MemoryPropertyFlags::HOST_COHERENT,
+                vk::MemoryPropertyFlags::HOST_VISIBLE
+                    | vk::MemoryPropertyFlags::HOST_COHERENT
+                    | flags,
             )
             && !t.property_flags.intersects(
                 vk::MemoryPropertyFlags::PROTECTED | vk::MemoryPropertyFlags::DEVICE_COHERENT_AMD,

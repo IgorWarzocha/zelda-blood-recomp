@@ -1,4 +1,5 @@
 //! GPU-only transfers between a proven image region and its raw NVN alias.
+pub(crate) mod capture;
 mod detile_run;
 mod packed;
 mod record;
@@ -6,6 +7,7 @@ mod region;
 pub(crate) mod seed;
 mod workspace;
 
+pub use capture::{PackedSeed, PackedSeedReservation};
 pub(crate) use detile_run::DetileRun;
 pub use region::Region;
 pub(crate) use workspace::{Cache, Workspace};

@@ -13,6 +13,18 @@ use ash::vk::{self, AccessFlags2 as A, ImageLayout as L, PipelineStageFlags2 as 
 // bounded independently of the producer's aggregate live-byte limit.
 const ENCODED_LIMIT: u64 = 64 << 20;
 
+/// Byte-compatible whole-image input. Subresource expansion belongs to
+/// actual use, not to the possibility of selecting a catalogue row.
+pub(crate) struct Geometry {
+    pub info: TextureInfo,
+    desc: TexDesc,
+    layout: Layout,
+    emulated_astc: bool,
+    limit: u64,
+    block: (u64, u32, u32),
+    stride: u32,
+}
+
 pub(crate) struct Plan {
     parts: Vec<Part>,
     pub scratch: u64,
@@ -26,7 +38,7 @@ struct Part {
     linear: Option<(u64, u32)>,
 }
 
-impl Plan {
+impl Geometry {
     pub fn admit(
         info: TextureInfo,
         desc: &TexDesc,
@@ -64,6 +76,28 @@ impl Plan {
         } else {
             0
         };
+        Ok(Ok(Self {
+            info,
+            desc: *desc,
+            layout: *geom,
+            emulated_astc,
+            limit,
+            block: (block, bw, bh),
+            stride,
+        }))
+    }
+
+    pub fn plan(&self) -> Result<Result<Plan, &'static str>, Error> {
+        let Self {
+            info,
+            ref desc,
+            layout: geom,
+            emulated_astc,
+            limit,
+            block: (block, bw, bh),
+            stride,
+        } = *self;
+        let color = vk::ImageAspectFlags::COLOR;
         let mut parts = Vec::new();
         let mut scratch = 0u64;
         let mut encoded = 0u64;
@@ -184,13 +218,15 @@ impl Plan {
         if parts.is_empty() {
             return Ok(Err("empty"));
         }
-        Ok(Ok(Self {
+        Ok(Ok(Plan {
             parts,
             scratch,
             encoded,
         }))
     }
+}
 
+impl Plan {
     pub fn encoded_parts(&self) -> impl Iterator<Item = (TextureRegion, u64)> + '_ {
         self.parts.iter().map(|p| (p.region, u64::from(p.push[11])))
     }

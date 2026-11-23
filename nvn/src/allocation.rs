@@ -15,7 +15,7 @@ mod request;
 mod stats;
 pub(crate) use block::Block;
 pub(crate) use memory::{Memory, allocate};
-use memory::{allocate_type, memory_type, system_buffer_type};
+use memory::{allocate_type, memory_type, system_buffer_type, system_buffer_type_with};
 pub(crate) use pool::Allocator;
 pub(crate) use request::Request;
 
@@ -62,6 +62,7 @@ enum Placement {
     RawArena(bool),
     CpuVisibleLocal,
     AstcBlocks,
+    PackedCapture,
     Predicate,
 }
 
@@ -105,6 +106,11 @@ impl Buffer {
     #[track_caller]
     pub(crate) fn astc_blocks(ctx: &Arc<Context>, size: u64) -> Result<Arc<Self>, Error> {
         Self::create(ctx, size, Placement::AstcBlocks)
+    }
+
+    #[track_caller]
+    pub(crate) fn packed_capture(ctx: &Arc<Context>, size: u64) -> Result<Arc<Self>, Error> {
+        Self::create(ctx, size, Placement::PackedCapture)
     }
 
     #[track_caller]
@@ -175,6 +181,16 @@ impl Buffer {
                 let (memory, mappable) = placement::raw_pool(ctx, request, cpu_visible, site)?;
                 raw_mappable = mappable;
                 memory
+            } else if placement == Placement::PackedCapture {
+                // The authoritative fallback may read these same immutable
+                // bytes from the CPU. Don't put speculative captures in VRAM
+                // or in a coherent but CPU-uncached memory type.
+                let index = system_buffer_type_with(ctx, r, vk::MemoryPropertyFlags::HOST_CACHED)
+                    .ok_or(Error::NoDevice(
+                    "no cached system heap for packed texture capture",
+                ))?;
+                host = true;
+                allocate_type(ctx, request, index, site)?
             } else if placement == Placement::AstcBlocks {
                 // Compressed archival blocks are separate from the frequently
                 // sampled decoded image and remain an upload source.

@@ -8,7 +8,7 @@ use crate::{
     context::Context,
     guest_layout::{Layout, TexDesc},
     surface::Image,
-    tiling::{self, seed},
+    tiling::{self, PackedSeed, capture, seed},
     timeline::Timeline,
     upload_arena::Uploads,
 };
@@ -29,12 +29,41 @@ struct Producer {
     value: u64,
     cmd: vk::CommandBuffer,
     image: Surface,
-    _raw: Span,
+    _raw: Source,
     scratch: Option<Arc<Buffer>>,
     bytes: u64,
 }
 
+enum Source {
+    Copied(Span),
+    Captured(Arc<capture::Packed>),
+}
+
+impl Source {
+    fn span(&self) -> &Span {
+        match self {
+            Self::Copied(span) => span,
+            Self::Captured(input) => input.span(),
+        }
+    }
+}
+
+enum Input<'a> {
+    Cpu(&'a [u8]),
+    Captured(&'a Arc<capture::Packed>),
+}
+
+impl Input<'_> {
+    fn bytes(&self) -> usize {
+        match self {
+            Self::Cpu(bytes) => bytes.len(),
+            Self::Captured(input) => input.bytes().len(),
+        }
+    }
+}
+
 pub(crate) struct Seeds {
+    pub(crate) packed: capture::Bank,
     pub(super) family: u32,
     pub(super) timeline: Arc<Timeline>,
     graphics: Arc<Timeline>,
@@ -60,6 +89,7 @@ struct Lane {
 impl Seeds {
     pub(crate) fn new(ctx: &Arc<Context>, graphics: Arc<Timeline>) -> Result<Self, Error> {
         Ok(Self {
+            packed: capture::Bank::default(),
             family: ctx.renderer.texture_compute_family().unwrap_or(ctx.family),
             timeline: Timeline::new(ctx)?,
             graphics,
@@ -150,13 +180,14 @@ impl Lane {
     fn produce(
         &mut self,
         info: TextureInfo,
-        plan: seed::Plan,
-        bytes: &[u8],
+        plan: &seed::Plan,
+        input: Input<'_>,
         tiling: &tiling::Cache,
         timeline: &Timeline,
         family: u32,
     ) -> Result<Option<Surface>, Error> {
-        let padded = bytes.len().next_multiple_of(4);
+        let bytes = input.bytes();
+        let padded = bytes.next_multiple_of(4);
         let need = if plan.scratch != 0 {
             plan.scratch.next_power_of_two().max(64 << 10)
         } else {
@@ -202,18 +233,24 @@ impl Lane {
         } else {
             None
         };
-        let raw = self.captures.fill(
-            ctx,
-            padded,
-            |e| e,
-            |out| {
-                let (data, tail) = out.split_at_mut(bytes.len());
-                data.write_copy_of_slice(bytes);
-                tail.write_copy_of_slice(&[0; 3][..tail.len()]);
-                // Every byte including the final shader word's padding was written.
-                Ok(unsafe { out.assume_init_ref() })
-            },
-        )?;
+        let (raw, capture) = match input {
+            Input::Cpu(bytes) => (
+                Source::Copied(self.captures.fill(
+                    ctx,
+                    padded,
+                    |e| e,
+                    |out| {
+                        let (data, tail) = out.split_at_mut(bytes.len());
+                        data.write_copy_of_slice(bytes);
+                        tail.write_copy_of_slice(&[0; 3][..tail.len()]);
+                        // The shader's final word is initialized in full.
+                        Ok(unsafe { out.assume_init_ref() })
+                    },
+                )?),
+                "copied",
+            ),
+            Input::Captured(input) => (Source::Captured(input.clone()), "mapped"),
+        };
         let scratch = if need != 0 {
             let scratch = match self.idle_scratch.iter().position(|b| b.size == need) {
                 Some(index) => self.idle_scratch.swap_remove(index),
@@ -232,14 +269,14 @@ impl Lane {
                 plan.record_astc(
                     cmd,
                     &image,
-                    &raw,
+                    raw.span(),
                     kernel.as_deref().unwrap(),
                     decode,
                     family,
                 );
                 Ok(())
             } else {
-                plan.record(cmd, &image, &raw, detile, family)
+                plan.record(cmd, &image, raw.span(), detile, family)
             }
         })?;
         let commands = [vk::CommandBufferSubmitInfo::default().command_buffer(cmd)];
@@ -288,10 +325,9 @@ impl Lane {
         platform::frame_trace::event(
             "nvn_texture_lane_producer",
             format_args!(
-                "producer={value} image={:x} family={} packed_bytes={} dense_scratch={} encoded_bytes={} slots={} live_bytes={}",
+                "producer={value} image={:x} family={} packed_bytes={bytes} capture={capture} dense_scratch={} encoded_bytes={} slots={} live_bytes={}",
                 image.identity(),
                 family,
-                bytes.len(),
                 plan.scratch,
                 plan.encoded,
                 self.pending.len(),
@@ -303,6 +339,16 @@ impl Lane {
 }
 
 impl Preparation {
+    pub fn create_captured_texture_seed(
+        &self,
+        seed: &PackedSeed,
+    ) -> Result<Option<Surface>, Error> {
+        if !Arc::ptr_eq(self.context(), &seed.source.span().buffer.ctx) {
+            return Err(Error::WrongDevice);
+        }
+        self.submit_tiled_seed(&seed.geometry, Input::Captured(&seed.source))
+    }
+
     /// Only complete, private images may use this lane. A decline has not
     /// accepted a producer and leaves the original packed input available.
     pub fn create_tiled_seed(
@@ -312,13 +358,28 @@ impl Preparation {
         geom: &Layout,
         bytes: &[u8],
     ) -> Result<Option<Surface>, Error> {
-        let plan = match seed::Plan::admit(
+        let geometry = match seed::Geometry::admit(
             info,
             desc,
             geom,
             bytes.len(),
             self.0.ctx.caps.core.texture_compression_astc_ldr != 0,
         )? {
+            Ok(geometry) => geometry,
+            Err(reason) => {
+                decline(reason);
+                return Ok(None);
+            }
+        };
+        self.submit_tiled_seed(&geometry, Input::Cpu(bytes))
+    }
+
+    fn submit_tiled_seed(
+        &self,
+        geometry: &seed::Geometry,
+        input: Input<'_>,
+    ) -> Result<Option<Surface>, Error> {
+        let plan = match geometry.plan()? {
             Ok(plan) => plan,
             Err(reason) => {
                 decline(reason);
@@ -340,9 +401,9 @@ impl Preparation {
         }
         let lane = state.active.as_mut().unwrap();
         seeds.graphics.track(lane.produce(
-            info,
-            plan,
-            bytes,
+            geometry.info,
+            &plan,
+            input,
             &self.0.tiling,
             &seeds.timeline,
             seeds.family,
