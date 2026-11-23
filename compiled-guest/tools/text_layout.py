@@ -13,6 +13,7 @@ from elftools.elf.elffile import ELFFile
 
 
 HUGE = 2 * 1024 * 1024
+SHN_XINDEX = 0xffff
 ALIGN_LINK = ['-Wl,-z,max-page-size=0x200000', '-Wl,-z,separate-loadable-segments',
               '-Wl,-z,text', '-Wl,--build-id=sha1', '-Wl,--no-relax', '-Wl,--icf=none']
 GUEST_SYMBOL = re.compile(r'(?:f_|cg_core_)[0-9a-f]+')
@@ -90,10 +91,25 @@ def verify_native_objects(paths):
     for path in paths:
         with path.open('rb') as file:
             elf = ELFFile(file)
-            functions = Counter(symbol['st_shndx'] for symbol in
-                                elf.get_section_by_name('.symtab').iter_symbols()
-                                if GUEST_SYMBOL.fullmatch(symbol.name))
+            sections = elf.num_sections()
+            table = elf.get_section_by_name('.symtab')
+            extended = elf.get_section_by_name('.symtab_shndx')
+            if (extended is not None and (extended['sh_type'] != 'SHT_SYMTAB_SHNDX'
+                    or extended['sh_link'] != elf.get_section_index('.symtab'))):
+                raise ValueError(f'invalid extended symbol section indices: {path}')
+            functions = Counter()
+            for number, symbol in enumerate(table.iter_symbols()):
+                if not GUEST_SYMBOL.fullmatch(symbol.name):
+                    continue
+                index = symbol['st_shndx']
+                # The native main object can exceed ELF's 16-bit section index range.
+                if index in (SHN_XINDEX, 'SHN_XINDEX'):
+                    if extended is None:
+                        raise ValueError(f'missing extended symbol section indices: {path}')
+                    index = extended.get_section_index(number)
+                functions[index] += 1
             if (not functions or any(count != 1 or not isinstance(index, int)
+                                     or not 0 < index < sections
                                      or not elf.get_section(index)['sh_flags'] & 4
                                      for index, count in functions.items())):
                 raise ValueError(f'native object lacks independent guest executable sections: {path}')
