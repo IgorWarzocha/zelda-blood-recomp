@@ -1,0 +1,305 @@
+{
+  "purpose": "Warm ordinary forest comparison after admitted constant-bank specialization; exact original third-release+77..107 protocol",
+  "runs": [
+    {
+      "run": "20261123T062812.515185Z-performance",
+      "revision": "3ef672b0c1dd25cd976a6f10b74a161cd48adbba",
+      "clean_at_launch": true,
+      "host_sha256": "0ac9358a144220d12cfab79d9cea04c77b5097fe9f9cbc910ea5c5bc36ff9df2",
+      "compiler_identity": "ee3fef9a0f7fb412b675ba052d5c45b8890e3f65785b962be74e3db4b3c28ecd",
+      "guest_sha256": "7d58669d0b430a7210ab2c3b5870000d3f2fe1d362d0edd4ca56bf3ab18b03f7",
+      "third_release_monotonic_ns": 118001756097442,
+      "clock_offset_bounds_ns": [
+        117945028041633,
+        117945028046823
+      ],
+      "target_monotonic_ns": [
+        118078756097442,
+        118108756097442
+      ],
+      "first_present": {
+        "frame": 3420,
+        "present_ns": 134585386095,
+        "line": 10093
+      },
+      "last_present": {
+        "frame": 3484,
+        "present_ns": 163006412575,
+        "line": 10179
+      },
+      "frames": 64,
+      "present_span_seconds": 28.42102648,
+      "exact_fps": 2.25185392389107,
+      "nominal_fps": 2.2557408947207787,
+      "native_compile_rows_total": 0,
+      "cpu_window": {
+        "sample_bounds_ns": [
+          118112582668433,
+          118132591644258
+        ],
+        "enclosed_first": {
+          "frame": 3496,
+          "present_ns": 168101281184,
+          "line": 10196
+        },
+        "enclosed_last": {
+          "frame": 3540,
+          "present_ns": 187207501838,
+          "line": 10251
+        },
+        "enclosed_completions": 44,
+        "compile_rows": 0
+      },
+      "runner_exit": 0,
+      "runner_escalated_stop": false
+    },
+    {
+      "run": "20261123T070141.273962Z-performance",
+      "revision": "33e4d32ea9a7bd49ce9e91511c389e9a79dc81aa",
+      "clean_at_launch": true,
+      "host_sha256": "a1833817e1b23770ec5c6d31c99582a4304708a97a7276717b72db871e73f129",
+      "compiler_identity": "024094073f96ac29accef77d222c4fd19f1431ec57160fc913d75c71c99cc853",
+      "guest_sha256": "7d58669d0b430a7210ab2c3b5870000d3f2fe1d362d0edd4ca56bf3ab18b03f7",
+      "third_release_monotonic_ns": 120043845860214,
+      "clock_offset_bounds_ns": [
+        119985165468163,
+        119985165475053
+      ],
+      "target_monotonic_ns": [
+        120120845860214,
+        120150845860214
+      ],
+      "first_present": {
+        "frame": 3445,
+        "present_ns": 135972711548,
+        "line": 10061
+      },
+      "last_present": {
+        "frame": 3504,
+        "present_ns": 164919590321,
+        "line": 10150
+      },
+      "frames": 59,
+      "present_span_seconds": 28.946878773,
+      "exact_fps": 2.038216294843914,
+      "nominal_fps": 2.040177240020461,
+      "native_compile_rows_total": 0,
+      "cpu_window": {
+        "sample_bounds_ns": [
+          120155228919139,
+          120175237884465
+        ],
+        "enclosed_first": {
+          "frame": 3517,
+          "present_ns": 170840648066,
+          "line": 10168
+        },
+        "enclosed_last": {
+          "frame": 3559,
+          "present_ns": 189936542916,
+          "line": 10222
+        },
+        "enclosed_completions": 42,
+        "compile_rows": 0
+      },
+      "runner_exit": 0,
+      "runner_escalated_stop": false
+    },
+    {
+      "run": "20261123T081824.278726Z-performance",
+      "revision": "6a82f16f48f1a6dd9d145f5331e538de74c179d0",
+      "clean_at_launch": true,
+      "host_sha256": "2df6cb44a36045877379807a8cbd3178ace37eab561f54957074a181c08d586b",
+      "compiler_identity": "759c7308396bfeabfae4ba0b457050506da8346fe03ec12d900496a786542c75",
+      "guest_sha256": "7d58669d0b430a7210ab2c3b5870000d3f2fe1d362d0edd4ca56bf3ab18b03f7",
+      "third_release_monotonic_ns": 124652065704227,
+      "clock_offset_bounds_ns": [
+        124591758432357,
+        124591758440427
+      ],
+      "target_monotonic_ns": [
+        124729065704227,
+        124759065704227
+      ],
+      "first_present": {
+        "frame": 3415,
+        "present_ns": 137924691588,
+        "line": 10929
+      },
+      "last_present": {
+        "frame": 3478,
+        "present_ns": 167168336938,
+        "line": 11017
+      },
+      "frames": 63,
+      "present_span_seconds": 29.24364535,
+      "exact_fps": 2.154314185047385,
+      "nominal_fps": 2.154314185047385,
+      "native_compile_rows_total": 0,
+      "cpu_window": {
+        "sample_bounds_ns": [
+          124763475129703,
+          124783484441872
+        ],
+        "enclosed_first": {
+          "frame": 3489,
+          "present_ns": 171988524289,
+          "line": 11032
+        },
+        "enclosed_last": {
+          "frame": 3533,
+          "present_ns": 191080712874,
+          "line": 11089
+        },
+        "enclosed_completions": 44,
+        "compile_rows": 0
+      },
+      "runner_exit": 0,
+      "runner_escalated_stop": false
+    }
+  ],
+  "exact_relative_change_percent": {
+    "versus_required_baseline_062812": -4.331530469576029,
+    "versus_preceding_070141": 5.696053480543961
+  },
+  "settings": {
+    "equal_effective_configuration": true,
+    "canonical_sha256": "06c2e138df20de05003b4c0b46a332906d001da37f8985a687230fd9062252c3",
+    "normalization": [
+      "source/binary identity and launch cleanliness retained separately",
+      "per-run cgroup slice name omitted",
+      "per-run output/live-input paths normalized",
+      "absent and empty driver_trace metadata treated equivalently"
+    ],
+    "configuration": {
+      "mode": "performance",
+      "seconds": 180,
+      "build_requested": true,
+      "profile": "/home/igorw/Documents/zelda-rust/build/visual-probe-profile",
+      "visual_failure_observation": {
+        "requested_seconds": 0,
+        "diagnostic_only": false,
+        "normal_performance_eligible": null,
+        "boundary": "Observation never clears visual failure or verifies gameplay."
+      },
+      "instrumentation": {
+        "gpu_memory_audit": false,
+        "gpu_operation_profile": false,
+        "gpu_operation_causal_profile": false,
+        "cpu_stats": true,
+        "frame_causal_armed": false
+      },
+      "shader_preparation": {
+        "policy": "local",
+        "startup": "desktop",
+        "live_cold": "desktop"
+      },
+      "cpu_budget": {
+        "percent": 75,
+        "available_cpus": 16,
+        "cpu_equivalents": 12.0,
+        "memory_max_bytes": 25172717568,
+        "memory_high_bytes": 22655442944,
+        "memory_swap_max_bytes": 0,
+        "ram_backed_swap": true,
+        "scope": "aggregate build, preparation, transport and game"
+      },
+      "native_code": {
+        "path": "/home/igorw/Documents/zelda-rust/build/compiled-guest/oot-update.so",
+        "sha256": "7d58669d0b430a7210ab2c3b5870000d3f2fe1d362d0edd4ca56bf3ab18b03f7"
+      },
+      "flags": {
+        "ZELDA_NATIVE_SPIRV_OPTIMIZE": "1",
+        "ZELDA_GPU_MEMORY_AUDIT": "0",
+        "ZELDA_CPU_STATS": "1",
+        "ZELDA_GPU_OPERATION_PROFILE": "0",
+        "ZELDA_GPU_OPERATION_PROFILE_CAUSAL": "0",
+        "ZELDA_GPU_OPERATION_PROFILE_AFTER_PRESENT": "1",
+        "ZELDA_GPU_OPERATION_PROFILE_AFTER_MS": "0",
+        "ZELDA_GPU_OPERATION_PROFILE_DURATION_MS": "60000",
+        "ZELDA_EXPERIMENT_RESIDENT_TEXTURE_TRANSFER": "1",
+        "ZELDA_EXPERIMENT_BATCH_CHECKPOINTS": "1",
+        "ZELDA_EXPERIMENT_C_TEXTURE_FENCE_POLICY": "1"
+      },
+      "display": "gamescope-headless",
+      "preparation_seconds": 900,
+      "visual_gate": {
+        "movie_fade_seconds": 10.0,
+        "blank_seconds": 5.0,
+        "startup_wall_seconds": 60.0
+      },
+      "interrupt_at": null,
+      "input_delay": 32.0,
+      "input_pulses": 3,
+      "memory_gib": null,
+      "command": [
+        "gamescope",
+        "--backend",
+        "headless",
+        "--expose-wayland",
+        "-w",
+        "1920",
+        "-h",
+        "1080",
+        "-W",
+        "1920",
+        "-H",
+        "1080",
+        "-r",
+        "75",
+        "-o",
+        "75",
+        "--",
+        "env",
+        "SDL_VIDEO_DRIVER=wayland",
+        "/usr/bin/python3",
+        "/home/igorw/Documents/zelda-rust/tools/run_gamescope.py",
+        "RUN/display-child-exit.txt",
+        "/home/igorw/Documents/zelda-rust/target/release/host",
+        "/home/igorw/Documents/zelda_pc/build/oot-update/exefs",
+        "/home/igorw/Documents/zelda_pc/build/oot-update/romfs",
+        "/home/igorw/Documents/zelda_pc/build/fsr411",
+        "--profile",
+        "/home/igorw/Documents/zelda-rust/build/visual-probe-profile",
+        "--native-code",
+        "/home/igorw/Documents/zelda-rust/build/compiled-guest/oot-update.so"
+      ],
+      "live_input": "RUN/live-input.txt"
+    }
+  },
+  "scene": {
+    "owner": "root visual observation, not re-inspected by this agent",
+    "early_sha256": "c09720d225fef1f77bac47f2f80351d49093adad9e90ed01ce77587a35e7bf20",
+    "final_sha256": "362805a9ae8c6366cc28e7cdb51c2b75a5b25814f4cbca2bfb4404bcb16b4349",
+    "observation": {
+      "scene": "Kokiri Forest",
+      "observed": true,
+      "details": "Link and Saria visible; final image also has A Talk, hearts and minimap. Bright angular patches in background require comparison with baseline.",
+      "boundary": "Scene identification only; not full rendering correctness or FPS qualification."
+    },
+    "baseline_comparison": {
+      "run": "20261123T062812.515185Z-performance",
+      "sha256": "b111cb0ebec4375122d0c4db4c8a3685d8f3acf163d2309a604f237777f57fba",
+      "result": "Same forest position/HUD; bright angular patches also present in baseline."
+    }
+  },
+  "qualification": {
+    "required_rust_release": "1.100.0",
+    "candidate_build_and_launch_source_clean": true,
+    "candidate_host_pid_absent_after_closure": true,
+    "candidate_power_policy": "auto, root verified",
+    "candidate_clock_endpoint_selection_stable_over_full_offset_bracket": true,
+    "candidate_clock_bracket_width_ns": 8070,
+    "candidate_selected_fault_markers": 0,
+    "causal_trace_enabled": false,
+    "gpu_profiler_enabled": false,
+    "diagnostic_visual_extension_seconds": 0
+  },
+  "limits": [
+    "Single matched ordinary run; remaining baseline gap is unresolved, not a statistical regression proof.",
+    "Source and compiler identities intentionally differ; no per-change FPS attribution.",
+    "The later CPU window is separate from the original FPS window; enclosed completion counts exclude boundary tails.",
+    "Scene evidence identifies the same forest position and pre-existing angular patches, not full rendering correctness.",
+    "Excluded cold/menu/loading warm-ups are not comparison data."
+  ]
+}
