@@ -161,6 +161,7 @@ impl Compiled {
                 commands: commands.handles,
                 generated_commands: commands.generated,
                 writes: recorded.writes,
+                seed_images: recorded.seed_images,
                 window_writes: recorded.window_writes,
                 image_publication: [recorded.published_reads, recorded.reader_releases],
                 linked_used: AtomicBool::new(false),

@@ -215,11 +215,7 @@ impl TextureBinding {
 
     pub(super) fn written_surface(&self) -> Result<Option<nvn::Surface>, BootFault> {
         let image = self.owner.image.lock().map_err(fault)?;
-        Ok(image
-            .surface
-            .as_ref()
-            .filter(|s| s.last_write_value().is_some())
-            .cloned())
+        Ok(image.surface.as_ref().filter(|s| s.has_contents()).cloned())
     }
 
     pub(in crate::graphics) fn texel_destination(
@@ -348,10 +344,22 @@ impl TextureBinding {
             return Ok(hit);
         }
         let mut create = |initial: Option<&[u8]>| {
-            let surface = device.create_texture(native).map_err(fault)?;
-            if let Some(bytes) = initial {
-                self.upload(device, &surface, bytes, info)?;
-            }
+            let private = match initial {
+                Some(bytes) => device
+                    .create_tiled_seed(native, desc, &self.layout, bytes)
+                    .map_err(fault)?,
+                None => None,
+            };
+            let surface = match private {
+                Some(surface) => surface,
+                None => {
+                    let surface = device.create_texture(native).map_err(fault)?;
+                    if let Some(bytes) = initial {
+                        self.upload(device, &surface, bytes, info)?;
+                    }
+                    surface
+                }
+            };
             self.owner.registry.install(
                 &surface,
                 self.desc,
@@ -456,7 +464,7 @@ impl TextureBinding {
         image
             .surface
             .as_ref()
-            .filter(|s| s.last_write_value().is_some())
+            .filter(|s| s.has_contents())
             .cloned()
             .ok_or_else(|| {
                 fault((

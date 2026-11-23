@@ -3,6 +3,7 @@ mod detile_run;
 mod packed;
 mod record;
 mod region;
+pub(crate) mod seed;
 mod workspace;
 
 pub(crate) use detile_run::DetileRun;

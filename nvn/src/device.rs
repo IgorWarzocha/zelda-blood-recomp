@@ -9,7 +9,9 @@ use std::{
     sync::{Arc, atomic::Ordering},
 };
 
+mod aux_commands;
 mod submit;
+mod texture_lane;
 
 pub struct Device {
     samples: crate::samples::Ledger,
@@ -28,6 +30,7 @@ pub struct Device {
     pub(crate) window_trace: window_trace::Trace,
     submitted: u64,
     pending: VecDeque<(u64, Program)>,
+    texture_lane: Option<texture_lane::Lane>,
     pub(crate) new_images: Vec<std::sync::Weak<crate::surface::Image>>,
 }
 
@@ -67,6 +70,7 @@ impl Device {
             maps,
             submitted: 0,
             pending: Default::default(),
+            texture_lane: None,
             new_images: Vec::new(),
         })
     }
@@ -275,6 +279,9 @@ impl Device {
         Ok(completed)
     }
     fn release(&mut self, value: u64) -> Result<(), Error> {
+        if let Some(lane) = &mut self.texture_lane {
+            self.timeline.track(lane.retire(value))?;
+        }
         self.probe.retire(value);
         if let Some(clock) = &mut self.timestamps {
             clock.retire(value);
@@ -353,6 +360,11 @@ impl Drop for Device {
         // Only shutdown drains the physical queue. Keep native command pools and their
         // allocations alive across user handle drops until physical completion.
         unsafe {
+            if self.texture_lane.is_some()
+                && let Err(e) = self.ctx.renderer.drain_texture_queue()
+            {
+                eprintln!("nvn: texture queue shutdown: {e:?}");
+            }
             let _queue = self.ctx.renderer.queue_lock();
             if let Err(e) = self.ctx.vk.queue_wait_idle(self.ctx.queue) {
                 eprintln!("nvn: queue shutdown: {e:?}")

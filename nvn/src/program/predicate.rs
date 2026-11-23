@@ -116,7 +116,7 @@ fn shape(program: &Program, device: &Device) -> Result<(), &'static str> {
     if program
         .texture_writes()
         .iter()
-        .any(|access| access.surface.last_write_value().is_none())
+        .any(|access| !access.surface.has_contents())
     {
         return Err("uninitialized-target");
     }

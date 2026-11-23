@@ -67,6 +67,7 @@ impl Device {
         {
             return Err(Error::Invalid("present crop outside source"));
         }
+        self.acquire_present_seed(source)?;
         let window_sample = scene_samples
             .as_ref()
             .map(|_| ImageSamples::new(self, source, Some([x, y, w, h])));

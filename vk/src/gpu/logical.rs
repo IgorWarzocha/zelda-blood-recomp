@@ -12,6 +12,7 @@ mod queues;
 use ash::vk;
 pub(super) use device::Logical;
 use device::command_pool;
+pub(in crate::gpu) use queues::TextureCompute;
 
 use super::adapter::Adapter;
 use super::instance::Loaded;
@@ -345,12 +346,10 @@ impl Logical {
         if index_type_uint8 {
             features = features.push_next(&mut index8);
         }
-        let priorities = queues::priorities(loaded, adapter);
-        let queue_info = vk::DeviceQueueCreateInfo::default()
-            .queue_family_index(adapter.family)
-            .queue_priorities(&priorities);
+        let queues = queues::Plan::select(loaded, adapter);
+        let queue_info = queues.infos();
         let info = vk::DeviceCreateInfo::default()
-            .queue_create_infos(std::slice::from_ref(&queue_info))
+            .queue_create_infos(&queue_info)
             .enabled_extension_names(&extensions)
             .push_next(&mut features);
         let device = unsafe {
@@ -432,8 +431,9 @@ impl Logical {
             ],
             buffer_int64_atomics: supported12.shader_buffer_int64_atomics != 0,
             shared_int64_atomics: supported12.shader_shared_int64_atomics != 0,
-            host_queue: queues::host(&device, adapter.family, priorities.len()),
+            host_queue: queues.host(&device),
             queue_access: std::sync::Mutex::new(()),
+            texture_compute: queues.texture(&device),
             device,
             queue,
             family: adapter.family,

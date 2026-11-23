@@ -1,0 +1,222 @@
+//! Whole private images seeded from an original immutable packed capture.
+use super::{record::buffer, region::SCRATCH, workspace::TilingKernel};
+use crate::{
+    Error, Surface, TextureInfo, TextureRegion,
+    allocation::{Buffer, Span},
+    guest_layout::{self as layout, Conversion, Layout, TexDesc},
+    texture::{aspects, block_geometry},
+};
+use ash::vk::{self, AccessFlags2 as A, ImageLayout as L, PipelineStageFlags2 as P};
+
+pub(crate) struct Plan {
+    parts: Vec<Part>,
+    pub scratch: u64,
+}
+
+struct Part {
+    region: TextureRegion,
+    push: [u32; 16],
+    scratch: u64,
+}
+
+impl Plan {
+    pub fn admit(
+        info: TextureInfo,
+        desc: &TexDesc,
+        geom: &Layout,
+        bytes: usize,
+        native_astc: bool,
+    ) -> Result<Result<Self, &'static str>, Error> {
+        let format = layout::format_info(desc.format)
+            .map_err(|_| Error::Invalid("private seed texture format"))?;
+        if format.format != info.format
+            || info.samples != 1
+            || desc.samples > 1
+            || info.levels != desc.level_count()
+            || info.layers != geom.layers
+            || !info.usage.contains(vk::ImageUsageFlags::TRANSFER_DST)
+            || format.expand_rgb
+            || format.conversion != Conversion::None
+            || aspects(info.format) != vk::ImageAspectFlags::COLOR
+            || (!native_astc && crate::astc::Format::of(info.format).is_some())
+        {
+            return Ok(Err("representation"));
+        }
+        if bytes as u64 != geom.size || geom.size == 0 || geom.size > SCRATCH {
+            return Ok(Err("packed-size"));
+        }
+        let color = vk::ImageAspectFlags::COLOR;
+        let (block, bw, bh) = block_geometry(info.format, color)?;
+        let stride = if desc.is_linear() {
+            layout::linear_stride(desc).map_err(|_| Error::Invalid("private seed pitch"))?
+        } else {
+            0
+        };
+        let mut parts = Vec::new();
+        let mut scratch = 0u64;
+        for layer in 0..info.layers {
+            for level in 0..info.levels {
+                let g = geom
+                    .level_geometry(desc, level, layer)
+                    .map_err(|_| Error::Invalid("private seed layout"))?;
+                let extent = info
+                    .extent
+                    .map(|v| v.checked_shr(level).unwrap_or(0).max(1));
+                let [w, h, d] = extent;
+                if (u64::from(g.block.bytes), g.block.width, g.block.height) != (block, bw, bh)
+                    || w.div_ceil(bw).checked_mul(g.block.bytes) != Some(g.row_bytes)
+                    || h.div_ceil(bh) != g.rows
+                    || d != g.slices
+                    || g.tile_h > 15
+                    || g.tile_d > 15
+                    || g.tile_h + g.tile_d > 22
+                    || (stride != 0 && (stride < g.row_bytes || d != 1))
+                {
+                    return Ok(Err("subresource-layout"));
+                }
+                let size = u64::from(g.row_bytes)
+                    .checked_mul(g.rows.into())
+                    .and_then(|n| n.checked_mul(d.into()))
+                    .filter(|n| *n != 0 && *n <= SCRATCH);
+                let Some(size) = size else {
+                    return Ok(Err("dense-size"));
+                };
+                // Each address component is monotone in its own coordinate.
+                // Qualify the last byte and keep all GLSL uint arithmetic
+                // within the original word-padded captured allocation.
+                let end = if stride == 0 {
+                    layout::block_linear_offset(
+                        g.row_bytes - 1,
+                        g.rows - 1,
+                        g.slices - 1,
+                        g.row_bytes,
+                        g.rows,
+                        g.tile_h,
+                        g.tile_d,
+                    )
+                    .ok()
+                } else {
+                    Some(u64::from(g.rows - 1) * u64::from(stride) + u64::from(g.row_bytes - 1))
+                };
+                if end
+                    .and_then(|end| g.base.checked_add(end))
+                    .is_none_or(|end| end >= geom.size)
+                {
+                    return Ok(Err("packed-bounds"));
+                }
+                let at = scratch.next_multiple_of(block * 4);
+                scratch = (at + size).next_multiple_of(4);
+                if scratch > SCRATCH {
+                    return Ok(Err("scratch-size"));
+                }
+                parts.push(Part {
+                    region: TextureRegion {
+                        level,
+                        layer,
+                        aspects: color,
+                        offset: [0; 3],
+                        extent,
+                    },
+                    scratch: at,
+                    push: [
+                        g.base as u32,
+                        g.row_bytes,
+                        g.rows,
+                        g.tile_h,
+                        g.tile_d,
+                        stride,
+                        0,
+                        0,
+                        0,
+                        g.row_bytes,
+                        g.rows,
+                        size as u32,
+                        0,
+                        0,
+                        0,
+                        u32::from((g.base | u64::from(g.row_bytes | stride)).is_multiple_of(4)),
+                    ],
+                });
+            }
+        }
+        if parts.is_empty() {
+            return Ok(Err("empty"));
+        }
+        Ok(Ok(Self { parts, scratch }))
+    }
+
+    pub fn record(
+        &self,
+        cmd: vk::CommandBuffer,
+        image: &Surface,
+        raw: &Span,
+        scratch: &Buffer,
+        kernel: &TilingKernel,
+        producer: u32,
+    ) -> Result<(), Error> {
+        let mut regions = Vec::with_capacity(self.parts.len());
+        for part in &self.parts {
+            let mut copy = part.region.prepare(image)?.copy;
+            copy.buffer_offset = part.scratch;
+            regions.push(copy);
+        }
+        let i = &image.0;
+        i.barrier(cmd, true, P::COPY, A::TRANSFER_WRITE);
+        kernel.bind_pipeline(cmd);
+        for part in &self.parts {
+            kernel.addresses(
+                cmd,
+                &[
+                    raw.buffer.address + raw.offset,
+                    scratch.address + part.scratch,
+                    0,
+                ],
+                [0; 2],
+            );
+            kernel.dispatch(cmd, part.push, part.push[11]);
+        }
+        let ready = [buffer(scratch.handle, 0, self.scratch)
+            .src_stage_mask(P::COMPUTE_SHADER)
+            .src_access_mask(A::SHADER_STORAGE_WRITE)
+            .dst_stage_mask(P::COPY)
+            .dst_access_mask(A::TRANSFER_READ)];
+        let graphics = i.ctx.family;
+        unsafe {
+            let d = &i.ctx.vk;
+            d.cmd_pipeline_barrier2(
+                cmd,
+                &vk::DependencyInfo::default().buffer_memory_barriers(&ready),
+            );
+            d.cmd_copy_buffer_to_image(cmd, scratch.handle, i.handle, L::GENERAL, &regions);
+            let release = if producer != graphics {
+                handoff(image, producer)
+                    .src_stage_mask(P::COPY)
+                    .src_access_mask(A::TRANSFER_WRITE)
+            } else {
+                i.shader_read_release()
+                    .src_stage_mask(P::COPY)
+                    .src_access_mask(A::TRANSFER_WRITE)
+                    .dst_stage_mask(P::ALL_COMMANDS)
+                    .dst_access_mask(A::MEMORY_READ | A::MEMORY_WRITE)
+            };
+            d.cmd_pipeline_barrier2(
+                cmd,
+                &vk::DependencyInfo::default().image_memory_barriers(&[release]),
+            );
+        }
+        Ok(())
+    }
+}
+
+/// Identical image and subresource ranges for exclusive family handoff.
+pub(crate) fn handoff(image: &Surface, producer: u32) -> vk::ImageMemoryBarrier2<'static> {
+    image
+        .0
+        .shader_read_release()
+        .src_queue_family_index(producer)
+        .dst_queue_family_index(image.0.ctx.family)
+        .src_stage_mask(P::NONE)
+        .src_access_mask(A::NONE)
+        .dst_stage_mask(P::NONE)
+        .dst_access_mask(A::NONE)
+}

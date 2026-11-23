@@ -1,2 +1,3 @@
 - Group consecutive full raw-to-image copies only for read-only raw inputs and independently owned native destinations. Keep exact raw/image hazards, copy alignment and disjoint word-aligned scratch. Stop at observers, masked seeds, reverse writes or encode/decode targets.
 - Measure grouped detiles with ordinary physical body stamps. Per-op endpoints split the run, not evidence of grouped execution.
+- Virgin complete byte-identical image seed borrows the original immutable packed capture. Use the same tiling kernel with completion-owned scratch. Keep conversion, encoded ASTC and unsupported geometry on their authoritative routes. Capture and image seeding do not update the raw plane.

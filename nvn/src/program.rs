@@ -14,6 +14,7 @@ pub(crate) mod probe;
 mod raw;
 mod regions;
 mod rendering;
+mod seed_images;
 pub(crate) mod shader_data;
 mod source;
 pub(crate) mod storage;
@@ -260,6 +261,7 @@ pub(crate) struct Encoding {
     commands: Vec<vk::CommandBuffer>,
     generated_commands: Vec<vk::CommandBuffer>,
     writes: Vec<Surface>,
+    pub(crate) seed_images: Vec<Surface>,
     pub(crate) window_writes: window_trace::Writes,
     pub(crate) image_publication: [u64; 2],
     linked_used: AtomicBool,

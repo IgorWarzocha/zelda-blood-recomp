@@ -105,21 +105,32 @@ impl Device {
                 program.predicate_diagnostics(&mut diagnostics);
             }
         }
-        let receipt =
-            match self.enqueue(Cow::Owned(buffers), None, shaders, timestamps, diagnostics) {
-                Ok(receipt) => receipt,
-                Err(error) => {
-                    self.probe.discard_lineage();
-                    if matches!(error, Error::Vulkan(vk::Result::ERROR_DEVICE_LOST)) {
-                        self.pending
-                            .extend(samples.programs.into_iter().map(|p| (u64::MAX, p)));
-                        if let Some(sample) = probe {
-                            self.probe.retain(u64::MAX, sample);
-                        }
+        let seed_acquire = self.seed_acquire(
+            samples
+                .programs
+                .iter()
+                .flat_map(|p| p.0.encoding().unwrap().seed_images.iter().cloned()),
+        )?;
+        let receipt = match self.enqueue_seed_consumer(
+            buffers,
+            seed_acquire,
+            shaders,
+            timestamps,
+            diagnostics,
+        ) {
+            Ok(receipt) => receipt,
+            Err(error) => {
+                self.probe.discard_lineage();
+                if matches!(error, Error::Vulkan(vk::Result::ERROR_DEVICE_LOST)) {
+                    self.pending
+                        .extend(samples.programs.into_iter().map(|p| (u64::MAX, p)));
+                    if let Some(sample) = probe {
+                        self.probe.retain(u64::MAX, sample);
                     }
-                    return Err(error);
                 }
-            };
+                return Err(error);
+            }
+        };
         platform::frame_trace::event(
             "nvn_command_chain_submit",
             format_args!(

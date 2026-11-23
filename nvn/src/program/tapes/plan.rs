@@ -71,6 +71,7 @@ pub(super) struct Input<'a> {
     pub entry: [u64; 4],
     pub hash: u64,
     pub published_reads: u64,
+    pub seed_images: super::super::seed_images::SeedImages,
 }
 
 #[derive(Clone, Copy)]
@@ -131,6 +132,7 @@ impl<'a> Input<'a> {
             entry: [0; 4],
             hash: 0,
             published_reads: 0,
+            seed_images: Default::default(),
         };
         let mut gates = HashMap::new();
         let mut produced = HashSet::new();
@@ -205,6 +207,7 @@ impl<'a> Input<'a> {
                     }
                     let mut images = Vec::new();
                     for u in launch.image_uses() {
+                        out.seed_images.add(&u.surface);
                         if let Some(target) = targets.get(&u.surface.0.handle) {
                             images.push([
                                 *target,

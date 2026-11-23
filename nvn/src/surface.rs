@@ -53,6 +53,18 @@ impl Surface {
         std::num::NonZeroU64::new(self.0.writer.load(std::sync::atomic::Ordering::Acquire))
             .map(|v| v.get())
     }
+
+    /// Private initialization has its own lane receipt. It does not claim a
+    /// graphics writer value or publish guest raw bytes.
+    pub fn has_contents(&self) -> bool {
+        self.0.seed.load(std::sync::atomic::Ordering::Acquire) != 0
+            || self.last_write_value().is_some()
+    }
+
+    pub(crate) fn pending_seed(&self) -> Option<u64> {
+        let value = self.0.seed.load(std::sync::atomic::Ordering::Acquire);
+        (value != 0 && value != u64::MAX).then_some(value)
+    }
 }
 pub(crate) struct Image {
     pub(crate) plans: crate::execute::plan::lifetime::Links,
@@ -68,6 +80,7 @@ pub(crate) struct Image {
     pub bytes: u64,
     pub info: crate::TextureInfo,
     pub writer: std::sync::atomic::AtomicU64,
+    pub seed: std::sync::atomic::AtomicU64,
 }
 
 impl Image {
@@ -236,6 +249,7 @@ impl Image {
             format,
             info: desc,
             writer: 0.into(),
+            seed: 0.into(),
             bytes: if desc.samples == 1
                 && desc.layers == 1
                 && desc.levels == 1

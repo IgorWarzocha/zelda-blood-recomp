@@ -56,6 +56,7 @@ impl Facts {
                 .iter()
                 .map(|image| Surface(image.upgrade().expect("matched tape target")))
                 .collect(),
+            seed_images: input.seed_images.lend(),
             has_shaders: true,
             scene: Vec::new(),
             window_writes: Default::default(),

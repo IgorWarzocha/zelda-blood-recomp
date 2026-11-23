@@ -31,6 +31,7 @@ pub(in crate::gpu) struct Logical {
     pub(in crate::gpu) queue: vk::Queue,
     pub(in crate::gpu) host_queue: vk::Queue,
     pub(in crate::gpu) queue_access: std::sync::Mutex<()>,
+    pub(in crate::gpu) texture_compute: Option<super::TextureCompute>,
     pub(in crate::gpu) family: u32,
     pub(in crate::gpu) pool: vk::CommandPool,
     pub(in crate::gpu) swapchain: ash::khr::swapchain::Device,

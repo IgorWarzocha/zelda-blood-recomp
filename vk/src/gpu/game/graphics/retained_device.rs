@@ -222,6 +222,41 @@ impl RetainedDevice {
     pub fn queue(&self) -> vk::Queue {
         self.owner.logical.queue
     }
+    pub fn texture_compute_family(&self) -> Option<u32> {
+        self.owner
+            .logical
+            .texture_compute
+            .as_ref()
+            .map(|q| q.family)
+    }
+    /// Submit private texture work on the enabled compute queue, or its
+    /// graphics fallback. Queue external synchronization belongs here.
+    ///
+    /// # Safety
+    /// Commands must match this lane's family; retain all operands and
+    /// synchronization objects through physical completion.
+    pub unsafe fn submit_texture(&self, infos: &[vk::SubmitInfo2<'_>]) -> Result<(), vk::Result> {
+        self.check().map_err(|_| vk::Result::ERROR_DEVICE_LOST)?;
+        let device = self.device();
+        if let Some(lane) = &self.owner.logical.texture_compute {
+            let _guard = lane.access.lock().unwrap_or_else(|p| p.into_inner());
+            unsafe { device.queue_submit2(lane.queue, infos, vk::Fence::null()) }
+        } else {
+            let _guard = self.queue_lock();
+            unsafe { device.queue_submit2(self.queue(), infos, vk::Fence::null()) }
+        }
+    }
+    /// # Safety
+    /// Only call at lane shutdown; all queued allocations must still be owned.
+    pub unsafe fn drain_texture_queue(&self) -> Result<(), vk::Result> {
+        if let Some(lane) = &self.owner.logical.texture_compute {
+            let _guard = lane.access.lock().unwrap_or_else(|p| p.into_inner());
+            unsafe { self.device().queue_wait_idle(lane.queue) }
+        } else {
+            // The NVN Device already drains graphics on shutdown.
+            Ok(())
+        }
+    }
     pub fn queue_lock(&self) -> MutexGuard<'_, ()> {
         self.owner
             .logical
