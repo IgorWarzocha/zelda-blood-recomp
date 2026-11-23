@@ -87,7 +87,7 @@ def main():
     parser.add_argument("--profile-peak", action="store_true",
                         help="authorised diagnostic stock profiling state, restored on exit")
     parser.add_argument("--build", action="store_true")
-    parser.add_argument("--captures", type=int, choices=range(1, 6), default=3)
+    parser.add_argument("--captures", type=int, choices=range(1, 13), default=3)
     parser.add_argument("--after-input", type=float, default=80)
     parser.add_argument("--spacing", type=float, default=10)
     parser.add_argument("--seconds", type=int, default=180)

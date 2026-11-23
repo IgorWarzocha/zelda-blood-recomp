@@ -10,7 +10,7 @@ The warm driver's game.err reports SQTT growth to 64 then 128 MiB per SE and SPM
 
 ## Optional controller arguments
 
-All options are unset by default. Existing trace defaults, clocks, trigger cadence, file-close checks and restoration remain unchanged.
+All new storage and instruction options are unset by default. Existing trace defaults, clocks, trigger cadence, file-close checks and restoration remain unchanged. The capture-count ceiling is now 12 (default 3); each request still waits for the previous trace to close and be retained. This permits a bounded search for a once-per-guest-frame dispatch across shorter host-present intervals without changing rendering or presentation.
 
 | Controller argument | Explicit host environment | Meaning |
 | --- | --- | --- |
