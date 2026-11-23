@@ -13,8 +13,6 @@ mod predicate;
 mod preparation;
 pub(crate) mod probe;
 mod raw;
-mod readonly_storage;
-pub use readonly_storage::Candidate as ReadonlyStorageCandidate;
 mod regions;
 mod rendering;
 mod seed_images;
@@ -302,7 +300,6 @@ pub(crate) struct Compiled {
     source: Arc<Source>,
     _bridges: Vec<(usize, Vec<Op>)>,
     _launches: Vec<Op>,
-    storage_override: Option<Arc<readonly_storage::Replacement>>,
     gate: Option<Arc<crate::predicate::Gate>>,
     gate_original: Option<Program>,
     tail: Box<[fusion::Fragment]>,
@@ -451,7 +448,6 @@ impl Compiled {
             source: &self.source,
             bridges: &self._bridges,
             launches: &self._launches,
-            storage_override: self.storage_override.as_deref(),
             gate: self.gate.as_deref(),
         })
         .chain(self.tail.iter().map(|fragment| fragment.stream()))

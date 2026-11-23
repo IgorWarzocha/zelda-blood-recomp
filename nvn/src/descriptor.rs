@@ -37,9 +37,6 @@ pub struct Descriptor {
 }
 #[derive(Clone)]
 pub struct ShaderPacket {
-    /// Optional immutable root prototypes. Only the ordered CPU-input owner
-    /// can replace a resident window with a captured byte generation.
-    pub readonly_storage: Option<Arc<[Arc<dyn crate::ReadonlyStorageStage>]>>,
     /// Exact selected guest sources, absent outside bounded source diagnostics.
     pub diagnostic_sources: Option<Arc<[[u8; 32]]>>,
     pub null_checks: Arc<[crate::NullCheck]>,

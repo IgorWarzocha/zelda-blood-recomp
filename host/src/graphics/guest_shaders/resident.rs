@@ -47,7 +47,6 @@ pub(crate) struct PhysicalPacket {
     graphics_request: Option<[u8; 32]>,
     pub rate_selector: nvn::graphics::rate_palette::Selector,
     pub root: u64,
-    pub readonly_storage: Option<Arc<dyn nvn::ReadonlyStorageStage>>,
     pub uses: Arc<[PhysicalUse]>,
     pub layout: nvn::DescriptorLayout,
     pub materials: Arc<[DescriptorMaterial]>,
@@ -93,10 +92,6 @@ impl StagePacket {
         let mut roots = [0; n::STAGE_COUNT];
         roots[self.artifact.stage.native_index()] = self.root;
         nvn::ShaderPacket {
-            readonly_storage: self
-                .readonly_storage
-                .clone()
-                .map(|stage| Arc::from([stage])),
             diagnostic_sources: self.diagnostic_sources.clone(),
             null_checks: self.null_checks.clone(),
             roots,

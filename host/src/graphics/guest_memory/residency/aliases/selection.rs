@@ -75,15 +75,6 @@ impl AliasPoint {
             .any(|material| material.qualifier.is_some())
     }
 
-    pub(in crate::graphics::guest_memory) fn has_storage_alias(&self, range: &Range<u64>) -> bool {
-        self.materials
-            .iter()
-            .any(|material| material.material.ordered_count() != 0)
-            || self
-                .operands(None)
-                .any(|access| replicas::intersects(&access.image, range))
-    }
-
     pub(in crate::graphics::guest_memory) fn touches(&self, surfaces: &HashSet<u64>) -> bool {
         self.images
             .iter()

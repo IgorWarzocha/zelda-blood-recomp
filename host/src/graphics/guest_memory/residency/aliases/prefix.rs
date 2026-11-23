@@ -55,17 +55,6 @@ impl Aliases {
 }
 
 impl AliasPrefix {
-    pub(in crate::graphics::guest_memory) fn readonly_cpu_storage(
-        &self,
-        range: Range<u64>,
-    ) -> bool {
-        self.state
-            .pending
-            .current
-            .overlaps(range)
-            .all(|(_, owner)| matches!(owner, OwnerPlane::CpuSeed))
-    }
-
     fn begin(&mut self, accepted: &mut Aliases) {
         if !self.initialized {
             self.state.pending.replicas = std::mem::take(&mut accepted.replicas);

@@ -8,11 +8,8 @@ pub(super) type Key = Arc<[u64]>;
 pub(super) fn key<'a>(streams: impl Iterator<Item = Stream<'a>>) -> Option<Vec<u64>> {
     streams
         .map(|stream| {
-            (stream.bridges.is_empty()
-                && stream.launches.is_empty()
-                && stream.gate.is_none()
-                && stream.storage_override.is_none())
-            .then_some(stream.source.identity)
+            (stream.bridges.is_empty() && stream.launches.is_empty() && stream.gate.is_none())
+                .then_some(stream.source.identity)
         })
         .collect()
 }

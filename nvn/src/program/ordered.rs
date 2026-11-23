@@ -267,7 +267,6 @@ impl Device {
             source: program.source.clone(),
             bridges: parts,
             launches: replacements,
-            storage_override: program.storage_override.clone(),
             gate: program.gate.clone(),
         })
     }
@@ -277,7 +276,6 @@ pub(super) fn interleaved<'a>(
     source: &'a super::Source,
     parts: &'a [(usize, Vec<Op>)],
     replacements: &'a [Op],
-    storage_override: Option<&'a super::readonly_storage::Replacement>,
 ) -> impl Iterator<Item = &'a Op> {
     let mut parts = parts.iter().peekable();
     let mut replacements = source
@@ -298,9 +296,6 @@ pub(super) fn interleaved<'a>(
             let op = replacements
                 .next_if(|(at, _)| *at == index)
                 .map_or(original, |(_, op)| op);
-            let op = storage_override
-                .filter(|row| row.at == index)
-                .map_or(op, |row| &row.op);
             prefix.iter().chain(std::iter::once(op))
         })
 }

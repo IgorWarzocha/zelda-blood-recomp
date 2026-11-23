@@ -10,12 +10,8 @@ mod inputs;
 mod issue;
 mod planes;
 mod preservation;
-#[cfg(target_os = "linux")]
-mod readonly_storage;
 pub(in crate::graphics) use gate::{GateInputs, IssuePreparation};
 pub(in crate::graphics) use inputs::{IssueInputs, OperationInput};
-#[cfg(target_os = "linux")]
-pub(super) use readonly_storage::ReadonlyStorage;
 
 type Reads = Vec<(Arc<Pool>, Range<u64>)>;
 type Writes = Vec<CpuSpan>;

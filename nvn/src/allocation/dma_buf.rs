@@ -38,14 +38,7 @@ impl Preparation {
         self.context()
             .renderer
             .graphics_storage_dma_buf()
-            .is_some_and(|cap| cap.importable() && !cap.guest_payload)
-    }
-
-    pub fn imports_guest_storage(&self) -> bool {
-        self.context()
-            .renderer
-            .graphics_storage_dma_buf()
-            .is_some_and(|cap| cap.importable() && cap.guest_payload)
+            .is_some_and(|cap| cap.importable())
     }
 
     /// Produce once into the exact pages the device will read. The fresh
@@ -180,8 +173,7 @@ fn bind(
     platform::frame_trace::event(
         "nvn_dma_buf_storage_import",
         format_args!(
-            "address={address:#x} bytes={len} allocation_bytes={bytes} live_credit_bytes={} fd_bits={:#x} compatible_bits={:#x} memory_type={memory_type} heap={} flags={:#x} dedicated={dedicated}",
-            COMMITTED.load(Relaxed),
+            "address={address:#x} bytes={len} allocation_bytes={bytes} fd_bits={:#x} compatible_bits={:#x} memory_type={memory_type} heap={} flags={:#x} dedicated={dedicated}",
             actual.memory_type_bits,
             compatible.memory_type_bits,
             ty.heap_index,

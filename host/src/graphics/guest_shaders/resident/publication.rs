@@ -6,7 +6,6 @@ mod banks;
 mod lookup;
 mod proof;
 mod qualifier;
-mod readonly_storage;
 mod windows;
 use proof::MappingProof;
 use std::sync::Weak;
@@ -286,11 +285,6 @@ impl Publication {
         let qualifiers =
             self.qualifier
                 .bind(native.selector.as_ref(), input, &constants, &windows.spans);
-        let readonly_storage = if !mutable && facts.scene.is_none() && qualifiers.is_empty() {
-            readonly_storage::Stage::nominate(device, input, &windows, &state, address)
-        } else {
-            None
-        };
         let scene = facts.scene.map(|stage| {
             scene::Original::retain(
                 stage,
@@ -314,7 +308,6 @@ impl Publication {
             graphics_request: input.graphics_request,
             rate_selector: input.rate_selector,
             root: address,
-            readonly_storage,
             uses: uses.into(),
             layout: input.layout.clone(),
             materials,

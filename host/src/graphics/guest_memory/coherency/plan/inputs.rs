@@ -16,10 +16,6 @@ pub(in crate::graphics) struct IssueInputs {
     reused: u64,
     copies: usize,
     direct: u64,
-    imported: u64,
-    snapshot_bytes: u64,
-    imported_draws: u64,
-    resident_dirty: u64,
     trace: input_trace::Accepted,
     protections: Vec<Protection>,
     preservation: PreservationCounts,
@@ -37,24 +33,13 @@ struct PreservationCounts {
 /// authority; a rejected condition may retain its seed without its body effects.
 pub(in crate::graphics) struct OperationInput {
     original: nvn::Program,
-    physical: Option<nvn::Program>,
-    imported: Option<(u64, u64, u64)>,
     pub(super) plan: Arc<Plan>,
     seed: Option<seed::Seed>,
     counts: Option<(u64, u64, usize, u64)>,
     trace: Option<input_trace::Rows>,
 }
 
-pub(super) enum InputCut<'a> {
-    Baseline,
-    Unconditional(Option<&'a residency::AliasPrefix>),
-}
-
 impl OperationInput {
-    pub(super) fn physical(&self, original: &nvn::Program) -> nvn::Program {
-        self.physical.as_ref().unwrap_or(original).clone()
-    }
-
     pub(in crate::graphics::guest_memory) fn aliases(&self) -> &[residency::AliasPoint] {
         &self.plan.aliases
     }
@@ -149,12 +134,6 @@ impl IssueInputs {
 
     pub(super) fn admit(&mut self, mut input: OperationInput, gpu_gated: bool) {
         self.admit_seed(&mut input);
-        if let Some((imported, copied, dirty)) = input.imported {
-            self.imported += imported;
-            self.snapshot_bytes += copied;
-            self.imported_draws += 1;
-            self.resident_dirty += dirty;
-        }
         if let Some(trace) = input.trace.take() {
             self.trace.admit(trace, gpu_gated);
         }
@@ -193,16 +172,15 @@ impl IssueInputs {
 impl Resources {
     /// The issue owner has already established any guarded-image import cut.
     /// No submission, input recapture or authority mutation occurs here.
-    pub(super) fn capture_issue_input<'a>(
+    pub(in crate::graphics::guest_memory) fn capture_issue_input<'a>(
         &mut self,
         device: &nvn::Device,
         space: &'a SharedSpace,
         program: &nvn::Program,
         pending: &IssueInputs,
-        cut: InputCut<'_>,
     ) -> Result<(OperationInput, WordLoan<'a>), BootFault> {
         let plan = self.plan_issue_input(program, pending)?;
-        self.capture_planned_input(device, space, program, pending, plan, None, cut)
+        self.capture_planned_input(device, space, program, pending, plan, None)
     }
 
     pub(super) fn plan_issue_input(
@@ -238,7 +216,6 @@ impl Resources {
         pending: &IssueInputs,
         plan: Arc<Plan>,
         mut memory: Option<MutexGuard<'a, memory::AddressSpace>>,
-        cut: InputCut<'_>,
     ) -> Result<(OperationInput, WordLoan<'a>), BootFault> {
         let mut staged = Staging::new(device);
         staged.trace_plan = input_trace::active().then_some(&plan.trace);
@@ -250,52 +227,13 @@ impl Resources {
         if memory.is_none() && needs_loan {
             memory = Some(locked_space(space)?);
         }
-        let (mut physical, mut imported) = (None, None);
         if let Some(memory) = memory.as_deref_mut() {
             let _capture = platform::frame_trace::Span::begin(
                 "nvn_input_capture",
                 format_args!("reads={}", plan.reads.len()),
             );
             let mut observation = memory.cpu_write_observation();
-            #[cfg(target_os = "linux")]
-            let replacement = match cut {
-                InputCut::Unconditional(prefix) => self.readonly_storage(
-                    device,
-                    memory,
-                    &mut observation,
-                    program,
-                    &plan,
-                    pending,
-                    prefix,
-                )?,
-                InputCut::Baseline => None,
-            };
-            #[cfg(not(target_os = "linux"))]
-            let _ = cut;
             for (pool, range) in &plan.reads {
-                #[cfg(target_os = "linux")]
-                if let Some(replaced) = replacement.as_ref().filter(|r| {
-                    r.pool == pool.serial
-                        && range.start <= r.range.start
-                        && r.range.end <= range.end
-                }) {
-                    for part in [
-                        range.start..replaced.range.start,
-                        replaced.range.end..range.end,
-                    ] {
-                        if !part.is_empty() {
-                            self.coherence.capture_pending(
-                                memory,
-                                pool,
-                                part,
-                                &mut observation,
-                                &mut staged,
-                                pending,
-                            )?;
-                        }
-                    }
-                    continue;
-                }
                 self.coherence.capture_pending(
                     memory,
                     pool,
@@ -304,17 +242,6 @@ impl Resources {
                     &mut staged,
                     pending,
                 )?;
-            }
-            #[cfg(target_os = "linux")]
-            {
-                if let Some(row) = replacement {
-                    imported = Some((
-                        row.range.end - row.range.start,
-                        row.copied,
-                        row.resident_dirty,
-                    ));
-                    physical = Some(row.program);
-                }
             }
         }
         let counts = Some((
@@ -332,8 +259,6 @@ impl Resources {
         Ok((
             OperationInput {
                 original: program.clone(),
-                physical,
-                imported,
                 plan,
                 seed,
                 counts,
@@ -368,10 +293,6 @@ impl Resources {
             reused,
             copies,
             direct,
-            imported,
-            snapshot_bytes,
-            imported_draws,
-            resident_dirty,
             trace,
             protections,
             preservation,
@@ -467,15 +388,6 @@ impl Resources {
                     preservation.predecessors,
                     preservation.bytes,
                     preservation.extra_copied,
-                ),
-            );
-        }
-        if imported_draws != 0 {
-            platform::frame_trace::event(
-                "nvn_dma_buf_payload_accepted",
-                format_args!(
-                    "batch={} draws={imported_draws} captured_bytes={imported} host_snapshot_bytes={snapshot_bytes} resident_dirty_bytes={resident_dirty}",
-                    receipt.value()
                 ),
             );
         }

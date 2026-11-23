@@ -37,8 +37,6 @@ pub(super) struct Coherence {
     plans: plan::Plans,
     small_seeds: SmallSeeds,
     fault_releases: fault_release::Demand,
-    #[cfg(target_os = "linux")]
-    storage: plan::ReadonlyStorage,
 }
 
 #[derive(Clone)]
@@ -97,8 +95,6 @@ impl Coherence {
         self.sources.retire(serial);
         self.plans.retire(serial);
         self.fault_releases.retire(serial);
-        #[cfg(target_os = "linux")]
-        self.storage.retire(serial);
     }
 
     pub(super) fn retire_image_plans(&mut self, surfaces: &std::collections::HashSet<u64>) {

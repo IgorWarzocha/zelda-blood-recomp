@@ -223,7 +223,6 @@ impl StagePacket {
             read_role: nvn::PhysicalReadRole::Private,
         });
         Ok(ShaderPacket {
-            readonly_storage: None,
             diagnostic_sources: self.diagnostic_sources.clone(),
             null_checks: self.null_checks.clone(),
             roots,
