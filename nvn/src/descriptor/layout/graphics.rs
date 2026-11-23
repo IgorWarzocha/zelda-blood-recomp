@@ -103,11 +103,17 @@ impl DescriptorLayout {
             return found.lend();
         }
         combinations.prune();
-        let layouts: Self = stages
-            .iter()
-            .flatten()
-            .flat_map(|stage| stage.iter().copied())
-            .collect();
+        // The aggregate is retained by its anchor stage. Never nominate it
+        // through the stage index: an equal single-stage layout would point
+        // back to the anchor and make its retained combinations cyclic.
+        let layouts = Self::new(
+            stages
+                .iter()
+                .flatten()
+                .flat_map(|stage| stage.iter().copied())
+                .collect::<Vec<_>>()
+                .into(),
+        );
         let schema = BindingLayout::graphics_schema(&layouts, caps);
         BUILDS.fetch_add(1, Relaxed);
         let bytes = layouts.metadata_bytes()
