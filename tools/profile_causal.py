@@ -195,10 +195,6 @@ def main():
     if args.perf_unprivileged and proc_root.stat().st_uid != os.getuid():
         parser.error("--perf-unprivileged requires a host owned by the current user")
     live_flags = (proc_root / "environ").read_bytes().split(b"\0")
-    if (manifest["native_code"].get("hot_rx_sidecar")
-            and b"ZELDA_GUEST_ORDINARY_RX=1" not in live_flags
-            and not any(flag.startswith(b"ZELDA_FRAME_CAUSAL_TRACE=") for flag in live_flags)):
-        parser.error("symbolized CPU profile requires a fresh run with ZELDA_GUEST_ORDINARY_RX=1")
     if args.no_causal_trigger:
         if any(flag.startswith(b"ZELDA_FRAME_CAUSAL_TRACE=") for flag in live_flags):
             parser.error("live host has causal instrumentation configured")
@@ -206,6 +202,14 @@ def main():
         parser.error("PID does not own this run's causal trigger")
     if (proc_root / "exe").resolve() != Path(manifest["executable"]["path"]).resolve(strict=True):
         parser.error("PID does not match the runner's recorded executable")
+    guest = manifest["native_code"]
+    guest_path = Path(guest["path"])
+    companion = guest.get("hot_rx_sidecar") or (
+        guest_path.suffix == ".so" and guest_path.with_suffix(".so.hot-rx").is_file())
+    live_hot_rx = any(line.endswith(" [anon:zelda-guest-hot-rx]")
+                      for line in (proc_root / "maps").read_text().splitlines())
+    if live_hot_rx or (companion and b"ZELDA_GUEST_ORDINARY_RX=1" not in live_flags):
+        parser.error("symbolized CPU profile requires a fresh run with ZELDA_GUEST_ORDINARY_RX=1")
     if load_mode:
         process_start_ticks = int((proc_root / "stat").read_text().rsplit(")", 1)[1].split()[19])
         with (proc_root / "exe").open("rb") as executable:

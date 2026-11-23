@@ -140,7 +140,7 @@ fn ordinary_requested() -> Result<bool, Error> {
         .find_map(|s| s.strip_prefix("TracerPid:"))
         .and_then(|s| s.trim().parse::<u32>().ok())
         .ok_or_else(|| Error::decline("unavailable debugger status"))?;
-    Ok(tracer != 0 || std::env::var_os("ZELDA_FRAME_CAUSAL_TRACE").is_some())
+    Ok(tracer != 0)
 }
 
 fn stamp(m: &Metadata) -> (u64, i64, i64, i64, i64) {
