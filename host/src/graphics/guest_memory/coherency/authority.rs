@@ -14,6 +14,9 @@ pub(super) struct State {
     pub(super) raw: residency::Intervals<Backing>,
     pub(super) images: BTreeMap<u64, Vec<ImagePage>>,
     pending: Option<residency::Intervals<()>>,
+    // A Ready gate may pin canonical holes before its input snapshot. The
+    // actual writer and page generations are still unpublished.
+    pub(super) preserving: residency::Intervals<()>,
 }
 
 impl Authority {
@@ -29,13 +32,8 @@ impl Authority {
         let Some(end) = address.checked_add(size) else {
             return false;
         };
-        self.lock().is_ok_and(|state| {
-            state
-                .pending
-                .as_ref()
-                .is_none_or(|pending| pending.overlaps(address..end).next().is_none())
-                && state.canonical_operand(address, size)
-        })
+        self.lock()
+            .is_ok_and(|state| state.canonical_operand(address, end - address))
     }
 
     /// Caller holds SharedSpace before any native guard can become observable.
@@ -105,6 +103,7 @@ impl Authority {
             }
         }
         state.pending = None;
+        state.preserving = residency::Intervals::default();
         Ok(())
     }
 }
@@ -120,6 +119,11 @@ impl State {
             return false;
         }
         self.guards.at(page).is_some()
+            && self
+                .pending
+                .as_ref()
+                .is_none_or(|pending| pending.overlaps(address..end).next().is_none())
+            && self.preserving.overlaps(address..end).next().is_none()
             && self.raw.overlaps(address..end).next().is_none()
             && self.images.get(&page).is_none_or(|row| {
                 row.iter().all(|image| {

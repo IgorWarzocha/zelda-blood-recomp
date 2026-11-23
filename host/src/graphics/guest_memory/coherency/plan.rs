@@ -9,6 +9,7 @@ mod gate;
 mod inputs;
 mod issue;
 mod planes;
+mod preservation;
 pub(in crate::graphics) use gate::{GateInputs, IssuePreparation};
 pub(in crate::graphics) use inputs::{IssueInputs, OperationInput};
 

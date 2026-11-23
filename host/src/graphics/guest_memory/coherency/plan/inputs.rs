@@ -1,6 +1,8 @@
 //! CPU inputs belong to their operation's ordered cut, not the eventual flush.
+use super::preservation::Protection;
 use super::*;
 use crate::graphics::guest_memory::raw_words::SeedRange;
+use std::sync::MutexGuard;
 
 #[derive(Default)]
 pub(in crate::graphics) struct IssueInputs {
@@ -15,6 +17,16 @@ pub(in crate::graphics) struct IssueInputs {
     copies: usize,
     direct: u64,
     trace: input_trace::Accepted,
+    protections: Vec<Protection>,
+    preservation: PreservationCounts,
+}
+
+#[derive(Default)]
+struct PreservationCounts {
+    gates: usize,
+    predecessors: usize,
+    bytes: u64,
+    extra_copied: u64,
 }
 
 /// The original plan and bytes of one candidate. Capture grants no write
@@ -61,10 +73,63 @@ impl IssueInputs {
             self.copies += copies;
             self.direct += direct;
         }
-        if let Some(mut seed) = input.seed.take() {
-            self.sources.stage(std::mem::take(&mut seed.stamps));
-            self.seeds.push(seed);
+        if let Some(seed) = input.seed.take() {
+            self.admit_physical_seed(seed);
         }
+    }
+
+    fn admit_physical_seed(&mut self, mut seed: seed::Seed) {
+        self.sources.stage(std::mem::take(&mut seed.stamps));
+        self.seeds.push(seed);
+    }
+
+    pub(super) fn admit_preservation(
+        &mut self,
+        protection: Option<Protection>,
+        extra: Option<seed::Seed>,
+        predecessors: usize,
+    ) {
+        if protection.is_some() || predecessors != 0 {
+            self.preservation.gates += 1;
+            self.preservation.predecessors += predecessors;
+        }
+        if let Some(protection) = protection {
+            self.preservation.bytes += protection.bytes();
+            self.protections.push(protection);
+        }
+        if let Some(extra) = extra {
+            self.preservation.extra_copied += extra
+                .physical
+                .iter()
+                .map(|s| s.range.end - s.range.start)
+                .sum::<u64>();
+            self.admit_physical_seed(extra);
+        }
+    }
+
+    pub(super) fn raw_holes(
+        &self,
+        range: Range<u64>,
+        owner: &Backing,
+    ) -> Result<Vec<Range<u64>>, &'static str> {
+        if self
+            .raw
+            .overlaps(range.clone())
+            .any(|(_, old)| old != owner)
+        {
+            return Err("preservation-foreign-prefix");
+        }
+        Ok(self.raw.gaps(range))
+    }
+
+    pub(super) fn protection_count(&self) -> usize {
+        self.protections.len()
+    }
+
+    pub(super) fn protection_generation(&self, page: u64) -> Option<u64> {
+        self.protections
+            .iter()
+            .find_map(|guard| guard.generation(page))
     }
 
     pub(super) fn admit(&mut self, mut input: OperationInput, gpu_gated: bool) {
@@ -114,6 +179,15 @@ impl Resources {
         program: &nvn::Program,
         pending: &IssueInputs,
     ) -> Result<(OperationInput, WordLoan<'a>), BootFault> {
+        let plan = self.plan_issue_input(program, pending)?;
+        self.capture_planned_input(device, space, program, pending, plan, None)
+    }
+
+    pub(super) fn plan_issue_input(
+        &mut self,
+        program: &nvn::Program,
+        pending: &IssueInputs,
+    ) -> Result<Arc<Plan>, BootFault> {
         let plan = self
             .coherence
             .plans
@@ -131,6 +205,18 @@ impl Resources {
             &plan.writes,
             &plan.images,
         )?;
+        Ok(plan)
+    }
+
+    pub(super) fn capture_planned_input<'a>(
+        &mut self,
+        device: &nvn::Device,
+        space: &'a SharedSpace,
+        program: &nvn::Program,
+        pending: &IssueInputs,
+        plan: Arc<Plan>,
+        mut memory: Option<MutexGuard<'a, memory::AddressSpace>>,
+    ) -> Result<(OperationInput, WordLoan<'a>), BootFault> {
         let mut staged = Staging::new(device);
         staged.trace_plan = input_trace::active().then_some(&plan.trace);
         let needs_loan = !plan.reads.is_empty()
@@ -138,7 +224,9 @@ impl Resources {
                 .aliases
                 .iter()
                 .any(residency::AliasPoint::has_word_selectors);
-        let mut memory = needs_loan.then(|| locked_space(space)).transpose()?;
+        if memory.is_none() && needs_loan {
+            memory = Some(locked_space(space)?);
+        }
         if let Some(memory) = memory.as_deref_mut() {
             let _capture = platform::frame_trace::Span::begin(
                 "nvn_input_capture",
@@ -206,6 +294,8 @@ impl Resources {
             copies,
             direct,
             trace,
+            protections,
+            preservation,
         } = inputs;
         let writes: Writes = raw
             .into_ranges()
@@ -219,9 +309,18 @@ impl Resources {
         )?;
         let releases = self.coherence.fault_releases.destinations(&writes);
         let mut armed = Vec::new();
+        let mut prearmed = residency::Intervals::default();
+        let mut preserved_pages = 0;
+        for (range, _) in protections.iter().flat_map(Protection::armed) {
+            prearmed.set(range.clone(), ());
+            preserved_pages += (range.end - range.start) / PAGE_SIZE;
+        }
         let mut authority_pending = false;
         let prepare = (|| {
             let mut memory = locked_space(space)?;
+            for protection in &protections {
+                protection.validate()?;
+            }
             self.coherence.authority.begin(&memory, &writes, &images)?;
             authority_pending = true;
             let _arming = platform::frame_trace::Span::begin(
@@ -229,7 +328,13 @@ impl Resources {
                 format_args!("spans={}", guards.len()),
             );
             for span in &guards {
-                let gaps = self.coherence.authority.lock()?.guards.gaps(span.clone());
+                let mut gaps = self.coherence.authority.lock()?.guards.gaps(span.clone());
+                if prearmed.any() {
+                    gaps = gaps
+                        .into_iter()
+                        .flat_map(|gap| prearmed.gaps(gap))
+                        .collect();
+                }
                 for gap in gaps {
                     let mut lo = gap.start;
                     while lo < gap.end {
@@ -261,6 +366,9 @@ impl Resources {
                 return Err(error);
             }
         };
+        for protection in protections {
+            protection.accept(&mut armed);
+        }
         self.aliases.commit(aliases, &receipt);
         self.aliases.commit_fault_releases(&releases, &receipt);
         for seed in seeds {
@@ -270,6 +378,19 @@ impl Resources {
         self.coherence
             .authority
             .commit(armed, guards, &receipt, writes, images)?;
+        if preservation.gates != 0 {
+            platform::frame_trace::event(
+                "nvn_predicate_preservation",
+                format_args!(
+                    "batch={} gates={} predecessor_fragments={} bytes={} extra_copied={} new_pages={preserved_pages}",
+                    receipt.value(),
+                    preservation.gates,
+                    preservation.predecessors,
+                    preservation.bytes,
+                    preservation.extra_copied,
+                ),
+            );
+        }
         if nvn::input_authority_diagnostics() {
             platform::frame_trace::event(
                 "nvn_input_bytes",

@@ -29,7 +29,7 @@ pub(super) fn rejected(
     resources: &Resources,
     space: &SharedSpace,
     preparation: &IssuePreparation,
-    input: &OperationInput,
+    plan: &Plan,
     program: &nvn::Program,
     attempt: usize,
 ) {
@@ -44,7 +44,7 @@ pub(super) fn rejected(
     };
     let mut parts = Vec::new();
     let mut truncated = false;
-    'writes: for write in &input.plan.writes {
+    'writes: for write in &plan.writes {
         let owner = Backing(write.pool.clone());
         if state.raw.covers(&write.range, &owner) {
             continue;
@@ -100,13 +100,6 @@ pub(super) fn rejected(
             Some(_) => "no-image",
             None => "unresolved",
         };
-        let existing_seed = raw.is_some_and(|raw| {
-            input.seeds().iter().any(|seed| {
-                seed.range.start <= raw
-                    && raw + bytes <= seed.range.end
-                    && seed.start + (raw - seed.range.start) == lo
-            })
-        });
         let stamp = if foreign.is_some() || *prefix != "clear" || alias != "no-image" {
             "not-canonical"
         } else if bytes > STAMP_BYTES {
@@ -121,7 +114,7 @@ pub(super) fn rejected(
         platform::frame_trace::event(
             EVENT,
             format_args!(
-                "attempt={attempt} source={key} part={part} write={:#x}..{:#x} missing={lo:#x}..{hi:#x} bytes={bytes} pool={} pool_base={:#x} pool_flags={:#x} physical={raw:#x?} foreign_pool={foreign:?} guard={guard} prefix={prefix} alias={alias} readable={} writable={} stamp={stamp} existing_seed={existing_seed}",
+                "attempt={attempt} source={key} part={part} write={:#x}..{:#x} missing={lo:#x}..{hi:#x} bytes={bytes} pool={} pool_base={:#x} pool_flags={:#x} physical={raw:x?} foreign_pool={foreign:?} guard={guard} prefix={prefix} alias={alias} readable={} writable={} stamp={stamp}",
                 write.range.start,
                 write.range.end,
                 pool.serial,
@@ -136,7 +129,7 @@ pub(super) fn rejected(
         EVENT,
         format_args!(
             "attempt={attempt} source={key} writes={} fragments={} truncated={truncated} last_attempt={}",
-            input.plan.writes.len(),
+            plan.writes.len(),
             parts.len(),
             attempt + 1 == ATTEMPTS,
         ),

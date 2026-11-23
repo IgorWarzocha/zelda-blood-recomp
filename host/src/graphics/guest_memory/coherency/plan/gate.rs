@@ -1,6 +1,7 @@
 //! Conditional admission consumes the original ordered selection, never a
 //! catalogue-wide readiness guess or a second read of its selector words.
 use super::inputs::{IssueInputs, OperationInput};
+use super::preservation::{Protection, Wanted};
 use super::*;
 use residency::{AliasPrefix, Choices, LinkImages};
 
@@ -25,6 +26,9 @@ impl IssuePreparation {
 pub(in crate::graphics) struct GateInputs {
     input: OperationInput,
     chosen: Choices,
+    protection: Option<Protection>,
+    extra: Option<(seed::Seed, nvn::Program)>,
+    predecessors: usize,
 }
 
 impl Resources {
@@ -42,36 +46,53 @@ impl Resources {
         if self.has_pending_image_import(program) {
             return Err("guarded-image-import");
         }
-        let (mut input, mut capture_loan) = self
-            .capture_issue_input(device, space, program, &preparation.inputs)
+        let plan = self
+            .plan_issue_input(program, &preparation.inputs)
             .map_err(|_| "cpu-input-capture")?;
-        let plan = &input.plan;
-        // A skipped writer must preserve its original existing CPU authority.
-        // Converted page publication remains a real conditional dependency.
         if !plan.images.is_empty() {
             return Err("converted-cpu-write");
-        }
-        if !plan.writes.is_empty()
-            && !self.coherence.authority.lock().is_ok_and(|state| {
-                plan.writes
-                    .iter()
-                    .all(|write| state.raw.covers(&write.range, &Backing(write.pool.clone())))
-            })
-        {
-            if let Some(attempt) = authority_trace::begin() {
-                // This candidate is already rejected. Release any existing
-                // loan before taking SharedSpace then authority for diagnostics.
-                drop(capture_loan);
-                authority_trace::rejected(self, space, preparation, &input, program, attempt);
-            }
-            return Err("new-cpu-authority");
         }
         let aliases = preparation
             .aliases
             .get_or_insert_with(|| self.aliases.prefix());
-        if !aliases.preserves_gated_writes(&self.aliases, input.aliases()) {
+        if !aliases.preserves_gated_writes(&self.aliases, &plan.aliases) {
             return Err("image-authority");
         }
+        let mut preserve = || {
+            let wanted = Wanted::select(
+                self,
+                &plan,
+                &preparation.inputs,
+                preparation.aliases.as_ref(),
+            )?;
+            let mut memory = wanted
+                .needs_cpu()
+                .then(|| locked_space(space).map_err(|_| "preservation-memory"))
+                .transpose()?;
+            let (protection, extra) = if let Some(memory) = memory.as_deref_mut() {
+                let protection =
+                    wanted.reserve(&self.coherence.authority, memory, &preparation.inputs)?;
+                let extra = wanted
+                    .capture_unread(&mut self.coherence, device, space, memory, &plan)
+                    .map_err(|_| "preservation-capture")?;
+                (Some(protection), extra)
+            } else {
+                (None, None)
+            };
+            Ok((wanted, memory, protection, extra))
+        };
+        let (wanted, memory, protection, extra) = match preserve() {
+            Ok(admitted) => admitted,
+            Err(reason) => {
+                if let Some(attempt) = authority_trace::begin() {
+                    authority_trace::rejected(self, space, preparation, &plan, program, attempt);
+                }
+                return Err(reason);
+            }
+        };
+        let (mut input, mut capture_loan) = self
+            .capture_planned_input(device, space, program, &preparation.inputs, plan, memory)
+            .map_err(|_| "cpu-input-capture")?;
         // Current CPU holes are independently valid byte uploads. Their copies
         // precede this exact selection and can survive a cold-body fallback.
         // No body writer/guard authority is admitted by this seed-only step.
@@ -87,9 +108,19 @@ impl Resources {
                 &mut LinkImages::new(&self.images, &self.pools),
                 &mut capture_loan,
             );
+        capture_loan.finish_operation();
         let chosen = chosen.map_err(|_| "selected-material")??;
         let draw = program.predicate_draw_selected(device, chosen.launches())?;
-        Ok((draw, GateInputs { input, chosen }))
+        Ok((
+            draw,
+            GateInputs {
+                input,
+                chosen,
+                protection,
+                extra,
+                predecessors: wanted.predecessors(),
+            },
+        ))
     }
 
     pub(in crate::graphics) fn accept_gpu_gated_draw(
@@ -115,6 +146,15 @@ impl Resources {
             comparison,
             None,
         )?;
+        let extra = inputs.extra.map(|(seed, program)| {
+            preparation.aliases.as_mut().unwrap().push_seed(
+                &mut self.aliases,
+                &program,
+                &seed.physical,
+            );
+            preparation.programs.push(program);
+            seed
+        });
         self.append_issue_input(
             device,
             WordLoan::new(Some(space), None),
@@ -123,6 +163,9 @@ impl Resources {
             inputs.input,
             Some(inputs.chosen),
         )?;
+        preparation
+            .inputs
+            .admit_preservation(inputs.protection, extra, inputs.predecessors);
         preparation.prepared += 2;
         Ok(())
     }
