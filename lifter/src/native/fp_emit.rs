@@ -262,17 +262,23 @@ impl Emitter<'_, '_> {
             if !first.negate {
                 return value;
             }
-            let sign = self.fp_mask(vector, lane_mask);
+            let sign = if !plan.wide && lanes == 2 {
+                let low = self.iconst(0x8000_0000_8000_0000);
+                let mask = self.b.ins().scalar_to_vector(I64X2, low);
+                self.b.ins().bitcast(vector, MemFlagsData::new(), mask)
+            } else {
+                self.fp_mask(vector, lane_mask)
+            };
             return self.b.ins().bxor(value, sign);
         }
-        if operands[..lanes].iter().all(|&lane| lane == Some(first))
-            && (lanes == vector.lane_count() as usize || pad == 0)
+        if lanes == vector.lane_count() as usize
+            && operands[..lanes].iter().all(|&lane| lane == Some(first))
         {
-            // Inactive lanes must not repeat a potentially exceptional value
-            // on an unguarded FP route; the certificate checks every lane.
             let one = get(self, first);
             return self.b.ins().splat(vector, one);
         }
+        // A half-width indexed operation must not evaluate an inactive copy
+        // of a real operand. Pad with +0, or a +1 divisor.
         let fill = self.b.ins().iconst(ty, pad as i64);
         let mut v = self.b.ins().splat(vector, fill);
         for (i, lane) in operands[..lanes].iter().enumerate() {
