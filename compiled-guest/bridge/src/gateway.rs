@@ -54,104 +54,85 @@ impl Action {
     }
 }
 
-#[repr(u32)]
-enum Op {
-    Dispatch,
-    Returned,
-    Callback,
-    Stop,
-    Checkpoint,
-    CheckpointHostCall,
-    TryService,
-    Svc,
-    Spin,
-    ZeroPair,
-    Ticks,
-    TickHz,
-    Pacga,
-    TicksToNs,
-    NsToTicks,
-    Brk,
-    Udf,
-    Longjmp,
-    ContFault,
-    Fnprof,
-    DispatchBound,
+#[inline]
+unsafe fn resolve(cpu: *mut Cpu, bound: Option<(u64, GuestFn)>) -> Action {
+    match dispatch::resolve(cpu, bound) {
+        Ok(Some(entry)) => Action::tail(entry),
+        Ok(None) => Action::value(0),
+        Err(control) => Action::control(cpu, control),
+    }
 }
 
-#[unsafe(no_mangle)]
-unsafe extern "C" fn bridge_operation(
-    first: u64,
-    second: u64,
-    third: u64,
-    fourth: u64,
-    op: Op,
-) -> Action {
-    let cpu = first as *mut Cpu;
-    let result: Step<u64> = match op {
-        Op::Dispatch | Op::DispatchBound => {
-            let bound = matches!(op, Op::DispatchBound).then(|| {
-                // Strict emission relocates this operand to a GuestFn in the
-                // same linked image. The ordinary gateway has no such operand.
-                (
-                    second,
-                    std::mem::transmute::<usize, GuestFn>(third as usize),
-                )
-            });
-            match dispatch::resolve(cpu, bound) {
-                Ok(Some(entry)) => return Action::tail(entry),
-                Ok(None) => Ok(0),
-                Err(control) => Err(control),
-            }
-        }
-        Op::Returned => services::returned(cpu),
-        Op::Callback => services::callback(cpu, second as u32, third, fourth),
-        Op::Stop => services::stop_check().map(|()| 0),
-        Op::Checkpoint => checkpoint::checkpoint(cpu).map(|_| 0),
-        Op::CheckpointHostCall => checkpoint::host_call(cpu, second).map(u64::from),
-        Op::TryService => checkpoint::try_service(cpu, second as u32).map(u64::from),
-        Op::Svc => checkpoint::try_service(cpu, second as u32).and_then(|done| {
-            if done {
-                Ok(0)
-            } else {
-                services::callback(cpu, 2, u64::from(second as u32), third)
-            }
-        }),
-        Op::Spin => services::callback(cpu, 3, second, 0),
-        Op::ZeroPair => services::callback(cpu, 10, second, 0).map(|v| u64::from(v != 0)),
-        Op::Ticks => services::ticks(),
-        Op::TickHz => services::tick_hz(),
-        Op::Pacga => services::pacga(first, second),
-        Op::TicksToNs => {
-            services::tick_hz().map(|hz| (first as u128 * 1_000_000_000 / hz as u128) as u64)
-        }
-        Op::NsToTicks => {
-            services::tick_hz().map(|hz| (first as u128 * hz as u128 / 1_000_000_000) as u64)
-        }
-        Op::Brk => {
-            (*cpu).pc = third;
-            Err(services::fault(format_args!(
-                "guest BRK {:#x}",
-                second as u32
-            )))
-        }
-        Op::Udf => {
-            (*cpu).pc = second;
-            Err(services::fault(format_args!("guest undefined instruction")))
-        }
-        Op::Longjmp => Err(jump::restore(cpu)),
-        Op::ContFault => Err(services::fault(format_args!(
-            "invalid native setjmp continuation"
-        ))),
-        Op::Fnprof => Err(services::fault(format_args!(
-            "unexpected generated-code profiler entry"
-        ))),
-    };
+unsafe extern "C" fn dispatch(cpu: *mut Cpu) -> Action {
+    resolve(cpu, None)
+}
+
+// Strict emission relocates the bound operand to an entry in the linked image.
+unsafe extern "C" fn dispatch_bound(cpu: *mut Cpu, pc: u64, entry: GuestFn) -> Action {
+    resolve(cpu, Some((pc, entry)))
+}
+
+#[inline]
+unsafe fn finish(cpu: *mut Cpu, result: Step<u64>) -> Action {
     match result {
         Ok(value) => Action::value(value),
         Err(control) => Action::control(cpu, control),
     }
 }
+
+macro_rules! gate {
+    ($name:ident($cpu:ident $(, $arg:ident: $ty:ty)*) => $step:expr) => {
+        unsafe extern "C" fn $name($cpu: *mut Cpu, $($arg: $ty),*) -> Action {
+            finish($cpu, $step)
+        }
+    };
+    ($name:ident!($($arg:ident: $ty:ty),*) => $step:expr) => {
+        unsafe extern "C" fn $name($($arg: $ty),*) -> Action {
+            // These service tags and checkpoint callbacks reject fibre switches.
+            match $step {
+                Ok(value) => Action::value(value),
+                Err(Control::Jump(jump)) => Action::jump(jump),
+                Err(Control::Switch(_)) => unreachable!(),
+            }
+        }
+    };
+}
+
+gate!(returned(cpu) => services::returned(cpu));
+gate!(callback(cpu, tag: u32, a: u64, b: u64) => services::callback(cpu, tag, a, b));
+gate!(stop!() => services::stop_check().map(|()| 0));
+gate!(poll(cpu) => checkpoint::checkpoint(cpu).map(|_| 0));
+gate!(checkpoint_host(cpu, address: u64) => checkpoint::host_call(cpu, address).map(u64::from));
+gate!(try_service(cpu, imm: u32) => checkpoint::try_service(cpu, imm).map(u64::from));
+gate!(svc(cpu, imm: u32, pc: u64) => checkpoint::try_service(cpu, imm).and_then(|done| {
+    if done {
+        Ok(0)
+    } else {
+        services::callback(cpu, 2, u64::from(imm), pc)
+    }
+}));
+gate!(spin(cpu, address: u64) => services::callback(cpu, 3, address, 0));
+gate!(zero_pair(cpu, address: u64) => services::callback(cpu, 10, address, 0).map(|v| u64::from(v != 0)));
+gate!(ticks!() => services::ticks());
+gate!(tick_hz!() => services::tick_hz());
+gate!(pacga!(data: u64, modifier: u64) => services::pacga(data, modifier));
+gate!(ticks_to_ns!(ticks: u64) => services::tick_hz().map(|hz| {
+    (ticks as u128 * 1_000_000_000 / hz as u128) as u64
+}));
+gate!(ns_to_ticks!(ns: u64) => services::tick_hz().map(|hz| {
+    (ns as u128 * hz as u128 / 1_000_000_000) as u64
+}));
+gate!(brk(cpu, imm: u32, pc: u64) => {
+    (*cpu).pc = pc;
+    Err(services::fault(format_args!("guest BRK {imm:#x}")))
+});
+gate!(udf(cpu, pc: u64) => {
+    (*cpu).pc = pc;
+    Err(services::fault(format_args!("guest undefined instruction")))
+});
+gate!(longjmp(cpu) => Err(jump::restore(cpu)));
+gate!(cont_fault!() => Err::<u64, _>(services::fault(format_args!("invalid native setjmp continuation"))));
+gate!(fnprof!() => Err::<u64, _>(services::fault(format_args!("unexpected generated-code profiler entry"))));
 
 const _: () = {
     assert!(offset_of!(Frame, stop) == 0);
@@ -162,28 +143,28 @@ const _: () = {
 global_asm!(
     include_str!("gateway.s"),
     frame_bytes = const size_of::<Frame>().next_multiple_of(16),
-    dispatch = const Op::Dispatch as u32,
-    dispatch_bound = const Op::DispatchBound as u32,
     cpu_pc = const offset_of!(Cpu, pc),
-    returned = const Op::Returned as u32,
-    callback = const Op::Callback as u32,
-    stop = const Op::Stop as u32,
-    checkpoint = const Op::Checkpoint as u32,
-    checkpoint_host = const Op::CheckpointHostCall as u32,
-    try_service = const Op::TryService as u32,
-    svc = const Op::Svc as u32,
-    spin = const Op::Spin as u32,
-    zero_pair = const Op::ZeroPair as u32,
-    ticks = const Op::Ticks as u32,
-    tick_hz = const Op::TickHz as u32,
-    pacga = const Op::Pacga as u32,
-    ticks_to_ns = const Op::TicksToNs as u32,
-    ns_to_ticks = const Op::NsToTicks as u32,
-    brk = const Op::Brk as u32,
-    udf = const Op::Udf as u32,
-    longjmp = const Op::Longjmp as u32,
-    cont_fault = const Op::ContFault as u32,
-    fnprof = const Op::Fnprof as u32,
+    dispatch = sym dispatch,
+    dispatch_bound = sym dispatch_bound,
+    returned = sym returned,
+    callback = sym callback,
+    stop = sym stop,
+    checkpoint = sym poll,
+    checkpoint_host = sym checkpoint_host,
+    try_service = sym try_service,
+    svc = sym svc,
+    spin = sym spin,
+    zero_pair = sym zero_pair,
+    ticks = sym ticks,
+    tick_hz = sym tick_hz,
+    pacga = sym pacga,
+    ticks_to_ns = sym ticks_to_ns,
+    ns_to_ticks = sym ns_to_ticks,
+    brk = sym brk,
+    udf = sym udf,
+    longjmp = sym longjmp,
+    cont_fault = sym cont_fault,
+    fnprof = sym fnprof,
     options(att_syntax),
 );
 

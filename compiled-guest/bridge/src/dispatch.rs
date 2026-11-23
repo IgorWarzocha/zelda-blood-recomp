@@ -76,6 +76,9 @@ unsafe fn host_address(pc: u64) -> bool {
     (in_host_window(pc) && pc & 15 == 0) || overridden(pc)
 }
 
+// Let each fixed gateway lower its bound/unbound mode without exchanging a
+// Rust result through a second stack frame.
+#[inline(always)]
 pub unsafe fn resolve(c: *mut Cpu, bound: Option<(u64, GuestFn)>) -> Step<Option<GuestFn>> {
     let initial = (*c).pc;
     let preflight = (*current()).fused && initial != RET_HOST;

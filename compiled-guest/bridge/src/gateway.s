@@ -2,48 +2,49 @@
 # tail target, restore a jump, or transfer the guest stack. The gateway
 # never migrates or abandons a Rust frame.
 .text
-.macro op name, opcode
+.macro gate name, helper, completed=0
     .globl \name
     .hidden \name
     .type \name,@function
 \name:
-    movl $\opcode, %r8d
-    jmp .Loperation
-    .size \name, .-\name
-.endm
-op rt_dispatch, {dispatch}
-op cg_dispatch_bound, {dispatch_bound}
-op bridge_guest_returned, {returned}
-op cg_callback, {callback}
-op cg_stop_check, {stop}
-op cg_checkpoint, {checkpoint}
-op cg_checkpoint_host_call, {checkpoint_host}
-op cg_try_service, {try_service}
-op rt_svc, {svc}
-op rt_spin_gate, {spin}
-op rt_try_zero_pair, {zero_pair}
-op rt_ticks, {ticks}
-op rt_tick_hz, {tick_hz}
-op rt_pacga, {pacga}
-op rt_ticks_to_ns, {ticks_to_ns}
-op rt_ns_to_ticks, {ns_to_ticks}
-op rt_brk, {brk}
-op rt_udf, {udf}
-op rt_guest_longjmp, {longjmp}
-op bridge_cont_fault, {cont_fault}
-op fnprof_hit, {fnprof}
-
-.type .Loperation,@function
-.Loperation:
     .cfi_startproc
     pushq %rdi
     .cfi_def_cfa_offset 16
-    # Only cg_callback returns a meaningful value after a fibre switch.
-    # cg_checkpoint_host_call's success is the completed effect, never x0.
-    subq $16, %rsp
-    .cfi_def_cfa_offset 32
-    movl %r8d, (%rsp)
-    call bridge_operation
+    call \helper
+    .if \completed
+    cmpq $2, %rdx
+    ja .Lswitch_completed
+    .endif
+    jmp bridge_finish_action
+    .cfi_endproc
+    .size \name, .-\name
+.endm
+gate rt_dispatch, {dispatch}
+gate cg_dispatch_bound, {dispatch_bound}
+gate bridge_guest_returned, {returned}
+gate cg_callback, {callback}
+gate cg_stop_check, {stop}
+gate cg_checkpoint, {checkpoint}
+gate cg_checkpoint_host_call, {checkpoint_host}, 1
+gate cg_try_service, {try_service}
+gate rt_svc, {svc}
+gate rt_spin_gate, {spin}
+gate rt_try_zero_pair, {zero_pair}
+gate rt_ticks, {ticks}
+gate rt_tick_hz, {tick_hz}
+gate rt_pacga, {pacga}
+gate rt_ticks_to_ns, {ticks_to_ns}
+gate rt_ns_to_ticks, {ns_to_ticks}
+gate rt_brk, {brk}
+gate rt_udf, {udf}
+gate rt_guest_longjmp, {longjmp}
+gate bridge_cont_fault, {cont_fault}
+gate fnprof_hit, {fnprof}
+
+.type bridge_finish_action,@function
+bridge_finish_action:
+    .cfi_startproc
+    .cfi_def_cfa_offset 16
     testq %rdx, %rdx
     jz .Lreturn
     cmpq $1, %rdx
@@ -55,32 +56,38 @@ op fnprof_hit, {fnprof}
     call .Lswap_stack
     # This guest stack may now be running on another worker. Call a new
     # Rust entry to observe the receiving worker's TLS and retire the old claim.
-    movq 16(%rsp), %rdi
+    movq (%rsp), %rdi
     call bridge_resumed
     cmpq $2, %rdx
     je .Ljump
-    cmpl ${checkpoint_host}, (%rsp)
-    jne .Lreturn
-    movl $1, %eax
 .Lreturn:
     .cfi_remember_state
-    addq $24, %rsp
+    addq $8, %rsp
     .cfi_def_cfa_offset 8
     ret
 .Ltail:
     .cfi_restore_state
-    addq $16, %rsp
-    .cfi_def_cfa_offset 16
     popq %rdi
     .cfi_def_cfa_offset 8
     jmp *%rax
 .Ljump:
-    .cfi_def_cfa_offset 32
+    .cfi_def_cfa_offset 16
     movq %rax, %rdi
     movl $1, %esi
     jmp __wrap_longjmp
+.Lswitch_completed:
+    # A checkpoint-host switch reports the completed host call, not guest x0.
+    movq %rdx, %rdi
+    movq %rax, %rsi
+    call .Lswap_stack
+    movq (%rsp), %rdi
+    call bridge_resumed
+    cmpq $2, %rdx
+    je .Ljump
+    movl $1, %eax
+    jmp .Lreturn
     .cfi_endproc
-.size .Loperation, .-.Loperation
+.size bridge_finish_action, .-bridge_finish_action
 
 .globl cg_enter
 .type cg_enter,@function
