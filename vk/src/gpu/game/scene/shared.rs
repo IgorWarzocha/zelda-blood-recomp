@@ -249,7 +249,8 @@ impl SceneGpu {
     /// # Safety
     /// Motion readback must be enabled. The resolve must precede this copy
     /// on the same queue, before another scene overwrites the shared image.
-    /// Destination has TRANSFER_DST and room for the whole packed RG16F image.
+    /// Destination has TRANSFER_DST and room for RG16F motion followed by
+    /// the same extent's RGBA16F flow and rejection mask.
     pub unsafe fn copy_motion_diagnostic(
         &self,
         device: &ash::Device,
@@ -257,6 +258,7 @@ impl SceneGpu {
         destination: vk::Buffer,
     ) {
         let motion = self.motion.motion();
+        let flow = self.motion.flow();
         // Motion's publication barrier already includes COPY/TRANSFER_READ.
         // Its next invocation orders reads before writes in sync::begin.
         let region = vk::BufferImageCopy::default()
@@ -277,6 +279,13 @@ impl SceneGpu {
                 vk::ImageLayout::GENERAL,
                 destination,
                 &[region],
+            );
+            device.cmd_copy_image_to_buffer(
+                command,
+                flow.image,
+                vk::ImageLayout::GENERAL,
+                destination,
+                &[region.buffer_offset(u64::from(motion.width) * u64::from(motion.height) * 4)],
             );
         }
     }

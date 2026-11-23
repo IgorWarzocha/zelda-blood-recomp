@@ -256,9 +256,10 @@ fn create(path: &Path) -> io::Result<fs::File> {
 fn dump_motion(dir: &Path, capture: &CapturedFsr, receipt: &mut String) -> io::Result<()> {
     use std::fmt::Write as _;
     let mut file = create(&dir.join("motion.raw"))?;
-    let (invalid, total) = capture
-        .with_motion(|bytes| -> io::Result<_> {
+    let (invalid, total, reasons) = capture
+        .with_motion(|bytes, flow| -> io::Result<_> {
             file.write_all(bytes)?;
+            create(&dir.join("motion-flow.raw"))?.write_all(flow)?;
             // scene_motion.comp emits 4 * renderExtent as its reject sentinel.
             // Binary16(5120), binary16(2880) for this capture's fixed Quality extent.
             let reject = [0x00, 0x6d, 0xa0, 0x69];
@@ -266,7 +267,20 @@ fn dump_motion(dir: &Path, capture: &CapturedFsr, receipt: &mut String) -> io::R
                 .chunks_exact(4)
                 .filter(|p| *p == reject.as_slice())
                 .count();
-            Ok((invalid, bytes.len() / 4))
+            let mut reasons = [0usize; 7];
+            for pixel in flow.chunks_exact(8) {
+                let word = u16::from_le_bytes([pixel[6], pixel[7]]);
+                let exponent = (word >> 10) & 31;
+                let reason = match word {
+                    0 => 0,
+                    0x3c00..=0x5000 => ((1024 + (word & 1023)) >> (25 - exponent)) as usize,
+                    _ => 64,
+                };
+                for (bit, count) in reasons.iter_mut().enumerate() {
+                    *count += usize::from(reason & (1 << bit) != 0);
+                }
+            }
+            Ok((invalid, bytes.len() / 4, reasons))
         })
         .map_err(|error| io::Error::other(error.to_string()))??;
     writeln!(
@@ -274,5 +288,9 @@ fn dump_motion(dir: &Path, capture: &CapturedFsr, receipt: &mut String) -> io::R
         "motion.raw: format=R16G16_SFLOAT xywh=[0, 0, 1280, 720] tightly_packed sentinel_pixels={invalid}/{total}",
     )
     .unwrap();
+    writeln!(
+        receipt,
+        "motion-flow.raw: RGBA16F xy=raw_jittered_motion z=confidence w=reject_mask; overlapping reject counts [patch_cost, low_texture, ambiguous, depth_mismatch, reset, invalid_geometry, invalid_mask]={reasons:?}",
+    ).unwrap();
     Ok(())
 }

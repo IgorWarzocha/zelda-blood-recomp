@@ -38,31 +38,34 @@ void main() {
     vec2 uv=(vec2(xy)+0.5)/vec2(size), scale=camera.extent.xy/vec2(size);
     vec2 invalid=min(camera.extent.xy*4.0,vec2(60000.0));
     if(history.reset!=0 || camera.depth.z==0.0) {
-        imageStore(flow_out,xy,vec4(0,0,0,0));
+        imageStore(flow_out,xy,vec4(0,0,0,16));
         if(camera.extent.z==0.0) imageStore(motion_out,xy,vec4(invalid,0,0));
         return;
     }
     float d=textureLod(current_depth,uv,0).r;
     vec4 world=camera.inverse_current*vec4(uv.x*2.0-1.0,1.0-uv.y*2.0,d*2.0-1.0,1);
     if(abs(world.w)<1e-8 || any(isnan(world)) || any(isinf(world))) {
-        imageStore(flow_out,xy,vec4(0,0,0,0));
+        imageStore(flow_out,xy,vec4(0,0,0,32));
         if(camera.extent.z==0.0) imageStore(motion_out,xy,vec4(invalid,0,0));
         return;
     }
     world/=world.w;
     vec4 clip=camera.previous_clip*world;
     if(clip.w<=1e-8 || any(isnan(clip)) || any(isinf(clip))) {
-        imageStore(flow_out,xy,vec4(0,0,0,0));
+        imageStore(flow_out,xy,vec4(0,0,0,32));
         if(camera.extent.z==0.0) imageStore(motion_out,xy,vec4(invalid,0,0));
         return;
     }
     vec2 projected=vec2(clip.x,-clip.y)/clip.w*0.5+0.5;
     vec2 prior=(projected-uv)*camera.extent.xy;
     float old_z=log2(max(clip.w,camera.depth.x));
-    vec2 center=round(prior/scale);
+    // Search in unjittered displacement, but compare the actual jittered
+    // images. The known phase must not be rounded away with the prediction.
+    vec2 phase=camera.jitter.xy/scale;
+    vec2 center=round(prior/scale-phase)+phase;
     if(camera.extent.z<camera.extent.w) {
         vec4 coarse=textureLod(coarse_flow,uv,0);
-        if(coarse.z>0.5) center=round(coarse.xy/scale);
+        if(coarse.z>0.5) center=round(coarse.xy/scale-phase)+phase;
     }
     int radius=camera.extent.z==camera.extent.w ? 4 : camera.extent.z>1.0 ? 2 : 1;
     vec2 best=center;
@@ -86,8 +89,13 @@ void main() {
     for(int y=-1;y<=1;y++) for(int x=-1;x<=1;x++)
         energy+=abs(texelFetch(current_level,clamp(xy+ivec2(x,y),ivec2(0),size-1),0).r-mid);
     float old_depth=textureLod(previous_level,(vec2(xy)+best+0.5)/vec2(size),0).g;
-    bool confident=clip.w>0.0 && c<0.04 && energy>0.001 && next_cost-best_cost>0.0002 && abs(old_depth-old_z)<0.35;
-    imageStore(flow_out,xy,vec4(motion,confident ? 1.0 : 0.0,c));
+    // Alpha was unused by the pyramid. Retain overlapping rejection reasons
+    // as exact small integers in binary16 for the armed capture.
+    uint reject=uint(!(c<0.04)) | (uint(!(energy>0.001))<<1)
+        | (uint(!(next_cost-best_cost>0.0002))<<2)
+        | (uint(!(abs(old_depth-old_z)<0.35))<<3);
+    bool confident=reject==0;
+    imageStore(flow_out,xy,vec4(motion,confident ? 1.0 : 0.0,float(reject)));
     if(camera.extent.z==0.0) {
         // Optical flow includes the displacement of real jittered samples. FSR receives unjittered vectors.
         vec2 output_motion=confident ? motion-camera.jitter.xy : invalid;

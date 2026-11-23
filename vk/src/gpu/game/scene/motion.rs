@@ -157,11 +157,12 @@ impl Motion {
         }
         let mut flow = Vec::with_capacity(LEVELS);
         for level in 0..LEVELS {
+            let usage = if level == 0 { motion_usage } else { store };
             flow.push(make(
                 width.div_ceil(1 << level),
                 height.div_ceil(1 << level),
                 vk::Format::R16G16B16A16_SFLOAT,
-                store,
+                usage,
                 color_aspect,
             )?);
         }
@@ -195,6 +196,9 @@ impl Motion {
     }
     pub(super) fn motion(&self) -> fsr::View {
         self.motion.view()
+    }
+    pub(super) fn flow(&self) -> fsr::View {
+        self.flow[0].view()
     }
 
     pub(super) fn capture_depth(
