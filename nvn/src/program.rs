@@ -85,6 +85,22 @@ impl Program {
             .any(|source| source.refers_to(query))
     }
 
+    /// Explain an already rejected lifetime query from current source owners.
+    pub fn resource_match(
+        &self,
+        query: &impl crate::ResourceQuery,
+    ) -> Option<crate::ResourceMatch> {
+        std::iter::once(&*self.0.source)
+            .chain(self.0.tail.iter().map(|fragment| &*fragment.source))
+            .enumerate()
+            .find_map(|(source, owner)| {
+                owner.resource_match(query).map(|mut matched| {
+                    matched.source = source;
+                    matched
+                })
+            })
+    }
+
     pub fn texture_writes(&self) -> &[crate::TextureAccess] {
         &self.0.source.metadata().publication.writes
     }

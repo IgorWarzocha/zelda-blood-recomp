@@ -73,7 +73,7 @@ pub use samples::Samples;
 mod renderer;
 mod resource_read;
 mod resource_use;
-pub use resource_use::{ImageStorage, ResourceQuery};
+pub use resource_use::{ImageStorage, ResourceMatch, ResourceQuery};
 pub mod scene;
 pub use footprint::BufferAccess;
 pub use readback::{PublishedReadback, Readback};

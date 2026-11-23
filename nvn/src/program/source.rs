@@ -90,6 +90,100 @@ impl Source {
         Ok(ready)
     }
 
+    /// A bounded failure receipt for the same current operands as `refers_to`.
+    pub fn resource_match(&self, query: &impl ResourceQuery) -> Option<crate::ResourceMatch> {
+        use crate::ResourceMatch;
+        if self
+            .mappings
+            .iter()
+            .any(|mapping| mapping.referred_by(query))
+        {
+            return Some(ResourceMatch::at("mapping", None, None, &self.ops));
+        }
+        let published = || {
+            let metadata = self.metadata();
+            let p = &metadata.publication;
+            if let Some(image) = p.local.iter().find(|image| query.surface(image)) {
+                let operation = metadata
+                    .points
+                    .iter()
+                    .find(|point| {
+                        point
+                            .images
+                            .iter()
+                            .flat_map(|effects| effects.accesses())
+                            .any(|a| a.surface.identity() == image.identity())
+                    })
+                    .map(|point| point.index);
+                return Some(ResourceMatch::at("local_image", operation, None, &self.ops));
+            }
+            if let Some(images) = p
+                .import_materials
+                .iter()
+                .find(|images| images.iter().any(|image| query.surface(image)))
+            {
+                let owner = metadata.points.iter().find_map(|point| {
+                    point
+                        .materials
+                        .iter()
+                        .position(|material| {
+                            material
+                                .import_surfaces()
+                                .any(|group| Arc::ptr_eq(group, images))
+                        })
+                        .map(|material| (point.index, material))
+                });
+                return Some(ResourceMatch::at(
+                    "import_candidate",
+                    owner.map(|(op, _)| op),
+                    owner.map(|(_, m)| m),
+                    &self.ops,
+                ));
+            }
+            for point in &metadata.points {
+                if point
+                    .physical
+                    .iter()
+                    .any(|r| query.physical(r.address, r.size))
+                {
+                    return Some(ResourceMatch::at(
+                        "physical_access",
+                        Some(point.index),
+                        None,
+                        &self.ops,
+                    ));
+                }
+                if let Some(material) = point.materials.iter().position(|m| query.material(m)) {
+                    return Some(ResourceMatch::at(
+                        "current_material",
+                        Some(point.index),
+                        Some(material),
+                        &self.ops,
+                    ));
+                }
+            }
+            None
+        };
+        if self.metadata.get().is_some() {
+            return published();
+        }
+        let raw = self.raw.lock().unwrap().clone();
+        raw.map_or_else(published, |raw| {
+            if let Some(row) = raw
+                .iter()
+                .find(|r| query.physical(r.access.address, r.access.size))
+            {
+                return Some(ResourceMatch::at(
+                    "physical_access",
+                    Some(row.index),
+                    None,
+                    &self.ops,
+                ));
+            }
+            crate::resource_use::ops_match(&self.ops, query)
+        })
+    }
+
     pub fn refers_to(&self, query: &impl ResourceQuery) -> bool {
         if self
             .mappings

@@ -1,4 +1,8 @@
 //! Inspect retained input owners on a guest storage lifetime transition.
+mod diagnostic;
+pub use diagnostic::ResourceMatch;
+pub(crate) use diagnostic::ops_match;
+
 use crate::{
     DescriptorMaterial, Draw, Recording, ShaderPacket, Surface, commands::Op,
     image_footprint::ImageFootprint,
