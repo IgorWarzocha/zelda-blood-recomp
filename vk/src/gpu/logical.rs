@@ -258,14 +258,14 @@ impl Logical {
                 .instance()
                 .get_physical_device_features(adapter.physical)
         };
-        let (sampler_anisotropy, sampler_anisotropy_floor) =
-            policy::anisotropy(&supported, adapter.limits.max_sampler_anisotropy)?;
         let mut draw_parameters = policy::v11(&supported11);
         if fsr_enabled {
             fsr_requirements
                 .enable(&mut supported, &mut timeline, &mut rendering)
                 .map_err(|_| Error::Unsupported)?;
         }
+        let sampler_anisotropy_floor =
+            policy::anisotropy(&supported, adapter.limits.max_sampler_anisotropy)?;
         eprintln!(
             "vk: native shader draw parameters enabled={}",
             supported11.shader_draw_parameters != 0
@@ -475,7 +475,6 @@ impl Logical {
             partial_descriptors: timeline.descriptor_binding_partially_bound != 0,
             native_graphics,
             shader_draw_parameters: supported11.shader_draw_parameters != 0,
-            sampler_anisotropy,
             sampler_mirror_clamp_to_edge: supported12.sampler_mirror_clamp_to_edge != 0,
             sampler_anisotropy_floor,
             shader_libraries: Default::default(),

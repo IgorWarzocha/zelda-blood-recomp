@@ -149,11 +149,9 @@ pub(super) fn v11(
 }
 
 pub(super) fn anisotropy(
-    supported: &vk::PhysicalDeviceFeatures,
+    enabled: &vk::PhysicalDeviceFeatures,
     max_anisotropy: f32,
-) -> Result<(bool, f32), Error> {
-    // The same core feature set is enabled below. Cache this policy once
-    // per device, not once per sampler or descriptor encoding.
+) -> Result<f32, Error> {
     let requested_anisotropy = match std::env::var("TOTK_ANISO") {
         Err(std::env::VarError::NotPresent) => 16,
         Ok(text) => text
@@ -166,14 +164,14 @@ pub(super) fn anisotropy(
             .clamp(0, 16),
         Err(_) => return Err(Error::Unsupported),
     };
-    let sampler_anisotropy = supported.sampler_anisotropy != 0;
+    let sampler_anisotropy = enabled.sampler_anisotropy != 0;
     let sampler_anisotropy_floor = if sampler_anisotropy {
         (requested_anisotropy as f32).min(max_anisotropy)
     } else {
         0.0
     };
     eprintln!(
-        "vk: sampler anisotropy floor={sampler_anisotropy_floor}x requested={requested_anisotropy}x enabled_device_feature={sampler_anisotropy}; normalized linear minification with a mip range only; higher guest requests preserved, TOTK_ANISO=0 opts out"
+        "vk: sampler anisotropy floor={sampler_anisotropy_floor}x requested={requested_anisotropy}x enabled_device_feature={sampler_anisotropy}; normalized non-comparison linear filters with a mip range only; higher guest requests preserved, TOTK_ANISO=0 opts out"
     );
-    Ok((sampler_anisotropy, sampler_anisotropy_floor))
+    Ok(sampler_anisotropy_floor)
 }

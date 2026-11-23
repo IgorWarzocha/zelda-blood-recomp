@@ -1,6 +1,4 @@
-use crate::{
-    Device, Error, PhysicalSlice, PhysicalUse, Pipeline, Preparation, TextureView, context::Context,
-};
+use crate::{Error, PhysicalSlice, PhysicalUse, Pipeline, TextureView, context::Context};
 use ash::vk;
 use std::{
     collections::{HashMap, HashSet},
@@ -10,6 +8,7 @@ mod heap;
 mod layout;
 pub use layout::DescriptorLayout;
 mod material;
+pub(crate) mod sampler;
 pub(crate) use heap::{HeapPlan, HeapPlans, image_heap_descriptors};
 pub use material::DescriptorMaterial;
 pub use material::products::binding_product_totals;
@@ -17,46 +16,8 @@ pub use material::{
     MaterialBinding, SampledArray, SampledArrayOwner, SampledBinding, SampledGroup, SampledImage,
     SampledPage, SampledRow, SampledRows, SamplerArray, SamplerGroup,
 };
+pub use sampler::Sampler;
 
-#[derive(Clone)]
-pub struct Sampler(Arc<SampleState>);
-struct SampleState {
-    ctx: Arc<Context>,
-    handle: vk::Sampler,
-    heap: Option<native_vk::graphics::HeapDescriptor>,
-    heap_singleton: std::sync::OnceLock<native_vk::graphics::GraphicsHeapBindingArray>,
-}
-impl Drop for SampleState {
-    fn drop(&mut self) {
-        unsafe { self.ctx.vk.destroy_sampler(self.handle, None) }
-    }
-}
-impl Device {
-    pub fn sampler(&self, info: &vk::SamplerCreateInfo) -> Result<Sampler, Error> {
-        self.preparation.sampler(info)
-    }
-}
-
-impl Preparation {
-    pub fn sampler(&self, info: &vk::SamplerCreateInfo) -> Result<Sampler, Error> {
-        if !info.p_next.is_null() {
-            return Err(Error::Invalid("unsupported sampler chain"));
-        }
-        let ctx = self.context();
-        let heap = if ctx.caps.graphics_descriptor_heap {
-            Some(unsafe { ctx.renderer.encode_heap_sampler(info) }.map_err(heap::error)?)
-        } else {
-            None
-        };
-        let handle = unsafe { ctx.vk.create_sampler(info, None) }?;
-        Ok(Sampler(Arc::new(SampleState {
-            ctx: ctx.clone(),
-            handle,
-            heap,
-            heap_singleton: Default::default(),
-        })))
-    }
-}
 #[derive(Clone)]
 pub enum DescriptorValue {
     NullSampledImage,

@@ -18,7 +18,6 @@ pub(in crate::graphics::guest_shaders) struct NativeCache {
     pub native_rows: NativeRows,
     pub(super) constant_reads: constants::Counters,
     constants: Mutex<VecDeque<([u8; 32], PhysicalSlice)>>,
-    samplers: Mutex<VecDeque<([u8; 44], Sampler)>>,
 }
 
 #[derive(Default)]
@@ -82,13 +81,6 @@ impl NativeCache {
                 device.constant(data).map_err(fault)
             },
         )
-    }
-
-    pub fn sampler(&self, params: [u8; 44], device: &Device) -> Result<Sampler, BootFault> {
-        cached(&mut *self.samplers.lock().map_err(fault)?, params, || {
-            let info = sampler::native(&params, device.caps())?;
-            device.sampler(&info).map_err(fault)
-        })
     }
 }
 

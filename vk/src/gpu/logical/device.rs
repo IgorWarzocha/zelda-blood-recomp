@@ -65,7 +65,6 @@ pub(in crate::gpu) struct Logical {
     pub(in crate::gpu) partial_descriptors: bool,
     pub(in crate::gpu) native_graphics: Option<super::super::native_graphics::Native>,
     pub(in crate::gpu) shader_draw_parameters: bool,
-    pub(in crate::gpu) sampler_anisotropy: bool,
     pub(in crate::gpu) sampler_mirror_clamp_to_edge: bool,
     pub(in crate::gpu) sampler_anisotropy_floor: f32,
     pub(in crate::gpu) shader_libraries: super::super::game::graphics::libraries::Cache,

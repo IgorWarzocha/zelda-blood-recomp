@@ -1,4 +1,5 @@
 use super::*;
+use crate::gpu::logical::Logical;
 
 #[derive(Debug)]
 pub(in crate::gpu::game::graphics) struct Sampler {
@@ -19,10 +20,52 @@ impl GameRenderer {
         if self.graphics.samplers.contains_key(&id) {
             return Err(Error::Phase);
         }
+        let spec = &self.logical.sampler_spec(spec)?;
+        // Encode the same validated facts used by vkCreateSampler, once, not
+        // a newly invented default or a repeated per-draw descriptor query.
+        let heap = if let Some(native) = &self.logical.native_graphics {
+            let mut bytes =
+                crate::gpu::descriptor_heap::Bytes::new(native.heap.properties.sampler_size)?;
+            native
+                .heap
+                .sampler(&self.logical.device, spec, bytes.as_mut_slice())?;
+            Some(bytes)
+        } else {
+            None
+        };
+        let sampler = unsafe { self.logical.device.create_sampler(spec, None) }
+            .map_err(|_| Error::Unsupported)?;
+        self.graphics.samplers.insert(
+            id,
+            Sampler {
+                identity: crate::gpu::resource_identity::Identity::new(),
+                handle: sampler,
+                heap,
+            },
+        );
+        Ok(())
+    }
+}
+
+impl super::super::RetainedDevice {
+    /// Qualify a guest sampler on the enabled device before keying or encoding it.
+    pub fn sampler_spec<'a>(
+        &self,
+        spec: &vk::SamplerCreateInfo<'a>,
+    ) -> Result<vk::SamplerCreateInfo<'a>, Error> {
+        self.owner.logical.sampler_spec(spec)
+    }
+}
+
+impl Logical {
+    fn sampler_spec<'a>(
+        &self,
+        spec: &vk::SamplerCreateInfo<'a>,
+    ) -> Result<vk::SamplerCreateInfo<'a>, Error> {
         if !spec.p_next.is_null() || !spec.flags.is_empty() {
             return Err(Error::Unsupported);
         }
-        if !self.logical.sampler_mirror_clamp_to_edge
+        if !self.sampler_mirror_clamp_to_edge
             && [
                 spec.address_mode_u,
                 spec.address_mode_v,
@@ -32,7 +75,7 @@ impl GameRenderer {
         {
             return Err(Error::Unsupported);
         }
-        let limits = &self.adapter.limits;
+        let limits = &self.limits;
         if ![
             spec.mip_lod_bias,
             spec.min_lod,
@@ -44,7 +87,7 @@ impl GameRenderer {
             || spec.mip_lod_bias.abs() > limits.max_sampler_lod_bias
             || spec.min_lod > spec.max_lod
             || (spec.anisotropy_enable != 0
-                && (!self.logical.sampler_anisotropy
+                && (self.core_features.sampler_anisotropy == 0
                     || !(1.0..=limits.max_sampler_anisotropy).contains(&spec.max_anisotropy)))
         {
             return Err(Error::Unsupported);
@@ -67,55 +110,33 @@ impl GameRenderer {
         {
             return Err(Error::Unsupported);
         }
-        let mut made = *spec;
-        let floor = self.logical.sampler_anisotropy_floor;
-        if floor > 0.0
-            && spec.unnormalized_coordinates == 0
-            && spec.min_filter == vk::Filter::LINEAR
-            && spec.max_lod > 0.0
-        {
-            let times = spec
-                .max_anisotropy
-                .max(floor)
-                .min(limits.max_sampler_anisotropy);
-            if times > 1.0 && (spec.anisotropy_enable == 0 || times > spec.max_anisotropy) {
-                made.anisotropy_enable = vk::TRUE;
-                made.max_anisotropy = times;
-            }
+        let mut made = spec
+            .anisotropy_enable(spec.anisotropy_enable != 0)
+            .compare_enable(spec.compare_enable != 0)
+            .unnormalized_coordinates(spec.unnormalized_coordinates != 0);
+        if made.compare_enable == 0 {
+            made.compare_op = vk::CompareOp::NEVER;
         }
-        // One adjusted, limit-checked specification owns both native ABIs.
-        // Encoding the original guest spec here would silently undo the floor
-        // on the normal descriptor-heap path despite the sampler handle.
-        let spec = &made;
-        let sampler = unsafe { self.logical.device.create_sampler(spec, None) }
-            .map_err(|_| Error::Unsupported)?;
-        // Encode the same validated facts used by vkCreateSampler, once, not
-        // a newly invented default or a repeated per-draw descriptor query.
-        let heap = if let Some(native) = &self.logical.native_graphics {
-            let mut bytes =
-                crate::gpu::descriptor_heap::Bytes::new(native.heap.properties.sampler_size)?;
-            if let Err(error) =
-                native
-                    .heap
-                    .sampler(&self.logical.device, spec, bytes.as_mut_slice())
-            {
-                unsafe {
-                    self.logical.device.destroy_sampler(sampler, None);
-                }
-                return Err(error);
-            }
-            Some(bytes)
-        } else {
-            None
-        };
-        self.graphics.samplers.insert(
-            id,
-            Sampler {
-                identity: crate::gpu::resource_identity::Identity::new(),
-                handle: sampler,
-                heap,
-            },
-        );
-        Ok(())
+        if made.anisotropy_enable == 0 {
+            made.max_anisotropy = 1.0;
+        }
+        let floor = self.sampler_anisotropy_floor;
+        if floor > made.max_anisotropy
+            && spec.unnormalized_coordinates == 0
+            && spec.compare_enable == 0
+            && spec.min_filter == vk::Filter::LINEAR
+            && spec.mag_filter == vk::Filter::LINEAR
+            && spec.max_lod > spec.min_lod.max(0.0)
+            && !matches!(
+                spec.border_color,
+                vk::BorderColor::INT_TRANSPARENT_BLACK
+                    | vk::BorderColor::INT_OPAQUE_BLACK
+                    | vk::BorderColor::INT_OPAQUE_WHITE
+            )
+        {
+            made.anisotropy_enable = vk::TRUE;
+            made.max_anisotropy = floor;
+        }
+        Ok(made)
     }
 }

@@ -289,7 +289,7 @@ impl Material {
                 let values = rows
                     .entries
                     .values()
-                    .map(|&params| cache.sampler(params, device))
+                    .map(|params| device.sampler(&sampler::native(params)?).map_err(fault))
                     .collect::<Result<Arc<[Sampler]>, _>>()?;
                 let array = nvn::SamplerArray::new(values).map_err(fault)?;
                 let _ = rows.native.set(array);
