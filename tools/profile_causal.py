@@ -69,12 +69,21 @@ def launch(command, *, causal=True):
         deadline = time.monotonic() + 120
     expected = (f"ZELDA_FRAME_CAUSAL_TRIGGER={run / 'frame-causal-now'}" if causal
                 else f"DKB_LIVE_INPUT={run / 'live-input.txt'}").encode()
+    executable = None
     while time.monotonic() < deadline and child.poll() is None:
+        if executable is None:
+            try:
+                manifest = json.loads((run / "run.json").read_text())
+                executable = Path(manifest["executable"]["path"]).resolve(strict=True)
+            except (FileNotFoundError, KeyError, json.JSONDecodeError):
+                # The runner publishes the manifest before and after the build.
+                time.sleep(0.05)
+                continue
         for proc in Path("/proc").iterdir():
             if not proc.name.isdecimal():
                 continue
             try:
-                if ((proc / "exe").resolve().name == "host" and
+                if ((proc / "exe").resolve() == executable and
                         expected in (proc / "environ").read_bytes().split(b"\0")):
                     return run, int(proc.name), child
             except (OSError, RuntimeError):
@@ -191,8 +200,8 @@ def main():
             parser.error("live host has causal instrumentation configured")
     elif f"ZELDA_FRAME_CAUSAL_TRIGGER={trigger}".encode() not in live_flags:
         parser.error("PID does not own this run's causal trigger")
-    if (proc_root / "exe").resolve().name != "host":
-        parser.error("PID is not the game host")
+    if (proc_root / "exe").resolve() != Path(manifest["executable"]["path"]).resolve(strict=True):
+        parser.error("PID does not match the runner's recorded executable")
     if load_mode:
         process_start_ticks = int((proc_root / "stat").read_text().rsplit(")", 1)[1].split()[19])
         with (proc_root / "exe").open("rb") as executable:
