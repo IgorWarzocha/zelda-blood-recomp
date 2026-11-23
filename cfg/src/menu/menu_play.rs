@@ -1,20 +1,8 @@
-//! Menu rows, part of the `CfgMeta` table in C order.
+//! Defaults for settings consumed by the Rust runtime.
 
 use super::{Apply, SettingMeta};
 
 pub(crate) const ROWS: &[SettingMeta] = &[
-    SettingMeta {
-        key: "CLOTH_REALTIME",
-        default_value: "1",
-        values: Some("0|1"),
-        apply: Apply::Restart,
-    },
-    SettingMeta {
-        key: "HIGHFPS_FIX",
-        default_value: "1",
-        values: Some("0|1"),
-        apply: Apply::Restart,
-    },
     SettingMeta {
         key: "LANG",
         default_value: "",
@@ -82,53 +70,5 @@ pub(crate) const ROWS: &[SettingMeta] = &[
         default_value: "1",
         values: Some("0..10"),
         apply: Apply::Live,
-    },
-    SettingMeta {
-        key: "MENU_LANG",
-        default_value: "",
-        values: Some("en|ru"),
-        apply: Apply::Live,
-    },
-    SettingMeta {
-        key: "ASYNC_PREEMPT",
-        default_value: "1",
-        values: Some("0|1|2"),
-        apply: Apply::Restart,
-    },
-    SettingMeta {
-        key: "REPLAY_ASYNC",
-        default_value: "1",
-        values: Some("0|1"),
-        apply: Apply::Restart,
-    },
-    SettingMeta {
-        key: "FREE_CORES",
-        default_value: "0",
-        values: Some("0|1"),
-        apply: Apply::Restart,
-    },
-    SettingMeta {
-        key: "TIMER_1MS",
-        default_value: "1",
-        values: Some("0|1"),
-        apply: Apply::Restart,
-    },
-    SettingMeta {
-        key: "PIPE_WAIT",
-        default_value: "default",
-        values: Some("default|draw"),
-        apply: Apply::Restart,
-    },
-    SettingMeta {
-        key: "PIPE_SKIP",
-        default_value: "fullscreen",
-        values: Some("strict|any|fullscreen"),
-        apply: Apply::Restart,
-    },
-    SettingMeta {
-        key: "LIB_PREBUILD",
-        default_value: "1",
-        values: Some("0|1"),
-        apply: Apply::Restart,
     },
 ];

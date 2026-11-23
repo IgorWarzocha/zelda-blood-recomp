@@ -1,4 +1,4 @@
-//! Menu rows, part of the `CfgMeta` table in C order.
+//! Defaults for settings consumed by the Rust runtime.
 
 use super::{Apply, SettingMeta};
 
@@ -20,12 +20,6 @@ pub(crate) const ROWS: &[SettingMeta] = &[
         default_value: "mailbox",
         values: Some("mailbox|fifo|immediate"),
         apply: Apply::Live,
-    },
-    SettingMeta {
-        key: "GPU_INDEX",
-        default_value: "",
-        values: None,
-        apply: Apply::Restart,
     },
     SettingMeta {
         key: "PERF_OVERLAY",
@@ -76,36 +70,6 @@ pub(crate) const ROWS: &[SettingMeta] = &[
         apply: Apply::Live,
     },
     SettingMeta {
-        key: "COLOR_PRESET",
-        default_value: "default",
-        values: Some("default|vivid|clarity|custom"),
-        apply: Apply::Live,
-    },
-    SettingMeta {
-        key: "COLOR_BRIGHTNESS",
-        default_value: "0",
-        values: Some("-30..30"),
-        apply: Apply::Live,
-    },
-    SettingMeta {
-        key: "COLOR_CONTRAST",
-        default_value: "100",
-        values: Some("70..150"),
-        apply: Apply::Live,
-    },
-    SettingMeta {
-        key: "COLOR_SATURATION",
-        default_value: "100",
-        values: Some("50..200"),
-        apply: Apply::Live,
-    },
-    SettingMeta {
-        key: "COLOR_GAMMA",
-        default_value: "1",
-        values: Some("0.8..1.2"),
-        apply: Apply::Live,
-    },
-    SettingMeta {
         key: "DEVICE_PROFILE",
         default_value: "auto",
         values: Some("auto|desktop|deck"),
@@ -122,11 +86,5 @@ pub(crate) const ROWS: &[SettingMeta] = &[
         default_value: "1",
         values: Some("0|1"),
         apply: Apply::Live,
-    },
-    SettingMeta {
-        key: "REALTIME",
-        default_value: "1",
-        values: Some("0|1"),
-        apply: Apply::Restart,
     },
 ];

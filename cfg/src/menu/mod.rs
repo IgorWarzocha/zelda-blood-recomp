@@ -22,15 +22,9 @@ pub enum Apply {
 
 mod menu_diag;
 mod menu_play;
-mod menu_render;
 mod menu_screen;
 
-const PARTS: &[&[SettingMeta]] = &[
-    menu_screen::ROWS,
-    menu_play::ROWS,
-    menu_render::ROWS,
-    menu_diag::ROWS,
-];
+const PARTS: &[&[SettingMeta]] = &[menu_screen::ROWS, menu_play::ROWS, menu_diag::ROWS];
 
 pub(crate) fn by_key(key: &str) -> Option<&'static SettingMeta> {
     PARTS
