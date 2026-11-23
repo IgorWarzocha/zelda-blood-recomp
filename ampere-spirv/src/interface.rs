@@ -15,6 +15,9 @@ pub const STAGE_COUNT: usize = 8;
 pub const ROOT_PUSH_BYTES: u32 = 64;
 pub const IMAGE_BINDING_STRIDE: u32 = 256;
 pub const CBUF_COUNT: usize = 18;
+/// Private input bytes cannot alias guest writes and remain immutable through
+/// this shader invocation. Access permissions alone never establish this fact.
+pub const CBUF_IMMUTABLE: u32 = 1 << 31;
 pub const ROOT_CBUF_WORD: u32 = 4;
 pub const ROOT_MEMORY_WORD: u32 = ROOT_CBUF_WORD + CBUF_COUNT as u32 * 4;
 pub const ROOT_IMAGES_WORD: u32 = ROOT_MEMORY_WORD + 2;

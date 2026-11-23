@@ -43,6 +43,7 @@ impl Gen {
                         ty,
                         self.uint_ty,
                         self.uint_ty,
+                        self.uint_ty,
                     ],
                 ),
             };
@@ -52,12 +53,22 @@ impl Gen {
         // These are the entry's immutable descriptor snapshots. The helper
         // neither reloads metadata nor caches the mutable guest constant bytes.
         let (physical, size) = self.native_cbuf_descriptor(bank);
+        let flags = self.native_cbuf_flags(bank);
         let fault = self.native_root64(ROOT_FAULT_WORD);
         let site = self.uconst(site);
         Some(self.module.with_id(
             57,
             self.uint_ty,
-            &[load.function, physical, size, byte, fault, bank, site],
+            &[
+                load.function,
+                physical,
+                size,
+                byte,
+                fault,
+                bank,
+                site,
+                flags,
+            ],
         ))
     }
 
@@ -77,6 +88,7 @@ impl Gen {
             let fault = self.module.with_id(55, ty, &[]);
             let bank = self.module.with_id(55, self.uint_ty, &[]);
             let site = self.module.with_id(55, self.uint_ty, &[]);
+            let flags = self.module.with_id(55, self.uint_ty, &[]);
             self.module.label();
             let width = self.uconst(bytes);
             let bounds = self.native_cbuf_bounds(physical, size, byte, bytes);
@@ -94,13 +106,15 @@ impl Gen {
                 2 => (n.uint16, n.ptr16),
                 _ => (self.uint_ty, n.ptr32),
             };
-            let pointer = self.module.with_id(120, pointer, &[at]);
-            let word = self.native_global_load(scalar, pointer, bytes, None);
+            let word = self.native_cbuf_read(scalar, pointer, at, bytes, flags);
             let word = if bytes < 4 {
                 self.module.with_id(113, self.uint_ty, &[word])
             } else {
                 word
             };
+            let read_done = self.module.id();
+            self.module.branch(read_done);
+            self.module.label_id(read_done);
             self.module.branch(done);
             self.module.label_id(failed);
             let zero_bound = self.native_cbuf_zero_bound(bank, size, &bounds);
@@ -116,9 +130,11 @@ impl Gen {
             self.module.label_id(failed_done);
             self.module.branch(done);
             self.module.label_id(done);
-            let result =
-                self.module
-                    .with_id(245, self.uint_ty, &[word, read, self.zero, failed_done]);
+            let result = self.module.with_id(
+                245,
+                self.uint_ty,
+                &[word, read_done, self.zero, failed_done],
+            );
             self.module.code(254, &[result]);
             self.module.function_end();
         }

@@ -1,6 +1,7 @@
 //! Executed constant-bank accesses retain per-load alignment and extent guards.
 use super::*;
 mod bounds;
+mod immutable;
 mod load;
 mod outlined;
 mod qualified;
@@ -74,8 +75,8 @@ impl Gen {
             2 => (n.uint16, n.ptr16),
             _ => (self.uint_ty, n.ptr32),
         };
-        let pointer = self.module.with_id(120, pointer, &[at]);
-        let word = self.native_global_load(ty, pointer, bytes, None);
+        let flags = self.native_cbuf_flags(bank);
+        let word = self.native_cbuf_read(ty, pointer, at, bytes, flags);
         let word = if bytes < 4 {
             self.module.with_id(113, self.uint_ty, &[word])
         } else {

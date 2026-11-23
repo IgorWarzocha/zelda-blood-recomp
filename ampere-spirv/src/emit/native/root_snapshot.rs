@@ -27,6 +27,8 @@ impl Gen {
             let bytes = self.native_root32(word + 2);
             snapshot.words64.insert(word, physical);
             snapshot.words32.insert(word + 2, bytes);
+            let flags = self.native_root32(word + 3);
+            snapshot.words32.insert(word + 3, flags);
         }
         self.native.as_mut().unwrap().root_snapshot = snapshot;
     }
@@ -82,5 +84,20 @@ impl Gen {
         let eight = self.native_u64(8);
         let size_at = self.native_add(entry, eight);
         (physical, self.native_metadata32(size_at))
+    }
+    /// Dynamic callers have already admitted the bank before this lookup.
+    pub(super) fn native_cbuf_flags(&mut self, bank: u32) -> u32 {
+        if let Some(bank) =
+            (0..CBUF_COUNT as u32).find(|value| self.uints.get(value) == Some(&bank))
+        {
+            return self.native_root32(ROOT_CBUF_WORD + bank * 4 + 3);
+        }
+        let stride = self.uconst(16);
+        let offset = self.module.with_id(132, self.uint_ty, &[bank, stride]);
+        let header = self.uconst((ROOT_CBUF_WORD + 3) * 4);
+        let offset = self.module.with_id(128, self.uint_ty, &[offset, header]);
+        let offset = self.native_widen(offset);
+        let address = self.native_add(self.native.as_ref().unwrap().root, offset);
+        self.native_metadata32(address)
     }
 }

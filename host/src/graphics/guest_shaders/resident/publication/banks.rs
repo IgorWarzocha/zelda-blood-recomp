@@ -115,7 +115,7 @@ impl Binding {
             };
             self.payload = Some(bytes.clone());
             return Ok(Bound {
-                constant: constant(slice.address(), slice.size())?,
+                constant: immutable_constant(slice.address(), slice.size())?,
                 usage: Some(PhysicalUse {
                     range: slice,
                     write: false,
@@ -153,7 +153,11 @@ impl Binding {
                     slice.size()
                 };
                 (
-                    constant(slice.address(), slice.size())?,
+                    if matches!(bank, Bank::Source { .. }) {
+                        immutable_constant(slice.address(), slice.size())?
+                    } else {
+                        constant(slice.address(), slice.size())?
+                    },
                     Some(PhysicalUse {
                         range: slice.slice(0, bytes).map_err(fault)?,
                         write: false,
@@ -185,4 +189,10 @@ impl Binding {
             indirect: None,
         })
     }
+}
+
+fn immutable_constant(address: u64, bytes: u64) -> Result<n::ConstantBank, BootFault> {
+    let mut bank = constant(address, bytes)?;
+    bank.flags |= n::CBUF_IMMUTABLE;
+    Ok(bank)
 }
