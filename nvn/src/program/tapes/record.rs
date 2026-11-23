@@ -382,6 +382,7 @@ pub(super) fn record(
         identity: Arc::new(Identity::capture(input)?),
         registry: Default::default(),
         facts,
+        exact: None,
         timestamps,
         runs,
         tables,

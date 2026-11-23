@@ -207,6 +207,10 @@ impl<'a> Input<'a> {
                     if flush {
                         pending.clear();
                     }
+                    for use_ in launch.image_uses() {
+                        out.seed_images.add(&use_.surface);
+                        out.published_reads += u64::from(use_.shader_read);
+                    }
                     Kind::Dispatch {
                         scope,
                         writes,

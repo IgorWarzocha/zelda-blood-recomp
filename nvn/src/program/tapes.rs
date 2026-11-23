@@ -1,6 +1,7 @@
 //! Retired whole-programme slots separate native structure from current input authority.
 mod command;
 mod data;
+mod exact;
 mod facts;
 mod identity;
 mod outputs;
@@ -25,7 +26,7 @@ use std::{
 };
 
 const IDLE_BYTES: u64 = 256 * 1024 * 1024;
-pub(super) const WORK: usize = 43;
+pub(super) const WORK: usize = 44;
 
 struct Template {
     // Both primaries die before any resource whose physical address they embed.
@@ -36,6 +37,7 @@ struct Template {
     identity: Arc<identity::Identity>,
     registry: Weak<Cache>,
     facts: facts::Facts,
+    exact: Option<exact::Invocation>,
     timestamps: Batches,
     runs: Vec<Arc<Run>>,
     tables: Vec<Table>,
@@ -50,6 +52,7 @@ struct Template {
 struct Idle {
     rows: HashMap<u64, Vec<Template>>,
     recency: BTreeSet<(u64, u64, u64)>,
+    exact: HashMap<exact::Key, (u64, u64, u64)>,
     clock: u64,
     bytes: u64,
     shared: HashMap<usize, (usize, u64)>,
@@ -92,6 +95,20 @@ impl Cache {
         clock: Option<&Arc<Engine>>,
         work: &mut [u64; WORK],
     ) -> Result<Option<Product>, Error> {
+        let Some(engine) = clock else {
+            work[13] = 1;
+            return Ok(None);
+        };
+        let exact_key = exact::key(streams.clone());
+        if let Some(key) = exact_key.as_deref()
+            && let Some(template) = self.exact(key, engine, work)?
+        {
+            let invocation = template.exact.as_ref().unwrap();
+            let counts = invocation.counts;
+            let seeds = invocation.seeds();
+            work[43] = 1;
+            return Ok(Some(self.product(template, counts, seeds, true, work)));
+        }
         let input = match Input::new(ctx, streams.clone())? {
             Ok(Some(input)) => input,
             Ok(None) => {
@@ -103,10 +120,7 @@ impl Cache {
                 return Ok(None);
             }
         };
-        let Some(engine) = clock else {
-            work[13] = 1;
-            return Ok(None);
-        };
+        let counts = exact::Counts::from(&input);
         let mut discarded = Vec::new();
         let (prior, last_use) = {
             let mut idle = self
@@ -122,12 +136,13 @@ impl Cache {
                     }
                 }
                 rows.iter()
-                    .position(|row| row.identity.matches(&input))
+                    .position(|row| {
+                        Arc::ptr_eq(&row._engine, engine) && row.identity.matches(&input)
+                    })
                     .map(|index| rows.swap_remove(index))
             });
             for template in discarded.iter().chain(selected.iter()) {
-                idle.remove_charge(template);
-                idle.recency.remove(&template.recency());
+                idle.remove(template);
             }
             for template in &discarded {
                 idle.note_expired(template.identity.expired());
@@ -145,19 +160,10 @@ impl Cache {
                     .unwrap_or(19);
                 work[reason] += 1;
             }
-            work[26] = std::mem::take(&mut idle.evicted);
-            work[27] = std::mem::take(&mut idle.returned);
-            work[28] = std::mem::take(&mut idle.unretained);
-            work[29] = idle.bytes;
-            work[30] = idle.largest;
-            work[31] = idle.live;
             if idle.rows.get(&input.hash).is_some_and(Vec::is_empty) {
                 idle.rows.remove(&input.hash);
             }
-            work[32] = std::mem::take(&mut idle.expired);
-            work[33] = std::mem::take(&mut idle.physical_returns);
-            work[34..39].copy_from_slice(&std::mem::take(&mut idle.expired_classes));
-            work[39] = idle.fixed_bytes;
+            idle.report(work);
             (selected, last_use)
         };
         // Expired fixed operands cannot be revived; release native owners unlocked.
@@ -187,9 +193,6 @@ impl Cache {
             }
         };
         template.last_use = last_use;
-        work[usize::from(reused)] = 1;
-        work[2] = input.draws.len() as u64;
-        work[3] = input.entries.len() as u64;
         if reused {
             let mut arguments = Vec::new();
             for (i, run) in template.runs.iter_mut().enumerate() {
@@ -222,6 +225,45 @@ impl Cache {
             work[15] = work[4];
             work[16] = work[5];
         }
+        let seeds = input.seed_images.lend();
+        template.exact = exact_key.map(|key| exact::Invocation::new(key, counts, &seeds));
+        Ok(Some(self.product(template, counts, seeds, reused, work)))
+    }
+
+    fn exact(
+        &self,
+        key: &[u64],
+        engine: &Arc<Engine>,
+        work: &mut [u64; WORK],
+    ) -> Result<Option<Template>, Error> {
+        let mut idle = self
+            .0
+            .lock()
+            .map_err(|_| Error::Invalid("retained tape cache poisoned"))?;
+        let found = idle.take_exact(key, engine);
+        let Some(mut template) = found else {
+            return Ok(None);
+        };
+        // The complete sequence of live Sources owns every matched operand.
+        // Their original mapping/material/alias admission still ran before
+        // linking. The exact key adds no independent authority.
+        idle.clock = idle.clock.saturating_add(1);
+        template.last_use = idle.clock;
+        idle.report(work);
+        Ok(Some(template))
+    }
+
+    fn product(
+        self: &Arc<Self>,
+        template: Template,
+        counts: exact::Counts,
+        seeds: Vec<crate::Surface>,
+        reused: bool,
+        work: &mut [u64; WORK],
+    ) -> Product {
+        work[usize::from(reused)] = 1;
+        work[2] = counts.draws;
+        work[3] = counts.entries;
         let preprocess = template
             .command
             .preprocess
@@ -237,8 +279,8 @@ impl Cache {
         } else {
             0
         };
-        let recorded = template.facts.recorded(&input, reused);
-        Ok(Some(Product {
+        let recorded = template.facts.recorded(counts, seeds, reused);
+        Product {
             command: template.command.buffer,
             preprocess,
             timestamps: template.timestamps.clone(),
@@ -248,7 +290,7 @@ impl Cache {
                 cache: self.clone(),
                 physically_retired: false,
             },
-        }))
+        }
     }
 }
 
@@ -280,7 +322,11 @@ impl Drop for Lease {
             }
             idle.returned += 1;
             idle.add_charge(&template);
-            idle.recency.insert(template.recency());
+            let recency = template.recency();
+            idle.recency.insert(recency);
+            if let Some(exact) = &template.exact {
+                idle.exact.insert(exact.key.clone(), recency);
+            }
             idle.rows.entry(template.hash).or_default().push(template);
             while idle.bytes > IDLE_BYTES {
                 let (_, hash, command) = idle.recency.pop_first().unwrap();
@@ -293,7 +339,7 @@ impl Drop for Lease {
                 if rows.is_empty() {
                     idle.rows.remove(&hash);
                 }
-                idle.remove_charge(&old);
+                idle.remove(&old);
                 idle.evicted += 1;
                 discarded.push(old);
             }
@@ -304,8 +350,21 @@ impl Drop for Lease {
 }
 
 impl Idle {
+    fn report(&mut self, work: &mut [u64; WORK]) {
+        work[26] = std::mem::take(&mut self.evicted);
+        work[27] = std::mem::take(&mut self.returned);
+        work[28] = std::mem::take(&mut self.unretained);
+        work[29] = self.bytes;
+        work[30] = self.largest;
+        work[31] = self.live;
+        work[32] = std::mem::take(&mut self.expired);
+        work[33] = std::mem::take(&mut self.physical_returns);
+        work[34..39].copy_from_slice(&std::mem::take(&mut self.expired_classes));
+        work[39] = self.fixed_bytes;
+    }
+
     fn add_charge(&mut self, template: &Template) {
-        self.bytes += template.bytes;
+        self.bytes += template.private_bytes();
         for &(owner, bytes) in &template.identity.charges {
             let charge = self.shared.entry(owner).or_insert((0, bytes));
             if charge.0 == 0 {
@@ -317,7 +376,7 @@ impl Idle {
     }
 
     fn remove_charge(&mut self, template: &Template) {
-        self.bytes -= template.bytes;
+        self.bytes -= template.private_bytes();
         for &(owner, _) in &template.identity.charges {
             let charge = self.shared.get_mut(&owner).unwrap();
             charge.0 -= 1;
@@ -339,13 +398,17 @@ impl Idle {
 
 impl Template {
     fn total_bytes(&self) -> u64 {
-        self.bytes
+        self.private_bytes()
             + self
                 .identity
                 .charges
                 .iter()
                 .map(|(_, bytes)| *bytes)
                 .sum::<u64>()
+    }
+
+    fn private_bytes(&self) -> u64 {
+        self.bytes + self.exact.as_ref().map_or(0, exact::Invocation::bytes)
     }
 
     fn recency(&self) -> (u64, u64, u64) {

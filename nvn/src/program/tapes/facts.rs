@@ -1,5 +1,5 @@
 //! Immutable private query effects and weak publication targets accompany replay.
-use super::{super::stream::Recorded, plan::Input};
+use super::super::stream::Recorded;
 use crate::{
     samples::Effects,
     surface::{Image, Surface},
@@ -19,8 +19,13 @@ pub(super) struct Facts {
 }
 
 impl Facts {
-    pub fn recorded(&self, input: &Input<'_>, reused: bool) -> Recorded {
-        let draws = input.draws.len() as u64;
+    pub fn recorded(
+        &self,
+        counts: super::exact::Counts,
+        seed_images: Vec<Surface>,
+        reused: bool,
+    ) -> Recorded {
+        let draws = counts.draws;
         let mut native = [0; 10];
         native[usize::from(reused)] = 1;
         native[8] = self.samples.slots.len() as u64;
@@ -31,7 +36,7 @@ impl Facts {
                 draws,
                 draws,
                 draws,
-                input.record_bytes,
+                counts.record_bytes,
                 0,
                 0,
                 0,
@@ -56,11 +61,11 @@ impl Facts {
                 .iter()
                 .map(|image| Surface(image.upgrade().expect("matched tape target")))
                 .collect(),
-            seed_images: input.seed_images.lend(),
+            seed_images,
             has_shaders: true,
             scene: Vec::new(),
             window_writes: Default::default(),
-            published_reads: input.published_reads,
+            published_reads: counts.published_reads,
             reader_releases: self.writes.len() as u64,
         }
     }

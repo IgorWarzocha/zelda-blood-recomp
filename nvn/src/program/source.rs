@@ -10,7 +10,7 @@ use crate::{
 };
 use std::sync::{
     Arc, Mutex, OnceLock,
-    atomic::{AtomicBool, Ordering},
+    atomic::{AtomicBool, AtomicU64, Ordering},
 };
 
 pub(super) struct Metadata {
@@ -22,6 +22,7 @@ pub(super) struct Metadata {
 }
 
 pub(super) struct Source {
+    pub identity: u64,
     pub ops: Vec<Op>,
     pub mappings: Vec<Arc<Mapping>>,
     pub timestamp_count: u32,
@@ -38,6 +39,9 @@ impl Source {
         window_extent: Option<[u32; 2]>,
     ) -> (Arc<Self>, Footprint, Arc<Context>, u64) {
         let source = Self {
+            // A retired native tape may remember the identity, never Source's
+            // resource graph. IDs never have a recycled-pointer collision.
+            identity: next_identity(),
             ops: recording.ops,
             mappings: recording.used.into_values().collect(),
             timestamp_count: recording.timestamp_count,
@@ -219,4 +223,10 @@ impl Source {
                 || crate::resource_use::ops_refer(&self.ops, query)
         })
     }
+}
+
+fn next_identity() -> u64 {
+    static NEXT: AtomicU64 = AtomicU64::new(1);
+    NEXT.fetch_update(Ordering::Relaxed, Ordering::Relaxed, |id| id.checked_add(1))
+        .expect("sealed native source identities exhausted")
 }
