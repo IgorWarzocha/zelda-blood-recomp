@@ -22,6 +22,13 @@ pub(super) struct Ready {
 }
 
 impl Ready {
+    pub fn new(workers: Option<Arc<nvn::RecordingPool>>) -> Self {
+        Self {
+            preparation: IssuePreparation::recording(workers),
+            ..Self::default()
+        }
+    }
+
     pub fn is_empty(&self) -> bool {
         self.programs.is_empty() && self.preparation.is_empty() && self.producer.is_none()
     }
@@ -180,9 +187,8 @@ pub(super) fn flush(
             gpu.device,
             gpu.space,
             &batch.programs,
-            std::mem::take(&mut batch.preparation),
+            batch.preparation.take(),
             producer.as_ref(),
-            gpu.recording_pool,
         )?
     };
     gpu.accepted_submission = true;

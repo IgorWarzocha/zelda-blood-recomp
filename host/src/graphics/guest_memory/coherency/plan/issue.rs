@@ -24,7 +24,7 @@ impl Resources {
         );
         while let Some(program) = logical.get(preparation.prepared) {
             if self.has_pending_image_import(program) {
-                if !preparation.programs.is_empty() || wait_pending {
+                if !preparation.is_empty() || wait_pending {
                     return Ok(false);
                 }
                 // An empty optional-selection cut has applied no effects.
@@ -45,14 +45,7 @@ impl Resources {
         space: &SharedSpace,
         logical: &[nvn::Program],
     ) -> Result<nvn::Submission, BootFault> {
-        self.submit_issue_on(
-            device,
-            space,
-            logical,
-            IssuePreparation::default(),
-            None,
-            None,
-        )
+        self.submit_issue_on(device, space, logical, IssuePreparation::default(), None)
     }
 
     /// Accept all logical work, including any not yet prepared at a conditional
@@ -65,7 +58,6 @@ impl Resources {
         logical: &[nvn::Program],
         mut preparation: IssuePreparation,
         mut producer: Option<&nvn::Submission>,
-        workers: Option<&nvn::RecordingPool>,
     ) -> Result<nvn::Submission, BootFault> {
         while !self.prepare_issue_prefix(
             device,
@@ -84,7 +76,7 @@ impl Resources {
                     )
                     .map_err(fault)?
             } else {
-                self.submit_issue_chunk(device, space, &mut preparation, prior, workers)?
+                self.submit_issue_chunk(device, space, &mut preparation, prior)?
             };
             platform::frame_trace::event(
                 "nvn_issue_cut",
@@ -94,7 +86,7 @@ impl Resources {
                 ),
             );
         }
-        self.submit_issue_chunk(device, space, &mut preparation, producer, workers)
+        self.submit_issue_chunk(device, space, &mut preparation, producer)
     }
 
     fn submit_issue_chunk(
@@ -103,25 +95,23 @@ impl Resources {
         space: &SharedSpace,
         preparation: &mut IssuePreparation,
         producer: Option<&nvn::Submission>,
-        workers: Option<&nvn::RecordingPool>,
     ) -> Result<nvn::Submission, BootFault> {
         let prefix = preparation
             .aliases
             .take()
-            .unwrap_or_else(|| self.aliases.prefix());
-        let programs = std::mem::take(&mut preparation.programs);
+            .unwrap_or_else(|| self.aliases.prefix(preparation.workers.clone()));
+        let programs = prefix.programs();
         let inputs = std::mem::take(&mut preparation.inputs);
-        let waits = std::mem::take(&mut preparation.event_waits);
         let aliases = {
             let _issue = platform::frame_trace::Span::begin(
                 "nvn_issue",
-                format_args!("link_programs={}", programs.len()),
+                format_args!("link_programs={programs}"),
             );
             let _aliases = platform::frame_trace::Span::begin(
                 "nvn_issue_aliases",
-                format_args!("link_programs={}", programs.len()),
+                format_args!("link_programs={programs}"),
             );
-            prefix.finish(&self.aliases, device, &programs, workers, &waits)?
+            prefix.finish(&self.aliases, device)?
         };
         self.submit_captured_on(device, space, inputs, aliases, producer)
     }

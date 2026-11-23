@@ -1,7 +1,7 @@
 //! Accepted work accounting shares the issued programme owners.
 use super::*;
 
-impl LinkedBatch<'_> {
+impl LinkedBatch {
     pub(super) fn accepted(&self, receipt: &Submission) {
         if platform::frame_trace::configured() {
             let physical = self.programs.len();
@@ -10,12 +10,14 @@ impl LinkedBatch<'_> {
                 platform::frame_trace::event(
                     "nvn_link_recording",
                     format_args!(
-                        "batch={} jobs={} issuer_claims={} record_service_ns={} ordered_join_ns={}",
+                        "batch={} jobs={} issuer_claims={} record_service_ns={} ordered_join_ns={} first_offer_ns={} finish_start_ns={}",
                         receipt.value(),
                         recording.submitted,
                         recording.claimed,
                         recording.service_ns,
                         recording.join_ns,
+                        recording.first_offer_ns,
+                        recording.finish_start_ns,
                     ),
                 );
             }

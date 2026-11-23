@@ -13,14 +13,27 @@ mod authority_trace;
 pub(in crate::graphics) struct IssuePreparation {
     pub(super) inputs: IssueInputs,
     pub(super) aliases: Option<AliasPrefix>,
-    pub(super) programs: Vec<nvn::Program>,
+    pub(super) workers: Option<Arc<nvn::RecordingPool>>,
     pub(super) prepared: usize,
-    pub(super) event_waits: Vec<(usize, nvn::Submission)>,
 }
 
 impl IssuePreparation {
+    pub(in crate::graphics) fn recording(workers: Option<Arc<nvn::RecordingPool>>) -> Self {
+        Self {
+            workers,
+            ..Self::default()
+        }
+    }
+
+    pub(in crate::graphics) fn take(&mut self) -> Self {
+        let next = Self::recording(self.workers.clone());
+        std::mem::replace(self, next)
+    }
+
     pub(in crate::graphics) fn is_empty(&self) -> bool {
-        self.programs.is_empty()
+        self.aliases
+            .as_ref()
+            .is_none_or(|prefix| prefix.programs() == 0)
     }
 
     pub(in crate::graphics) fn changes_event(&self, address: u64) -> bool {
@@ -30,8 +43,8 @@ impl IssuePreparation {
     }
 
     pub(in crate::graphics) fn wait_before_suffix(&mut self, producer: nvn::Submission) {
-        debug_assert!(!self.programs.is_empty());
-        self.event_waits.push((self.programs.len(), producer));
+        debug_assert!(!self.is_empty());
+        self.aliases.as_mut().unwrap().wait_before_suffix(producer);
     }
 }
 
@@ -66,7 +79,7 @@ impl Resources {
         }
         let aliases = preparation
             .aliases
-            .get_or_insert_with(|| self.aliases.prefix());
+            .get_or_insert_with(|| self.aliases.prefix(preparation.workers.clone()));
         if !aliases.preserves_gated_writes(&self.aliases, &plan.aliases) {
             return Err("image-authority");
         }
@@ -112,7 +125,7 @@ impl Resources {
             .map_err(|_| "cpu-input-seed")?;
         let chosen = preparation
             .aliases
-            .get_or_insert_with(|| self.aliases.prefix())
+            .get_or_insert_with(|| self.aliases.prefix(preparation.workers.clone()))
             .select_ready(
                 &self.aliases,
                 program,
@@ -161,10 +174,9 @@ impl Resources {
         let extra = inputs.extra.map(|(seed, program)| {
             preparation.aliases.as_mut().unwrap().push_seed(
                 &mut self.aliases,
-                &program,
+                program,
                 &seed.physical,
             );
-            preparation.programs.push(program);
             seed
         });
         self.append_issue_input(
@@ -191,9 +203,8 @@ impl Resources {
         if let Some(seed) = input.record_seed(device)? {
             let aliases = preparation
                 .aliases
-                .get_or_insert_with(|| self.aliases.prefix());
-            aliases.push_seed(&mut self.aliases, &seed, input.seeds());
-            preparation.programs.push(seed);
+                .get_or_insert_with(|| self.aliases.prefix(preparation.workers.clone()));
+            aliases.push_seed(&mut self.aliases, seed, input.seeds());
         }
         preparation.inputs.admit_seed(input);
         Ok(())
@@ -214,7 +225,7 @@ impl Resources {
         self.append_issue_seed(device, preparation, &mut input)?;
         let aliases = preparation
             .aliases
-            .get_or_insert_with(|| self.aliases.prefix());
+            .get_or_insert_with(|| self.aliases.prefix(preparation.workers.clone()));
         let _trace =
             platform::frame_trace::Span::begin("nvn_issue_aliases", format_args!("programs=1"));
         aliases.append(
@@ -229,7 +240,6 @@ impl Resources {
         preparation
             .inputs
             .admit(input, program.predicates_image_writes());
-        preparation.programs.push(program.clone());
         Ok(())
     }
 }

@@ -1,16 +1,17 @@
 //! One ordered alias/word cut, extended once per original programme.
 use super::*;
 use selection::{Prepared, Stats};
+mod encoding;
 
 pub(in crate::graphics::guest_memory) struct AliasPrefix {
     state: CutState,
     initialized: bool,
-    steps: Vec<Step>,
+    encoding: encoding::Encoding,
     audit: Option<preflight::Audit>,
 }
 
+#[derive(Default)]
 struct Step {
-    source: u64,
     points: usize,
     bridges: Vec<Bridge>,
     launches: Vec<nvn::LaunchMaterials>,
@@ -44,17 +45,31 @@ impl Aliases {
         has_image
     }
 
-    pub(in crate::graphics::guest_memory) fn prefix(&mut self) -> AliasPrefix {
+    pub(in crate::graphics::guest_memory) fn prefix(
+        &mut self,
+        workers: Option<Arc<nvn::RecordingPool>>,
+    ) -> AliasPrefix {
         AliasPrefix {
             state: CutState::default(),
             initialized: false,
-            steps: Vec::new(),
+            encoding: encoding::Encoding::new(workers),
             audit: preflight::Audit::begin(),
         }
     }
 }
 
 impl AliasPrefix {
+    pub(in crate::graphics::guest_memory) fn programs(&self) -> usize {
+        self.encoding.logical
+    }
+
+    pub(in crate::graphics::guest_memory) fn wait_before_suffix(
+        &mut self,
+        receipt: nvn::Submission,
+    ) {
+        self.encoding.wait_before_suffix(receipt);
+    }
+
     pub(in crate::graphics::guest_memory) fn changes_event(&self, address: u64) -> bool {
         self.state.pending.words.changes_event(address)
     }
@@ -85,17 +100,11 @@ impl AliasPrefix {
     pub(in crate::graphics::guest_memory) fn push_seed(
         &mut self,
         accepted: &mut Aliases,
-        program: &nvn::Program,
+        program: nvn::Program,
         seeds: &[SeedRange],
     ) {
         self.seed(accepted, seeds);
-        self.steps.push(Step {
-            source: program.lifetime_key().0,
-            points: 0,
-            bridges: Vec::new(),
-            launches: Vec::new(),
-            selection: Stats::default(),
-        });
+        self.encoding.seed(program, self.audit.is_some());
     }
 
     pub(in crate::graphics::guest_memory) fn preserves_gated_writes(
@@ -308,11 +317,10 @@ impl AliasPrefix {
             }
             loan.finish_operation();
             if self.audit.is_some() {
-                selection.report(self.steps.len());
+                selection.report(self.encoding.logical);
             }
             selection.emit_materials();
             Ok(Step {
-                source: program.lifetime_key().0,
                 points: points.len(),
                 bridges,
                 launches,
@@ -320,85 +328,24 @@ impl AliasPrefix {
             })
         })();
         self.state = cut.detach();
-        self.steps.push(result?);
+        self.encoding
+            .append(device, program, result?, self.audit.is_some());
         Ok(())
     }
 
-    pub(in crate::graphics::guest_memory) fn finish<'a>(
+    pub(in crate::graphics::guest_memory) fn finish(
         mut self,
         accepted: &Aliases,
         device: &mut nvn::Device,
-        programs: &'a [nvn::Program],
-        workers: Option<&'a nvn::RecordingPool>,
-        waits: &[(usize, nvn::Submission)],
-    ) -> Result<AliasBatch<'a>, BootFault> {
-        if programs.len() != self.steps.len()
-            || programs
-                .iter()
-                .zip(&self.steps)
-                .any(|(p, s)| p.lifetime_key().0 != s.source)
-        {
-            return Err(fault("ordered alias prefix changed programme sequence"));
-        }
-        let mut linked = nvn::OrderedBatch::new(device, programs, workers).map_err(fault)?;
-        let mut count = 0;
-        let mut bytes = 0;
-        let mut direct = 0;
-        let mut waits = waits.iter().peekable();
-        for (index, step) in self.steps.iter().enumerate() {
-            while let Some((_, producer)) = waits.next_if(|(at, _)| *at == index) {
-                linked
-                    .wait_before(device, index, producer.clone())
-                    .map_err(fault)?;
-            }
-            if step.bridges.is_empty() && !programs[index].needs_linking() {
-                continue;
-            }
-            if let Some(audit) = &mut self.audit {
-                audit.inspect(index, programs, step.points, &step.bridges)?;
-            }
-            let transfers: Vec<_> = step
-                .bridges
-                .iter()
-                .map(|b| {
-                    let shape = &b.image.geometry;
-                    bytes += b.bytes();
-                    direct += usize::from(b.replica.is_some());
-                    nvn::AliasTransfer {
-                        before: b.index,
-                        image: &b.image.surface,
-                        raw: &shape.backing,
-                        region: shape.region.as_ref().unwrap(),
-                        mask: &b.mask,
-                        to_raw: b.to_raw,
-                        replica: b.replica.as_deref(),
-                    }
-                })
-                .collect();
-            count += transfers.len();
-            let reused = linked
-                .link(device, index, &transfers, &step.launches)
-                .map_err(fault)?;
-            step.selection
-                .emit_encoding(step.launches.len(), transfers.len(), reused);
-        }
-        for (index, producer) in waits {
-            if *index != programs.len() {
-                return Err(fault(
-                    "ordered event changed its original programme position",
-                ));
-            }
-            linked
-                .wait_before(device, *index, producer.clone())
-                .map_err(fault)?;
-        }
-        self.state.report(programs.len());
+    ) -> Result<AliasBatch, BootFault> {
+        self.state.report(self.encoding.logical);
+        let programs = self.encoding.finish(device, self.audit)?;
         Ok(AliasBatch {
-            programs: linked.finish(device).map_err(fault)?,
+            programs,
             pending: Cut::new(accepted, self.state).finish(),
-            bridges: count,
-            bytes,
-            direct,
+            bridges: self.encoding.count,
+            bytes: self.encoding.bytes,
+            direct: self.encoding.direct,
         })
     }
 }

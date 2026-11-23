@@ -329,7 +329,7 @@ pub(super) struct Gpu<'a> {
     pub space: &'a SharedSpace,
     pub progress: &'a crate::graphics::Progress,
     pub wake: &'a crate::native_threads::Wake,
-    pub recording_pool: Option<&'a nvn::RecordingPool>,
+    pub recording_pool: Option<&'a Arc<nvn::RecordingPool>>,
     pub event_demands: &'a mut EventDemands,
     pub accepted_submission: bool,
 }
@@ -357,7 +357,7 @@ impl Gpu<'_> {
     }
 
     pub fn advance(&mut self, queue: &mut Queue) -> Result<Advance, BootFault> {
-        let mut native = Ready::default();
+        let mut native = Ready::new(self.recording_pool.cloned());
         while let Some(mut work) = queue.work.pop_front() {
             let advance = match &mut work {
                 Work::Preparing(prepared) => prepared.drive(queue, self, &mut native)?,

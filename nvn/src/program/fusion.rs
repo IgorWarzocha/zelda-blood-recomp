@@ -1,7 +1,7 @@
 //! Physical grouping of already linked fragments within one issue cut.
 use super::{Product, Source, stream::Stream};
 use crate::{Device, Error, Program, RecordingPool, Submission, commands::Op};
-use std::{borrow::Cow, sync::Arc};
+use std::sync::Arc;
 
 mod recording;
 mod report;
@@ -42,16 +42,15 @@ pub(super) enum Linked {
 
 /// Build in logical order, preserving any existing physical encodings.
 /// A pending run has no Vulkan allocation yet.
-pub struct OrderedBatch<'a> {
-    original: &'a [Program],
-    pool: Option<&'a RecordingPool>,
+pub struct OrderedBatch {
+    context: Arc<crate::context::Context>,
+    pool: Option<Arc<RecordingPool>>,
     recording: recording::Ordered,
-    next: usize,
+    logical: usize,
     pending: Vec<Fragment>,
-    first: usize,
-    first_key: Option<Vec<usize>>,
+    first_cache: Option<(Program, Vec<usize>)>,
     pending_ops: usize,
-    cut: Option<(usize, u64)>,
+    cut: Option<u64>,
     waits: Vec<(usize, Submission)>,
     failed: bool,
     stats: Stats,
@@ -78,55 +77,45 @@ struct Stats {
 }
 
 impl Stats {
-    fn sources(original: &[Program]) -> Self {
-        let mut stats = Self::default();
+    fn source(&mut self, program: &Program) {
         if platform::frame_trace::configured() {
-            for program in original {
-                let source = &program.0.source;
-                stats.source_linkable += usize::from(program.needs_linking());
-                stats.source_preencoded +=
-                    usize::from(matches!(program.0.product, Product::Ready(_)));
-                stats.timestamp_sources += usize::from(source.timestamp_count != 0);
-                stats.scene_sources += usize::from(source.metadata().has_scene);
-                stats.window_sources += usize::from(source.window_extent.is_some());
-                stats.oversize_sources += usize::from(source.ops.len() > MAX_OPS);
-            }
+            let source = &program.0.source;
+            self.source_linkable += usize::from(program.needs_linking());
+            self.source_preencoded += usize::from(matches!(program.0.product, Product::Ready(_)));
+            self.timestamp_sources += usize::from(source.timestamp_count != 0);
+            self.scene_sources += usize::from(source.metadata().has_scene);
+            self.window_sources += usize::from(source.window_extent.is_some());
+            self.oversize_sources += usize::from(source.ops.len() > MAX_OPS);
         }
-        stats
     }
 }
 
-impl<'a> OrderedBatch<'a> {
-    pub fn new(
-        device: &mut Device,
-        original: &'a [Program],
-        pool: Option<&'a RecordingPool>,
-    ) -> Result<Self, Error> {
+impl OrderedBatch {
+    pub fn new(device: &mut Device, pool: Option<Arc<RecordingPool>>) -> Result<Self, Error> {
         device.retire_for_linking()?;
         Ok(Self {
-            original,
+            context: device.context().clone(),
             pool,
             recording: recording::Ordered::default(),
-            next: 0,
+            logical: 0,
             pending: Vec::new(),
-            first: 0,
-            first_key: None,
+            first_cache: None,
             pending_ops: 0,
             cut: None,
             waits: Vec::new(),
             failed: false,
-            stats: Stats::sources(original),
+            stats: Stats::default(),
         })
     }
 
-    pub fn link(
+    pub fn append(
         &mut self,
         device: &Device,
-        index: usize,
+        original: &Program,
         transfers: &[super::AliasTransfer<'_>],
         launches: &[super::LaunchMaterials],
     ) -> Result<bool, Error> {
-        match self.link_next(device, index, transfers, launches) {
+        match self.append_inner(device, original, transfers, launches) {
             Ok(reused) => Ok(reused),
             Err(error) => {
                 self.failed = true;
@@ -142,14 +131,15 @@ impl<'a> OrderedBatch<'a> {
         if self.failed {
             return Err(Error::Invalid("ordered batch linking failed"));
         }
-        if let Some((index, revision)) = self.cut {
-            if !Arc::ptr_eq(&self.original[index].0.ctx, device.context()) {
-                return Err(Error::WrongDevice);
-            }
-            // The whole alias selection belongs to the same live map cut.
-            if revision != device.maps.revision() {
-                return Err(Error::StaleMapping);
-            }
+        if !Arc::ptr_eq(&self.context, device.context()) {
+            return Err(Error::WrongDevice);
+        }
+        // The whole alias selection belongs to the same live map cut.
+        if self
+            .cut
+            .is_some_and(|revision| revision != device.maps.revision())
+        {
+            return Err(Error::StaleMapping);
         }
         Ok(())
     }
@@ -163,44 +153,32 @@ impl<'a> OrderedBatch<'a> {
         producer: Submission,
     ) -> Result<(), Error> {
         self.check_cut(device)?;
-        if index < self.next || index > self.original.len() {
+        if index != self.logical {
             return Err(Error::Invalid("ordered wait position"));
         }
-        self.advance_unlinked(device, index)?;
         self.flush(device, false)?;
         self.waits.push((self.recording.len(), producer));
         Ok(())
     }
 
-    fn advance_unlinked(&mut self, device: &Device, end: usize) -> Result<(), Error> {
-        if self.next != end {
-            self.flush(device, false)?;
-            for program in &self.original[self.next..end] {
-                self.recording.lend(program.clone());
-            }
-            self.next = end;
-        }
-        Ok(())
-    }
-
-    fn link_next(
+    fn append_inner(
         &mut self,
         device: &Device,
-        index: usize,
+        original: &Program,
         transfers: &[super::AliasTransfer<'_>],
         launches: &[super::LaunchMaterials],
     ) -> Result<bool, Error> {
         self.check_cut(device)?;
-        let original = self
-            .original
-            .get(index)
-            .filter(|_| index >= self.next)
-            .ok_or(Error::Invalid("ordered batch index"))?;
+        self.stats.source(original);
+        self.logical += 1;
+        if transfers.is_empty() && !original.needs_linking() {
+            self.flush(device, false)?;
+            self.recording.lend(original.clone());
+            return Ok(false);
+        }
         let preencoded = matches!(original.0.product, Product::Ready(_));
         let linked = device.link_ordered(original, transfers, launches)?;
-        self.cut.get_or_insert((index, device.maps.revision()));
-        self.advance_unlinked(device, index)?;
-        self.next = index + 1;
+        self.cut.get_or_insert_with(|| device.maps.revision());
         self.stats.linked += 1;
         self.stats.linked_preencoded += usize::from(preencoded);
         match linked {
@@ -220,8 +198,7 @@ impl<'a> OrderedBatch<'a> {
                     self.flush(device, false)?;
                 }
                 if self.pending.is_empty() {
-                    self.first = index;
-                    self.first_key = key;
+                    self.first_cache = key.map(|key| (original.clone(), key));
                 }
                 self.pending_ops += count;
                 self.pending.push(fragment);
@@ -255,17 +232,17 @@ impl<'a> OrderedBatch<'a> {
             self.pending.drain(..).collect()
         };
         let fused = !tail.is_empty();
-        let key = self.first_key.take();
-        let independent = first.can_group() && (fused || key.is_none());
+        let cache = self.first_cache.take();
+        let independent = first.can_group() && (fused || cache.is_none());
         let group = recording::Group { first, tail };
-        if let Some(pool) = self.pool.filter(|_| independent && !tail_cut) {
+        if let Some(pool) = self.pool.as_deref().filter(|_| independent && !tail_cut) {
             self.recording.start(device, pool, group)?;
         } else {
             let program = self.recording.record_inline(device, group, independent)?;
-            if let Some(key) = key
+            if let Some((source, key)) = cache
                 && !fused
                 && program.0.encoding()?.generated_use().is_none()
-                && let Product::Linking(cache) = &self.original[self.first].0.product
+                && let Product::Linking(cache) = &source.0.product
             {
                 cache.insert(key, &program)?;
             }
@@ -276,41 +253,34 @@ impl<'a> OrderedBatch<'a> {
         Ok(())
     }
 
-    pub fn finish(mut self, device: &Device) -> Result<LinkedBatch<'a>, Error> {
+    pub fn finish(mut self, device: &Device) -> Result<LinkedBatch, Error> {
+        self.recording.begin_finish();
         if let Err(error) = self.check_cut(device) {
             self.recording.drain()?;
             return Err(error);
         }
-        let programs = if self.next == 0 {
-            Cow::Borrowed(self.original)
-        } else {
-            self.flush(device, true)?;
-            self.recording.drain()?;
-            self.recording
-                .programs
-                .extend_from_slice(&self.original[self.next..]);
-            Cow::Owned(self.recording.programs)
-        };
+        self.flush(device, true)?;
+        self.recording.drain()?;
         self.stats.record_wall_ns = self.recording.work.service_ns;
         self.stats.recording = self.recording.work;
         Ok(LinkedBatch {
-            programs,
+            programs: self.recording.programs,
             waits: self.waits,
-            logical: self.original.len(),
+            logical: self.logical,
             stats: self.stats,
         })
     }
 }
 
 /// The linked product cannot escape as a guest-addressable logical program.
-pub struct LinkedBatch<'a> {
-    programs: Cow<'a, [Program]>,
+pub struct LinkedBatch {
+    programs: Vec<Program>,
     waits: Vec<(usize, Submission)>,
     logical: usize,
     stats: Stats,
 }
 
-impl LinkedBatch<'_> {
+impl LinkedBatch {
     pub fn submit(&self, device: &mut Device) -> Result<Submission, Error> {
         self.submit_after(device, None)
     }

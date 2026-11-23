@@ -32,7 +32,7 @@ pub(in crate::graphics::guest_commands) fn pump_one(
         space,
         progress,
         wake,
-        recording_pool: recording_pool.as_deref(),
+        recording_pool: recording_pool.as_ref(),
         event_demands,
         accepted_submission: false,
     }

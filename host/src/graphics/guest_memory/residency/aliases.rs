@@ -73,15 +73,15 @@ pub(super) struct Access {
     pub write: bool,
 }
 
-pub(in crate::graphics::guest_memory) struct AliasBatch<'a> {
-    programs: nvn::LinkedBatch<'a>,
+pub(in crate::graphics::guest_memory) struct AliasBatch {
+    programs: nvn::LinkedBatch,
     pending: Pending,
     bridges: usize,
     bytes: u64,
     direct: usize,
 }
 
-impl AliasBatch<'_> {
+impl AliasBatch {
     pub fn submit(&self, device: &mut nvn::Device) -> Result<nvn::Submission, BootFault> {
         self.submit_after_releasing(device, None, &[])
     }
@@ -144,7 +144,7 @@ impl Aliases {
         )
     }
 
-    pub fn commit(&mut self, batch: AliasBatch<'_>, receipt: &nvn::Submission) {
+    pub fn commit(&mut self, batch: AliasBatch, receipt: &nvn::Submission) {
         if batch.pending.events[0] != 0
             && platform::frame_trace::event_enabled("nvn_event_device_issue")
         {
@@ -262,26 +262,29 @@ impl Aliases {
         self.current.set(range, plane);
     }
 
-    pub fn prepare<'a, 'p>(
+    pub fn prepare<'p>(
         &mut self,
         device: &mut nvn::Device,
-        programs: &'a [nvn::Program],
+        programs: &[nvn::Program],
         points: impl Iterator<Item = &'p [AliasPoint]> + Clone,
         mut images: LinkImages<'_>,
         seeds: &[SeedRange],
         mut loan: WordLoan<'_>,
-    ) -> Result<AliasBatch<'a>, BootFault> {
+    ) -> Result<AliasBatch, BootFault> {
         let _trace = platform::frame_trace::Span::begin(
             "nvn_issue_aliases",
             format_args!("programs={}", programs.len()),
         );
-        let mut prefix = self.prefix();
+        let mut prefix = self.prefix(None);
         prefix.seed(self, seeds);
         for (program, points) in programs.iter().zip(points) {
             prefix.append(self, device, program, points, &mut images, &mut loan, None)?;
             loan.finish_operation();
         }
-        prefix.finish(self, device, programs, None, &[])
+        if prefix.programs() != programs.len() {
+            return Err(fault("ordered alias prefix changed programme sequence"));
+        }
+        prefix.finish(self, device)
     }
 }
 

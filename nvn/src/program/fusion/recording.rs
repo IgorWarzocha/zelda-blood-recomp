@@ -48,6 +48,8 @@ enum Output {
 #[derive(Default)]
 pub(super) struct Work {
     pub(super) submitted: usize,
+    pub(super) first_offer_ns: u64,
+    pub(super) finish_start_ns: u64,
     pub(super) claimed: usize,
     pub(super) service_ns: u64,
     pub(super) join_ns: u64,
@@ -83,6 +85,9 @@ impl Ordered {
         let clock = device.timestamps.as_ref().map(|clock| clock.engine.clone());
         let tapes = device.native_tapes.clone();
         let revision = device.maps.revision();
+        if self.work.submitted == 0 && platform::frame_trace::configured() {
+            self.work.first_offer_ns = platform::frame_trace::now_ns();
+        }
         self.pending
             .push_back(Output::Encoding(pool.prepare_claimable(
                 "ordered_encoding",
@@ -103,6 +108,12 @@ impl Ordered {
         self.outstanding += 1;
         self.work.submitted += 1;
         Ok(())
+    }
+
+    pub(super) fn begin_finish(&mut self) {
+        if self.work.submitted != 0 && platform::frame_trace::configured() {
+            self.work.finish_start_ns = platform::frame_trace::now_ns();
+        }
     }
 
     pub(super) fn record_inline(

@@ -275,7 +275,7 @@ impl Resources {
         device: &mut nvn::Device,
         space: &SharedSpace,
         inputs: IssueInputs,
-        aliases: residency::AliasBatch<'_>,
+        aliases: residency::AliasBatch,
         producer: Option<&nvn::Submission>,
     ) -> Result<nvn::Submission, BootFault> {
         let _issue = platform::frame_trace::Span::begin(
