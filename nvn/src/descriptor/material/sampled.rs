@@ -26,6 +26,9 @@ pub struct SampledRows {
     rows: Box<[SampledRow]>,
     heap: Arc<native_vk::graphics::GraphicsHeapArrayOwner>,
     pub(super) surfaces: Arc<[Surface]>,
+    // Counts align with the identity-sorted surface inventory. A material can
+    // subtract its small exception set without rescanning the shared catalogue.
+    surface_rows: Box<[usize]>,
     deferred: usize,
 }
 
@@ -43,22 +46,56 @@ impl SampledRows {
                     let surface = view.surface();
                     surfaces
                         .entry(surface.identity())
-                        .or_insert_with(|| surface.clone());
+                        .and_modify(|(_, count): &mut (Surface, usize)| *count += 1)
+                        .or_insert_with(|| (surface.clone(), 1));
                 }
                 SampledRow::Captured(_) => deferred += 1,
             }
         }
+        let mut surfaces: Vec<_> = surfaces.into_iter().collect();
+        surfaces.sort_unstable_by_key(|(identity, _)| *identity);
+        let (surfaces, surface_rows): (Vec<_>, Vec<_>) =
+            surfaces.into_iter().map(|(_, entry)| entry).unzip();
         Self {
             lookup,
             heap: arrays.lend(rows.len() as u32),
             rows: rows.into_boxed_slice(),
-            surfaces: surfaces.into_values().collect(),
+            surfaces: surfaces.into(),
+            surface_rows: surface_rows.into_boxed_slice(),
             deferred,
         }
     }
 
     pub fn get(&self, element: usize) -> Option<&SampledRow> {
         self.rows.get(element)
+    }
+
+    fn excluding_surfaces(&self, exceptions: &[usize]) -> Arc<[Surface]> {
+        let mut excluded = exceptions
+            .iter()
+            .filter_map(|&i| match &self.rows[i] {
+                SampledRow::Ready(view) => Some(
+                    self.surfaces
+                        .binary_search_by_key(&view.surface().identity(), Surface::identity)
+                        .expect("original sampled surface membership"),
+                ),
+                SampledRow::Captured(_) => None,
+            })
+            .collect::<Vec<_>>();
+        excluded.sort_unstable();
+        let removed = excluded
+            .chunk_by(|a, b| a == b)
+            .filter_map(|run| (run.len() == self.surface_rows[run[0]]).then_some(run[0]))
+            .collect::<Vec<_>>();
+        if removed.is_empty() {
+            return self.surfaces.clone();
+        }
+        let mut removed = removed.into_iter().peekable();
+        self.surfaces
+            .iter()
+            .enumerate()
+            .filter_map(|(i, surface)| removed.next_if_eq(&i).is_none().then(|| surface.clone()))
+            .collect()
     }
 }
 
@@ -90,35 +127,19 @@ impl SampledGroup {
         {
             return Err(Error::Invalid("invalid shared sampled material group"));
         }
-        let mut group = Self {
+        let surfaces = rows.excluding_surfaces(&exceptions);
+        Ok(Self {
             deferred: rows.deferred
                 - exceptions
                     .iter()
                     .filter(|&&i| rows.rows[i].deferred())
                     .count(),
-            surfaces: rows.surfaces.clone(),
+            surfaces,
             rows,
             binding,
             first,
             exceptions: exceptions.into_boxed_slice(),
-        };
-        if !group.exceptions.is_empty() {
-            let mut surfaces = HashMap::new();
-            for (_, row) in group.optional_rows() {
-                if let SampledRow::Ready(view) = row {
-                    let surface = view.surface();
-                    surfaces
-                        .entry(surface.identity())
-                        .or_insert_with(|| surface.clone());
-                }
-            }
-            // A surface shared with another included ordinal remains a use.
-            // Lend the original inventory when excluding rows removes none.
-            if surfaces.len() != group.rows.surfaces.len() {
-                group.surfaces = surfaces.into_values().collect();
-            }
-        }
-        Ok(group)
+        })
     }
 
     fn optional_rows(&self) -> impl Iterator<Item = (usize, &SampledRow)> + '_ {
@@ -214,6 +235,11 @@ impl SampledRows {
             size_of_val(self.surfaces.as_ref()) + arc,
             0,
         );
+        visit(
+            self.surface_rows.as_ptr() as usize,
+            size_of_val(self.surface_rows.as_ref()),
+            0,
+        );
         self.lookup.visit_metadata(visit);
     }
 }
@@ -245,6 +271,7 @@ impl SampledRows {
             + 2 * std::mem::size_of::<usize>()
             + std::mem::size_of_val(self.rows.as_ref())
             + crate::metadata::arc(&self.surfaces)
+            + std::mem::size_of_val(self.surface_rows.as_ref())
     }
 }
 impl SampledGroup {

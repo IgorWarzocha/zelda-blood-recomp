@@ -6,7 +6,7 @@ SampledGroup represents optional catalogue rows. Its exceptions are supplied by 
 
 Before this correction, SampledGroup::surfaces returned every ready surface in the original SampledRows and refers_to inspected every captured row, including those exceptions. Thus the generic native material contract could report a pool used solely by a replaced catalogue row. Sealed publication also took that same overbroad ready-surface inventory through DescriptorMaterial::import_surfaces, so changing only refers_to would leave a second route.
 
-The correction derives one immutable group surface inventory from the non-exception rows at construction. It reuses the original inventory when the remaining rows still reference all original surfaces, retains a surface shared by an included row, and charges any new inventory. The same optional-row iterator supplies slots and captured-row storage queries. The existing import preparation receives the corrected inventory through surfaces(). Concrete mandatory descriptors continue to supply their own effects and pool-use references.
+The correction retains identity-sorted surface membership counts once on the original SampledRows. Group construction examines only the exception ordinals to determine which surfaces lose their last included row. It copies a filtered surface inventory only when that membership actually changes. It reuses the original inventory when the remaining rows still reference all original surfaces, retains a surface shared by an included row, and charges any new inventory. The same optional-row iterator supplies slots and captured-row storage queries. The existing import preparation receives the corrected inventory through surfaces(). Concrete mandatory descriptors continue to supply their own effects and pool-use references.
 
 ## Incident qualification
 
@@ -24,3 +24,9 @@ This mismatch is not yet attribution of closing pool 4036. The current host shar
 rustfmt and git diff --check passed; sampled.rs remains below 500 lines. No build, game, Vulkan query, profiler workload or guard bypass was performed.
 
 Relevant owners: nvn/src/descriptor/material/{sampled,inputs,resolve}.rs; nvn/src/descriptor/material.rs; host/src/graphics/guest_shaders/resident/material/shared_sampled.rs; host/src/graphics/guest_memory/retirement.rs; nvn/src/{physical,resource_use}.rs.
+
+## Construction cost qualification
+
+The host's material-selection Key includes Source, descriptor directories and captured words (stages/materials.rs), so changed material inputs can construct distinct resident Material owners while sharing one catalogue. Each Material caches native groups once per defer mode (resident/material.rs), and catalogue rows lend the same SampledRows publication. Counting full optional rows again for each group would therefore add an avoidable multiplier.
+
+The final implementation computes ready-surface reference counts during SampledRows' original row pass and retains one usize per distinct ready surface, aligned with the sorted surface inventory. Each group checks only its exception rows, using binary search into that retained inventory; no full optional-row HashMap walk remains. Only a true inventory change requires copying the remaining unique surface references. The new count storage and any filtered inventory are included in retained metadata accounting.
