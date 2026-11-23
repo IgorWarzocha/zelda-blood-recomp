@@ -32,6 +32,7 @@ impl WeakPlan {
 struct State {
     local: VecDeque<Entry<Local>>,
     bindings: VecDeque<Entry<Binding>>,
+    generated: VecDeque<Weak<super::GeneratedIdentity>>,
 }
 
 pub(super) struct Invocation {
@@ -85,9 +86,42 @@ impl LaunchPlan {
             .iter()
             .map(|e| e.charge.bytes())
             .chain(state.bindings.iter().map(|e| e.charge.bytes()))
-            .fold((std::mem::size_of::<State>(), 0), |(h, d), (a, b)| {
-                (h + a, d + b)
-            })
+            .fold(
+                (
+                    std::mem::size_of::<State>()
+                        + state.generated.capacity()
+                            * std::mem::size_of::<Weak<super::GeneratedIdentity>>(),
+                    0,
+                ),
+                |(h, d), (a, b)| (h + a, d + b),
+            )
+    }
+
+    pub(super) fn generated_state(
+        &self,
+        launch: &super::Launch,
+    ) -> Option<Arc<super::GeneratedIdentity>> {
+        let mut state = self.0.lock().unwrap();
+        state.generated.retain(|row| row.strong_count() != 0);
+        if let Some((at, identity)) = state
+            .generated
+            .iter()
+            .enumerate()
+            .filter_map(|(at, row)| Some((at, row.upgrade()?)))
+            .find(|(_, identity)| identity.matches(launch))
+        {
+            state.generated.remove(at);
+            state.generated.push_back(Arc::downgrade(&identity));
+            return Some(identity);
+        }
+        let found = Arc::new(super::GeneratedIdentity::capture(launch)?);
+        // The original plan nominates the proof. Tapes and invocations own
+        // its actual native views and account for that ownership.
+        if state.generated.len() == 4 {
+            state.generated.pop_front();
+        }
+        state.generated.push_back(Arc::downgrade(&found));
+        Some(found)
     }
 
     pub(super) fn prepare(
@@ -308,5 +342,9 @@ impl Invocation {
     }
     pub(super) fn bound(&self) -> Option<&Arc<Bound>> {
         self.binding.as_ref().and_then(|b| b.bound.as_ref())
+    }
+
+    pub(super) fn binding(&self) -> Option<&Arc<Binding>> {
+        self.binding.as_ref()
     }
 }

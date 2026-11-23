@@ -2,9 +2,10 @@
 //! Every changing input and original predicate is admitted by its fresh prefix.
 use super::Region;
 use crate::execute::GeneratedIdentity;
+use std::sync::Arc;
 
 pub(super) struct Identity {
-    fixed: GeneratedIdentity,
+    fixed: Arc<GeneratedIdentity>,
     conditional: bool,
 }
 
@@ -19,7 +20,7 @@ impl Identity {
 
     pub fn capture(region: &Region<'_>) -> Option<Self> {
         Some(Self {
-            fixed: region.launches[0].generated_identity()?,
+            fixed: region.launches[0].generated_identity()?.clone(),
             conditional: region.gate.is_some(),
         })
     }
@@ -31,6 +32,6 @@ impl Identity {
     ) -> bool {
         // The command embeds this generated slot's stable predicate word.
         // Its current source word is copied by the ordered fresh predecessor.
-        self.conditional == gate.is_some() && self.fixed.matches(first)
+        self.conditional == gate.is_some() && self.fixed.matches_proof(first)
     }
 }

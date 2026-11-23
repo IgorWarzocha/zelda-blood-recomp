@@ -31,7 +31,7 @@ impl Facts {
                 draws,
                 draws,
                 draws,
-                input.records.len() as u64,
+                input.record_bytes,
                 0,
                 0,
                 0,

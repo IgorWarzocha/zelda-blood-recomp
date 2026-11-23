@@ -10,11 +10,13 @@ use std::sync::Mutex;
 #[derive(Default)]
 pub(in crate::graphics::guest_commands) struct Template {
     procedure: Mutex<StageProcedures>,
+    native: nvn::LaunchPlan,
 }
 
 pub(in crate::graphics::guest_commands) struct CapturedDispatch {
     pub dispatch: Dispatch,
     pub packets: StagePackets,
+    pub plan: nvn::LaunchPlan,
 }
 
 impl Template {
@@ -76,6 +78,10 @@ impl Template {
             "nvn_projected_launch",
             format_args!("kind=compute retained_program={retained}"),
         );
-        Ok(CapturedDispatch { dispatch, packets })
+        Ok(CapturedDispatch {
+            dispatch,
+            packets,
+            plan: self.native.clone(),
+        })
     }
 }

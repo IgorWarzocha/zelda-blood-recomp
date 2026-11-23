@@ -24,8 +24,16 @@ pub(crate) struct GeneratedIdentity {
 }
 
 impl Launch {
-    pub(crate) fn generated_identity(&self) -> Option<GeneratedIdentity> {
-        GeneratedIdentity::capture(self)
+    pub(crate) fn generated_identity(&self) -> Option<&Arc<GeneratedIdentity>> {
+        self.native_state
+            .get_or_init(|| {
+                if let Some(plan) = self.plan.as_ref().and_then(plan::WeakPlan::upgrade) {
+                    plan.generated_state(self)
+                } else {
+                    GeneratedIdentity::capture(self).map(Arc::new)
+                }
+            })
+            .as_ref()
     }
 }
 
@@ -58,7 +66,7 @@ impl GeneratedIdentity {
         }
     }
 
-    fn capture(launch: &Launch) -> Option<Self> {
+    pub(in crate::execute) fn capture(launch: &Launch) -> Option<Self> {
         let shape = launch.generated_shape()?.clone();
         let draw = launch.draw()?;
         let vertex = if launch.pipeline.0.dynamic_vertex_input {
@@ -80,6 +88,13 @@ impl GeneratedIdentity {
             vertex,
             stores: launch.attachment_stores(),
         })
+    }
+
+    pub(crate) fn matches_proof(self: &Arc<Self>, launch: &Launch) -> bool {
+        launch
+            .generated_identity()
+            .is_some_and(|proof| Arc::ptr_eq(proof, self))
+            || self.matches(launch)
     }
 
     pub(crate) fn matches(&self, launch: &Launch) -> bool {

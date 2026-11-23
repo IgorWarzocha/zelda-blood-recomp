@@ -1,13 +1,19 @@
 //! Fixed Vulkan operands have weak incarnation witnesses. Shader operands do not.
 use super::plan::{Input, Kind};
-use crate::{Error, Samples, allocation::Buffer, commands::Op, execute::GeneratedIdentity};
+use crate::{
+    Error, Samples,
+    allocation::Buffer,
+    commands::Op,
+    execute::{DispatchIdentity, GeneratedIdentity},
+};
 use std::sync::{Arc, Weak};
 
 pub(super) struct Identity {
     kinds: Vec<Kind>,
     sources: Vec<u32>,
     entry: [u64; 4],
-    graphics: Vec<GeneratedIdentity>,
+    graphics: Vec<Arc<GeneratedIdentity>>,
+    dispatch: Vec<(usize, DispatchIdentity)>,
     counters: Vec<Option<Samples>>,
     copies: Vec<(usize, Vec<Weak<Buffer>>)>,
     pub charges: Vec<(usize, u64)>,
@@ -26,19 +32,13 @@ impl Identity {
                 self.copies
                     .iter()
                     .flat_map(|(_, owners)| owners)
-                    .any(|owner| owner.strong_count() == 0),
+                    .any(|owner| owner.strong_count() == 0)
+                    || self.dispatch.iter().any(|(_, dispatch)| !dispatch.live()),
             ) << 4)
     }
 
     pub fn capture(input: &Input<'_>) -> Result<Self, Error> {
-        let graphics: Vec<GeneratedIdentity> = (0..input.draws.len())
-            .map(|i| {
-                input
-                    .launch(i)
-                    .generated_identity()
-                    .ok_or(Error::Invalid("retained tape graphics qualification"))
-            })
-            .collect::<Result<_, _>>()?;
+        let graphics: Vec<_> = input.draws.iter().map(|draw| draw.fixed.clone()).collect();
         let mut charges = Vec::new();
         for identity in &graphics {
             identity.charges(&mut charges);
@@ -47,7 +47,18 @@ impl Identity {
         charges.dedup_by_key(|(owner, _)| *owner);
         let mut counters = Vec::new();
         let mut copies = Vec::new();
+        let mut dispatch = Vec::new();
         for (at, entry) in input.entries.iter().enumerate() {
+            if matches!(input.kinds[at], Kind::Dispatch { .. }) {
+                let Op::Launch(launch) = entry.op else {
+                    unreachable!()
+                };
+                dispatch.push((
+                    at,
+                    DispatchIdentity::capture(launch)
+                        .ok_or(Error::Invalid("retained tape dispatch qualification"))?,
+                ));
+            }
             counters.push(counter(entry.op).cloned());
             let owners = fixed_buffers(entry.op);
             if !owners.is_empty() {
@@ -59,6 +70,7 @@ impl Identity {
             sources: input.sources.clone(),
             entry: input.entry,
             graphics,
+            dispatch,
             counters,
             copies,
             charges,
@@ -80,7 +92,7 @@ impl Identity {
             .graphics
             .iter()
             .enumerate()
-            .all(|(i, id)| id.matches(input.launch(i)))
+            .all(|(i, id)| Arc::ptr_eq(id, &input.draws[i].fixed) || id.matches(input.launch(i)))
         {
             return Some(21);
         }
@@ -100,6 +112,9 @@ impl Identity {
             return Some(23);
         }
         if self.kinds != input.kinds
+            || !self.dispatch.iter().all(
+                |(at, old)| matches!(input.entries[*at].op, Op::Launch(now) if old.matches(now)),
+            )
             || !self.copies.iter().all(|(at, old)| {
                 let now = fixed_buffers(input.entries[*at].op);
                 old.len() == now.len()

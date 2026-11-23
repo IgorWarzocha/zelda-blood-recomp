@@ -33,13 +33,15 @@ pub(super) fn record(
     engine: Arc<Engine>,
 ) -> Result<Option<Template>, Error> {
     let mut runs = Vec::with_capacity(input.draws.len());
+    let mut arguments = Vec::new();
     for (i, draw) in input.draws.iter().enumerate() {
         let launch = input.launch(i);
+        input.pack(i, &mut arguments)?;
         let Some(mut run) = Run::prepare(
             ctx,
             launch.generated_pipeline(),
             launch.generated_shape().unwrap(),
-            &input.records[draw.records.clone()],
+            &arguments,
             1,
             matches!(&input.kinds[draw.at], Kind::Draw { gate: None, .. }),
             |_| false,
@@ -95,6 +97,44 @@ pub(super) fn record(
     for (at, (entry, kind)) in input.entries.iter().zip(&input.kinds).enumerate() {
         let op = entry.op;
         match kind {
+            Kind::Dispatch {
+                scope,
+                writes: writes_buffer,
+                flush,
+            } => {
+                let Op::Launch(launch) = op else {
+                    unreachable!()
+                };
+                if *flush {
+                    outputs.flush(ctx, cmd, &mut rendering, &mut buffers)?;
+                }
+                dependencies.before(op, ctx, cmd, &mut rendering);
+                rendering.end(ctx, cmd, Cut::Command);
+                // Roots and the indirect location are baked into an ordinary
+                // dispatch. Buffer dependency scopes follow canonical uses,
+                // without retaining live dynamic ranges from adjacent draws.
+                if scope[0] != 0 {
+                    data::memory(
+                        ctx,
+                        cmd,
+                        buffer_stages,
+                        A::MEMORY_WRITE,
+                        P::from_raw(scope[0]),
+                        A::from_raw(scope[1]),
+                    );
+                    buffers[1] += 1;
+                }
+                let [_, acquires, _] = images.launch(cmd, launch.image_uses(), false);
+                rendering.work[2] += acquires;
+                launch.encode(cmd, false, false, None, None, || Ok(()))?;
+                launch.physical_image_writes(|surface| {
+                    writes
+                        .entry(surface.0.handle)
+                        .or_insert_with(|| surface.clone());
+                });
+                helper_wrote |= *writes_buffer || *flush;
+                dependencies.record(op);
+            }
             Kind::Draw {
                 gate,
                 copy_gate,

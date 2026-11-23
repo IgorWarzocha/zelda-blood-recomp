@@ -215,6 +215,7 @@ impl Window {
             Entry::Dispatch(compute::CapturedDispatch {
                 dispatch,
                 mut packets,
+                plan,
             }) => {
                 // Only StagePacket preparation moved ahead. Binding the live
                 // indirect slice, driver words and dispatch stay at this cut.
@@ -223,6 +224,7 @@ impl Window {
                     .expect("one result per captured dispatch");
                 packets.finish(owner.shaders, owner.device)?;
                 let marker = dispatch.record_prepared(
+                    &plan,
                     packet?,
                     owner.shaders,
                     owner.device,

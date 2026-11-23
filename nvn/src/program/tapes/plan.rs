@@ -1,11 +1,17 @@
 //! Current operand admission identifies only the native structure that can change.
 use super::super::{buffers, regions::Entry, stream::Stream};
-use crate::{Error, commands::Op, context::Context, execute::Launch, samples::Boundary};
+use crate::{
+    Error,
+    commands::Op,
+    context::Context,
+    execute::{GeneratedIdentity, Launch},
+    samples::Boundary,
+};
 use ash::vk::{self, AccessFlags2 as A, Handle, PipelineStageFlags2 as P};
 use std::{
     collections::{HashMap, HashSet},
     hash::{DefaultHasher, Hash, Hasher},
-    ops::Range,
+    sync::Arc,
 };
 
 #[derive(Clone, PartialEq, Eq, Hash)]
@@ -15,6 +21,11 @@ pub(super) enum Kind {
         copy_gate: bool,
         flush: bool,
         images: Vec<[u64; 4]>,
+    },
+    Dispatch {
+        scope: [u64; 2],
+        writes: bool,
+        flush: bool,
     },
     Compare(u32),
     Timestamp((u32, bool)),
@@ -59,13 +70,13 @@ impl Kind {
 
 pub(super) struct Draw {
     pub at: usize,
-    pub records: Range<usize>,
+    pub fixed: Arc<GeneratedIdentity>,
 }
 pub(super) struct Input<'a> {
     pub entries: Vec<Entry<'a>>,
     pub kinds: Vec<Kind>,
     pub draws: Vec<Draw>,
-    pub records: Vec<u8>,
+    pub record_bytes: u64,
     pub sources: Vec<u32>,
     pub predicates: u32,
     pub entry: [u64; 4],
@@ -108,17 +119,24 @@ impl<'a> Input<'a> {
             .collect::<Vec<_>>();
         let mut targets = HashMap::new();
         for entry in &entries {
-            if let Op::Launch(launch) = entry.op
-                && let Some(draw) = launch.draw()
-            {
-                for view in draw
-                    .colors
-                    .iter()
-                    .chain([&draw.depth, &draw.stencil])
-                    .flatten()
-                {
+            if let Op::Launch(launch) = entry.op {
+                let mut fixed = |surface: &crate::Surface| {
                     let next = targets.len() as u64;
-                    targets.entry(view.surface().0.handle).or_insert(next);
+                    targets.entry(surface.0.handle).or_insert(next);
+                };
+                if let Some(draw) = launch.draw() {
+                    for view in draw
+                        .colors
+                        .iter()
+                        .chain([&draw.depth, &draw.stencil])
+                        .flatten()
+                    {
+                        fixed(view.surface());
+                    }
+                } else {
+                    for use_ in launch.image_uses() {
+                        fixed(&use_.surface);
+                    }
                 }
             }
         }
@@ -126,7 +144,7 @@ impl<'a> Input<'a> {
             entries,
             kinds: Vec::new(),
             draws: Vec::new(),
-            records: Vec::new(),
+            record_bytes: 0,
             sources,
             predicates: 0,
             entry: [0; 4],
@@ -174,10 +192,31 @@ impl<'a> Input<'a> {
                 overlap
             };
             let kind = match entry.op {
-                Op::Launch(launch) => {
-                    if launch.generated_shape().is_none() {
-                        return Ok(Err(Decline::Arguments));
+                Op::Launch(launch) if launch.draw().is_none() => {
+                    if entry.gate.is_some() || launch.needs_materials() {
+                        return Ok(Err(Decline::Operation));
                     }
+                    let mut scope = [0; 2];
+                    let mut writes = false;
+                    for use_ in launch.buffer_uses() {
+                        scope[0] |= use_.scope.stages.as_raw();
+                        scope[1] |= use_.scope.access.as_raw();
+                        writes |= use_.scope.write;
+                    }
+                    let flush = overlaps(entry.op);
+                    if flush {
+                        pending.clear();
+                    }
+                    Kind::Dispatch {
+                        scope,
+                        writes,
+                        flush,
+                    }
+                }
+                Op::Launch(launch) => {
+                    let Some(shape) = launch.generated_shape() else {
+                        return Ok(Err(Decline::Arguments));
+                    };
                     if launch.buffer_uses().iter().any(|u| u.scope.write)
                         || launch
                             .image_uses()
@@ -224,11 +263,13 @@ impl<'a> Input<'a> {
                         }
                     }
                     images.sort_unstable();
-                    let start = out.records.len();
-                    launch.append_generated(&mut out.records)?;
+                    let Some(fixed) = launch.generated_identity() else {
+                        return Ok(Err(Decline::Arguments));
+                    };
+                    out.record_bytes += u64::from(shape.stride());
                     out.draws.push(Draw {
                         at,
-                        records: start..out.records.len(),
+                        fixed: fixed.clone(),
                     });
                     Kind::Draw {
                         gate,
@@ -332,6 +373,11 @@ impl<'a> Input<'a> {
             Op::Launch(launch) => launch,
             _ => unreachable!(),
         }
+    }
+
+    pub fn pack(&self, draw: usize, scratch: &mut Vec<u8>) -> Result<(), Error> {
+        scratch.clear();
+        self.launch(draw).append_generated(scratch)
     }
 }
 

@@ -191,10 +191,12 @@ impl Cache {
         work[2] = input.draws.len() as u64;
         work[3] = input.entries.len() as u64;
         if reused {
-            for (run, draw) in template.runs.iter_mut().zip(&input.draws) {
+            let mut arguments = Vec::new();
+            for (i, run) in template.runs.iter_mut().enumerate() {
+                input.pack(i, &mut arguments)?;
                 let counts = Arc::get_mut(run)
                     .ok_or(Error::Invalid("retired tape stream still shared"))?
-                    .update(&input.records[draw.records.clone()], 1)?;
+                    .update(&arguments, 1)?;
                 if run.explicit_preprocess() && counts[1] != 0 {
                     template.preprocessed = false;
                 }

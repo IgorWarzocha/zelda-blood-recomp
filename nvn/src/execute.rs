@@ -6,6 +6,8 @@ use ash::vk;
 use std::sync::Arc;
 mod buffers;
 mod diagnostic;
+mod dispatch;
+pub(crate) use dispatch::DispatchIdentity;
 mod generated;
 pub(crate) use generated::GeneratedIdentity;
 mod images;
@@ -36,6 +38,7 @@ pub(crate) struct Launch {
     plan: Option<plan::WeakPlan>,
     predicate: std::sync::OnceLock<Result<(), &'static str>>,
     generated: std::sync::OnceLock<Result<crate::generated::Shape, &'static str>>,
+    native_state: std::sync::OnceLock<Option<Arc<GeneratedIdentity>>>,
 }
 impl Launch {
     pub(crate) fn kind(&self) -> &'static str {
@@ -109,6 +112,7 @@ impl Launch {
             plan: self.plan.clone(),
             predicate: Default::default(),
             generated: Default::default(),
+            native_state: Default::default(),
             samples: self.samples.clone(),
             pipeline: self.pipeline.clone(),
             packet,
@@ -334,6 +338,7 @@ impl Recorder<'_> {
             plan: plan.map(LaunchPlan::downgrade),
             predicate: Default::default(),
             generated: Default::default(),
+            native_state: Default::default(),
             samples: samples.cloned(),
             pipeline: p.clone(),
             packet: packet.clone(),
@@ -385,6 +390,26 @@ impl Recorder<'_> {
         packet: &ShaderPacket,
         groups: [u32; 3],
     ) -> Result<(), Error> {
+        self.dispatch_with_plan(None, p, packet, groups)
+    }
+
+    pub fn dispatch_planned(
+        &mut self,
+        plan: &LaunchPlan,
+        p: &Pipeline,
+        packet: &ShaderPacket,
+        groups: [u32; 3],
+    ) -> Result<(), Error> {
+        self.dispatch_with_plan(Some(plan), p, packet, groups)
+    }
+
+    fn dispatch_with_plan(
+        &mut self,
+        plan: Option<&LaunchPlan>,
+        p: &Pipeline,
+        packet: &ShaderPacket,
+        groups: [u32; 3],
+    ) -> Result<(), Error> {
         if groups
             .into_iter()
             .zip(self.ctx.caps.limits.max_compute_work_group_count)
@@ -392,7 +417,7 @@ impl Recorder<'_> {
         {
             return Err(Error::Invalid("dispatch exceeds device limits"));
         }
-        self.launch(p, packet, Action::Dispatch(groups), None, None)
+        self.launch(p, packet, Action::Dispatch(groups), None, plan)
     }
     pub fn dispatch_indirect(
         &mut self,
@@ -400,9 +425,29 @@ impl Recorder<'_> {
         packet: &ShaderPacket,
         args: &PhysicalSlice,
     ) -> Result<(), Error> {
+        self.dispatch_indirect_with_plan(None, p, packet, args)
+    }
+
+    pub fn dispatch_indirect_planned(
+        &mut self,
+        plan: &LaunchPlan,
+        p: &Pipeline,
+        packet: &ShaderPacket,
+        args: &PhysicalSlice,
+    ) -> Result<(), Error> {
+        self.dispatch_indirect_with_plan(Some(plan), p, packet, args)
+    }
+
+    fn dispatch_indirect_with_plan(
+        &mut self,
+        plan: Option<&LaunchPlan>,
+        p: &Pipeline,
+        packet: &ShaderPacket,
+        args: &PhysicalSlice,
+    ) -> Result<(), Error> {
         if args.span.offset % 4 != 0 {
             return Err(Error::Invalid("unaligned indirect dispatch"));
         }
-        self.launch(p, packet, Action::Indirect(args.slice(0, 12)?), None, None)
+        self.launch(p, packet, Action::Indirect(args.slice(0, 12)?), None, plan)
     }
 }

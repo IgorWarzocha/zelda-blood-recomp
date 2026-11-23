@@ -44,6 +44,7 @@ impl Dispatch {
 
     pub(super) fn record_prepared(
         self,
+        plan: &nvn::LaunchPlan,
         prepared: Arc<StagePacket>,
         shaders: &mut guest_shaders::State,
         device: &mut Device,
@@ -62,13 +63,13 @@ impl Dispatch {
         };
         device
             .record(recording, |recorder| match self {
-                Self::Direct(groups) => recorder.dispatch(&pipeline, &packet, groups),
+                Self::Direct(groups) => recorder.dispatch_planned(plan, &pipeline, &packet, groups),
                 Self::Indirect(_) => {
                     let arguments = indirect.as_ref().expect("qualified indirect buffer");
                     if let Some(driver) = &prepared.indirect_driver {
                         recorder.copy_physical(arguments, driver, 12)?;
                     }
-                    recorder.dispatch_indirect(&pipeline, &packet, arguments)
+                    recorder.dispatch_indirect_planned(plan, &pipeline, &packet, arguments)
                 }
             })
             .map_err(fault)?;
