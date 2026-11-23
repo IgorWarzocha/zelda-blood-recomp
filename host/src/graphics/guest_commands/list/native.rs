@@ -37,11 +37,23 @@ impl Native {
             Some(render::SceneDraw::Before { marker, draw }) => {
                 self.flush(owner, pending)?;
                 self.point(self.programs.len(), &Point::Scene(marker));
+                let ready = matches!(draw.pipelines_ready(), Ok(true));
                 *pending = Some(draw);
+                if !ready {
+                    self.flush(owner, pending)?;
+                }
             }
             Some(render::SceneDraw::After(marker)) => {
                 self.flush(owner, pending)?;
                 self.point(self.programs.len(), &Point::Scene(marker));
+            }
+            Some(render::SceneDraw::Deferred { draw, after }) => {
+                self.flush(owner, pending)?;
+                *pending = Some(draw);
+                self.flush(owner, pending)?;
+                if let Some(marker) = after {
+                    self.point(self.programs.len(), &Point::Scene(marker));
+                }
             }
             None => {}
         }
@@ -78,7 +90,9 @@ impl Native {
         owner: &Realize<'_>,
         pending: &mut Option<nvn::Recording>,
     ) -> Result<(), BootFault> {
-        if let Some(pending) = pending.take() {
+        if let Some(pending) = pending.take()
+            && pending.native_commands() != 0
+        {
             self.requirements.mappings(pending.mapping_witnesses());
             if matches!(pending.pipelines_ready(), Ok(true)) {
                 let source = owner

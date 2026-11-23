@@ -58,6 +58,7 @@ pub(super) fn span(kind: &str) -> bool {
             | "nvn_submit_owner"
             | "nvn_submit_realize"
             | "nvn_submit_detached"
+            | "nvn_realization_wait"
             | "nvn_prepare_cold_image"
             | "nvn_parallel_preparation"
             | "nvn_parallel_preparation_job"

@@ -78,6 +78,10 @@ pub(super) enum SceneDraw {
         draw: Recording,
     },
     After(Arc<Marker>),
+    Deferred {
+        draw: Recording,
+        after: Option<Arc<Marker>>,
+    },
 }
 
 impl Cache {
@@ -304,8 +308,12 @@ impl Cache {
         } else {
             None
         };
-        let mut split = origin.map(|marker| (Arc::new(marker), device.begin_recording()));
-        let recording = split.as_mut().map_or(recording, |(_, draw)| draw);
+        // Once installed, the executable cannot regress. An unresolved
+        // draw (including any operand patch commands) owns a separate
+        // recording so its Point::Pipeline cannot hold earlier ready work.
+        let mut split = (origin.is_some() || template.is_some() && !pipeline.original.installed())
+            .then(|| device.begin_recording());
+        let recording = split.as_mut().unwrap_or(recording);
         device
             .record(recording, |record| {
                 arguments::patch_indirect(
@@ -327,16 +335,24 @@ impl Cache {
                 }
             })
             .map_err(fault)?;
-        if let Some((marker, draw)) = split {
-            return Ok(Some(SceneDraw::Before { marker, draw }));
+        if let Some(marker) = origin {
+            return Ok(Some(SceneDraw::Before {
+                marker: Arc::new(marker),
+                draw: split.unwrap(),
+            }));
         }
-        Ok(pipeline.composite.map(|effects| {
-            SceneDraw::After(Arc::new(Marker::Composite {
+        let after = pipeline.composite.map(|effects| {
+            Arc::new(Marker::Composite {
                 draw: Box::new(draw),
                 shaders: assembly.packet.clone(),
                 pipeline: pipeline.original.clone(),
                 effects,
-            }))
-        }))
+            })
+        });
+        if let Some(draw) = split {
+            Ok(Some(SceneDraw::Deferred { draw, after }))
+        } else {
+            Ok(after.map(SceneDraw::After))
+        }
     }
 }

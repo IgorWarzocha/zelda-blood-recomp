@@ -70,7 +70,9 @@ impl Pipeline {
         self.0.executable.get().cloned().transpose()
     }
 
-    pub(crate) fn installed(&self) -> bool {
+    /// Successful installation is permanent. A false result may still be
+    /// pending or failed; the consumer must observe the original verdict.
+    pub fn installed(&self) -> bool {
         matches!(self.0.executable.get(), Some(Ok(_)))
     }
 }
