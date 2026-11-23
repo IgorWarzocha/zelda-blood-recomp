@@ -325,6 +325,42 @@ impl DescriptorMaterial {
             })
     }
 
+    // Failure-only classification. Potential alternatives remain within the
+    // conservative admission guard until an ordered selection proves otherwise.
+    pub(crate) fn resource_role(&self, query: &impl crate::ResourceQuery) -> &'static str {
+        if self
+            .0
+            .arrays
+            .iter()
+            .any(|array| array.surfaces().iter().any(|s| query.surface(s)))
+        {
+            "complete_sampled"
+        } else if self
+            .mandatory_surfaces()
+            .any(|rows| rows.iter().any(|s| query.surface(s)))
+        {
+            "mandatory_image"
+        } else if self
+            .buffers()
+            .iter()
+            .any(|input| input.range.referred_by(query))
+        {
+            "material_buffer"
+        } else if self.0.ordered.as_ref().is_some_and(|ordered| {
+            ordered.slots.iter().any(|&index| {
+                matches!(
+                    self.concrete(index).map(|d| &d.value),
+                    Some(DescriptorValue::DeferredSampled(image)) if query.storage(image.storage())
+                )
+            }) || ordered.groups.iter().any(|group| group.refers_to(query))
+                || self.surfaces().iter().any(|s| query.surface(s))
+        }) {
+            "ordered_alternative"
+        } else {
+            "current_material"
+        }
+    }
+
     pub(crate) fn read_surfaces(&self) -> impl Iterator<Item = &Surface> {
         self.0.surfaces[..self.0.first_writer].iter().chain(
             self.0

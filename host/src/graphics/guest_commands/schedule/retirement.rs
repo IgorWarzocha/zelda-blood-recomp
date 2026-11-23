@@ -137,7 +137,11 @@ impl Prefix {
                 return Err(fault((
                     "NVN submission uses pool already closing",
                     query.serial(),
-                    format!("cut={cut} {}", failure_context(native, query)),
+                    format!(
+                        "cut={cut} closing_cuts={:?} {}",
+                        query.closing_cuts(),
+                        failure_context(native, query)
+                    ),
                 )));
             }
             Ok(())

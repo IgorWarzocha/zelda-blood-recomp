@@ -17,11 +17,21 @@ pub(in crate::graphics) struct PoolUse<'a> {
     images: MutexGuard<'a, residency::Entries>,
     checked_images: RefCell<HashMap<u64, bool>>,
     checked_materials: RefCell<HashMap<usize, bool>>,
+    closing_cuts: Option<usize>,
+}
+
+pub(super) struct Closing {
+    pool: Arc<Pool>,
+    cuts: usize,
 }
 
 impl PoolUse<'_> {
     pub fn serial(&self) -> u64 {
         self.pool.serial
+    }
+
+    pub fn closing_cuts(&self) -> Option<usize> {
+        self.closing_cuts
     }
 
     pub fn logical(&self, address: u64, bytes: u64) -> bool {
@@ -121,6 +131,7 @@ impl Resources {
             images: self.images.entries()?,
             checked_images: RefCell::default(),
             checked_materials: RefCell::default(),
+            closing_cuts: None,
         })
     }
 
@@ -128,8 +139,10 @@ impl Resources {
         &self,
         mut check: impl FnMut(&PoolUse<'_>) -> Result<(), BootFault>,
     ) -> Result<(), BootFault> {
-        for pool in self.pools.closing.values() {
-            check(&self.pool_use(pool)?)?;
+        for closing in self.pools.closing.values() {
+            let mut use_ = self.pool_use(&closing.pool)?;
+            use_.closing_cuts = Some(closing.cuts);
+            check(&use_)?;
         }
         Ok(())
     }
@@ -150,11 +163,13 @@ pub(super) fn begin(guest: &mut GuestDevice, call: &mut Call<'_>) -> Result<bool
     let issues: Vec<PoolIssue> = guest
         .commands
         .pool_retirement(&guest.resources.pool_use(&pool)?)?;
-    guest
-        .resources
-        .pools
-        .closing
-        .insert(pool.serial, pool.clone());
+    guest.resources.pools.closing.insert(
+        pool.serial,
+        Closing {
+            pool: pool.clone(),
+            cuts: issues.len(),
+        },
+    );
     if issues.is_empty() {
         return Ok(false);
     }

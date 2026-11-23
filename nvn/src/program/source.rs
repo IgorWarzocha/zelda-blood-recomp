@@ -162,7 +162,7 @@ impl Source {
                 }
                 if let Some(material) = point.materials.iter().position(|m| query.material(m)) {
                     return Some(ResourceMatch::at(
-                        "current_material",
+                        point.materials[material].resource_role(query),
                         Some(point.index),
                         Some(material),
                         &self.ops,

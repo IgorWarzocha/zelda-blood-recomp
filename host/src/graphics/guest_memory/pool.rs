@@ -119,7 +119,7 @@ impl Pool {
 #[derive(Default)]
 pub(super) struct Pools {
     entries: objects::Entries,
-    pub(super) closing: BTreeMap<u64, Arc<Pool>>,
+    pub(super) closing: BTreeMap<u64, super::retirement::Closing>,
     buffers: buffers::Shared,
     index: Arc<Index>,
     next_va: u64,

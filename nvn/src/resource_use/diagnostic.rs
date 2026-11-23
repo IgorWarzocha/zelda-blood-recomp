@@ -79,7 +79,7 @@ pub(crate) fn ops_match(ops: &[Op], query: &impl ResourceQuery) -> Option<Resour
             }
             if let Some(material) = launch.materials().iter().position(|m| query.material(m)) {
                 return Some(ResourceMatch::at(
-                    "current_material",
+                    launch.materials()[material].resource_role(query),
                     Some(index),
                     Some(material),
                     ops,
