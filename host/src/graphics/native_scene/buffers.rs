@@ -1,19 +1,17 @@
 //! Private classifier/list lineage. Guest compaction atomics, counters and Y/Z
 //! dispatch words remain authoritative for the untouched original operation.
 use super::{BootFault, fault};
-use crate::graphics::guest_shaders::SceneSpan;
+use crate::graphics::guest_shaders::SceneCompaction;
 use nvn::{Device, Error, PhysicalSlice, Recorder};
-use shader::native as n;
-
-const LIST: u64 = 0xff00_0000_0000_0000;
-const COUNTER: u64 = 0xff00_0001_0000_0000;
+use std::sync::Arc;
 
 pub(super) struct Compaction {
-    list: PhysicalSlice,
+    directory: Arc<SceneCompaction>,
     // [record count, dispatch X, dispatch Y, dispatch Z]. Classify owns
     // the first two words; indirect consumes the last three in place.
     control: PhysicalSlice,
     capacity: u32,
+    groups: [u32; 3],
 }
 
 #[derive(Clone)]
@@ -59,52 +57,33 @@ impl Compaction {
             ));
         }
         let allocate = |bytes| device.scene_scratch(bytes).map_err(fault);
+        let list = allocate(bytes)?;
+        let control = allocate(16)?;
         Ok(Self {
-            list: allocate(bytes)?,
-            control: allocate(16)?,
+            directory: Arc::new(SceneCompaction::new(
+                device,
+                &list,
+                &control.slice(0, 8).map_err(fault)?,
+            )?),
+            control,
             capacity,
+            groups,
         })
+    }
+
+    pub(super) fn matches(&self, groups: [u32; 3]) -> bool {
+        self.groups == groups
     }
 
     pub(super) fn roots(
         &self,
         classify: bool,
         words: &mut Vec<(usize, u32)>,
-    ) -> Result<[SceneSpan; 2], BootFault> {
+    ) -> &Arc<SceneCompaction> {
         if classify {
             words.push((0x78, self.capacity));
         }
-        let counter = self.counter()?;
-        Ok([
-            (
-                &self.list,
-                LIST,
-                if classify { 0x110 } else { 0x1c0 },
-                if classify {
-                    n::ACCESS_WRITE
-                } else {
-                    n::ACCESS_READ
-                },
-            ),
-            (
-                &counter,
-                COUNTER,
-                if classify { 0x120 } else { 0x130 },
-                if classify {
-                    n::ACCESS_READ | n::ACCESS_WRITE
-                } else {
-                    n::ACCESS_READ
-                },
-            ),
-        ]
-        .map(|(range, token, offset, access)| {
-            words.extend([(offset, token as u32), (offset + 4, (token >> 32) as u32)]);
-            SceneSpan {
-                token,
-                range: range.clone(),
-                access,
-            }
-        }))
+        &self.directory
     }
 
     fn counter(&self) -> Result<PhysicalSlice, BootFault> {

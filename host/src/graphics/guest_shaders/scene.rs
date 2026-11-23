@@ -6,6 +6,8 @@ use nvn::{
     ShaderPacket, TextureView,
 };
 use std::collections::BTreeMap;
+mod compaction;
+pub(crate) use compaction::SceneCompaction;
 
 pub(super) const ORIGIN_SOURCE: u64 = 0x2407_c9a1_4d62_a1d6;
 
@@ -20,7 +22,8 @@ pub(super) struct Original {
     stage: Stage,
     root: n::RootState,
     driver: Option<Arc<[u8]>>,
-    memory: Vec<n::MemorySpan>,
+    driver_use: Option<usize>,
+    global_uses: std::ops::Range<usize>,
 }
 
 impl Original {
@@ -28,7 +31,8 @@ impl Original {
         stage: Stage,
         banks: &Banks,
         root: n::RootState,
-        memory: Vec<n::MemorySpan>,
+        driver_use: Option<usize>,
+        global_uses: std::ops::Range<usize>,
     ) -> Box<Self> {
         let driver = match &banks.banks[0] {
             Bank::Bytes(bytes) => Some(bytes.dense()),
@@ -38,7 +42,8 @@ impl Original {
             stage,
             root,
             driver,
-            memory,
+            driver_use,
+            global_uses,
         })
     }
 
@@ -96,16 +101,10 @@ pub(crate) struct ScenePatch<'a> {
     pub stage: Stage,
     /// Checked byte offsets in the original driver C0.
     pub words: &'a [(usize, u32)],
-    pub spans: &'a [SceneSpan],
+    pub compaction: Option<&'a SceneCompaction>,
     pub images: &'a [SceneImage],
     pub groups: Option<[u32; 3]>,
     pub canonical_output: bool,
-}
-
-pub(crate) struct SceneSpan {
-    pub token: u64,
-    pub range: PhysicalSlice,
-    pub access: u32,
 }
 
 pub(crate) struct SceneImage {
@@ -141,26 +140,60 @@ impl StagePacket {
             .filter(|scene| scene.stage == request.stage)
             .ok_or_else(|| fault("native scene fork source identity"))?;
         let mut root = original.root.clone();
-        let driver = overlay(original, &request)?;
-        let mut uses: Vec<_> = self
+        let mut driver = overlay(original, &request)?;
+        // The checked originals have these complete global call sites:
+        // Classify: two atomics (C0+120) and four STGs (C0+110);
+        // Resolve: two loads (C0+130/+1c0). Both roots are replaced.
+        // Pack has no global sites; Neural still reads its weight table.
+        let replaces_globals = matches!(
+            request.stage,
+            Stage::TileClassify | Stage::TileResolve | Stage::Pack
+        );
+        let (_original_root, inputs) = self
             .uses
-            .iter()
-            // C0 and the hint/span data can share the replaced root's lease.
-            .map(|use_| PhysicalUse {
-                range: use_.range.clone(),
-                write: false,
-                read_role: use_.read_role,
-            })
-            .collect();
+            .split_last()
+            .ok_or_else(|| fault("native scene source root has no physical lease"))?;
+        let skipped = if replaces_globals {
+            original.global_uses.clone()
+        } else {
+            inputs.len()..inputs.len()
+        };
+        let before = &inputs[..skipped.start];
+        let after = &inputs[skipped.end..];
+        let mut uses = Vec::with_capacity(before.len() + after.len() + 5);
+        let inputs = before.iter().enumerate().chain((skipped.end..).zip(after));
+        for (index, use_) in inputs {
+            if driver.is_some() && original.driver_use == Some(index) {
+                continue;
+            }
+            if use_.write {
+                return Err(fault(
+                    "native scene fork retains an unqualified original writer",
+                ));
+            }
+            uses.push(use_.clone());
+        }
         let materials = replace_images(self, &request)?;
-        rewrite_memory(
-            device,
-            original,
-            &request,
-            driver.as_deref(),
-            &mut root,
-            &mut uses,
-        )?;
+        match (request.stage, request.compaction) {
+            (Stage::TileClassify | Stage::TileResolve, Some(compaction)) => {
+                compaction.bind(
+                    request.stage,
+                    driver
+                        .as_deref_mut()
+                        .ok_or_else(|| fault("FSR compaction has no private C0"))?,
+                    &mut root,
+                    &mut uses,
+                )?;
+            }
+            (Stage::Pack, None) => {
+                root.memory_address = 0;
+                root.memory_count = 0;
+                root.hint_address = 0;
+                root.hint_count = 0;
+            }
+            (Stage::Composite | Stage::Neural, None) => {}
+            _ => return Err(fault("private compaction stage contract changed")),
+        }
         if self.indirect_driver.is_some()
             || (request.groups.is_none()
                 && request.stage != Stage::Composite
@@ -230,115 +263,6 @@ fn overlay(original: &Original, request: &ScenePatch<'_>) -> Result<Option<Vec<u
         driver[4..16].copy_from_slice(&roots::words(groups));
     }
     Ok(Some(driver))
-}
-
-fn expected_tokens(stage: Stage) -> &'static [(usize, u32)] {
-    match stage {
-        Stage::TileClassify => &[
-            (0x110, n::ACCESS_WRITE),
-            (0x120, n::ACCESS_READ | n::ACCESS_WRITE),
-        ],
-        Stage::TileResolve => &[(0x1c0, n::ACCESS_READ), (0x130, n::ACCESS_READ)],
-        _ => &[],
-    }
-}
-
-fn rewrite_memory(
-    device: &Device,
-    original: &Original,
-    request: &ScenePatch<'_>,
-    driver: Option<&[u8]>,
-    root: &mut n::RootState,
-    uses: &mut Vec<PhysicalUse>,
-) -> Result<(), BootFault> {
-    let expected = expected_tokens(request.stage);
-    if expected.len() != request.spans.len() {
-        return Err(fault("native scene private compaction span count"));
-    }
-    // The composite and neural sources may not gain a new global writer.
-    if request.spans.is_empty()
-        && original
-            .memory
-            .iter()
-            .all(|span| span.access & n::ACCESS_WRITE == 0)
-    {
-        return Ok(());
-    }
-    root.hint_address = 0;
-    root.hint_count = 0;
-    let mut private = Vec::new();
-    for &(offset, access) in expected {
-        let bytes = driver
-            .and_then(|bytes| bytes.get(offset..offset + 8))
-            .ok_or_else(|| fault("native scene compaction token missing in new C0"))?;
-        let token = u64::from_le_bytes(bytes.try_into().unwrap());
-        let allocation = request
-            .spans
-            .iter()
-            .find(|span| span.token == token && span.access == access)
-            .ok_or_else(|| fault("native scene compaction token/access mismatch"))?;
-        let size = allocation.range.size();
-        let physical = allocation.range.address();
-        if token < 0xff00_0000_0000_0000
-            || token % 4 != 0
-            || physical % 4 != 0
-            || size == 0
-            || size > u64::from(u32::MAX)
-            || token.checked_add(size).is_none()
-            || !allocation.range.is_private_data()
-            || original
-                .memory
-                .iter()
-                .chain(&private)
-                .any(|span: &n::MemorySpan| overlap(token, size, span.guest, span.bytes))
-            || uses
-                .iter()
-                .any(|use_| overlap(physical, size, use_.range.address(), use_.range.size()))
-        {
-            return Err(fault(
-                "native scene compaction span is not disjoint private GPU data",
-            ));
-        }
-        private.push(n::MemorySpan {
-            guest: token,
-            physical,
-            bytes: size,
-            access,
-        });
-        uses.push(PhysicalUse {
-            range: allocation.range.clone(),
-            write: access & n::ACCESS_WRITE != 0,
-            read_role: nvn::PhysicalReadRole::Private,
-        });
-    }
-    let mut spans: Vec<_> = original
-        .memory
-        .iter()
-        .filter_map(|span| {
-            (span.access & n::ACCESS_READ != 0).then_some(n::MemorySpan {
-                access: n::ACCESS_READ,
-                ..*span
-            })
-        })
-        .collect();
-    spans.extend(private);
-    spans.sort_unstable_by_key(|span| span.guest);
-    root.memory_count = u32::try_from(spans.len()).map_err(fault)?;
-    root.memory_address = 0;
-    if !spans.is_empty() {
-        let slice = device.constant(&roots::span_bytes(&spans)).map_err(fault)?;
-        root.memory_address = slice.address();
-        uses.push(PhysicalUse {
-            range: slice,
-            write: false,
-            read_role: nvn::PhysicalReadRole::Private,
-        });
-    }
-    Ok(())
-}
-
-fn overlap(a: u64, a_size: u64, b: u64, b_size: u64) -> bool {
-    a < b.saturating_add(b_size) && b < a.saturating_add(a_size)
 }
 
 fn replace_images(

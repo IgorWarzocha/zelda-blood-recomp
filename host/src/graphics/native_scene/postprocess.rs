@@ -6,7 +6,7 @@ use super::{
     buffers::{Compaction, Dispatch, Prelude},
     fault,
 };
-use crate::graphics::guest_shaders::{SceneImage, ScenePatch, StagePacket};
+use crate::graphics::guest_shaders::{SceneCompaction, SceneImage, ScenePatch, StagePacket};
 use nvn::{
     DescriptorValue, Device, Pipeline, Recording, Surface, TextureInfo, TextureRegion, TextureView,
     TextureViewInfo, abi as vk,
@@ -52,7 +52,7 @@ struct Private {
 pub(crate) struct Compute {
     stage: Stage,
     words: Vec<(usize, u32)>,
-    spans: Vec<crate::graphics::guest_shaders::SceneSpan>,
+    compaction: Option<Arc<SceneCompaction>>,
     replacements: Vec<SceneImage>,
     dispatch: Dispatch,
     prelude: Prelude,
@@ -243,28 +243,33 @@ impl Lineage {
             self.images.insert(writer_key, private);
             None
         };
-        let mut spans = Vec::new();
-        if stage == TileClassify && self.compact.is_none() {
+        if stage == TileClassify
+            && self
+                .compact
+                .as_ref()
+                .is_none_or(|compaction| !compaction.matches(groups))
+        {
             self.compact = Some(Compaction::new(device, groups)?);
         }
-        let (prelude, dispatch) = if matches!(stage, TileClassify | TileResolve) {
+        let (compaction, prelude, dispatch) = if matches!(stage, TileClassify | TileResolve) {
             let compact = self
                 .compact
                 .as_ref()
                 .ok_or_else(|| fault("FSR private tile list is absent"))?;
-            spans.extend(compact.roots(stage == TileClassify, &mut words)?);
-            if let Some(args) = indirect {
+            let directory = compact.roots(stage == TileClassify, &mut words).clone();
+            let (prelude, dispatch) = if let Some(args) = indirect {
                 compact.indirect(args)?
             } else {
                 (compact.reset()?, Dispatch::Direct(groups))
-            }
+            };
+            (Some(directory), prelude, dispatch)
         } else {
-            (Prelude::None, Dispatch::Direct(groups))
+            (None, Prelude::None, Dispatch::Direct(groups))
         };
         Ok(Compute {
             stage,
             words,
-            spans,
+            compaction,
             replacements,
             dispatch,
             prelude,
@@ -291,12 +296,14 @@ impl Compute {
                 Vec::new(),
             );
         }
-        if self.stage == Stage::TileClassify {
+        if self.stage == Stage::TileClassify
+            && let Some(compaction) = &self.compaction
+        {
             for (name, span) in ["companion_tile_list", "companion_tile_counter"]
                 .into_iter()
-                .zip(&self.spans)
+                .zip(compaction.operands())
             {
-                trace.watch_private(name, &span.range);
+                trace.watch_private(name, span);
             }
         }
         if let Dispatch::Indirect(args) = &self.dispatch {
@@ -322,7 +329,7 @@ impl Compute {
             ScenePatch {
                 stage: self.stage,
                 words: &self.words,
-                spans: &self.spans,
+                compaction: self.compaction.as_deref(),
                 images: &self.replacements,
                 groups,
                 canonical_output: self.canvas.is_some(),

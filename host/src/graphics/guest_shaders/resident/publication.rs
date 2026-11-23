@@ -179,6 +179,7 @@ impl Publication {
         let mut uses = Vec::new();
         let mut holes = Vec::new();
         let mut constants = [n::ConstantBank::default(); n::CBUF_COUNT];
+        let mut scene_driver_use = None;
         let mut indirect_driver = None;
         let mut fade_operand = None;
         let mut active = input
@@ -197,6 +198,9 @@ impl Publication {
             )?;
             constants[slot] = bank.constant;
             if let Some(usage) = bank.usage {
+                if slot == 0 && facts.scene.is_some() {
+                    scene_driver_use = Some(uses.len());
+                }
                 if fade_fragment
                     && slot == 7
                     && let Bank::Guest(range) = input.operands.banks.banks[slot]
@@ -221,11 +225,13 @@ impl Publication {
             device,
             input.artifact.stage != n::Stage::Compute,
         )?;
+        let window_start = uses.len();
         uses.extend_from_slice(&windows.uses);
         holes.extend_from_slice(&windows.holes);
         let (hint_address, hint_count, hint_use) =
             self.hints.bind(&windows, &input.operands.hints, device)?;
         uses.extend(hint_use);
+        let scene_windows = window_start..uses.len();
         let (image, lookup_uses, null_checks) = self.lookup.bind(input, cache, device)?;
         uses.extend_from_slice(lookup_uses);
         let null_checks = null_checks.clone();
@@ -284,7 +290,8 @@ impl Publication {
                 stage,
                 &input.operands.banks,
                 state,
-                windows.spans.get().unwrap().to_vec(),
+                scene_driver_use,
+                scene_windows,
             )
         });
         let materials = scene
