@@ -6,12 +6,13 @@ mod marker;
 mod origin;
 mod pixels;
 mod postprocess;
+mod quality;
 
 use super::{BootFault, fault};
 use nvn::{
     Device, Draw, Pipeline, Recording, ShaderPacket, Submission, Surface, TextureView,
     scene::{
-        FRAME_SLOTS, ImageSamples, Scene, SceneAdmission, SceneFrame, SceneOrigin,
+        FRAME_SLOTS, FsrCapture, ImageSamples, Scene, SceneAdmission, SceneFrame, SceneOrigin,
         ScenePixelSamples, SceneSettings,
     },
 };
@@ -30,6 +31,7 @@ pub(crate) struct State {
     accepted: u64,
     branch: Option<Branch>,
     pixel_capture: bool,
+    quality_capture: Option<std::path::PathBuf>,
     pixels: Option<pixels::Capture>,
     lineages: [postprocess::Lineage; FRAME_SLOTS],
     composites: [composite::Cache; FRAME_SLOTS],
@@ -72,10 +74,15 @@ impl Composite {
         recording: &mut Recording,
         pipeline: &Pipeline,
         sample_hdr: Option<&ImageSamples>,
+        capture: Option<&FsrCapture>,
     ) -> Result<(), BootFault> {
         device
             .record(recording, |recorder| {
-                recorder.reconstruct_scene(&self.frame)?;
+                if let Some(capture) = capture {
+                    capture.reconstruct(recorder)?;
+                } else {
+                    recorder.reconstruct_scene(&self.frame)?;
+                }
                 // The qualified resolve has already made the exact original
                 // HDR representation current. Nothing here writes that HDR.
                 if let Some(sample) = sample_hdr {
@@ -93,12 +100,16 @@ impl State {
         settings: &SceneSettings,
         input: [u32; 2],
     ) -> Result<Self, BootFault> {
+        let quality_capture =
+            quality::configure(input, [settings.output_width, settings.output_height]);
         Ok(Self {
-            native: Scene::new(device, settings, input).map_err(fault)?,
+            native: Scene::new(device, settings, input, quality_capture.is_some())
+                .map_err(fault)?,
             epoch: 0,
             accepted: 0,
             branch: None,
             pixel_capture: std::env::var_os("ZELDA_NVN_SCENE_PIXELS").is_some_and(|v| v == "1"),
+            quality_capture,
             pixels: None,
             lineages: std::array::from_fn(|_| Default::default()),
             composites: std::array::from_fn(|_| Default::default()),
@@ -177,17 +188,40 @@ impl State {
         Ok(())
     }
 
-    fn sample_hdr(&mut self, device: &Device, composite: &Composite) -> Option<ImageSamples> {
+    fn sample_hdr(
+        &mut self,
+        device: &Device,
+        composite: &Composite,
+    ) -> (Option<ImageSamples>, Option<FsrCapture>) {
         let hdr = composite.frame.original_hdr();
-        let mut pixels = pixels::Capture::begin(
+        let quality = quality::take_armed(&mut self.quality_capture);
+        let Some(mut pixels) = pixels::Capture::begin(
             self.pixel_capture,
             self.epoch,
             self.accepted.saturating_add(1),
             hdr,
-        )?;
+            quality,
+        ) else {
+            return (None, None);
+        };
+        let capture = if pixels.join.quality.is_some() && pixels.join.hdr_writer.is_some() {
+            match FsrCapture::new(device, &composite.frame) {
+                Ok(capture) => {
+                    pixels.samples.fsr(&capture);
+                    eprintln!("FSR capture selected scene epoch={}", self.epoch);
+                    Some(capture)
+                }
+                Err(error) => {
+                    eprintln!("FSR capture epoch={} unavailable: {error}", self.epoch);
+                    None
+                }
+            }
+        } else {
+            None
+        };
         let sample = pixels.hdr(device, hdr);
         self.pixels = Some(pixels);
-        sample
+        (sample, capture)
     }
 
     fn sample_canvas(
@@ -288,7 +322,9 @@ impl State {
                 pixels.join.hdr_writer = None;
             }
             pixels.join.canvas_writer = Some(producer);
-            device.begin_scene_window_trace(self.epoch, canvas, producer);
+            if pixels.join.grid {
+                device.begin_scene_window_trace(self.epoch, canvas, producer);
+            }
             eprintln!(
                 "nvn.scene_pixels canvas_accepted epoch={} scene={} hdr_id={:#x} hdr_writer={:?} canvas_id={:#x} canvas_writer={producer}; guest present pending",
                 pixels.join.epoch,

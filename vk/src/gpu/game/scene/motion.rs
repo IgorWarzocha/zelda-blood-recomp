@@ -69,6 +69,7 @@ impl Motion {
         height: u32,
         uniform_alignment: u64,
         capture: Option<super::super::graphics::DeviceComputeCapture<'_>>,
+        motion_readback: bool,
     ) -> Result<Self, Error> {
         if width == 0 || height == 0 || width > 16384 || height > 16384 || uniform_alignment > 65536
         {
@@ -127,11 +128,17 @@ impl Motion {
             color_aspect,
         )?;
         let depth = DepthCaptures::new(&device, &memory, width, height)?;
+        let motion_usage = store
+            | if motion_readback {
+                vk::ImageUsageFlags::TRANSFER_SRC
+            } else {
+                vk::ImageUsageFlags::empty()
+            };
         let motion = make(
             width,
             height,
             vk::Format::R16G16_SFLOAT,
-            store,
+            motion_usage,
             color_aspect,
         )?;
         let mut pyramid = Vec::with_capacity(2);

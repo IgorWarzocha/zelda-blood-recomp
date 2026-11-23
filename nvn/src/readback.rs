@@ -1,4 +1,5 @@
 mod arena;
+pub(crate) mod color;
 mod fade;
 mod pixels;
 pub(crate) use arena::Arena;
@@ -126,13 +127,20 @@ impl Release {
     }
 }
 
-struct DiagnosticReadback {
+pub(crate) struct DiagnosticReadback {
     stage: Arc<Buffer>,
     data: std::ptr::NonNull<u8>,
 }
 
 impl DiagnosticReadback {
-    fn bytes(&self) -> &[u8] {
+    pub(crate) fn map(stage: &Arc<Buffer>) -> Result<Self, Error> {
+        Ok(Self {
+            data: stage.map_readback()?,
+            stage: stage.clone(),
+        })
+    }
+
+    pub(crate) fn bytes(&self) -> &[u8] {
         // The exact readback completed, including its host-read barrier, and
         // the mapping and allocation both outlive the returned slice.
         unsafe { std::slice::from_raw_parts(self.data.as_ptr(), self.stage.size as usize) }

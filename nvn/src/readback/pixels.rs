@@ -145,20 +145,27 @@ impl PixelRead {
 
 impl Recorder<'_> {
     pub fn record_image_samples(&mut self, samples: &ImageSamples) -> Result<(), Error> {
-        let copy = &samples.0;
-        if !Arc::ptr_eq(self.ctx, &copy.image.0.ctx) {
-            return Err(Error::WrongDevice);
-        }
-        self.ops.push(Op::Regions(TransferRegions {
-            image: copy.image.clone(),
-            buffer: copy.buffer.clone(),
-            regions: copy.regions.clone(),
-            read: true,
-        }));
-        self.ops
-            .push(Op::HostRead(Release::Diagnostic(copy.buffer.clone())));
-        Ok(())
+        record_copy(self, &samples.0)
     }
+}
+
+pub(super) fn record_copy(
+    recorder: &mut Recorder<'_>,
+    copy: &TransferRegions,
+) -> Result<(), Error> {
+    if !Arc::ptr_eq(recorder.ctx, &copy.image.0.ctx) {
+        return Err(Error::WrongDevice);
+    }
+    recorder.ops.push(Op::Regions(TransferRegions {
+        image: copy.image.clone(),
+        buffer: copy.buffer.clone(),
+        regions: copy.regions.clone(),
+        read: true,
+    }));
+    recorder
+        .ops
+        .push(Op::HostRead(Release::Diagnostic(copy.buffer.clone())));
+    Ok(())
 }
 
 fn rgb(format: vk::Format, bytes: [u8; 4]) -> [f32; 3] {

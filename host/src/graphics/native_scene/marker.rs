@@ -78,8 +78,14 @@ impl Marker {
                     return Ok(Materialize::Unrelated);
                 };
                 let mut recording = device.begin_recording();
-                let hdr = scene.sample_hdr(device, &companion);
-                companion.encode(device, &mut recording, pipeline, hdr.as_ref())?;
+                let (hdr, capture) = scene.sample_hdr(device, &companion);
+                companion.encode(
+                    device,
+                    &mut recording,
+                    pipeline,
+                    hdr.as_ref(),
+                    capture.as_ref(),
+                )?;
                 let program = device.finish(recording).map_err(fault)?;
                 scene.composed(companion, |original| {
                     resources

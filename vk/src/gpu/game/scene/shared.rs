@@ -13,6 +13,7 @@ use std::sync::Arc;
 pub use fsr::{Facts as FsrFacts, features, missing};
 
 pub const CAMERA_BYTES: u64 = 21 * 16;
+pub const TEMPORAL_CAPTURE_BYTES: u64 = 24;
 pub const SLOTS: usize = 8;
 
 pub struct SceneDevice<'a> {
@@ -25,6 +26,7 @@ pub struct SceneDevice<'a> {
     pub enabled: FsrFacts,
     pub owner: Arc<dyn Send + Sync>,
     pub compute_capture: Option<super::super::graphics::DeviceComputeCapture<'a>>,
+    pub motion_readback: bool,
 }
 
 pub struct SceneGpu {
@@ -160,6 +162,7 @@ impl SceneGpu {
                 input[1],
                 alignment,
                 gpu.compute_capture,
+                gpu.motion_readback,
             )?,
             push: ash::khr::push_descriptor::Device::new(gpu.instance, gpu.device),
             fsr,
@@ -209,6 +212,68 @@ impl SceneGpu {
         }
     }
 
+    /// Capture the actual GPU jitter/reset and previous-effective minus
+    /// current jitter consumed by the motion path. Both are from camera.comp.
+    ///
+    /// # Safety
+    /// This slot's ordered camera capture must precede this command. The
+    /// private destination must allow TRANSFER_DST and hold 24 bytes from
+    /// offset zero. Caller owns destination lifetime and host release.
+    pub unsafe fn copy_temporal_diagnostic(
+        &self,
+        device: &ash::Device,
+        command: vk::CommandBuffer,
+        slot: usize,
+        destination: vk::Buffer,
+    ) {
+        let regions = [
+            vk::BufferCopy::default()
+                .src_offset(self.camera.temporal)
+                .size(16),
+            vk::BufferCopy::default()
+                .src_offset(self.camera.constants + 36 * 4)
+                .dst_offset(16)
+                .size(8),
+        ];
+        // camera.record already releases its GPU writes to all commands.
+        unsafe { device.cmd_copy_buffer(command, self.camera.buffer(slot), destination, &regions) };
+    }
+
+    /// # Safety
+    /// Motion readback must be enabled. The resolve must precede this copy
+    /// on the same queue, before another scene overwrites the shared image.
+    /// Destination has TRANSFER_DST and room for the whole packed RG16F image.
+    pub unsafe fn copy_motion_diagnostic(
+        &self,
+        device: &ash::Device,
+        command: vk::CommandBuffer,
+        destination: vk::Buffer,
+    ) {
+        let motion = self.motion.motion();
+        // Motion's publication barrier already includes COPY/TRANSFER_READ.
+        // Its next invocation orders reads before writes in sync::begin.
+        let region = vk::BufferImageCopy::default()
+            .image_subresource(
+                vk::ImageSubresourceLayers::default()
+                    .aspect_mask(vk::ImageAspectFlags::COLOR)
+                    .layer_count(1),
+            )
+            .image_extent(vk::Extent3D {
+                width: motion.width,
+                height: motion.height,
+                depth: 1,
+            });
+        unsafe {
+            device.cmd_copy_image_to_buffer(
+                command,
+                motion.image,
+                vk::ImageLayout::GENERAL,
+                destination,
+                &[region],
+            );
+        }
+    }
+
     /// # Safety
     /// Enqueue each capture and resolve exactly once in order on the same
     /// graphics/compute queue. Hold slot resources until physical completion.
@@ -221,10 +286,41 @@ impl SceneGpu {
         output: (vk::Image, vk::ImageView),
         reset: bool,
     ) -> Result<(), Error> {
+        unsafe { self.resolve_observed(command, slot, color, output, reset, None) }
+    }
+
+    /// # Safety
+    /// Same contract as resolve. Optional timestamps use three fresh queries
+    /// from this queue's device, retained until physical completion.
+    pub unsafe fn resolve_observed(
+        &mut self,
+        command: vk::CommandBuffer,
+        slot: usize,
+        color: vk::Image,
+        output: (vk::Image, vk::ImageView),
+        reset: bool,
+        timing: Option<(&ash::Device, vk::QueryPool)>,
+    ) -> Result<(), Error> {
         if slot >= SLOTS {
             return Err(failure("invalid scene resolve slot"));
         }
+        let stamp = |index| {
+            if let Some((device, pool)) = timing {
+                unsafe {
+                    if index == 0 {
+                        device.cmd_reset_query_pool(command, pool, 0, 3);
+                    }
+                    device.cmd_write_timestamp2(
+                        command,
+                        vk::PipelineStageFlags2::ALL_COMMANDS,
+                        pool,
+                        index,
+                    );
+                }
+            }
+        };
         let buffer = self.camera.buffer(slot);
+        stamp(0);
         self.motion.record(
             command,
             slot,
@@ -236,6 +332,7 @@ impl SceneGpu {
             },
             reset,
         )?;
+        stamp(1);
         self.fsr
             .record(&fsr::Frame {
                 command,
@@ -263,6 +360,8 @@ impl SceneGpu {
                 auto_exposure: true,
                 ultra_performance: false,
             })
-            .map_err(failure)
+            .map_err(failure)?;
+        stamp(2);
+        Ok(())
     }
 }

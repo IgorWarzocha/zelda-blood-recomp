@@ -46,6 +46,7 @@ impl Context {
                     limits: &logical.limits,
                     enabled,
                     owner: renderer.lifetime.clone(),
+                    motion_readback: false,
                     compute_capture: super::super::graphics::DeviceComputeCapture::new(
                         logical.pipeline_capture.as_ref(),
                         None,

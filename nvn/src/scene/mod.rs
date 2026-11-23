@@ -1,8 +1,10 @@
 //! Temporal reconstruction in the graphics queue, upstream of the actual
 //! original composite. A frame lease is never a reusable guest program.
+pub(crate) mod diagnostic;
 mod fade;
 mod input;
 mod record;
+mod timing;
 
 use crate::{
     Device, Error, PhysicalSlice, Preparation, Submission, TextureInfo, TextureView,
@@ -14,16 +16,19 @@ use ash::vk;
 use native_vk::scene::{SLOTS, SceneDevice, SceneGpu};
 use std::sync::{Arc, Mutex};
 
+pub use crate::readback::color::CapturedColor;
 pub use crate::{
     program::window_trace::cuts::FadeReport,
     readback::{FadeValues, ImageSamples, OperandWords, PixelSummary, VertexInputs},
     renderer::{PresentPixelReport, ScenePixelSamples},
 };
+pub use diagnostic::{CapturedFsr, CapturedTemporal, FsrCapture};
 pub use fade::{DrawDiagnostics, FADE_FRAGMENT, FADE_VERTEX, FINAL_BLIT, FadeFetch, FadeOperand};
 pub use input::{SceneHdr, SceneOrigin, whole_2d_extent};
 pub use native_vk::SceneSettings;
 pub use native_vk::scene::CAMERA_BYTES;
 pub(crate) use record::SceneOp;
+pub use timing::FsrTiming;
 
 pub const FRAME_SLOTS: usize = SLOTS;
 
@@ -56,6 +61,7 @@ struct Shared {
     context: Arc<Context>,
     fault_bank: Arc<Buffer>,
     input: [u32; 2],
+    capture_color: bool,
     history: Mutex<History>,
 }
 
@@ -113,6 +119,7 @@ impl Scene {
         device: &mut Device,
         settings: &SceneSettings,
         input: [u32; 2],
+        capture_color: bool,
     ) -> Result<Self, Error> {
         if input[0] >= settings.output_width || input[1] >= settings.output_height {
             return Err(Error::Invalid(
@@ -137,6 +144,7 @@ impl Scene {
                     limits: &context.caps.limits,
                     enabled,
                     owner: context.clone(),
+                    motion_readback: capture_color,
                     compute_capture: context.renderer.compute_capture(None, "vk.scene"),
                 },
                 settings,
@@ -148,7 +156,7 @@ impl Scene {
         let slots = (0..SLOTS)
             .map(|_| {
                 Ok(Slot {
-                    output: Output::new(device, extent)?,
+                    output: Output::new(device, extent, capture_color)?,
                     last_user: None,
                 })
             })
@@ -158,6 +166,7 @@ impl Scene {
                 context,
                 fault_bank: device.preparation.0.fault.buffer.clone(),
                 input,
+                capture_color,
                 history: Mutex::new(History {
                     gpu,
                     slots: slots
@@ -289,7 +298,7 @@ impl SceneFrame {
 }
 
 impl Output {
-    fn new(device: &mut Device, extent: [u32; 3]) -> Result<Self, Error> {
+    fn new(device: &mut Device, extent: [u32; 3], capture_color: bool) -> Result<Self, Error> {
         let format = vk::Format::R16G16B16A16_SFLOAT;
         let sampled = vk::ImageUsageFlags::SAMPLED;
         let storage = vk::ImageUsageFlags::STORAGE;
@@ -300,7 +309,13 @@ impl Output {
             levels: 1,
             layers: 1,
             samples: 1,
-            usage: sampled | storage,
+            usage: sampled
+                | storage
+                | if capture_color {
+                    vk::ImageUsageFlags::TRANSFER_SRC
+                } else {
+                    vk::ImageUsageFlags::empty()
+                },
             flags: vk::ImageCreateFlags::empty(),
         })?;
         let view = |usage, alpha| TextureViewInfo {

@@ -22,11 +22,20 @@ pub(in crate::graphics) struct Join {
     pub hdr_writer: Option<u64>,
     pub canvas_id: Option<u64>,
     pub canvas_writer: Option<u64>,
+    pub(super) quality: Option<std::path::PathBuf>,
+    pub(super) grid: bool,
 }
 
 impl Capture {
-    pub(super) fn begin(enabled: bool, epoch: u64, scene: u64, hdr: &Surface) -> Option<Self> {
-        (enabled && (START_SCENE..START_SCENE + MAX_SCENES).contains(&scene)).then(|| Self {
+    pub(super) fn begin(
+        enabled: bool,
+        epoch: u64,
+        scene: u64,
+        hdr: &Surface,
+        quality: Option<std::path::PathBuf>,
+    ) -> Option<Self> {
+        let grid = enabled && (START_SCENE..START_SCENE + MAX_SCENES).contains(&scene);
+        (grid || quality.is_some()).then(|| Self {
             join: Join {
                 epoch,
                 scene,
@@ -35,12 +44,17 @@ impl Capture {
                 hdr_writer: hdr.last_write_value(),
                 canvas_id: None,
                 canvas_writer: None,
+                quality,
+                grid,
             },
-            samples: ScenePixelSamples::default(),
+            samples: ScenePixelSamples::with_grid(grid),
         })
     }
 
     pub(super) fn hdr(&mut self, device: &Device, hdr: &Surface) -> Option<ImageSamples> {
+        if !self.join.grid {
+            return None;
+        }
         if self.join.hdr_writer.is_none() {
             eprintln!(
                 "nvn.scene_pixels epoch={} hdr=unknown(no_writer)",
@@ -60,7 +74,9 @@ impl Capture {
         canvas: &Surface,
     ) -> Result<(), BootFault> {
         self.join.canvas_id = Some(canvas.identity());
-        if let Some(sample) = prepare(device, canvas, self.join.epoch, "canvas") {
+        if self.join.grid
+            && let Some(sample) = prepare(device, canvas, self.join.epoch, "canvas")
+        {
             device
                 .record(recording, |recorder| recorder.record_image_samples(&sample))
                 .map_err(super::fault)?;
@@ -78,8 +94,21 @@ impl Join {
         writer: Option<u64>,
         wsi: &str,
         frame: Option<u64>,
-        report: Option<PresentPixelReport>,
+        mut report: Option<PresentPixelReport>,
     ) {
+        if self.quality.is_some() {
+            super::quality::publish(
+                self,
+                source,
+                writer,
+                wsi,
+                frame,
+                report.as_mut().and_then(|r| r.fsr.take()),
+            );
+        }
+        if !self.grid {
+            return;
+        }
         let fade = report.as_ref().and_then(|r| r.fade.as_ref());
         eprintln!(
             "nvn.scene_fade epoch={} scene={} guest_frame={frame:?} wsi={wsi} cut={fade:?}",
@@ -91,7 +120,7 @@ impl Join {
             None => "unknown".into(),
         };
         let (hdr, canvas, window_source) = match report {
-            Some(r) => (fmt(r.hdr), fmt(r.canvas), fmt(Some(r.window_source))),
+            Some(r) => (fmt(r.hdr), fmt(r.canvas), fmt(r.window_source)),
             None => (fmt(None), fmt(None), fmt(None)),
         };
         eprintln!(
