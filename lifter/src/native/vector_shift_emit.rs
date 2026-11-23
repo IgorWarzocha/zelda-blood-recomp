@@ -16,27 +16,69 @@ impl Emitter<'_, '_> {
         }
         let ty = self.b.func.dfg.value_type(x);
         let width = ty.lane_bits() as u8;
-        let quotient = if unsigned {
-            if amount >= width {
-                self.integer_constant(ty, 0)
+        if round && amount >= width {
+            return if unsigned && amount == width {
+                self.b.ins().ushr_imm_u(x, i64::from(width - 1))
             } else {
-                self.b.ins().ushr_imm_u(x, i64::from(amount))
+                self.integer_constant(ty, 0)
+            };
+        }
+        let shift = |e: &mut Self, value, n| {
+            if unsigned {
+                e.b.ins().ushr_imm_u(value, i64::from(n))
+            } else {
+                e.b.ins().sshr_imm_u(value, i64::from(n))
             }
-        } else {
-            self.b.ins().sshr_imm_u(x, i64::from(amount.min(width - 1)))
         };
         if !round {
-            return quotient;
+            return if unsigned && amount >= width {
+                self.integer_constant(ty, 0)
+            } else {
+                shift(self, x, amount.min(width - 1))
+            };
         }
-        if amount > width {
-            return self.integer_constant(ty, 0);
-        }
-        // Split (x + 2^(k-1)) >> k into its quotient and rounding
-        // bit. Adding the bias in the original lane could overflow.
-        let bit = self.b.ins().ushr_imm_u(x, i64::from(amount - 1));
         let one = self.integer_constant(ty, 1);
+        // x86-64-v3 has no packed arithmetic byte or qword shift.
+        // Use a single synthesized signed shift for those shapes.
+        if amount > 1 && (unsigned || !matches!(ty, I8X16 | I64X2)) {
+            // After the first shift the quotient has a spare high bit,
+            // so the rounding increment cannot overflow its original lane.
+            let early = shift(self, x, amount - 1);
+            let rounded = self.b.ins().iadd(early, one);
+            return shift(self, rounded, 1);
+        }
+        if unsigned && matches!(ty, I8X16 | I16X8) {
+            let zero = self.integer_constant(ty, 0);
+            return self.b.ins().avg_round(x, zero);
+        }
+        // At one bit the input has no headroom. Splitting out the
+        // round bit also avoids synthesizing a second arithmetic shift.
+        let quotient = shift(self, x, amount);
+        let bit = if amount == 1 {
+            x
+        } else {
+            self.b.ins().ushr_imm_u(x, i64::from(amount - 1))
+        };
         let bit = self.b.ins().band(bit, one);
         self.b.ins().iadd(quotient, bit)
+    }
+
+    pub(super) fn narrow_shift(&mut self, x: Value, amount: u8, round: bool) -> Value {
+        if amount == 0 {
+            return x;
+        }
+        let ty = self.b.func.dfg.value_type(x);
+        // SHRN/RSHRN discard the top half and shift by at most that
+        // half's width. A carry out of the source lane would land outside
+        // the kept half even after shifting, so the bias may wrap.
+        debug_assert!(u16::from(amount) <= ty.lane_bits() as u16 / 2);
+        let biased = if round {
+            let bias = self.integer_constant(ty, 1i64 << (amount - 1));
+            self.b.ins().iadd(x, bias)
+        } else {
+            x
+        };
+        self.b.ins().ushr_imm_u(biased, i64::from(amount))
     }
 
     pub(super) fn shift_insert(&mut self, x: Value, old: Value, amount: u8, left: bool) -> Value {

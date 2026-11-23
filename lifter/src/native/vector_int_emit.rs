@@ -103,7 +103,7 @@ impl Emitter<'_, '_> {
                 let x = self.extend_lanes(a, ty, unsigned);
                 self.b.ins().ishl_imm_u(x, i64::from(amount))
             }
-            Op::NarrowRight { amount, round } => self.shift_right(a, amount, true, round),
+            Op::NarrowRight { amount, round } => self.narrow_shift(a, amount, round),
             Op::NarrowHigh { sub, round } => {
                 let b = b.unwrap();
                 let x = if sub {
@@ -142,6 +142,10 @@ impl Emitter<'_, '_> {
             Op::AbsDiff { unsigned, .. } => self.absdiff(a, b.unwrap(), unsigned, acc),
             Op::HalfAdd { unsigned, round } => {
                 let b = b.unwrap();
+                if unsigned && round && matches!(ty, I8X16 | I16X8) {
+                    let average = self.b.ins().avg_round(a, b);
+                    return self.pack_integer(average, plan.size, plan.count);
+                }
                 let differing = self.b.ins().bxor(a, b);
                 let common = self.b.ins().band(a, b);
                 let half = self.shift_right(differing, 1, unsigned, round);
