@@ -48,7 +48,7 @@ impl Shape {
         };
         let tokens = self.vertex_bindings.len() + 2 + usize::from(self.kind == DrawKind::Indexed);
         device.caps.graphics_descriptor_heap
-            && self.push_bytes >= 64
+            && self.push_bytes >= 8
             && self.push_bytes % 4 == 0
             && caps.stages.contains(self.stages)
             && !self.stages.contains(vk::ShaderStageFlags::COMPUTE)

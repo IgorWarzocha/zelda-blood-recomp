@@ -48,9 +48,20 @@ impl Launch {
                 return Err("primitive_restart");
             }
             let roots = self.generated_roots().ok_or("resident_heap")?;
+            let stages = self.pipeline.0.stages;
+            let push_bytes = if roots.is_empty() {
+                // The native graphics root ABI uses the eight Vulkan stage
+                // bit positions as u64 slots. With no heap-table operands
+                // above byte 64, absent trailing stages need no token data.
+                // RADV's DGC upload is sized from the installed shader's
+                // reached push loads, not the whole logical packet.
+                8 * (u32::BITS - stages.as_raw().leading_zeros())
+            } else {
+                (64 + roots.len()).try_into().map_err(|_| "push_bounds")?
+            };
             Ok(Shape {
-                stages: self.pipeline.0.stages,
-                push_bytes: (64 + roots.len()).try_into().map_err(|_| "push_bounds")?,
+                stages,
+                push_bytes,
                 vertex_bindings: draw.vertices.iter().map(|(binding, _)| *binding).collect(),
                 kind,
             })
@@ -94,7 +105,12 @@ impl Launch {
         let roots = self
             .generated_roots()
             .ok_or(Error::Invalid("generated launch has no heap qualification"))?;
-        for root in self.packet.roots {
+        let push_bytes = self
+            .generated_shape()
+            .ok_or(Error::Invalid("generated launch shape is not admitted"))?
+            .push_bytes as usize;
+        let stage_words = (push_bytes - roots.len()) / 8;
+        for root in &self.packet.roots[..stage_words] {
             out.extend_from_slice(&root.to_ne_bytes());
         }
         out.extend_from_slice(roots);
