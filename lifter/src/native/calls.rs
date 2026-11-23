@@ -50,6 +50,32 @@ impl Emitter<'_, '_> {
         *dirty = dirty.difference(leaf.fields.used);
     }
 
+    /// A checked link-bound public entry needs the live admission, but not
+    /// another bridge resolver. Full Cpu publication precedes this call.
+    pub(super) fn admitted_public_call(
+        &mut self,
+        target: Value,
+        entry: FuncRef,
+        gateway: FuncRef,
+        admit: FuncRef,
+        dispatch: FuncRef,
+    ) {
+        let probe = self.b.ins().call(admit, &[target]);
+        let admitted = self.b.inst_results(probe)[0];
+        let fast = self.b.create_block();
+        let slow = self.b.create_block();
+        let join = self.b.create_block();
+        self.b.set_cold_block(slow);
+        self.b.ins().brif(admitted, fast, &[], slow, &[]);
+        self.b.switch_to_block(fast);
+        self.b.ins().call(entry, &[self.cpu]);
+        self.b.ins().jump(join, &[]);
+        self.b.switch_to_block(slow);
+        self.dispatch_call(dispatch, Some((gateway, entry)), target);
+        self.b.ins().jump(join, &[]);
+        self.b.switch_to_block(join);
+    }
+
     pub(super) fn dispatch_call(
         &mut self,
         dispatch: FuncRef,

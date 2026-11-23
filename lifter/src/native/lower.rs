@@ -136,8 +136,16 @@ impl Lowering<'_> {
                             dirty.clear();
                             if let Some(thunk) = thunks.get(target) {
                                 e.select_thunk_target(address, *thunk, leaf_admit);
+                                // The thunk may replace Cpu.pc. Resolve that live
+                                // target instead of invoking its original binding.
+                                e.dispatch_call(dispatch, binding, address);
+                            } else if let Some((gateway, entry)) = binding {
+                                e.admitted_public_call(
+                                    address, entry, gateway, leaf_admit, dispatch,
+                                );
+                            } else {
+                                e.dispatch_call(dispatch, None, address);
                             }
-                            e.dispatch_call(dispatch, binding, address);
                             e.registers.resume(e.b, e.cpu, reload);
                         }
                     }
