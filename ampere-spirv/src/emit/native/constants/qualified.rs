@@ -84,8 +84,7 @@ impl Gen {
         };
         // Keep the actual load at its original reached PC. The proof lends
         // extent, aligned base and literal offset only, never a guest value.
-        let flags = self.native_cbuf_flags(bank);
-        let word = self.native_cbuf_read(ty, pointer, address, bytes, flags);
+        let word = self.native_cbuf_read(bank, ty, pointer, address, bytes);
         Some(if bytes < 4 {
             self.module.with_id(113, self.uint_ty, &[word])
         } else {

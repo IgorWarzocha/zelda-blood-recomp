@@ -75,8 +75,7 @@ impl Gen {
             2 => (n.uint16, n.ptr16),
             _ => (self.uint_ty, n.ptr32),
         };
-        let flags = self.native_cbuf_flags(bank);
-        let word = self.native_cbuf_read(ty, pointer, at, bytes, flags);
+        let word = self.native_cbuf_read(bank, ty, pointer, at, bytes);
         let word = if bytes < 4 {
             self.module.with_id(113, self.uint_ty, &[word])
         } else {

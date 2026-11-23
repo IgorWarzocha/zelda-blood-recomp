@@ -15,19 +15,18 @@ impl Gen {
         site: u32,
         bytes: u32,
     ) -> Option<u32> {
-        if self.native.as_ref().unwrap().fault_capture.is_some()
-            || !(0..CBUF_COUNT as u32).any(|literal| self.uints.get(&literal) == Some(&bank))
-        {
-            // Dynamic/invalid bank selection and elected register capture keep
-            // their original executed path and architectural snapshot location.
+        if self.native.as_ref().unwrap().fault_capture.is_some() {
             return None;
         }
+        // Dynamic/invalid bank selection keeps its original executed path.
+        let literal = (0..CBUF_COUNT as u32).find(|value| self.uints.get(value) == Some(&bank))?;
+        let readonly = self.native.as_ref().unwrap().readonly_constant_banks & (1 << literal) != 0;
         let index = match bytes {
             1 => 0,
             2 => 1,
             4 => 2,
             _ => return None,
-        };
+        } + 3 * usize::from(readonly);
         let load = if let Some(load) = self.native.as_ref().unwrap().constant_loads[index] {
             load
         } else {
@@ -43,7 +42,6 @@ impl Gen {
                         ty,
                         self.uint_ty,
                         self.uint_ty,
-                        self.uint_ty,
                     ],
                 ),
             };
@@ -53,22 +51,12 @@ impl Gen {
         // These are the entry's immutable descriptor snapshots. The helper
         // neither reloads metadata nor caches the mutable guest constant bytes.
         let (physical, size) = self.native_cbuf_descriptor(bank);
-        let flags = self.native_cbuf_flags(bank);
         let fault = self.native_root64(ROOT_FAULT_WORD);
         let site = self.uconst(site);
         Some(self.module.with_id(
             57,
             self.uint_ty,
-            &[
-                load.function,
-                physical,
-                size,
-                byte,
-                fault,
-                bank,
-                site,
-                flags,
-            ],
+            &[load.function, physical, size, byte, fault, bank, site],
         ))
     }
 
@@ -79,7 +67,8 @@ impl Gen {
         let (loads, ty) = (n.constant_loads, n.uint64);
         for (index, load) in loads.into_iter().enumerate() {
             let Some(load) = load else { continue };
-            let bytes = 1 << index;
+            let bytes = 1 << (index % 3);
+            let readonly = index >= 3;
             self.module
                 .function_control(load.function, self.uint_ty, load.signature, 2);
             let physical = self.module.with_id(55, ty, &[]);
@@ -88,7 +77,6 @@ impl Gen {
             let fault = self.module.with_id(55, ty, &[]);
             let bank = self.module.with_id(55, self.uint_ty, &[]);
             let site = self.module.with_id(55, self.uint_ty, &[]);
-            let flags = self.module.with_id(55, self.uint_ty, &[]);
             self.module.label();
             let width = self.uconst(bytes);
             let bounds = self.native_cbuf_bounds(physical, size, byte, bytes);
@@ -106,7 +94,7 @@ impl Gen {
                 2 => (n.uint16, n.ptr16),
                 _ => (self.uint_ty, n.ptr32),
             };
-            let word = self.native_cbuf_read(scalar, pointer, at, bytes, flags);
+            let word = self.native_cbuf_memory_read(scalar, pointer, at, bytes, readonly);
             let word = if bytes < 4 {
                 self.module.with_id(113, self.uint_ty, &[word])
             } else {
