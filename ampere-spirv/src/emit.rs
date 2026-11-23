@@ -134,7 +134,9 @@ fn module_inner(
     )?;
     let forward = &prepared.flow.0;
     let dispatch = &prepared.dispatch;
-    let control_flow = if forward.is_some() && prepared.flow.1.is_empty() {
+    let admitted_forward = prepared.flow.2.is_some()
+        && specialization.is_some_and(|spec| spec.qualified_constant_domain);
+    let control_flow = if (forward.is_some() && prepared.flow.1.is_empty()) || admitted_forward {
         crate::interface::ControlFlow::Structured
     } else if dispatch.instruction_dispatch {
         crate::interface::ControlFlow::InstructionDispatch

@@ -109,6 +109,10 @@ impl SourceFlow {
         Self(structured, islands, qualified)
     }
 
+    pub(crate) fn qualified_constant_bytes(&self) -> Option<u32> {
+        self.2.as_ref().map(|qualified| qualified.bytes)
+    }
+
     pub(crate) fn block_boundaries(&self) -> impl Iterator<Item = usize> + '_ {
         self.1.iter().flat_map(|(&at, island)| [at, island.end])
     }
@@ -265,6 +269,12 @@ impl super::Gen {
         // every fragment derivative group, including helper invocations.
         // It qualifies a domain; it performs no guest load or early fault.
         let proof = self.native_constant_domain(qualified.bytes, constants);
+        if self.native.as_ref().unwrap().qualified_constant_domain {
+            self.native_constant_domain_enter(proof);
+            self.qualified_forward_flow(guest, instructions, dispatch, qualified)?;
+            self.native_constant_domain_leave();
+            return Ok(());
+        }
         let fast = self.module.id();
         let slow = self.module.id();
         let merge = self.module.id();
@@ -272,12 +282,7 @@ impl super::Gen {
         self.module.branch_cond(proof.valid, fast, slow);
         self.module.label_id(fast);
         self.native_constant_domain_enter(proof);
-        self.forward_flow(guest, instructions, dispatch, &qualified.nodes)?;
-        if qualified.falls {
-            let address = self.native_u64(instructions.len() as u64 * 16);
-            self.native_fault(address, 16, crate::interface::ACCESS_EXECUTE, u32::MAX);
-            self.module.ret();
-        }
+        self.qualified_forward_flow(guest, instructions, dispatch, qualified)?;
         self.native_constant_domain_leave();
         self.module.label_id(slow);
         // Any missing/short bank retains all original reached loads and faults.
@@ -285,6 +290,22 @@ impl super::Gen {
         self.dispatch_flow(guest, instructions, dispatch, fallback)?;
         self.module.label_id(merge);
         self.module.code(255, &[]);
+        Ok(())
+    }
+
+    fn qualified_forward_flow(
+        &mut self,
+        guest: &Guest,
+        instructions: &[Inst],
+        dispatch: &crate::blocks::Plan,
+        qualified: &QualifiedFlow,
+    ) -> Result<(), crate::error::Error> {
+        self.forward_flow(guest, instructions, dispatch, &qualified.nodes)?;
+        if qualified.falls {
+            let address = self.native_u64(instructions.len() as u64 * 16);
+            self.native_fault(address, 16, crate::interface::ACCESS_EXECUTE, u32::MAX);
+            self.module.ret();
+        }
         Ok(())
     }
 }

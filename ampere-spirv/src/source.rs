@@ -48,12 +48,10 @@ impl Prepared {
         );
         let shared_barriers = crate::blocks::barriers(&guest.words, &dispatch, calls.as_ref());
         flow.constrain_shared_barriers(&shared_barriers);
-        let analysis = Arc::new(analysis::analyze_program(
-            &guest,
-            &instructions,
-            &dispatch,
-            calls.as_ref(),
-        ));
+        let mut analysis =
+            analysis::analyze_program(&guest, &instructions, &dispatch, calls.as_ref());
+        analysis.qualified_constant_bytes = flow.qualified_constant_bytes();
+        let analysis = Arc::new(analysis);
         let mut prepared = Self {
             guest,
             instructions,

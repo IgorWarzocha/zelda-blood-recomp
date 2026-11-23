@@ -19,6 +19,12 @@ impl Gen {
             }
         }
         extents[1] = extents[1].max(source_bytes);
+        if self.native.as_ref().unwrap().qualified_constant_domain {
+            return Qualified {
+                valid: self.true_id,
+                extents,
+            };
+        }
         let zero = self.native_u64(0);
         let mask = self.native_u64(3);
         let address_ty = self.native.as_ref().unwrap().uint64;

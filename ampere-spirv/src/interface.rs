@@ -344,6 +344,8 @@ pub struct Analysis {
     pub constants: Vec<ConstantUse>,
     /// Source-owned physical requirements after native draw-input lowering.
     pub native_constants: Vec<ConstantUse>,
+    /// C1 extent required by the retained qualified source plan, when available.
+    pub qualified_constant_bytes: Option<u32>,
     pub first_instance_constant: bool,
     pub images: Vec<ImageUse>,
     /// Complete register producers; runtime still proves current queued inputs,
@@ -454,6 +456,9 @@ pub struct Specialization {
     /// Bit i selects bank i; zero retains the conservative mutable path.
     /// This does not remove reached guest bounds or fault checks.
     pub readonly_constant_banks: u32,
+    /// The host admits present, word-aligned descriptors covering native-use
+    /// extents and qualified C1 bytes for this invocation; default keeps guards.
+    pub qualified_constant_domain: bool,
     pub images: Vec<ImageBinding>,
     pub samplers: Vec<SamplerBinding>,
     pub inputs: Vec<Io>,

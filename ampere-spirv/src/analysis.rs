@@ -131,6 +131,7 @@ pub(crate) fn analyze_program(
         program: guest.info,
         constants,
         native_constants,
+        qualified_constant_bytes: None,
         first_instance_constant,
         images,
         image_handle_sources,

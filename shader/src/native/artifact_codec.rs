@@ -302,16 +302,17 @@ record!(Specialization {
     denorm_flush_32,
     runtime_sampled_images,
     vulkan_memory_model,
-    readonly_constant_banks
+    readonly_constant_banks,
+    qualified_constant_domain
 });
 
-/// Schemas 1–5 precede the admitted constant-bank mask. Read only the fields
-/// each schema actually stored; no earlier request proves read-only banks.
+/// Read each historical schema's actual fields. Earlier requests do not
+/// establish the newly admitted constant domain; schemas before 6 lack a mask.
 pub(super) fn graphics_specialization_legacy(
     input: &mut &[u8],
     schema: u8,
 ) -> ReadResult<Specialization> {
-    if !(1..=5).contains(&schema) {
+    if !(1..=6).contains(&schema) {
         return Err("legacy graphics request schema");
     }
     Ok(Specialization {
@@ -330,6 +331,7 @@ pub(super) fn graphics_specialization_legacy(
         denorm_flush_32: schema >= 3 && bool::get(input)?,
         runtime_sampled_images: schema >= 4 && bool::get(input)?,
         vulkan_memory_model: schema >= 5 && bool::get(input)?,
-        readonly_constant_banks: 0,
+        readonly_constant_banks: if schema >= 6 { u32::get(input)? } else { 0 },
+        qualified_constant_domain: false,
     })
 }
