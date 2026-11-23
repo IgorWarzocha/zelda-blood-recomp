@@ -25,3 +25,11 @@ that bytes are immutable.
 - Re-arm intersecting writable pages for each new capture under the history lock.
   A partial ioctl failure retains the original history and conservative ledger
   state, including the failure that subsequent reuse must observe.
+- Native harvesting omits only asynchronous pages observed PTE-revoked under
+  the original GPU guard's history lock. Arming holds history through revocation;
+  publication, rollback and broker finish_event hold it through PTE resume and
+  removal. AddressSpace commits post-revocation async source epochs before a
+  later observation. A broker resume/store after the guarded observation is a
+  post-observation write, as after a page-table scan; it does not justify longer
+  freshness. Preserve synchronous dirty history even on revoked pages, and keep
+  canonical epochs and ordinary fresh-observation boundaries independent.

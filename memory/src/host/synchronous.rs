@@ -168,6 +168,42 @@ impl CpuGuard {
         Ok(self.state()?.sync.spans(addr, end))
     }
 
+    /// Observe revoked asynchronous pages at this history-locked cut instead
+    /// of querying their absent guest PTEs. Arming holds history through PTE
+    /// revocation; publication, rollback and broker finish_event hold it through
+    /// PTE resume and removal. This cut cannot see a resumed page as guarded.
+    /// The caller holds AddressSpace, so arming's post-revocation source-epoch
+    /// invalidation is already committed. A broker resume/store after this cut
+    /// is a post-observation write, just as after an ordinary page-table scan;
+    /// this is not a lease that extends the caller's freshness period.
+    /// Keep synchronous spans: their pre-revocation dirty ledger survives PTE
+    /// removal and must still publish every pending write to the source epochs.
+    pub(super) fn harvest_spans(&self, addr: u64, size: u64) -> io::Result<Vec<(u64, u64, bool)>> {
+        let end = addr
+            .checked_add(size)
+            .ok_or_else(|| io::Error::other("watch range overflow"))?;
+        let state = self.state()?;
+        let spans = state.sync.spans(addr, end);
+        if !state.pages.overlaps(addr, end) {
+            return Ok(spans);
+        }
+        let mut observed = Vec::with_capacity(spans.len());
+        for (lo, hi, synchronous) in spans {
+            if synchronous {
+                observed.push((lo, hi, true));
+            } else {
+                observed.extend(
+                    state
+                        .pages
+                        .gaps(lo, hi)
+                        .into_iter()
+                        .map(|(lo, hi)| (lo, hi, false)),
+                );
+            }
+        }
+        Ok(observed)
+    }
+
     pub(super) fn arm_watch(&self, addr: u64, size: u64) -> io::Result<()> {
         let end = addr
             .checked_add(size)

@@ -245,7 +245,10 @@ impl NativeWatch {
     /// imported GPU host memory can therefore wait for GPU use on a clean scan.
     /// Re-arm only written ranges, recording every reset before proceeding.
     pub fn harvest(&self, addr: u64, len: u64, mut record: impl FnMut(Region)) -> io::Result<()> {
-        for (start, end, sync) in self.guard.watch_spans(addr, len)? {
+        // The caller holds AddressSpace through source-epoch accounting.
+        // Guarded async pages have their own history-locked observation point;
+        // later broker resumes do not extend that observation's freshness.
+        for (start, end, sync) in self.guard.harvest_spans(addr, len)? {
             if sync {
                 for (start, end) in self.guard.harvest_sync(start, end)? {
                     record(Region {
