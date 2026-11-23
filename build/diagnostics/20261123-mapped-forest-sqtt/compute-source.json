@@ -1,0 +1,36 @@
+{
+  "source": "a982c9d94c112b852c166aaae8706e6b59b3766655b56065d0de8592dd7b52a1",
+  "artifact_key": "25bb6ce4e546f1e3ac6c4dc743b45f5607a84e6007c378472445492e61ec9684",
+  "fingerprint": "259b1d81b227027c4daa8df529811b4292497c3050df65f3d307caf635bd2426",
+  "original": "12a5580c237655eb50f9ef5b8e04793ba8623f80cfed9cc2a6f65523e3974f08",
+  "source_stats": {
+    "guest_slots": 2368,
+    "order5_loads": 9,
+    "order5_stores": 0,
+    "branch_encodings": 69,
+    "workgroup_bar_encodings": 0,
+    "fence_encodings": 4,
+    "hmma_encodings": 0,
+    "potential_ldg_stg_probes": 23
+  },
+  "spirv_stats": {
+    "stage": 5,
+    "control_flow": "BlockDispatch",
+    "spirv_words": 68795,
+    "memory_model": "Vulkan",
+    "spirv_instructions": 14400,
+    "blocks": 1335,
+    "phis": 1075,
+    "switches": 1,
+    "loops": 55,
+    "control_barriers": 1,
+    "workgroup_control_barriers": 0,
+    "subgroup_control_barriers": 1,
+    "memory_barriers": 4,
+    "workgroup_memory_barriers": 4,
+    "make_pointer_visible_loads": 32,
+    "make_pointer_available_stores": 15,
+    "workgroup_pointer_visible_loads": 32,
+    "workgroup_pointer_available_stores": 15
+  }
+}
