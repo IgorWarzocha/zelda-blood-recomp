@@ -2,6 +2,7 @@
 use super::{Compiled, Product, Program};
 use crate::{Device, LaunchMaterials, commands::Op};
 use std::sync::Arc;
+mod diagnostic;
 
 pub(super) fn admit(program: &Program, device: &Device) -> Result<(), &'static str> {
     shape(program, device)?;

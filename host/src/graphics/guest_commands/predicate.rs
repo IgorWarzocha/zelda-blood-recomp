@@ -55,6 +55,34 @@ impl Condition {
                     "nvn_predicate_device",
                     format_args!("fallback={error:?} test={self:?}"),
                 );
+                if error == "draw-transfer"
+                    && platform::frame_trace::event_enabled("nvn_predicate_transfer_body")
+                {
+                    use std::sync::{
+                        LazyLock,
+                        atomic::{AtomicUsize, Ordering},
+                    };
+                    static ENABLED: LazyLock<bool> = LazyLock::new(|| {
+                        std::env::var("ZELDA_PREDICATE_TRANSFER_TRACE").as_deref() == Ok("1")
+                    });
+                    static CAPTURED: AtomicUsize = AtomicUsize::new(0);
+                    const LIMIT: usize = 256;
+                    if *ENABLED
+                        && CAPTURED
+                            .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |n| {
+                                (n < LIMIT).then_some(n + 1)
+                            })
+                            .is_ok()
+                        && let Some(operands) = words.bind(gpu.device, self.address)
+                    {
+                        let lineage = gpu.resources.predicate_lineage(self.address, prefix, tail);
+                        let detail = body.predicate_decline_diagnostic(&operands, prefix);
+                        platform::frame_trace::event(
+                            "nvn_predicate_transfer_body",
+                            format_args!("test={self:?} lineage={lineage:x?} {detail}"),
+                        );
+                    }
+                }
                 None
             }
         }

@@ -213,6 +213,7 @@ pub(super) fn event(kind: &str) -> bool {
             | "nvn_prefix_block"
             | "nvn_predicate_consumer"
             | "nvn_predicate_device"
+            | "nvn_predicate_transfer_body"
             | "nvn_issue_receipt"
             | "nvn_event"
             | "nvn_event_device_signal"

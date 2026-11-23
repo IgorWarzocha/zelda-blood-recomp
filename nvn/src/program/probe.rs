@@ -435,7 +435,7 @@ fn label(p: &Compiled) -> String {
         .join(",")
 }
 
-fn kind(op: &Op) -> &'static str {
+pub(super) fn kind(op: &Op) -> &'static str {
     match op {
         Op::SampleReport(..) | Op::SampleBoundary(_, crate::samples::Boundary::Report) => {
             "sample_report"
