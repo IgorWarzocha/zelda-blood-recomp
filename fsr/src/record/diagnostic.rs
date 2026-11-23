@@ -26,7 +26,7 @@ impl Upscaler {
         let sources = ["mlsr", "reprojected"].map(|role| {
             built
                 .image(role)
-                .map(|image| image.image)
+                .map(|image| image.raw())
                 .ok_or_else(|| Error::Record(format!("FSR diagnostic missing {role}")))
         });
         let [mlsr, reprojected] = sources;
