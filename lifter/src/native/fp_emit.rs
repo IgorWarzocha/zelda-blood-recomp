@@ -12,7 +12,7 @@ use super::{
 use crate::runtime::{FP_VALUE_OPERANDS, FP_VALUE_OUTPUT, FP_VALUE_WORDS};
 use cpu::Fop;
 use cranelift_codegen::ir::{
-    FuncRef, InstBuilder, MemFlagsData, Type, Value,
+    Endianness, FuncRef, InstBuilder, MemFlagsData, Type, Value,
     condcodes::{FloatCC, IntCC},
     types::*,
 };
@@ -157,7 +157,7 @@ impl Emitter<'_, '_> {
             let lo = self.b.ins().bitcast(i, MemFlagsData::new(), v);
             [if plan.wide { lo } else { self.z64(lo) }, self.iconst(0)]
         } else {
-            let bits = self.b.ins().bitcast(I64X2, MemFlagsData::new(), v);
+            let bits = self.little_bitcast(I64X2, v);
             [
                 self.b.ins().extractlane(bits, 0),
                 if lanes * (if plan.wide { 64 } else { 32 }) == 128 {
@@ -177,7 +177,7 @@ impl Emitter<'_, '_> {
             let (lo, hi) = if scalar {
                 (if plan.wide { arg } else { self.z64(arg) }, zero)
             } else {
-                let bits = self.b.ins().bitcast(I64X2, MemFlagsData::new(), arg);
+                let bits = self.little_bitcast(I64X2, arg);
                 (
                     self.b.ins().extractlane(bits, 0),
                     self.b.ins().extractlane(bits, 1),
@@ -269,14 +269,14 @@ impl Emitter<'_, '_> {
         });
         if sequential && (!plan.wide && lanes == 4 || plan.wide && lanes == 2 || pad == 0) {
             let value = self.vector_i64(first.reg, plan.wide || lanes == 4);
-            let value = self.b.ins().bitcast(vector, MemFlagsData::new(), value);
+            let value = self.little_bitcast(vector, value);
             if !first.negate {
                 return value;
             }
             let sign = if !plan.wide && lanes == 2 {
                 let low = self.iconst(0x8000_0000_8000_0000);
                 let mask = self.b.ins().scalar_to_vector(I64X2, low);
-                self.b.ins().bitcast(vector, MemFlagsData::new(), mask)
+                self.little_bitcast(vector, mask)
             } else {
                 self.fp_mask(vector, lane_mask)
             };
@@ -308,5 +308,14 @@ impl Emitter<'_, '_> {
         } else {
             value
         }
+    }
+
+    pub(super) fn little_bitcast(&mut self, ty: Type, value: Value) -> Value {
+        // AArch64 lane 0 is the least significant word in this Cpu ABI.
+        self.b.ins().bitcast(
+            ty,
+            MemFlagsData::new().with_endianness(Endianness::Little),
+            value,
+        )
     }
 }

@@ -165,11 +165,11 @@ impl Lowering<'_> {
                 } => {
                     let [a, b] = sources.map(|reg| {
                         let value = e.vector_i64(reg, *wide);
-                        e.b.ins().bitcast(types::I8X16, MemFlagsData::new(), value)
+                        e.little_bitcast(types::I8X16, value)
                     });
                     let flags = e.b.func.dfg.immediates.push(mask.as_slice().into());
                     let v = e.b.ins().shuffle(a, b, flags);
-                    let v = e.b.ins().bitcast(types::I64X2, MemFlagsData::new(), v);
+                    let v = e.little_bitcast(types::I64X2, v);
                     temps[0] = Some(e.b.ins().extractlane(v, 0));
                     if *wide {
                         temps[1] = Some(e.b.ins().extractlane(v, 1));

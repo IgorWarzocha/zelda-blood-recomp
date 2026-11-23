@@ -30,12 +30,12 @@ pub use leaf::{direct_call_targets, is_leaf};
 pub use patch::{Patch, Projection};
 
 use cranelift_codegen::{
-    Context,
+    CodegenError, Context,
     ir::{AbiParam, types},
     settings::{self, Configurable},
 };
 use cranelift_frontend::{FunctionBuilder, FunctionBuilderContext};
-use cranelift_module::{FuncId, Linkage, Module};
+use cranelift_module::{FuncId, Linkage, Module, ModuleError};
 use cranelift_object::{ObjectBuilder, ObjectModule};
 use indirect_thunk::IndirectThunk;
 use std::{collections::BTreeMap, sync::Arc};
@@ -294,7 +294,12 @@ impl NativeCompiler {
         }
         self.module
             .define_function(core, &mut self.ctx)
-            .map_err(|e| e.to_string())?;
+            .map_err(|e| match e {
+                ModuleError::Compilation(CodegenError::Verifier(errors)) => {
+                    format!("guest entry {entry:#x}: native verifier rejected the core:\n{errors}")
+                }
+                error => format!("guest entry {entry:#x}: {error}"),
+            })?;
         self.source_map.clear();
         if rust_route {
             let compiled = self
