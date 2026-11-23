@@ -1,0 +1,180 @@
+{
+  "runtime_source": "80302a8c",
+  "source": "a982c9d94c112b852c166aaae8706e6b59b3766655b56065d0de8592dd7b52a1",
+  "controller": "20261123T024016.094279Z-rgp-controller",
+  "game": "20261123T024016.552255Z-performance",
+  "scope": "Installed code identity; no sampled execution proof for this Source in these bounded UI checks.",
+  "captures": [
+    {
+      "bytes": 255135598,
+      "code_database_bytes": 222483560,
+      "code_objects": 1184,
+      "name": "host_2026.11.23_02.50.07_frame10238.rgp",
+      "sha256": "653190df251ea14dac74d55dcee413f5f3b27ca9128171a736399340a159200e"
+    },
+    {
+      "bytes": 361500998,
+      "code_database_bytes": 222483560,
+      "code_objects": 1184,
+      "name": "host_2026.11.23_02.50.16_frame10340.rgp",
+      "sha256": "664b5b7e0a8483188f86db968fefcf38a31f57d5dcf86b8bbc2c2e47c7fe34aa"
+    },
+    {
+      "bytes": 394589142,
+      "code_database_bytes": 222483560,
+      "code_objects": 1184,
+      "name": "host_2026.11.23_02.50.27_frame10445.rgp",
+      "sha256": "2ed81cfde66cc68a584d39709bbe4082e30c966115c5c3b928f77a037df62050"
+    }
+  ],
+  "targets": [
+    {
+      "api_pso_hashes": [
+        "0x0268c0d604448941"
+      ],
+      "capture_records": [
+        1,
+        1,
+        1
+      ],
+      "symbols": [
+        {
+          "api_stages": [
+            ".compute"
+          ],
+          "bytes": 211020,
+          "hardware_stage": ".cs",
+          "lds_bytes": 18432,
+          "scratch_bytes": 0,
+          "sgpr_count": 108,
+          "sha256": "ecb1d79a4b774d668073a809fad23294952f667c7c923e1e2e88b6570809402f",
+          "symbol": "_amdgpu_cs_main",
+          "vgpr_count": 96,
+          "wavefront_size": 32
+        }
+      ],
+      "owners": [
+        {
+          "driver_hash": "0x0268c0d604448941",
+          "artifacts": "32:73c563e21b9aa2de088af056012a0ea4c6120bf3c45d63683f0a19e5795eabc2",
+          "source": "nvn.native_compute",
+          "spirv_words": "69747",
+          "spirv_fnv1a64": "0x0061dba9458c097a",
+          "subgroup32": "true",
+          "full_subgroups": "false"
+        }
+      ]
+    },
+    {
+      "api_pso_hashes": [
+        "0x565c6ea979145e8c"
+      ],
+      "capture_records": [
+        1,
+        1,
+        1
+      ],
+      "symbols": [
+        {
+          "api_stages": [
+            ".compute"
+          ],
+          "bytes": 210828,
+          "hardware_stage": ".cs",
+          "lds_bytes": 18432,
+          "scratch_bytes": 0,
+          "sgpr_count": 108,
+          "sha256": "27725508e04774b50eb20cbe27bc0c8dc538bfe213e2aa4bf85af0140a89647a",
+          "symbol": "_amdgpu_cs_main",
+          "vgpr_count": 96,
+          "wavefront_size": 32
+        }
+      ],
+      "owners": [
+        {
+          "driver_hash": "0x565c6ea979145e8c",
+          "artifacts": "32:aa0205bce53bab20166f3f6474bef43ce81ff860d7d776ddc00d12b4c86fefb6",
+          "source": "nvn.native_compute",
+          "spirv_words": "69751",
+          "spirv_fnv1a64": "0x04fd19123dcdcb56",
+          "subgroup32": "true",
+          "full_subgroups": "false"
+        }
+      ]
+    },
+    {
+      "api_pso_hashes": [
+        "0x6eed3560a4a123c0"
+      ],
+      "capture_records": [
+        1,
+        1,
+        1
+      ],
+      "symbols": [
+        {
+          "api_stages": [
+            ".compute"
+          ],
+          "bytes": 211660,
+          "hardware_stage": ".cs",
+          "lds_bytes": 18432,
+          "scratch_bytes": 0,
+          "sgpr_count": 108,
+          "sha256": "f903f7bd63aa54d9444a9429b1d3ac59f6856fcf838f91ddab05da49029268c0",
+          "symbol": "_amdgpu_cs_main",
+          "vgpr_count": 96,
+          "wavefront_size": 32
+        }
+      ],
+      "owners": [
+        {
+          "driver_hash": "0x6eed3560a4a123c0",
+          "artifacts": "32:b75c3f9366d28eb07581997fff83a2a626ca67b96d531b25bad1402fb2dfcda5",
+          "source": "nvn.native_compute",
+          "spirv_words": "70168",
+          "spirv_fnv1a64": "0x51276ac055312d10",
+          "subgroup32": "true",
+          "full_subgroups": "false"
+        }
+      ]
+    },
+    {
+      "api_pso_hashes": [
+        "0xf1fbe8094bc838de"
+      ],
+      "capture_records": [
+        1,
+        1,
+        1
+      ],
+      "symbols": [
+        {
+          "api_stages": [
+            ".compute"
+          ],
+          "bytes": 211468,
+          "hardware_stage": ".cs",
+          "lds_bytes": 18432,
+          "scratch_bytes": 0,
+          "sgpr_count": 108,
+          "sha256": "5ec654e3bcb32f3515fbd17417558a9a68b465ec0c77d21a3093ad11cd12d669",
+          "symbol": "_amdgpu_cs_main",
+          "vgpr_count": 96,
+          "wavefront_size": 32
+        }
+      ],
+      "owners": [
+        {
+          "driver_hash": "0xf1fbe8094bc838de",
+          "artifacts": "32:ec637e823c80b296d524500641ad741a94e0f5d17eb1d3e19ea4d37dcc22bdf4",
+          "source": "nvn.native_compute",
+          "spirv_words": "70168",
+          "spirv_fnv1a64": "0xd9fc0c253cdb42ee",
+          "subgroup32": "true",
+          "full_subgroups": "false"
+        }
+      ]
+    }
+  ]
+}
