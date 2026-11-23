@@ -34,6 +34,16 @@ Develop compatible producer, scheduler and consumer changes in parallel. Build a
 
 Report work removed or overlap added per completed guest display, sustained useful memory execution, service and idle intervals, frame tails, input age and visual correctness. Keep legitimate guest order, alias authority, faults, physical retirement and CPU-visible completion. Reverse a mechanism when it breaks those invariants or moves equivalent work to another owner. Do not reject demonstrated work removal solely for a flat intermediate FPS run.
 
+## Follow the work back out of graphics
+
+The [kernel release trace](zelda-gpu-feed-kernel.md) points to the work before the signal: the historical graphics waiter became runnable within microseconds of the guest workers signalling. The newer receipts identify real CPU work in SDK recording, source capture and memory authority, but do not join one of those costs to the current late signal.
+
+Two audits ruled out first moves. The service audit found no joined Forest dependency on IPC, filesystem, audio or networking. Network services here model guest operations offline rather than doing host socket I/O. Reopen a service only when a concrete request is shown holding up a render producer. The movie-specific [VCN picture handoff](rdna4-residency-and-engines.md) remains separate. The ARM execution audit found no hardware virtualisation shortcut: Ryzen cannot execute ARM64 guest instructions through AMD-V, and [FEX](https://github.com/FEX-Emu/FEX) translates in the opposite direction. A native ARM64 host could isolate translation overhead as a port experiment, but would not replace graphics or operating-system translation. The existing profiles do not support replacing the desktop recompiler as a Forest priority.
+
+Build the upstream part of the supply migration across the [native recorder boundary](zelda-gpu-feed-native-cpu.md) and [memory source-cut ownership](zelda-gpu-feed-memory.md). Let the actual guest producer reuse admitted recorder state and retained operations. Carry its exact byte, mapping and alias proofs through capture and issue instead of taking successive snapshots. Send real deferred observers to their own progress owner so independent ready work can advance. Preserve the guest join and original first-fault and publication order. A faster wake or a faster callback elsewhere is not a substitute for releasing the late producer sooner.
+
+In a complete normal Forest interval, trace the oldest blocked prefix back to its actual signal or receipt, then forward through wake, enqueue and first device use. Use that join to decide which upstream owner needs the next redesign. It can redirect the pass towards core admission, IPC, alias authority or GPU execution when that is where the dependency actually ends.
+
 ## Reading map
 
 - [Hardware and existing evidence](rdna4-useful-gpu-work.md)
@@ -46,3 +56,6 @@ Report work removed or overlap added per completed guest display, sustained usef
 - [Rust engine and compiler patterns](zelda-rust-engine-patterns.md)
 - [Compiler and stage publication design](zelda-compiler-pipeline-design.md)
 - [Async ownership audit](zelda-rust-async-audit.md)
+- [Kernel and guest wake chain](zelda-gpu-feed-kernel.md)
+- [Native CPU and graphics recorder boundary](zelda-gpu-feed-native-cpu.md)
+- [Guest memory and coherency on the issue path](zelda-gpu-feed-memory.md)
