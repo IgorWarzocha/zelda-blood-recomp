@@ -37,7 +37,7 @@ pub(crate) struct Owners {
     recorders: Arc<Mutex<guest_commands::Recorders>>,
     // The preparation worker owns the metadata read lease from accepted
     // reservation through realization. Visibility and queue progress stay free.
-    submissions: std::sync::OnceLock<std::sync::mpsc::SyncSender<Option<submission::Job>>>,
+    submissions: std::sync::OnceLock<submission::Inbox>,
     metadata: Arc<metadata::Metadata>,
     admitting: Mutex<()>,
     recorder_operations: std::sync::OnceLock<Arc<recorder_service::Operations>>,

@@ -1,12 +1,12 @@
-//! Run the compiled control/effect order; dynamic draws use operand projections.
+//! Run immutable projected steps and suspend only at an exact ordered cut.
 use super::*;
 use window::Window;
 
 impl ExecutionPlan {
-    pub(in crate::graphics::guest_commands::list) fn execute(
+    pub(in crate::graphics::guest_commands::list) async fn execute(
         &self,
         incoming: &Context,
-        owner: &mut Realize<'_>,
+        runtime: &mut Realization<'_>,
         output: &mut Output<'_>,
     ) -> Result<(Arc<Native>, Context), BootFault> {
         platform::frame_trace::event(
@@ -21,223 +21,149 @@ impl ExecutionPlan {
                 self.sample_operations,
             ),
         );
-        let mut native = Native::default();
-        let mut pending = None;
-        let mut cursor = Cursor::default();
         let mut window = Window::default();
-        let result = (|| {
-            for step in &self.steps {
-                if pending
-                    .as_ref()
-                    .is_some_and(|r: &nvn::Recording| r.native_commands() >= 128)
-                {
-                    native.flush(owner, &mut pending)?;
-                    output.ready(&native, &mut cursor, owner)?;
+        let result = async {
+            for (at, step) in self.steps.iter().enumerate() {
+                if at != 0 && at % 128 == 0 {
+                    yield_owner().await;
                 }
                 match step {
                     Step::Inputs(addresses) => {
-                        if !addresses
-                            .iter()
-                            .all(|address| owner.values.contains_key(address))
-                        {
-                            window.drain(owner, &mut native, &mut pending, output, &mut cursor)?;
+                        if !addresses.iter().all(|address| runtime.values.contains_key(address)) {
+                            window.advance(runtime, output, true).await?;
                             return Err(fault("missing submit-time NVN handle"));
                         }
                     }
                     Step::Draw { draw, site, local } => {
-                        let operands = LaunchOperands::new(local, incoming, owner.values);
-                        let reference = owner.device.scene_window_trace_enabled()
+                        let operands = LaunchOperands::new(local, incoming, runtime.values);
+                        let reference = runtime.device.scene_window_trace_enabled()
                             && reference_window(&operands);
-                        if reference {
-                            window.drain(owner, &mut native, &mut pending, output, &mut cursor)?;
+                        let boundary = scene_boundary(&operands, 1, runtime.scene_enabled);
+                        if reference || !matches!(boundary, Ok(false)) {
+                            window.advance(runtime, output, true).await?;
                         }
+                        let boundary = boundary?;
                         if reference && operands.graphics().render_enable() == Some(false) {
-                            native.point(native.programs.len(), &Point::SceneWindowDisabled);
+                            window.native.point(window.native.programs.len(), &Point::SceneWindowDisabled);
                         }
                         let condition = operands.graphics().condition().flatten().filter(|_| {
                             operands.graphics().render_enable() != Some(false) && !draw.empty()
                         });
-                        let boundary = if owner.scene_enabled {
-                            match guest_shaders::scene_boundary(operands.source(1)) {
-                                Ok(boundary) => boundary,
-                                Err(error) => {
-                                    window.drain(
-                                        owner,
-                                        &mut native,
-                                        &mut pending,
-                                        output,
-                                        &mut cursor,
-                                    )?;
-                                    return Err(error);
-                                }
-                            }
-                        } else {
-                            false
-                        };
-                        if reference || boundary {
-                            window.drain(owner, &mut native, &mut pending, output, &mut cursor)?;
-                        }
-                        let result = if let Some(test) = condition {
-                            window.conditional(
-                                site,
-                                *draw,
-                                &operands,
-                                test,
-                                reference,
-                                owner,
-                                &mut native,
-                                &mut pending,
-                                output,
-                                &mut cursor,
-                            )
-                        } else {
-                            window.capture(
-                                site,
-                                *draw,
-                                &operands,
-                                owner,
-                                &mut native,
-                                &mut pending,
-                                output,
-                                &mut cursor,
-                            )
-                        };
-                        if let Err(error) = result {
-                            // Complete the earlier captured prefix first. Its
-                            // packet failure still precedes this capture failure.
-                            window.drain(owner, &mut native, &mut pending, output, &mut cursor)?;
+                        if let Err(error) = window.capture_draw(site, *draw, &operands, condition, reference, runtime) {
+                            window.advance(runtime, output, true).await?;
                             return Err(error);
                         }
                         if reference || boundary {
-                            window.drain(owner, &mut native, &mut pending, output, &mut cursor)?;
+                            window.advance(runtime, output, true).await?;
                         }
                     }
-                    Step::Dispatch {
-                        dispatch,
-                        site,
-                        local,
-                    } => {
-                        window.drain(owner, &mut native, &mut pending, output, &mut cursor)?;
-                        let operands = LaunchOperands::new(local, incoming, owner.values);
-                        native.requirements.contextual();
-                        let recording =
-                            pending.get_or_insert_with(|| owner.device.begin_recording());
-                        let marker = site.encode(
-                            *dispatch,
-                            &operands,
-                            owner.shaders,
-                            owner.resources,
-                            owner.device,
-                            recording,
-                            &mut native.requirements,
-                            owner.scene_enabled,
-                            owner.recording_pool,
-                        )?;
-                        if let Some(marker) = marker {
-                            native.flush(owner, &mut pending)?;
-                            native.point(native.programs.len(), &Point::Scene(marker));
+                    Step::Dispatch { dispatch, site, local } => {
+                        let operands = LaunchOperands::new(local, incoming, runtime.values);
+                        let boundary = scene_boundary(&operands, 5, runtime.scene_enabled);
+                        if !matches!(boundary, Ok(false)) {
+                            window.advance(runtime, output, true).await?;
+                        }
+                        let boundary = boundary?;
+                        if let Err(error) = window.capture_dispatch(site, *dispatch, &operands, runtime) {
+                            window.advance(runtime, output, true).await?;
+                            return Err(error);
+                        }
+                        if boundary {
+                            window.advance(runtime, output, true).await?;
                         }
                     }
                     Step::Samples { destination } => {
-                        window.samples(
-                            destination.as_ref(),
-                            owner,
-                            &mut native,
-                            &mut pending,
-                            output,
-                            &mut cursor,
-                        )?;
+                        let Some(samples) = runtime.samples.cloned() else {
+                            window.advance(runtime, output, true).await?;
+                            return Err(fault("NVN samples passed needs precise occlusion queries"));
+                        };
+                        window.samples(samples, destination.clone());
                     }
-                    Step::Barrier {
-                        barrier,
-                        standalone,
-                    } => {
-                        if window.barrier(
-                            *barrier,
-                            *standalone,
-                            owner,
-                            &mut native,
-                            &mut pending,
-                            output,
-                            &mut cursor,
-                        )? {
-                            continue;
-                        }
-                        if pending.is_none() && *standalone {
-                            native.programs.push(
-                                owner
-                                    .device
-                                    .barrier_program_scoped(*barrier)
-                                    .map_err(fault)?,
-                            );
-                        } else {
-                            pending
-                                .get_or_insert_with(|| owner.device.begin_recording())
-                                .barrier_scoped(*barrier);
-                        }
-                    }
+                    Step::Barrier { barrier, standalone } => window.barrier(*barrier, *standalone),
                     Step::Native(program) => {
-                        window.drain(owner, &mut native, &mut pending, output, &mut cursor)?;
-                        native.flush(owner, &mut pending)?;
-                        native.requirements.mappings(program.mapping_witnesses());
-                        native.programs.push(program.clone());
+                        window.advance(runtime, output, true).await?;
+                        window.seal(runtime)?;
+                        window.native.requirements.mappings(program.mapping_witnesses());
+                        window.native.programs.push(program.clone());
                     }
                     Step::Point(point) => {
-                        if matches!(point, Point::Engine(engine) if native.engine == Some(*engine))
-                        {
+                        if matches!(point, Point::Engine(engine) if window.native.engine == Some(*engine)) {
                             continue;
                         }
-                        window.drain(owner, &mut native, &mut pending, output, &mut cursor)?;
-                        native.flush(owner, &mut pending)?;
-                        native.point(native.programs.len(), point);
+                        window.advance(runtime, output, true).await?;
+                        window.seal(runtime)?;
+                        window.native.point(window.native.programs.len(), point);
                     }
                     Step::StateBoundary { engine } => {
-                        if engine.is_some_and(|engine| native.engine != Some(engine)) {
-                            window.drain(owner, &mut native, &mut pending, output, &mut cursor)?;
-                            native.flush(owner, &mut pending)?;
-                            output.drain(&native, &mut cursor, owner)?;
+                        if engine.is_some_and(|engine| window.native.engine != Some(engine)) {
+                            window.advance(runtime, output, true).await?;
+                            window.seal(runtime)?;
+                            window.publish(output)?;
                         }
                     }
                     Step::Call { list, local } => {
-                        window.drain(owner, &mut native, &mut pending, output, &mut cursor)?;
-                        native.flush(owner, &mut pending)?;
-                        output.drain(&native, &mut cursor, owner)?;
-                        let context = local.materialize(incoming, owner.values)?;
-                        let (child, _) = list.realize_to(&context, owner, output)?;
-                        native.append(&child)?;
+                        window.advance(runtime, output, true).await?;
+                        window.seal(runtime)?;
+                        window.publish(output)?;
+                        let context = local.materialize(incoming, runtime.values)?;
+                        let (child, _) = Box::pin(list.realize_to(&context, runtime, output)).await?;
+                        window.native.append(&child)?;
                         if output.enabled() {
-                            cursor.advance(&native);
+                            window.cursor.advance(&window.native);
                         }
                     }
-                    Step::Launch {
-                        source,
-                        index,
-                        local,
-                    } => {
-                        window.drain(owner, &mut native, &mut pending, output, &mut cursor)?;
+                    Step::Launch { source, index, local } => {
+                        window.advance(runtime, output, true).await?;
                         let Part::Launch { operation, .. } = &source[*index] else {
                             unreachable!("compiled non-draw launch")
                         };
-                        let operands = LaunchOperands::new(local, incoming, owner.values);
-                        encode_other(operation, &operands, owner, &mut native, &mut pending)?;
+                        let operands = LaunchOperands::new(local, incoming, runtime.values);
+                        runtime.run(|owner| encode_other(operation, &operands, owner, &mut window.native, &mut window.pending))?;
                     }
                 }
-                output.ready(&native, &mut cursor, owner)?;
+                window.advance(runtime, output, false).await?;
             }
-            window.drain(owner, &mut native, &mut pending, output, &mut cursor)?;
-            native.flush(owner, &mut pending)?;
-            output.drain(&native, &mut cursor, owner)?;
-            let outgoing = self.outgoing.apply(incoming, owner.values)?;
-            Ok((Arc::new(native), outgoing))
-        })();
+            window.advance(runtime, output, true).await?;
+            window.seal(runtime)?;
+            window.publish(output)?;
+            self.outgoing.apply(incoming, runtime.values)
+        }.await;
         if result.is_err() {
-            // A seal, publication or later capture can fail outside Window's
-            // own consumer. Finish every admitted suffix job without recording
-            // it, and retain the original ordered failure.
-            window.finish_unrecorded(owner);
+            // Preserve the completed prefix before draining admitted suffix
+            // jobs for accounting. Failed recording calls roll back their own
+            // appended operations, so neither a driver patch nor a partial
+            // draw escapes through this seal.
+            let _ = window.seal(runtime).and_then(|()| window.publish(output));
+            window.finish_unrecorded(runtime).await;
         }
-        result
+        window.report(runtime.queue);
+        result.map(|outgoing| (Arc::new(window.native), outgoing))
     }
+}
+
+fn scene_boundary(
+    operands: &LaunchOperands<'_>,
+    slot: usize,
+    enabled: bool,
+) -> Result<bool, BootFault> {
+    if enabled {
+        guest_shaders::scene_boundary(operands.source(slot))
+    } else {
+        Ok(false)
+    }
+}
+
+async fn yield_owner() {
+    let mut yielded = false;
+    std::future::poll_fn(|cx| {
+        if std::mem::replace(&mut yielded, true) {
+            std::task::Poll::Ready(())
+        } else {
+            cx.waker().wake_by_ref();
+            std::task::Poll::Pending
+        }
+    })
+    .await;
 }
 
 fn reference_window(operands: &LaunchOperands<'_>) -> bool {

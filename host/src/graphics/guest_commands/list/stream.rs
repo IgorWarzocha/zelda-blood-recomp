@@ -3,7 +3,7 @@
 use super::*;
 
 pub(in crate::graphics::guest_commands) trait Publisher {
-    fn publish(&mut self, owner: &mut Realize<'_>, native: Arc<Native>) -> Result<(), BootFault>;
+    fn publish(&mut self, native: Arc<Native>) -> Result<(), BootFault>;
 }
 
 #[derive(Default)]
@@ -30,32 +30,18 @@ impl<'a> Output<'a> {
         }
     }
 
-    pub(super) fn disabled() -> Self {
-        Self { publisher: None }
-    }
-
     pub(super) fn enabled(&self) -> bool {
         self.publisher.is_some()
     }
 
-    pub(super) fn ready(
-        &mut self,
-        native: &Native,
-        cursor: &mut Cursor,
-        owner: &mut Realize<'_>,
-    ) -> Result<(), BootFault> {
+    pub(super) fn ready(&mut self, native: &Native, cursor: &mut Cursor) -> Result<(), BootFault> {
         // Sealed sources already own their operands and queue positions.
         // Publish that ready prefix now; the issue accumulator owns physical
         // batching and can combine all immediately available compatible work.
-        self.drain(native, cursor, owner)
+        self.drain(native, cursor)
     }
 
-    pub(super) fn drain(
-        &mut self,
-        native: &Native,
-        cursor: &mut Cursor,
-        owner: &mut Realize<'_>,
-    ) -> Result<(), BootFault> {
+    pub(super) fn drain(&mut self, native: &Native, cursor: &mut Cursor) -> Result<(), BootFault> {
         if !self.enabled()
             || (cursor.programs == native.programs.len() && cursor.points == native.points.len())
         {
@@ -71,20 +57,16 @@ impl<'a> Output<'a> {
                 .collect(),
             ..Default::default()
         });
-        self.whole(fragment, owner)?;
+        self.whole(fragment)?;
         cursor.advance(native);
         Ok(())
     }
 
-    pub(super) fn whole(
-        &mut self,
-        native: Arc<Native>,
-        owner: &mut Realize<'_>,
-    ) -> Result<(), BootFault> {
+    pub(super) fn whole(&mut self, native: Arc<Native>) -> Result<(), BootFault> {
         if let Some(publisher) = self.publisher.as_mut()
             && (!native.programs.is_empty() || !native.points.is_empty())
         {
-            publisher.publish(owner, native)?;
+            publisher.publish(native)?;
         }
         Ok(())
     }

@@ -1,10 +1,11 @@
-//! One preparation worker owns its reusable products for its whole lifetime.
-//! The issue owner keeps only the shared demand and recording capabilities.
+//! Queue continuations borrow the same reusable products for runnable actions.
+use super::super::list::Caches;
 use super::*;
 use crate::graphics::native_backend::{SharedDevice, lock_preparation_device};
+use std::cell::RefCell;
 
 pub(in crate::graphics) struct PreparationActor {
-    pub(super) caches: admission::Caches,
+    pub(super) caches: RefCell<Caches>,
     pub(super) records: Arc<nvn::RecordingPool>,
     pub(super) scene_enabled: bool,
 }
@@ -25,9 +26,17 @@ impl PreparationActor {
         let render = std::mem::take(&mut state.render);
         let shaders = guest.shaders.take_preparation();
         Ok(Self {
-            caches: admission::Caches { render, shaders },
+            caches: RefCell::new(Caches { render, shaders }),
             records,
             scene_enabled,
         })
+    }
+
+    pub(in crate::graphics) fn begin(&self) -> Result<(), BootFault> {
+        self.caches.borrow_mut().shaders.begin_preparation()
+    }
+
+    pub(in crate::graphics) fn end(&self) {
+        self.caches.borrow_mut().shaders.end_preparation();
     }
 }

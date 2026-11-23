@@ -288,11 +288,23 @@ impl Recorder<'_> {
                 if origin.revision != self.revision && !m.current() {
                     return Err(Error::StaleMapping);
                 }
-                self.used.entry(m.start).or_insert_with(|| m.clone());
+                if let std::collections::btree_map::Entry::Vacant(entry) = self.used.entry(m.start)
+                {
+                    entry.insert(m.clone());
+                    if let Some(journal) = &mut self.detached {
+                        journal.new_mappings.push(m.start);
+                    }
+                }
             }
             let va = origin.va + (s.span.offset - origin.offset);
-            self.footprint
-                .use_bytes(va, va + s.size(), read, write, overwrite);
+            if let Some(journal) = &mut self.detached {
+                journal
+                    .uses
+                    .push((va, va + s.size(), read, write, overwrite));
+            } else {
+                self.footprint
+                    .use_bytes(va, va + s.size(), read, write, overwrite);
+            }
         }
         Ok(())
     }

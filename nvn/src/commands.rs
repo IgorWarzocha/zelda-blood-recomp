@@ -76,6 +76,15 @@ pub struct Recording {
     pub(crate) footprint: crate::footprint::Footprint,
     pub(crate) physical: Vec<crate::program::Positioned>,
     pub(crate) uploads: Vec<Arc<crate::program::shader_data::Receipt>>,
+    pub(crate) journal: DetachedAccesses,
+}
+
+// Detached calls can fail after appending helper operations. Keep the
+// already-recorded prefix intact without cloning its footprint or map tree.
+#[derive(Default)]
+pub(crate) struct DetachedAccesses {
+    pub(crate) new_mappings: Vec<u64>,
+    pub(crate) uses: Vec<(u64, u64, bool, bool, bool)>,
 }
 impl Recording {
     /// Exact guest mappings consumed before this recording is sealed or
@@ -148,6 +157,7 @@ pub struct Recorder<'a> {
     pub(crate) footprint: &'a mut crate::footprint::Footprint,
     pub(crate) physical: &'a mut Vec<crate::program::Positioned>,
     pub(crate) prepared_uploads: &'a mut Vec<Arc<crate::program::shader_data::Receipt>>,
+    pub(crate) detached: Option<&'a mut DetachedAccesses>,
 }
 impl Recorder<'_> {
     fn resolve_access(

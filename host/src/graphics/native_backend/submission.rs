@@ -1,10 +1,14 @@
-//! Submit returns after owned admission. One worker realizes accepted lists in
-//! order while queue issue and the guest event producers remain independent.
+//! Submit returns after owned admission. The ready owner polls one context
+//! predecessor per queue incarnation and parks only when none can progress.
+mod ready;
 use super::*;
-use crate::active::{self, Boot};
+use crate::{
+    active::{self, Boot},
+    native_threads::Wake,
+};
 use std::sync::{
-    OnceLock,
-    mpsc::{self, Receiver, SyncSender},
+    Condvar, OnceLock,
+    mpsc::{self, Receiver, Sender},
 };
 use std::thread::JoinHandle;
 
@@ -15,10 +19,63 @@ const MAX_ACCEPTED_SUBMISSIONS: usize = 256;
 pub(super) struct Job {
     accepted: guest_commands::Accepted,
     _metadata: metadata::Read,
+    _credit: Credit,
+}
+
+#[derive(Clone)]
+pub(super) struct Inbox {
+    sender: Sender<Option<Job>>,
+    wake: Arc<Wake>,
+    credits: Arc<Credits>,
+}
+
+impl Inbox {
+    fn send(&self, job: Option<Job>) -> Result<(), BootFault> {
+        self.sender.send(job).map_err(fault)?;
+        self.wake.notify();
+        Ok(())
+    }
+}
+
+#[derive(Default)]
+struct Credits {
+    state: Mutex<(usize, bool)>,
+    changed: Condvar,
+}
+
+impl Credits {
+    fn acquire(self: &Arc<Self>) -> Result<Credit, BootFault> {
+        let mut state = self.state.lock().map_err(fault)?;
+        state = self
+            .changed
+            .wait_while(state, |(count, closed)| {
+                !*closed && *count == MAX_ACCEPTED_SUBMISSIONS
+            })
+            .map_err(fault)?;
+        if state.1 {
+            return Err(fault("native NVN preparation admission closed"));
+        }
+        state.0 += 1;
+        Ok(Credit(self.clone()))
+    }
+
+    fn close(&self) {
+        self.state.lock().unwrap().1 = true;
+        self.changed.notify_all();
+    }
+}
+
+struct Credit(Arc<Credits>);
+
+impl Drop for Credit {
+    fn drop(&mut self) {
+        self.0.state.lock().unwrap().0 -= 1;
+        self.0.changed.notify_one();
+    }
 }
 
 pub(crate) struct Worker {
-    sender: SyncSender<Option<Job>>,
+    inbox: Inbox,
     join: Option<JoinHandle<()>>,
     failure: Arc<OnceLock<BootFault>>,
 }
@@ -33,7 +90,11 @@ impl Worker {
             )
         });
         let boot = active::fork(thread);
-        let (sender, receiver) = mpsc::sync_channel(MAX_ACCEPTED_SUBMISSIONS);
+        let (sender, receiver) = mpsc::channel();
+        let wake = Arc::<Wake>::default();
+        let owner_wake = wake.clone();
+        let credits = Arc::<Credits>::default();
+        let thread_credits = credits.clone();
         let failure = workers.failure.clone();
         let thread_failure = failure.clone();
         let progress = workers.graphics_progress().clone();
@@ -42,9 +103,10 @@ impl Worker {
             .name("nvn-prepare".into())
             .spawn(move || {
                 let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                    drive(boot, owner, receiver)
+                    drive(boot, owner, receiver, owner_wake)
                 }))
                 .unwrap_or_else(|_| Err(fault("native NVN preparation worker panicked")));
+                thread_credits.close();
                 if let Err(error) = result {
                     let _ = thread_failure.set(error);
                     progress.stop_guests();
@@ -52,11 +114,15 @@ impl Worker {
             })
             .map_err(fault)?;
         let mut worker = Self {
-            sender,
+            inbox: Inbox {
+                sender,
+                wake,
+                credits,
+            },
             join: Some(join),
             failure,
         };
-        if device.submissions.set(worker.sender.clone()).is_err() {
+        if device.submissions.set(worker.inbox.clone()).is_err() {
             worker.stop_and_join();
             return Err(fault("native NVN preparation worker already installed"));
         }
@@ -69,7 +135,8 @@ impl Worker {
         };
         // Keep issue and page-publication services alive until accepted work
         // has either finished or reported its original failure.
-        let _ = self.sender.send(None);
+        self.inbox.credits.close();
+        let _ = self.inbox.send(None);
         if join.join().is_err() {
             let _ = self
                 .failure
@@ -90,12 +157,15 @@ pub(super) fn accept(
     prepared: guest_commands::Prepared,
     address: u64,
 ) -> Result<(), BootFault> {
-    let sender = device
+    let inbox = device
         .submissions
         .get()
         .ok_or_else(|| fault("native NVN preparation worker is not installed"))?;
     let workers = active::with_rest(|rest| rest.workers.clone());
     workers.wait_host_once(cpu, || {
+        // One credit covers admission, the inbox and the suspended head.
+        // Never park under the admission order or a metadata read lease.
+        let credit = inbox.credits.acquire()?;
         let metadata = device.metadata.read()?;
         // Queue reservations and the worker inbox share one authoritative
         // order. The owner is held only across short admission, not realization.
@@ -104,13 +174,11 @@ pub(super) fn accept(
             .lock()
             .map_err(|_| fault("NVN submission admission poisoned"))?;
         let accepted = prepared.admit(device, address)?;
-        sender
-            .send(Some(Job {
-                accepted,
-                _metadata: metadata,
-            }))
-            .map_err(fault)?;
-        Ok(())
+        inbox.send(Some(Job {
+            accepted,
+            _metadata: metadata,
+            _credit: credit,
+        }))
     })
 }
 
@@ -118,17 +186,9 @@ fn drive(
     mut boot: Boot,
     device: SharedDevice,
     receiver: Receiver<Option<Job>>,
+    wake: Arc<Wake>,
 ) -> Result<(), BootFault> {
     let _active = active::install(&mut boot);
-    let mut actor = guest_commands::PreparationActor::new(&device)?;
-    while let Ok(Some(job)) = receiver.recv() {
-        let Job {
-            accepted,
-            _metadata,
-        } = job;
-        // The owned lease was acquired before reservation and guest return.
-        // Its drop permits metadata mutation only after all retained readers.
-        accepted.issue(device.clone(), &mut actor)?;
-    }
-    Ok(())
+    let actor = guest_commands::PreparationActor::new(&device)?;
+    ready::drive(&actor, &device, receiver, &wake)
 }

@@ -2,7 +2,7 @@
 use super::*;
 use crate::graphics::guest_commands::list::LaunchOperands;
 use crate::graphics::guest_shaders::{
-    StageInvocationRequest, StageProcedures, StageSite, StageTemplate,
+    StageInvocationRequest, StagePackets, StageProcedures, StageSite, StageTemplate,
 };
 use shader::native::Source;
 use std::sync::Mutex;
@@ -10,6 +10,11 @@ use std::sync::Mutex;
 #[derive(Default)]
 pub(in crate::graphics::guest_commands) struct Template {
     procedure: Mutex<StageProcedures>,
+}
+
+pub(in crate::graphics::guest_commands) struct CapturedDispatch {
+    pub dispatch: Dispatch,
+    pub packets: StagePackets,
 }
 
 impl Template {
@@ -38,18 +43,15 @@ impl Template {
         Ok((procedure.program.clone(), procedure.site.clone(), false))
     }
 
-    pub(in crate::graphics::guest_commands) fn encode(
+    pub(in crate::graphics::guest_commands) fn capture(
         &self,
         dispatch: Dispatch,
         operands: &LaunchOperands<'_>,
         shaders: &mut guest_shaders::State,
         resources: &Resources,
         device: &mut Device,
-        recording: &mut Recording,
-        requirements: &mut Requirements,
-        scene_enabled: bool,
         records: &nvn::RecordingPool,
-    ) -> Result<Option<Arc<Marker>>, BootFault> {
+    ) -> Result<CapturedDispatch, BootFault> {
         let source = operands.source(5).ok_or_else(|| {
             fault("NVN dispatch has no compute program in its resolved queue state")
         })?;
@@ -69,19 +71,11 @@ impl Template {
             },
             records,
         )?;
-        let prepared = shaders.materialize_invocation(device, resources, invocation, records)?;
-        let marker = dispatch.record_prepared(
-            prepared,
-            shaders,
-            device,
-            recording,
-            requirements,
-            scene_enabled,
-        )?;
+        let packets = shaders.stream_invocations(device, resources, vec![invocation], records)?;
         platform::frame_trace::event(
             "nvn_projected_launch",
             format_args!("kind=compute retained_program={retained}"),
         );
-        Ok(marker)
+        Ok(CapturedDispatch { dispatch, packets })
     }
 }

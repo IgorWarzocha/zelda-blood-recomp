@@ -394,6 +394,11 @@ impl Gpu<'_> {
                         self.publish(&reservation.end, queue.tail.clone())?;
                         Advance::Complete
                     }
+                    super::queue::Fragment::Failed(error) => {
+                        flush(queue, self, &mut native, "realization-failure")?;
+                        self.resources.report_live_images();
+                        return Err(error);
+                    }
                     super::queue::Fragment::Waiting => {
                         flush(queue, self, &mut native, "prefix-unavailable")?;
                         Advance::Blocked(Block::Issue(

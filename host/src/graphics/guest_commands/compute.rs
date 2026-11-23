@@ -10,7 +10,7 @@ use crate::graphics::{
 use nvn::Recording;
 use std::sync::Arc;
 mod template;
-pub(super) use template::Template;
+pub(super) use template::{CapturedDispatch, Template};
 
 #[derive(Clone, Copy)]
 pub(super) enum Dispatch {
@@ -42,7 +42,7 @@ impl Dispatch {
         }
     }
 
-    fn record_prepared(
+    pub(super) fn record_prepared(
         self,
         prepared: Arc<StagePacket>,
         shaders: &mut guest_shaders::State,

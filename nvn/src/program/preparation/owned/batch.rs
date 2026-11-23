@@ -2,15 +2,18 @@
 use super::super::{Error, RecordingPool, Work};
 use super::{Active, Credit, IN_METADATA, SERIAL};
 use std::sync::{
+    Arc, Mutex,
     atomic::{AtomicUsize, Ordering},
     mpsc,
 };
+use std::task::{Context, Poll, Waker};
 
 type Job = Box<dyn FnOnce() + Send>;
 enum State<U> {
     Pending {
         receive: mpsc::Receiver<Result<Vec<U>, Error>>,
         inline: Option<Job>,
+        wake: Arc<Mutex<Option<Waker>>>,
     },
     Ready(Result<Vec<U>, Error>),
     Taken,
@@ -25,7 +28,10 @@ pub struct PreparedBatch<U> {
 
 impl<U> PreparedBatch<U> {
     pub fn ready(&mut self) -> bool {
-        let State::Pending { receive, inline } = &mut self.state else {
+        let State::Pending {
+            receive, inline, ..
+        } = &mut self.state
+        else {
             return true;
         };
         if inline.is_some() {
@@ -42,8 +48,46 @@ impl<U> PreparedBatch<U> {
         true
     }
 
+    /// Start an owned fallback only at the consuming queue head. This adds
+    /// at most one excess queued job per suspended realization, never a
+    /// window of work outside the ordinary shared recording credits.
+    pub fn poll_ready(&mut self, pool: &RecordingPool, cx: &Context<'_>) -> Poll<()> {
+        if self.ready() {
+            return Poll::Ready(());
+        }
+        let State::Pending { inline, wake, .. } = &mut self.state else {
+            unreachable!("unready batch has a completion owner");
+        };
+        let wake = wake.clone();
+        let mut waiter = wake.lock().unwrap();
+        if let Some(job) = inline.take() {
+            if let Err(mpsc::SendError(Work::Metadata(job))) = pool
+                .send
+                .as_ref()
+                .expect("live retained recording pool")
+                .send(Work::Metadata(job))
+            {
+                *inline = Some(job);
+                drop(waiter);
+                self.complete();
+                return Poll::Ready(());
+            }
+        }
+        // Publication sends the result before taking this lock, so either
+        // this second check observes it or the producer observes the waker.
+        if self.ready() {
+            Poll::Ready(())
+        } else {
+            *waiter = Some(cx.waker().clone());
+            Poll::Pending
+        }
+    }
+
     fn complete(&mut self) {
-        let State::Pending { receive, inline } = &mut self.state else {
+        let State::Pending {
+            receive, inline, ..
+        } = &mut self.state
+        else {
             return;
         };
         if let Some(job) = inline.take() {
@@ -108,6 +152,8 @@ impl RecordingPool {
             .flatten();
         let asynchronous = credit.is_some();
         let (send, receive) = mpsc::sync_channel(1);
+        let wake = Arc::<Mutex<Option<Waker>>>::default();
+        let completion = wake.clone();
         let job = Box::new(move || {
             let _credit = credit;
             let active = AtomicUsize::new(1);
@@ -125,6 +171,10 @@ impl RecordingPool {
             .map_err(|_| Error::Invalid("native metadata preparation worker panicked"));
             let complete = result.is_ok();
             let _ = send.send(result);
+            let waiter = completion.lock().unwrap().take();
+            if let Some(waiter) = waiter {
+                waiter.wake();
+            }
             platform::frame_trace::event(
                 "nvn_parallel_preparation_summary",
                 format_args!(
@@ -155,7 +205,11 @@ impl RecordingPool {
             ),
         );
         Ok(PreparedBatch {
-            state: State::Pending { receive, inline },
+            state: State::Pending {
+                receive,
+                inline,
+                wake,
+            },
         })
     }
 }

@@ -1,14 +1,14 @@
 //! Publish retained native prefixes through the queue reservation while their
 //! suffix is prepared without the shared GuestDevice owner or a virtual core.
 use super::super::{
-    list::{Native, Publisher, Realize},
+    list::{Native, Publisher, Realization},
     schedule::Batch,
     sync::SyncPlan,
 };
 use super::*;
 use crate::graphics::{
     guest_memory::{BufferDirectory, ReadOwners, ReadResources},
-    native_backend::{Preparation, SharedDevice, lock_device},
+    native_backend::{Preparation, SharedDevice, lock_device, lock_preparation_device},
 };
 
 struct Stream {
@@ -25,13 +25,13 @@ struct Stream {
 }
 
 impl Publisher for Stream {
-    fn publish(&mut self, _: &mut Realize<'_>, native: Arc<Native>) -> Result<(), BootFault> {
+    fn publish(&mut self, native: Arc<Native>) -> Result<(), BootFault> {
         // The accepted job owns a metadata read lease. An empty closing set at
         // admission stays empty until this producer finishes; no full device
         // access is required to check an empty set. Existing closing pools keep
         // the original exact resource query before any fence publication.
         if self.check_closing {
-            let guest = super::admission::lock_preparation_device(&self.owner, "prepare_closing")?;
+            let guest = lock_preparation_device(&self.owner, "prepare_closing")?;
             Batch::check_new(std::slice::from_ref(&native), &guest.resources)?;
         }
         let programs = native.programs.len();
@@ -152,20 +152,24 @@ pub(super) fn admit(
 }
 
 impl Accepted {
-    pub(in crate::graphics) fn issue(
+    pub(in crate::graphics) fn queue(&self) -> u32 {
+        self.identity
+    }
+
+    pub(in crate::graphics) async fn issue(
         self,
         shared: SharedDevice,
-        actor: &mut PreparationActor,
-    ) -> Result<(), BootFault> {
-        submit(self, shared, actor)
+        actor: &PreparationActor,
+    ) -> Result<bool, BootFault> {
+        submit(self, shared, actor).await
     }
 }
 
-fn submit(
+async fn submit(
     accepted: Accepted,
     shared: SharedDevice,
-    actor: &mut PreparationActor,
-) -> Result<(), BootFault> {
+    actor: &PreparationActor,
+) -> Result<bool, BootFault> {
     let Accepted {
         prepared,
         buffers,
@@ -184,15 +188,14 @@ fn submit(
         "nvn_submit_realize",
         format_args!("queue={address} lists={}", prepared.lists.len()),
     );
-    // This cell belongs to the queue incarnation. Only this serial actor
-    // mutates it; accepting a later submission never snapshots stale context.
-    let mut committed_context = context_owner
+    // The ready owner runs only this incarnation's current head. Do not hold
+    // its context guard across different queues' work or an owned stage wait.
+    let mut context = context_owner
         .lock()
-        .map_err(|_| fault("NVN preparation context poisoned"))?;
-    let mut context = committed_context.clone();
+        .map_err(|_| fault("NVN preparation context poisoned"))?
+        .clone();
     let records = actor.records.clone();
     let scene_enabled = actor.scene_enabled;
-    let mut loan = admission::Loan::new(&mut actor.caches, reservation.clone())?;
     let mut device = Preparation::new(shared.clone(), native);
     let resources = ReadResources::new(resources, buffers);
     let mut output = Stream {
@@ -212,31 +215,32 @@ fn submit(
             "nvn_submit_detached",
             format_args!("queue={address}"),
         );
-        let caches = loan.caches();
-        let mut owner = Realize {
+        let mut runtime = Realization {
             queue: identity,
             samples: samples.as_ref(),
             values: &prepared.values,
             device: &mut device,
             resources: &resources,
-            shaders: &mut caches.shaders,
-            render: &mut caches.render,
+            caches: &actor.caches,
             recording_pool: &records,
             modes,
             scene_enabled,
         };
-        (|| {
+        async {
             for list in &prepared.lists {
-                let (_, outgoing) = list.realize(&context, &mut owner, &mut output)?;
+                let (_, outgoing) = list.realize(&context, &mut runtime, &mut output).await?;
                 context = outgoing;
             }
             if !output.syncs.is_empty() {
                 return Err(fault("NVN preparation omitted reserved sync actions"));
             }
-            *committed_context = context;
+            *context_owner
+                .lock()
+                .map_err(|_| fault("NVN preparation context poisoned"))? = context;
             output.complete = true;
             Ok(())
-        })()
+        }
+        .await
     };
     let (mappings, cold_images) = device.counters();
     platform::frame_trace::event(
@@ -250,11 +254,9 @@ fn submit(
             output.complete,
         ),
     );
-    // Publish the completed context before closing this exact reservation.
-    // Cache ownership never leaves the preparation actor.
-    loan.finish()?;
-    if result.is_err() {
-        lock_device(&shared)?.resources.report_live_images();
-    }
-    result
+    // Issue first drains the successful prefix, then observes this exact
+    // failure in FIFO order. A failed end is not an accepted sync result.
+    let succeeded = result.is_ok();
+    output.reservation.close(result.err())?;
+    Ok(succeeded)
 }

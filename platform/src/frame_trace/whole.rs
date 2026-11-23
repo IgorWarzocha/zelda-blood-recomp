@@ -157,7 +157,7 @@ pub(super) fn event(kind: &str) -> bool {
             | "nvn_scalar_preparation"
             | "nvn_recording_owners"
             | "nvn_execution_plan"
-            | "nvn_draw_window"
+            | "nvn_command_window"
             | "nvn_launch_plan"
             | "nvn_stage_template"
             | "nvn_view_effects"

@@ -4,6 +4,8 @@
 mod native;
 mod pending;
 mod plan;
+mod realization;
+pub(super) use realization::{Caches, Realization};
 pub(super) mod procedures;
 pub(in crate::graphics::guest_commands) use plan::{LaunchOperands, OwnedGraphicsProjection};
 mod stream;

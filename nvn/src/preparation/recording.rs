@@ -55,6 +55,7 @@ impl Preparation {
             footprint: Default::default(),
             physical: Vec::new(),
             uploads: Vec::new(),
+            journal: Default::default(),
         }
     }
 
@@ -75,6 +76,17 @@ impl Preparation {
         record: impl FnOnce(&mut Recorder<'_>) -> Result<T, Error>,
     ) -> Result<T, Error> {
         owned.validate(self.context(), &self.0.mappings)?;
+        let detached = maps.is_none();
+        let prefix = detached.then(|| {
+            (
+                owned.timestamp_count,
+                owned.ops.len(),
+                owned.pending.len(),
+                owned.physical.len(),
+                owned.physical.last().map(|row| row.access),
+                owned.uploads.len(),
+            )
+        });
         owned.poisoned = true;
         let result = record(&mut Recorder {
             timestamp_ready: self.0.clock.get().is_some(),
@@ -91,9 +103,37 @@ impl Preparation {
             footprint: &mut owned.footprint,
             physical: &mut owned.physical,
             prepared_uploads: &mut owned.uploads,
-        })?;
-        owned.poisoned = false;
-        Ok(result)
+            detached: detached.then_some(&mut owned.journal),
+        });
+        match (result.is_ok(), prefix) {
+            (true, Some(_)) => {
+                for (start, end, read, write, overwrite) in owned.journal.uses.drain(..) {
+                    owned
+                        .footprint
+                        .use_bytes(start, end, read, write, overwrite);
+                }
+                owned.journal.new_mappings.clear();
+                owned.poisoned = false;
+            }
+            (false, Some((timestamps, ops, pending, physical, last, uploads))) => {
+                owned.timestamp_count = timestamps;
+                owned.ops.truncate(ops);
+                owned.pending.truncate(pending);
+                owned.physical.truncate(physical);
+                if let Some(last) = last {
+                    owned.physical.last_mut().unwrap().access = last;
+                }
+                owned.uploads.truncate(uploads);
+                for start in owned.journal.new_mappings.drain(..) {
+                    owned.used.remove(&start);
+                }
+                owned.journal.uses.clear();
+                owned.poisoned = false;
+            }
+            (true, None) => owned.poisoned = false,
+            (false, None) => {}
+        }
+        result
     }
 
     pub fn finish(&self, owned: Recording) -> Result<Program, Error> {

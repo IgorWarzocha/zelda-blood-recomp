@@ -2,33 +2,35 @@
 use super::*;
 
 impl List {
-    pub fn realize(
+    pub async fn realize(
         &self,
         incoming: &Context,
-        owner: &mut Realize<'_>,
+        runtime: &mut Realization<'_>,
         publisher: &mut dyn Publisher,
     ) -> Result<(Arc<Native>, Context), BootFault> {
-        self.realize_to(incoming, owner, &mut Output::new(publisher))
+        self.realize_to(incoming, runtime, &mut Output::new(publisher))
+            .await
     }
 
-    pub(super) fn realize_to(
+    pub(super) async fn realize_to(
         &self,
         incoming: &Context,
-        owner: &mut Realize<'_>,
+        runtime: &mut Realization<'_>,
         output: &mut Output<'_>,
     ) -> Result<(Arc<Native>, Context), BootFault> {
         if self.has_draw {
             return self
                 .plan
                 .get_or_init(|| plan::ExecutionPlan::compile(self))
-                .execute(incoming, owner, output);
+                .execute(incoming, runtime, output)
+                .await;
         }
-        let cached = {
+        let cached = runtime.run(|owner| {
             let mut variants = self
                 .variants
                 .lock()
                 .map_err(|_| fault("poisoned native list variants"))?;
-            variants.iter_mut().find_map(|variant| {
+            Ok::<_, BootFault>(variants.iter_mut().find_map(|variant| {
                 variant
                     .with_scope(owner.resources.descriptor_scope(), |entry| {
                         entry.matches(self, incoming, owner).then(|| {
@@ -41,18 +43,19 @@ impl List {
                         })
                     })
                     .flatten()
-            })
-        };
+            }))
+        })?;
         if let Some(cached) = cached {
             let (native, outgoing) = cached?;
-            output.whole(native.clone(), owner)?;
+            output.whole(native.clone())?;
             return Ok((native, outgoing));
         }
         let (native, outgoing) = self
             .plan
             .get_or_init(|| plan::ExecutionPlan::compile(self))
-            .execute(incoming, owner, output)?;
-        self.retain_variant(incoming, owner, &native, &outgoing)?;
+            .execute(incoming, runtime, output)
+            .await?;
+        runtime.run(|owner| self.retain_variant(incoming, owner, &native, &outgoing))?;
         Ok((native, outgoing))
     }
 

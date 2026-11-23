@@ -21,6 +21,12 @@ impl StagePackets {
         self.pending.as_mut().is_none_or(nvn::PreparedBatch::ready)
     }
 
+    pub(in crate::graphics) async fn wait_ready(&mut self, records: &nvn::RecordingPool) {
+        if let Some(batch) = self.pending.as_mut() {
+            std::future::poll_fn(|cx| batch.poll_ready(records, cx)).await;
+        }
+    }
+
     pub(in crate::graphics) fn next(
         &mut self,
         shaders: &mut State,

@@ -10,12 +10,14 @@ pub(in crate::graphics::guest_commands) enum Fragment {
     Batch(Batch),
     Waiting,
     Closed,
+    Failed(BootFault),
 }
 
 #[derive(Default)]
 struct Inbox {
     batches: VecDeque<Batch>,
     closed: bool,
+    failure: Option<BootFault>,
 }
 
 pub(in crate::graphics::guest_commands) struct Reservation {
@@ -66,6 +68,8 @@ impl Reservation {
         let mut inbox = self.lock()?;
         Ok(if let Some(batch) = inbox.batches.pop_front() {
             Fragment::Batch(batch)
+        } else if let Some(error) = &inbox.failure {
+            Fragment::Failed(error.clone())
         } else if inbox.closed {
             Fragment::Closed
         } else {
@@ -73,8 +77,12 @@ impl Reservation {
         })
     }
 
-    pub(super) fn close(&self) -> Result<(), BootFault> {
-        self.lock()?.closed = true;
+    pub(super) fn close(&self, failure: Option<BootFault>) -> Result<(), BootFault> {
+        {
+            let mut inbox = self.lock()?;
+            inbox.closed = true;
+            inbox.failure = failure;
+        }
         self.wake.notify();
         Ok(())
     }
