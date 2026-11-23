@@ -2,12 +2,9 @@
 //! implements the instruction's exact scalar or packed rounding behaviour.
 //! The exact fallback consumes values and FPCR, never a published Cpu.
 use super::{
-    a64::{
-        fp::{Arithmetic, Lane},
-        ir::SysReg,
-    },
+    a64::{fp::Arithmetic, ir::SysReg},
     emit::Emitter,
-    registers::{clear_upper, tls_offset, vector_offset},
+    registers::{clear_upper, tls_offset},
 };
 use crate::runtime::{FP_VALUE_OPERANDS, FP_VALUE_OUTPUT, FP_VALUE_WORDS};
 use cpu::Fop;
@@ -340,77 +337,6 @@ impl Emitter<'_, '_> {
         } else {
             self.b.ins().bitselect(mask, a, b)
         }
-    }
-
-    fn fp_operand(
-        &mut self,
-        operands: &[Option<Lane>; 4],
-        plan: &Arithmetic,
-        ty: Type,
-        pad: u64,
-    ) -> Value {
-        let lanes = plan.lanes as usize;
-        let lane_mask = if plan.wide { i64::MIN } else { 0x8000_0000 };
-        let get = |this: &mut Self, lane: Lane| {
-            let halves = if plan.wide { 1 } else { 2 };
-            let off = vector_offset(lane.reg, lane.index >= halves);
-            let raw = this.load_cpu(off);
-            let raw = if plan.wide {
-                raw
-            } else {
-                let raw = if lane.index & 1 == 0 {
-                    raw
-                } else {
-                    this.b.ins().ushr_imm_u(raw, 32)
-                };
-                this.r32(raw)
-            };
-            if lane.negate {
-                this.b.ins().bxor_imm_s(raw, lane_mask)
-            } else {
-                raw
-            }
-        };
-        let first = operands[0].unwrap();
-        if lanes == 1 {
-            return get(self, first);
-        }
-        let vector = if plan.wide { I64X2 } else { I32X4 };
-        let sequential = operands[..lanes].iter().enumerate().all(|(i, lane)| {
-            lane.is_some_and(|lane| {
-                lane.reg == first.reg && lane.index as usize == i && lane.negate == first.negate
-            })
-        });
-        if sequential && (!plan.wide && lanes == 4 || plan.wide && lanes == 2 || pad == 0) {
-            let value = self.vector_i64(first.reg, plan.wide || lanes == 4);
-            let value = self.little_bitcast(vector, value);
-            if !first.negate {
-                return value;
-            }
-            let sign = if !plan.wide && lanes == 2 {
-                let low = self.iconst(0x8000_0000_8000_0000);
-                let mask = self.b.ins().scalar_to_vector(I64X2, low);
-                self.little_bitcast(vector, mask)
-            } else {
-                self.fp_mask(vector, lane_mask)
-            };
-            return self.b.ins().bxor(value, sign);
-        }
-        if lanes == vector.lane_count() as usize
-            && operands[..lanes].iter().all(|&lane| lane == Some(first))
-        {
-            let one = get(self, first);
-            return self.b.ins().splat(vector, one);
-        }
-        // A half-width indexed operation must not evaluate an inactive copy
-        // of a real operand. Pad with +0, or a +1 divisor.
-        let fill = self.b.ins().iconst(ty, pad as i64);
-        let mut v = self.b.ins().splat(vector, fill);
-        for (i, lane) in operands[..lanes].iter().enumerate() {
-            let value = get(self, lane.unwrap());
-            v = self.b.ins().insertlane(v, value, i as u8);
-        }
-        v
     }
 
     pub(super) fn vector_i64(&mut self, reg: u8, wide: bool) -> Value {

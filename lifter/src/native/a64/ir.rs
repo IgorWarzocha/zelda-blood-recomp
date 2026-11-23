@@ -107,6 +107,13 @@ pub enum Stmt {
     FpCompare(super::fp_status::Compare),
     FpToInt(super::fp_status::ToInt),
     VectorInt(Box<super::vector_int::Plan>),
+    VectorLaneCopy {
+        dst: u8,
+        d_index: u8,
+        src: u8,
+        s_index: u8,
+        size: u8,
+    },
     VectorMemory {
         plan: super::vector_memory::Plan,
         address: Expr,

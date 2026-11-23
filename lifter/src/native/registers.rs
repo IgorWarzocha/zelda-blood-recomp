@@ -83,6 +83,10 @@ impl Registers {
         Some((*self.packed.get(&low)?, ((off - low) / 8) as u8))
     }
 
+    pub fn is_packed(&self, reg: u8) -> bool {
+        self.packed.contains_key(&vector_offset(reg, false))
+    }
+
     pub fn read_vector(&self, b: &mut FunctionBuilder<'_>, reg: u8, wide: bool) -> Value {
         let low = vector_offset(reg, false);
         if let Some(&var) = self.packed.get(&low) {
@@ -235,19 +239,21 @@ pub(super) fn packed_inputs<'a>(insns: impl IntoIterator<Item = &'a Insn>) -> Cp
             }
             Stmt::Fp(plan) if plan.lanes * (if plan.wide { 64 } else { 32 }) == 128 => {
                 for operand in &plan.operands {
-                    let Some(first) = operand[0] else { continue };
-                    if operand[..plan.lanes as usize]
-                        .iter()
-                        .enumerate()
-                        .all(|(i, lane)| {
-                            lane.is_some_and(|lane| {
-                                lane.reg == first.reg
-                                    && lane.index as usize == i
-                                    && lane.negate == first.negate
-                            })
-                        })
-                    {
-                        take(first.reg);
+                    let mut low = 0u32;
+                    let mut high = 0u32;
+                    let halves = if plan.wide { 1 } else { 2 };
+                    for lane in operand.iter().flatten() {
+                        let mask = if lane.index < halves {
+                            &mut low
+                        } else {
+                            &mut high
+                        };
+                        *mask |= 1 << lane.reg;
+                    }
+                    let mut both = low & high;
+                    while both != 0 {
+                        take(both.trailing_zeros() as u8);
+                        both &= both - 1;
                     }
                 }
             }
@@ -342,6 +348,11 @@ pub(super) fn used_by<'a>(insns: impl IntoIterator<Item = &'a Insn>) -> CpuField
                         ));
                     }
                 }
+                Stmt::VectorLaneCopy {
+                    src, s_index, size, ..
+                } => {
+                    used.insert(vector_offset(*src, (u16::from(*s_index) << *size) >= 8));
+                }
                 Stmt::VectorMemory { plan, address } => {
                     reads(address, &mut used);
                     used.extend(plan.fields().map(|(reg, hi)| vector_offset(reg, hi)));
@@ -399,6 +410,9 @@ pub(super) fn written_fields(stmt: &Stmt) -> impl Iterator<Item = usize> {
         Stmt::SetNzcv(_) | Stmt::FpCompare(_) => Some(offset_of!(cpu::Cpu, nzcv)),
         Stmt::SetSysReg(reg, _) => Some(tls_offset(*reg)),
         Stmt::SetV { reg, hi, .. } => Some(vector_offset(*reg, *hi)),
+        Stmt::VectorLaneCopy {
+            dst, d_index, size, ..
+        } => Some(vector_offset(*dst, (u16::from(*d_index) << *size) >= 8)),
         Stmt::SetPackedV { reg, .. } => Some(vector_offset(*reg, true)),
         Stmt::FpToInt(plan) => match plan.destination {
             Destination::General(n) if n != 31 => {

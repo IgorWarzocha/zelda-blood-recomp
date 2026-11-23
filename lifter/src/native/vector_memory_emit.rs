@@ -68,32 +68,13 @@ impl Emitter<'_, '_> {
             }
             Layout::Lane { size, index, .. } => {
                 let lane = int_type(1 << size);
-                let byte = u16::from(index) << size;
-                let shift = i64::from((byte & 7) << 3);
                 for (i, reg) in plan.registers().enumerate() {
                     let offset = (i as i32) << size;
-                    let field = vector_offset(reg, byte >= 8);
                     if plan.load {
                         let part = self.structure_load(lane, base, offset);
-                        let value = if lane == I64 {
-                            part
-                        } else {
-                            let mask = ((1u64 << lane.bits()) - 1) << shift;
-                            let old = self.load_cpu(field);
-                            let keep = self.b.ins().band_imm_u(old, !mask as i64);
-                            let part = self.b.ins().uextend(I64, part);
-                            let part = self.b.ins().ishl_imm_u(part, shift);
-                            self.b.ins().bor(keep, part)
-                        };
-                        self.store_cpu(field, value);
+                        self.write_vector_lane(reg, size, index, part);
                     } else {
-                        let old = self.load_cpu(field);
-                        let part = self.b.ins().ushr_imm_u(old, shift);
-                        let part = if lane == I64 {
-                            part
-                        } else {
-                            self.b.ins().ireduce(lane, part)
-                        };
+                        let part = self.read_vector_lane(reg, size, index);
                         self.structure_store(part, base, offset);
                     }
                 }

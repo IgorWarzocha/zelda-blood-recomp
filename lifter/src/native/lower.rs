@@ -167,6 +167,15 @@ impl Lowering<'_> {
                 Stmt::Fp(plan) => {
                     packed = Some(e.fp_arithmetic(plan, runtime.unwrap().fp_value));
                 }
+                Stmt::VectorLaneCopy {
+                    dst,
+                    d_index,
+                    src,
+                    s_index,
+                    size,
+                } => {
+                    e.copy_vector_lane(*dst, *d_index, *src, *s_index, *size);
+                }
                 Stmt::VectorMemory { plan, address } => {
                     let base = e.expr(address, &temps);
                     e.vector_memory(*plan, base);

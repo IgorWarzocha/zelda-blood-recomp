@@ -162,12 +162,15 @@ fn advsimd(w: u32, kind: Kind) -> Option<Vec<Stmt>> {
             wz(&mut out, d, width(val, q));
             out
         }
-        Kind::Insert | Kind::InsertGeneral => {
-            let src = if matches!(kind, Kind::InsertGeneral) {
-                narrow(rz(n), size)
-            } else {
-                extract(n, size, imm4 >> sz)
-            };
+        Kind::Insert => vec![Stmt::VectorLaneCopy {
+            dst: d as u8,
+            d_index: lane as u8,
+            src: n as u8,
+            s_index: (imm4 >> sz) as u8,
+            size: sz as u8,
+        }],
+        Kind::InsertGeneral => {
+            let src = narrow(rz(n), size);
             let shift = size * lane;
             let hi = shift >= 64;
             let shift = shift % 64;
