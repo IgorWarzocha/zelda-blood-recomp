@@ -98,6 +98,7 @@ pub(crate) struct Image {
     pub(crate) plans: crate::execute::plan::lifetime::Links,
     pub(crate) views: crate::texture::Views,
     pub astc: Option<crate::astc::Format>,
+    pub(crate) storage_seed: bool,
     pub encoded: std::sync::OnceLock<crate::astc::Plane>,
     pub ctx: Arc<Context>,
     pub handle: vk::Image,
@@ -137,9 +138,23 @@ impl Image {
         )
     }
     #[track_caller]
-    pub(crate) fn allocate(
+    pub(crate) fn allocate(ctx: &Arc<Context>, desc: crate::TextureInfo) -> Result<Surface, Error> {
+        Self::allocate_for_use(ctx, desc, false)
+    }
+
+    #[track_caller]
+    pub(crate) fn allocate_initial(
+        ctx: &Arc<Context>,
+        desc: crate::TextureInfo,
+    ) -> Result<Surface, Error> {
+        Self::allocate_for_use(ctx, desc, true)
+    }
+
+    #[track_caller]
+    fn allocate_for_use(
         ctx: &Arc<Context>,
         mut desc: crate::TextureInfo,
+        initial: bool,
     ) -> Result<Surface, Error> {
         let [width, height, depth] = desc.extent;
         let tiling = vk::ImageTiling::OPTIMAL;
@@ -197,6 +212,46 @@ impl Image {
                 | vk::ImageCreateFlags::EXTENDED_USAGE;
             desc.usage |= vk::ImageUsageFlags::COLOR_ATTACHMENT;
         }
+        let mut flags = desc.flags;
+        let mut usage = desc.usage;
+        let mut limits = None;
+        if initial
+            && let Some(astc) = astc
+            && crate::astc::direct::eligible(ctx, desc, astc)
+        {
+            let candidate = [format, crate::astc::direct::STORAGE_FORMAT];
+            let mut list = vk::ImageFormatListCreateInfo::default().view_formats(&candidate);
+            let private_flags =
+                flags | vk::ImageCreateFlags::MUTABLE_FORMAT | vk::ImageCreateFlags::EXTENDED_USAGE;
+            let private_usage = usage | vk::ImageUsageFlags::STORAGE;
+            let query = vk::PhysicalDeviceImageFormatInfo2::default()
+                .format(format)
+                .ty(desc.kind)
+                .tiling(tiling)
+                .usage(private_usage)
+                .flags(private_flags)
+                .push_next(&mut list);
+            let mut properties = vk::ImageFormatProperties2::default();
+            match unsafe {
+                ctx.instance.get_physical_device_image_format_properties2(
+                    ctx.physical,
+                    &query,
+                    &mut properties,
+                )
+            } {
+                Ok(()) if fits(desc, samples, properties.image_format_properties) => {
+                    limits = Some(properties.image_format_properties);
+                    flags = private_flags;
+                    usage = private_usage;
+                    formats.extend(candidate);
+                }
+                Ok(()) | Err(vk::Result::ERROR_FORMAT_NOT_SUPPORTED) => {
+                    crate::astc::direct::decline("image-format");
+                }
+                Err(error) => return Err(error.into()),
+            }
+        }
+        let storage_seed = limits.is_some();
         let mut list = vk::ImageFormatListCreateInfo::default().view_formats(&formats);
         let mut query = vk::PhysicalDeviceImageFormatInfo2::default()
             .format(format)
@@ -207,23 +262,18 @@ impl Image {
         if block_views {
             query = query.push_next(&mut list);
         }
-        let mut properties = vk::ImageFormatProperties2::default();
-        unsafe {
-            ctx.instance.get_physical_device_image_format_properties2(
-                ctx.physical,
-                &query,
-                &mut properties,
-            )
-        }?;
-        let limits = properties.image_format_properties;
-        if width > limits.max_extent.width
-            || height > limits.max_extent.height
-            || depth > limits.max_extent.depth
-            || desc.levels > limits.max_mip_levels
-            || desc.layers > limits.max_array_layers
-            || !limits.sample_counts.contains(samples)
-        {
-            return Err(Error::Invalid("unsupported surface extent"));
+        if limits.is_none() {
+            let mut properties = vk::ImageFormatProperties2::default();
+            unsafe {
+                ctx.instance.get_physical_device_image_format_properties2(
+                    ctx.physical,
+                    &query,
+                    &mut properties,
+                )
+            }?;
+            if !fits(desc, samples, properties.image_format_properties) {
+                return Err(Error::Invalid("unsupported surface extent"));
+            }
         }
         let extent = vk::Extent3D {
             width,
@@ -233,15 +283,15 @@ impl Image {
         let mut info = vk::ImageCreateInfo::default()
             .image_type(desc.kind)
             .format(format)
-            .flags(desc.flags)
+            .flags(flags)
             .tiling(tiling)
             .extent(extent)
             .mip_levels(desc.levels)
             .array_layers(desc.layers)
             .samples(samples)
-            .usage(desc.usage)
+            .usage(usage)
             .sharing_mode(vk::SharingMode::EXCLUSIVE);
-        if block_views {
+        if block_views || storage_seed {
             info = info.push_next(&mut list);
         }
         let handle = unsafe { ctx.vk.create_image(&info, None) }?;
@@ -274,6 +324,7 @@ impl Image {
             allocation_bytes: bytes,
             extent,
             astc,
+            storage_seed,
             encoded: Default::default(),
             format,
             info: desc,
@@ -293,6 +344,20 @@ impl Image {
             },
         })))
     }
+}
+
+fn fits(
+    desc: crate::TextureInfo,
+    samples: vk::SampleCountFlags,
+    limits: vk::ImageFormatProperties,
+) -> bool {
+    let [w, h, d] = desc.extent;
+    w <= limits.max_extent.width
+        && h <= limits.max_extent.height
+        && d <= limits.max_extent.depth
+        && desc.levels <= limits.max_mip_levels
+        && desc.layers <= limits.max_array_layers
+        && limits.sample_counts.contains(samples)
 }
 impl Drop for Image {
     fn drop(&mut self) {

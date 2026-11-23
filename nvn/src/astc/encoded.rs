@@ -92,6 +92,18 @@ impl Plane {
         })
     }
 
+    /// Byte-tight mip-major array, with every encoded layer already packed
+    /// by the same plane owner used for original compressed copies.
+    pub(super) fn array_mips(&self, layers: u32) -> impl Iterator<Item = (u64, u64, u64)> + '_ {
+        self.mips.iter().map(move |m| {
+            (
+                self.buffer.address + m.base,
+                m.row / 16,
+                m.layer * u64::from(layers) / 16,
+            )
+        })
+    }
+
     pub(super) fn blocks(&self, format: Format, r: TextureRegion) -> Result<Blocks, Error> {
         let m = &self.mips[r.level as usize];
         let [x, y, z] = r.offset;

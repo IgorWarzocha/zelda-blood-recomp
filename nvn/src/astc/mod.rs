@@ -1,4 +1,5 @@
 //! GPU fallback for guest ASTC LDR textures without native image support.
+pub(crate) mod direct;
 mod encoded;
 mod plan;
 mod record;
@@ -46,7 +47,49 @@ impl Format {
 }
 
 #[derive(Default)]
-pub(crate) struct Decoder(Mutex<Option<Arc<Workspace>>>);
+pub(crate) struct Decoder {
+    strips: Mutex<Option<Arc<Workspace>>>,
+    direct: Mutex<Option<Arc<direct::Pipeline>>>,
+}
+
+pub(crate) enum InitialSeed {
+    Direct(direct::Seed),
+    Copy { payload: Payload, mapped: bool },
+}
+
+impl InitialSeed {
+    pub(crate) fn route(&self) -> &'static str {
+        match self {
+            Self::Direct(_) => "encoded-plane-direct",
+            Self::Copy { mapped: true, .. } => "encoded-plane",
+            Self::Copy { mapped: false, .. } => "encoded-transfer",
+        }
+    }
+
+    pub(crate) fn write_scope(&self) -> (vk::PipelineStageFlags2, vk::AccessFlags2) {
+        if matches!(self, Self::Direct(_)) {
+            (
+                vk::PipelineStageFlags2::COMPUTE_SHADER,
+                vk::AccessFlags2::SHADER_STORAGE_WRITE,
+            )
+        } else {
+            (
+                vk::PipelineStageFlags2::COPY,
+                vk::AccessFlags2::TRANSFER_WRITE,
+            )
+        }
+    }
+
+    pub(crate) fn record(&self, image: &Surface, cmd: vk::CommandBuffer) {
+        match self {
+            Self::Direct(body) => body.record(image, cmd),
+            Self::Copy { payload, .. } => {
+                payload.record(image, cmd);
+                payload.release_seed_blocks(image, cmd);
+            }
+        }
+    }
+}
 
 impl Decoder {
     /// Bind the decoder directly to the virgin device-local plane that the
@@ -117,7 +160,7 @@ impl Decoder {
         &self,
         image: &Surface,
         packed: &Packed<'_>,
-    ) -> Result<(Payload, bool), Error> {
+    ) -> Result<InitialSeed, Error> {
         let format = image.0.astc.ok_or(Error::Invalid("initial ASTC target"))?;
         let mut plane = Plane::new(image, format)?;
         let seeded = plane.seed_packed(packed)?;
@@ -127,6 +170,23 @@ impl Decoder {
             .set(plane)
             .map_err(|_| Error::Invalid("packed initializer requires a virgin ASTC plane"))?;
         let plane = image.0.encoded.get().unwrap();
+        if image.0.storage_seed {
+            if seeded {
+                match self.direct_seed(image, format, plane) {
+                    Ok(Some(body)) => return Ok(InitialSeed::Direct(body)),
+                    Ok(None) => {}
+                    Err(Error::Vulkan(
+                        vk::Result::ERROR_OUT_OF_DEVICE_MEMORY
+                        | vk::Result::ERROR_OUT_OF_POOL_MEMORY,
+                    )) => {
+                        direct::decline("storage-target-allocation");
+                    }
+                    Err(error) => return Err(error),
+                }
+            } else {
+                direct::decline("encoded-plane-unmapped");
+            }
+        }
         let staged = (!seeded).then(|| packed.staged(&image.0.ctx)).transpose()?;
         let workspace = self.workspace(image)?;
         let uploads = packed
@@ -149,15 +209,36 @@ impl Decoder {
         } else {
             Vec::new()
         };
-        Ok((
-            Payload {
+        Ok(InitialSeed::Copy {
+            payload: Payload {
                 workspace,
                 format,
                 uploads,
                 layers,
             },
-            seeded,
-        ))
+            mapped: seeded,
+        })
+    }
+
+    fn direct_seed(
+        &self,
+        image: &Surface,
+        format: Format,
+        plane: &Plane,
+    ) -> Result<Option<direct::Seed>, Error> {
+        let pipeline = {
+            let mut cached = self
+                .direct
+                .lock()
+                .map_err(|_| Error::Invalid("ASTC direct decoder poisoned"))?;
+            match &*cached {
+                Some(pipeline) => pipeline.clone(),
+                None => cached
+                    .insert(Arc::new(direct::Pipeline::new(&image.0.ctx)?))
+                    .clone(),
+            }
+        };
+        direct::Seed::new(image, format, plane, pipeline)
     }
 
     fn capture(
@@ -187,7 +268,7 @@ impl Decoder {
 
     fn workspace(&self, image: &Surface) -> Result<Arc<Workspace>, Error> {
         let mut cached = self
-            .0
+            .strips
             .lock()
             .map_err(|_| Error::Invalid("ASTC decoder poisoned"))?;
         if let Some(cached) = &*cached {

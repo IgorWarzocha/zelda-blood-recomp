@@ -33,9 +33,25 @@ impl Consumers {
             .front()
             .is_some_and(|(value, _)| *value <= graphics)
         {
-            let (_, acquire) = self.graphics.pop_front().unwrap();
+            let (batch, acquire) = self.graphics.pop_front().unwrap();
             if let Some(cmd) = acquire.command {
                 self.graphics_commands.as_mut().unwrap().recycle(cmd);
+            }
+            if platform::frame_trace::event_enabled("nvn_texture_consumer_done") {
+                for (kind, images) in [
+                    ("foreign-acquire", &acquire.surfaces),
+                    ("initial", &acquire.initial),
+                ] {
+                    for image in images {
+                        platform::frame_trace::event(
+                            "nvn_texture_consumer_done",
+                            format_args!(
+                                "kind={kind} image={:x} graphics_batch={batch} completed={graphics}",
+                                image.identity()
+                            ),
+                        );
+                    }
+                }
             }
             retired.extend(acquire.initial.into_iter().map(|s| (s.take_initial(), s)));
         }

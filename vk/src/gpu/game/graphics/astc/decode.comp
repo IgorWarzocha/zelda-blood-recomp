@@ -18,6 +18,9 @@ layout(local_size_x = 64, local_size_y = 1, local_size_z = 1) in;
 layout(buffer_reference, std430, buffer_reference_align=16) readonly buffer Blocks { uvec4 blk[]; };
 layout(buffer_reference, std430, buffer_reference_align=4) writeonly buffer Pixels { uint px[]; };
 layout(buffer_reference, std430, buffer_reference_align=4) readonly buffer Tables { uint tab[]; };
+#ifdef ASTC_DIRECT_IMAGE
+layout(rgba8ui, set = 0, binding = 0) uniform writeonly uimage2DArray output_image;
+#endif
 #else
 layout(std430, set = 0, binding = 0) readonly buffer Blocks { uvec4 blk[]; };
 layout(std430, set = 0, binding = 1) writeonly buffer Texels { uint px[]; };
@@ -446,6 +449,13 @@ void main() {
                 o |= uint((ch16(q0, c) * (64 - wc) + ch16(q1, c) * wc + 32) >> 14) << uint(8 * c);
             }
         }
+#ifdef ASTC_DIRECT_IMAGE
+        // Store the exact already-quantized lane bytes through the UINT
+        // view. A sampled SRGB view applies its usual transfer function.
+        imageStore(output_image, ivec3(gx, gy, gl_WorkGroupID.z),
+                   uvec4(o, o >> 8, o >> 16, o >> 24) & 255u);
+#else
         px[pc.out_base + (gl_WorkGroupID.z * pc.height + gy) * pc.width + gx] = o;
+#endif
     }
 }

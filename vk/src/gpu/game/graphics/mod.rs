@@ -18,6 +18,7 @@ pub use retained_heap::{
 mod astc;
 pub use astc::ASTC_TABLES;
 pub const ASTC_BLOCK_PLANE_SPIRV: &[u8] = include_bytes!("astc/blocks.comp.spv");
+pub const ASTC_DIRECT_IMAGE_SPIRV: &[u8] = include_bytes!("astc/direct.comp.spv");
 mod blit;
 mod clear;
 pub(super) mod command;

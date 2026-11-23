@@ -15,6 +15,16 @@ impl Kernel {
         size: u32,
         source: &'static str,
     ) -> Result<Self, Error> {
+        Self::with_sets(ctx, spirv, size, source, &[])
+    }
+
+    pub(crate) fn with_sets(
+        ctx: &Arc<Context>,
+        spirv: &[u8],
+        size: u32,
+        source: &'static str,
+        sets: &[vk::DescriptorSetLayout],
+    ) -> Result<Self, Error> {
         let mut p = Kernel {
             ctx: ctx.clone(),
             layout: vk::PipelineLayout::null(),
@@ -26,7 +36,9 @@ impl Kernel {
             .size(size)];
         unsafe {
             p.layout = d.create_pipeline_layout(
-                &vk::PipelineLayoutCreateInfo::default().push_constant_ranges(&push),
+                &vk::PipelineLayoutCreateInfo::default()
+                    .set_layouts(sets)
+                    .push_constant_ranges(&push),
                 None,
             )?;
         }

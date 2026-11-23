@@ -20,7 +20,7 @@ pub(crate) struct Initial {
 }
 
 enum Payload {
-    Astc(crate::astc::Payload),
+    Astc(crate::astc::InitialSeed),
     Linear {
         source: Span,
         regions: Vec<vk::BufferImageCopy>,
@@ -76,17 +76,11 @@ impl Preparation {
     ) -> Result<Surface, Error> {
         let ctx = self.context();
         let packed = Packed::new(info, desc, layout, source)?;
-        let surface = Image::allocate(ctx, info)?;
+        let surface = Image::allocate_initial(ctx, info)?;
         let (initial, route) = if surface.0.astc.is_some() {
-            let (astc, mapped) = self.0.astc.initial_packed(&surface, &packed)?;
-            (
-                Payload::Astc(astc),
-                if mapped {
-                    "encoded-plane"
-                } else {
-                    "encoded-transfer"
-                },
-            )
+            let astc = self.0.astc.initial_packed(&surface, &packed)?;
+            let route = astc.route();
+            (Payload::Astc(astc), route)
         } else if let Some(capture) = capture
             && let Some(regions) = packed.linear_copies(&surface, capture.span())?
         {
@@ -140,12 +134,13 @@ impl Payload {
 
     fn record(&self, surface: &Surface, cmd: vk::CommandBuffer) {
         let image = &surface.0;
-        image.barrier(cmd, true, P::COPY, A::TRANSFER_WRITE);
+        let (stage, access) = match self {
+            Self::Astc(decode) => decode.write_scope(),
+            Self::Linear { .. } => (P::COPY, A::TRANSFER_WRITE),
+        };
+        image.barrier(cmd, true, stage, access);
         match self {
-            Self::Astc(decode) => {
-                decode.record(surface, cmd);
-                decode.release_seed_blocks(surface, cmd);
-            }
+            Self::Astc(decode) => decode.record(surface, cmd),
             Self::Linear {
                 source, regions, ..
             } => unsafe {
@@ -160,8 +155,8 @@ impl Payload {
         }
         let visible = [image
             .shader_read_release()
-            .src_stage_mask(P::COPY)
-            .src_access_mask(A::TRANSFER_WRITE)
+            .src_stage_mask(stage)
+            .src_access_mask(access)
             .dst_stage_mask(P::ALL_COMMANDS)
             .dst_access_mask(A::MEMORY_READ | A::MEMORY_WRITE)];
         unsafe {
