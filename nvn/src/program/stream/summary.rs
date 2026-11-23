@@ -99,6 +99,11 @@ impl Summary {
                 | Op::Fill { .. }
                 | Op::HostRead(_)
                 | Op::HostRaw(_) => {}
+                Op::InitializeImage(image) => {
+                    writes
+                        .entry(image.0.handle)
+                        .or_insert_with(|| image.clone());
+                }
                 Op::Image(copy) => {
                     seed_images.add(&copy.surface);
                     if copy.transfer != Transfer::Read {

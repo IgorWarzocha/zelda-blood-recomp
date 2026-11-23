@@ -1,12 +1,11 @@
-//! Graphics-side first use of virgin and privately initialized images.
+//! Graphics-side first use of privately initialized images.
 use super::{Device, aux_commands::Commands};
 use crate::{Error, Surface, surface::PendingSeed, texture::initial::Initial, tiling::seed};
 use ash::vk::{self, AccessFlags2 as A, PipelineStageFlags2 as P};
 use std::{collections::VecDeque, sync::atomic::Ordering};
 
 pub(super) struct Acquire {
-    virgin: Vec<Surface>,
-    transfers: Vec<Surface>,
+    surfaces: Vec<Surface>,
     initial: Vec<Surface>,
     command: Option<vk::CommandBuffer>,
     wait: Option<vk::SemaphoreSubmitInfo<'static>>,
@@ -52,7 +51,6 @@ impl Consumers {
         seen: &mut std::collections::HashSet<u64>,
     ) -> Result<Option<Acquire>, Error> {
         let mut wait = 0;
-        let mut virgin = Vec::new();
         let mut initial = Vec::new();
         let mut transfers = Vec::new();
         for surface in surfaces {
@@ -63,7 +61,6 @@ impl Consumers {
                 continue;
             }
             match value {
-                PendingSeed::Virgin => virgin.push(surface.clone()),
                 PendingSeed::Initial => initial.push(surface.clone()),
                 PendingSeed::Transfer(value) => {
                     wait = wait.max(value);
@@ -71,17 +68,16 @@ impl Consumers {
                 }
             }
         }
-        if virgin.is_empty() && transfers.is_empty() {
+        if transfers.is_empty() {
             return Ok((!initial.is_empty()).then_some(Acquire {
-                virgin,
-                transfers,
+                surfaces: transfers,
                 initial,
                 command: None,
                 wait: None,
             }));
         }
         let ctx = &seeds.timeline.ctx;
-        debug_assert!(transfers.is_empty() || seeds.family != ctx.family);
+        debug_assert_ne!(seeds.family, ctx.family);
         if self.graphics_commands.is_none() {
             self.graphics_commands = Some(Commands::new(ctx, ctx.family)?);
         }
@@ -92,7 +88,6 @@ impl Consumers {
                     .dst_stage_mask(P::ALL_COMMANDS)
                     .dst_access_mask(A::MEMORY_READ | A::MEMORY_WRITE)
             })
-            .chain(virgin.iter().map(|s| s.0.first_use_barrier()))
             .collect::<Vec<_>>();
         let encoded = transfers
             .iter()
@@ -117,37 +112,20 @@ impl Consumers {
         })?;
         // Without maintenance8 an exclusive ownership transfer is not in a
         // defined stage. The Vulkan spec requires ALL_COMMANDS on the wait.
-        let wait = (wait != 0).then(|| {
-            vk::SemaphoreSubmitInfo::default()
-                .semaphore(seeds.timeline.semaphore)
-                .value(wait)
-                .stage_mask(P::ALL_COMMANDS)
-        });
+        let wait = vk::SemaphoreSubmitInfo::default()
+            .semaphore(seeds.timeline.semaphore)
+            .value(wait)
+            .stage_mask(P::ALL_COMMANDS);
         Ok(Some(Acquire {
-            virgin,
-            transfers,
+            surfaces: transfers,
             initial,
             command: Some(command),
-            wait,
+            wait: Some(wait),
         }))
     }
 
     pub(super) fn accept(&mut self, acquire: Acquire, graphics_value: u64) {
-        if !acquire.virgin.is_empty() {
-            platform::frame_trace::event(
-                "nvn_texture_virgin_consumer",
-                format_args!(
-                    "images={} graphics_batch={graphics_value} transfer_acquires={}",
-                    acquire.virgin.len(),
-                    acquire.transfers.len(),
-                ),
-            );
-            for surface in &acquire.virgin {
-                debug_assert!(matches!(surface.pending_seed(), Some(PendingSeed::Virgin)));
-                surface.0.seed.store(0, Ordering::Release);
-            }
-        }
-        for surface in &acquire.transfers {
+        for surface in &acquire.surfaces {
             let Some(PendingSeed::Transfer(producer)) = surface.pending_seed() else {
                 unreachable!("accepted original texture transfer");
             };
@@ -270,8 +248,8 @@ impl Device {
     }
 
     /// Present is recorded by the retained renderer outside NVN Programs.
-    /// Order this image's transition, initializer or cross-family acquire
-    /// before its same-queue snapshot, just as a native Program would.
+    /// Order this image's initializer or cross-family acquire before its
+    /// same-queue snapshot, just as a native Program would.
     pub(crate) fn acquire_present_seed(&mut self, surface: &Surface) -> Result<(), Error> {
         if surface.pending_seed().is_some()
             && let Some(acquire) = self.texture_consumers.acquire(

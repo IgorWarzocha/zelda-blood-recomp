@@ -1,4 +1,4 @@
-//! Only actual native operands nominate a first-use image transition or acquisition.
+//! Only actual native operands nominate a first private-image acquisition.
 use crate::Surface;
 use ash::vk;
 use std::collections::HashMap;

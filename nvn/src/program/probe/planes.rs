@@ -66,6 +66,10 @@ impl Planes {
                         self.forget(&c.dst);
                         continue;
                     }
+                    Op::InitializeImage(image) => {
+                        self.forget(image);
+                        continue;
+                    }
                     Op::ClearTexture(c) => {
                         self.forget(&c.surface);
                         continue;
