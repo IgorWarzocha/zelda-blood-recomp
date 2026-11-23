@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Attach perf, acknowledge enabled events, then trigger one real-game causal window."""
+"""Attach perf to one real-game window, optionally triggering its causal capture."""
 import argparse
 import hashlib
 import json
@@ -35,7 +35,7 @@ def load_edge(run, pid):
     return None
 
 
-def launch(command):
+def launch(command, *, causal=True):
     """Consume the runner's own path publication, without a human relay."""
     child = subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                              text=True, bufsize=1)
@@ -67,7 +67,8 @@ def launch(command):
                 raise RuntimeError(f"runner exited during host build: {run}")
             time.sleep(.2)
         deadline = time.monotonic() + 120
-    expected = f"ZELDA_FRAME_CAUSAL_TRIGGER={run / 'frame-causal-now'}".encode()
+    expected = (f"ZELDA_FRAME_CAUSAL_TRIGGER={run / 'frame-causal-now'}" if causal
+                else f"DKB_LIVE_INPUT={run / 'live-input.txt'}").encode()
     while time.monotonic() < deadline and child.poll() is None:
         for proc in Path("/proc").iterdir():
             if not proc.name.isdecimal():
@@ -79,7 +80,7 @@ def launch(command):
             except (OSError, RuntimeError):
                 continue
         time.sleep(0.05)
-    raise RuntimeError("no live host with this run's exact trigger found")
+    raise RuntimeError("no live host with this run's exact ownership route found")
 
 
 def main():
@@ -94,6 +95,8 @@ def main():
                         help="with --whole-run: omit scheduler events; retain CPU stacks, pressure and frame timeline")
     parser.add_argument("--perf-unprivileged", action="store_true",
                         help="sample this user's host with cpu-clock:u without sudo; excludes scheduler/futex events")
+    parser.add_argument("--perf-include-kernel", action="store_true",
+                        help="sample user and kernel CPU with the existing PID-scoped sudo recorder; excludes --perf-unprivileged")
     parser.add_argument("--perf-decoder", default="perf", metavar="BINARY",
                         help="offline perf script binary; recording still uses system perf")
     parser.add_argument("--perf-unwind-style", choices=("libdw", "libunwind"),
@@ -110,8 +113,10 @@ def main():
                         help="arm after the verified third automatic A press, not first present")
     parser.add_argument("--sample-seconds", type=float, metavar="SECONDS",
                         help="CPU sample duration with --after-load (default: whole causal duration + 8s)")
+    parser.add_argument("--no-causal-trigger", action="store_true",
+                        help="with --after-load and --sample-seconds: sample CPU without causal instrumentation; omit runner causal flags")
     parser.add_argument("--launch", nargs=argparse.REMAINDER,
-                        help="exact unprivileged run-game command, including --frame-causal-manual")
+                        help="exact unprivileged run-game command; needs --frame-causal-manual unless --no-causal-trigger")
     args = parser.parse_args()
     if args.after_present is not None and (
             not math.isfinite(args.after_present) or args.after_present < 0):
@@ -119,17 +124,21 @@ def main():
     load_mode = args.after_load is not None
     if load_mode and (not math.isfinite(args.after_load) or not 0 <= args.after_load <= 245
                       or args.after_present is not None or args.whole_run or args.wait_evidence
-                      or not args.perf_unprivileged):
-        parser.error("--after-load requires unprivileged bounded sampling and excludes --after-present")
+                      or (not args.perf_unprivileged and not args.no_causal_trigger)):
+        parser.error("--after-load needs bounded unprivileged sampling or --no-causal-trigger; excludes --after-present")
     if args.sample_seconds is not None and (
             not load_mode or not math.isfinite(args.sample_seconds)
             or not 1 <= args.sample_seconds <= 120):
         parser.error("--sample-seconds requires --after-load and 1..120 seconds")
+    if args.no_causal_trigger and (not load_mode or args.sample_seconds is None):
+        parser.error("--no-causal-trigger requires --after-load and explicit --sample-seconds")
     args.after_present = 10 if args.after_present is None and not load_mode else args.after_present
     if args.whole_run and args.wait_evidence:
         parser.error("--whole-run and --wait-evidence are separate captures")
     if args.cpu_only and not args.whole_run:
         parser.error("--cpu-only requires --whole-run")
+    if args.perf_include_kernel and args.perf_unprivileged:
+        parser.error("--perf-include-kernel requires the privileged recorder; omit --perf-unprivileged")
     if args.perf_unprivileged and (args.wait_evidence or (args.whole_run and not args.cpu_only)):
         parser.error("--perf-unprivileged supports CPU sampling only; omit --wait-evidence and use --cpu-only with --whole-run")
     if args.perf_stack_bytes is not None and (not 4096 <= args.perf_stack_bytes <= 65528 or args.perf_stack_bytes % 8):
@@ -144,9 +153,9 @@ def main():
     if args.launch:
         if args.run or args.pid:
             parser.error("--launch cannot be combined with run/pid")
-        if "--frame-causal-manual" not in args.launch:
+        if not args.no_causal_trigger and "--frame-causal-manual" not in args.launch:
             parser.error("launched runner requires --frame-causal-manual")
-        args.run, args.pid, runner = launch(args.launch)
+        args.run, args.pid, runner = launch(args.launch, causal=not args.no_causal_trigger)
     elif args.run is None or args.pid is None:
         parser.error("provide run and pid, or --launch COMMAND...")
     run = args.run.resolve(strict=True)
@@ -157,20 +166,30 @@ def main():
     if load_mode and (manifest["mode"] != "performance" or manifest["input_pulses"] != 3
                       or manifest.get("frame_capture") is not None
                       or (flags.get("ZELDA_FRAME_CAUSAL_WHOLE_SECONDS") and not whole_at_load)):
-        parser.error("--after-load needs performance --input-pulses 3, manual capture and no frame dumps; whole captures must start on trigger")
+        parser.error("--after-load needs performance --input-pulses 3 and no frame dumps; causal captures must start on trigger")
     if args.whole_run and not flags.get("ZELDA_FRAME_CAUSAL_WHOLE_SECONDS"):
         parser.error("--whole-run requires a configured whole-run frame trace")
-    trigger = Path(flags.get("ZELDA_FRAME_CAUSAL_TRIGGER", ""))
-    trace = Path(flags.get("ZELDA_FRAME_CAUSAL_TRACE", ""))
-    if trigger.resolve() != run / "frame-causal-now" or trace.resolve() != run / "frame-causal.tsv":
-        parser.error("run must use --frame-causal-manual and its run-local trigger")
+    if args.no_causal_trigger:
+        if any(flags.get(name) for name in ("ZELDA_FRAME_CAUSAL_TRACE",
+                                           "ZELDA_FRAME_CAUSAL_TRIGGER",
+                                           "ZELDA_FRAME_CAUSAL_WHOLE_SECONDS")):
+            parser.error("--no-causal-trigger requires a runner without causal capture flags")
+        trigger, trace = args.run / "frame-causal-now", args.run / "frame-causal.tsv"
+    else:
+        trigger = Path(flags.get("ZELDA_FRAME_CAUSAL_TRIGGER", ""))
+        trace = Path(flags.get("ZELDA_FRAME_CAUSAL_TRACE", ""))
+        if trigger.resolve() != run / "frame-causal-now" or trace.resolve() != run / "frame-causal.tsv":
+            parser.error("run must use --frame-causal-manual and its run-local trigger")
     if trigger.exists() or trace.exists() or (run / "result.json").exists():
         parser.error("capture/run already started or finished; refusing to rearm")
     proc_root = Path(f"/proc/{args.pid}")
     if args.perf_unprivileged and proc_root.stat().st_uid != os.getuid():
         parser.error("--perf-unprivileged requires a host owned by the current user")
     live_flags = (proc_root / "environ").read_bytes().split(b"\0")
-    if f"ZELDA_FRAME_CAUSAL_TRIGGER={trigger}".encode() not in live_flags:
+    if args.no_causal_trigger:
+        if any(flag.startswith(b"ZELDA_FRAME_CAUSAL_TRACE=") for flag in live_flags):
+            parser.error("live host has causal instrumentation configured")
+    elif f"ZELDA_FRAME_CAUSAL_TRIGGER={trigger}".encode() not in live_flags:
         parser.error("PID does not own this run's causal trigger")
     if (proc_root / "exe").resolve().name != "host":
         parser.error("PID is not the game host")
@@ -189,10 +208,15 @@ def main():
     if metadata.exists():
         parser.error("synchronization already attempted for this run")
     stack = args.perf_stack_bytes if args.perf_stack_bytes is not None else (16384 if args.wait_evidence else 4096)
-    evidence = dict(pid=args.pid, clock="CLOCK_MONOTONIC", trigger=str(trigger),
+    cpu_event = "cpu-clock" if args.perf_include_kernel else "cpu-clock:u"
+    evidence = dict(pid=args.pid, clock="CLOCK_MONOTONIC",
+                    trigger=None if args.no_causal_trigger else str(trigger),
+                    causal_configured=not args.no_causal_trigger,
                     status="starting", timing_acceptance=False,
                     after_present_seconds=args.after_present, whole_run=args.whole_run,
                     cpu_only=args.cpu_only, perf_unprivileged=args.perf_unprivileged,
+                    no_causal_trigger=args.no_causal_trigger, causal_triggered=False,
+                    perf_include_kernel=args.perf_include_kernel, cpu_event=cpu_event,
                     perf_stack_bytes=stack, decoder=decoder)
     from profile_maps import snapshot_host
     evidence["host_snapshot"] = snapshot_host(proc_root, output, manifest["executable"]["sha256"])
@@ -209,7 +233,7 @@ def main():
         metadata.write_text(json.dumps(evidence, indent=2) + "\n")
 
     save()
-    configurations = [("perf", ["-p", str(args.pid), "-e", "cpu-clock:u",
+    configurations = [("perf", ["-p", str(args.pid), "-e", cpu_event,
                                  "-F", "199" if args.whole_run or load_mode else "999", "--call-graph", f"dwarf,{stack}"])]
     if args.perf_unprivileged:
         configurations[0][1].append("--user-callchains")
@@ -281,9 +305,10 @@ def main():
         # Keep the independent loaded-owner receipt for exact direct-IP
         # attribution even when the selected DWARF unwinder cannot recover callers.
         from profile_maps import capture as capture_maps
-        evidence["maps_at_trigger"] = capture_maps(args.pid, output)
+        maps_key = "maps_at_sampling" if args.no_causal_trigger else "maps_at_trigger"
+        evidence[maps_key] = capture_maps(args.pid, output)
         save()
-        if load_mode and evidence["maps_at_trigger"]["status"] != "captured":
+        if load_mode and evidence[maps_key]["status"] != "captured":
             raise RuntimeError("live map receipt unavailable at the requested Load window")
         if pressure and not args.whole_run:
             pressure.start()
@@ -295,8 +320,15 @@ def main():
             time.sleep(0.1)
         if load_mode and time.monotonic() >= attach_deadline:
             raise RuntimeError("profiler missed the requested Load window before trigger")
-        trigger.touch(exist_ok=False)
-        evidence.update(trigger_ns=time.monotonic_ns(), status="triggered")
+        evidence["sample_begin_ns"] = time.monotonic_ns()
+        if args.no_causal_trigger:
+            if trigger.exists() or trace.exists():
+                raise RuntimeError("causal capture started before CPU-only sampling")
+            evidence["status"] = "sampling CPU only; causal capture unconfigured"
+        else:
+            trigger.touch(exist_ok=False)
+            evidence.update(trigger_ns=time.monotonic_ns(), causal_triggered=True,
+                            status="triggered")
         save()
         if args.whole_run:
             while proc_root.exists() and not (run / "result.json").exists():
@@ -315,6 +347,8 @@ def main():
                     raise RuntimeError("owned game exited during Load sampling")
                 if any(r.process is not None and r.process.poll() is not None for r in recordings):
                     raise RuntimeError("profiler exited during Load sampling")
+                if args.no_causal_trigger and (trigger.exists() or trace.exists()):
+                    raise RuntimeError("causal capture started during CPU-only sampling")
                 time.sleep(min(0.1, remaining))
         else:
             time.sleep(duration)
@@ -326,7 +360,14 @@ def main():
                     if not args.whole_run or recording.process.poll() != 0:
                         raise
                     evidence["profiler_exited_during_disable"] = recording.name
-        evidence["status"] = "recorded; actual sample/causal overlap awaits verification"
+        evidence["sample_end_ns"] = time.monotonic_ns()
+        if args.no_causal_trigger:
+            if trigger.exists() or trace.exists():
+                raise RuntimeError("causal capture started before CPU-only sampling closed")
+            evidence.update(causal_inactive_at_end=True,
+                            status="recorded; CPU-only sample window; no causal trigger")
+        else:
+            evidence["status"] = "recorded; actual sample/causal overlap awaits verification"
     except BaseException as error:
         evidence.update(status="failed", error=str(error))
         raise
