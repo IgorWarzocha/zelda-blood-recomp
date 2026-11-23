@@ -1,5 +1,7 @@
 use cpu::Fop;
 
+pub(crate) const INT_CAST: u32 = 0x80;
+
 pub const FP_VALUE_OPERANDS: usize = 3;
 pub const FP_VALUE_OUTPUT: usize = 2 * FP_VALUE_OPERANDS;
 pub const FP_VALUE_WORDS: usize = FP_VALUE_OUTPUT + 2;
@@ -8,6 +10,9 @@ pub const FP_VALUE_WORDS: usize = FP_VALUE_OUTPUT + 2;
 /// The recipe is a compiler-owned operation discriminant, not an opcode.
 pub fn fp_value(fpcr: u64, recipe: u32, input: [[u64; 2]; FP_VALUE_OPERANDS]) -> [u64; 2] {
     let [a, b, c] = input.map(|[lo, hi]| u128::from(lo) | (u128::from(hi) << 64));
+    if recipe & INT_CAST != 0 {
+        return int_cast(fpcr, recipe, a);
+    }
     let op = match recipe & 0xff {
         0 => Fop::Add,
         1 => Fop::Sub,
@@ -42,4 +47,28 @@ pub fn fp_value(fpcr: u64, recipe: u32, input: [[u64; 2]; FP_VALUE_OPERANDS]) ->
         result |= u128::from(bits) << shift;
     }
     [result as u64, (result >> 64) as u64]
+}
+
+fn int_cast(fpcr: u64, recipe: u32, input: u128) -> [u64; 2] {
+    let u = recipe & 0x20 != 0;
+    let source = if recipe & 0x10 != 0 { 64 } else { 32 };
+    let wide = recipe & 0x100 != 0;
+    let lanes = (recipe >> 9) & 7;
+    let fraction = recipe >> 12;
+    assert!(
+        fraction <= source
+            && (1..=if wide { 2 } else { 4 }).contains(&lanes)
+            && (lanes == 1 || source == if wide { 64 } else { 32 })
+    );
+    let mut output = 0u128;
+    for lane in 0..lanes {
+        let value = (input >> (lane * source)) as u64;
+        let bits = if wide {
+            cpu::fromint_d_fpcr(fpcr, value, source as i32, u, fraction).to_bits()
+        } else {
+            u64::from(cpu::fromint_s_fpcr(fpcr, value, source as i32, u, fraction).to_bits())
+        };
+        output |= u128::from(bits) << (lane * if wide { 64 } else { 32 });
+    }
+    [output as u64, (output >> 64) as u64]
 }

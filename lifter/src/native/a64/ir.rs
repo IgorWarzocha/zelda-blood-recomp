@@ -103,6 +103,7 @@ pub enum Stmt {
     Svc(u16),
     CpuOp(crate::runtime::Operation),
     Fp(Box<super::fp::Arithmetic>),
+    FpFromInt(super::fp::IntConversion),
     VectorInt(Box<super::vector_int::Plan>),
     VectorMemory {
         plan: super::vector_memory::Plan,

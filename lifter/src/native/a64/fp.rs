@@ -1,5 +1,8 @@
 //! Resolve the arithmetic shape, register lanes, and signs at AOT admission.
-use super::ir::{Insn, Stmt};
+use super::{
+    common::rz,
+    ir::{Expr, Insn, Stmt},
+};
 use crate::bits::bits;
 use crate::runtime::{float, vector_fp, vector_fp_misc};
 use cpu::Fop;
@@ -17,6 +20,67 @@ pub struct Arithmetic {
     pub wide: bool,
     pub lanes: u8,
     pub operands: [[Option<Lane>; 4]; 3],
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct IntConversion {
+    pub source: Expr,
+    pub source_wide: bool,
+    pub wide: bool,
+    pub unsigned: bool,
+    pub lanes: u8,
+    pub fraction: u8,
+}
+
+pub(in crate::native) fn lift_int_cast(pc: u64, word: u32) -> Option<Insn> {
+    let n = bits(word, 5, 5);
+    let reg = || Expr::V {
+        reg: n as u8,
+        hi: false,
+    };
+    let plan = if word & 0x5e00_0000 == 0x1e00_0000 {
+        let float::Kind::IntToFp(fraction) = float::decode(word)? else {
+            return None;
+        };
+        IntConversion {
+            source: rz(n),
+            source_wide: bits(word, 31, 1) != 0,
+            wide: bits(word, 22, 1) != 0,
+            unsigned: bits(word, 16, 1) != 0,
+            lanes: 1,
+            fraction: fraction as u8,
+        }
+    } else {
+        let p = vector_fp_misc::decode(word)?;
+        if !matches!(p.kind, vector_fp_misc::Kind::IntToFp) {
+            return None;
+        }
+        let wide = p.size == 3;
+        let lanes = if p.scalar {
+            1
+        } else {
+            (8 << u32::from(p.q)) >> p.size
+        };
+        IntConversion {
+            source: reg(),
+            source_wide: wide,
+            wide,
+            unsigned: p.unsigned,
+            lanes: lanes as u8,
+            fraction: 0,
+        }
+    };
+    Some(Insn {
+        addr: pc,
+        word,
+        stmts: vec![
+            Stmt::FpFromInt(plan),
+            Stmt::SetPackedV {
+                reg: bits(word, 0, 5) as u8,
+                upper: false,
+            },
+        ],
+    })
 }
 
 pub(in crate::native) fn lift(pc: u64, word: u32) -> Option<Insn> {

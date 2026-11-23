@@ -181,21 +181,35 @@ impl Emitter<'_, '_> {
         self.b.ins().jump(join, &[packed.into()]);
         self.b.switch_to_block(slow);
         let recipe = plan.op as i64 | i64::from(plan.wide) << 8 | i64::from(plan.lanes) << 9;
-        let recipe = self.b.ins().iconst(I32, recipe);
-        let zero = self.iconst(0);
-        let mut input = [[zero; 2]; FP_VALUE_OPERANDS];
-        for (value, arg) in input.iter_mut().zip(args) {
-            let (lo, hi) = if scalar {
-                (if plan.wide { arg } else { self.z64(arg) }, zero)
-            } else {
-                let bits = self.little_bitcast(I64X2, arg);
-                (
-                    self.b.ins().extractlane(bits, 0),
-                    self.b.ins().extractlane(bits, 1),
-                )
-            };
-            *value = [lo, hi];
+        let args: Vec<_> = args
+            .into_iter()
+            .map(|arg| self.fp_packed_bits(arg))
+            .collect();
+        let packed = self.fp_exact(fallback, fpcr, recipe, &args);
+        self.b.ins().jump(join, &[packed.into()]);
+        self.b.switch_to_block(join);
+        result
+    }
+
+    pub(super) fn fp_packed_bits(&mut self, input: Value) -> Value {
+        match self.b.func.dfg.value_type(input) {
+            I32 => {
+                let lo = self.z64(input);
+                self.b.ins().scalar_to_vector(I64X2, lo)
+            }
+            I64 => self.b.ins().scalar_to_vector(I64X2, input),
+            _ => self.little_bitcast(I64X2, input),
         }
+    }
+
+    pub(super) fn fp_exact(
+        &mut self,
+        fallback: FuncRef,
+        fpcr: Value,
+        recipe: i64,
+        args: &[Value],
+    ) -> Value {
+        let recipe = self.b.ins().iconst(I32, recipe);
         let slot = *self.fp_slow_slot.get_or_insert_with(|| {
             use cranelift_codegen::ir::{StackSlotData, StackSlotKind};
             self.b.create_sized_stack_slot(StackSlotData::new(
@@ -204,20 +218,21 @@ impl Emitter<'_, '_> {
                 3,
             ))
         });
-        for (index, value) in input.into_iter().flatten().enumerate() {
+        let storage = self.b.ins().stack_addr(I64, slot, 0);
+        let zero = self.fp_mask(I64X2, 0);
+        for index in 0..FP_VALUE_OPERANDS {
+            let bits = args.get(index).copied().unwrap_or(zero);
             self.b
                 .ins()
-                .stack_store(I64, value, slot, (index * 8) as i32);
+                .store(MemFlagsData::trusted(), bits, storage, (index * 16) as i32);
         }
-        let storage = self.b.ins().stack_addr(I64, slot, 0);
         self.b.ins().call(fallback, &[fpcr, recipe, storage]);
-        let packed = self
-            .b
-            .ins()
-            .stack_load(I64, I64X2, slot, (FP_VALUE_OUTPUT * 8) as i32);
-        self.b.ins().jump(join, &[packed.into()]);
-        self.b.switch_to_block(join);
-        result
+        self.b.ins().load(
+            I64X2,
+            MemFlagsData::trusted(),
+            storage,
+            (FP_VALUE_OUTPUT * 8) as i32,
+        )
     }
 
     pub(super) fn fp_ordered_mask(

@@ -5,7 +5,7 @@ use std::hint::black_box;
 use crate::fp_arith::with_rounding;
 use crate::fp_class::{fz, nan1};
 use crate::fp_format::Fp;
-use crate::simd::{Vf32, Vf64, Vu32, Vu64, fpcr_rmode, simd_directed};
+use crate::simd::{Vf32, Vf64, Vu32, Vu64, fpcr_rmode};
 use crate::state::Cpu;
 
 fn rnd<F: Fp>(value: F, rm: i32) -> F {
@@ -117,9 +117,9 @@ fn cast_int<F: Fp>(value: u64, ib: i32, uns: bool) -> F {
     }
 }
 
-fn fromint_f<F: Fp>(cpu: &Cpu, value: u64, ib: i32, uns: bool, fbits: u32) -> F {
-    let mut result: F = if simd_directed(cpu) {
-        with_rounding(fpcr_rmode(cpu.fpcr), || cast_int(value, ib, uns))
+fn fromint_f<F: Fp>(fpcr: u64, value: u64, ib: i32, uns: bool, fbits: u32) -> F {
+    let mut result: F = if fpcr_rmode(fpcr) != 0 {
+        with_rounding(fpcr_rmode(fpcr), || cast_int(value, ib, uns))
     } else {
         cast_int(value, ib, uns)
     };
@@ -132,11 +132,21 @@ fn fromint_f<F: Fp>(cpu: &Cpu, value: u64, ib: i32, uns: bool, fbits: u32) -> F 
 
 /// `fromint_s`. The integer cast uses FPCR rounding. The fixed-point divide stays round-to-nearest.
 pub fn fromint_s(cpu: &Cpu, value: u64, ib: i32, uns: bool, fbits: u32) -> f32 {
-    fromint_f(cpu, value, ib, uns, fbits)
+    fromint_f(cpu.fpcr, value, ib, uns, fbits)
 }
 /// `fromint_d`.
 pub fn fromint_d(cpu: &Cpu, value: u64, ib: i32, uns: bool, fbits: u32) -> f64 {
-    fromint_f(cpu, value, ib, uns, fbits)
+    fromint_f(cpu.fpcr, value, ib, uns, fbits)
+}
+
+/// Value-only signed/unsigned integer cast for a native SSA slow arm.
+pub fn fromint_s_fpcr(fpcr: u64, value: u64, ib: i32, uns: bool, fbits: u32) -> f32 {
+    fromint_f(fpcr, value, ib, uns, fbits)
+}
+
+/// Value-only double-precision integer cast.
+pub fn fromint_d_fpcr(fpcr: u64, value: u64, ib: i32, uns: bool, fbits: u32) -> f64 {
+    fromint_f(fpcr, value, ib, uns, fbits)
 }
 
 /// `vtoint_s`. Results are 32 bits wide.

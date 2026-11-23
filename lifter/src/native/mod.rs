@@ -8,6 +8,7 @@ mod control;
 mod coverage;
 mod discover;
 mod emit;
+mod fp_convert;
 mod fp_emit;
 mod immediates;
 mod imports;

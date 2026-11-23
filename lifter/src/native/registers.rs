@@ -224,6 +224,13 @@ pub(super) fn packed_inputs<'a>(insns: impl IntoIterator<Item = &'a Insn>) -> BT
                     }
                 }
             }
+            Stmt::FpFromInt(plan)
+                if u16::from(plan.lanes) * if plan.source_wide { 64 } else { 32 } == 128 =>
+            {
+                if let Expr::V { reg, .. } = plan.source {
+                    take(reg);
+                }
+            }
             Stmt::Fp(plan) if plan.lanes * (if plan.wide { 64 } else { 32 }) == 128 => {
                 for operand in &plan.operands {
                     let Some(first) = operand[0] else { continue };
@@ -305,6 +312,17 @@ pub(super) fn used_by<'a>(insns: impl IntoIterator<Item = &'a Insn>) -> BTreeSet
                 }
                 Stmt::Service { args, .. } => args.iter().for_each(|e| reads(e, &mut used)),
                 Stmt::ZeroPair(addr) => reads(addr, &mut used),
+                Stmt::FpFromInt(plan) => {
+                    reads(&plan.source, &mut used);
+                    if let Expr::V { reg, .. } = plan.source
+                        && u16::from(plan.lanes) * if plan.source_wide { 64 } else { 32 } == 128
+                    {
+                        used.insert(vector_offset(reg, true));
+                    }
+                    if !plan.wide || plan.source_wide {
+                        used.insert(tls_offset(SysReg::Fpcr));
+                    }
+                }
                 Stmt::Fp(plan) => {
                     used.insert(tls_offset(SysReg::Fpcr));
                     for lane in plan.operands.iter().flatten().flatten() {

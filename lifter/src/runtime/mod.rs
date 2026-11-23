@@ -3,7 +3,7 @@
 mod crypto;
 mod exclusive;
 pub(crate) mod float;
-mod fp_value;
+pub(crate) mod fp_value;
 pub(crate) mod vector_copy;
 pub(crate) mod vector_fp;
 pub(crate) mod vector_fp_misc;

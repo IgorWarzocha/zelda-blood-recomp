@@ -30,7 +30,7 @@ pub(crate) struct Plan {
     pub q: bool,
     pub scalar: bool,
     pub size: u32,
-    unsigned: bool,
+    pub unsigned: bool,
 }
 
 pub(crate) fn decode(w: u32) -> Option<Plan> {
