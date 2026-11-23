@@ -24,6 +24,19 @@ pub struct GraphicsHeapSnapshot {
     indexed: Option<super::indexed::Indexed>,
 }
 
+/// A cache key for one physical resident heap, without owning its device or
+/// resources. The weak allocation witness prevents recycled-address matches.
+pub struct GraphicsHeapIdentity(std::sync::Weak<super::resident::ResidentHeap>);
+
+impl GraphicsHeapIdentity {
+    pub fn matches(&self, snapshot: &GraphicsHeapSnapshot) -> bool {
+        snapshot
+            .indexed
+            .as_ref()
+            .is_some_and(|indexed| indexed.matches_heap(&self.0))
+    }
+}
+
 struct Placement<'a> {
     binding: &'a Binding,
     offset: u32,
@@ -218,6 +231,39 @@ impl GraphicsHeapSnapshot {
     /// A stable physical heap only. It carries no current descriptor admission.
     pub fn resident_heap_identity(&self) -> Option<usize> {
         self.indexed.as_ref().map(|indexed| indexed.identity())
+    }
+
+    /// Nominate this original heap without retaining a device/resource cycle.
+    pub fn resident_identity(&self) -> Option<GraphicsHeapIdentity> {
+        self.indexed
+            .as_ref()
+            .map(|indexed| GraphicsHeapIdentity(indexed.weak_heap()))
+    }
+
+    /// The compiled shader schema consumes no descriptors, so no resource or
+    /// sampler heap binding is required. Stage BDA roots still remain live.
+    pub fn descriptor_free(&self) -> bool {
+        self.plan.0.bindings.is_empty()
+    }
+
+    /// Immutable ordinal-table addresses consumed after the stage BDA roots.
+    /// The snapshot owns the original tables through all generated executions.
+    pub fn resident_table_roots(&self) -> Option<&[u8]> {
+        self.indexed.as_ref().map(|indexed| indexed.table_roots())
+    }
+
+    /// Bind a resident heap once for a generated region. Per-draw roots are
+    /// supplied by the region's PUSH_DATA tokens from the original snapshots.
+    ///
+    /// # Safety
+    /// The recording, device, selected-row and lifetime requirements of `bind`
+    /// apply. `same_heap` requires this exact physical heap still to be bound.
+    pub unsafe fn bind_resident_heap(&self, command: vk::CommandBuffer, same_heap: bool) -> bool {
+        let Some(indexed) = &self.indexed else {
+            return false;
+        };
+        unsafe { indexed.bind_heap(command, same_heap) };
+        true
     }
 
     /// # Safety

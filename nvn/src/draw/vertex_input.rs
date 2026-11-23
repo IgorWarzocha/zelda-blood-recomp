@@ -8,6 +8,26 @@ pub struct VertexInput {
     attributes: Box<[vk::VertexInputAttributeDescription2EXT<'static>]>,
 }
 
+/// Scalar declaration copied into recorded command state. It owns no device
+/// resources and can qualify an equal declaration from a different host owner.
+pub(crate) struct VertexDeclaration {
+    bindings: Box<[(u32, u32, vk::VertexInputRate, u32)]>,
+    attributes: Box<[(u32, u32, vk::Format, u32)]>,
+}
+
+impl VertexDeclaration {
+    pub(crate) fn matches(&self, input: &VertexInput) -> bool {
+        self.bindings.iter().copied().eq(input
+            .bindings
+            .iter()
+            .map(|b| (b.binding, b.stride, b.input_rate, b.divisor)))
+            && self.attributes.iter().copied().eq(input
+                .attributes
+                .iter()
+                .map(|a| (a.location, a.binding, a.format, a.offset)))
+    }
+}
+
 // These structs' pNext fields are null and never exposed to a mutating caller.
 unsafe impl Send for VertexInput {}
 unsafe impl Sync for VertexInput {}
@@ -58,6 +78,50 @@ impl VertexInput {
                 })
                 .collect(),
         })
+    }
+
+    pub(crate) fn declaration(&self) -> VertexDeclaration {
+        VertexDeclaration {
+            bindings: self
+                .bindings
+                .iter()
+                .map(|b| (b.binding, b.stride, b.input_rate, b.divisor))
+                .collect(),
+            attributes: self
+                .attributes
+                .iter()
+                .map(|a| (a.location, a.binding, a.format, a.offset))
+                .collect(),
+        }
+    }
+
+    pub(super) fn same_declaration(&self, other: &Self) -> bool {
+        std::ptr::eq(self, other)
+            || self.bindings.len() == other.bindings.len()
+                && self.attributes.len() == other.attributes.len()
+                && self
+                    .bindings
+                    .iter()
+                    .zip(other.bindings.iter())
+                    .all(|(a, b)| {
+                        (a.binding, a.stride, a.input_rate, a.divisor)
+                            == (b.binding, b.stride, b.input_rate, b.divisor)
+                    })
+                && self
+                    .attributes
+                    .iter()
+                    .zip(other.attributes.iter())
+                    .all(|(a, b)| {
+                        (a.location, a.binding, a.format, a.offset)
+                            == (b.location, b.binding, b.format, b.offset)
+                    })
+    }
+
+    pub(super) fn stride(&self, binding: u32) -> Option<u32> {
+        self.bindings
+            .iter()
+            .find(|row| row.binding == binding)
+            .map(|row| row.stride)
     }
 
     pub(super) fn encode(&self, ctx: &Context, cmd: vk::CommandBuffer) {

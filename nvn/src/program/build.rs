@@ -1,0 +1,145 @@
+//! Build immutable physical products from their original ordered sources.
+use super::*;
+
+impl Compiled {
+    pub fn finish(
+        r: Recording,
+        clock: Option<&Arc<crate::timestamp::Engine>>,
+        window_extent: Option<[u32; 2]>,
+        mode: RecordingMode,
+    ) -> Result<Program, Error> {
+        let (source, footprint, ctx, revision) = Source::detach(r, window_extent);
+        Self::prepare(source, footprint, &ctx, revision, clock, mode)
+    }
+
+    pub(super) fn prepare(
+        source: Arc<Source>,
+        footprint: crate::footprint::Footprint,
+        ctx: &Arc<Context>,
+        revision: u64,
+        clock: Option<&Arc<crate::timestamp::Engine>>,
+        mode: RecordingMode,
+    ) -> Result<Program, Error> {
+        source.seal(footprint);
+        if !source.metadata().late_launches.is_empty()
+            || matches!(mode, RecordingMode::Ordered) && source.can_group()
+        {
+            return Ok(Self::unencoded(
+                source,
+                ctx.clone(),
+                revision,
+                Product::Linking(Box::default()),
+            ));
+        }
+        Self::build(ctx, source, Vec::new(), Vec::new(), revision, clock)
+    }
+
+    pub(super) fn unencoded(
+        source: Arc<Source>,
+        ctx: Arc<Context>,
+        revision: u64,
+        product: Product,
+    ) -> Program {
+        Program(Arc::new(Self {
+            source,
+            _bridges: Vec::new(),
+            _launches: Vec::new(),
+            gate: None,
+            gate_original: None,
+            tail: Box::default(),
+            product,
+            ctx,
+            checked: AtomicU64::new(revision),
+        }))
+    }
+
+    pub(super) fn build(
+        ctx: &Arc<Context>,
+        source: Arc<Source>,
+        bridges: Vec<(usize, Vec<Op>)>,
+        replacements: Vec<Op>,
+        revision: u64,
+        clock: Option<&Arc<crate::timestamp::Engine>>,
+    ) -> Result<Program, Error> {
+        Self::build_streams(
+            ctx,
+            fusion::Fragment {
+                source,
+                bridges,
+                launches: replacements,
+                gate: None,
+            },
+            Box::default(),
+            revision,
+            clock,
+            false,
+        )
+    }
+
+    pub(super) fn build_streams(
+        ctx: &Arc<Context>,
+        first: fusion::Fragment,
+        tail: Box<[fusion::Fragment]>,
+        revision: u64,
+        clock: Option<&Arc<crate::timestamp::Engine>>,
+        allow_generated: bool,
+    ) -> Result<Program, Error> {
+        let fusion::Fragment {
+            source,
+            bridges,
+            launches: replacements,
+            gate,
+        } = first;
+        let timestamps = timestamps::Batches::new(
+            std::iter::once(&*source).chain(tail.iter().map(|fragment| &*fragment.source)),
+            clock,
+        )?;
+        let stream = Stream {
+            source: &source,
+            bridges: &bridges,
+            launches: &replacements,
+            gate: gate.as_deref(),
+        };
+        let streams = std::iter::once(stream).chain(tail.iter().map(|f| f.stream()));
+        let (commands, recorded) =
+            stream::record_owned(ctx, streams, &timestamps, allow_generated)?;
+        Ok(Program(Arc::new(Self {
+            source,
+            _bridges: bridges,
+            _launches: replacements,
+            gate,
+            gate_original: None,
+            tail,
+            product: Product::Ready(Encoding {
+                samples: recorded.samples,
+                generated: recorded.generated,
+                generated_work: recorded.generated_work,
+                generated_refusals: recorded.generated_refusals,
+                native_work: recorded.native_work,
+                last_generated_use: AtomicU64::new(0),
+                rendering_work: recorded.rendering_work,
+                rendering_cuts: recorded.rendering_cuts,
+                draw_commands_removed: recorded.draw_commands_removed,
+                query_work: recorded.query_work,
+                report_work: recorded.report_work,
+                _reports: recorded.reports,
+                dependency_work: recorded.dependency_work,
+                copy_work: recorded.copy_work,
+                detile_work: recorded.detile_work,
+                buffer_work: recorded.buffer_work,
+                has_shaders: recorded.has_shaders || !recorded.scene.is_empty(),
+                scene: recorded.scene,
+                timestamps,
+                slots: commands.slots,
+                commands: commands.handles,
+                generated_commands: commands.generated,
+                writes: recorded.writes,
+                window_writes: recorded.window_writes,
+                image_publication: [recorded.published_reads, recorded.reader_releases],
+                linked_used: AtomicBool::new(false),
+            }),
+            ctx: ctx.clone(),
+            checked: AtomicU64::new(revision),
+        })))
+    }
+}

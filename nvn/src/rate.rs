@@ -9,6 +9,14 @@ use std::{
 
 #[derive(Clone)]
 pub struct RateBinding(Arc<Plan>);
+pub(crate) struct RateIdentity(Weak<Plan>);
+
+impl RateIdentity {
+    pub(crate) fn matches(&self, binding: &RateBinding) -> bool {
+        self.0.as_ptr() == Arc::as_ptr(&binding.0)
+    }
+}
+
 struct Plan {
     pass: RatePass,
     source: TextureView,
@@ -81,6 +89,10 @@ impl Preparation {
     }
 }
 impl RateBinding {
+    pub(crate) fn identity(&self) -> RateIdentity {
+        RateIdentity(Arc::downgrade(&self.0))
+    }
+
     // The plan fixes both views and conversion parameters, not source pixels.
     pub(crate) fn same_plan(&self, other: &Self) -> bool {
         Arc::ptr_eq(&self.0, &other.0)

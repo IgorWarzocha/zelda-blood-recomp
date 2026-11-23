@@ -1,0 +1,26 @@
+GPU0 AMD RX9070XT RADV Mesa26.2.5 selected physical queue properties, 2026-11-22.
+	queueProperties[0]:
+		queueCount                  = 1
+		queueFlags                  = QUEUE_GRAPHICS_BIT | QUEUE_COMPUTE_BIT | QUEUE_TRANSFER_BIT | QUEUE_SPARSE_BINDING_BIT
+		timestampValidBits          = 64
+		present support             = true
+	queueProperties[1]:
+		queueCount                  = 4
+		queueFlags                  = QUEUE_COMPUTE_BIT | QUEUE_TRANSFER_BIT | QUEUE_SPARSE_BINDING_BIT
+		timestampValidBits          = 64
+		present support             = true
+	queueProperties[2]:
+		queueCount                  = 1
+		queueFlags                  = QUEUE_VIDEO_DECODE_BIT_KHR
+		timestampValidBits          = 64
+		present support             = false
+	queueProperties[3]:
+		queueCount                  = 1
+		queueFlags                  = QUEUE_VIDEO_ENCODE_BIT_KHR
+		timestampValidBits          = 64
+		present support             = false
+	queueProperties[4]:
+		queueCount                  = 1
+		queueFlags                  = QUEUE_SPARSE_BINDING_BIT
+		timestampValidBits          = 0
+		present support             = false

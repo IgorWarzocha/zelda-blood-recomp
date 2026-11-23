@@ -1,8 +1,10 @@
 //! Logical device, queue, and command pool.
 
 mod device;
+mod extensions;
 mod float_controls;
 mod formats;
+mod generated;
 use super::maintenance8;
 mod policy;
 mod properties;
@@ -59,7 +61,7 @@ impl Logical {
         let mut supported11 = vk::PhysicalDeviceVulkan11Features::default();
         let mut supported12 = vk::PhysicalDeviceVulkan12Features::default();
         let mut supported13 = vk::PhysicalDeviceVulkan13Features::default();
-        let mut conditional = vk::PhysicalDeviceConditionalRenderingFeaturesEXT::default();
+        let mut conditional_query = vk::PhysicalDeviceConditionalRenderingFeaturesEXT::default();
         let has_conditional = has(ash::ext::conditional_rendering::NAME);
         let has_maintenance5 = has(ash::khr::maintenance5::NAME);
         let mut maintenance5_query = vk::PhysicalDeviceMaintenance5FeaturesKHR::default();
@@ -103,7 +105,7 @@ impl Logical {
         query = policy::select(query, has_index8, &mut index8);
         query = policy::select(query, has_feedback, &mut feedback);
         query = policy::select(query, has_robustness2, &mut robustness2);
-        query = policy::select(query, has_conditional, &mut conditional);
+        query = policy::select(query, has_conditional, &mut conditional_query);
         unsafe {
             loaded
                 .instance()
@@ -112,8 +114,11 @@ impl Logical {
         let queried_core = query.features;
         let floats = float_controls::contracts(loaded, adapter, supported12.shader_float16 != 0);
         let shader_int64 = queried_core.shader_int64 != 0;
-        let conditional_rendering = has_conditional && conditional.conditional_rendering != 0;
-        conditional.inherited_conditional_rendering = vk::FALSE;
+        let conditional_rendering = has_conditional && conditional_query.conditional_rendering != 0;
+        // The queried node links to the complete support chain. Request a clean
+        // node so attaching conditional rendering cannot also enable that chain.
+        let mut conditional = vk::PhysicalDeviceConditionalRenderingFeaturesEXT::default()
+            .conditional_rendering(conditional_rendering);
         let maintenance5_enabled = has_maintenance5 && maintenance5_query.maintenance5 != 0;
         let properties::Properties {
             subgroup,
@@ -164,6 +169,11 @@ impl Logical {
         eprintln!(
             "vk: layout-independent descriptor-heap/GPL capability={native_graphics}; normal graphics use the proven heap-monolithic correctness fallback, GPL library links diagnostic-only; unsupported devices retain descriptor-set monolithic pipelines"
         );
+        let (mut generated_features, generated_commands) = generated::query(
+            loaded.instance(),
+            adapter.physical,
+            native_graphics && maintenance5_enabled && has(generated::NAME),
+        );
         let index_type_uint8 = has_index8 && index8.index_type_uint8 != 0;
         if index_type_uint8 {
             eprintln!("vk: native uint8 indices enabled (restart index 0xff)");
@@ -194,55 +204,31 @@ impl Logical {
                 "vk: native KHR shading-rate attachments unavailable; bound NVN shading-rate images will fail explicitly"
             );
         }
-        let mut extensions: Vec<_> = [
-            (true, ash::khr::swapchain::NAME),
-            (dynamic_texture_offsets, maintenance8::NAME),
-            (fault_reporting, super::device_fault::NAME),
-            (
-                maintenance5_enabled && !native_graphics,
-                ash::khr::maintenance5::NAME,
-            ),
-            (shader_stencil_export, c"VK_EXT_shader_stencil_export"),
-            (
-                capture_request.is_some(),
-                ash::khr::pipeline_executable_properties::NAME,
-            ),
-            (memory_budget, ash::ext::memory_budget::NAME),
-            (null_descriptor, ash::ext::robustness2::NAME),
-            (
-                attachment_feedback,
-                ash::ext::attachment_feedback_loop_layout::NAME,
-            ),
-            (index_type_uint8, ash::ext::index_type_uint8::NAME),
-            (cooperative_matrix, ash::khr::cooperative_matrix::NAME),
-            (
-                host_import_alignment.is_some(),
-                ash::ext::external_memory_host::NAME,
-            ),
-            (calibrated_timestamps, ash::ext::calibrated_timestamps::NAME),
-            (provoking_last, ash::ext::provoking_vertex::NAME),
-            (mesh_enabled, ash::ext::mesh_shader::NAME),
-            (conditional_rendering, ash::ext::conditional_rendering::NAME),
-            (depth_clip_control, ash::ext::depth_clip_control::NAME),
-            (adapter.view_2d, ash::ext::image_2d_view_of_3d::NAME),
-            (native_graphics, super::descriptor_heap::NAME),
-            (native_graphics, ash::ext::graphics_pipeline_library::NAME),
-            (native_graphics, ash::khr::pipeline_library::NAME),
-            (native_graphics, ash::ext::extended_dynamic_state3::NAME),
-            (dynamic_output, ash::ext::extended_dynamic_state2::NAME),
-            (native_graphics, ash::khr::maintenance5::NAME),
-            (
-                dynamic_vertex_input,
-                ash::ext::vertex_input_dynamic_state::NAME,
-            ),
-            (
-                shading_rate.is_some(),
-                ash::khr::fragment_shading_rate::NAME,
-            ),
-        ]
-        .into_iter()
-        .filter_map(|(enabled, name)| enabled.then_some(name.as_ptr()))
-        .collect();
+        let mut extensions = extensions::Enabled {
+            dynamic_texture_offsets,
+            fault_reporting,
+            maintenance5_enabled,
+            native_graphics,
+            shader_stencil_export,
+            capture: capture_request.is_some(),
+            memory_budget,
+            null_descriptor,
+            attachment_feedback,
+            index_type_uint8,
+            cooperative_matrix,
+            host_import: host_import_alignment.is_some(),
+            calibrated_timestamps,
+            provoking_last,
+            mesh: mesh_enabled,
+            conditional_rendering,
+            depth_clip_control,
+            view_2d: adapter.view_2d,
+            dynamic_output,
+            dynamic_vertex_input,
+            shading_rate: shading_rate.is_some(),
+            generated_commands: generated_commands.is_some(),
+        }
+        .names();
         if fsr_enabled {
             extensions.extend(fsr::features::EXTENSIONS.map(|name| name.as_ptr()));
         }
@@ -295,6 +281,11 @@ impl Logical {
         features = policy::select(features, fault_reporting, &mut fault_features);
         features = policy::select(features, capture_request.is_some(), &mut capture_features);
         features = policy::select(features, conditional_rendering, &mut conditional);
+        features = policy::select(
+            features,
+            generated_commands.is_some(),
+            &mut generated_features,
+        );
         let mut heap_features = super::descriptor_heap::Features::default();
         heap_features.descriptor_heap = native_graphics.into();
         let mut library_features = vk::PhysicalDeviceGraphicsPipelineLibraryFeaturesEXT::default()
@@ -453,6 +444,7 @@ impl Logical {
             conditional_rendering,
             task,
             primitive_rate_mesh,
+            generated_commands,
             draw_indirect_count: supported12.draw_indirect_count != 0,
             draw_indirect_first_instance: supported.draw_indirect_first_instance != 0,
             index_type_uint8,

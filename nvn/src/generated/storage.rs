@@ -1,0 +1,150 @@
+//! Exclusive argument/preprocess storage, recycled only after its consuming Run returns.
+use crate::{
+    Error,
+    allocation::{Memory, Request, allocate},
+    context::Context,
+};
+use ash::vk;
+use std::sync::Arc;
+
+/// Count bytes 0..4 belong to the CPU. Predicate bytes 4..8 belong to the
+/// ordered GPU copy. Records begin at 16 and never overwrite either word.
+pub(super) const RECORD_OFFSET: usize = 16;
+pub(super) const PREDICATE_OFFSET: u64 = 4;
+
+pub(super) struct Storage {
+    pub handle: vk::Buffer,
+    pub address: u64,
+    pub size: u64,
+    memory: Memory,
+    device: native_vk::graphics::RetainedDevice,
+}
+impl Storage {
+    pub(super) fn new(
+        ctx: &Arc<Context>,
+        size: u64,
+        preprocess: Option<vk::MemoryRequirements>,
+    ) -> Result<Self, Error> {
+        let usage = u64::from(vk::BufferUsageFlags::SHADER_DEVICE_ADDRESS.as_raw())
+            | if preprocess.is_some() {
+                0x8000_0000
+            } else {
+                let mut usage = vk::BufferUsageFlags::INDIRECT_BUFFER;
+                if ctx.caps.conditional_rendering {
+                    usage |= vk::BufferUsageFlags::TRANSFER_DST
+                        | vk::BufferUsageFlags::CONDITIONAL_RENDERING_EXT;
+                }
+                u64::from(usage.as_raw())
+            };
+        let mut flags = vk::BufferUsageFlags2CreateInfoKHR::default()
+            .usage(vk::BufferUsageFlags2KHR::from_raw(usage));
+        let info = vk::BufferCreateInfo::default()
+            .size(size)
+            .sharing_mode(vk::SharingMode::EXCLUSIVE)
+            .push_next(&mut flags);
+        let handle = unsafe { ctx.vk.create_buffer(&info, None) }?;
+        let allocate_storage = || {
+            let mut request = Request::buffer(ctx, handle);
+            if let Some(required) = preprocess {
+                request.requirements.alignment =
+                    request.requirements.alignment.max(required.alignment);
+                request.requirements.memory_type_bits &= required.memory_type_bits;
+            }
+            let coherent =
+                vk::MemoryPropertyFlags::HOST_VISIBLE | vk::MemoryPropertyFlags::HOST_COHERENT;
+            let required = if preprocess.is_some() {
+                vk::MemoryPropertyFlags::DEVICE_LOCAL
+            } else {
+                let local = coherent | vk::MemoryPropertyFlags::DEVICE_LOCAL;
+                let available = (0..ctx.heaps.memory_type_count).any(|i| {
+                    request.requirements.memory_type_bits & (1 << i) != 0
+                        && ctx.heaps.memory_types[i as usize]
+                            .property_flags
+                            .contains(local)
+                });
+                if available { local } else { coherent }
+            };
+            let memory = allocate(ctx, request, required, std::panic::Location::caller())?;
+            unsafe { ctx.vk.bind_buffer_memory(handle, memory.raw, memory.offset) }?;
+            let address = unsafe {
+                ctx.vk.get_buffer_device_address(
+                    &vk::BufferDeviceAddressInfo::default().buffer(handle),
+                )
+            };
+            Ok((memory, address))
+        };
+        match allocate_storage() {
+            Ok((memory, address)) => {
+                let storage = Self {
+                    handle,
+                    address,
+                    size,
+                    memory,
+                    device: ctx.renderer.clone(),
+                };
+                if let Some(required) = preprocess
+                    && (required.alignment == 0 || address % required.alignment != 0)
+                {
+                    return Err(Error::Invalid("generated preprocess address alignment"));
+                }
+                Ok(storage)
+            }
+            Err(error) => {
+                unsafe { ctx.vk.destroy_buffer(handle, None) };
+                Err(error)
+            }
+        }
+    }
+    pub(super) fn write_count(&mut self, count: u32) -> Result<(), Error> {
+        if self.size < RECORD_OFFSET as u64 {
+            return Err(Error::Invalid("generated count storage bounds"));
+        }
+        let mapped = self.memory.mapped()?;
+        unsafe { mapped.as_ptr().cast::<u32>().write_unaligned(count) };
+        Ok(())
+    }
+    pub(super) fn write_changed(
+        &mut self,
+        bytes: &[u8],
+        stride: usize,
+        previous: &mut Vec<u8>,
+    ) -> Result<usize, Error> {
+        if bytes
+            .len()
+            .checked_add(RECORD_OFFSET)
+            .is_none_or(|end| end as u64 > self.size)
+            || stride == 0
+            || bytes.len() % stride != 0
+        {
+            return Err(Error::Invalid("generated argument storage bounds"));
+        }
+        let prior_len = previous.len();
+        if previous.len() < bytes.len() {
+            previous.resize(bytes.len(), 0);
+        }
+        let mapped = self.memory.mapped()?;
+        let mut written = 0;
+        for (index, record) in bytes.chunks_exact(stride).enumerate() {
+            let start = index * stride;
+            let end = start + stride;
+            if end <= prior_len && previous[start..end] == *record {
+                continue;
+            }
+            unsafe {
+                std::ptr::copy_nonoverlapping(
+                    record.as_ptr(),
+                    mapped.as_ptr().add(RECORD_OFFSET + start),
+                    stride,
+                );
+            }
+            previous[start..end].copy_from_slice(record);
+            written += stride;
+        }
+        Ok(written)
+    }
+}
+impl Drop for Storage {
+    fn drop(&mut self) {
+        unsafe { self.device.device().destroy_buffer(self.handle, None) };
+    }
+}

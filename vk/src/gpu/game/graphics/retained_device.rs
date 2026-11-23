@@ -5,6 +5,16 @@ use crate::gpu::{descriptor_heap::Heap, logical::Logical};
 use ash::vk;
 use std::sync::{Arc, MutexGuard};
 
+/// Limits retained only after EXT generated commands and descriptor heaps are enabled.
+#[derive(Clone, Copy, Debug)]
+pub struct GeneratedCommandsCaps {
+    pub stages: vk::ShaderStageFlags,
+    pub max_sequences: u32,
+    pub max_tokens: u32,
+    pub max_token_offset: u32,
+    pub max_stride: u32,
+    pub vulkan_index_buffer: bool,
+}
 /// Device facts used when choosing an executable shader variant. These are the
 /// enabled features, not a promise based on a vendor or a Vulkan version.
 #[derive(Clone)]
@@ -32,6 +42,7 @@ pub struct GpuCaps {
     pub pipeline_cache_control: bool,
     /// The retained graphics ABI can use descriptor heaps instead of sets.
     pub graphics_descriptor_heap: bool,
+    pub generated_commands: Option<GeneratedCommandsCaps>,
     pub dynamic_vertex_input: bool,
     pub cooperative_matrix: bool,
     pub vulkan_memory_model: bool,
@@ -102,6 +113,7 @@ impl GameRenderer {
                 dynamic_texture_offsets: l.dynamic_texture_offsets,
                 pipeline_cache_control: l.pipeline_cache_control,
                 graphics_descriptor_heap: graphics_heap(l).is_some(),
+                generated_commands: l.generated_commands,
                 dynamic_vertex_input: l.vertex_input.is_some(),
                 cooperative_matrix: l.cooperative_matrix,
                 vulkan_memory_model: l.vulkan_memory_model,

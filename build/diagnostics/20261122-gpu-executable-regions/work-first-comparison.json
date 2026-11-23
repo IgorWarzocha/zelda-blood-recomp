@@ -1,0 +1,292 @@
+{
+  "scope": "Same initial22 consecutive completed guest-display intervals, using original completed_ns endpoints. Accepted/recorded work is not GPU completion or predicate outcome.",
+  "limits": [
+    "Trace FPS is not normal FPS.",
+    "Span wall durations overlap and do not add to serial frame time.",
+    "Capture-only inventory spans are not normal-path costs.",
+    "Generated native replay remained0 in this candidate."
+  ],
+  "runs": [
+    {
+      "label": "baseline",
+      "capture": "20261122T220018.658538Z-performance",
+      "revision": "fbec3da25951eac29f77e58d15df35f57862807f",
+      "host_sha256": "632029273714c3baccfb19e8f8c46835d25014b46e38c129a09dd9d85eff752e",
+      "completion_window": {
+        "start_ns": 87695536979782,
+        "end_ns": 87706213693595,
+        "display_intervals": 22,
+        "seconds": 10.676713813
+      },
+      "batch_events": 1291,
+      "totals": {
+        "logical": 69440,
+        "physical": 13847,
+        "linked": 62805,
+        "reused": 0,
+        "recorded": 7212,
+        "fused_members": 61679,
+        "source_linkable": 62805,
+        "timestamp_sources": 19482,
+        "grouped_recordings": 6086,
+        "record_wall_ns": 633557818,
+        "render_scopes": 23837,
+        "render_continued": 29423,
+        "cut_query_output": 18537,
+        "cut_command": 3830,
+        "sample_reports": 40055,
+        "timestamp_outputs": 785,
+        "sample_resets": 40055,
+        "query_flushes": 19662,
+        "report_query_copies": 59096,
+        "report_query_values": 81459,
+        "copy_operand": 37305,
+        "copy_uniform": 1804
+      },
+      "per_display": {
+        "logical": 3156.3636363636365,
+        "physical": 629.4090909090909,
+        "linked": 2854.7727272727275,
+        "reused": 0.0,
+        "recorded": 327.8181818181818,
+        "fused_members": 2803.590909090909,
+        "source_linkable": 2854.7727272727275,
+        "timestamp_sources": 885.5454545454545,
+        "grouped_recordings": 276.6363636363636,
+        "record_wall_ns": 28798082.636363637,
+        "render_scopes": 1083.5,
+        "render_continued": 1337.409090909091,
+        "cut_query_output": 842.5909090909091,
+        "cut_command": 174.0909090909091,
+        "sample_reports": 1820.6818181818182,
+        "timestamp_outputs": 35.68181818181818,
+        "sample_resets": 1820.6818181818182,
+        "query_flushes": 893.7272727272727,
+        "report_query_copies": 2686.181818181818,
+        "report_query_values": 3702.681818181818,
+        "copy_operand": 1695.6818181818182,
+        "copy_uniform": 82.0
+      },
+      "captured_span_work": [
+        {
+          "kind": "nvn_issue",
+          "events": 64481,
+          "aggregate_wall_ms_per_display": 237.3003413181818
+        },
+        {
+          "kind": "nvn_submit_realize",
+          "events": 132,
+          "aggregate_wall_ms_per_display": 224.32023981818182
+        },
+        {
+          "kind": "nvn_submit_detached",
+          "events": 132,
+          "aggregate_wall_ms_per_display": 223.41788618181818
+        },
+        {
+          "kind": "nvn_parallel_preparation_job",
+          "events": 53326,
+          "aggregate_wall_ms_per_display": 84.3264534090909
+        },
+        {
+          "kind": "nvn_issue_aliases",
+          "events": 64756,
+          "aggregate_wall_ms_per_display": 74.02007177272728
+        },
+        {
+          "kind": "nvn_gpu_park",
+          "events": 393,
+          "aggregate_wall_ms_per_display": 18.771315136363636
+        },
+        {
+          "kind": "nvn_project_queued_words",
+          "events": 42341,
+          "aggregate_wall_ms_per_display": 11.362798545454545
+        },
+        {
+          "kind": "nvn_mapped_flush",
+          "events": 1731,
+          "aggregate_wall_ms_per_display": 5.500061363636363
+        },
+        {
+          "kind": "nvn_preparation_owner_wait",
+          "events": 81,
+          "aggregate_wall_ms_per_display": 1.3040235
+        },
+        {
+          "kind": "nvn_prepare_cold_image",
+          "events": 9,
+          "aggregate_wall_ms_per_display": 1.2923087727272726
+        },
+        {
+          "kind": "nvn_stage_root_worker",
+          "events": 1298,
+          "aggregate_wall_ms_per_display": 1.2895287727272726
+        },
+        {
+          "kind": "nvn_submit_owner",
+          "events": 132,
+          "aggregate_wall_ms_per_display": 0.7127368636363637
+        },
+        {
+          "kind": "native_enqueue",
+          "events": 140,
+          "aggregate_wall_ms_per_display": 0.28684536363636365
+        },
+        {
+          "kind": "wsi_acquire",
+          "events": 118,
+          "aggregate_wall_ms_per_display": 0.2714041818181818
+        },
+        {
+          "kind": "wsi_present",
+          "events": 118,
+          "aggregate_wall_ms_per_display": 0.16820709090909092
+        },
+        {
+          "kind": "nvn_parallel_preparation",
+          "events": 2,
+          "aggregate_wall_ms_per_display": 0.0077641818181818185
+        }
+      ]
+    },
+    {
+      "label": "first_generated_candidate",
+      "capture": "20261122T230812.957622Z-performance",
+      "revision": "df1e8201474a2415eca3d430a04bcbba1564c4d6",
+      "host_sha256": "af37421442171c1272faafd5d316dda1997a2a4acf122fd3015d5b5cdfd5902e",
+      "completion_window": {
+        "start_ns": 91972179254236,
+        "end_ns": 91982472325526,
+        "display_intervals": 22,
+        "seconds": 10.29307129
+      },
+      "batch_events": 1278,
+      "totals": {
+        "logical": 69703,
+        "physical": 13922,
+        "linked": 63028,
+        "reused": 0,
+        "recorded": 7247,
+        "fused_members": 61958,
+        "source_linkable": 63028,
+        "timestamp_sources": 19560,
+        "grouped_recordings": 6177,
+        "record_wall_ns": 739631960,
+        "render_scopes": 23892,
+        "render_continued": 29696,
+        "cut_query_output": 18722,
+        "cut_command": 3795,
+        "sample_reports": 40240,
+        "timestamp_outputs": 782,
+        "sample_resets": 40240,
+        "query_flushes": 19758,
+        "report_query_copies": 58647,
+        "report_query_values": 80285,
+        "copy_operand": 36980,
+        "copy_uniform": 1792
+      },
+      "per_display": {
+        "logical": 3168.318181818182,
+        "physical": 632.8181818181819,
+        "linked": 2864.909090909091,
+        "reused": 0.0,
+        "recorded": 329.40909090909093,
+        "fused_members": 2816.2727272727275,
+        "source_linkable": 2864.909090909091,
+        "timestamp_sources": 889.0909090909091,
+        "grouped_recordings": 280.77272727272725,
+        "record_wall_ns": 33619634.54545455,
+        "render_scopes": 1086.0,
+        "render_continued": 1349.8181818181818,
+        "cut_query_output": 851.0,
+        "cut_command": 172.5,
+        "sample_reports": 1829.090909090909,
+        "timestamp_outputs": 35.54545454545455,
+        "sample_resets": 1829.090909090909,
+        "query_flushes": 898.0909090909091,
+        "report_query_copies": 2665.7727272727275,
+        "report_query_values": 3649.318181818182,
+        "copy_operand": 1680.909090909091,
+        "copy_uniform": 81.45454545454545
+      },
+      "captured_span_work": [
+        {
+          "kind": "nvn_issue",
+          "events": 64686,
+          "aggregate_wall_ms_per_display": 227.05763436363637
+        },
+        {
+          "kind": "nvn_submit_realize",
+          "events": 132,
+          "aggregate_wall_ms_per_display": 222.81099295454544
+        },
+        {
+          "kind": "nvn_submit_detached",
+          "events": 132,
+          "aggregate_wall_ms_per_display": 221.93698027272728
+        },
+        {
+          "kind": "nvn_parallel_preparation_job",
+          "events": 53650,
+          "aggregate_wall_ms_per_display": 75.30592145454546
+        },
+        {
+          "kind": "nvn_issue_aliases",
+          "events": 64966,
+          "aggregate_wall_ms_per_display": 74.05385831818182
+        },
+        {
+          "kind": "nvn_gpu_park",
+          "events": 525,
+          "aggregate_wall_ms_per_display": 21.84651327272727
+        },
+        {
+          "kind": "nvn_project_queued_words",
+          "events": 42488,
+          "aggregate_wall_ms_per_display": 10.44531609090909
+        },
+        {
+          "kind": "nvn_mapped_flush",
+          "events": 1732,
+          "aggregate_wall_ms_per_display": 5.622951318181818
+        },
+        {
+          "kind": "nvn_stage_root_worker",
+          "events": 1298,
+          "aggregate_wall_ms_per_display": 1.1769266818181818
+        },
+        {
+          "kind": "nvn_submit_owner",
+          "events": 132,
+          "aggregate_wall_ms_per_display": 0.8405425
+        },
+        {
+          "kind": "native_enqueue",
+          "events": 137,
+          "aggregate_wall_ms_per_display": 0.29800386363636366
+        },
+        {
+          "kind": "wsi_acquire",
+          "events": 115,
+          "aggregate_wall_ms_per_display": 0.2522972272727273
+        },
+        {
+          "kind": "wsi_present",
+          "events": 115,
+          "aggregate_wall_ms_per_display": 0.15878386363636363
+        },
+        {
+          "kind": "nvn_preparation_owner_wait",
+          "events": 97,
+          "aggregate_wall_ms_per_display": 0.012009
+        },
+        {
+          "kind": "nvn_parallel_preparation",
+          "events": 2,
+          "aggregate_wall_ms_per_display": 0.006660545454545455
+        }
+      ]
+    }
+  ]
+}

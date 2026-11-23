@@ -225,6 +225,39 @@ impl Indexed {
     pub(super) fn identity(&self) -> usize {
         Arc::as_ptr(&self.heap) as usize
     }
+    pub(super) fn weak_heap(&self) -> std::sync::Weak<ResidentHeap> {
+        Arc::downgrade(&self.heap)
+    }
+
+    pub(super) fn matches_heap(&self, original: &std::sync::Weak<ResidentHeap>) -> bool {
+        original.as_ptr() == Arc::as_ptr(&self.heap)
+    }
+
+    pub(super) fn table_roots(&self) -> &[u8] {
+        &self.roots
+    }
+
+    pub(super) unsafe fn bind_heap(&self, command: vk::CommandBuffer, same_heap: bool) {
+        let heap = &self
+            .heap
+            .owner
+            .logical
+            .native_graphics
+            .as_ref()
+            .expect("retained heap device")
+            .heap;
+        super::stats::bind(same_heap);
+        if !same_heap {
+            unsafe {
+                heap.bind_ranges(
+                    command,
+                    Some(self.heap.ranges[0]),
+                    Some(self.heap.ranges[1]),
+                );
+            }
+        }
+    }
+
     pub(super) unsafe fn bind(
         &self,
         command: vk::CommandBuffer,
@@ -239,15 +272,8 @@ impl Indexed {
             .as_ref()
             .expect("retained heap device")
             .heap;
-        super::stats::bind(same_heap);
         unsafe {
-            if !same_heap {
-                heap.bind_ranges(
-                    command,
-                    Some(self.heap.ranges[0]),
-                    Some(self.heap.ranges[1]),
-                );
-            }
+            self.bind_heap(command, same_heap);
             heap.push_data(command, 0, bda_roots);
             heap.push_data(command, NATIVE_HEAP_BASE, &self.roots);
         }

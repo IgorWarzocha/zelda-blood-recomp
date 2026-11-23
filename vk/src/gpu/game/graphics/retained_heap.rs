@@ -11,7 +11,7 @@ mod stats;
 pub use array::{GraphicsHeapArray, GraphicsHeapArrayOwner};
 pub use binding_array::GraphicsHeapBindingArray;
 pub use encode::HeapDescriptor;
-pub use snapshot::GraphicsHeapSnapshot;
+pub use snapshot::{GraphicsHeapIdentity, GraphicsHeapSnapshot};
 
 use super::{
     super::{

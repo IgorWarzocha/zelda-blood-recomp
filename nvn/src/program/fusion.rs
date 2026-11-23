@@ -217,12 +217,14 @@ impl<'a> OrderedBatch<'a> {
             tail,
             device.maps.revision(),
             device.timestamps.as_ref().map(|clock| &clock.engine),
+            true,
         )?;
         if let Some(begin) = begin {
             self.stats.record_wall_ns += platform::frame_trace::now_ns().saturating_sub(begin);
         }
         if let Some(key) = self.first_key.take()
             && !fused
+            && program.0.encoding()?.generated_use().is_none()
             && let Product::Linking(cache) = &self.original[self.first].0.product
         {
             cache.insert(key, &program)?;
@@ -276,10 +278,28 @@ impl LinkedBatch<'_> {
             let mut reports = [0u64; 7];
             let mut dependencies = [0u64; 12];
             let mut copies = [0u64; 5];
+            let mut generated = [0u64; 10];
+            let mut generated_new = [0u64; 2];
+            let mut generated_refusals = [0u64; 7];
+            let mut native_work = [0u64; 10];
             for program in self.programs.iter() {
                 let encoding = program.0.encoding().unwrap();
+                for (sum, value) in generated.iter_mut().zip(encoding.generated_work) {
+                    *sum += value;
+                }
+                for (sum, value) in generated_refusals
+                    .iter_mut()
+                    .zip(encoding.generated_refusals)
+                {
+                    *sum += value;
+                }
                 if encoding.first_linked_use() {
                     first_use += 1;
+                    generated_new[0] += encoding.generated_work[1];
+                    generated_new[1] += encoding.generated_work[2];
+                    for (sum, value) in native_work.iter_mut().zip(encoding.native_work) {
+                        *sum += value;
+                    }
                     for (sum, value) in draw_commands_removed
                         .iter_mut()
                         .zip(encoding.draw_commands_removed)
@@ -318,7 +338,7 @@ impl LinkedBatch<'_> {
             platform::frame_trace::event(
                 "nvn_ordered_batch",
                 format_args!(
-                    "batch={} logical={} physical={physical} linked={} reused={} recorded={} fused_members={} first_use={first_use} repeat_use={} shader_read_acquires_removed={read_acquires_removed} shader_read_releases={image_releases} source_linkable={} source_preencoded={} timestamp_sources={} scene_sources={} window_sources={} oversize_sources={} linked_preencoded={} grouped_recordings={} max_group_members={} fused_timestamp_sources={} record_wall_ns={} render_scopes={} render_continued={} image_scoped_acquires={} attachment_acquires_removed={} rate_conversions={} rate_reused={} color_store_none={} depth_store_none={} stencil_store_none={} cut_target={} cut_image={} cut_buffer={} cut_query_output={} cut_command={} cut_finish={} cut_store_policy={} sample_reports={} timestamp_outputs={} sample_resets={} query_flushes={} max_pending_outputs={} report_chunks={} report_query_copies={} report_query_values={} report_table_bytes={} max_report_steps={} report_chunk_splits={} report_reduction_splits={} guest_barriers={} primitive_barriers={} fragment_barriers={} indirect_barriers={} cache_barriers={} deferred_barriers={} dependency_barriers={} barrier_scope_ends={} unknown_barriers={} tiled_actions={} tiled_flushes={} barrier_readonly_crossings={} copy_guest={} copy_uniform={} copy_operand={} copy_upload={} copy_helper={} pipeline_removed={pipeline} viewport_removed={viewport} scissor_removed={scissor} vertex_input_removed={vertex_input} vertex_bind_removed={vertex} index_bind_removed={index}",
+                    "batch={} logical={} physical={physical} linked={} reused={} recorded={} fused_members={} first_use={first_use} repeat_use={} shader_read_acquires_removed={read_acquires_removed} shader_read_releases={image_releases} source_linkable={} source_preencoded={} timestamp_sources={} scene_sources={} window_sources={} oversize_sources={} linked_preencoded={} grouped_recordings={} max_group_members={} fused_timestamp_sources={} record_wall_ns={} render_scopes={} render_continued={} image_scoped_acquires={} attachment_acquires_removed={} rate_conversions={} rate_reused={} color_store_none={} depth_store_none={} stencil_store_none={} cut_target={} cut_image={} cut_buffer={} cut_query_output={} cut_command={} cut_finish={} cut_store_policy={} sample_reports={} timestamp_outputs={} sample_resets={} query_flushes={} max_pending_outputs={} report_chunks={} report_query_copies={} report_query_values={} report_table_bytes={} max_report_steps={} report_chunk_splits={} report_reduction_splits={} guest_barriers={} primitive_barriers={} fragment_barriers={} indirect_barriers={} cache_barriers={} deferred_barriers={} dependency_barriers={} barrier_scope_ends={} unknown_barriers={} tiled_actions={} tiled_flushes={} barrier_readonly_crossings={} copy_guest={} copy_uniform={} copy_operand={} copy_upload={} copy_helper={} pipeline_removed={pipeline} viewport_removed={viewport} scissor_removed={scissor} vertex_input_removed={vertex_input} vertex_bind_removed={vertex} index_bind_removed={index} generated_candidates={} generated_regions={} generated_draws={} generated_argument_bytes={} generated_unsupported={} generated_fixed_state_cuts={} generated_query_owner_cuts={} generated_dependency_cuts={} generated_singletons={} generated_record_leases={} generated_new_regions={} generated_new_draws={} generated_unsupported_args={} generated_dynamic_stride={} generated_vertex_bounds={} generated_index_bounds={} generated_duplicate_binding={} generated_resident_heap={} generated_push_bounds={} generated_native_recorded={} generated_native_reused={} generated_native_mixed={} generated_native_sampled={} generated_native_observed={} generated_native_no_region={} generated_native_identity={} generated_native_mismatch={} generated_native_sample_regions={} generated_native_predicate_copies={}",
                     receipt.value(),
                     self.logical,
                     self.stats.linked,
@@ -382,6 +402,35 @@ impl LinkedBatch<'_> {
                     copies[2],
                     copies[3],
                     copies[4],
+                    generated[0],
+                    generated[1],
+                    generated[2],
+                    generated[3],
+                    generated[4],
+                    generated[5],
+                    generated[6],
+                    generated[7],
+                    generated[8],
+                    generated[9],
+                    generated_new[0],
+                    generated_new[1],
+                    generated_refusals[0],
+                    generated_refusals[1],
+                    generated_refusals[2],
+                    generated_refusals[3],
+                    generated_refusals[4],
+                    generated_refusals[5],
+                    generated_refusals[6],
+                    native_work[0],
+                    native_work[1],
+                    native_work[2],
+                    native_work[3],
+                    native_work[4],
+                    native_work[5],
+                    native_work[6],
+                    native_work[7],
+                    native_work[8],
+                    native_work[9],
                 ),
             );
         }

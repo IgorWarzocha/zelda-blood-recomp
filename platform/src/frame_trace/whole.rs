@@ -206,6 +206,7 @@ pub(super) fn event(kind: &str) -> bool {
             | "nvn_publication_bytes"
             | "nvn_cpu_bulk_commit"
             | "nvn_queue_submit"
+            | "nvn_command_chain_submit"
             | "nvn_issue_cut"
             | "nvn_retirement"
             | "nvn_predicate_prefix"

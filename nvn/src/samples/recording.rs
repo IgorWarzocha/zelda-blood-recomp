@@ -1,4 +1,4 @@
-//! A query brackets one guest draw inside its rendering instance. Resets
+//! A query brackets a guest draw or a compatible draw region. Resets
 //! precede rendering; reductions are semantic report outputs, not draw cuts.
 use super::*;
 use std::collections::{BTreeMap, HashMap};
@@ -28,6 +28,7 @@ impl Effects {
 pub(crate) struct Recording {
     active: Option<Query>,
     next: usize,
+    ordinary_slots: usize,
     pending: BTreeMap<usize, (Samples, Vec<Query>)>,
     boundaries: HashMap<usize, Boundary>,
     effects: Effects,
@@ -54,6 +55,7 @@ impl Recording {
         Ok(Self {
             active: None,
             next: 0,
+            ordinary_slots: slots.len(),
             pending: Default::default(),
             boundaries: Default::default(),
             effects: Effects {
@@ -94,6 +96,22 @@ impl Recording {
         Ok(())
     }
 
+    /// The retained primary issued this exact aggregate query at the current
+    /// logical position. Register its current semantic lease with the same
+    /// report/reset ledger as an ordinary draw, without resetting it here.
+    pub(crate) fn adopt_region(&mut self, query: Query) -> Result<(), Error> {
+        if self.active.is_some() {
+            return Err(Error::Invalid("generated query inside guest draw"));
+        }
+        self.effects.slots.push(query.clone());
+        self.pending
+            .entry(query.owner().identity())
+            .or_insert_with(|| (query.owner().clone(), Vec::new()))
+            .1
+            .push(query);
+        Ok(())
+    }
+
     pub(crate) fn end_draw(&mut self, cmd: vk::CommandBuffer) {
         if let Some(query) = self.active.take() {
             query.end(cmd);
@@ -129,7 +147,7 @@ impl Recording {
     }
 
     pub(crate) fn finish(mut self) -> Result<Effects, Error> {
-        if self.active.is_some() || self.next != self.effects.slots.len() {
+        if self.active.is_some() || self.next != self.ordinary_slots {
             return Err(Error::Invalid("unfinished guest sample query sequence"));
         }
         self.effects

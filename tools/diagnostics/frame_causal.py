@@ -10,9 +10,9 @@ import re
 from pathlib import Path
 
 if __package__:
-    from . import _execution_plans
+    from . import _execution_plans, _generated_regions
 else:
-    import _execution_plans
+    import _execution_plans, _generated_regions
 
 
 def number(detail, key, default=None):
@@ -323,6 +323,7 @@ def analyze(path):
         display = guest_display(display_boundaries, header, footer)
         report_guest_display(display)
         _execution_plans.report(_execution_plans.summarize(events, display_boundaries, display))
+        _generated_regions.report(_generated_regions.summarize(events, display_boundaries, display))
     print(f"Per {scope} interval; CPU/queue envelopes overlap and MUST NOT be added.")
     if outcomes:
         print("WSI outcomes:", dict(outcomes))
@@ -386,7 +387,7 @@ def collect(out, phase):
     lines = output.getvalue().splitlines()
     # Keep recurring health/frame facts; the standalone entry retains exact edges.
     summary = [line for line in lines if (
-        line.startswith(("Whole-run", "Guest display:", "Execution plans:", "GPU owner", "Per ", "frame interval", "WSI outcomes:", "Phase ", "Observed waits", "INCOMPLETE:", "GPU envelopes"))
+        line.startswith(("Whole-run", "Guest display:", "Execution plans:", "Generated regions:", "GPU owner", "Per ", "frame interval", "WSI outcomes:", "Phase ", "Observed waits", "INCOMPLETE:", "GPU envelopes"))
         or re.match(r"^[0-9]+ [0-9.]+ ", line)
     )]
     return [f"Private frame-causal evidence: {path}"] + summary
@@ -400,13 +401,21 @@ if __name__ == "__main__":
                         help="compare full display windows, or their shared initial displayed intervals")
     mode.add_argument("--execution-plans", action="store_true",
                         help="emit exact-display execution-plan coverage and qualified counter deltas")
+    mode.add_argument("--generated-regions", action="store_true",
+                        help="emit generated region coverage inside completed display intervals")
+    parser.add_argument("--display-intervals", type=int,
+                        help="limit generated coverage to this shared initial display prefix")
     args = parser.parse_args()
-    if args.execution_plans:
+    if args.display_intervals is not None and (not args.generated_regions or args.display_intervals < 1):
+        parser.error("--display-intervals requires --generated-regions and a positive count")
+    if args.execution_plans or args.generated_regions:
         header, footer, events = read_capture(args.trace)
         boundaries = [boundary for time, _, kind, detail in events
                       if (boundary := guest_boundary(kind, detail, time))]
         display = guest_display(boundaries, header, footer)
-        print(json.dumps(_execution_plans.summarize(events, boundaries, display), indent=2))
+        result = (_generated_regions.summarize(events, boundaries, display, args.display_intervals)
+                  if args.generated_regions else _execution_plans.summarize(events, boundaries, display))
+        print(json.dumps(result, indent=2))
     else:
         raise SystemExit(compare_display(args.trace, args.compare_display) if args.compare_display
                          else analyze(args.trace))

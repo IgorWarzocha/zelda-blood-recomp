@@ -35,6 +35,15 @@ impl Loaded {
         if has(&supported, ash::khr::wayland_surface::NAME) {
             names.push(ash::khr::wayland_surface::NAME.as_ptr());
         }
+        // Gamescope can add swapchain maintenance at device creation. Its
+        // surface-maintenance instance dependency must already be enabled.
+        let maintenance = [
+            ash::khr::get_surface_capabilities2::NAME,
+            ash::ext::surface_maintenance1::NAME,
+        ];
+        if maintenance.iter().all(|name| has(&supported, name)) {
+            names.extend(maintenance.map(|name| name.as_ptr()));
+        }
         let required: Vec<_> = required
             .iter()
             .map(|name| CString::new(*name).map_err(|_| Error::Surface))

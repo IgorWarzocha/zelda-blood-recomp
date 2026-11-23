@@ -1,6 +1,7 @@
 mod accesses;
 pub use accesses::PhysicalAccesses;
 mod buffers;
+mod build;
 mod dependencies;
 mod encode;
 mod fusion;
@@ -11,6 +12,7 @@ mod predicate;
 mod preparation;
 pub(crate) mod probe;
 mod raw;
+mod regions;
 mod rendering;
 pub(crate) mod shader_data;
 mod source;
@@ -198,6 +200,11 @@ enum Product {
 
 pub(crate) struct Encoding {
     pub(crate) samples: crate::samples::Effects,
+    generated: Vec<Arc<crate::generated::Run>>,
+    pub(crate) generated_work: [u64; 10],
+    pub(crate) generated_refusals: [u64; 7],
+    pub(crate) native_work: [u64; 10],
+    last_generated_use: AtomicU64,
     pub(crate) rendering_work: [u64; 9],
     pub(crate) rendering_cuts: [u64; 7],
     draw_commands_removed: [u64; 6],
@@ -211,8 +218,9 @@ pub(crate) struct Encoding {
     pub has_shaders: bool,
     scene: Vec<Arc<crate::scene::SceneOp>>,
     timestamps: timestamps::Batches,
-    slot: Option<storage::Slot>,
-    pub cmd: vk::CommandBuffer,
+    slots: Vec<storage::Slot>,
+    commands: Vec<vk::CommandBuffer>,
+    generated_commands: Vec<vk::CommandBuffer>,
     writes: Vec<Surface>,
     pub(crate) window_writes: window_trace::Writes,
     pub(crate) image_publication: [u64; 2],
@@ -220,20 +228,36 @@ pub(crate) struct Encoding {
 }
 impl Drop for Compiled {
     fn drop(&mut self) {
-        if let Product::Ready(encoding) = &mut self.product
-            && let Some(slot) = encoding.slot.take()
-        {
-            self.ctx.retire_program_storage(slot);
+        if let Product::Ready(encoding) = &mut self.product {
+            for slot in encoding.slots.drain(..) {
+                self.ctx.retire_program_storage(slot);
+            }
         }
     }
 }
 impl Encoding {
+    pub(crate) fn commands(&self) -> impl Iterator<Item = vk::CommandBuffer> + '_ {
+        self.commands.iter().copied()
+    }
+
+    pub(crate) fn command_count(&self) -> usize {
+        self.commands.len()
+    }
+
+    pub(crate) fn generated_commands(&self) -> impl Iterator<Item = vk::CommandBuffer> + '_ {
+        self.generated_commands.iter().copied()
+    }
+
     fn first_linked_use(&self) -> bool {
         !self.linked_used.swap(true, Ordering::Relaxed)
     }
 
     pub fn has_timestamps(&self) -> bool {
         !self.timestamps.is_empty()
+    }
+
+    pub(crate) fn generated_use(&self) -> Option<u64> {
+        (!self.generated.is_empty()).then(|| self.last_generated_use.load(Ordering::Acquire))
     }
 
     pub fn has_scene(&self) -> bool {
@@ -248,6 +272,9 @@ impl Encoding {
     }
 
     pub fn accepted(&self, value: u64) {
+        if !self.generated.is_empty() {
+            self.last_generated_use.store(value, Ordering::Release);
+        }
         for scene in &self.scene {
             scene.accepted(value);
         }
@@ -294,146 +321,6 @@ impl Compiled {
         }
         Ok(())
     }
-    pub fn finish(
-        r: Recording,
-        clock: Option<&Arc<crate::timestamp::Engine>>,
-        window_extent: Option<[u32; 2]>,
-        mode: RecordingMode,
-    ) -> Result<Program, Error> {
-        let (source, footprint, ctx, revision) = Source::detach(r, window_extent);
-        Self::prepare(source, footprint, &ctx, revision, clock, mode)
-    }
-
-    fn prepare(
-        source: Arc<Source>,
-        footprint: crate::footprint::Footprint,
-        ctx: &Arc<Context>,
-        revision: u64,
-        clock: Option<&Arc<crate::timestamp::Engine>>,
-        mode: RecordingMode,
-    ) -> Result<Program, Error> {
-        source.seal(footprint);
-        if !source.metadata().late_launches.is_empty()
-            || matches!(mode, RecordingMode::Ordered) && source.can_group()
-        {
-            return Ok(Self::unencoded(
-                source,
-                ctx.clone(),
-                revision,
-                Product::Linking(Box::default()),
-            ));
-        }
-        Self::build(ctx, source, Vec::new(), Vec::new(), revision, clock)
-    }
-
-    fn unencoded(
-        source: Arc<Source>,
-        ctx: Arc<Context>,
-        revision: u64,
-        product: Product,
-    ) -> Program {
-        Program(Arc::new(Self {
-            source,
-            _bridges: Vec::new(),
-            _launches: Vec::new(),
-            gate: None,
-            gate_original: None,
-            tail: Box::default(),
-            product,
-            ctx,
-            checked: AtomicU64::new(revision),
-        }))
-    }
-
-    fn build(
-        ctx: &Arc<Context>,
-        source: Arc<Source>,
-        bridges: Vec<(usize, Vec<Op>)>,
-        replacements: Vec<Op>,
-        revision: u64,
-        clock: Option<&Arc<crate::timestamp::Engine>>,
-    ) -> Result<Program, Error> {
-        Self::build_streams(
-            ctx,
-            fusion::Fragment {
-                source,
-                bridges,
-                launches: replacements,
-                gate: None,
-            },
-            Box::default(),
-            revision,
-            clock,
-        )
-    }
-
-    fn build_streams(
-        ctx: &Arc<Context>,
-        first: fusion::Fragment,
-        tail: Box<[fusion::Fragment]>,
-        revision: u64,
-        clock: Option<&Arc<crate::timestamp::Engine>>,
-    ) -> Result<Program, Error> {
-        let fusion::Fragment {
-            source,
-            bridges,
-            launches: replacements,
-            gate,
-        } = first;
-        let timestamps = timestamps::Batches::new(
-            std::iter::once(&*source).chain(tail.iter().map(|fragment| &*fragment.source)),
-            clock,
-        )?;
-        let slot = ctx.program_storage()?;
-        let stream = Stream {
-            source: &source,
-            bridges: &bridges,
-            launches: &replacements,
-            gate: gate.as_deref(),
-        };
-        let streams = std::iter::once(stream).chain(tail.iter().map(|f| f.stream()));
-        let recorded =
-            match slot.record(|cmd| stream::record(ctx, streams, cmd, &timestamps, None, None)) {
-                Ok(body) => body,
-                Err(e) => {
-                    ctx.retire_program_storage(slot);
-                    return Err(e);
-                }
-            };
-        Ok(Program(Arc::new(Self {
-            source,
-            _bridges: bridges,
-            _launches: replacements,
-            gate,
-            gate_original: None,
-            tail,
-            product: Product::Ready(Encoding {
-                samples: recorded.samples,
-                rendering_work: recorded.rendering_work,
-                rendering_cuts: recorded.rendering_cuts,
-                draw_commands_removed: recorded.draw_commands_removed,
-                query_work: recorded.query_work,
-                report_work: recorded.report_work,
-                _reports: recorded.reports,
-                dependency_work: recorded.dependency_work,
-                copy_work: recorded.copy_work,
-                detile_work: recorded.detile_work,
-                buffer_work: recorded.buffer_work,
-                has_shaders: recorded.has_shaders || !recorded.scene.is_empty(),
-                scene: recorded.scene,
-                timestamps,
-                cmd: slot.command(),
-                slot: Some(slot),
-                writes: recorded.writes,
-                window_writes: recorded.window_writes,
-                image_publication: [recorded.published_reads, recorded.reader_releases],
-                linked_used: AtomicBool::new(false),
-            }),
-            ctx: ctx.clone(),
-            checked: AtomicU64::new(revision),
-        })))
-    }
-
     fn streams(&self) -> impl Iterator<Item = Stream<'_>> + Clone {
         std::iter::once(Stream {
             source: &self.source,

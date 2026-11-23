@@ -6,6 +6,8 @@ use ash::vk;
 use std::sync::Arc;
 mod buffers;
 mod diagnostic;
+mod generated;
+pub(crate) use generated::GeneratedIdentity;
 mod images;
 pub(crate) mod plan;
 pub use plan::LaunchPlan;
@@ -33,6 +35,7 @@ pub(crate) struct Launch {
     resources: plan::Invocation,
     plan: Option<plan::WeakPlan>,
     predicate: std::sync::OnceLock<Result<(), &'static str>>,
+    generated: std::sync::OnceLock<Result<crate::generated::Shape, &'static str>>,
 }
 impl Launch {
     pub(crate) fn kind(&self) -> &'static str {
@@ -105,6 +108,7 @@ impl Launch {
             resources,
             plan: self.plan.clone(),
             predicate: Default::default(),
+            generated: Default::default(),
             samples: self.samples.clone(),
             pipeline: self.pipeline.clone(),
             packet,
@@ -329,6 +333,7 @@ impl Recorder<'_> {
             resources,
             plan: plan.map(LaunchPlan::downgrade),
             predicate: Default::default(),
+            generated: Default::default(),
             samples: samples.cloned(),
             pipeline: p.clone(),
             packet: packet.clone(),
