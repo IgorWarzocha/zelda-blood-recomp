@@ -33,6 +33,20 @@ impl Launch {
         self.generated.get_or_init(|| {
             let draw = self.draw().ok_or("unsupported_args")?;
             let kind = draw.generated_kind(self.pipeline.0.dynamic_vertex_input)?;
+            // RADV emits the restart sentinel from bound index state, not
+            // from an EXT DGC index token. A generated index type does not
+            // set VGT_MULTI_PRIM_IB_RESET_INDX. Keep the actual native index
+            // bind until that state has an independently qualified path.
+            if kind == crate::generated::DrawKind::Indexed
+                && self
+                    .pipeline
+                    .0
+                    .output
+                    .as_ref()
+                    .is_some_and(|output| output.primitive_restart)
+            {
+                return Err("primitive_restart");
+            }
             let roots = self.generated_roots().ok_or("resident_heap")?;
             Ok(Shape {
                 stages: self.pipeline.0.stages,

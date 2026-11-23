@@ -5,6 +5,7 @@ mod stores;
 pub(crate) use stores::{AttachmentSlot, AttachmentStores};
 pub(crate) struct Output {
     roles: Arc<Roles>,
+    pub(crate) primitive_restart: bool,
     pub(crate) trace: Option<Box<Trace>>,
 }
 
@@ -47,6 +48,7 @@ impl Output {
                     .any(|&op| op != vk::StencilOp::KEEP)
         };
         Self {
+            primitive_restart: r.primitive_restart,
             roles: Arc::new(Roles {
                 colors: r
                     .colors

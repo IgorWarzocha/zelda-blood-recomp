@@ -45,7 +45,7 @@ impl Facts {
                 0,
                 draws,
             ],
-            generated_refusals: [0; 7],
+            generated_refusals: [0; 8],
             native_work: native,
             rendering_work: self.rendering,
             rendering_cuts: self.cuts,

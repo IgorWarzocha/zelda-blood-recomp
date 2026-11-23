@@ -36,7 +36,7 @@ pub(super) struct Recorded {
     pub samples: Arc<crate::samples::Effects>,
     pub generated: Vec<Arc<crate::generated::Run>>,
     pub generated_work: [u64; 10],
-    pub generated_refusals: [u64; 7],
+    pub generated_refusals: [u64; 8],
     pub native_work: [u64; 10],
     pub rendering_work: [u64; 9],
     pub rendering_cuts: [u64; 7],

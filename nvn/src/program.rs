@@ -241,7 +241,7 @@ pub(crate) struct Encoding {
     _tape: Option<tapes::Lease>,
     pub(crate) tape_work: [u64; tapes::WORK],
     pub(crate) generated_work: [u64; 10],
-    pub(crate) generated_refusals: [u64; 7],
+    pub(crate) generated_refusals: [u64; 8],
     pub(crate) native_work: [u64; 10],
     last_generated_use: AtomicU64,
     pub(crate) rendering_work: [u64; 9],
