@@ -32,6 +32,34 @@ float cost(ivec2 xy, vec2 delta, float expected_depth) {
     float old_depth=textureLod(previous_level,(prev+0.5)/size,0).g;
     return total/9.0+0.015*min(abs(old_depth-expected_depth),2.0);
 }
+
+// Ambiguity is not a velocity. Only fall back to the actual camera prior
+// where the entire photometric footprint supports one visible depth surface.
+bool agrees_at_camera_prior(ivec2 xy, vec2 delta, float expected_depth) {
+    ivec2 size=textureSize(current_level,0);
+    vec2 prev=vec2(xy)+delta;
+    if (any(lessThan(xy,ivec2(1))) || any(greaterThanEqual(xy,size-1))
+        || !all(greaterThanEqual(prev,vec2(1))) || !all(lessThan(prev,vec2(size)-2.0))) return false;
+    ivec2 anchor=ivec2(floor(prev));
+    const float log_depth_tolerance=0.005;
+    for(int y=-1;y<=2;y++) for(int x=-1;x<=2;x++) {
+        float z=texelFetch(previous_level,anchor+ivec2(x,y),0).g;
+        if (!(abs(z-expected_depth)<log_depth_tolerance)) return false;
+    }
+    float here_z=texelFetch(current_level,xy,0).g;
+    float error=0;
+    for(int y=-1;y<=1;y++) for(int x=-1;x<=1;x++) {
+        ivec2 offset=ivec2(x,y);
+        vec2 here=texelFetch(current_level,xy+offset,0).rg;
+        if (!(abs(here.y-here_z)<log_depth_tolerance)) return false;
+        float there=textureLod(previous_level,(prev+vec2(offset)+0.5)/vec2(size),0).r;
+        float sample_error=abs(here.x-there);
+        if (!(sample_error<0.025)) return false;
+        error+=sample_error;
+    }
+    return error<9.0*0.003;
+}
+
 void main() {
     ivec2 xy=ivec2(gl_GlobalInvocationID.xy), size=imageSize(flow_out);
     if (any(greaterThanEqual(xy,size))) return;
@@ -95,10 +123,19 @@ void main() {
         | (uint(!(next_cost-best_cost>0.0002))<<2)
         | (uint(!(abs(old_depth-old_z)<0.35))<<3);
     bool confident=reject==0;
-    imageStore(flow_out,xy,vec4(motion,confident ? 1.0 : 0.0,float(reject)));
+    bool camera_fallback=false;
     if(camera.extent.z==0.0) {
+        // Keep the foreground on the ordinary confidence path: thin limbs
+        // can match depth and color by chance across adjacent projections.
+        const float background_near_ratio=120.0;
+        camera_fallback=reject==4 && d<1.0 && clip.w>=camera.depth.x*background_near_ratio
+            && length(motion-prior)<1.25
+            && agrees_at_camera_prior(xy,prior/scale,old_z);
+        if(camera_fallback) motion=prior;
         // Optical flow includes the displacement of real jittered samples. FSR receives unjittered vectors.
-        vec2 output_motion=confident ? motion-camera.jitter.xy : invalid;
+        vec2 output_motion=(confident || camera_fallback) ? motion-camera.jitter.xy : invalid;
         imageStore(motion_out,xy,vec4(output_motion,0,0));
     }
+    imageStore(flow_out,xy,vec4(motion,(confident || camera_fallback) ? 1.0 : 0.0,
+        camera_fallback ? 64.0 : float(reject)));
 }

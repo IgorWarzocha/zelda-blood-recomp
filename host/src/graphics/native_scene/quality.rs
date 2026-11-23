@@ -268,14 +268,16 @@ fn dump_motion(dir: &Path, capture: &CapturedFsr, receipt: &mut String) -> io::R
                 .chunks_exact(4)
                 .filter(|p| *p == reject.as_slice())
                 .count();
-            let mut reasons = [0usize; 7];
+            let mut reasons = [0usize; 8];
             for pixel in flow.chunks_exact(8) {
                 let word = u16::from_le_bytes([pixel[6], pixel[7]]);
                 let exponent = (word >> 10) & 31;
                 let reason = match word {
                     0 => 0,
-                    0x3c00..=0x5000 => ((1024 + (word & 1023)) >> (25 - exponent)) as usize,
-                    _ => 64,
+                    0x3c00..=0x5000 | 0x5400 => {
+                        ((1024 + (word & 1023)) >> (25 - exponent)) as usize
+                    }
+                    _ => 128,
                 };
                 for (bit, count) in reasons.iter_mut().enumerate() {
                     *count += usize::from(reason & (1 << bit) != 0);
@@ -291,7 +293,7 @@ fn dump_motion(dir: &Path, capture: &CapturedFsr, receipt: &mut String) -> io::R
     .unwrap();
     writeln!(
         receipt,
-        "motion-flow.raw: RGBA16F xy=raw_jittered_motion z=confidence w=reject_mask; overlapping reject counts [patch_cost, low_texture, ambiguous, depth_mismatch, reset, invalid_geometry, invalid_mask]={reasons:?}",
+        "motion-flow.raw: RGBA16F xy=raw_jittered_motion z=confidence w=reject_mask_or_camera_fallback; counts [patch_cost, low_texture, ambiguous, depth_mismatch, reset, invalid_geometry, accepted_camera_fallback, invalid_mask]={reasons:?}",
     ).unwrap();
     writeln!(receipt, "captured-depth.raw: format=D32_SFLOAT xywh=[0, 0, 1280, 720] tightly_packed; exact FSR slot").unwrap();
     Ok(())
