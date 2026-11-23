@@ -67,9 +67,21 @@ impl DeviceWords {
 
 #[derive(Default)]
 pub(in crate::graphics) struct PredicatePrefix {
-    // The device lock holds mappings fixed for one drive. A new physical
-    // queue tail starts a different unsubmitted prefix, even at equal length.
-    key: Option<(u64, Option<u64>)>,
+    recent: std::collections::VecDeque<Probe>,
+    tail: Option<u64>,
+    attempted: u64,
+    cpu_backed: u64,
+    independent: u64,
+    joined: u64,
+    fresh_observations: u64,
+    retained_observation_hits: u64,
+    resumed: u64,
+    program_visits: u64,
+}
+
+#[derive(Default)]
+struct Probe {
+    address: u64,
     words: Option<[CpuWord; 2]>,
     // GPU samples remain immutable while this drive holds the device lock.
     // Ordinary CPU words can change between predicates and are never cached.
@@ -77,12 +89,6 @@ pub(in crate::graphics) struct PredicatePrefix {
     checked: usize,
     raw: [bool; 2],
     unknown_alias: bool,
-    attempted: u64,
-    cpu_backed: u64,
-    independent: u64,
-    joined: u64,
-    fresh_observations: u64,
-    retained_observation_hits: u64,
 }
 
 impl Drop for PredicatePrefix {
@@ -91,13 +97,15 @@ impl Drop for PredicatePrefix {
             platform::frame_trace::event(
                 "nvn_predicate_prefix",
                 format_args!(
-                    "attempted={} cpu_backed={} independent={} joined={} fresh_observations={} retained_observation_hits={}",
+                    "attempted={} cpu_backed={} independent={} joined={} fresh_observations={} retained_observation_hits={} resumed={} program_visits={}",
                     self.attempted,
                     self.cpu_backed,
                     self.independent,
                     self.joined,
                     self.fresh_observations,
-                    self.retained_observation_hits
+                    self.retained_observation_hits,
+                    self.resumed,
+                    self.program_visits,
                 ),
             );
         }
@@ -114,22 +122,46 @@ impl PredicatePrefix {
         programs: &[nvn::Program],
     ) -> Option<Ordered> {
         self.attempted += 1;
-        if self.key != Some((address, tail)) {
-            self.checked = 0;
-            self.sampled = [None; 2];
-            self.key = Some((address, tail));
-            self.words = resources.cpu_pair(address);
-            self.raw = [false; 2];
-            self.unknown_alias = false;
+        // The SDK owner holds mappings fixed. A new tail does not share
+        // this prefix's original sampled words or writer evidence.
+        if self.tail != tail {
+            self.recent.clear();
+            self.tail = tail;
         }
-        let words = self.words?;
+        let mut probe = if let Some(at) = self.recent.iter().position(|p| p.address == address) {
+            self.resumed += 1;
+            self.recent.remove(at).unwrap()
+        } else {
+            if self.recent.len() == 4 {
+                self.recent.pop_front();
+            }
+            Probe {
+                address,
+                words: resources.cpu_pair(address),
+                ..Probe::default()
+            }
+        };
+        let result = self.classify_probe(resources, space, programs, &mut probe);
+        self.recent.push_back(probe);
+        result
+    }
+
+    fn classify_probe(
+        &mut self,
+        resources: &Resources,
+        space: &SharedSpace,
+        programs: &[nvn::Program],
+        probe: &mut Probe,
+    ) -> Option<Ordered> {
+        let words = probe.words?;
         self.cpu_backed += 1;
-        if self.unknown_alias {
+        if probe.unknown_alias {
             return None;
         }
-        for program in &programs[self.checked..] {
+        for program in &programs[probe.checked..] {
+            self.program_visits += 1;
             for (index, word) in words.iter().enumerate() {
-                self.raw[index] |= program.writes_raw(word.physical, word.physical + 8);
+                probe.raw[index] |= program.writes_raw(word.physical, word.physical + 8);
             }
             for access in program.texture_writes() {
                 // Whole storage is a conservative bound for tiled image writes.
@@ -146,17 +178,17 @@ impl PredicatePrefix {
                         })
                     })
                 {
-                    self.unknown_alias = true;
+                    probe.unknown_alias = true;
                     return None;
                 }
             }
         }
-        self.checked = programs.len();
-        self.independent += u64::from(self.raw == [false; 2]);
+        probe.checked = programs.len();
+        self.independent += u64::from(probe.raw == [false; 2]);
         let mem = space.lock().ok()?;
         let mut operand = |index: usize| {
             let word = words[index];
-            let saved = &mut self.sampled[index];
+            let saved = &mut probe.sampled[index];
             let value = match *saved {
                 Some(v) => v,
                 None => match resources.read_cpu_word(&mem, word.at).ok()? {
@@ -171,7 +203,7 @@ impl PredicatePrefix {
                     _ => return None,
                 },
             };
-            Some(if self.raw[index] {
+            Some(if probe.raw[index] {
                 Word::Raw(word)
             } else {
                 Word::Immediate(value)
