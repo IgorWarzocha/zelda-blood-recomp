@@ -56,7 +56,7 @@ impl Resources {
                     let span = owner.0.cpu_slice(range.start, range.end - range.start)?;
                     mapped.push(((range.start - address) as usize, span));
                     if fault_page == Some(address) {
-                        observed.push((owner.0.clone(), range.clone()));
+                        observed.push((owner.0.serial, range.clone()));
                     }
                 } else {
                     direct = false;
@@ -93,9 +93,6 @@ impl Resources {
             if !missing.is_empty() {
                 self.prepare_host_read(device, &missing)?;
             }
-            for (pool, range) in observed {
-                self.coherence.fault_releases.remember(&pool, range);
-            }
             let qualify = |aliases: &residency::Aliases, pages: &mut [PendingPage]| {
                 for (page, sources) in pages.iter_mut().zip(&direct_sources) {
                     page.direct.clear();
@@ -120,6 +117,9 @@ impl Resources {
                 if !qualify(&self.aliases, &mut pages)? {
                     return Err(fault("CPU read has no accepted host release"));
                 }
+            }
+            if let Some(address) = fault_page {
+                self.coherence.fault_releases.remember(address, &observed);
             }
             if let Some(address) = fault_page
                 && let Some(page) = pages.iter().find(|page| page.address == address)
