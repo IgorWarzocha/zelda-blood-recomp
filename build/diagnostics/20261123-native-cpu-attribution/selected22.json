@@ -1,0 +1,489 @@
+{
+  "run": "/home/igorw/Documents/zelda-rust/build/diagnostics/20261123T032409.905100Z-performance",
+  "executable_source": "63caa9f58",
+  "capture": {
+    "footer": "# capture_end frames=38 dropped=0 missing_gpu_results=0 collection_cap_reached=true ; missing or truncated edges must not be inferred",
+    "rows": 1547715,
+    "selected_rows": 874461,
+    "last_retained_ns": 107321317818047
+  },
+  "native_summary": {
+    "window": {
+      "start_ns": 107301242984920,
+      "end_ns": 107312547442534,
+      "intervals": 22,
+      "seconds": 11.304457614,
+      "scope": "initial_consecutive_displayed_intervals"
+    },
+    "available": true,
+    "available_intervals": 38,
+    "requested_intervals": 22,
+    "valid_batches": 1311,
+    "batches_without_region_fields": 0,
+    "invalid_batches": 0,
+    "missing_fields": [],
+    "totals": {
+      "generated_argument_bytes": 6683892,
+      "generated_candidates": 53543,
+      "generated_dependency_cuts": 325,
+      "generated_draws": 44549,
+      "generated_duplicate_binding": 0,
+      "generated_dynamic_stride": 0,
+      "generated_fixed_state_cuts": 3715,
+      "generated_index_bounds": 0,
+      "generated_native_identity": 0,
+      "generated_native_mismatch": 13,
+      "generated_native_mixed": 0,
+      "generated_native_no_region": 6713,
+      "generated_native_observed": 0,
+      "generated_native_predicate_copies": 0,
+      "generated_native_recorded": 571,
+      "generated_native_reused": 6124,
+      "generated_native_sample_regions": 40329,
+      "generated_native_sampled": 0,
+      "generated_new_draws": 44549,
+      "generated_new_regions": 40329,
+      "generated_push_bounds": 0,
+      "generated_query_owner_cuts": 0,
+      "generated_record_leases": 40329,
+      "generated_regions": 40329,
+      "generated_resident_heap": 0,
+      "generated_singletons": 7833,
+      "generated_unsupported": 836,
+      "generated_unsupported_args": 836,
+      "generated_vertex_bounds": 0
+    },
+    "per_display_interval": {
+      "generated_argument_bytes": 303813.2727272727,
+      "generated_candidates": 2433.7727272727275,
+      "generated_dependency_cuts": 14.772727272727273,
+      "generated_draws": 2024.9545454545455,
+      "generated_duplicate_binding": 0.0,
+      "generated_dynamic_stride": 0.0,
+      "generated_fixed_state_cuts": 168.86363636363637,
+      "generated_index_bounds": 0.0,
+      "generated_native_identity": 0.0,
+      "generated_native_mismatch": 0.5909090909090909,
+      "generated_native_mixed": 0.0,
+      "generated_native_no_region": 305.1363636363636,
+      "generated_native_observed": 0.0,
+      "generated_native_predicate_copies": 0.0,
+      "generated_native_recorded": 25.954545454545453,
+      "generated_native_reused": 278.3636363636364,
+      "generated_native_sample_regions": 1833.1363636363637,
+      "generated_native_sampled": 0.0,
+      "generated_new_draws": 2024.9545454545455,
+      "generated_new_regions": 1833.1363636363637,
+      "generated_push_bounds": 0.0,
+      "generated_query_owner_cuts": 0.0,
+      "generated_record_leases": 1833.1363636363637,
+      "generated_regions": 1833.1363636363637,
+      "generated_resident_heap": 0.0,
+      "generated_singletons": 356.04545454545456,
+      "generated_unsupported": 38.0,
+      "generated_unsupported_args": 38.0,
+      "generated_vertex_bounds": 0.0
+    },
+    "tapes": {
+      "available": true,
+      "qualified": true,
+      "valid_batches": 1311,
+      "batches_without_tape_fields": 0,
+      "invalid_batches": 0,
+      "missing_fields": [],
+      "totals": {
+        "tape_recorded": 384,
+        "tape_reused": 5146,
+        "tape_draws": 39164,
+        "tape_ops": 131253,
+        "tape_input_bytes": 12204944,
+        "tape_written_bytes": 7156196,
+        "tape_capability": 0,
+        "tape_operation": 642,
+        "tape_arguments": 552,
+        "tape_storage": 66,
+        "tape_diagnostic": 0,
+        "tape_window": 0,
+        "tape_no_draw": 95,
+        "tape_no_clock": 0,
+        "tape_generated_decline": 0,
+        "tape_record_input_bytes": 1996584,
+        "tape_record_written_bytes": 1979888,
+        "tape_replay_input_bytes": 10208360,
+        "tape_replay_written_bytes": 5176308,
+        "tape_cache_empty": 188,
+        "tape_cache_shape": 0,
+        "tape_cache_graphics": 165,
+        "tape_cache_counter": 0,
+        "tape_cache_scope": 0,
+        "tape_cache_copy": 19,
+        "tape_cache_busy": 12,
+        "tape_cache_evicted": 679,
+        "tape_cache_returned": 5542,
+        "tape_cache_unretained": 0,
+        "tape_cache_expired": 0,
+        "tape_cache_physical_returns": 5542,
+        "tape_expired_pipeline": 0,
+        "tape_expired_heap": 0,
+        "tape_expired_view": 0,
+        "tape_expired_rate": 0,
+        "tape_expired_copy": 0
+      },
+      "per_display_interval": {
+        "tape_recorded": 17.454545454545453,
+        "tape_reused": 233.9090909090909,
+        "tape_draws": 1780.1818181818182,
+        "tape_ops": 5966.045454545455,
+        "tape_input_bytes": 554770.1818181818,
+        "tape_written_bytes": 325281.63636363635,
+        "tape_capability": 0.0,
+        "tape_operation": 29.181818181818183,
+        "tape_arguments": 25.09090909090909,
+        "tape_storage": 3.0,
+        "tape_diagnostic": 0.0,
+        "tape_window": 0.0,
+        "tape_no_draw": 4.318181818181818,
+        "tape_no_clock": 0.0,
+        "tape_generated_decline": 0.0,
+        "tape_record_input_bytes": 90753.81818181818,
+        "tape_record_written_bytes": 89994.90909090909,
+        "tape_replay_input_bytes": 464016.36363636365,
+        "tape_replay_written_bytes": 235286.72727272726,
+        "tape_cache_empty": 8.545454545454545,
+        "tape_cache_shape": 0.0,
+        "tape_cache_graphics": 7.5,
+        "tape_cache_counter": 0.0,
+        "tape_cache_scope": 0.0,
+        "tape_cache_copy": 0.8636363636363636,
+        "tape_cache_busy": 0.5454545454545454,
+        "tape_cache_evicted": 30.863636363636363,
+        "tape_cache_returned": 251.9090909090909,
+        "tape_cache_unretained": 0.0,
+        "tape_cache_expired": 0.0,
+        "tape_cache_physical_returns": 251.9090909090909,
+        "tape_expired_pipeline": 0.0,
+        "tape_expired_heap": 0.0,
+        "tape_expired_view": 0.0,
+        "tape_expired_rate": 0.0,
+        "tape_expired_copy": 0.0
+      },
+      "replay_share": 0.9305605786618445,
+      "host_written_share": 0.5863358324298743,
+      "unchanged_input_bytes": 5048748,
+      "unchanged_input_bytes_scope": "exact",
+      "byte_attribution": {
+        "exact_path_counters": true,
+        "by_path": {
+          "record": {
+            "input_bytes": 1996584,
+            "written_bytes": 1979888
+          },
+          "replay": {
+            "input_bytes": 10208360,
+            "written_bytes": 5176308
+          }
+        },
+        "complete_split_available": true,
+        "batches": {
+          "first_record_only": {
+            "batches": 34,
+            "recorded": 44,
+            "reused": 0,
+            "input_bytes": 307608,
+            "written_bytes": 305356
+          },
+          "replay_only": {
+            "batches": 259,
+            "recorded": 0,
+            "reused": 2766,
+            "input_bytes": 6009360,
+            "written_bytes": 3029216
+          },
+          "mixed": {
+            "batches": 101,
+            "recorded": 340,
+            "reused": 2380,
+            "input_bytes": 5887976,
+            "written_bytes": 3821624
+          }
+        },
+        "accounting": "exact_changed_writes",
+        "scope": "Input bytes are the full record/count/table payload on first linked use. Current counters separate exact initial writes from changed replay writes. Older first-record charges are upper bounds when a generic stream already contains unchanged bytes; replay-only batch writes remain exact. Older mixed batches do not expose the per-path split. These are host publications, not GPU memory traffic."
+      },
+      "retention": {
+        "available": true,
+        "counters": {
+          "tape_cache_empty": 188,
+          "tape_cache_shape": 0,
+          "tape_cache_graphics": 165,
+          "tape_cache_counter": 0,
+          "tape_cache_scope": 0,
+          "tape_cache_copy": 19,
+          "tape_cache_busy": 12,
+          "tape_cache_evicted": 679,
+          "tape_cache_returned": 5542,
+          "tape_cache_unretained": 0,
+          "tape_cache_expired": 0,
+          "tape_cache_physical_returns": 5542,
+          "tape_expired_pipeline": 0,
+          "tape_expired_heap": 0,
+          "tape_expired_view": 0,
+          "tape_expired_rate": 0,
+          "tape_expired_copy": 0
+        },
+        "gauge_peaks": {
+          "tape_cache_idle_bytes": 268434196,
+          "tape_cache_largest_bytes": 293040,
+          "tape_cache_live_templates": 5963,
+          "tape_cache_fixed_bytes": 1169096
+        },
+        "scope": "Misses classify the nearest live template in a source/pipeline/operation bucket. Copy-address variants share a bucket but still require exact native operands. Empty can mean a changed group/pipeline or no retained candidate. Busy means an identical template is still owned by an invocation, not proof the GPU is busy. Return/eviction/oversize deltas arrive at the next eligible admission and can lag retirement. Expired counts permanently dead fixed operands. Expiration classes can overlap within one template. Fixed-byte gauge charges shared physical view/pass owners once across idle templates, including native-object estimates and exact private rate-image allocations. Physical returns release an exclusive completed tape before heavy source reclamation. Gauge values are peaks, never per-display sums."
+      },
+      "boundary": "Tape counters are charged on first linked use of each physical Program encoding. A tape can contain many DGC executions, pipeline changes and original observations inside one primary. Reusing the exact same immutable Encoding does not claim another host input write. Declines count attempted programmes, not draws."
+    },
+    "command_chains": {
+      "available": true,
+      "qualified": true,
+      "accepted_submits": 8205,
+      "invalid_submits": 0,
+      "missing_fields": [],
+      "totals": {
+        "original_programs": 20013,
+        "issued_programs": 20803,
+        "program_commands": 23133,
+        "generated_commands": 6695,
+        "probe_commands": 0
+      },
+      "per_display_interval": {
+        "original_programs": 909.6818181818181,
+        "issued_programs": 945.5909090909091,
+        "program_commands": 1051.5,
+        "generated_commands": 304.3181818181818,
+        "probe_commands": 0.0
+      },
+      "primary_commands": 23133,
+      "generated_primary_commands": 6695,
+      "extra_primary_commands": 2330,
+      "primary_commands_per_issued_program": 1.112003076479354,
+      "boundary": "Every accepted Device submit in the same original display interval. Original programmes are submit inputs; issued programmes include image initialisation, selected window cuts and semantic query-ledger reductions. Primary commands flatten those issued programmes before endpoint probe markers. Generated primary commands contain DGC and can contain multiple generated executions. Probe commands are reported separately. Enqueue fault and epoch auxiliaries are outside these counters. This submit domain also includes helpers outside ordered-batch events, so it is not a one-for-one generated-execution denominator."
+    },
+    "display_issues": [],
+    "display_limits": [],
+    "boundary": "Events are clipped to original completed guest-display endpoints. Generated regions are DGC execution occurrences, which can share a whole-tape primary. Accepted draws include reuse, not GPU completions or predicate outcomes. New-region/new-draw counts describe first linked use of a Program encoding and can include retained commands. Native-recorded/native-reused counts describe island or whole-tape primary templates on that first linked use, not repeated issue of the same Program. Argument records, host writes, primary command buffers and physical completion remain separate. Missing fields or older instrumentation are unavailable, not zero."
+  },
+  "ordered_totals": {
+    "record_wall_ns": 1152097105,
+    "logical": 69405,
+    "physical": 13119,
+    "recorded": 6885,
+    "reused": 0,
+    "tape_recorded": 384,
+    "tape_reused": 5146,
+    "tape_draws": 39164,
+    "tape_ops": 131253,
+    "tape_input_bytes": 12204944,
+    "tape_written_bytes": 7156196,
+    "generated_candidates": 53543,
+    "generated_native_no_region": 6713,
+    "generated_native_recorded": 571,
+    "generated_native_reused": 6124,
+    "sample_reports": 40340,
+    "sample_resets": 40340,
+    "report_chunks": 19786,
+    "report_query_copies": 40626,
+    "timestamp_sources": 19612
+  },
+  "record_ms_per_display": 52.368050227272725,
+  "batch_cost": {
+    "no_tapes": {
+      "batches": 917,
+      "record_wall_ns": 153611511,
+      "logical": 3376,
+      "physical": 2352,
+      "recorded": 911,
+      "reused": 0,
+      "tape_recorded": 0,
+      "tape_reused": 0,
+      "tape_draws": 0,
+      "tape_ops": 0,
+      "tape_input_bytes": 0,
+      "tape_written_bytes": 0,
+      "generated_candidates": 8976,
+      "generated_native_no_region": 1589,
+      "generated_native_recorded": 169,
+      "generated_native_reused": 785,
+      "sample_reports": 1742,
+      "sample_resets": 1725,
+      "report_chunks": 498,
+      "report_query_copies": 1012,
+      "timestamp_sources": 504
+    },
+    "record_only": {
+      "batches": 34,
+      "record_wall_ns": 147047826,
+      "logical": 636,
+      "physical": 103,
+      "recorded": 63,
+      "reused": 0,
+      "tape_recorded": 44,
+      "tape_reused": 0,
+      "tape_draws": 1403,
+      "tape_ops": 3396,
+      "tape_input_bytes": 307608,
+      "tape_written_bytes": 305356,
+      "generated_candidates": 2023,
+      "generated_native_no_region": 52,
+      "generated_native_recorded": 47,
+      "generated_native_reused": 14,
+      "sample_reports": 1065,
+      "sample_resets": 1067,
+      "report_chunks": 33,
+      "report_query_copies": 189,
+      "timestamp_sources": 32
+    },
+    "replay_only": {
+      "batches": 259,
+      "record_wall_ns": 200440414,
+      "logical": 33224,
+      "physical": 5670,
+      "recorded": 3129,
+      "reused": 0,
+      "tape_recorded": 0,
+      "tape_reused": 2766,
+      "tape_draws": 19686,
+      "tape_ops": 64728,
+      "tape_input_bytes": 6009360,
+      "tape_written_bytes": 3029216,
+      "generated_candidates": 24053,
+      "generated_native_no_region": 2808,
+      "generated_native_recorded": 13,
+      "generated_native_reused": 2923,
+      "sample_reports": 19745,
+      "sample_resets": 19748,
+      "report_chunks": 9579,
+      "report_query_copies": 19648,
+      "timestamp_sources": 9396
+    },
+    "mixed": {
+      "batches": 101,
+      "record_wall_ns": 650997354,
+      "logical": 32169,
+      "physical": 4994,
+      "recorded": 2782,
+      "reused": 0,
+      "tape_recorded": 340,
+      "tape_reused": 2380,
+      "tape_draws": 18075,
+      "tape_ops": 63129,
+      "tape_input_bytes": 5887976,
+      "tape_written_bytes": 3821624,
+      "generated_candidates": 18491,
+      "generated_native_no_region": 2264,
+      "generated_native_recorded": 342,
+      "generated_native_reused": 2402,
+      "sample_reports": 17788,
+      "sample_resets": 17800,
+      "report_chunks": 9676,
+      "report_query_copies": 19777,
+      "timestamp_sources": 9680
+    }
+  },
+  "cpu": {
+    "all_direct_ips": 6868,
+    "all_stack_headers": 6868,
+    "first_ns": 107300873771543,
+    "last_ns": 107320869962981,
+    "selected_samples": 3860,
+    "stack_depth": {
+      "1": 692,
+      "0": 2465,
+      "6": 10,
+      "2": 399,
+      "4": 50,
+      "3": 205,
+      "5": 24,
+      "10": 3,
+      "7": 8,
+      "8": 1,
+      "9": 3
+    },
+    "modules": [
+      [
+        "/home/igorw/Documents/zelda-rust/target/release/host",
+        2418
+      ],
+      [
+        "/usr/lib/libc.so.6",
+        1012
+      ],
+      [
+        "/home/igorw/Documents/zelda-rust/build/compiled-guest/oot-update.so",
+        167
+      ],
+      [
+        "/usr/lib/libvulkan_radeon.so",
+        136
+      ],
+      [
+        "[vdso]",
+        66
+      ],
+      [
+        "/usr/lib/libm.so.6",
+        46
+      ],
+      [
+        "/usr/lib/ld-linux-x86-64.so.2",
+        9
+      ],
+      [
+        "/usr/lib/libdrm_amdgpu.so.1.134.0",
+        4
+      ],
+      [
+        "/usr/lib/libpipewire-0.3.so.0.1609.0",
+        1
+      ],
+      [
+        "/usr/lib/libgcc_s.so.1",
+        1
+      ]
+    ]
+  },
+  "generated_selection_direct_samples": {
+    "issue_thread": 1863844,
+    "issue_thread_samples": 1041,
+    "selected_all_thread_samples": 3860,
+    "rows": [
+      [
+        "<alloc::vec::Vec<nvn::generated::layout::Slot>>::retain::<<nvn::generated::layout::Layout>::lease<<nvn::program::regions::Regions>::prepare::{closure#2}>::{closure#0}>",
+        18
+      ],
+      [
+        "<nvn::generated::layout::Layout>::lease::<nvn::program::tapes::record::record::{closure#0}>",
+        8
+      ],
+      [
+        "<core::iter::adapters::map::Map<core::iter::adapters::filter::Filter<core::iter::adapters::enumerate::Enumerate<core::slice::iter::Iter<nvn::generated::layout::Slot>>, <nvn::generated::layout::Layout>::lease<nvn::program::tapes::record::record::{closure#0}>::{closure#1}>, <nvn::generated::layout::Layout>::lease<nvn::program::tapes::record::record::{closure#0}>::{closure#2}> as core::iter::traits::iterator::Iterator>::fold::<(i32, u32, usize), core::iter::traits::iterator::Iterator::min_by::fold<(i32, u32, usize), <(i32, u32, usize) as core::cmp::Ord>::cmp>::{closure#0}>",
+        7
+      ],
+      [
+        "<core::iter::adapters::map::Map<core::iter::adapters::filter::Filter<core::iter::adapters::enumerate::Enumerate<core::slice::iter::Iter<nvn::generated::layout::Slot>>, <nvn::generated::layout::Layout>::lease<<nvn::program::regions::Regions>::prepare::{closure#2}>::{closure#1}>, <nvn::generated::layout::Layout>::lease<<nvn::program::regions::Regions>::prepare::{closure#2}>::{closure#2}> as core::iter::traits::iterator::Iterator>::fold::<(i32, u32, usize), core::iter::traits::iterator::Iterator::min_by::fold<(i32, u32, usize), <(i32, u32, usize) as core::cmp::Ord>::cmp>::{closure#0}>",
+        4
+      ]
+    ],
+    "sum": 37
+  },
+  "limits": [
+    "The original libdw16KiB user callchains are largely absent; direct leaf IP samples support this report, not inclusive stack attribution.",
+    "CPU sampling and causal tracing occur after the nominal uninstrumented FPS window. Capture-only material measurement is a profiler perturbation, not evidence for the earlier normal FPS regression.",
+    "Batch record_wall_ns includes all recording and replay work in that batch; mixed batch totals do not isolate first-record cost."
+  ],
+  "normal_fps": {
+    "intervals": 59,
+    "seconds": 29.329378588,
+    "fps": 2.011634846710991,
+    "reference_fps": 2.250741842,
+    "scope": "Original normal-run input+77..107s window, before CPU and causal capture; calculated by integrating owner."
+  }
+}
