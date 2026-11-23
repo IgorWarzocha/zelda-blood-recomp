@@ -11,6 +11,7 @@ use crate::error::Error;
 use crate::passes::PASSES;
 
 mod bindings;
+mod diagnostic;
 
 pub struct View {
     pub image: vk::Image,

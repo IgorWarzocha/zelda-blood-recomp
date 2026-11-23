@@ -307,6 +307,22 @@ impl SceneGpu {
     }
 
     /// # Safety
+    /// This scene's resolve immediately precedes the diagnostic in queue order.
+    /// Destination owns two full-size packed RGBA16F planes through completion.
+    pub unsafe fn copy_fsr_pass_diagnostic(
+        &self,
+        command: vk::CommandBuffer,
+        destination: vk::Buffer,
+    ) -> Result<(), Error> {
+        if !self.settings.sharpen {
+            return Err(failure(
+                "pre-RCAS capture requires the sharpened resolve route",
+            ));
+        }
+        unsafe { self.fsr.copy_quality_diagnostic(command, destination) }.map_err(failure)
+    }
+
+    /// # Safety
     /// Enqueue each capture and resolve exactly once in order on the same
     /// graphics/compute queue. Hold slot resources until physical completion.
     /// Caller has ordered the exact HDR input and full-canvas output in GENERAL.

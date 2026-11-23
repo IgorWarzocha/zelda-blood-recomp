@@ -280,6 +280,13 @@ impl SceneOp {
                             command,
                             &capture.motion,
                         );
+                        if let Some(passes) = &capture.passes {
+                            history
+                                .gpu
+                                .copy_fsr_pass_diagnostic(command, passes.buffer.handle)
+                                .map_err(scene_error)?;
+                            crate::readback::host_visibility(&frame.owner.context, command, passes);
+                        }
                     }
                     vk.cmd_pipeline_barrier2(
                         command,

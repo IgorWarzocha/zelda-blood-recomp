@@ -26,6 +26,7 @@ pub struct FsrCapture {
 pub(super) struct ResolveCapture {
     pub(super) temporal: Span,
     pub(super) motion: Span,
+    pub(super) passes: Option<Span>,
     pub(super) timing: Option<Timing>,
     pub(super) submitted: AtomicU64,
 }
@@ -52,7 +53,12 @@ pub struct CapturedTemporal {
 }
 
 impl FsrCapture {
-    pub fn new(device: &Device, frame: &SceneFrame, origin_camera: bool) -> Result<Self, Error> {
+    pub fn new(
+        device: &Device,
+        frame: &SceneFrame,
+        origin_camera: bool,
+        pass_cuts: bool,
+    ) -> Result<Self, Error> {
         if !frame.0.owner.capture_color {
             return Err(Error::Invalid(
                 "scene capture was not enabled at allocation",
@@ -74,6 +80,10 @@ impl FsrCapture {
             native_vk::scene::TEMPORAL_CAPTURE_BYTES
         })?;
         let motion = staging(u64::from(width) * u64::from(height) * 16)?;
+        let [ow, oh] = frame.output_extent();
+        let passes = pass_cuts
+            .then(|| staging(u64::from(ow) * u64::from(oh) * 16))
+            .transpose()?;
         let timing = Timing::new(device.context())
             .inspect_err(|err| {
                 eprintln!("FSR capture timestamps unavailable: {err}");
@@ -86,6 +96,7 @@ impl FsrCapture {
             resolve: Arc::new(ResolveCapture {
                 temporal,
                 motion,
+                passes,
                 timing,
                 submitted: AtomicU64::new(0),
             }),
@@ -129,6 +140,20 @@ impl FsrReads {
 }
 
 impl CapturedFsr {
+    /// Optional packed RGBA16F planes: pre-RCAS and selected prepass history.
+    pub fn with_pass_colors<T>(
+        &self,
+        consume: impl FnOnce(&[u8], &[u8]) -> T,
+    ) -> Result<Option<T>, Error> {
+        let Some(span) = &self.resolve.passes else {
+            return Ok(None);
+        };
+        let mapped = DiagnosticReadback::map(&span.buffer)?;
+        let bytes = mapped.bytes();
+        let (mlsr, reprojected) = bytes.split_at(bytes.len() / 2);
+        Ok(Some(consume(mlsr, reprojected)))
+    }
+
     pub fn with_origin_camera<T>(&self, consume: impl FnOnce(&[u8]) -> T) -> Result<T, Error> {
         let mapped = DiagnosticReadback::map(&self.resolve.temporal.buffer)?;
         let camera = mapped

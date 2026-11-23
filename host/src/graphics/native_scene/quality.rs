@@ -9,6 +9,10 @@ use std::{
 
 const ENV: &str = "ZELDA_NVN_FSR_CAPTURE_DIR";
 
+pub(super) fn pass_cuts_enabled() -> bool {
+    std::env::var_os("ZELDA_NVN_FSR_PASS_CUTS").is_some_and(|v| v == "1")
+}
+
 pub(in crate::graphics) fn world_input_enabled() -> bool {
     static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *ENABLED.get_or_init(|| {
@@ -216,6 +220,18 @@ pub(super) fn publish(
                 }
                 dump(&path, "hdr.raw", &captured.hdr, &mut receipt)?;
                 dump(&path, "fsr.raw", &captured.upscaled, &mut receipt)?;
+                if let Some(()) = captured
+                    .with_pass_colors(|before_rcas, reprojected| -> io::Result<()> {
+                        create(&path.join("fsr-pre-rcas.raw"))?.write_all(before_rcas)?;
+                        create(&path.join("fsr-reprojected.raw"))?.write_all(reprojected)?;
+                        Ok(())
+                    })
+                    .map_err(|error| io::Error::other(error.to_string()))?
+                    .transpose()?
+                {
+                    writeln!(receipt, "fsr-pre-rcas.raw: packed RGBA16F 1920×1080; original MLSR output used by RCAS").unwrap();
+                    writeln!(receipt, "fsr-reprojected.raw: packed RGBA16F 1920×1080; history RGB selected by packaged FSR prepass, alpha is not a validity mask").unwrap();
+                }
                 dump_motion(&path, &captured, &mut receipt)?;
                 match captured.window {
                     Ok(ref image) => dump(&path, "window-source.raw", image, &mut receipt)?,

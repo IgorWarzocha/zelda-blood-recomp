@@ -233,7 +233,12 @@ impl State {
             pixels.join.depth_source = self.world.depth.take();
         }
         let capture = if pixels.join.quality.is_some() && pixels.join.hdr_writer.is_some() {
-            match FsrCapture::new(device, &composite.frame, pixels.join.world.is_some()) {
+            match FsrCapture::new(
+                device,
+                &composite.frame,
+                pixels.join.world.is_some(),
+                quality::pass_cuts_enabled(),
+            ) {
                 Ok(capture) => {
                     pixels.samples.fsr(&capture);
                     eprintln!("FSR capture selected scene epoch={}", self.epoch);
