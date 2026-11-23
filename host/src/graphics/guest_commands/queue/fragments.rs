@@ -1,13 +1,12 @@
-//! Ready prefixes belong to the original reservation until the issue worker
-//! transfers them into that exact FIFO position. Closing and empty observation
-//! share one owner, so a final publication cannot be overtaken by its end.
-use super::super::{list::Native, schedule::Batch, sync::SyncPlan};
+//! Ready prefixes run at the original reservation's exact FIFO position.
+//! Empty observation, publication and close share one progress owner.
+use super::super::{list::Native, schedule::Prefix, sync::SyncPlan};
 use super::*;
 use crate::graphics::guest_memory::PoolUse;
 use std::sync::{Mutex, MutexGuard};
 
-pub(in crate::graphics::guest_commands) enum Fragment {
-    Batch(Batch),
+pub(in crate::graphics::guest_commands) enum Published {
+    Prefix(Prefix),
     Waiting,
     Closed,
     Failed(BootFault),
@@ -15,7 +14,8 @@ pub(in crate::graphics::guest_commands) enum Fragment {
 
 #[derive(Default)]
 struct Inbox {
-    batches: VecDeque<Batch>,
+    prefixes: VecDeque<Prefix>,
+    waiting: bool,
     closed: bool,
     failure: Option<BootFault>,
 }
@@ -45,9 +45,10 @@ impl Reservation {
         &self,
         native: Arc<Native>,
         syncs: &mut SyncPlan,
+        ordinal: usize,
         trace: bool,
-    ) -> Result<(usize, usize, Option<u64>), BootFault> {
-        let receipt = {
+    ) -> Result<(usize, bool, Option<u64>), BootFault> {
+        let (queued, wake, published_ns) = {
             let mut inbox = self.lock()?;
             if inbox.closed {
                 return Err(fault(
@@ -55,30 +56,35 @@ impl Reservation {
                 ));
             }
             // Admission precedes fence publication. Once constructed, this
-            // batch has an infallible insertion into its owned FIFO.
-            let batch = Batch::new(vec![native], syncs, self.end.trace_key())?;
-            let fragment = batch.end.trace_key();
-            inbox.batches.push_back(batch);
+            // prefix has an infallible insertion into its owned FIFO.
+            let prefix = Prefix::new(native, syncs, self.end.trace_key(), ordinal)?;
+            inbox.prefixes.push_back(prefix);
             (
-                fragment,
-                inbox.batches.len(),
+                inbox.prefixes.len(),
+                std::mem::take(&mut inbox.waiting),
                 trace.then(platform::frame_trace::now_ns),
             )
         };
-        self.wake.notify();
-        Ok(receipt)
+        // Admission wakes the issuer for a new reservation. Afterward only an
+        // issuer that observed an empty inbox needs a new wake. A prefix behind
+        // an active operation cannot resolve that operation's dependency.
+        if wake {
+            self.wake.notify();
+        }
+        Ok((queued, wake, published_ns))
     }
 
-    pub(in crate::graphics::guest_commands) fn next(&self) -> Result<Fragment, BootFault> {
+    pub(in crate::graphics::guest_commands) fn next(&self) -> Result<Published, BootFault> {
         let mut inbox = self.lock()?;
-        Ok(if let Some(batch) = inbox.batches.pop_front() {
-            Fragment::Batch(batch)
+        Ok(if let Some(prefix) = inbox.prefixes.pop_front() {
+            Published::Prefix(prefix)
         } else if let Some(error) = &inbox.failure {
-            Fragment::Failed(error.clone())
+            Published::Failed(error.clone())
         } else if inbox.closed {
-            Fragment::Closed
+            Published::Closed
         } else {
-            Fragment::Waiting
+            inbox.waiting = true;
+            Published::Waiting
         })
     }
 
@@ -97,9 +103,9 @@ impl Reservation {
         query: &PoolUse<'_>,
     ) -> Result<Option<super::super::PoolIssue>, BootFault> {
         // Pool retirement holds the metadata writer, so every earlier producer
-        // has finished. Scan even prefixes not yet moved to Queue::work.
-        for batch in self.lock()?.batches.iter_mut().rev() {
-            if let Some(issue) = batch.cut(query)? {
+        // has finished. Include prefixes not yet taken by the issue cursor.
+        for prefix in self.lock()?.prefixes.iter_mut().rev() {
+            if let Some(issue) = prefix.cut(query)? {
                 return Ok(Some(issue));
             }
         }

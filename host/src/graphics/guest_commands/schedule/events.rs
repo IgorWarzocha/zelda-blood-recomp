@@ -10,7 +10,6 @@ use std::time::{Duration, Instant};
 pub(super) struct Origin {
     pub reservation: usize,
     pub fragment: usize,
-    pub list: usize,
     pub point: usize,
 }
 
@@ -28,11 +27,10 @@ impl Edge {
         let Origin {
             reservation,
             fragment,
-            list,
             point,
         } = self.origin;
         prefix_trace::event(format_args!(
-            "edge={edge} queue_identity={queue} reservation={reservation} fragment={fragment} list={list} point={point} operation={} word={} backing={} value={} producer={:?} batch={batch:?} status={status}",
+            "edge={edge} queue_identity={queue} reservation={reservation} fragment={fragment} point={point} operation={} word={} backing={} value={} producer={:?} batch={batch:?} status={status}",
             self.operation, self.word, self.backing, self.value, self.producer,
         ));
     }

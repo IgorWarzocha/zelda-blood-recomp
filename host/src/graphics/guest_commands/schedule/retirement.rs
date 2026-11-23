@@ -13,29 +13,22 @@ impl PoolIssue {
     }
 }
 
-type Position = (usize, usize);
-
 #[derive(Default)]
-pub(super) struct Cuts(BTreeMap<Position, Issue>);
+pub(super) struct Cuts(BTreeMap<usize, Issue>);
 
 impl Cuts {
-    fn arm(&mut self, at: Position) -> PoolIssue {
+    fn arm(&mut self, at: usize) -> PoolIssue {
         PoolIssue(self.0.entry(at).or_insert_with(Issue::pending).clone())
     }
 
     pub(super) fn publish(
         &mut self,
-        list: usize,
         point: usize,
         queue: &mut Queue,
         gpu: &mut Gpu<'_>,
         native: &mut Ready,
     ) -> Result<(), BootFault> {
-        while self
-            .0
-            .first_key_value()
-            .is_some_and(|(&at, _)| at <= (list, point))
-        {
+        while self.0.first_key_value().is_some_and(|(&at, _)| at <= point) {
             flush(queue, gpu, native, "pool-retirement")?;
             let (_, issue) = self.0.pop_first().unwrap();
             gpu.publish(&issue, queue.tail.clone())?;
@@ -126,37 +119,26 @@ fn failure_context(list: &Native, query: &PoolUse<'_>) -> String {
     )
 }
 
-impl Batch {
+impl Prefix {
     pub(in crate::graphics::guest_commands) fn cut(
         &mut self,
         query: &PoolUse<'_>,
     ) -> Result<Option<PoolIssue>, BootFault> {
-        for (offset, list) in self.lists[self.list..].iter().enumerate().rev() {
-            let (program, point) = if offset == 0 {
-                (self.program, self.point)
-            } else {
-                (0, 0)
-            };
-            if let Some(end) = last_use(list, program, point, query)? {
-                return Ok(Some(self.retiring.arm((self.list + offset, end))));
-            }
-        }
-        Ok(None)
+        Ok(last_use(&self.native, self.program, self.point, query)?
+            .map(|end| self.retiring.arm(end)))
     }
 
     pub(in crate::graphics::guest_commands) fn check_new(
-        lists: &[Arc<Native>],
+        native: &Native,
         resources: &Resources,
     ) -> Result<(), BootFault> {
         resources.for_closing(|query| {
-            for (index, list) in lists.iter().enumerate() {
-                if let Some(cut) = last_use(list, 0, 0, query)? {
-                    return Err(fault((
-                        "NVN submission uses pool already closing",
-                        query.serial(),
-                        format!("list={index} cut={cut} {}", failure_context(list, query)),
-                    )));
-                }
+            if let Some(cut) = last_use(native, 0, 0, query)? {
+                return Err(fault((
+                    "NVN submission uses pool already closing",
+                    query.serial(),
+                    format!("cut={cut} {}", failure_context(native, query)),
+                )));
             }
             Ok(())
         })
@@ -172,8 +154,7 @@ impl State {
         for queue in self.queues.values_mut() {
             for work in queue.work.iter_mut().rev() {
                 let issue = match work {
-                    Work::Batch(batch) => batch.cut(pool)?,
-                    Work::Preparing(reservation) => reservation.cut(pool)?,
+                    Work::Preparing(prepared) => prepared.cut(pool)?,
                     Work::Present { job, end } => job
                         .as_ref()
                         .filter(|job| job.refers_to(pool))

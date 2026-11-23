@@ -2,7 +2,7 @@
 //! suffix is prepared without the shared GuestDevice owner or a virtual core.
 use super::super::{
     list::{Native, Publisher, Realization, yield_owner},
-    schedule::Batch,
+    schedule::{Prefix, Prepared},
     sync::SyncPlan,
 };
 use super::*;
@@ -20,8 +20,6 @@ struct Stream {
     check_closing: bool,
     fragments: usize,
     native_programs: usize,
-    issued_programs: usize,
-    first_issue_after_programs: Option<usize>,
     complete: bool,
 }
 
@@ -33,23 +31,25 @@ impl Publisher for Stream {
         // the original exact resource query before any fence publication.
         if self.check_closing {
             let guest = lock_preparation_device(&self.owner, "prepare_closing")?;
-            Batch::check_new(std::slice::from_ref(&native), &guest.resources)?;
+            Prefix::check_new(&native, &guest.resources)?;
         }
         let programs = native.programs.len();
         let points = native.points.len();
-        let (fragment, queued, published_ns) = self.reservation.publish(
+        let fragment = self.fragments + 1;
+        let (queued, woke_issuer, published_ns) = self.reservation.publish(
             native,
             &mut self.syncs,
+            fragment,
             super::super::prefix_trace::issue(self.identity),
         )?;
-        self.fragments += 1;
+        self.fragments = fragment;
         self.native_programs += programs;
         let reservation = self.reservation.end.trace_key();
         platform::frame_trace::event(
             "nvn_prefix_accepted",
             format_args!(
-                "queue={} queue_identity={} reservation={reservation} fragment={fragment} ordinal={} programs={programs} points={points} publication=inbox queued_fragments={queued} published_ns={published_ns:?}",
-                self.address, self.identity, self.fragments,
+                "queue={} queue_identity={} reservation={reservation} fragment={fragment} ordinal={fragment} programs={programs} points={points} publication=inbox queued_fragments={queued} woke_issuer={woke_issuer} published_ns={published_ns:?}",
+                self.address, self.identity,
             ),
         );
         Ok(())
@@ -61,13 +61,8 @@ impl Drop for Stream {
         platform::frame_trace::event(
             "nvn_submit_stream",
             format_args!(
-                "queue={} fragments={} prepared_programs={} issued_programs={} first_issue_after_programs={:?} complete={}",
-                self.address,
-                self.fragments,
-                self.native_programs,
-                self.issued_programs,
-                self.first_issue_after_programs,
-                self.complete,
+                "queue={} fragments={} prepared_programs={} complete={}",
+                self.address, self.fragments, self.native_programs, self.complete,
             ),
         );
     }
@@ -121,7 +116,9 @@ pub(super) fn admit(
     let reservation = Reservation::new(wake);
     queue.command_bytes = bytes;
     queue.control_bytes = control;
-    queue.work.push_back(Work::Preparing(reservation.clone()));
+    queue
+        .work
+        .push_back(Work::Preparing(Prepared::new(reservation.clone())));
     // External waits can now retain this accepted producer's exact Issues.
     // Their physical receipts remain unset until the original fence points.
     syncs.accept();
@@ -216,8 +213,6 @@ async fn submit(
         check_closing,
         fragments: 0,
         native_programs: 0,
-        issued_programs: 0,
-        first_issue_after_programs: None,
         complete: false,
     };
     let result = {
@@ -260,10 +255,9 @@ async fn submit(
     platform::frame_trace::event(
         "nvn_submit_detached_summary",
         format_args!(
-            "queue={address} fragments={} prepared_programs={} caller_issued_programs={} resource_captures={} mapping_admissions={mappings} cold_images={cold_images} complete={}",
+            "queue={address} fragments={} prepared_programs={} resource_captures={} mapping_admissions={mappings} cold_images={cold_images} complete={}",
             output.fragments,
             output.native_programs,
-            output.issued_programs,
             resources.captures(),
             output.complete,
         ),

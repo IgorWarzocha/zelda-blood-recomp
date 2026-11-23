@@ -4,7 +4,7 @@ use super::*;
 use crate::graphics::guest_memory::{GateInputs, IssuePreparation, PredicatePrefix};
 
 // These bound retained ready work; they never delay publication until full.
-// Fine-grained source publication can carry several original ends per program.
+// Host prefix owners and logical receipts may each outnumber native programs.
 const MAX_PROGRAMS: usize = 512;
 const MAX_PREFIXES: usize = 1024;
 
@@ -69,25 +69,13 @@ impl Ready {
 
     pub fn completed(
         &mut self,
-        batch: Batch,
+        owner: Arc<Native>,
         queue: &mut Queue,
         gpu: &mut Gpu<'_>,
     ) -> Result<(), BootFault> {
-        let programs = batch.lists.iter().map(|list| list.programs.len()).sum();
-        if self.is_empty() {
-            gpu.publish(&batch.end, queue.tail.clone())?;
-            gpu.device.release_issue_owners(programs, batch.lists);
-            return Ok(());
-        }
-        // The SDK owner excludes new observers. A previously observed end is
-        // an exact cut; unobserved host fragment ends can share a later receipt.
-        let observed = batch.end.has_observers();
-        self.ends.push(batch.end);
-        self.owners.extend(batch.lists);
-        self.owned_programs += programs;
-        if observed {
-            flush(queue, gpu, self, "batch-observer")?;
-        } else if self.programs.len() >= MAX_PROGRAMS || self.ends.len() >= MAX_PREFIXES {
+        self.owned_programs += owner.programs.len();
+        self.owners.push(owner);
+        if self.full() || self.owners.len() + self.ends.len() >= MAX_PREFIXES {
             flush(queue, gpu, self, "ready-limit")?;
         }
         Ok(())
@@ -99,7 +87,7 @@ impl Ready {
         queue: &mut Queue,
         gpu: &mut Gpu<'_>,
     ) -> Result<(), BootFault> {
-        // This is a transport end, not an embedded fence. Holding the SDK
+        // This is the original queue end, not an embedded fence. Holding the SDK
         // owner excludes new observers; existing ones keep the original cut.
         // Queue FIFO and the ready-limit still bound the coalesced work.
         if end.has_observers() {
@@ -110,10 +98,20 @@ impl Ready {
             return gpu.publish(end, queue.tail.clone());
         }
         self.ends.push(end.clone());
-        if self.ends.len() >= MAX_PREFIXES {
+        if self.owners.len() + self.ends.len() >= MAX_PREFIXES {
             flush(queue, gpu, self, "ready-limit")?;
         }
         Ok(())
+    }
+
+    pub fn retire_owners(&mut self, gpu: &Gpu<'_>) {
+        debug_assert!(self.is_empty() && self.ends.is_empty());
+        if !self.owners.is_empty() {
+            gpu.device.release_issue_owners(
+                std::mem::take(&mut self.owned_programs),
+                std::mem::take(&mut self.owners),
+            );
+        }
     }
 }
 
@@ -165,7 +163,7 @@ pub(super) fn flush(
     cause: &'static str,
 ) -> Result<(), BootFault> {
     if batch.is_empty() {
-        debug_assert!(batch.ends.is_empty() && batch.owners.is_empty());
+        batch.retire_owners(gpu);
         return Ok(());
     }
     let producer = batch.producer.take();
@@ -191,7 +189,7 @@ pub(super) fn flush(
     platform::frame_trace::event(
         "nvn_issue_cut",
         format_args!(
-            "cause={cause} queue_identity={} batch={} programs={} fragment_ends={} retained_lists={} gpu_gates={} wait_producer={:?}",
+            "cause={cause} queue_identity={} batch={} programs={} reservation_ends={} retained_prefixes={} gpu_gates={} wait_producer={:?}",
             queue.identity,
             receipt.value(),
             batch.programs.len(),
@@ -219,7 +217,7 @@ pub(super) fn idle(
         platform::frame_trace::event(
             "nvn_issue_idle_wait",
             format_args!(
-                "queue_identity={} producer={} receipt={} fragment_ends={}",
+                "queue_identity={} producer={} receipt={} reservation_ends={}",
                 queue.identity,
                 producer.value(),
                 receipt.value(),
@@ -245,9 +243,6 @@ fn finish(queue: &Queue, gpu: &Gpu<'_>, batch: &mut Ready) -> Result<(), BootFau
     batch.programs.clear();
     batch.gpu_gates = 0;
     batch.prefix = PredicatePrefix::default();
-    gpu.device.release_issue_owners(
-        std::mem::take(&mut batch.owned_programs),
-        std::mem::take(&mut batch.owners),
-    );
+    batch.retire_owners(gpu);
     Ok(())
 }

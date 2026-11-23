@@ -81,7 +81,7 @@ impl Resources {
             platform::frame_trace::event(
                 "nvn_issue_cut",
                 format_args!(
-                    "cause=guarded-image-import batch={} programs=0 fragment_ends=0 retained_lists=0 gpu_gates=0",
+                    "cause=guarded-image-import batch={} programs=0 reservation_ends=0 retained_prefixes=0 gpu_gates=0",
                     receipt.value(),
                 ),
             );
