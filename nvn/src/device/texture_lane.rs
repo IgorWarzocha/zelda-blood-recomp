@@ -27,7 +27,13 @@ struct Producer {
     cmd: vk::CommandBuffer,
     image: Surface,
     raw: Span,
-    scratch: Arc<Buffer>,
+    scratch: Option<Arc<Buffer>>,
+}
+
+impl Producer {
+    fn bytes(&self) -> u64 {
+        self.raw.len + self.scratch.as_ref().map_or(0, |buffer| buffer.size)
+    }
 }
 
 pub(super) struct Acquire {
@@ -81,14 +87,16 @@ impl Lane {
         let done = self.timeline.completed()?;
         while self.pending.front().is_some_and(|job| job.value <= done) {
             let job = self.pending.pop_front().unwrap();
-            self.live_bytes -= job.raw.len + job.scratch.size;
-            let idle = self
-                .idle_scratch
-                .iter()
-                .map(|buffer| buffer.size)
-                .sum::<u64>();
-            if idle + job.scratch.size <= IDLE_SCRATCH {
-                self.idle_scratch.push(job.scratch);
+            self.live_bytes -= job.bytes();
+            if let Some(scratch) = job.scratch {
+                let idle = self
+                    .idle_scratch
+                    .iter()
+                    .map(|buffer| buffer.size)
+                    .sum::<u64>();
+                if idle + scratch.size <= IDLE_SCRATCH {
+                    self.idle_scratch.push(scratch);
+                }
             }
             self.commands.recycle(job.cmd);
             platform::frame_trace::event(
@@ -127,7 +135,11 @@ impl Lane {
         tiling: &tiling::Cache,
     ) -> Result<Option<Surface>, Error> {
         let padded = bytes.len().next_multiple_of(4);
-        let need = plan.scratch.next_power_of_two().max(64 << 10);
+        let need = if plan.scratch != 0 {
+            plan.scratch.next_power_of_two().max(64 << 10)
+        } else {
+            0
+        };
         if self.pending.len() == SLOTS || self.live_bytes + need + padded as u64 > LIVE_BYTES {
             self.retire_producers()?;
             if self.pending.len() == SLOTS || self.live_bytes + need + padded as u64 > LIVE_BYTES {
@@ -142,7 +154,6 @@ impl Lane {
             .filter(|v| *v < u64::MAX)
             .ok_or(Error::Invalid("texture producer timeline exhausted"))?;
         let image = Image::allocate(ctx, info)?;
-        let kernel = tiling.kernel(ctx)?;
         let raw = self.captures.fill(
             ctx,
             padded,
@@ -155,13 +166,19 @@ impl Lane {
                 Ok(unsafe { out.assume_init_ref() })
             },
         )?;
-        let scratch = match self.idle_scratch.iter().position(|b| b.size == need) {
-            Some(index) => self.idle_scratch.swap_remove(index),
-            None => Buffer::new(ctx, need, false)?,
+        let (scratch, kernel) = if need != 0 {
+            let scratch = match self.idle_scratch.iter().position(|b| b.size == need) {
+                Some(index) => self.idle_scratch.swap_remove(index),
+                None => Buffer::new(ctx, need, false)?,
+            };
+            (Some(scratch), Some(tiling.kernel(ctx)?))
+        } else {
+            (None, None)
         };
+        let detile = scratch.as_deref().zip(kernel.as_deref());
         let cmd = self
             .commands
-            .record(|cmd| plan.record(cmd, &image, &raw, &scratch, &kernel, self.family))?;
+            .record(|cmd| plan.record(cmd, &image, &raw, detile, self.family))?;
         let commands = [vk::CommandBufferSubmitInfo::default().command_buffer(cmd)];
         let signals = [vk::SemaphoreSubmitInfo::default()
             .semaphore(self.timeline.semaphore)
@@ -186,7 +203,7 @@ impl Lane {
             return self.timeline.track(Err(error.into()));
         }
         self.submitted = value;
-        self.live_bytes += raw.len + scratch.size;
+        self.live_bytes += raw.len + need;
         image.0.seed.store(
             if self.separate() { value } else { u64::MAX },
             Ordering::Release,

@@ -17,6 +17,7 @@ struct Part {
     region: TextureRegion,
     push: [u32; 16],
     scratch: u64,
+    linear: Option<(u64, u32)>,
 }
 
 impl Plan {
@@ -104,11 +105,30 @@ impl Plan {
                 {
                     return Ok(Err("packed-bounds"));
                 }
-                let at = scratch.next_multiple_of(block * 4);
-                scratch = (at + size).next_multiple_of(4);
-                if scratch > SCRATCH {
-                    return Ok(Err("scratch-size"));
-                }
+                // Linear rows have no swizzle. When the Vulkan pitch is
+                // representable in whole texel blocks, borrow the captured
+                // bytes directly and never allocate or reread pixel scratch.
+                let linear = (stride != 0
+                    && g.base.is_multiple_of(4)
+                    && g.base.is_multiple_of(block)
+                    && u64::from(stride).is_multiple_of(block))
+                .then(|| {
+                    (stride / block as u32)
+                        .checked_mul(bw)
+                        .filter(|w| stride <= i32::MAX as u32 && *w != 0)
+                        .map(|width| (g.base, if stride == g.row_bytes { 0 } else { width }))
+                })
+                .flatten();
+                let at = if linear.is_none() {
+                    let at = scratch.next_multiple_of(block * 4);
+                    scratch = (at + size).next_multiple_of(4);
+                    if scratch > SCRATCH {
+                        return Ok(Err("scratch-size"));
+                    }
+                    at
+                } else {
+                    0
+                };
                 parts.push(Part {
                     region: TextureRegion {
                         level,
@@ -118,6 +138,7 @@ impl Plan {
                         extent,
                     },
                     scratch: at,
+                    linear,
                     push: [
                         g.base as u32,
                         g.row_bytes,
@@ -150,45 +171,57 @@ impl Plan {
         cmd: vk::CommandBuffer,
         image: &Surface,
         raw: &Span,
-        scratch: &Buffer,
-        kernel: &TilingKernel,
+        detile: Option<(&Buffer, &TilingKernel)>,
         producer: u32,
     ) -> Result<(), Error> {
         let mut regions = Vec::with_capacity(self.parts.len());
+        let mut linear = Vec::new();
         for part in &self.parts {
             let mut copy = part.region.prepare(image)?.copy;
-            copy.buffer_offset = part.scratch;
-            regions.push(copy);
+            if let Some((offset, pitch)) = part.linear {
+                copy.buffer_offset = raw.offset + offset;
+                copy.buffer_row_length = pitch;
+                linear.push(copy);
+            } else {
+                copy.buffer_offset = part.scratch;
+                regions.push(copy);
+            }
         }
         let i = &image.0;
         i.barrier(cmd, true, P::COPY, A::TRANSFER_WRITE);
-        kernel.bind_pipeline(cmd);
-        for part in &self.parts {
-            kernel.addresses(
-                cmd,
-                &[
-                    raw.buffer.address + raw.offset,
-                    scratch.address + part.scratch,
-                    0,
-                ],
-                [0; 2],
-            );
-            kernel.dispatch(cmd, part.push, part.push[11]);
+        let d = &i.ctx.vk;
+        if let Some((scratch, kernel)) = detile {
+            kernel.bind_pipeline(cmd);
+            for part in self.parts.iter().filter(|part| part.linear.is_none()) {
+                kernel.addresses(
+                    cmd,
+                    &[
+                        raw.buffer.address + raw.offset,
+                        scratch.address + part.scratch,
+                        0,
+                    ],
+                    [0; 2],
+                );
+                kernel.dispatch(cmd, part.push, part.push[11]);
+            }
+            let ready = [buffer(scratch.handle, 0, self.scratch)
+                .src_stage_mask(P::COMPUTE_SHADER)
+                .src_access_mask(A::SHADER_STORAGE_WRITE)
+                .dst_stage_mask(P::COPY)
+                .dst_access_mask(A::TRANSFER_READ)];
+            unsafe {
+                d.cmd_pipeline_barrier2(
+                    cmd,
+                    &vk::DependencyInfo::default().buffer_memory_barriers(&ready),
+                );
+                d.cmd_copy_buffer_to_image(cmd, scratch.handle, i.handle, L::GENERAL, &regions);
+            }
         }
-        let ready = [buffer(scratch.handle, 0, self.scratch)
-            .src_stage_mask(P::COMPUTE_SHADER)
-            .src_access_mask(A::SHADER_STORAGE_WRITE)
-            .dst_stage_mask(P::COPY)
-            .dst_access_mask(A::TRANSFER_READ)];
-        let graphics = i.ctx.family;
         unsafe {
-            let d = &i.ctx.vk;
-            d.cmd_pipeline_barrier2(
-                cmd,
-                &vk::DependencyInfo::default().buffer_memory_barriers(&ready),
-            );
-            d.cmd_copy_buffer_to_image(cmd, scratch.handle, i.handle, L::GENERAL, &regions);
-            let release = if producer != graphics {
+            if !linear.is_empty() {
+                d.cmd_copy_buffer_to_image(cmd, raw.buffer.handle, i.handle, L::GENERAL, &linear);
+            }
+            let release = if producer != i.ctx.family {
                 handoff(image, producer)
                     .src_stage_mask(P::COPY)
                     .src_access_mask(A::TRANSFER_WRITE)
