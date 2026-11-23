@@ -1,5 +1,7 @@
 //! Construct native material inputs once, retaining original binding arrays.
 use super::*;
+use ash::vk;
+
 impl DescriptorMaterial {
     /// The caller proved that this invocation writes all texels in this
     /// storage view without reading its old contents. Leave unrelated reads,
