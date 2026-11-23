@@ -311,7 +311,7 @@ impl AliasPrefix {
         {
             return Err(fault("ordered alias prefix changed programme sequence"));
         }
-        let mut linked = nvn::OrderedBatch::new(programs);
+        let mut linked = nvn::OrderedBatch::new(device, programs).map_err(fault)?;
         let mut count = 0;
         let mut bytes = 0;
         for (index, step) in self.steps.iter().enumerate() {

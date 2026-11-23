@@ -93,8 +93,9 @@ impl Stats {
 }
 
 impl<'a> OrderedBatch<'a> {
-    pub fn new(original: &'a [Program]) -> Self {
-        Self {
+    pub fn new(device: &mut Device, original: &'a [Program]) -> Result<Self, Error> {
+        device.retire_for_linking()?;
+        Ok(Self {
             original,
             selected: Vec::new(),
             next: 0,
@@ -105,7 +106,7 @@ impl<'a> OrderedBatch<'a> {
             cut: None,
             failed: false,
             stats: Stats::sources(original),
-        }
+        })
     }
 
     pub fn link(

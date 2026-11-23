@@ -255,6 +255,15 @@ impl Device {
             verdict: self.faults.last.clone(),
         })
     }
+    /// Ordered linking needs completed physical slots before selecting a new
+    /// executable. Poll once for the whole issue cut, never once per draw.
+    pub(crate) fn retire_for_linking(&mut self) -> Result<(), Error> {
+        if !self.pending.is_empty() {
+            self.retire()?;
+        }
+        Ok(())
+    }
+
     pub fn retire(&mut self) -> Result<u64, Error> {
         let completed = self.timeline.completed()?;
         self.release(completed)?;
