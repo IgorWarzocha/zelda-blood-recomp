@@ -65,7 +65,9 @@ pub(super) struct Prepared {
 enum Operands {
     Ordered {
         replacement: Option<Arc<Rows>>,
-        binding: usize,
+        // Predicate admission moves the native bindings into LaunchMaterials
+        // before applying the selected alias effects.
+        surfaces: Option<Arc<[u64]>>,
     },
     Existing(Option<Vec<u64>>),
 }
@@ -158,8 +160,8 @@ impl AliasPoint {
             let (rows, surfaces) = match choice {
                 Operands::Ordered {
                     replacement,
-                    binding,
-                } => (replacement, prepared.bindings[*binding].selected_surfaces()),
+                    surfaces,
+                } => (replacement, surfaces.as_deref()),
                 Operands::Existing(surfaces) => (&group.rows, surfaces.as_deref()),
             };
             let Some(rows) = rows else { continue };

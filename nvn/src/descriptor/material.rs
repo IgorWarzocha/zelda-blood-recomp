@@ -60,8 +60,8 @@ impl MaterialBinding {
 
     /// Exact operation-local selection, not all rows retained for native linking.
     /// Surface identity does not qualify current guest mapping or byte authority.
-    pub fn selected_surfaces(&self) -> Option<&[u64]> {
-        self.selected_surfaces.as_deref()
+    pub fn selected_surfaces(&self) -> Option<Arc<[u64]>> {
+        self.selected_surfaces.clone()
     }
 
     pub fn reused(&self) -> bool {

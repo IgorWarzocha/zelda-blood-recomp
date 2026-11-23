@@ -76,10 +76,11 @@ impl AliasPoint {
                 stats.reused_materials += usize::from(binding.reused());
                 stats.resolved_materials += 1;
                 stats.full_materials += usize::from(selected.is_none());
-                stats.selected += binding.selected_surfaces().map_or(0, <[u64]>::len);
+                let surfaces = binding.selected_surfaces();
+                stats.selected += surfaces.as_deref().map_or(0, <[u64]>::len);
                 groups.push(Operands::Ordered {
                     replacement,
-                    binding: bindings.len(),
+                    surfaces,
                 });
                 bindings.push(binding);
                 continue;
