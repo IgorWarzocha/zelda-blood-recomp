@@ -92,7 +92,13 @@ bool same_visible_layer(
     ivec2 xy, ivec2 size, vec2 prev, float old_w, vec4 current_clip
 ) {
     vec2 center=texelFetch(current_surface,xy,0).rg, old_center;
-    if (!sample_layer(size,prev,log2(old_w),old_center)) return false;
+    float expected_z=log2(old_w);
+    // The AMD consumer reads an unmasked history neighborhood. Do not
+    // extend history when only off-center depth taps support this layer.
+    ivec2 nearest=ivec2(floor(prev+0.5));
+    float nearest_z=texelFetch(previous_surface,nearest,0).g;
+    if (!(abs(nearest_z-expected_z)<layer_depth_tolerance)
+        || !sample_layer(size,prev,expected_z,old_center)) return false;
 
     // The measured previous depth picks a point on the projected ray from
     // the previous eye. Transform that point back to the current screen
