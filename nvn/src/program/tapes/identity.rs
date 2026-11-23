@@ -10,20 +10,28 @@ pub(super) struct Identity {
     graphics: Vec<GeneratedIdentity>,
     counters: Vec<Option<Samples>>,
     copies: Vec<(usize, Vec<Weak<Buffer>>)>,
+    pub charges: Vec<(usize, u64)>,
 }
 
 impl Identity {
     pub fn live(&self) -> bool {
-        self.graphics.iter().all(GeneratedIdentity::live)
-            && self
-                .copies
-                .iter()
-                .flat_map(|(_, owners)| owners)
-                .all(|owner| owner.strong_count() != 0)
+        self.expired() == 0
+    }
+
+    pub fn expired(&self) -> u8 {
+        self.graphics
+            .iter()
+            .fold(0, |mask, identity| mask | identity.expired())
+            | (u8::from(
+                self.copies
+                    .iter()
+                    .flat_map(|(_, owners)| owners)
+                    .any(|owner| owner.strong_count() == 0),
+            ) << 4)
     }
 
     pub fn capture(input: &Input<'_>) -> Result<Self, Error> {
-        let graphics = (0..input.draws.len())
+        let graphics: Vec<GeneratedIdentity> = (0..input.draws.len())
             .map(|i| {
                 input
                     .launch(i)
@@ -31,6 +39,12 @@ impl Identity {
                     .ok_or(Error::Invalid("retained tape graphics qualification"))
             })
             .collect::<Result<_, _>>()?;
+        let mut charges = Vec::new();
+        for identity in &graphics {
+            identity.charges(&mut charges);
+        }
+        charges.sort_unstable_by_key(|(owner, _)| *owner);
+        charges.dedup_by_key(|(owner, _)| *owner);
         let mut counters = Vec::new();
         let mut copies = Vec::new();
         for (at, entry) in input.entries.iter().enumerate() {
@@ -47,6 +61,7 @@ impl Identity {
             graphics,
             counters,
             copies,
+            charges,
         })
     }
 

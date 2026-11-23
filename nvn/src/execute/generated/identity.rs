@@ -1,9 +1,9 @@
-//! Weak object incarnations and scalar command state qualify a retained primary
-//! template without keeping a Context or mutable draw resources in its cache key.
+//! Native view/pass products and scalar state qualify a retained primary.
+//! Current Surface ownership and descriptor authority stay with each launch.
 use super::*;
 use crate::{
     TextureView, draw::VertexDeclaration, output::AttachmentStores, rate::RateIdentity,
-    texture::View,
+    texture::RetainedView,
 };
 use native_vk::graphics::GraphicsHeapIdentity;
 use std::sync::Weak;
@@ -12,9 +12,9 @@ pub(crate) struct GeneratedIdentity {
     pipeline: Weak<crate::pipeline::Installed>,
     shape: Shape,
     heap: Option<GraphicsHeapIdentity>,
-    colors: Box<[Option<Weak<View>>]>,
-    depth: Option<Weak<View>>,
-    stencil: Option<Weak<View>>,
+    colors: Box<[Option<RetainedView>]>,
+    depth: Option<RetainedView>,
+    stencil: Option<RetainedView>,
     rate: Option<RateIdentity>,
     area: vk::Rect2D,
     viewport: [u32; 6],
@@ -30,17 +30,32 @@ impl Launch {
 }
 
 impl GeneratedIdentity {
-    pub(crate) fn live(&self) -> bool {
-        self.pipeline.strong_count() != 0
-            && self.heap.as_ref().is_none_or(GraphicsHeapIdentity::live)
-            && self
-                .colors
+    pub(crate) fn expired(&self) -> u8 {
+        u8::from(self.pipeline.strong_count() == 0)
+            | (u8::from(self.heap.as_ref().is_some_and(|heap| !heap.live())) << 1)
+            | (u8::from(
+                self.colors
+                    .iter()
+                    .flatten()
+                    .chain(self.depth.iter())
+                    .chain(self.stencil.iter())
+                    .any(|view| !view.live()),
+            ) << 2)
+            | (u8::from(self.rate.as_ref().is_some_and(|rate| !rate.live())) << 3)
+    }
+
+    pub(crate) fn charges(&self, out: &mut Vec<(usize, u64)>) {
+        out.extend(
+            self.colors
                 .iter()
                 .flatten()
                 .chain(self.depth.iter())
                 .chain(self.stencil.iter())
-                .all(|view| view.strong_count() != 0)
-            && self.rate.as_ref().is_none_or(RateIdentity::live)
+                .map(|view| (view.identity(), view.retained_bytes())),
+        );
+        if let Some(rate) = &self.rate {
+            rate.charges(out);
+        }
     }
 
     fn capture(launch: &Launch) -> Option<Self> {
@@ -55,9 +70,9 @@ impl GeneratedIdentity {
             pipeline: Arc::downgrade(&launch.pipeline.0),
             shape,
             heap: launch.generated_heap()?.resident_identity(),
-            colors: draw.colors.iter().map(weak_view).collect(),
-            depth: weak_view(&draw.depth),
-            stencil: weak_view(&draw.stencil),
+            colors: draw.colors.iter().map(retained_view).collect(),
+            depth: retained_view(&draw.depth),
+            stencil: retained_view(&draw.stencil),
             rate: draw.rate.as_ref().map(crate::RateBinding::identity),
             area: draw.area,
             viewport: viewport(&draw.viewport),
@@ -107,13 +122,13 @@ impl GeneratedIdentity {
     }
 }
 
-fn weak_view(view: &Option<TextureView>) -> Option<Weak<View>> {
-    view.as_ref().map(|view| Arc::downgrade(&view.0))
+fn retained_view(view: &Option<TextureView>) -> Option<RetainedView> {
+    view.as_ref().map(TextureView::retained)
 }
 
-fn same_view(old: &Option<Weak<View>>, live: &Option<TextureView>) -> bool {
+fn same_view(old: &Option<RetainedView>, live: &Option<TextureView>) -> bool {
     match (old, live) {
-        (Some(old), Some(live)) => old.as_ptr() == Arc::as_ptr(&live.0),
+        (Some(old), Some(live)) => old.matches(live),
         (None, None) => true,
         _ => false,
     }

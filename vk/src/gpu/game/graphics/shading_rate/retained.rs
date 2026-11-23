@@ -80,6 +80,11 @@ impl RateKernel {
     }
 }
 impl RatePass {
+    /// Exact private image allocation plus a bounded native descriptor/view reserve.
+    pub fn retained_bytes(&self) -> u64 {
+        self.output.as_ref().unwrap().bytes + 4096
+    }
+
     pub fn attachment(&self) -> vk::RenderingFragmentShadingRateAttachmentInfoKHR<'static> {
         let out = self.output.as_ref().unwrap();
         vk::RenderingFragmentShadingRateAttachmentInfoKHR::default()

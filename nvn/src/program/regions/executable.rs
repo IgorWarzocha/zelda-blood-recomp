@@ -64,6 +64,7 @@ struct Template {
     command: Command,
     identity: Identity,
     query: Option<RetainedQuery>,
+    bytes: u64,
 }
 
 impl Template {
@@ -117,9 +118,10 @@ pub(super) fn record(ctx: &Context, region: &mut Region<'_>) -> Result<Body, Err
     {
         let query = template.bind_query(first)?;
         let command = template.command.buffer;
+        let bytes = template.bytes;
         Arc::get_mut(&mut region.run)
             .unwrap()
-            .set_native(previous.unwrap(), 16384);
+            .set_native(previous.unwrap(), bytes);
         return Ok(Body {
             command,
             query,
@@ -169,13 +171,15 @@ pub(super) fn record(ctx: &Context, region: &mut Region<'_>) -> Result<Body, Err
         ctx.vk.end_command_buffer(cmd)?;
     }
     let retained = query.as_ref().map(Query::retain);
+    let bytes = 16384 + identity.retained_bytes();
     Arc::get_mut(&mut region.run).unwrap().set_native(
         Box::new(Template {
             command,
             identity,
             query: retained,
+            bytes,
         }),
-        16384,
+        bytes,
     );
     Ok(Body {
         command: cmd,

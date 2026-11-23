@@ -8,6 +8,7 @@ pub(in super::super) struct Attachment {
     memory: vk::DeviceMemory,
     pub pool: vk::DescriptorPool,
     pub texel: vk::Extent2D,
+    pub bytes: u64,
 }
 impl Attachment {
     pub(super) fn create(
@@ -44,10 +45,12 @@ impl Attachment {
                 )
             }
             .map_err(|_| Error::Memory)?;
+            let requirements = unsafe { device.get_image_memory_requirements(out.image) };
+            out.bytes = requirements.size;
             out.memory = super::super::super::super::memory::allocate(
                 device,
                 memory,
-                unsafe { device.get_image_memory_requirements(out.image) },
+                requirements,
                 vk::MemoryPropertyFlags::DEVICE_LOCAL,
             )?;
             unsafe { device.bind_image_memory(out.image, out.memory, 0) }

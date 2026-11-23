@@ -25,7 +25,7 @@ use std::{
 };
 
 const IDLE_BYTES: u64 = 256 * 1024 * 1024;
-pub(super) const WORK: usize = 34;
+pub(super) const WORK: usize = 40;
 
 struct Template {
     // The primary dies before any resource whose physical address it embeds.
@@ -49,6 +49,8 @@ struct Idle {
     recency: BTreeSet<(u64, u64, u64)>,
     clock: u64,
     bytes: u64,
+    shared: HashMap<usize, (usize, u64)>,
+    fixed_bytes: u64,
     active: HashMap<u64, Vec<Weak<identity::Identity>>>,
     live: u64,
     returned: u64,
@@ -57,6 +59,7 @@ struct Idle {
     largest: u64,
     expired: u64,
     physical_returns: u64,
+    expired_classes: [u64; 5],
 }
 
 /// This owner belongs to Device, not Context. Private physical query and pipeline
@@ -119,10 +122,12 @@ impl Cache {
                     .map(|index| rows.swap_remove(index))
             });
             for template in discarded.iter().chain(selected.iter()) {
-                idle.bytes -= template.bytes;
+                idle.remove_charge(template);
                 idle.recency.remove(&template.recency());
             }
-            idle.expired += discarded.len() as u64;
+            for template in &discarded {
+                idle.note_expired(template.identity.expired());
+            }
             if selected.is_none() {
                 let reason = idle
                     .active
@@ -147,6 +152,8 @@ impl Cache {
             }
             work[32] = std::mem::take(&mut idle.expired);
             work[33] = std::mem::take(&mut idle.physical_returns);
+            work[34..39].copy_from_slice(&std::mem::take(&mut idle.expired_classes));
+            work[39] = idle.fixed_bytes;
             (selected, last_use)
         };
         // Expired fixed operands cannot be revived; release native owners unlocked.
@@ -171,7 +178,7 @@ impl Cache {
                     .or_default()
                     .push(Arc::downgrade(&template.identity));
                 idle.live += 1;
-                idle.largest = idle.largest.max(template.bytes);
+                idle.largest = idle.largest.max(template.total_bytes());
                 template
             }
         };
@@ -234,16 +241,17 @@ impl Drop for Lease {
         let mut discarded = Vec::new();
         if let Ok(mut idle) = self.cache.0.lock() {
             idle.physical_returns += u64::from(self.physically_retired);
-            if !template.identity.live() {
-                idle.expired += 1;
+            let expired = template.identity.expired();
+            if expired != 0 {
+                idle.note_expired(expired);
                 return;
             }
-            if template.bytes > IDLE_BYTES {
+            if template.total_bytes() > IDLE_BYTES {
                 idle.unretained += 1;
                 return;
             }
             idle.returned += 1;
-            idle.bytes += template.bytes;
+            idle.add_charge(&template);
             idle.recency.insert(template.recency());
             idle.rows.entry(template.hash).or_default().push(template);
             while idle.bytes > IDLE_BYTES {
@@ -257,7 +265,7 @@ impl Drop for Lease {
                 if rows.is_empty() {
                     idle.rows.remove(&hash);
                 }
-                idle.bytes -= old.bytes;
+                idle.remove_charge(&old);
                 idle.evicted += 1;
                 discarded.push(old);
             }
@@ -267,7 +275,51 @@ impl Drop for Lease {
     }
 }
 
+impl Idle {
+    fn add_charge(&mut self, template: &Template) {
+        self.bytes += template.bytes;
+        for &(owner, bytes) in &template.identity.charges {
+            let charge = self.shared.entry(owner).or_insert((0, bytes));
+            if charge.0 == 0 {
+                self.bytes += bytes;
+                self.fixed_bytes += bytes;
+            }
+            charge.0 += 1;
+        }
+    }
+
+    fn remove_charge(&mut self, template: &Template) {
+        self.bytes -= template.bytes;
+        for &(owner, _) in &template.identity.charges {
+            let charge = self.shared.get_mut(&owner).unwrap();
+            charge.0 -= 1;
+            if charge.0 == 0 {
+                self.bytes -= charge.1;
+                self.fixed_bytes -= charge.1;
+                self.shared.remove(&owner);
+            }
+        }
+    }
+
+    fn note_expired(&mut self, classes: u8) {
+        self.expired += 1;
+        for (bit, count) in self.expired_classes.iter_mut().enumerate() {
+            *count += u64::from(classes & (1 << bit) != 0);
+        }
+    }
+}
+
 impl Template {
+    fn total_bytes(&self) -> u64 {
+        self.bytes
+            + self
+                .identity
+                .charges
+                .iter()
+                .map(|(_, bytes)| *bytes)
+                .sum::<u64>()
+    }
+
     fn recency(&self) -> (u64, u64, u64) {
         (self.last_use, self.hash, self.command.buffer.as_raw())
     }

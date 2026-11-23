@@ -9,6 +9,14 @@ pub(super) struct Identity {
 }
 
 impl Identity {
+    pub fn retained_bytes(&self) -> u64 {
+        let mut charges = Vec::new();
+        self.fixed.charges(&mut charges);
+        charges.sort_unstable_by_key(|(owner, _)| *owner);
+        charges.dedup_by_key(|(owner, _)| *owner);
+        charges.iter().map(|(_, bytes)| *bytes).sum()
+    }
+
     pub fn capture(region: &Region<'_>) -> Option<Self> {
         Some(Self {
             fixed: region.launches[0].generated_identity()?,
