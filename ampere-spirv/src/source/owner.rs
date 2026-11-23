@@ -37,6 +37,12 @@ impl DecodedSource {
         Arc::clone(&self.prepared.analysis)
     }
 
+    /// Charge the decoded product at the owner that pins it. Original input
+    /// storage is charged separately by the source owner.
+    pub fn retained_bytes(&self) -> usize {
+        self._entry.retained_bytes()
+    }
+
     /// Prove this exact image use is an ordinary normalised D2 sample at LOD 0.
     /// The byte offset belongs to decoded guest instructions, excluding any
     /// graphics header. Descriptor, sampler and handle-value facts stay with

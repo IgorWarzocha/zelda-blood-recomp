@@ -13,6 +13,8 @@ use std::{
 };
 
 mod offline_target;
+mod source_proofs;
+pub(super) use source_proofs::ComputeProducts;
 
 pub(super) const RETAINED_GRAPHICS: usize = 256;
 
@@ -86,7 +88,7 @@ impl Compilation {
                 from_startup: true,
             });
             if artifact.stage == n::Stage::Compute {
-                self.startup_compute.push(artifact);
+                self.startup_compute.artifacts.push(artifact);
             } else {
                 self.startup_graphics.push_back(artifact);
                 if self.startup_graphics.len() > RETAINED_GRAPHICS {
@@ -112,6 +114,7 @@ impl State {
         let files = compute_requests::inventory(root).map_err(fault)?;
         let mut jobs = Vec::new();
         let mut known = HashSet::new();
+        let mut sources = HashMap::<[u8; 32], Arc<n::Source>>::new();
         let (mut errors, mut unsupported, mut missing, mut duplicates) = (0, 0, 0, 0);
         progress(device, "Known compute shaders", 0, 0)?;
         for path in &files {
@@ -139,7 +142,7 @@ impl State {
             let origin = root
                 .join("native-direct")
                 .join(format!("{}.origin", hex(request.identity)));
-            if !origin.try_exists().map_err(fault)? {
+            if !sources.contains_key(&request.identity) && !origin.try_exists().map_err(fault)? {
                 missing += 1;
                 eprintln!(
                     "native.startup compute missing original source={}",
@@ -147,8 +150,15 @@ impl State {
                 );
                 continue;
             }
-            let read = || -> Result<_, BootFault> {
-                let source = n::Source::load_native(root, &request.identity).map_err(fault)?;
+            let mut read = || -> Result<_, BootFault> {
+                let source = match sources.entry(request.identity) {
+                    std::collections::hash_map::Entry::Occupied(known) => known.get().clone(),
+                    std::collections::hash_map::Entry::Vacant(missing) => {
+                        let source = n::Source::load_shared_native(root, &request.identity)
+                            .map_err(fault)?;
+                        missing.insert(source).clone()
+                    }
+                };
                 if source.info().map_err(fault)?.stage != n::Stage::Compute {
                     return Err(fault("non-compute source in retained compute request"));
                 }
@@ -175,6 +185,8 @@ impl State {
         let claimed = Mutex::new(HashSet::new());
         let (mut cached, mut built, mut pipelines, mut shared) = (0, 0, 0, 0);
         let mut waiting = Vec::new();
+        let mut source_proofs = source_proofs::Preparation::default();
+        let source_claims = source_proofs::Claims::default();
         let mut done = 0;
         progress(device, "Known compute shaders", 0, total)?;
         drive_startup(
@@ -198,14 +210,18 @@ impl State {
                     .insert((artifact.fingerprint, layout.clone()));
                 let outcome = new
                     .then(|| install_compute(&driver, &artifact, &layout, workers, cancel, false));
-                Ok((hit, artifact, layout, outcome))
+                let proof = (!cancel.load(std::sync::atomic::Ordering::Acquire))
+                    .then(|| source_claims.prepare(source))
+                    .flatten();
+                Ok((hit, artifact, layout, outcome, proof))
             },
             |result| {
                 if let Some((nth, result)) = result {
                     done += 1;
                     let (source, spec, key, _) = &jobs[nth];
                     match result {
-                        Ok((hit, artifact, layout, outcome)) => {
+                        Ok((hit, artifact, layout, outcome, proof)) => {
+                            source_proofs.admit(&mut self.compilation.startup_compute, proof);
                             self.compilation.install_startup(
                                 source.identity(),
                                 spec.clone(),
@@ -312,6 +328,7 @@ impl State {
             started.elapsed().as_millis(),
             n::compiler_identity()
         );
+        source_proofs.report(&self.compilation.startup_compute);
         Ok(())
     }
 }

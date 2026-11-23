@@ -11,6 +11,14 @@ const LOWERING_MODULE: &str = "src/native/lowering.rs";
 // publication arm. The old optimized arm and source analysis are unchanged.
 // Preserve their namespaces for these bytes only, not for future source edits.
 fn native_source_digest(path: &std::path::Path, digest: [u8; 32]) -> [u8; 32] {
+    if path == std::path::Path::new("../ampere-spirv/src/source/owner.rs") {
+        // The added method only exposes existing accounting to startup.
+        return equivalent_digest(
+            digest,
+            "3897e8127c185cae14ea4246b43cf0375273ab4940301f3810bda1ae8b9b8965",
+            "fe0b63773b53ec1c7e2be9dfdc0ba0daf26d692fa969ad9889f46b1c9df9a2fa",
+        );
+    }
     if path == std::path::Path::new(NATIVE_MODULE) {
         return equivalent_digest(
             digest,

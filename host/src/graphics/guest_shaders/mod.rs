@@ -52,7 +52,7 @@ pub(crate) struct State {
 struct Compilation {
     compiler: n::Compiler,
     products: HashMap<[u8; 32], Vec<Product>>,
-    startup_compute: Vec<Arc<n::Artifact>>,
+    startup_compute: startup::ComputeProducts,
     startup_graphics: std::collections::VecDeque<Arc<n::Artifact>>,
     flights: Arc<artifact_flights::Flights>,
     workers: Option<artifact_flights::Workers>,
@@ -167,6 +167,7 @@ impl Compilation {
         specialization: &n::Specialization,
     ) -> Result<Option<(Arc<n::Artifact>, Arc<StageLink>, Option<n::ArtifactUse>)>, BootFault> {
         let identity = source.identity();
+        self.startup_compute.observe(source, identity);
         let products = self.products.entry(identity).or_default();
         products.retain(|product| product.artifact.strong_count() != 0);
         for product in products

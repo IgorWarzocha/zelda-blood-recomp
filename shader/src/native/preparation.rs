@@ -16,6 +16,7 @@ pub use image_family::{
     image_preparation_projection,
 };
 pub use source_analysis::{PacketSourceObserver, PacketSourceSample, SourceAnalysisFailure};
+pub use source_owners::StartupAnalysis;
 pub use vertex::{
     AssetVertexCandidate, AssetVertexInput, AssetVertexSource, VertexCandidateError, VertexDevice,
     asset_vertex_candidate,

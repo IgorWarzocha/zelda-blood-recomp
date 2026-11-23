@@ -83,7 +83,7 @@ pub fn identity() -> String {
         } else {
             let digest =
                 crate::sha256::sha256(&fs::read(&path).expect("read direct compiler input"));
-            vertex_election_digest(&path, digest)
+            vertex_election_digest(&path, crate::native_source_digest(&path, digest))
         };
         bytes.extend_from_slice(&digest);
     }
