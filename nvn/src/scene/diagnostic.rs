@@ -52,7 +52,7 @@ pub struct CapturedTemporal {
 }
 
 impl FsrCapture {
-    pub fn new(device: &Device, frame: &SceneFrame) -> Result<Self, Error> {
+    pub fn new(device: &Device, frame: &SceneFrame, origin_camera: bool) -> Result<Self, Error> {
         if !frame.0.owner.capture_color {
             return Err(Error::Invalid(
                 "scene capture was not enabled at allocation",
@@ -68,7 +68,11 @@ impl FsrCapture {
             })
         };
         let [width, height] = frame.input_extent();
-        let temporal = staging(native_vk::scene::TEMPORAL_CAPTURE_BYTES)?;
+        let temporal = staging(if origin_camera {
+            native_vk::scene::ORIGIN_CAMERA_CAPTURE_BYTES
+        } else {
+            native_vk::scene::TEMPORAL_CAPTURE_BYTES
+        })?;
         let motion = staging(u64::from(width) * u64::from(height) * 4)?;
         let timing = Timing::new(device.context())
             .inspect_err(|err| {
@@ -125,6 +129,16 @@ impl FsrReads {
 }
 
 impl CapturedFsr {
+    pub fn with_origin_camera<T>(&self, consume: impl FnOnce(&[u8]) -> T) -> Result<T, Error> {
+        let mapped = DiagnosticReadback::map(&self.resolve.temporal.buffer)?;
+        let camera = mapped
+            .bytes()
+            .get(native_vk::scene::TEMPORAL_CAPTURE_BYTES as usize..)
+            .filter(|bytes| bytes.len() == native_vk::scene::CAMERA_BYTES as usize)
+            .ok_or(Error::Invalid("origin camera not captured"))?;
+        Ok(consume(camera))
+    }
+
     pub fn temporal(&self) -> Result<CapturedTemporal, Error> {
         let mapped = DiagnosticReadback::map(&self.resolve.temporal.buffer)?;
         let bytes = mapped.bytes();

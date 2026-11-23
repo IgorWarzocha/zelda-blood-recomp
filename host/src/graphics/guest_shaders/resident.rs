@@ -58,6 +58,7 @@ pub(crate) struct PhysicalPacket {
     pub(super) scene: Option<Box<scene::Original>>,
     pub(super) scene_origin_reader: bool,
     pub(crate) fade_operand: Option<Box<nvn::scene::FadeOperand>>,
+    pub(crate) world_c3: (u64, u32),
 }
 
 impl StagePacket {

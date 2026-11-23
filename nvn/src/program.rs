@@ -22,6 +22,7 @@ mod stream;
 pub(crate) mod tapes;
 mod timestamps;
 pub(crate) mod window_trace;
+pub(crate) mod world_trace;
 use crate::surface::Surface;
 use crate::{
     Error,

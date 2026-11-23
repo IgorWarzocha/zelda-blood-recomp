@@ -302,6 +302,7 @@ impl Publication {
             scene,
             scene_origin_reader: facts.origin_reader,
             fade_operand: fade_operand.map(Box::new),
+            world_c3: (constants[3].address, constants[3].bytes),
         });
         if !mutable
             && self.root.retained()

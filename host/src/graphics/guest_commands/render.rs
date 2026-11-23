@@ -242,16 +242,20 @@ impl Cache {
         drop(retained_pipeline);
         let (viewport, scissor) = raster::viewport_and_scissor(graphics, extent, modes.upper_left)?;
         let vertices = inputs.vertices.resolve(graphics, device)?;
-        let diagnostics = (device.scene_window_trace_enabled()
-            && attachments
-                .colors
-                .iter()
-                .flatten()
-                .any(|view| device.scene_window_trace_candidate(view.surface())))
+        let diagnostics = (super::super::native_scene::world_input_enabled()
+            || device.scene_window_trace_enabled()
+                && attachments
+                    .colors
+                    .iter()
+                    .flatten()
+                    .any(|view| device.scene_window_trace_candidate(view.surface())))
         .then(|| {
             let sources = sources.map(|source| source.map_or([0; 32], |s| s.identity()));
             Arc::new(nvn::scene::DrawDiagnostics {
                 sources,
+                world_c3: std::array::from_fn(|i| {
+                    assembly.stages[i].as_ref().map_or((0, 0), |s| s.world_c3)
+                }),
                 fragment_c7: assembly.stages[1]
                     .as_ref()
                     .and_then(|s| s.fade_operand.as_deref().cloned()),

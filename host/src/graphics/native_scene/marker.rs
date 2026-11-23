@@ -60,7 +60,7 @@ impl Marker {
         resources: &Resources,
     ) -> Result<Materialize, BootFault> {
         let (program, publishes_canvas) = match self {
-            Self::Origin(origin) => match scene.begin_origin(origin.clone())? {
+            Self::Origin(origin) => match scene.begin_origin(device, origin)? {
                 Capture::Unrelated => return Ok(Materialize::Unrelated),
                 Capture::SlotBusy(receipt) => return Ok(Materialize::SlotBusy(receipt)),
                 Capture::Ready(frame) => (

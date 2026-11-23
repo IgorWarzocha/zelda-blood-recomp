@@ -184,6 +184,9 @@ impl Device {
             self.probe.retain(receipt.value, sample);
         }
         self.new_images.clear();
+        if let Some(trace) = &mut self.world_trace {
+            trace.accepted(receipt.value, &samples.programs);
+        }
         self.pending.extend(
             self.samples
                 .accept(samples)

@@ -31,6 +31,8 @@ pub struct FadeOperand {
 
 pub struct DrawDiagnostics {
     pub sources: [[u8; 32]; 2],
+    /// Actual native C3 address and length for each participating stage.
+    pub world_c3: [(u64, u32); 4],
     pub fragment_c7: Option<FadeOperand>,
     pub vertex_palette: Option<FadeOperand>,
     pub vertex_fetch: Option<FadeFetch>,

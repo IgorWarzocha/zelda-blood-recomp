@@ -266,6 +266,7 @@ impl SceneOp {
                             command,
                             frame.slot,
                             stage.buffer.handle,
+                            stage.len == native_vk::scene::ORIGIN_CAMERA_CAPTURE_BYTES,
                         );
                         crate::readback::host_visibility(&frame.owner.context, command, stage);
                         history.gpu.copy_motion_diagnostic(

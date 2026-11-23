@@ -24,6 +24,7 @@ pub(in crate::graphics) struct Join {
     pub canvas_writer: Option<u64>,
     pub(super) quality: Option<std::path::PathBuf>,
     pub(super) grid: bool,
+    pub(super) world: Option<String>,
 }
 
 impl Capture {
@@ -46,6 +47,7 @@ impl Capture {
                 canvas_writer: None,
                 quality,
                 grid,
+                world: None,
             },
             samples: ScenePixelSamples::with_grid(grid),
         })

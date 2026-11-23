@@ -24,6 +24,7 @@ pub(crate) use composite::Effects;
 pub(crate) use marker::{Marker, Materialize};
 pub(super) use pixels::Join as PixelJoin;
 pub(crate) use postprocess::Compute;
+pub(in crate::graphics) use quality::world_input_enabled;
 
 pub(crate) struct State {
     native: Scene,
@@ -32,6 +33,7 @@ pub(crate) struct State {
     branch: Option<Branch>,
     pixel_capture: bool,
     quality_capture: Option<std::path::PathBuf>,
+    world: quality::World,
     pixels: Option<pixels::Capture>,
     lineages: [postprocess::Lineage; FRAME_SLOTS],
     composites: [composite::Cache; FRAME_SLOTS],
@@ -102,6 +104,7 @@ impl State {
     ) -> Result<Self, BootFault> {
         let quality_capture =
             quality::configure(input, [settings.output_width, settings.output_height]);
+        let world = quality::World::new(quality_capture.as_deref());
         Ok(Self {
             native: Scene::new(device, settings, input, quality_capture.is_some())
                 .map_err(fault)?,
@@ -110,6 +113,7 @@ impl State {
             branch: None,
             pixel_capture: std::env::var_os("ZELDA_NVN_SCENE_PIXELS").is_some_and(|v| v == "1"),
             quality_capture,
+            world,
             pixels: None,
             lineages: std::array::from_fn(|_| Default::default()),
             composites: std::array::from_fn(|_| Default::default()),
@@ -118,13 +122,26 @@ impl State {
 
     /// Called at the exact original reader's ordered position, before its
     /// draw. Repeated origin-reader use cannot capture another frame mid-epoch.
-    fn begin_origin(&mut self, facts: SceneOrigin) -> Result<Capture, BootFault> {
+    fn begin_origin(
+        &mut self,
+        device: &mut Device,
+        facts: &SceneOrigin,
+    ) -> Result<Capture, BootFault> {
         if self.branch.is_some() {
             return Ok(Capture::Unrelated);
         }
-        match self.native.begin(facts, self.epoch).map_err(fault)? {
+        match self
+            .native
+            .begin(facts.clone(), self.epoch)
+            .map_err(fault)?
+        {
             SceneAdmission::Retire(receipt) => Ok(Capture::SlotBusy(receipt)),
             SceneAdmission::Frame(frame) => {
+                device.mark_scene_world_origin(
+                    self.epoch,
+                    facts.hdr_surface(),
+                    facts.depth_surface(),
+                );
                 self.lineages[frame.slot()].reset();
                 self.branch = Some(Branch {
                     frame: frame.clone(),
@@ -190,11 +207,16 @@ impl State {
 
     fn sample_hdr(
         &mut self,
-        device: &Device,
+        device: &mut Device,
         composite: &Composite,
     ) -> (Option<ImageSamples>, Option<FsrCapture>) {
         let hdr = composite.frame.original_hdr();
-        let quality = quality::take_armed(&mut self.quality_capture);
+        let world = device.finish_scene_world_trace(self.epoch, hdr);
+        let quality = if world.is_some() {
+            self.world.directory(self.epoch)
+        } else {
+            quality::take_armed(&mut self.quality_capture)
+        };
         let Some(mut pixels) = pixels::Capture::begin(
             self.pixel_capture,
             self.epoch,
@@ -204,8 +226,9 @@ impl State {
         ) else {
             return (None, None);
         };
+        pixels.join.world = world;
         let capture = if pixels.join.quality.is_some() && pixels.join.hdr_writer.is_some() {
-            match FsrCapture::new(device, &composite.frame) {
+            match FsrCapture::new(device, &composite.frame, pixels.join.world.is_some()) {
                 Ok(capture) => {
                     pixels.samples.fsr(&capture);
                     eprintln!("FSR capture selected scene epoch={}", self.epoch);
@@ -379,8 +402,9 @@ impl State {
 
     /// Advance after the guest's retained present handoff, not a HUD redraw.
     /// The host presentation owner reports eventual WSI acceptance separately.
-    pub(crate) fn after_present(&mut self) {
+    pub(crate) fn after_present(&mut self, device: &mut Device) {
         self.epoch += 1;
         self.branch = None;
+        self.world.next_epoch(device, self.epoch);
     }
 }

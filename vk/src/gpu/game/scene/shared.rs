@@ -14,6 +14,7 @@ pub use fsr::{Facts as FsrFacts, features, missing};
 
 pub const CAMERA_BYTES: u64 = 21 * 16;
 pub const TEMPORAL_CAPTURE_BYTES: u64 = 24;
+pub const ORIGIN_CAMERA_CAPTURE_BYTES: u64 = TEMPORAL_CAPTURE_BYTES + CAMERA_BYTES;
 pub const SLOTS: usize = 8;
 
 pub struct SceneDevice<'a> {
@@ -217,14 +218,16 @@ impl SceneGpu {
     ///
     /// # Safety
     /// This slot's ordered camera capture must precede this command. The
-    /// private destination must allow TRANSFER_DST and hold 24 bytes from
-    /// offset zero. Caller owns destination lifetime and host release.
+    /// private destination must allow TRANSFER_DST and hold the returned byte
+    /// layout (24 temporal bytes, optionally followed by the raw camera).
+    /// Caller owns destination lifetime and host release.
     pub unsafe fn copy_temporal_diagnostic(
         &self,
         device: &ash::Device,
         command: vk::CommandBuffer,
         slot: usize,
         destination: vk::Buffer,
+        raw_camera: bool,
     ) {
         let regions = [
             vk::BufferCopy::default()
@@ -234,9 +237,13 @@ impl SceneGpu {
                 .src_offset(self.camera.constants + 36 * 4)
                 .dst_offset(16)
                 .size(8),
+            vk::BufferCopy::default()
+                .dst_offset(TEMPORAL_CAPTURE_BYTES)
+                .size(CAMERA_BYTES),
         ];
         // camera.record already releases its GPU writes to all commands.
-        unsafe { device.cmd_copy_buffer(command, self.camera.buffer(slot), destination, &regions) };
+        let regions = &regions[..if raw_camera { 3 } else { 2 }];
+        unsafe { device.cmd_copy_buffer(command, self.camera.buffer(slot), destination, regions) };
     }
 
     /// # Safety

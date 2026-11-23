@@ -9,6 +9,73 @@ use std::{
 
 const ENV: &str = "ZELDA_NVN_FSR_CAPTURE_DIR";
 
+pub(in crate::graphics) fn world_input_enabled() -> bool {
+    static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ENABLED.get_or_init(|| {
+        std::env::var_os(ENV).is_some()
+            && std::env::var_os("ZELDA_NVN_FSR_WORLD_INPUTS").is_some_and(|v| v == "1")
+    })
+}
+
+#[derive(Default)]
+pub(super) struct World {
+    waiting: Option<PathBuf>,
+    active: Option<(PathBuf, u64, u64)>,
+}
+
+impl World {
+    pub(super) fn new(path: Option<&Path>) -> Self {
+        if world_input_enabled()
+            && let Some(path) = path
+        {
+            eprintln!(
+                "FSR world capture waiting: touch {}",
+                path.join("arm-world").display()
+            );
+            Self {
+                waiting: Some(path.to_owned()),
+                ..Self::default()
+            }
+        } else {
+            Self::default()
+        }
+    }
+
+    pub(super) fn next_epoch(&mut self, device: &mut nvn::Device, epoch: u64) {
+        if let Some(path) = &self.waiting {
+            match path.join("arm-world").try_exists() {
+                Ok(true) => {
+                    self.active = self.waiting.take().and_then(|path| {
+                        let end = epoch.checked_add(1)?;
+                        eprintln!("FSR world capture armed: guest epochs {epoch} and {end}");
+                        Some((path, epoch, end))
+                    });
+                }
+                Ok(false) => {}
+                Err(error) => {
+                    self.waiting = None;
+                    eprintln!("FSR world capture trigger unavailable: {error}");
+                }
+            }
+        }
+        if let Some((_, first, last)) = &self.active {
+            if (*first..=*last).contains(&epoch) {
+                device.begin_scene_world_trace(epoch);
+            } else {
+                self.active = None;
+                device.end_scene_world_trace();
+            }
+        }
+    }
+
+    pub(super) fn directory(&self, epoch: u64) -> Option<PathBuf> {
+        let (root, first, last) = self.active.as_ref()?;
+        (*first..=*last)
+            .contains(&epoch)
+            .then(|| root.join(format!("epoch-{epoch}")))
+    }
+}
+
 pub(super) fn configure(input: [u32; 2], output: [u32; 2]) -> Option<PathBuf> {
     let path = PathBuf::from(std::env::var_os(ENV)?);
     if input != [1280, 720] || output != [1920, 1080] {
@@ -68,11 +135,27 @@ pub(super) fn publish(
         "epoch={} scene={} hdr_id={:#x} hdr_writer={hdr_writer} canvas_id={:?} canvas_writer={:?} window_id={source:#x} window_writer={writer:?} wsi={wsi} displayed_guest_frame={frame:?}\n",
         join.epoch, join.scene, join.hdr_id, join.canvas_id, join.canvas_writer,
     );
+    let world = join.world.clone();
     if let Err(error) = std::thread::Builder::new()
         .name("fsr-capture".into())
         .spawn(move || {
             let result = (|| {
                 use std::fmt::Write as _;
+                if let Some(world) = world {
+                    #[cfg(unix)]
+                    {
+                        use std::os::unix::fs::DirBuilderExt;
+                        fs::DirBuilder::new().mode(0o700).create(&path)?;
+                    }
+                    #[cfg(not(unix))]
+                    fs::create_dir(&path)?;
+                    create(&path.join("world-lineage.txt"))?.write_all(world.as_bytes())?;
+                    captured
+                        .with_origin_camera(|bytes| {
+                            create(&path.join("origin-camera.raw"))?.write_all(bytes)
+                        })
+                        .map_err(|e| io::Error::other(e.to_string()))??;
+                }
                 match captured.temporal() {
                     Ok(temporal) => writeln!(receipt, "temporal={temporal:?}").unwrap(),
                     Err(error) => writeln!(receipt, "temporal unavailable: {error}").unwrap(),

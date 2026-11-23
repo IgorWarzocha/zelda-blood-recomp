@@ -218,7 +218,7 @@ fn present(guest: &mut GuestDevice, queue: u64, window: u64, index: u64) -> Resu
     slot.consumer = Some(copy);
     slot.acquired = false;
     if let Some(scene) = &mut guest.scene {
-        scene.after_present();
+        scene.after_present(&mut guest.device);
     }
     Ok(())
 }
