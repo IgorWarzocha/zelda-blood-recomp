@@ -166,6 +166,15 @@ impl Image {
         }
     }
 
+    pub(crate) fn first_use_barrier(&self) -> vk::ImageMemoryBarrier2<'static> {
+        self.layout_barrier(
+            true,
+            vk::PipelineStageFlags2::ALL_COMMANDS,
+            vk::AccessFlags2::MEMORY_READ | vk::AccessFlags2::MEMORY_WRITE,
+            self.full_range(),
+        )
+    }
+
     fn full_range(&self) -> vk::ImageSubresourceRange {
         vk::ImageSubresourceRange::default()
             .aspect_mask(aspects(self.format))
