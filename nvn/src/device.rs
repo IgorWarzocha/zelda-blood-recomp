@@ -10,6 +10,7 @@ use std::{
 };
 
 mod aux_commands;
+mod host_timestamps;
 mod raw_observer_probe;
 mod submit;
 mod texture_lane;
@@ -29,6 +30,7 @@ pub struct Device {
     pub(crate) events: Option<Arc<crate::event::Engine>>,
     probe: crate::program::probe::Probe,
     raw_observer_probe: raw_observer_probe::Probe,
+    host_timestamps: host_timestamps::Demand,
     pub(crate) window_trace: window_trace::Trace,
     pub(crate) world_trace: Option<Box<crate::program::world_trace::Trace>>,
     submitted: u64,
@@ -68,6 +70,7 @@ impl Device {
             events: None,
             probe: Default::default(),
             raw_observer_probe: Default::default(),
+            host_timestamps: Default::default(),
             window_trace: Default::default(),
             world_trace: None,
             readbacks: Default::default(),
@@ -89,6 +92,11 @@ impl Device {
     /// selected causal trace. Returns its allocation identity for trace joins.
     pub fn watch_raw_host_observer(&mut self, slice: &crate::PhysicalSlice) -> usize {
         self.raw_observer_probe.watch(slice)
+    }
+
+    /// An actual SDK timestamp read selected this original mapped storage.
+    pub fn observe_timestamp_storage(&mut self, slice: &crate::PhysicalSlice) {
+        self.host_timestamps.observed(slice);
     }
     pub fn name(&self) -> &str {
         &self.ctx.name
@@ -180,6 +188,7 @@ impl Device {
             timeline: self.timeline.clone(),
             value: self.submitted,
             verdict: self.faults.last.clone(),
+            released_timestamps: None,
         })
     }
 
@@ -219,6 +228,7 @@ impl Device {
             timeline: self.timeline.clone(),
             value: last.value,
             verdict: Some(last.clone()),
+            released_timestamps: None,
         })
     }
     pub(crate) fn context(&self) -> &Arc<Context> {
@@ -339,6 +349,7 @@ impl Device {
             timeline: self.timeline.clone(),
             value,
             verdict: self.faults.last.clone(),
+            released_timestamps: None,
         })
     }
     /// Ordered linking needs completed physical slots before selecting a new

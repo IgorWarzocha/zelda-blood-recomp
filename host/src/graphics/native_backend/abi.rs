@@ -28,7 +28,7 @@ pub(super) fn invoke(name: &str, call: &mut Call<'_>) -> Result<bool, BootFault>
             let ticks = if name == "nvnDeviceGetCurrentTimestampInNanoseconds" {
                 crate::ticks::now()
             } else {
-                let data = call.observe_array::<16>(arg)?;
+                let data = call.observe_timestamp(arg)?;
                 u64::from_le_bytes(data[8..].try_into().unwrap())
             };
             Some(

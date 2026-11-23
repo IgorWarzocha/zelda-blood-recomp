@@ -122,11 +122,35 @@ impl Device {
                 Ok(())
             })?)
         };
+        let timestamp_spans = self.host_timestamps.destinations(lists);
+        let released_timestamps = if timestamp_spans.is_empty() {
+            None
+        } else {
+            Some(
+                timestamp_spans
+                    .iter()
+                    .map(|span| span.buffer.address + span.offset)
+                    .collect::<Arc<[_]>>(),
+            )
+        };
+        let host_visibility = if timestamp_spans.is_empty() {
+            None
+        } else {
+            Some(self.compile(move |recorder| {
+                recorder
+                    .ops
+                    .push(crate::commands::Op::HostRaw(timestamp_spans));
+                Ok(())
+            })?)
+        };
         let mut cuts = self.window_trace.prepare_cuts(self, lists);
         let ordered = cuts.interleave(lists);
-        let samples = self
-            .samples
-            .prepare(self, init.iter().chain(ordered.iter()))?;
+        let samples = self.samples.prepare(
+            self,
+            init.iter()
+                .chain(ordered.iter())
+                .chain(host_visibility.iter()),
+        )?;
         let mut buffers = Vec::with_capacity(samples.programs.len());
         let mut seed_groups = Vec::new();
         for (index, program) in samples.programs.iter().enumerate() {
@@ -170,7 +194,7 @@ impl Device {
             self.seed_acquires(seed_groups.into_iter().map(|(index, offset, images)| {
                 (offset + if probe.is_some() { index } else { 0 }, images)
             }))?;
-        let receipt = match self.enqueue_seed_consumer(
+        let mut receipt = match self.enqueue_seed_consumer(
             buffers,
             seed_acquire,
             wait,
@@ -191,6 +215,7 @@ impl Device {
                 return Err(error);
             }
         };
+        receipt.released_timestamps = released_timestamps;
         if let Some(producer) = producer {
             platform::frame_trace::event(
                 "nvn_wait_with_body",

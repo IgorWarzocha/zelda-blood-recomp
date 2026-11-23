@@ -80,10 +80,21 @@ pub struct Submission {
     pub(crate) timeline: Arc<Timeline>,
     pub(crate) value: u64,
     pub(crate) verdict: Option<Arc<Snapshot>>,
+    pub(crate) released_timestamps: Option<Arc<[u64]>>,
 }
 impl Submission {
     pub fn value(&self) -> u64 {
         self.value
+    }
+
+    /// Exact mapped report releases recorded in this physical batch. The
+    /// alias owner must still establish current raw authority before use.
+    pub fn released_timestamps(&self) -> impl Iterator<Item = std::ops::Range<u64>> + '_ {
+        self.released_timestamps
+            .as_deref()
+            .unwrap_or_default()
+            .iter()
+            .map(|&start| start..start + 16)
     }
     pub fn completed(&self) -> Result<bool, Error> {
         if !self.timeline.known_complete(self.value)? && self.timeline.completed()? < self.value {

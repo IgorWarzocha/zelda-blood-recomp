@@ -303,6 +303,7 @@ pub(super) fn interleaved<'a>(
 #[derive(Default)]
 pub(super) struct Publication {
     pub raw_writers: crate::hazards::Ranges,
+    pub timestamps: Vec<usize>,
     pub local: Vec<Surface>,
     pub materials: Vec<Arc<[Surface]>>,
     pub import_materials: Vec<Arc<[Surface]>>,
@@ -327,6 +328,9 @@ pub(super) fn collect(
     let empty_qualifiers = Arc::default();
     for (index, op) in ops.iter().enumerate() {
         has_scene |= matches!(op, Op::Scene(_));
+        if matches!(op, Op::Timestamp(_)) {
+            publication.timestamps.push(index);
+        }
         let images = if let Op::Launch(launch) = op {
             let product = launch.local_accesses();
             (!product.accesses().is_empty()).then(|| product.clone())

@@ -72,6 +72,23 @@ impl Program {
             .map(|mapping| crate::MapWitness(Arc::clone(mapping)))
     }
 
+    pub(crate) fn timestamp_destinations(&self) -> impl Iterator<Item = &crate::allocation::Span> {
+        self.0.streams().flat_map(|stream| {
+            let source = stream.source;
+            source
+                .metadata()
+                .publication
+                .timestamps
+                .iter()
+                .map(move |&at| {
+                    let Op::Timestamp(report) = &source.ops[at] else {
+                        unreachable!("sealed timestamp destination")
+                    };
+                    &report.dst
+                })
+        })
+    }
+
     pub fn writes_raw(&self, start: u64, end: u64) -> bool {
         self.0
             .source

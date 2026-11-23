@@ -26,6 +26,20 @@ impl Call<'_> {
         &mut self,
         address: u64,
     ) -> Result<[u8; N], BootFault> {
+        self.observe_operand(address, false)
+    }
+
+    #[track_caller]
+    pub(super) fn observe_timestamp(&mut self, address: u64) -> Result<[u8; 16], BootFault> {
+        self.observe_operand(address, true)
+    }
+
+    #[track_caller]
+    fn observe_operand<const N: usize>(
+        &mut self,
+        address: u64,
+        timestamp: bool,
+    ) -> Result<[u8; N], BootFault> {
         let at = GuestAddr::new(address);
         if let Some(bytes) = with_memory(|s| ordinary(s, at))? {
             platform::frame_trace::event("nvn_operand", format_args!("bytes={N} source=ordinary"));
@@ -55,7 +69,12 @@ impl Call<'_> {
                             // This is an actual CPU read, not a GPU preview. The
                             // exact release is waited outside both owners, then
                             // the original logical operand is requalified.
-                            Err(resources.prepare_host_read(device, std::slice::from_ref(&span))?)
+                            let receipt =
+                                resources.prepare_host_read(device, std::slice::from_ref(&span))?;
+                            if timestamp {
+                                device.observe_timestamp_storage(&span);
+                            }
+                            Err(receipt)
                         }
                         Sample::Device(_) | Sample::Unavailable => Ok(resources
                             .begin_cpu_range(device, &space, address, N as u64)?

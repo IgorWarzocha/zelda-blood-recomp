@@ -155,6 +155,27 @@ impl Aliases {
             );
         }
         self.accept(batch.pending, Some(receipt));
+        let mut released = 0;
+        for range in receipt.released_timestamps() {
+            if self
+                .current
+                .overlaps(range.clone())
+                .next()
+                .is_some_and(|(part, plane)| {
+                    part == range && matches!(plane, OwnerPlane::Raw | OwnerPlane::Mirrored(_))
+                })
+            {
+                self.host_visible
+                    .set(range, HostVisible::new(receipt.clone()));
+                released += 1;
+            }
+        }
+        if released != 0 {
+            platform::frame_trace::event(
+                "nvn_timestamp_host_release",
+                format_args!("batch={} ranges={released}", receipt.value()),
+            );
+        }
         if batch.bridges != 0 && self.reported < 4 {
             self.reported += 1;
             eprintln!(
