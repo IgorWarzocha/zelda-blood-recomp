@@ -86,43 +86,56 @@ impl Resources {
         if direct {
             // No authority or address-space owner crosses the GPU release.
             drop(state);
-            let missing = direct_sources
-                .iter()
-                .flatten()
-                .filter_map(|(_, span)| {
-                    self.aliases
-                        .host_release(span.address()..span.address() + span.size())
-                        .is_none()
-                        .then(|| span.clone())
-                })
-                .collect::<Vec<_>>();
+            let mut missing = Vec::new();
+            for (_, span) in direct_sources.iter().flatten() {
+                self.aliases.raw_release_gaps(span, &mut missing)?;
+            }
             if !missing.is_empty() {
                 self.prepare_host_read(device, &missing)?;
             }
             for (pool, range) in observed {
                 self.coherence.fault_releases.remember(&pool, range);
             }
-            for (page, sources) in pages.iter_mut().zip(direct_sources) {
-                for (at, span) in sources {
-                    let release = self
-                        .aliases
-                        .host_release(span.address()..span.address() + span.size())
-                        .ok_or_else(|| fault("CPU read has no accepted host release"))?;
-                    page.direct.push(DirectPatch { at, span, release });
+            let qualify = |aliases: &residency::Aliases, pages: &mut [PendingPage]| {
+                for (page, sources) in pages.iter_mut().zip(&direct_sources) {
+                    page.direct.clear();
+                    for (at, span) in sources {
+                        if !aliases.collect_direct_patches(span, *at, &mut page.direct)? {
+                            return Ok::<_, BootFault>(false);
+                        }
+                    }
+                }
+                Ok(true)
+            };
+            let retained = qualify(&self.aliases, &mut pages)?;
+            if !retained {
+                // An alias acquisition changed a retained piece. Use the
+                // original full direct release, never partially publish a page.
+                let original = direct_sources
+                    .iter()
+                    .flatten()
+                    .map(|(_, span)| span.clone())
+                    .collect::<Vec<_>>();
+                self.prepare_host_read(device, &original)?;
+                if !qualify(&self.aliases, &mut pages)? {
+                    return Err(fault("CPU read has no accepted host release"));
                 }
             }
             if let Some(address) = fault_page
                 && let Some(page) = pages.iter().find(|page| page.address == address)
                 && !page.direct.is_empty()
-                && page
+                && retained
+                && missing.is_empty()
+            {
+                let writer_ranges = page
                     .direct
                     .iter()
-                    .all(|patch| patch.release.value() == page.submission.0.value())
-            {
+                    .filter(|patch| patch.release.value() == page.submission.0.value())
+                    .count();
                 platform::frame_trace::event(
                     "nvn_fault_release_loan",
                     format_args!(
-                        "page={address} batch={} ranges={}",
+                        "page={address} batch={} ranges={} writer_ranges={writer_ranges}",
                         page.submission.0.value(),
                         page.direct.len()
                     ),
