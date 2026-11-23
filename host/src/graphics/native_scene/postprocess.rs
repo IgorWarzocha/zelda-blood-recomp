@@ -281,15 +281,8 @@ impl Compute {
             .record(recording, |r| {
                 self.prelude.encode(r)?;
                 match &self.dispatch {
-                    Dispatch::Direct(groups) => r.dispatch(pipeline, &fork.shader, *groups),
-                    Dispatch::Indirect(args) => {
-                        let driver = fork
-                            .indirect_driver
-                            .as_ref()
-                            .ok_or(nvn::Error::Invalid("FSR indirect driver patch missing"))?;
-                        r.copy_physical(args, driver, 12)?;
-                        r.dispatch_indirect(pipeline, &fork.shader, args)
-                    }
+                    Dispatch::Direct(groups) => r.dispatch(pipeline, &fork, *groups),
+                    Dispatch::Indirect(args) => r.dispatch_indirect(pipeline, &fork, args),
                 }
             })
             .map_err(fault)

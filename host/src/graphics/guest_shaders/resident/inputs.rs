@@ -103,7 +103,13 @@ impl PacketInputs<'_> {
     /// Logical GPU-produced C0 words still constrain late CPU selection.
     /// Native builtin lowering removes only their physical patch target.
     pub(super) fn physical_driver_patch(&self) -> Option<(u64, u64)> {
-        self.driver_patch
-            .filter(|&patch| patch != (0x644, 4) || self.artifact.interface.first_instance_constant)
+        self.driver_patch.filter(|&patch| match patch {
+            (0x644, 4) => self.artifact.interface.first_instance_constant,
+            (4, 12) => !matches!(
+                self.source.scene_postprocess_stage(),
+                Ok(Some(stage)) if !stage.uses_indirect_driver_header()
+            ),
+            _ => true,
+        })
     }
 }

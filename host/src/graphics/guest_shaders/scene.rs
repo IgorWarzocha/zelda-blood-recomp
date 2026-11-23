@@ -58,12 +58,6 @@ pub(crate) struct SceneImage {
     pub view: TextureView,
 }
 
-pub(crate) struct SceneStage {
-    pub shader: ShaderPacket,
-    /// Only TileResolve: copy the real private indirect x/y/z to this slice.
-    pub indirect_driver: Option<PhysicalSlice>,
-}
-
 impl StagePacket {
     pub fn scene_origin_reader(&self) -> bool {
         self.scene_origin_reader
@@ -84,14 +78,14 @@ impl StagePacket {
         &self,
         device: &Device,
         request: ScenePatch<'_>,
-    ) -> Result<SceneStage, BootFault> {
+    ) -> Result<ShaderPacket, BootFault> {
         let original = self
             .scene
             .as_ref()
             .filter(|scene| scene.stage == request.stage)
             .ok_or_else(|| fault("native scene fork source identity"))?;
         let mut root = original.root.clone();
-        let mut driver = overlay(original, &request)?;
+        let driver = overlay(original, &request)?;
         let mut uses: Vec<_> = self
             .uses
             .iter()
@@ -111,22 +105,14 @@ impl StagePacket {
             &mut root,
             &mut uses,
         )?;
-        let indirect = request.stage == Stage::TileResolve;
-        if indirect != self.indirect_driver.is_some() {
-            return Err(fault("native scene fork dispatch kind changed"));
+        if self.indirect_driver.is_some() {
+            return Err(fault(
+                "native scene fork requires an invariant driver header",
+            ));
         }
-        let mut indirect_driver = None;
-        if let Some(bytes) = driver.take() {
-            let slice = if indirect {
-                device.private_data(&bytes)
-            } else {
-                device.constant(&bytes)
-            }
-            .map_err(fault)?;
+        if let Some(bytes) = driver {
+            let slice = device.constant(&bytes).map_err(fault)?;
             root.constants[0].address = slice.address();
-            if indirect {
-                indirect_driver = Some(slice.slice(4, 12).map_err(fault)?);
-            }
             uses.push(PhysicalUse {
                 range: slice,
                 write: false,
@@ -143,16 +129,13 @@ impl StagePacket {
             write: false,
             read_role: nvn::PhysicalReadRole::Private,
         });
-        Ok(SceneStage {
-            shader: ShaderPacket {
-                diagnostic_sources: self.diagnostic_sources.clone(),
-                null_checks: self.null_checks.clone(),
-                roots,
-                uses: uses.into(),
-                materials,
-                qualifiers: Default::default(),
-            },
-            indirect_driver,
+        Ok(ShaderPacket {
+            diagnostic_sources: self.diagnostic_sources.clone(),
+            null_checks: self.null_checks.clone(),
+            roots,
+            uses: uses.into(),
+            materials,
+            qualifiers: Default::default(),
         })
     }
 }
