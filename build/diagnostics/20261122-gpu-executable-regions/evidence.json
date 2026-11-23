@@ -1,0 +1,137 @@
+{
+  "status": "Native generated draw-body retention is active and the normal forest remains recognisable. No measured FPS improvement; 60 FPS is not achieved.",
+  "validated_runtime_source": "fae3f58cbc3da4292fff1b8d41a11a142addd2ee",
+  "published_source_boundary": "Subsequent edits are evidence, ownership guidance and diagnostic wording only. The measured runtime remains the attested source.",
+  "normal_runs": {
+    "baseline": "normal-baseline.json",
+    "final": "normal-final.json",
+    "first_generated_candidate": "normal-first.json"
+  },
+  "normal_fps": {
+    "baseline": 2.29341750154387,
+    "final": 2.250741842183712,
+    "relative_percent": -1.8607889462528893,
+    "interpretation": "One matched normal run per source, no repeatability estimate. The small difference does not establish either a speedup or a persistent regression."
+  },
+  "normal_scope": "Original genuine completion counter endpoints in input-complete+77..107seconds, before causal capture.",
+  "work_window": {
+    "start_ns": 94368616309127,
+    "end_ns": 94379618178846,
+    "intervals": 22,
+    "seconds": 11.001869719,
+    "scope": "initial_consecutive_displayed_intervals"
+  },
+  "native_retention": {
+    "recorded_bodies": 48,
+    "reused_bodies": 1781,
+    "reuse_percent": 97.37561509021323,
+    "identity_mismatches": 0,
+    "generated_draws": 8030,
+    "candidate_draws": 53838,
+    "draw_coverage_percent": 14.915115717522939,
+    "regions": 1829,
+    "sample_regions": 1829,
+    "predicate_copies": 0,
+    "boundary": "Accepted command occurrences within completed-display endpoints, not per-draw completion or predicate outcomes."
+  },
+  "remaining_work": {
+    "singletons": 44648,
+    "fixed_state_cuts": 4162,
+    "dependency_cuts": 324,
+    "unsupported_arguments": 836,
+    "baseline_physical_programmes_per_display": 629.4090909090909,
+    "final_physical_programmes_per_display": 634.6818181818181,
+    "baseline_record_wall_ms_per_display": 28.798082636363638,
+    "final_record_wall_ms_per_display": 32.78727813636364,
+    "final_sample_reports_per_display": 1839.2727272727273,
+    "command_chain": {
+      "original_programs": 21007,
+      "issued_programs": 21782,
+      "program_commands": 25440,
+      "generated_commands": 1829,
+      "probe_commands": 0,
+      "extra_commands_against_one_per_issued_program": 3658
+    },
+    "interpretation": "Retained draw bodies remove repeated body recording, while fresh resource admission and output segments remain. Total recording wall work and command-buffer count did not fall."
+  },
+  "full_run_generated_helper": {
+    "layouts": 17,
+    "slots_new": 2402,
+    "slots_reused": 23082,
+    "slots_evicted": 0,
+    "idle_bytes": 57904960,
+    "prepared_regions": 25484,
+    "recorded_regions": 2402,
+    "recorded_sequences": 20201,
+    "input_bytes": 16557348,
+    "written_bytes": 16469904,
+    "declined_layouts": 0,
+    "scope": "Whole process lifetime, not the selected forest window.",
+    "boundary": "Recorded sequences count newly recorded bodies, excluding replayed sequences. Idle retention shares a global 64 MiB cap. Changed-byte writes still approach input bytes."
+  },
+  "architecture": [
+    "Explicit device-generated-command and dynamic-stride support on the existing descriptor-heap ABI.",
+    "Compact resident draw records, sequence count and completion-leased argument/preprocess storage.",
+    "Retained generated primary bodies inside ordered mixed command chains.",
+    "Independent physical query ownership with current semantic result leases.",
+    "Stable predicate word populated by an ordered GPU copy when that route is selected.",
+    "Interleaved fixed-state templates preserved within the shared idle budget.",
+    "Original commands remain for named unsupported shapes, state changes and real dependencies."
+  ],
+  "validation": {
+    "normal": {
+      "build_exit": 0,
+      "runner_exit": 0,
+      "source_unchanged": true,
+      "scene": {
+        "observer": "root",
+        "image": "window-201.png",
+        "image_sha256": "5a73eab94135ec918133b20cccf3081d92dcc31ea7d8660b386ef443902044c7",
+        "revision": "fae3f58cbc3da4292fff1b8d41a11a142addd2ee",
+        "scene": "Recognisable settled Kokiri Forest, Link and Saria standing on the path, terrain, buildings, foliage, hearts, minimap and talk prompt visible.",
+        "assessment": "No gross scene corruption apparent in the existing final window image.",
+        "limits": [
+          "Still image only",
+          "No movement acceptance",
+          "No audio acceptance",
+          "No physical scanout acceptance"
+        ]
+      }
+    },
+    "layered_receipt": "validation-chain.json",
+    "initial_layered_receipt": "validation-initial.json",
+    "limits": [
+      "The layered command-chain source was 946f0d32, before the final idle-slot variant-selection fix.",
+      "No new reported validation message IDs against the initial generated-path run. Existing shared vertex-input and other errors remain.",
+      "Layered runs ended with runner -6 after the configured deadline and compositor/Wayland shutdown, so they are not clean-exit validations.",
+      "Final normal selected-window predicate_copies is zero, so it does not exercise that branch.",
+      "No synthetic tests or test scaffolding were added."
+    ]
+  },
+  "hardware_receipts": [
+    "capability-audit.md",
+    "supported-features.json",
+    "supported-dgc-sparse.txt",
+    "supported-queues.txt",
+    "hardware-profiling.md"
+  ],
+  "next_boundary": {
+    "hardware": "Separate bounded RADV RGP trace, after obtaining a compatible analyser, to identify wave occupancy, memory traffic and stalls.",
+    "runtime": "Retain original stage-site physical publications and changed-input ownership across preparation and issue. The fresh packet roots still change nearly every generated record.",
+    "driver_inputs": "driver-input-audit.md documents source-owned BaseInstance lowering candidates and stage restrictions. No compiler ABI change was included.",
+    "concurrency": "Four compute queue slots are exposed and not created by this application. Safe overlap needs explicit producer, scratch/history and cross-family ownership, rather than a queue-count toggle."
+  },
+  "receipts": [
+    "normal-baseline.json",
+    "normal-first.json",
+    "normal-final.json",
+    "generated-initial.json",
+    "generated-first-normal.json",
+    "generated-chain-validation.json",
+    "generated-final.json",
+    "work-first-comparison.json",
+    "work-final.json",
+    "validation-initial.json",
+    "validation-chain.json"
+  ]
+}

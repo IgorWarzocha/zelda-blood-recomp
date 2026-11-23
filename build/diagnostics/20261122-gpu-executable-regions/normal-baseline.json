@@ -1,0 +1,77 @@
+{
+  "label": "Corrected complete batch",
+  "capture": "20261122T220018.658538Z-performance",
+  "source": "fbec3da25951eac29f77e58d15df35f57862807f",
+  "host_sha256": "632029273714c3baccfb19e8f8c46835d25014b46e38c129a09dd9d85eff752e",
+  "completed_displays": 67,
+  "seconds": 29.214044087,
+  "fps": 2.29341750154387,
+  "completion_endpoints": {
+    "first_sequence": 3359,
+    "first_elapsed_ns": 134827191994,
+    "last_sequence": 3426,
+    "last_elapsed_ns": 164041236081
+  },
+  "telemetry": {
+    "samples": 68,
+    "memory_capacity_bytes": {
+      "vram": 17095983104,
+      "visible_vram": 17095983104,
+      "gtt": 16781811712
+    },
+    "samples_with_errors": 0,
+    "performance_levels": [
+      "auto"
+    ],
+    "power_caps_w": [
+      272.0
+    ],
+    "memory_clock_mhz": {
+      "min": 96.0,
+      "median": 456.0,
+      "max": 1258.0
+    },
+    "graphics_clock_mhz": {
+      "min": 41.0,
+      "median": 1879.0,
+      "max": 3247.0
+    },
+    "memory_busy_percent": {
+      "min": 0,
+      "median": 3.0,
+      "max": 6
+    },
+    "gpu_busy_percent": {
+      "min": 14,
+      "median": 49.0,
+      "max": 75
+    },
+    "average_umc_percent": {
+      "min": 0,
+      "median": 0.0,
+      "max": 24
+    },
+    "power_w": {
+      "min": 13.0,
+      "median": 26.5,
+      "max": 116.0
+    },
+    "vram_used_bytes": {
+      "min": 14178267136,
+      "median": 14340446208.0,
+      "max": 14393098240
+    },
+    "gtt_used_bytes": {
+      "min": 926474240,
+      "median": 926474240.0,
+      "max": 926523392
+    },
+    "sample_read_duration_ns": {
+      "min": 1650749,
+      "median": 3824578.5,
+      "max": 9161064
+    }
+  },
+  "scope": "Original genuine guest-present completion counters in each run input-complete +77..107 second window, before causal tracing. Telemetry uses those actual completion endpoints. Memory activity is an activity counter, not measured fraction of peak bandwidth. No scanout, movement or audio claim.",
+  "source_receipt": "../20261122-resident-work-execution/evidence.json"
+}

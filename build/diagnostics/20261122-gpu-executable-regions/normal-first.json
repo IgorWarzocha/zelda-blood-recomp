@@ -1,0 +1,91 @@
+{
+  "capture": "20261122T230812.957622Z-performance",
+  "anchor_input_complete_seconds": 263.1196412380086,
+  "requested_elapsed_ns": [
+    340119641238,
+    370119641238
+  ],
+  "completed_displays": 69,
+  "seconds": 29.307138144,
+  "fps": 2.3543752263004993,
+  "first_sequence": 3408,
+  "first_elapsed_ns": 340422319649,
+  "last_sequence": 3477,
+  "last_elapsed_ns": 369729457793,
+  "scope": "Original genuine completion counter endpoints in input-complete +77..107seconds, before causal capture.",
+  "telemetry": {
+    "samples": 68,
+    "memory_clock_mhz": {
+      "min": 96.0,
+      "median": 96.0,
+      "max": 1258.0
+    },
+    "graphics_clock_mhz": {
+      "min": 0.0,
+      "median": 2087.0,
+      "max": 3256.0
+    },
+    "memory_busy_percent": {
+      "min": 0,
+      "median": 2.0,
+      "max": 3
+    },
+    "gpu_busy_percent": {
+      "min": 10,
+      "median": 50.0,
+      "max": 86
+    },
+    "power_w": {
+      "min": 12.0,
+      "median": 26.0,
+      "max": 78.0
+    },
+    "vram_used_bytes": {
+      "min": 14229028864,
+      "median": 14395842560.0,
+      "max": 14443597824
+    },
+    "gtt_used_bytes": {
+      "min": 940335104,
+      "median": 944529408.0,
+      "max": 944578560
+    },
+    "performance_levels": [
+      "auto"
+    ],
+    "power_caps_w": [
+      272.0
+    ],
+    "samples_with_errors": 0,
+    "boundary": "Device-wide sampled telemetry at actual completion endpoints; activity is not fraction of peak bandwidth."
+  },
+  "scene": {
+    "observer": "root",
+    "image": "window-406.png",
+    "image_sha256": "c76ee6af935ced72e672b75fb17980ba54eb7063364ffe3bce35e78695dff332",
+    "revision": "df1e8201",
+    "scene": "Kokiri Forest, Link beside Saria on the path, buildings and foliage, hearts/minimap/talk prompt visible",
+    "assessment": "Recognisable forest without gross corruption in this existing final window image.",
+    "limits": [
+      "Still image only",
+      "No movement acceptance",
+      "No audio acceptance",
+      "No physical scanout acceptance",
+      "Earlier window285 was a loading screen and was not used as forest evidence"
+    ]
+  },
+  "revision": "df1e8201474a2415eca3d430a04bcbba1564c4d6",
+  "host_sha256": "af37421442171c1272faafd5d316dda1997a2a4acf122fd3015d5b5cdfd5902e",
+  "native_guest_sha256": "7d58669d0b430a7210ab2c3b5870000d3f2fe1d362d0edd4ca56bf3ab18b03f7",
+  "process": {
+    "status": "ended",
+    "runner_exit": 0,
+    "signal": null,
+    "outcome": "ended",
+    "intentional_interrupt": false,
+    "runner_escalated_stop": false,
+    "gameplay_verified": false,
+    "forest_verified": false,
+    "boundary": "Process, counters and nonblank pixels do not verify gameplay"
+  }
+}

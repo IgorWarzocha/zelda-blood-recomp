@@ -51,8 +51,10 @@ def summarize(events, boundaries, display, intervals=None):
             "Batch events inside original completed guest-display endpoints. "
             "Generated regions and draws are accepted physical occurrences, including reuse, "
             "not GPU completions or predicate outcomes. New-region and new-draw counts describe "
-            "first linked use of newly recorded executable work. They are separate from "
-            "argument bytes, slot leases and logical draw admissions. "
+            "first linked use of a Program encoding and can include retained draw bodies. "
+            "Native-recorded and native-reused counts describe draw-body primaries on that "
+            "first linked use, not whole-Program reuse. Argument bytes, slot leases and "
+            "logical draw admissions remain separate. "
             "Missing fields or older instrumentation are unavailable, not zero."
         ),
     )

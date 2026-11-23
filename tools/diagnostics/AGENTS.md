@@ -13,3 +13,10 @@
   unavailable evidence, not zero work. Separate direct generated guest entry
   samples from ABI, SDK and scheduler work; neither cross-thread CPU sums nor
   wall minus user-mode CPU establish a serial latency or measured wait.
+
+- Generated-region new-draw counters describe first linked Program encodings.
+  Native-recorded and native-reused counters describe the draw-body primaries
+  inside them. Keep physical Program owners distinct from the flattened primary
+  command buffers, including fresh admission/output segments. Extra primary
+  commands in one submit are not extra queue submissions. Name the retained
+  region coverage before using a cache hit rate to describe overall work.

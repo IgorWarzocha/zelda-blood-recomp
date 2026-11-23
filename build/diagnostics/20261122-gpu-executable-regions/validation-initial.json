@@ -1,0 +1,74 @@
+{
+  "purpose": "Initial API validation of generated draw regions, before native primary replay and follow-up fixes.",
+  "revision": "aee5fb453ddc8906bb707adf75c8a291b3ed98fb",
+  "private_capture": "20261122T225250.689442Z-performance",
+  "validation_layer": "VK_LAYER_KHRONOS_validation",
+  "layer_load_verified": true,
+  "reported_validation_messages": {
+    "VUID-VkImageCreateInfo-pNext-pNext": 4,
+    "VUID-VkMemoryAllocateInfo-pNext-pNext": 4,
+    "VUID-VkExportMemoryAllocateInfo-handleTypes-09860": 4,
+    "VUID-vkBindImageMemory-memory-02728": 4,
+    "VUID-vkGetImageSubresourceLayout-image-07790": 4,
+    "VUID-RuntimeSpirv-None-12205": 10,
+    "VUID-VkDeviceCreateInfo-sType-unique": 1,
+    "VUID-vkCreateDevice-ppEnabledExtensionNames-01387": 2,
+    "VUID-VkSwapchainPresentModeInfoKHR-swapchainCount-arraylength": 10,
+    "VUID-VkSwapchainPresentModeInfoKHR-swapchainCount-07760": 10,
+    "VUID-RuntimeSpirv-OpEntryPoint-08743": 10,
+    "VUID-RuntimeSpirv-OpVariable-08746": 6,
+    "VUID-VkWriteDescriptorSet-descriptorType-09506": 10,
+    "VUID-vkCmdDraw-None-09600": 10,
+    "VUID-vkCreateInstance-ppEnabledExtensionNames-01388": 2,
+    "VUID-VkImageViewCreateInfo-viewType-02960": 10,
+    "VUID-vkCmdExecuteGeneratedCommandsEXT-Input-07939": 10,
+    "VUID-vkCmdDrawIndexed-Input-07939": 10
+  },
+  "message_count_limit": "The layer suppresses duplicates after its configured limit. Counts are reported messages, not total errors.",
+  "generated_helper": {
+    "layouts": 16,
+    "slots_new": 389,
+    "slots_reused": 5259,
+    "slots_evicted": 0,
+    "idle_bytes": 5621536,
+    "prepared_regions": 5648,
+    "recorded_regions": 5648,
+    "recorded_sequences": 24725,
+    "input_bytes": 3702380,
+    "written_bytes": 3702380,
+    "declined_layouts": 0
+  },
+  "visual_observation": {
+    "observer": "root",
+    "image": "window-261.png",
+    "method": "one800x450downscaledexistinggamewindow",
+    "forest_recognisable": true,
+    "observed": "Link and Saria on forest path, surrounding buildings, foliage and lighting visible. No gross scene corruption apparent.",
+    "limits": [
+      "still image only",
+      "movement not verified",
+      "audio not verified",
+      "physical scanout not verified",
+      "validation-layer run not normal performance"
+    ]
+  },
+  "process_outcome": {
+    "status": "process-error",
+    "runner_exit": -6,
+    "signal": null,
+    "outcome": "process-error",
+    "intentional_interrupt": false,
+    "runner_escalated_stop": false,
+    "gameplay_verified": false,
+    "forest_verified": false,
+    "boundary": "Process, counters and nonblank pixels do not verify gameplay"
+  },
+  "termination_observation": "Guest presents continued through265.9seconds. The configured deadline was first present146.7+120seconds. Logs then show compositor shutdown and host teardown. Runner recorded-6; this is not a clean-exit validation result.",
+  "known_followups": {
+    "device_feature_chain": "Fixed inherited query-chain linkage duplicating feature request structures.",
+    "surface_maintenance": "Enabled available required instance extensions.",
+    "missing_vertex_input": "Also reported by ordinary indexed draws. Shared guest attribute omission semantics remain unresolved, so maintenance9 was not enabled as a suppression.",
+    "other_validation": "Remaining startup, shader-interface and compositor messages are retained as limitations, not declared clean."
+  },
+  "performance_boundary": "Validation layers and causal tracing materially alter timing. No normal FPS comparison is inferred from this run."
+}
