@@ -162,7 +162,10 @@ impl Run {
     /// resource dependencies. Primary only, without SIMULTANEOUS_USE. The same
     /// Run may remain retained across submissions of its one recorded command.
     pub fn record(&self, command: vk::CommandBuffer) {
-        assert_eq!(self.layout.explicit, preprocess.is_some());
+        assert!(
+            !self.layout.explicit,
+            "generated islands preprocess implicitly"
+        );
         assert!(
             !self.recorded.swap(true, Relaxed),
             "generated Run recorded twice"
