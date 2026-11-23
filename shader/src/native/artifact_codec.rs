@@ -301,12 +301,19 @@ record!(Specialization {
     preserved_float16,
     denorm_flush_32,
     runtime_sampled_images,
-    vulkan_memory_model
+    vulkan_memory_model,
+    readonly_constant_banks
 });
 
-/// Graphics request schema 1 never enabled packed F16 outside compute. Decode
-/// that complete old contract explicitly before replacing its device facts.
-pub(super) fn graphics_specialization_v1(input: &mut &[u8]) -> ReadResult<Specialization> {
+/// Schemas 1–5 precede the admitted constant-bank mask. Read only the fields
+/// each schema actually stored; no earlier request proves read-only banks.
+pub(super) fn graphics_specialization_legacy(
+    input: &mut &[u8],
+    schema: u8,
+) -> ReadResult<Specialization> {
+    if !(1..=5).contains(&schema) {
+        return Err("legacy graphics request schema");
+    }
     Ok(Specialization {
         fault_capture: Codec::get(input)?,
         cooperative_matrix: Codec::get(input)?,
@@ -319,9 +326,10 @@ pub(super) fn graphics_specialization_v1(input: &mut &[u8]) -> ReadResult<Specia
         geometry_input: Codec::get(input)?,
         patch_vertices: Codec::get(input)?,
         tess_eval: Codec::get(input)?,
-        preserved_float16: false,
-        denorm_flush_32: false,
-        runtime_sampled_images: false,
-        vulkan_memory_model: false,
+        preserved_float16: schema >= 2 && bool::get(input)?,
+        denorm_flush_32: schema >= 3 && bool::get(input)?,
+        runtime_sampled_images: schema >= 4 && bool::get(input)?,
+        vulkan_memory_model: schema >= 5 && bool::get(input)?,
+        readonly_constant_banks: 0,
     })
 }

@@ -3,7 +3,8 @@ use super::*;
 use crate::native::artifact_codec::Codec;
 use std::{fs, io::Read, path::Path};
 
-const MAGIC: &[u8; 8] = b"TKNGFX05";
+const MAGIC: &[u8; 8] = b"TKNGFX06";
+const SCHEMA5_MAGIC: &[u8; 8] = b"TKNGFX05";
 const SCHEMA4_MAGIC: &[u8; 8] = b"TKNGFX04";
 const SCHEMA3_MAGIC: &[u8; 8] = b"TKNGFX03";
 const SCHEMA2_MAGIC: &[u8; 8] = b"TKNGFX02";
@@ -99,6 +100,7 @@ impl GraphicsRequest {
         if bytes.len() < 44
             || bytes.len() as u64 > MAX_BYTES
             || (&bytes[..8] != MAGIC
+                && &bytes[..8] != SCHEMA5_MAGIC
                 && &bytes[..8] != SCHEMA4_MAGIC
                 && &bytes[..8] != SCHEMA3_MAGIC
                 && &bytes[..8] != SCHEMA2_MAGIC
@@ -115,29 +117,22 @@ impl GraphicsRequest {
             return Err("graphics request ABI mismatch".into());
         }
         let source = <[u8; 32]>::get(&mut input).map_err(str::to_owned)?;
-        let specialization = if &bytes[..8] == LEGACY_MAGIC {
-            crate::native::artifact_codec::graphics_specialization_v1(&mut input)
-                .map_err(str::to_owned)?
-        } else if &bytes[..8] != MAGIC {
-            // Schemas 2–4 omit the Vulkan memory model, 2–3 also omit
-            // runtime arrays, and 2 omits flush32.
-            let mut extended = input.to_vec();
-            if &bytes[..8] == SCHEMA2_MAGIC {
-                extended.push(0);
-            }
-            if &bytes[..8] != SCHEMA4_MAGIC {
-                extended.push(0);
-            }
-            extended.push(0);
-            let mut view = extended.as_slice();
-            let spec = Specialization::get(&mut view).map_err(str::to_owned)?;
-            if !view.is_empty() {
-                return Err("legacy graphics request trailing bytes".into());
-            }
-            input = &[];
-            spec
-        } else {
+        let specialization = if &bytes[..8] == MAGIC {
             Specialization::get(&mut input).map_err(str::to_owned)?
+        } else {
+            let schema = if &bytes[..8] == SCHEMA5_MAGIC {
+                5
+            } else if &bytes[..8] == SCHEMA4_MAGIC {
+                4
+            } else if &bytes[..8] == SCHEMA3_MAGIC {
+                3
+            } else if &bytes[..8] == SCHEMA2_MAGIC {
+                2
+            } else {
+                1 // The authenticated header is TKNGFX01.
+            };
+            crate::native::artifact_codec::graphics_specialization_legacy(&mut input, schema)
+                .map_err(str::to_owned)?
         };
         if !input.is_empty() || specialization.fault_capture {
             return Err("graphics request trailing bytes or diagnostic capture".into());

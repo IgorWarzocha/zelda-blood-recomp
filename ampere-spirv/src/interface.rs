@@ -450,6 +450,10 @@ pub struct Specialization {
     /// Enabled runtime descriptor arrays on the consuming native heap route.
     /// Sampled arrays keep exact live counts; their executable uses map headers.
     pub runtime_sampled_images: bool,
+    /// Host-qualified read-only constant-bank mask for this consumer.
+    /// Bit i selects bank i; zero retains the conservative mutable path.
+    /// This does not remove reached guest bounds or fault checks.
+    pub readonly_constant_banks: u32,
     pub images: Vec<ImageBinding>,
     pub samplers: Vec<SamplerBinding>,
     pub inputs: Vec<Io>,
