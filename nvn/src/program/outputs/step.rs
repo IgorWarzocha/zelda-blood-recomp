@@ -10,7 +10,7 @@ use crate::{
 use ash::vk::{AccessFlags2 as A, PipelineStageFlags2 as P};
 use std::{ops::Range, sync::Arc};
 
-pub(super) struct Step {
+pub(in crate::program) struct Step {
     pub counter: Option<Samples>,
     pub report: Option<(timestamp::Read, Span)>,
     pub reduction: Option<Arc<Reduction>>,

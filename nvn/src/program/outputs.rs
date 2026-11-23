@@ -4,8 +4,8 @@
 //! dependency domains do not observe them. Queue/host observations are physical
 //! cuts, so no unresolved guest output escapes a recording.
 mod batch;
-mod copies;
-mod step;
+pub(super) mod copies;
+pub(super) mod step;
 pub(super) use batch::ReportBatch;
 
 use super::{

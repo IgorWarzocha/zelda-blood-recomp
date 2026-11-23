@@ -3,7 +3,7 @@ use crate::{allocation::Span, context::Context};
 use ash::vk::{self, Handle};
 use vk::{AccessFlags2 as A, PipelineStageFlags2 as P};
 
-pub(super) struct Copy {
+pub(in crate::program) struct Copy {
     pub pool: vk::QueryPool,
     pub slot: u32,
     pub raw: Span,
@@ -16,7 +16,7 @@ struct Run {
     raw: Span,
 }
 
-pub(super) fn record(
+pub(in crate::program) fn record(
     ctx: &Context,
     cmd: vk::CommandBuffer,
     mut copies: Vec<Copy>,
