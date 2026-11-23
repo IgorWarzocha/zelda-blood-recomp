@@ -2,7 +2,7 @@
 //! acquisition, role reconstruction, extra mapping lookup or completion check.
 use super::*;
 use nvn::{InputRead, InputRole};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 const TOTAL: &str = "nvn_input_authority";
 const DETAIL: &str = "nvn_input_authority_range";
@@ -266,7 +266,7 @@ impl Accepted {
         }
     }
 
-    pub(super) fn emit(self, receipt: u64) {
+    pub(super) fn emit(self, receipt: u64, device: &nvn::Device) {
         if self.operations == 0 {
             return;
         }
@@ -280,6 +280,9 @@ impl Accepted {
         );
         for ((role, properties, gpu_gated), counts) in self.counts {
             let [copied, unchanged, canonical, raw, pending] = counts.bytes;
+            if role == InputRole::GraphicsStorage && copied + unchanged + canonical > 0 {
+                observe_dma_buf(device, receipt, gpu_gated);
+            }
             platform::frame_trace::event(
                 TOTAL,
                 format_args!(
@@ -325,5 +328,27 @@ impl Accepted {
                 ),
             );
         }
+    }
+}
+
+fn observe_dma_buf(device: &nvn::Device, receipt: u64, gpu_gated: bool) {
+    let Some(cap) = device.graphics_storage_dma_buf() else {
+        return;
+    };
+    const EVENT: &str = "nvn_dma_buf_storage_candidate";
+    static OBSERVED: [AtomicBool; 2] = [const { AtomicBool::new(false) }; 2];
+    if platform::frame_trace::event_enabled(EVENT)
+        && !OBSERVED[usize::from(gpu_gated)].swap(true, Ordering::Relaxed)
+    {
+        platform::frame_trace::event(
+            EVENT,
+            format_args!(
+                "batch={receipt} role=GraphicsStorage gpu_gated={} importable={} dedicated_only={} handle_type={:#x} fd_memory_types=unchecked backing=not_admitted",
+                u8::from(gpu_gated),
+                cap.importable(),
+                cap.dedicated_only(),
+                cap.handle_type.as_raw(),
+            ),
+        );
     }
 }

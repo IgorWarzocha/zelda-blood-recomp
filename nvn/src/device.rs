@@ -47,6 +47,9 @@ impl Device {
     pub fn caps(&self) -> &crate::GpuCaps {
         self.preparation.caps()
     }
+    pub fn graphics_storage_dma_buf(&self) -> Option<&native_vk::graphics::GraphicsStorageImport> {
+        self.ctx.renderer.graphics_storage_dma_buf()
+    }
     pub fn preparation(&self) -> Preparation {
         self.preparation.clone()
     }

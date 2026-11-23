@@ -12,6 +12,7 @@ pub(super) struct Enabled {
     pub index_type_uint8: bool,
     pub cooperative_matrix: bool,
     pub host_import: bool,
+    pub dma_buf_storage: bool,
     pub calibrated_timestamps: bool,
     pub provoking_last: bool,
     pub mesh: bool,
@@ -44,6 +45,11 @@ impl Enabled {
             (self.index_type_uint8, ash::ext::index_type_uint8::NAME),
             (self.cooperative_matrix, ash::khr::cooperative_matrix::NAME),
             (self.host_import, ash::ext::external_memory_host::NAME),
+            (self.dma_buf_storage, ash::khr::external_memory_fd::NAME),
+            (
+                self.dma_buf_storage,
+                ash::ext::external_memory_dma_buf::NAME,
+            ),
             (
                 self.calibrated_timestamps,
                 ash::ext::calibrated_timestamps::NAME,

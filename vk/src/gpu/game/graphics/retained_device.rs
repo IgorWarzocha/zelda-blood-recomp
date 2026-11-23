@@ -146,6 +146,12 @@ fn graphics_heap(logical: &Logical) -> Option<&Heap> {
 }
 
 impl RetainedDevice {
+    /// Exact physical buffer class on the successfully enabled logical device.
+    /// It does not qualify a particular fd, memory type, backing or lifetime.
+    pub fn graphics_storage_dma_buf(&self) -> Option<&super::GraphicsStorageImport> {
+        self.owner.logical.dma_buf_storage.as_ref()
+    }
+
     pub fn graphics_descriptor_heap(&self) -> bool {
         self.graphics_heap().is_ok()
     }

@@ -274,7 +274,7 @@ impl Resources {
                     receipt.value(),
                 ),
             );
-            trace.emit(receipt.value());
+            trace.emit(receipt.value(), device);
         }
         Ok(receipt)
     }

@@ -1,6 +1,7 @@
 //! Logical device, queue, and command pool.
 
 mod device;
+pub(in crate::gpu) mod dma_buf;
 mod extensions;
 mod float_controls;
 mod formats;
@@ -205,6 +206,7 @@ impl Logical {
                 "vk: native KHR shading-rate attachments unavailable; bound NVN shading-rate images will fail explicitly"
             );
         }
+        let dma_buf_storage = dma_buf::enabled(has);
         let mut extensions = extensions::Enabled {
             dynamic_texture_offsets,
             fault_reporting,
@@ -218,6 +220,7 @@ impl Logical {
             index_type_uint8,
             cooperative_matrix,
             host_import: host_import_alignment.is_some(),
+            dma_buf_storage,
             calibrated_timestamps,
             provoking_last,
             mesh: mesh_enabled,
@@ -398,6 +401,7 @@ impl Logical {
             "vk: host query reset={} (unsupported devices end rendering before GPU query resets)",
             supported12.host_query_reset != 0
         );
+        let bda = timeline.buffer_device_address != 0 && supported.shader_int64 != 0;
         Ok(Self {
             fsr: fsr_enabled.then_some(fsr_requirements.facts),
             limits: adapter.limits,
@@ -454,6 +458,7 @@ impl Logical {
             memory_budget,
             host_import,
             host_import_alignment,
+            dma_buf_storage: dma_buf::qualify(loaded, adapter, dma_buf_storage, bda),
             cooperative_matrix,
             vulkan_memory_model: timeline.vulkan_memory_model != 0
                 && timeline.vulkan_memory_model_device_scope != 0,
