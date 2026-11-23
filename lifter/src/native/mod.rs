@@ -25,6 +25,7 @@ mod strict_summaries;
 mod suspended;
 mod validate;
 mod vector_int_emit;
+mod vector_memory_emit;
 mod vector_shift_emit;
 mod writeback;
 pub use call_graph::CallGraph;

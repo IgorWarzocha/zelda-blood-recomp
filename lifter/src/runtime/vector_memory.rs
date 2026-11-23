@@ -5,7 +5,7 @@ use crate::bits::bits;
 use cpu::Cpu;
 
 #[derive(Clone, Copy)]
-pub(super) enum Kind {
+pub(crate) enum Kind {
     Multiple {
         size: i32,
         elements: i32,
@@ -22,7 +22,7 @@ pub(super) enum Kind {
     },
 }
 
-pub(super) fn decode(w: u32) -> Option<Kind> {
+pub(crate) fn decode(w: u32) -> Option<Kind> {
     if w & 0xbe00_0000 != 0x0c00_0000 || bits(w, 23, 1) == 0 && bits(w, 16, 5) != 0 {
         return None;
     }

@@ -162,6 +162,10 @@ impl Lowering<'_> {
                 Stmt::Fp(plan) => {
                     packed = Some(e.fp_arithmetic(plan, runtime.unwrap().fp_value));
                 }
+                Stmt::VectorMemory { plan, address } => {
+                    let base = e.expr(address, &temps);
+                    e.vector_memory(*plan, base);
+                }
                 Stmt::VectorInt(plan) => {
                     packed = Some(e.integer_vector(plan));
                 }

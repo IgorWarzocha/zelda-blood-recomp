@@ -17,6 +17,7 @@ mod transfers;
 mod vector;
 pub(super) mod vector_copy;
 pub(in crate::native) mod vector_int;
+pub(in crate::native) mod vector_memory;
 
 pub fn lift(pc: u64, w: u32) -> Option<ir::Insn> {
     let stmts = match (w >> 25) & 0xf {

@@ -242,6 +242,11 @@ pub(super) fn packed_inputs<'a>(insns: impl IntoIterator<Item = &'a Insn>) -> BT
                     }
                 }
             }
+            Stmt::VectorMemory { plan, .. } if plan.full_transfer() => {
+                for reg in plan.registers() {
+                    take(reg);
+                }
+            }
             Stmt::VectorTable {
                 first,
                 count,
@@ -309,6 +314,10 @@ pub(super) fn used_by<'a>(insns: impl IntoIterator<Item = &'a Insn>) -> BTreeSet
                         ));
                     }
                 }
+                Stmt::VectorMemory { plan, address } => {
+                    reads(address, &mut used);
+                    used.extend(plan.fields().map(|(reg, hi)| vector_offset(reg, hi)));
+                }
                 Stmt::VectorInt(plan) => {
                     for input in [Some(plan.left), plan.right, plan.acc]
                         .into_iter()
@@ -365,10 +374,20 @@ pub(super) fn written_fields(stmt: &Stmt) -> impl Iterator<Item = usize> {
         Stmt::SetPackedV { reg, .. } => Some(vector_offset(*reg, true)),
         _ => None,
     };
-    primary.into_iter().chain(match stmt {
-        Stmt::SetPackedV { reg, upper: false } => Some(vector_offset(*reg, false)),
-        _ => None,
-    })
+    primary
+        .into_iter()
+        .chain(match stmt {
+            Stmt::SetPackedV { reg, upper: false } => Some(vector_offset(*reg, false)),
+            _ => None,
+        })
+        .chain(
+            match stmt {
+                Stmt::VectorMemory { plan, .. } if plan.load => Some(*plan),
+                _ => None,
+            }
+            .into_iter()
+            .flat_map(|plan| plan.fields().map(|(reg, hi)| vector_offset(reg, hi))),
+        )
 }
 
 pub(super) fn vector_offset(reg: u8, hi: bool) -> usize {

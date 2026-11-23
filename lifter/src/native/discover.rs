@@ -140,6 +140,11 @@ pub(super) fn route_insn(pc: u64, word: u32) -> Result<Insn, String> {
         return Ok(insn);
     }
     let stmt = if let Some(op) = crate::runtime::operation(word) {
+        if op == crate::runtime::Operation::VectorMemory
+            && let Some(insn) = a64::vector_memory::lift(pc, word)
+        {
+            return Ok(insn);
+        }
         if op == crate::runtime::Operation::VectorFpMisc
             && let Some(insn) = a64::fp::lift_misc(pc, word)
         {
