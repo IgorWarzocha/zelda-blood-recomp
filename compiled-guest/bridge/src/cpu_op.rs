@@ -8,11 +8,12 @@ unsafe extern "C" fn cg_guest_cpu_op(cpu: *mut Cpu, operation: u32, word: u32) {
 }
 
 #[unsafe(no_mangle)]
-unsafe extern "C" fn cg_guest_fp_value(fpcr: u64, recipe: u32, slot: *mut u64) {
-    use lifter::runtime::{FP_VALUE_OPERANDS, FP_VALUE_OUTPUT, fp_value};
-    // The caller initializes only the operand words. Do not borrow or read
-    // the output until it is written; neither pointer escapes this call.
-    let input = slot.cast::<[[u64; 2]; FP_VALUE_OPERANDS]>().read();
-    let result = fp_value(fpcr, recipe, input);
-    slot.add(FP_VALUE_OUTPUT).cast::<[u64; 2]>().write(result);
+unsafe extern "C" fn cg_guest_fp_value_v2(
+    fpcr: u64,
+    recipe: u32,
+    slot: *mut lifter::runtime::FpValueSlot,
+) {
+    // The lifter and evaluator own the same slot; the bridge never copies
+    // it or reads the uninitialized inactive operands/output.
+    lifter::runtime::fp_value(fpcr, recipe, slot);
 }

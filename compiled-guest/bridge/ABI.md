@@ -30,11 +30,12 @@ symbols local in the DSO version script and reject unresolved symbols.
   invoke host services or switch stacks. Link the bridge built against the
   same lifter revision as the native objects; the bridge does not enable
   Cranelift.
-- `cg_guest_fp_value(u64 fpcr, u32 recipe, u64 *slot)` is a value-only slow
-  path. The caller-owned slot carries three low/high operand pairs in words
-  0–5. The helper writes low/high result words 6–7 before returning. No CPU
-  state or guest continuation is passed. The recipe carries the predecoded
-  operation, width and active lanes.
+- `cg_guest_fp_value_v2(u64 fpcr, u32 recipe, FpValueSlot *slot)` is a
+  value-only slow path. The compiler initialises only the active operands in
+  the caller-owned slot. The evaluator borrows those words and writes the
+  low and high result in words 6–7. The bridge does not copy the slot. The
+  recipe specifies the operation, width and active lanes. Link the matching
+  bridge and native objects.
 
 Host callbacks return stop, fault and reserved fibre targets as replies. Rust
 completes their processing and returns an action before assembly follows

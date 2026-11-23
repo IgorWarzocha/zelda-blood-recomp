@@ -6,7 +6,7 @@ use super::{
     emit::Emitter,
     registers::{clear_upper, tls_offset},
 };
-use crate::runtime::{FP_VALUE_OPERANDS, FP_VALUE_OUTPUT, FP_VALUE_WORDS};
+use crate::runtime::{FP_VALUE_OUTPUT, FP_VALUE_WORDS};
 use cpu::Fop;
 use cranelift_codegen::ir::{
     Endianness, FuncRef, InstBuilder, MemFlagsData, Type, Value,
@@ -216,9 +216,7 @@ impl Emitter<'_, '_> {
             ))
         });
         let storage = self.b.ins().stack_addr(I64, slot, 0);
-        let zero = self.fp_mask(I64X2, 0);
-        for index in 0..FP_VALUE_OPERANDS {
-            let bits = args.get(index).copied().unwrap_or(zero);
+        for (index, &bits) in args.iter().enumerate() {
             self.b
                 .ins()
                 .store(MemFlagsData::trusted(), bits, storage, (index * 16) as i32);

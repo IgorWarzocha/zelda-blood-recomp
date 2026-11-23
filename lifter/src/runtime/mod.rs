@@ -11,7 +11,7 @@ pub(crate) mod vector_int;
 pub(crate) mod vector_int_misc;
 pub(crate) mod vector_memory;
 pub(crate) mod vector_shift;
-pub use fp_value::{FP_VALUE_OPERANDS, FP_VALUE_OUTPUT, FP_VALUE_WORDS, fp_value};
+pub use fp_value::{FP_VALUE_OPERANDS, FP_VALUE_OUTPUT, FP_VALUE_WORDS, FpValueSlot, fp_value};
 
 #[repr(u32)]
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
