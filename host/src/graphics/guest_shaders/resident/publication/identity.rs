@@ -2,6 +2,23 @@
 //! history and descriptor receipts remain on the admitting StagePacket.
 use super::*;
 
+#[derive(Clone, Copy)]
+#[repr(usize)]
+pub(in crate::graphics::guest_shaders) enum PacketBuild {
+    Empty,
+    Mutable,
+    Unretained,
+    Code,
+    Layout,
+    Material,
+    Roots,
+    Driver,
+    Banks,
+    Windows,
+    Hints,
+    Mapping,
+}
+
 pub(super) struct Identity {
     source: Arc<n::Source>,
     artifact: Arc<n::Artifact>,
@@ -31,35 +48,59 @@ impl Identity {
             diagnostic,
         }
     }
-    pub fn matches(&self, input: &PacketInputs<'_>, diagnostic: bool, omit_first: bool) -> bool {
-        input.physical_driver_patch().is_none()
-            && !input.patch_first_group
-            && self.diagnostic == diagnostic
-            && Arc::ptr_eq(&self.source, input.source)
-            && Arc::ptr_eq(&self.artifact, input.artifact)
-            && self.layout.same_owner(input.layout)
-            && self.material.as_ptr() == Arc::as_ptr(input.material)
-            && self.driver_patch == input.driver_patch
-            && self.runtime == input.runtime_directory
-            && self.words == input.words
-            && self
-                .banks
-                .banks
-                .iter()
-                .zip(&input.banks.banks)
-                .enumerate()
-                .all(|(slot, (a, b))| {
-                    if omit_first
-                        && slot == 0
-                        && let (Bank::Bytes(a), Bank::Bytes(b)) = (a, b)
-                    {
-                        a.same_ignoring(b, Some(0x644))
+    pub fn mismatch(
+        &self,
+        input: &PacketInputs<'_>,
+        diagnostic: bool,
+        omit_first: bool,
+        prefixes: &[usize; n::CBUF_COUNT],
+        logical_banks: u32,
+    ) -> Option<PacketBuild> {
+        use PacketBuild::*;
+        if !self.same_code(input, diagnostic) {
+            return Some(Code);
+        }
+        if !self.layout.same_owner(input.layout) || self.runtime != input.runtime_directory {
+            return Some(Layout);
+        }
+        if self.material.as_ptr() != Arc::as_ptr(input.material) {
+            return Some(Material);
+        }
+        if self.words != input.words {
+            return Some(Roots);
+        }
+        if self.driver_patch != input.driver_patch {
+            return Some(Driver);
+        }
+        if !self
+            .banks
+            .banks
+            .iter()
+            .zip(&input.banks.banks)
+            .enumerate()
+            .all(|(slot, (a, b))| {
+                if let (Bank::Bytes(a), Bank::Bytes(b)) = (a, b) {
+                    let prefix = if logical_banks & (1 << slot) != 0 {
+                        usize::MAX
                     } else {
-                        same_bank(a, b)
-                    }
-                })
-            && self.windows == input.windows
-            && self.hints == input.hint_pointers
+                        prefixes[slot]
+                    };
+                    let ignored = (omit_first && slot == 0).then_some(0x644);
+                    a.same_prefix(b, prefix, ignored)
+                } else {
+                    same_bank(a, b)
+                }
+            })
+        {
+            return Some(Banks);
+        }
+        if self.windows != input.windows {
+            return Some(Windows);
+        }
+        if self.hints != input.hint_pointers {
+            return Some(Hints);
+        }
+        None
     }
     pub fn same_code(&self, input: &PacketInputs<'_>, diagnostic: bool) -> bool {
         self.diagnostic == diagnostic

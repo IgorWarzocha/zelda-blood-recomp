@@ -7,6 +7,7 @@ mod identity;
 mod lookup;
 mod qualifier;
 mod windows;
+pub(in crate::graphics::guest_shaders) use identity::PacketBuild;
 use identity::{Identity, MappingProof};
 
 #[derive(Default)]
@@ -28,6 +29,7 @@ struct Facts {
     stage: vk::ShaderStageFlags,
     fault: u64,
     tagged: bool,
+    prefixes: [usize; n::CBUF_COUNT],
 }
 impl Publication {
     pub(in crate::graphics::guest_shaders) fn packet(
@@ -35,26 +37,42 @@ impl Publication {
         input: &PacketInputs<'_>,
         cache: &NativeCache,
         device: &mut Device,
-    ) -> Result<(Arc<StagePacket>, bool), BootFault> {
+    ) -> Result<(Arc<StagePacket>, Option<PacketBuild>), BootFault> {
         let diagnostic = device.scene_window_trace_enabled();
-        if let Some(current) = &self.current
-            && self.identity.as_ref().is_some_and(|key| {
-                key.matches(
+        let reason = if input.physical_driver_patch().is_some() || input.patch_first_group {
+            Some(PacketBuild::Mutable)
+        } else if let (Some(current), Some(identity)) = (&self.current, &self.identity) {
+            let logical_banks = if diagnostic || current.scene.is_some() {
+                u32::MAX
+            } else {
+                self.qualifier.captured_banks
+            };
+            let reason = identity
+                .mismatch(
                     input,
                     diagnostic,
                     input.omits_first_instance()
                         && !diagnostic
                         && current.scene.is_none()
                         && !self.qualifier.first_instance_input,
+                    &self.facts.as_ref().unwrap().prefixes,
+                    logical_banks,
                 )
-            })
-            && self.proof.current(device)
-        {
-            if !device.owns_physical(&current.uses.last().unwrap().range) {
-                return Err(fault(nvn::Error::WrongDevice));
+                .or_else(|| (!self.proof.current(device)).then_some(PacketBuild::Mapping));
+            if reason.is_none() {
+                if !device.owns_physical(&current.uses.last().unwrap().range) {
+                    return Err(fault(nvn::Error::WrongDevice));
+                }
+                return Ok((StagePacket::admitted(current.clone(), input), None));
             }
-            return Ok((StagePacket::admitted(current.clone(), input), true));
-        }
+            reason
+        } else {
+            Some(if self.identity.is_none() {
+                PacketBuild::Empty
+            } else {
+                PacketBuild::Unretained
+            })
+        };
         // Return this optional use before publishing changed bytes. Actual
         // recorded consumers still hold their original Buffer leases.
         self.current = None;
@@ -77,6 +95,7 @@ impl Publication {
                 stage: graphics::stage_flags(input.artifact.stage),
                 fault: fault_address,
                 tagged,
+                prefixes: banks::read_prefixes(&input.artifact.interface.constants),
             });
         }
         let facts = self.facts.as_ref().unwrap();
@@ -100,6 +119,7 @@ impl Publication {
                 cache,
                 device,
                 facts.scene.is_some() || fade_vertex || (fade_fragment && slot == 7),
+                facts.prefixes[slot],
             )?;
             constants[slot] = bank.constant;
             if let Some(usage) = bank.usage {
@@ -228,6 +248,6 @@ impl Publication {
         {
             self.current = Some(packet.clone());
         }
-        Ok((StagePacket::admitted(packet, input), false))
+        Ok((StagePacket::admitted(packet, input), reason))
     }
 }

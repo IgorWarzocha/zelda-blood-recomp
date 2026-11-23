@@ -9,6 +9,7 @@ pub(super) struct Qualifier {
     banks: Vec<(usize, Bank, [u64; 3])>,
     driver_patch: Option<(u64, u64)>,
     pub first_instance_input: bool,
+    pub captured_banks: u32,
     bound: Arc<[Arc<dyn nvn::TextureQualifier>]>,
 }
 impl Qualifier {
@@ -43,6 +44,7 @@ impl Qualifier {
         }
         self.first_instance_input = selector.first_instance_input();
         let mut mask = selector.bank_mask();
+        self.captured_banks = mask;
         self.banks.clear();
         while mask != 0 {
             let slot = mask.trailing_zeros() as usize;

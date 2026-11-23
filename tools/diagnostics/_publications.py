@@ -22,7 +22,7 @@ GAUGES = (
 PACKETS = ("packet_lends", "packet_builds", "indexed_packets")
 
 
-def _samples(events, kind, counters, gauges, window):
+def _samples(events, kind, counters, gauges, window, optional=()):
     rows, invalid = [], 0
     for time, _, event, detail in events:
         if event != kind:
@@ -34,6 +34,7 @@ def _samples(events, kind, counters, gauges, window):
     if not rows:
         return dict(available=False, qualified=False, snapshots=0,
                     invalid_snapshots=invalid, reason="no untruncated counter snapshots")
+    counters += tuple(key for key in optional if any(key in values for _, values in rows))
     rows.sort(key=lambda row: row[0])
     times = [time for time, _ in rows]
     start, end = window["start_ns"], window["end_ns"]
@@ -90,7 +91,10 @@ def summarize(events, boundaries, display, intervals=None):
         window = dict(window, end_ns=selected[-1][0], intervals=intervals,
                       seconds=(selected[-1][0] - selected[0][0]) / 1e9)
     components = _samples(events, "nvn_data_publication", COUNTERS, GAUGES, window)
-    packets = _samples(events, "nvn_stage_template", PACKETS, (), window)
+    reasons = tuple("packet_miss_" + reason for reason in (
+        "empty", "mutable", "unretained", "code", "layout", "material", "roots",
+        "driver", "banks", "windows", "hints", "mapping"))
+    packets = _samples(events, "nvn_stage_template", PACKETS, (), window, reasons)
     if components["qualified"]:
         d = components["delta"]
         explicit = d["written_bytes"] + d["initialized_bytes"]

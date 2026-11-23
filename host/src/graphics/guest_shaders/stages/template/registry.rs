@@ -17,6 +17,7 @@ pub(super) struct Counts {
     pub sparse_words: AtomicU64,
     pub packet_lends: AtomicU64,
     pub packet_builds: AtomicU64,
+    pub packet_rebuilds: [AtomicU64; 12],
     pub executable_hits: AtomicU64,
     pub executable_builds: AtomicU64,
     pub executable_owner_hits: AtomicU64,
@@ -119,7 +120,7 @@ impl Registry {
         platform::frame_trace::event(
             "nvn_stage_template",
             format_args!(
-                "previous_requests={previous_requests} template_requests={} template_builds={} template_lends={} source_program_builds={} source_program_lends={} invocation_captures={} executable_hits={} executable_builds={} executable_owner_hits={} executable_type_checks={} program_live_bytes={} program_peak_bytes={} indexed_packets={} indexed_material_lends={} sparse_banks={} sparse_dense_bytes={} sparse_words={} packet_lends={} packet_builds={}",
+                "previous_requests={previous_requests} template_requests={} template_builds={} template_lends={} source_program_builds={} source_program_lends={} invocation_captures={} executable_hits={} executable_builds={} executable_owner_hits={} executable_type_checks={} program_live_bytes={} program_peak_bytes={} indexed_packets={} indexed_material_lends={} sparse_banks={} sparse_dense_bytes={} sparse_words={} packet_lends={} packet_builds={} packet_miss_empty={} packet_miss_mutable={} packet_miss_unretained={} packet_miss_code={} packet_miss_layout={} packet_miss_material={} packet_miss_roots={} packet_miss_driver={} packet_miss_banks={} packet_miss_windows={} packet_miss_hints={} packet_miss_mapping={}",
                 c.template_requests.load(Relaxed),
                 c.template_builds.load(Relaxed),
                 c.template_lends.load(Relaxed),
@@ -139,6 +140,18 @@ impl Registry {
                 c.sparse_words.load(Relaxed),
                 c.packet_lends.load(Relaxed),
                 c.packet_builds.load(Relaxed),
+                c.packet_rebuilds[0].load(Relaxed),
+                c.packet_rebuilds[1].load(Relaxed),
+                c.packet_rebuilds[2].load(Relaxed),
+                c.packet_rebuilds[3].load(Relaxed),
+                c.packet_rebuilds[4].load(Relaxed),
+                c.packet_rebuilds[5].load(Relaxed),
+                c.packet_rebuilds[6].load(Relaxed),
+                c.packet_rebuilds[7].load(Relaxed),
+                c.packet_rebuilds[8].load(Relaxed),
+                c.packet_rebuilds[9].load(Relaxed),
+                c.packet_rebuilds[10].load(Relaxed),
+                c.packet_rebuilds[11].load(Relaxed),
             ),
         );
     }

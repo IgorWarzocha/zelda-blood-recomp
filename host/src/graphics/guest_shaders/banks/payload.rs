@@ -37,29 +37,36 @@ impl Payload {
         }
     }
 
-    pub fn same_ignoring(&self, other: &Self, ignored: Option<u32>) -> bool {
-        let Some(ignored) = ignored else {
-            return self.same(other);
-        };
+    /// Physical consumers retain the declared length, but an unindexed native
+    /// interface can prove a smaller read prefix. Logical captures stay whole.
+    pub fn same_prefix(&self, other: &Self, prefix: usize, ignored: Option<u32>) -> bool {
         if self.len() != other.len() {
             return false;
         }
-        if u64::from(ignored) + 4 > self.len() as u64 {
-            return self.same(other);
-        }
+        let prefix = prefix.min(self.len());
         match (self, other) {
             (Self::Dense(a), Self::Dense(b)) => {
-                Arc::ptr_eq(a, b) || {
-                    let at = ignored as usize;
-                    a.get(..at) == b.get(..at) && a.get(at + 4..) == b.get(at + 4..)
-                }
+                Arc::ptr_eq(a, b)
+                    || match ignored.map(|at| at as usize) {
+                        Some(at) if at < prefix => {
+                            a[..at] == b[..at]
+                                && a[(at + 4).min(prefix)..prefix]
+                                    == b[(at + 4).min(prefix)..prefix]
+                        }
+                        _ => a[..prefix] == b[..prefix],
+                    }
             }
             (Self::Sparse(a), Self::Sparse(b)) => {
                 Arc::ptr_eq(a, b)
                     || a.words
                         .iter()
-                        .filter(|(at, _)| u32::from(*at) != ignored)
-                        .eq(b.words.iter().filter(|(at, _)| u32::from(*at) != ignored))
+                        .take_while(|(at, _)| usize::from(*at) < prefix)
+                        .filter(|(at, _)| Some(u32::from(*at)) != ignored)
+                        .eq(b
+                            .words
+                            .iter()
+                            .take_while(|(at, _)| usize::from(*at) < prefix)
+                            .filter(|(at, _)| Some(u32::from(*at)) != ignored))
             }
             _ => false,
         }
@@ -69,6 +76,7 @@ impl Payload {
         &self,
         publication: &mut nvn::DataPublication,
         device: &nvn::Preparation,
+        prefix: usize,
         ignored: Option<u32>,
     ) -> Result<nvn::PhysicalSlice, nvn::Error> {
         match self {
@@ -77,6 +85,7 @@ impl Payload {
                 bytes.len(),
                 bytes
                     .chunks_exact(4)
+                    .take(prefix.div_ceil(4))
                     .enumerate()
                     .map(|(i, bytes)| {
                         (
@@ -84,7 +93,7 @@ impl Payload {
                             u32::from_le_bytes(bytes.try_into().unwrap()),
                         )
                     })
-                    .filter(|(at, _)| Some(*at) != ignored),
+                    .filter(|(at, _)| (*at as usize) < prefix && Some(*at) != ignored),
             ),
             Self::Sparse(patch) => publication.publish(
                 device,
@@ -92,8 +101,9 @@ impl Payload {
                 patch
                     .words
                     .iter()
+                    .take_while(|(at, _)| usize::from(*at) < prefix)
                     .map(|&(at, word)| (u32::from(at), word))
-                    .filter(|(at, _)| Some(*at) != ignored),
+                    .filter(|(at, _)| (*at as usize) < prefix && Some(*at) != ignored),
             ),
         }
     }

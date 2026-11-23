@@ -2,6 +2,21 @@
 use super::*;
 use crate::graphics::guest_shaders::banks::Payload;
 
+/// Original artifact proof; unknown/indexed reads retain the whole bank.
+pub(super) fn read_prefixes(uses: &[n::ConstantUse]) -> [usize; n::CBUF_COUNT] {
+    std::array::from_fn(|slot| {
+        uses.iter()
+            .filter(|used| usize::from(used.bank) == slot)
+            .fold(0, |prefix, used| {
+                prefix.max(if used.indexed || used.minimum_bytes == 0 {
+                    usize::MAX
+                } else {
+                    (used.minimum_bytes as usize).next_multiple_of(4)
+                })
+            })
+    })
+}
+
 #[derive(Default)]
 pub(super) struct Binding {
     mapped: Option<Mapped>,
@@ -43,17 +58,10 @@ impl Binding {
         cache: &NativeCache,
         device: &mut Device,
         extra_consumer: bool,
+        native_prefix: usize,
     ) -> Result<Bound, BootFault> {
         let bank = &input.banks.banks[slot];
-        if !extra_consumer
-            && matches!(bank, Bank::Bytes(_))
-            && !input
-                .artifact
-                .interface
-                .constants
-                .iter()
-                .any(|used| usize::from(used.bank) == slot)
-        {
+        if !extra_consumer && native_prefix == 0 && matches!(bank, Bank::Bytes(_)) {
             self.mapped = None;
             self.payload = None;
             self.data = Default::default();
@@ -83,12 +91,17 @@ impl Binding {
                     ..Bound::default()
                 });
             }
+            let prefix = if extra_consumer {
+                bytes.len()
+            } else {
+                native_prefix.min(bytes.len())
+            };
             let ignored =
                 (slot == 0 && !extra_consumer && input.omits_first_instance()).then_some(0x644);
             let prior = self
                 .payload
                 .as_ref()
-                .is_some_and(|prior| prior.same_ignoring(bytes, ignored));
+                .is_some_and(|prior| prior.same_prefix(bytes, prefix, ignored));
             let slice = if prior {
                 self.data.lend(device).map_err(fault)?
             } else {
@@ -97,7 +110,7 @@ impl Binding {
             let slice = match slice {
                 Some(slice) => slice,
                 None => bytes
-                    .publish(&mut self.data, device, ignored)
+                    .publish(&mut self.data, device, prefix, ignored)
                     .map_err(fault)?,
             };
             self.payload = Some(bytes.clone());
