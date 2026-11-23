@@ -326,13 +326,13 @@ impl TextureBinding {
         let guarded = self.owner.pool.source.is_some()
             && state.initial.is_none()
             && !complete_overwrite
-            && !self.capture_cpu(device, state)?;
+            && !self.capture_cpu(&device.preparation(), state)?;
         if let Some(surface) = &state.surface {
             return Ok(surface.clone());
         }
         let key =
             if self.owner.pool.source.is_none() && !complete_overwrite && state.initial.is_none() {
-                self.share_key(device)?
+                self.share_key(&device.preparation())?
             } else {
                 None
             };

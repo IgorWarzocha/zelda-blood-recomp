@@ -58,7 +58,7 @@ impl TextureBinding {
     /// still needs the original import into the accepted alias plane.
     pub(super) fn capture_cpu(
         &self,
-        device: &nvn::Device,
+        device: &nvn::Preparation,
         state: &mut State,
     ) -> Result<bool, BootFault> {
         if state.captured.is_some() || state.surface.is_some() {

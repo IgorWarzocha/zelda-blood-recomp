@@ -1,5 +1,5 @@
-//! Warm image/view work needs only retained owners. Cold source acquisition
-//! remains under the live device so it keeps the original coherency cut.
+//! Ordered CPU capture uses the original byte and mapping owners. Only a
+//! guarded range needs the ordered native import.
 use super::*;
 use crate::graphics::native_backend::Preparation;
 
@@ -14,8 +14,8 @@ impl PreparedTextureView {
         if !owner.pool.is_live() {
             return Err(fault("NVN texture backing has retired"));
         }
-        {
-            let image = owner.image.lock().map_err(fault)?;
+        let captured = {
+            let mut image = owner.image.lock().map_err(fault)?;
             if image.surface.is_some()
                 || image.initial.is_some()
                 || image.captured.is_some()
@@ -23,11 +23,12 @@ impl PreparedTextureView {
             {
                 return Ok(());
             }
-        }
-        let captured = device.cold_image("image_seed", |native| {
-            let mut image = owner.image.lock().map_err(fault)?;
-            self.binding.capture_cpu(native, &mut image)
-        })?;
+            let _span = platform::frame_trace::Span::begin(
+                "nvn_prepare_image_capture",
+                format_args!("role=image_seed"),
+            );
+            self.binding.capture_cpu(device, &mut image)?
+        };
         if !captured {
             // A GPU-owned input retains the original eager import transaction.
             self.realize_prepared(device)?;
@@ -57,24 +58,18 @@ impl PreparedTextureView {
         if self.usage != TextureUsage::Sampled || self.realized.get().is_some() {
             return Ok(false);
         }
-        {
-            let image = owner.image.lock().map_err(fault)?;
-            if image.surface.is_some() || image.initial.is_some() {
-                return Ok(false);
-            }
-            // capture_cpu returns true for this same retained seed without
-            // reading guest memory or renewing CPU authority. Its later
-            // realization consumes the original bytes under the issue owner.
-            if image.captured.is_some() {
-                return Ok(true);
-            }
-            if owner.pool.source.is_none() {
-                return Ok(true);
-            }
+        let mut image = owner.image.lock().map_err(fault)?;
+        if image.surface.is_some() || image.initial.is_some() {
+            return Ok(false);
         }
-        device.cold_image("image_sampled", |native| {
-            self.prepare_ordered_sampled(native)
-        })
+        if image.captured.is_some() || owner.pool.source.is_none() {
+            return Ok(true);
+        }
+        let _span = platform::frame_trace::Span::begin(
+            "nvn_prepare_image_capture",
+            format_args!("role=image_sampled"),
+        );
+        Ok(self.binding.capture_cpu(device, &mut image)? && image.surface.is_none())
     }
 }
 

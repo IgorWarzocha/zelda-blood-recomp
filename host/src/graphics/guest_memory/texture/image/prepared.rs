@@ -52,32 +52,6 @@ impl PreparedTextureView {
         })
     }
 
-    /// Keep the original CPU acquisition cut; only creation and upload of
-    /// the private image can move. Guarded input import remains eager.
-    pub(in crate::graphics) fn prepare_ordered_sampled(
-        &self,
-        device: &nvn::Device,
-    ) -> Result<bool, BootFault> {
-        let owner = &self.binding.owner;
-        if self.usage != TextureUsage::Sampled {
-            return Ok(false);
-        }
-        if !owner.pool.is_live() {
-            return Err(fault("NVN sampled image backing has retired"));
-        }
-        if self.realized.get().is_some() {
-            return Ok(false);
-        }
-        let mut state = owner.image.lock().map_err(fault)?;
-        if state.surface.is_some() || state.initial.is_some() {
-            return Ok(false);
-        }
-        if owner.pool.source.is_none() {
-            return Ok(true);
-        }
-        Ok(self.binding.capture_cpu(device, &mut state)? && state.surface.is_none())
-    }
-
     pub(in crate::graphics) fn realize(
         &self,
         device: &mut nvn::Device,

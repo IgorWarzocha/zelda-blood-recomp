@@ -13,11 +13,11 @@ pub(super) struct Key {
 }
 
 impl TextureBinding {
-    pub(super) fn share_key(&self, device: &nvn::Device) -> Result<Option<Key>, BootFault> {
+    pub(super) fn share_key(&self, device: &nvn::Preparation) -> Result<Option<Key>, BootFault> {
         let pool = &self.owner.pool;
         let mapping = if pool.is_virtual() {
             match device.binding(self.storage, self.layout.size) {
-                Ok(_) => device.mapping_revision(),
+                Ok(_) => device.mapping_cut().0,
                 Err(nvn::Error::Address(_) | nvn::Error::DiscontiguousBinding) => return Ok(None),
                 Err(e) => return Err(fault(e)),
             }
