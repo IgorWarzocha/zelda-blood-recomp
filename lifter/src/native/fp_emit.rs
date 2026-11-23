@@ -9,6 +9,7 @@ use super::{
     emit::Emitter,
     registers::{tls_offset, vector_offset},
 };
+use crate::runtime::{FP_VALUE_OPERANDS, FP_VALUE_OUTPUT, FP_VALUE_WORDS};
 use cpu::Fop;
 use cranelift_codegen::ir::{
     FuncRef, InstBuilder, MemFlagsData, Type, Value,
@@ -171,8 +172,7 @@ impl Emitter<'_, '_> {
         let recipe = plan.op as i64 | i64::from(plan.wide) << 8 | i64::from(plan.lanes) << 9;
         let recipe = self.b.ins().iconst(I32, recipe);
         let zero = self.iconst(0);
-        let zero128 = self.b.ins().iconcat(zero, zero);
-        let mut input = [zero128; 3];
+        let mut input = [[zero; 2]; FP_VALUE_OPERANDS];
         for (value, arg) in input.iter_mut().zip(args) {
             let (lo, hi) = if scalar {
                 (if plan.wide { arg } else { self.z64(arg) }, zero)
@@ -183,14 +183,25 @@ impl Emitter<'_, '_> {
                     self.b.ins().extractlane(bits, 1),
                 )
             };
-            *value = self.b.ins().iconcat(lo, hi);
+            *value = [lo, hi];
         }
-        let call = self
-            .b
-            .ins()
-            .call(fallback, &[fpcr, recipe, input[0], input[1], input[2]]);
-        let value = self.b.inst_results(call)[0];
-        let (part0, part1) = self.b.ins().isplit(value);
+        let slot = *self.fp_slow_slot.get_or_insert_with(|| {
+            use cranelift_codegen::ir::{StackSlotData, StackSlotKind};
+            self.b.create_sized_stack_slot(StackSlotData::new(
+                StackSlotKind::ExplicitSlot,
+                (FP_VALUE_WORDS * 8) as u32,
+                3,
+            ))
+        });
+        for (index, value) in input.into_iter().flatten().enumerate() {
+            self.b
+                .ins()
+                .stack_store(I64, value, slot, (index * 8) as i32);
+        }
+        let storage = self.b.ins().stack_addr(I64, slot, 0);
+        self.b.ins().call(fallback, &[fpcr, recipe, storage]);
+        let [part0, part1] = [FP_VALUE_OUTPUT, FP_VALUE_OUTPUT + 1]
+            .map(|index| self.b.ins().stack_load(I64, I64, slot, (index * 8) as i32));
         self.b.ins().jump(join, &[part0.into(), part1.into()]);
         self.b.switch_to_block(join);
         [lo, hi]

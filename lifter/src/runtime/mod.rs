@@ -11,7 +11,7 @@ mod vector_int;
 mod vector_int_misc;
 mod vector_memory;
 mod vector_shift;
-pub use fp_value::fp_value;
+pub use fp_value::{FP_VALUE_OPERANDS, FP_VALUE_OUTPUT, FP_VALUE_WORDS, fp_value};
 
 #[repr(u32)]
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]

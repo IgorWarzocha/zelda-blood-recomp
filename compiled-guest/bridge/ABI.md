@@ -30,11 +30,11 @@ symbols local in the DSO version script and reject unresolved symbols.
   invoke host services or switch stacks. Link the bridge built against the
   same lifter revision as the native objects; the bridge does not enable
   Cranelift.
-- `cg_guest_fp_value(u64 fpcr, u32 recipe, u128 a, u128 b, u128 c) -> u128`
-  is a value-only slow path. The SysV caller puts the first two packed vectors
-  in register pairs and the third in a 16-byte-aligned stack slot; the result
-  is low half in RAX, high half in RDX. No CPU state or guest continuation is
-  passed. The recipe carries the predecoded operation, width and active lanes.
+- `cg_guest_fp_value(u64 fpcr, u32 recipe, u64 *slot)` is a value-only slow
+  path. The caller-owned slot carries three low/high operand pairs in words
+  0–5. The helper writes low/high result words 6–7 before returning. No CPU
+  state or guest continuation is passed. The recipe carries the predecoded
+  operation, width and active lanes.
 
 Host callbacks return stop, fault and reserved fibre targets as replies. Rust
 completes their processing and returns an action before assembly follows

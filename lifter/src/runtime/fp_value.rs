@@ -1,8 +1,13 @@
 use cpu::Fop;
 
+pub const FP_VALUE_OPERANDS: usize = 3;
+pub const FP_VALUE_OUTPUT: usize = 2 * FP_VALUE_OPERANDS;
+pub const FP_VALUE_WORDS: usize = FP_VALUE_OUTPUT + 2;
+
 /// Exceptional lanes use the original Rust semantics with explicit values.
 /// The recipe is a compiler-owned operation discriminant, not an opcode.
-pub fn fp_value(fpcr: u64, recipe: u32, a: u128, b: u128, c: u128) -> u128 {
+pub fn fp_value(fpcr: u64, recipe: u32, input: [[u64; 2]; FP_VALUE_OPERANDS]) -> [u64; 2] {
+    let [a, b, c] = input.map(|[lo, hi]| u128::from(lo) | (u128::from(hi) << 64));
     let op = match recipe & 0xff {
         0 => Fop::Add,
         1 => Fop::Sub,
@@ -36,5 +41,5 @@ pub fn fp_value(fpcr: u64, recipe: u32, a: u128, b: u128, c: u128) -> u128 {
         };
         result |= u128::from(bits) << shift;
     }
-    result
+    [result as u64, (result >> 64) as u64]
 }
