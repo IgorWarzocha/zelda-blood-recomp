@@ -20,6 +20,8 @@ pub(crate) struct Counts {
     written: AtomicU64,
     initialized: AtomicU64,
     declined: AtomicU64,
+    unretained: AtomicU64,
+    unretained_bytes: AtomicU64,
 }
 impl Counts {
     pub(super) fn write(&self, bytes: u64) {
@@ -203,6 +205,14 @@ impl Store {
         }))
     }
 
+    pub(super) fn unretained(&self, bytes: u64, writes: u64) {
+        self.counts.unretained.fetch_add(1, Relaxed);
+        self.counts.unretained_bytes.fetch_add(bytes, Relaxed);
+        self.counts.initialized.fetch_add(bytes, Relaxed);
+        self.counts.written.fetch_add(writes, Relaxed);
+        self.published();
+    }
+
     pub(super) fn lent(&self) {
         let n = self.counts.lends.fetch_add(1, Relaxed) + 1;
         if n.is_multiple_of(1024) {
@@ -224,7 +234,7 @@ impl Store {
         platform::frame_trace::event(
             "nvn_data_publication",
             format_args!(
-                "lends={} publications={} written_bytes={} initialized_bytes={} allocations={} recycled={} budget_declines={} retained_charge_bytes={} physical_live_bytes={} physical_live_buffers={} retired_slots={} retired_bytes={} retirement_checks={} retirement_busy={}",
+                "lends={} publications={} written_bytes={} initialized_bytes={} allocations={} recycled={} budget_declines={} retained_charge_bytes={} physical_live_bytes={} physical_live_buffers={} retired_slots={} retired_bytes={} retirement_checks={} retirement_busy={} unretained_publications={} unretained_payload_bytes={}",
                 c.lends.load(Relaxed),
                 c.publications.load(Relaxed),
                 c.written.load(Relaxed),
@@ -239,6 +249,8 @@ impl Store {
                 retired.bytes,
                 retired.checks,
                 retired.busy,
+                c.unretained.load(Relaxed),
+                c.unretained_bytes.load(Relaxed),
             ),
         );
     }

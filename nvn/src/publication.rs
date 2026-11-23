@@ -84,13 +84,16 @@ impl DataPublication {
                 Some(slot) => slot,
                 None => {
                     self.store = Arc::downgrade(store);
-                    return device.prepare_shader_data(len, false, None, move |_, bytes| {
+                    let writes = next.len() as u64 * 4;
+                    let slice = device.prepare_shader_data(len, false, None, move |_, bytes| {
                         for (offset, word) in next {
                             let at = offset as usize;
                             bytes[at..at + 4].copy_from_slice(&word.to_le_bytes());
                         }
                         Ok(())
-                    });
+                    })?;
+                    store.unretained(len as u64, writes);
+                    return Ok(slice);
                 }
             },
         };
