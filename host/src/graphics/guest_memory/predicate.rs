@@ -75,7 +75,8 @@ pub(in crate::graphics) struct PredicatePrefix {
     cpu_backed: u64,
     independent: u64,
     joined: u64,
-    fresh_observations: u64,
+    resident_operands: u64,
+    pending_operands: u64,
     retained_observation_hits: u64,
     resumed: u64,
     program_visits: u64,
@@ -97,15 +98,16 @@ impl Drop for PredicatePrefix {
             platform::frame_trace::event(
                 "nvn_predicate_prefix",
                 format_args!(
-                    "attempted={} cpu_backed={} independent={} joined={} fresh_observations={} retained_observation_hits={} resumed={} program_visits={}",
+                    "attempted={} cpu_backed={} independent={} joined={} fresh_observations=0 retained_observation_hits={} resumed={} program_visits={} resident_operands={} pending_operands={}",
                     self.attempted,
                     self.cpu_backed,
                     self.independent,
                     self.joined,
-                    self.fresh_observations,
                     self.retained_observation_hits,
                     self.resumed,
                     self.program_visits,
+                    self.resident_operands,
+                    self.pending_operands,
                 ),
             );
         }
@@ -169,26 +171,36 @@ impl PredicatePrefix {
         let mem = space.lock().ok()?;
         let mut operand = |index: usize| {
             let word = words[index];
+            if raw[index] {
+                if !mem.readable(GuestAddr::new(word.at), 8) {
+                    return None;
+                }
+                // The original pending writer changes this word before the
+                // comparison. Sampling the old host value grants no authority
+                // and cannot decide the condition. Ordered input preparation
+                // still seeds untouched bytes and preserves all alias effects.
+                self.pending_operands += 1;
+                return Some(Word::Raw(word));
+            }
             let saved = &mut probe.sampled[index];
             let value = match *saved {
                 Some(v) => v,
-                None => match resources.read_cpu_word(&mem, word.at).ok()? {
+                None => match resources.preview_cpu_word(&mem, word.at).ok()? {
                     CpuOperand::Sampled { value, retained } => {
-                        self.fresh_observations += u64::from(!retained);
-                        self.retained_observation_hits += u64::from(retained);
+                        debug_assert!(retained);
+                        self.retained_observation_hits += 1;
                         *saved = Some(value);
                         value
                     }
                     CpuOperand::Ready(v) => v,
-                    CpuOperand::Wait(_) | CpuOperand::Device(_) => return Some(Word::Raw(word)),
+                    CpuOperand::Device(slice) if slice.address() == word.physical => {
+                        self.resident_operands += 1;
+                        return Some(Word::Raw(word));
+                    }
                     _ => return None,
                 },
             };
-            Some(if raw[index] {
-                Word::Raw(word)
-            } else {
-                Word::Immediate(value)
-            })
+            Some(Word::Immediate(value))
         };
         Some(match [operand(0)?, operand(1)?] {
             [Word::Immediate(a), Word::Immediate(b)] => {
@@ -251,7 +263,13 @@ impl Resources {
         Some([word(address)?, word(address.checked_add(16)?)?])
     }
 
-    fn read_cpu_word(&self, mem: &memory::AddressSpace, at: u64) -> Result<CpuOperand, BootFault> {
+    /// Ordinary CPU-owned bytes remain fresh. A guarded noncanonical word is
+    /// classified separately, so preview cannot accidentally observe GPU bytes.
+    fn canonical_cpu_word(
+        &self,
+        mem: &memory::AddressSpace,
+        at: u64,
+    ) -> Result<Option<u64>, BootFault> {
         let va = GuestAddr::new(at);
         let mut word = [0; 8];
         if !mem.readable(va, 8) {
@@ -262,21 +280,46 @@ impl Resources {
         if self.canonical_operand(at, 8) {
             mem.canonical_read(va, &mut word)
         } else if mem.cpu_guard().is_some_and(|g| g.overlaps(at, 8)) {
-            let (sample, retained) = self.sample_raw_observed(mem, at)?;
-            return Ok(match sample {
-                Sample::Value(value) => CpuOperand::Sampled {
-                    value: u64::from_le_bytes(value),
-                    retained,
-                },
-                Sample::Wait(receipt) => CpuOperand::Wait(receipt),
-                Sample::Unavailable => CpuOperand::Publish(at),
-                Sample::Device(slice) => CpuOperand::Device(slice),
-            });
+            return Ok(None);
         } else {
             mem.read(va, &mut word)
         }
         .map_err(|detail| BootFault::Memory { detail })?;
-        Ok(CpuOperand::Ready(u64::from_le_bytes(word)))
+        Ok(Some(u64::from_le_bytes(word)))
+    }
+
+    fn preview_cpu_word(
+        &self,
+        mem: &memory::AddressSpace,
+        at: u64,
+    ) -> Result<CpuOperand, BootFault> {
+        if let Some(value) = self.canonical_cpu_word(mem, at)? {
+            return Ok(CpuOperand::Ready(value));
+        }
+        Ok(match self.preview_raw_operand::<8>(mem, at)? {
+            Sample::Value(value) => CpuOperand::Sampled {
+                value: u64::from_le_bytes(value),
+                retained: true,
+            },
+            Sample::Device(slice) => CpuOperand::Device(slice),
+            Sample::Unavailable | Sample::Wait(_) => CpuOperand::Publish(at),
+        })
+    }
+
+    fn read_cpu_word(&self, mem: &memory::AddressSpace, at: u64) -> Result<CpuOperand, BootFault> {
+        if let Some(value) = self.canonical_cpu_word(mem, at)? {
+            return Ok(CpuOperand::Ready(value));
+        }
+        let (sample, retained) = self.sample_raw_observed(mem, at)?;
+        Ok(match sample {
+            Sample::Value(value) => CpuOperand::Sampled {
+                value: u64::from_le_bytes(value),
+                retained,
+            },
+            Sample::Wait(receipt) => CpuOperand::Wait(receipt),
+            Sample::Unavailable => CpuOperand::Publish(at),
+            Sample::Device(slice) => CpuOperand::Device(slice),
+        })
     }
 
     pub(in crate::graphics) fn predicate_operand(
