@@ -4,7 +4,8 @@ use super::emit::{Emitter, int_type, user_trap};
 use super::imports::{Runtime, Special};
 use super::indirect_thunk::IndirectThunk;
 use super::leaf::LeafCall;
-use super::registers::{clear_upper, tls_offset, vector_offset, written_fields};
+use super::register_effects::written_fields;
+use super::registers::{clear_upper, tls_offset, vector_offset};
 use super::routes::BoundRoutes;
 use super::writeback::CpuFields;
 use cranelift_codegen::ir::{self, InstBuilder, MemFlagsData, Value, types};
@@ -22,6 +23,7 @@ pub(super) struct Lowering<'a> {
     pub bound: Option<&'a BoundRoutes>,
     pub blocks: &'a BTreeMap<u64, ir::Block>,
     pub edges: &'a BTreeMap<u64, ir::Block>,
+    pub reload: Option<&'a BTreeMap<u64, CpuFields>>,
     pub entire_entry: Option<(ir::Block, Value)>,
 }
 
@@ -40,12 +42,19 @@ impl Lowering<'_> {
             blocks,
             edges,
             entire_entry,
+            reload,
         } = *self;
         let pc = &insn.addr;
         let mut temps = [None; 256];
         let mut packed = None;
         let mut dirty = *incoming;
-        for stmt in &insn.stmts {
+        let reload = reload.and_then(|m| m.get(pc)).copied();
+        for (i, stmt) in insn.stmts.iter().enumerate() {
+            let reload = if i + 1 == insn.stmts.len() {
+                reload
+            } else {
+                None
+            };
             dirty.extend(written_fields(stmt));
             match stmt {
                 Stmt::Let(n, expr) => temps[*n as usize] = Some(e.expr(expr, &temps)),
@@ -113,7 +122,9 @@ impl Lowering<'_> {
                         let binding = bound
                             .and_then(|r| r.entries.get(target).map(|&entry| (r.gateway, entry)));
                         if let Some(leaf) = leaves.get(target) {
-                            e.leaf_call(address, leaf, leaf_admit, binding, dispatch, &mut dirty);
+                            e.leaf_call(
+                                address, leaf, leaf_admit, binding, dispatch, &mut dirty, reload,
+                            );
                         } else {
                             // A closed caller cannot reach an unsummarized callee
                             // with an unpublished ancestor chain.
@@ -123,7 +134,7 @@ impl Lowering<'_> {
                                 e.select_thunk_target(address, *thunk, leaf_admit);
                             }
                             e.dispatch_call(dispatch, binding, address);
-                            e.registers.reload(e.b, e.cpu);
+                            e.registers.resume(e.b, e.cpu, reload);
                         }
                     }
                 }
@@ -133,7 +144,7 @@ impl Lowering<'_> {
                     e.registers.flush(e.b, e.cpu, &dirty);
                     dirty.clear();
                     e.b.ins().call(dispatch, &[e.cpu]);
-                    e.registers.reload(e.b, e.cpu);
+                    e.registers.resume(e.b, e.cpu, reload);
                 }
                 Stmt::Svc(imm) => {
                     let imm = e.b.ins().iconst(types::I32, i64::from(*imm));
@@ -141,7 +152,7 @@ impl Lowering<'_> {
                     e.registers.flush(e.b, e.cpu, &dirty);
                     dirty.clear();
                     e.b.ins().call(svc, &[e.cpu, imm, at]);
-                    e.registers.reload(e.b, e.cpu);
+                    e.registers.resume(e.b, e.cpu, reload);
                 }
                 Stmt::CpuOp(op) => {
                     e.registers.flush(e.b, e.cpu, &dirty);
@@ -150,7 +161,7 @@ impl Lowering<'_> {
                     let word = e.b.ins().iconst(types::I32, i64::from(insn.word));
                     e.b.ins()
                         .call(runtime.as_ref().unwrap().cpu_op, &[e.cpu, id, word]);
-                    e.registers.reload(e.b, e.cpu);
+                    e.registers.resume(e.b, e.cpu, reload);
                     e.cmp_kind = None;
                 }
                 Stmt::FpCompare(plan) => e.fp_set_flags(*plan, &temps),

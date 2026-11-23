@@ -6,9 +6,8 @@ use super::imports::{Patches, Runtime, Special};
 use super::indirect_thunk::IndirectThunk;
 use super::leaf::LeafCall;
 use super::lower::Lowering;
-use super::registers::{
-    Registers, packed_inputs, tls_offset, used_by, vector_offset, written_fields,
-};
+use super::register_effects::{used_by, written_fields};
+use super::registers::{Registers, packed_inputs, tls_offset, vector_offset};
 use super::routes::BoundRoutes;
 use super::writeback::{self, CpuFields};
 use cranelift_codegen::ir::{self, InstBuilder, MemFlagsData, Value, types};
@@ -72,6 +71,9 @@ pub(super) fn function(
         CpuFields::default()
     };
     let incoming = (!special_control).then(|| writeback::incoming(insns, leaves));
+    let reload = incoming
+        .as_ref()
+        .map(|dirty| super::reload::after_calls(insns, leaves, dirty));
     let compares = (!special_control).then(|| super::compare::incoming(insns));
     let incoming = |pc: u64| match &incoming {
         Some(states) => &states[&pc],
@@ -144,6 +146,7 @@ pub(super) fn function(
         blocks: &blocks,
         edges: &edges,
         entire_entry,
+        reload: reload.as_ref(),
     };
     for (pc, insn) in insns {
         e.b.switch_to_block(blocks[pc]);

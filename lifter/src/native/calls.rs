@@ -11,6 +11,7 @@ impl Emitter<'_, '_> {
         fallback: Option<(FuncRef, FuncRef)>,
         dispatch: FuncRef,
         dirty: &mut CpuFields,
+        reload: Option<CpuFields>,
     ) {
         // Admission cannot enter the host or observe unpublished Cpu fields.
         // An expired grant or override takes the ordinary complete boundary.
@@ -40,7 +41,7 @@ impl Emitter<'_, '_> {
         self.publish_ancestors();
         self.registers.flush(self.b, self.cpu, dirty);
         self.dispatch_call(dispatch, fallback, target);
-        self.registers.reload(self.b, self.cpu);
+        self.registers.resume(self.b, self.cpu, reload);
         self.b.ins().jump(join, &[]);
 
         self.b.switch_to_block(join);

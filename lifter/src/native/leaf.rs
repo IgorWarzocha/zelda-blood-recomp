@@ -1,7 +1,7 @@
 //! Effects of native entries that cannot cross a host or dispatch boundary.
 use super::a64::ir::{Control, Insn, Stmt};
 use super::{
-    registers::{used_by, written_fields},
+    register_effects::{used_by, written_fields},
     writeback::CpuFields,
 };
 use cranelift_codegen::ir::FuncRef;

@@ -1,7 +1,7 @@
 //! Private Cpu fields that may differ from memory at each region edge.
 use super::a64::ir::{Control, Insn, Stmt};
 use super::leaf::LeafCall;
-use super::registers::written_fields;
+use super::register_effects::written_fields;
 use std::collections::{BTreeMap, VecDeque};
 
 const FIELD_BYTES: usize = 8;
