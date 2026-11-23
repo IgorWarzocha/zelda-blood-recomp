@@ -17,7 +17,7 @@ pub(crate) fn open(
 ) -> Result<NativeGuest, Error> {
     // SAFETY: this CLI input is trusted native code built by the compiled-guest
     // builder, not a sandboxed plugin. ABI validation follows dlopen.
-    let guest = unsafe { NativeGuest::load(path) }.map_err(|error| fault(error.to_string()))?;
+    let mut guest = unsafe { NativeGuest::load(path) }.map_err(|error| fault(error.to_string()))?;
     if guest.tick_hz() != crate::ticks::HZ {
         return Err(fault("compiled guest counter frequency mismatch"));
     }
@@ -63,6 +63,11 @@ pub(crate) fn open(
     verification
         .finish(exefs)
         .map_err(|error| fault(error.to_string()))?;
+    if let Some(sidecar) = std::env::var_os("ZELDA_GUEST_HOT_TEXT") {
+        // SAFETY: the initial DSO owner has not been published to workers.
+        unsafe { guest.prepare_hot_text(path, Path::new(&sidecar), fs::hash_file) }
+            .map_err(|error| fault(error.to_string()))?;
+    }
     eprintln!(
         "host: compiled guest verified ({} functions)",
         guest

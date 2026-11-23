@@ -23,6 +23,7 @@
 - Missing Rust callers with resolved libc/kernel frames → exact-PC FDE and ELF load-bias check before bigger stacks or reruns. Perf DSO file offset ≠ necessarily VMA. Account for PT_LOAD virtual/file-offset displacement. Bounded verbose decode against retained ELF → supported alternate unwinder on same raw sample. Report recovery by thread family. Unqualified scopes stay unknown.
 - Stack exports omit inline names: resolver may read a newer binary at old path. Resolve fine locations against matching snapshot. Subtract one from return PCs. User CPU excludes kernel time. Wall minus user CPU is not wait. Separate sampled guest instructions from callbacks, SDK and scheduling on the same guest thread.
 - Match live PID trigger by exact runner path spelling. Compare canonical paths for manifest ownership. `diagnostics/frame_causal.py BASE --compare-display CANDIDATE`. Interrupted presentation → report observed FPS and compare shared initial displayed intervals, not whole capture. Leave user's workspace alone.
+- Hot guest RX pilot → same ordered DSO and retained host on both legs; set `ZELDA_GUEST_HOT_TEXT` to the exact ordered sidecar only on the candidate. `profile_guest_frontend.py RUN PID [SECONDS]` verifies the live PMD backing and original ELF suffix before and after Zen 3 counters. Anonymous RX is not a file-symbolized profile; unset the sidecar for GDB and symbolized perf. An ordinary fallback is not a huge-page sample.
 
 ### Shader and hardware captures
 

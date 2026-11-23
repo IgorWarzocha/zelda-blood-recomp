@@ -210,6 +210,8 @@ def main():
                           gpu_operation_causal_profile=args.gpu_operation_causal_profile)
     except ValueError as error:
         parser.error(str(error))
+    if args.mode == "load" and env.pop("ZELDA_GUEST_HOT_TEXT", None) is not None:
+        print("Guest hot text: ordinary file RX retained for debugger mode", flush=True)
     causal_trigger = run_capture.causal_environment(args, env, out)
     causal_input_at = None
     env.pop("ZELDA_HOST_BDA_LEDGER", None)

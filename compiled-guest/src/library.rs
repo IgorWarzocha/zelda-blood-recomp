@@ -180,6 +180,22 @@ impl NativeGuest {
         &self.modules
     }
 
+    /// Try the exact ordered ELF's profile-qualified RX prefix before publication.
+    ///
+    /// # Safety
+    /// This must run at startup, before any thread or alias of this handle can
+    /// execute or alter the DSO. The trusted backing file must remain immutable.
+    #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+    pub unsafe fn prepare_hot_text(
+        &mut self,
+        dso: &Path,
+        sidecar: &Path,
+        hash: impl FnOnce(&Path) -> std::io::Result<String>,
+    ) -> Result<(), RunError> {
+        let describe = unsafe { symbol(self.handle, c"cg_describe")? };
+        unsafe { crate::hot_text::prepare(dso, sidecar, describe.addr(), hash) }
+    }
+
     /// Hashes pinned by the generated-code build. Validate every file before enter.
     pub fn expected_hashes(&self) -> &[FileHash] {
         &self.hashes
