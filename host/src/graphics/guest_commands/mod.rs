@@ -65,6 +65,7 @@ pub(crate) struct State {
     next_queue_identity: u32,
     syncs: BTreeMap<u64, sync::SyncPoint>,
     events: BTreeMap<u64, events::Event>,
+    event_demands: schedule::EventDemands,
     render: render::Cache,
     render_demand: render::Demand,
     recording_pool: Option<Arc<nvn::RecordingPool>>,

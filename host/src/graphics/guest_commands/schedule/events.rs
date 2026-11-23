@@ -1,7 +1,7 @@
 //! Recorded event signals stay on the native queue. A current known producer
 //! can satisfy a GPU wait through its real retained receipt; CPU observers and
 //! unproved/external conditions keep canonical publication and the original wait.
-use super::super::events::Action;
+use super::super::events::{Action, matches_wait};
 use super::super::prefix_trace;
 use super::*;
 use crate::graphics::guest_memory::EventWord;
@@ -156,7 +156,11 @@ pub(super) fn advance(
                     None,
                 ));
             }
-            if native.full() {
+            if !*add && gpu.event_demands.needs_set(queue.identity, word, *value) {
+                // The signal already follows every earlier guest operation.
+                // Submit that exact prefix before linking its unrelated suffix.
+                flush(queue, gpu, native, "event-consumer-demand")?;
+            } else if native.full() {
                 flush(queue, gpu, native, "ready-limit")?;
             }
             platform::frame_trace::event(
@@ -174,11 +178,7 @@ pub(super) fn advance(
             // receipt. This cut submits work; it does not wait for completion.
             flush(queue, gpu, native, "wait-event")?;
             if let Some((current, producer)) = gpu.resources.event_producer(gpu.space, word)? {
-                let ready = if *wrap {
-                    current.wrapping_sub(*value) as i32 >= 0
-                } else {
-                    current == *value
-                };
+                let ready = matches_wait(current, *value, *wrap);
                 platform::frame_trace::event(
                     "nvn_event_device_wait",
                     format_args!(
@@ -216,6 +216,8 @@ pub(super) fn advance(
                     "device-proof",
                     Some((producer.value(), completed)),
                 );
+                gpu.event_demands
+                    .blocked(queue.identity, word, *value, *wrap);
                 return Ok(Some(if completed {
                     Block::GuestWord(word.address())
                 } else {
@@ -257,6 +259,8 @@ pub(super) fn advance(
                         "canonical",
                         None,
                     );
+                    gpu.event_demands
+                        .blocked(queue.identity, word, *value, *wrap);
                     Ok(Some(Block::GuestWord(word.address())))
                 }
                 None => {

@@ -190,6 +190,7 @@ pub(super) fn invoke(
                     .remove(&x[0])
                     .expect("finalizing validated queue");
                 state.queue_identities.remove(&retired.identity);
+                state.event_demands.clear(retired.identity);
             }
         }
         "nvnQueueFlush" => {

@@ -1,16 +1,20 @@
 //! A queue's accepted logical work may outlive the submitting CPU call.
 //! Keep the cursor over sealed Vulkan programs and sparse ordering points.
-use super::{BootFault, GuestDevice, Point, State, fault, list::Native, queue::Queue, sync::Issue};
+use super::{BootFault, Point, State, fault, list::Native, queue::Queue, sync::Issue};
 use crate::graphics::{
     guest_memory::{OrderedPredicate, Resources},
     native_scene::{self, Materialize},
 };
 use crate::map::SharedSpace;
 use std::{collections::VecDeque, sync::Arc};
+mod event_demands;
+pub(super) use event_demands::EventDemands;
 mod events;
 pub(super) use events::DelayedWait;
 mod issue;
 use issue::{Ready, flush, ready_prefix};
+mod pump;
+pub(super) use pump::pump_one;
 mod retirement;
 pub(in crate::graphics) use retirement::PoolIssue;
 
@@ -356,6 +360,7 @@ pub(super) struct Gpu<'a> {
     pub progress: &'a crate::graphics::Progress,
     pub wake: &'a crate::native_threads::Wake,
     pub recording_pool: Option<&'a nvn::RecordingPool>,
+    pub event_demands: &'a mut EventDemands,
     pub accepted_submission: bool,
 }
 
@@ -447,41 +452,6 @@ impl Gpu<'_> {
         queue.waiting_word = false;
         Ok(Advance::Complete)
     }
-}
-
-pub(super) fn pump_one(
-    guest: &mut GuestDevice,
-    space: &SharedSpace,
-    progress: &crate::graphics::Progress,
-    address: u64,
-) -> Result<Advance, BootFault> {
-    let State {
-        queues,
-        pending,
-        wake,
-        render_demand,
-        recording_pool,
-        ..
-    } = &mut guest.commands;
-    let queue = queues
-        .get_mut(&address)
-        .ok_or_else(|| fault(("invalid NVN queue", address)))?;
-    let advance = Gpu {
-        demand: render_demand,
-        device: &mut guest.device,
-        resources: &mut guest.resources,
-        scene: &mut guest.scene,
-        space,
-        progress,
-        wake,
-        recording_pool: recording_pool.as_deref(),
-        accepted_submission: false,
-    }
-    .advance(queue)?;
-    if matches!(&advance, Advance::Complete) {
-        pending.remove(&address);
-    }
-    Ok(advance)
 }
 
 fn queue_wait(

@@ -100,14 +100,9 @@ impl Action {
         owner: &crate::graphics::guest_memory::Resources,
     ) -> Result<Option<(u32, bool)>, BootFault> {
         let result = match self {
-            Self::Wait { word, wrap, value } => word.read(space, owner)?.map(|current| {
-                let ready = if *wrap {
-                    current.wrapping_sub(*value) as i32 >= 0
-                } else {
-                    current == *value
-                };
-                (current, ready)
-            }),
+            Self::Wait { word, wrap, value } => word
+                .read(space, owner)?
+                .map(|current| (current, matches_wait(current, *value, *wrap))),
             Self::Signal { .. } => unreachable!("recorded signals execute on the device"),
         };
         let (value, mode) = match self {
@@ -124,6 +119,14 @@ impl Action {
             ),
         );
         Ok(result)
+    }
+}
+
+pub(super) fn matches_wait(current: u32, expected: u32, wrap: bool) -> bool {
+    if wrap {
+        current.wrapping_sub(expected) as i32 >= 0
+    } else {
+        current == expected
     }
 }
 
