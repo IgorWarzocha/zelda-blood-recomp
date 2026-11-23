@@ -3,14 +3,14 @@
 use super::*;
 
 impl Gen {
-    fn native_cbuf_readonly(&self, bank: u32) -> Option<bool> {
+    pub(super) fn native_cbuf_readonly(&self, bank: u32) -> Option<bool> {
         let all = (1u32 << CBUF_COUNT) - 1;
         let mask = self.native.as_ref().unwrap().readonly_constant_banks & all;
         if mask == 0 || mask == all {
             return Some(mask != 0);
         }
-        (0..CBUF_COUNT as u32)
-            .find(|literal| self.uints.get(literal) == Some(&bank))
+        self.uint_literal(bank)
+            .filter(|&bank| bank < CBUF_COUNT as u32)
             .map(|literal| mask & (1 << literal) != 0)
     }
 

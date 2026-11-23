@@ -51,6 +51,7 @@ pub(super) struct State {
     pub push64: u32,
     pub root: u32,
     root_snapshot: root_snapshot::Snapshot,
+    constant_banks: u32,
     pub(super) root_hints: root_hints::Hints,
     packed_half: bool,
     packed_half_used: bool,
@@ -215,6 +216,10 @@ impl State {
             push64,
             root: 0,
             root_snapshot: root_snapshot::Snapshot::default(),
+            constant_banks: analysis
+                .native_constants
+                .iter()
+                .fold(0, |mask, use_| mask | (1 << use_.bank)),
             root_hints,
             packed_half: spec.preserved_float16,
             packed_half_used: false,
@@ -376,14 +381,20 @@ impl Gen {
     }
     pub(super) fn native_open(&mut self) {
         let Some(native) = &self.native else { return };
-        let (push, pointer, ty, stage) = (native.push, native.push64, native.uint64, native.stage);
+        let (push, pointer, ty, stage, constant_banks) = (
+            native.push,
+            native.push64,
+            native.uint64,
+            native.stage,
+            native.constant_banks,
+        );
         let stage = self.uconst(stage as u32);
         let pointer = self
             .module
             .access_chain(pointer, push, &[self.index0, stage]);
         let root = self.module.load(ty, pointer);
         self.native.as_mut().unwrap().root = root;
-        self.native_root_snapshot_open();
+        self.native_root_snapshot_open(constant_banks);
         self.native_image_cache_open();
         self.native_root_hints_open();
         self.native_outlined_cache_open();

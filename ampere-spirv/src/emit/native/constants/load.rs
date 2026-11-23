@@ -40,18 +40,19 @@ impl Gen {
         } else {
             word.bits(38, 16)
         };
-        let offset = self.uconst(offset);
         let address = if indexed {
-            self.module.with_id(128, self.uint_ty, &[base, offset])
+            self.uint_offset(base, offset)
         } else {
-            offset
+            self.uconst(offset)
         };
         let site = self.native.as_ref().unwrap().site;
         let vector_done = if components > 1 {
             let (bank, byte) = self.native_cbuf_coordinates(address, word.bits(54, 5), mode == 2);
-            let (done, slow, values) =
-                self.native_cbuf_vector_begin(bank, byte, components, mode == 2);
-            self.native_constant_write(destination, uniform, values);
+            let vector = self.native_cbuf_vector_begin(bank, byte, components, mode == 2);
+            self.native_constant_write(destination, uniform, vector.values);
+            let Some((slow, done)) = vector.fallback else {
+                return Ok(());
+            };
             self.module.branch(done);
             self.module.label_id(slow);
             Some(done)
@@ -61,20 +62,11 @@ impl Gen {
         let mut values = Vec::new();
         for component in 0..components {
             let byte = if indexed {
-                let bump = self.uconst(component * 4);
-                self.module.with_id(128, self.uint_ty, &[address, bump])
+                self.uint_offset(address, component * 4)
             } else {
                 self.uconst(word.bits(38, 16) + component * 4)
             };
-            let (bank, byte) = if mode == 2 {
-                let shift = self.uconst(16);
-                let bank = self.module.with_id(194, self.uint_ty, &[byte, shift]);
-                let mask = self.uconst(65535);
-                let byte = self.module.with_id(199, self.uint_ty, &[byte, mask]);
-                (bank, byte)
-            } else {
-                (self.uconst(word.bits(54, 5)), byte)
-            };
+            let (bank, byte) = self.native_cbuf_coordinates(byte, word.bits(54, 5), mode == 2);
             let value = self.native_cbuf_typed(bank, byte, site, bytes);
             values.push(if matches!(kind, 1 | 3) {
                 self.sign_extend(value, bytes as u8)

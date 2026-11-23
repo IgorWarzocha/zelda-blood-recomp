@@ -9,6 +9,9 @@ impl Gen {
         flat: bool,
     ) -> (u32, u32) {
         if flat {
+            if let Some(address) = self.uint_literal(address) {
+                return (self.uconst(address >> 16), self.uconst(address & 65535));
+            }
             let shift = self.uconst(16);
             let bank = self.module.with_id(194, self.uint_ty, &[address, shift]);
             let mask = self.uconst(65535);
@@ -19,8 +22,8 @@ impl Gen {
         }
     }
 
-    /// The caller publishes the fast vector, branches to done, then emits its
-    /// original scalar path at slow. Failed vector qualification never faults.
+    /// The caller publishes the fast vector, then emits the original scalar
+    /// path only if a dynamic fallback is needed. Qualification never faults.
     /// A user-uniform boundary preserves each valid word and zeros only the
     /// out-of-range words; driver/source banks keep scalar executed faults.
     pub(in crate::emit) fn native_cbuf_vector_begin(
@@ -29,7 +32,16 @@ impl Gen {
         byte: u32,
         words: u32,
         flat: bool,
-    ) -> (u32, u32, Vec<u32>) {
+    ) -> VectorLoad {
+        if let Some(offset) = self.native_cbuf_proved_offset(bank, byte, words * 4, 4)
+            && (!flat || offset <= 65536 - words * 4)
+        {
+            let address = self.native_cbuf_address(bank, offset);
+            return VectorLoad {
+                values: self.native_cbuf_vector_read(bank, address, words),
+                fallback: None,
+            };
+        }
         let (physical, size) = self.native_cbuf_vector_descriptor(bank);
         let width = self.uconst(words * 4);
         let size_ok = self.module.with_id(174, self.bool_ty, &[size, width]);
@@ -38,9 +50,6 @@ impl Gen {
         let valid = self
             .module
             .with_id(167, self.bool_ty, &[size_ok, offset_ok]);
-        let zero64 = self.native_u64(0);
-        let present = self.module.with_id(171, self.bool_ty, &[physical, zero64]);
-        let valid = self.module.with_id(167, self.bool_ty, &[valid, present]);
         let mask = self.uconst(3);
         let low = self.module.with_id(199, self.uint_ty, &[byte, mask]);
         let aligned = self.module.with_id(170, self.bool_ty, &[low, self.zero]);
@@ -60,15 +69,23 @@ impl Gen {
         self.module.label_id(fast);
         let offset = self.native_widen(byte);
         let at = self.native_add(physical, offset);
+        VectorLoad {
+            values: self.native_cbuf_vector_read(bank, at, words),
+            fallback: Some((slow, done)),
+        }
+    }
+
+    fn native_cbuf_vector_read(&mut self, bank: u32, at: u32, words: u32) -> Vec<u32> {
         let ty = self.module.type_vector(self.uint_ty, words);
         let pointer = self.module.type_pointer(5349, ty);
-        let pointer = self.module.with_id(120, pointer, &[at]);
         // Bank word alignment does not imply natural vector alignment.
-        let vector = self.native_global_load(ty, pointer, 4, None);
-        let values = (0..words)
+        // A mixed dynamic bank can borrow neither immutable ownership nor a
+        // second guarded vector arm. Its original alias-visible form suffices.
+        let readonly = self.native_cbuf_readonly(bank) == Some(true);
+        let vector = self.native_cbuf_memory_read(ty, pointer, at, 4, readonly);
+        (0..words)
             .map(|component| self.module.with_id(81, self.uint_ty, &[vector, component]))
-            .collect();
-        (done, slow, values)
+            .collect()
     }
 
     pub(in crate::emit::native) fn native_cbuf_pair(
@@ -77,7 +94,13 @@ impl Gen {
         byte: u32,
         site: u32,
     ) -> (u32, u32) {
-        let (done, slow, fast) = self.native_cbuf_vector_begin(bank, byte, 2, false);
+        let VectorLoad {
+            values: fast,
+            fallback,
+        } = self.native_cbuf_vector_begin(bank, byte, 2, false);
+        let Some((slow, done)) = fallback else {
+            return (fast[0], fast[1]);
+        };
         let fast_end = self.module.id();
         self.module.branch(fast_end);
         self.module.label_id(fast_end);
@@ -86,8 +109,7 @@ impl Gen {
         // Both operands are read before either destination is published, so
         // faults in this arm see the same architectural state as scalar IMAD.
         let low = self.native_cbuf(bank, byte, site);
-        let four = self.uconst(4);
-        let high_byte = self.module.with_id(128, self.uint_ty, &[byte, four]);
+        let high_byte = self.uint_offset(byte, 4);
         let high = self.native_cbuf(bank, high_byte, site);
         let slow_end = self.module.id();
         self.module.branch(slow_end);
@@ -104,7 +126,7 @@ impl Gen {
     }
 
     fn native_cbuf_vector_descriptor(&mut self, bank: u32) -> (u32, u32) {
-        if let Some((&literal, _)) = self.uints.iter().find(|(_, id)| **id == bank) {
+        if let Some(literal) = self.uint_literal(bank) {
             if literal < CBUF_COUNT as u32 {
                 return self.native_cbuf_descriptor(bank);
             }

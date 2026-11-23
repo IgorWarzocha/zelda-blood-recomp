@@ -72,12 +72,28 @@ impl Gen {
     }
 
     pub(super) fn uconst(&mut self, bits: u32) -> u32 {
-        if let Some(id) = self.uints.get(&bits) {
-            return *id;
+        self.module.constant(self.uint_ty, bits)
+    }
+
+    pub(super) fn uint_literal(&self, id: u32) -> Option<u32> {
+        self.module.word_literal(self.uint_ty, id)
+    }
+
+    pub(super) fn uint_offset(&mut self, base: u32, byte: u32) -> u32 {
+        // The vertex C0/BaseInstance bridge still distinguishes an original
+        // literal operand from an indexed or scalar fallback expression.
+        if self.stage == Stage::Vertex {
+            let byte = self.uconst(byte);
+            return self.module.with_id(128, self.uint_ty, &[base, byte]);
         }
-        let id = self.module.constant(self.uint_ty, bits);
-        self.uints.insert(bits, id);
-        id
+        if let Some(base) = self.uint_literal(base) {
+            return self.uconst(base.wrapping_add(byte));
+        }
+        if byte == 0 {
+            return base;
+        }
+        let byte = self.uconst(byte);
+        self.module.with_id(128, self.uint_ty, &[base, byte])
     }
 
     pub(super) fn fconst(&mut self, bits: u32) -> u32 {

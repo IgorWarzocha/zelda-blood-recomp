@@ -13,17 +13,18 @@ impl Gen {
         guard: Guard,
     ) -> Result<(), Error> {
         let base = self.reg(addr);
-        let disp = self.uconst(offset as u32);
-        let sum = self.module.with_id(128, self.uint_ty, &[base, disp]);
+        let sum = self.uint_offset(base, offset as u32);
         if let Some(native) = &self.native {
             let site = native.site;
             let vector_done = if words > 1 {
                 let (selected, byte) = self.native_cbuf_coordinates(sum, bank, flat);
-                let (done, slow, values) =
-                    self.native_cbuf_vector_begin(selected, byte, u32::from(words), flat);
-                for (lane, value) in values.into_iter().enumerate() {
+                let vector = self.native_cbuf_vector_begin(selected, byte, u32::from(words), flat);
+                for (lane, value) in vector.values.into_iter().enumerate() {
                     self.write(Dest::Reg(dest.wrapping_add(lane as u8)), value, guard);
                 }
+                let Some((slow, done)) = vector.fallback else {
+                    return Ok(());
+                };
                 self.module.branch(done);
                 self.module.label_id(slow);
                 Some(done)
@@ -31,17 +32,8 @@ impl Gen {
                 None
             };
             for lane in 0..words {
-                let bump = self.uconst(u32::from(lane) * 4);
-                let at = self.module.with_id(128, self.uint_ty, &[sum, bump]);
-                let (bank, byte) = if flat {
-                    let shift = self.uconst(16);
-                    let bank = self.module.with_id(194, self.uint_ty, &[at, shift]);
-                    let mask = self.uconst(0xffff);
-                    let byte = self.module.with_id(199, self.uint_ty, &[at, mask]);
-                    (bank, byte)
-                } else {
-                    (self.uconst(bank), at)
-                };
+                let at = self.uint_offset(sum, u32::from(lane) * 4);
+                let (bank, byte) = self.native_cbuf_coordinates(at, bank, flat);
                 let value = self.native_cbuf(bank, byte, site);
                 self.write(Dest::Reg(dest.wrapping_add(lane)), value, guard);
             }
@@ -93,9 +85,8 @@ impl Gen {
             if bank == 24 {
                 return Ok(self.zero);
             }
-            let base = self.uconst(word * 4);
             let index = self.reg(reg);
-            let byte = self.module.with_id(128, self.uint_ty, &[base, index]);
+            let byte = self.uint_offset(index, word * 4);
             let bank = self.uconst(bank);
             return Ok(self.native_cbuf(bank, byte, site));
         }

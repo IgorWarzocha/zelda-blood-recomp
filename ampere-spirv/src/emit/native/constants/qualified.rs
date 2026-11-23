@@ -35,13 +35,11 @@ impl Gen {
             }
             let bank = self.uconst(bank as u32);
             let (physical, size) = self.native_cbuf_descriptor(bank);
-            let present = self.module.with_id(171, self.bool_ty, &[physical, zero]);
             let bytes = self.uconst(bytes);
             let enough = self.module.with_id(174, self.bool_ty, &[size, bytes]);
             let low = self.module.with_id(199, address_ty, &[physical, mask]);
             let aligned = self.module.with_id(170, self.bool_ty, &[low, zero]);
-            let admitted = self.module.with_id(167, self.bool_ty, &[present, enough]);
-            let admitted = self.module.with_id(167, self.bool_ty, &[admitted, aligned]);
+            let admitted = self.module.with_id(167, self.bool_ty, &[enough, aligned]);
             valid = self.module.with_id(167, self.bool_ty, &[valid, admitted]);
         }
         // Only descriptor snapshots are inspected. Failure neither reads guest
@@ -64,37 +62,33 @@ impl Gen {
         byte: u32,
         bytes: u32,
     ) -> Option<u32> {
-        let extents = self.native.as_ref()?.constant_domain.as_ref()?;
         if !matches!(bytes, 1 | 2 | 4) {
             return None;
         }
-        let literal = |id| {
-            self.uints
-                .iter()
-                .find_map(|(&value, &found)| (found == id).then_some(value))
-        };
-        let bank_index = usize::try_from(literal(bank)?).ok()?;
-        let offset = literal(byte)?;
-        let extent = *extents.get(bank_index)?;
-        if offset % bytes != 0 || offset.checked_add(bytes)? > extent {
-            return None;
-        }
-        let (physical, _) = self.native_cbuf_descriptor(bank);
-        let offset = self.native_u64(u64::from(offset));
-        let address = self.native_add(physical, offset);
-        let n = self.native.as_ref().unwrap();
-        let (ty, pointer) = match bytes {
-            1 => (n.uint8, n.ptr8),
-            2 => (n.uint16, n.ptr16),
-            _ => (self.uint_ty, n.ptr32),
-        };
         // Keep the actual load at its original reached PC. The proof lends
         // extent, aligned base and literal offset only, never a guest value.
-        let word = self.native_cbuf_read(bank, ty, pointer, address, bytes);
-        Some(if bytes < 4 {
-            self.module.with_id(113, self.uint_ty, &[word])
-        } else {
-            word
-        })
+        let offset = self.native_cbuf_proved_offset(bank, byte, bytes, bytes)?;
+        let address = self.native_cbuf_address(bank, offset);
+        Some(self.native_cbuf_scalar_read(bank, address, bytes))
+    }
+
+    pub(super) fn native_cbuf_proved_offset(
+        &self,
+        bank: u32,
+        byte: u32,
+        width: u32,
+        alignment: u32,
+    ) -> Option<u32> {
+        let extents = self.native.as_ref()?.constant_domain.as_ref()?;
+        let bank = usize::try_from(self.uint_literal(bank)?).ok()?;
+        let offset = self.uint_literal(byte)?;
+        let extent = *extents.get(bank)?;
+        (offset % alignment == 0 && offset.checked_add(width)? <= extent).then_some(offset)
+    }
+
+    pub(super) fn native_cbuf_address(&mut self, bank: u32, offset: u32) -> u32 {
+        let (physical, _) = self.native_cbuf_descriptor(bank);
+        let offset = self.native_u64(u64::from(offset));
+        self.native_add(physical, offset)
     }
 }

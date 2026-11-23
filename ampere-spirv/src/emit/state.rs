@@ -258,7 +258,6 @@ impl Gen {
             upreds: Vec::new(),
             urs: Vec::new(),
             pc: 0,
-            uints: BTreeMap::from([(0, zero), (1, one)]),
             cbuf,
             memory,
             local,

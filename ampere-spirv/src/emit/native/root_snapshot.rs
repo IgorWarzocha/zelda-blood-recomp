@@ -5,10 +5,11 @@ use super::*;
 pub(super) struct Snapshot {
     words32: BTreeMap<u32, u32>,
     words64: BTreeMap<u32, u32>,
+    banks: [Option<(u32, u32)>; CBUF_COUNT],
 }
 
 impl Gen {
-    pub(super) fn native_root_snapshot_open(&mut self) {
+    pub(super) fn native_root_snapshot_open(&mut self, used_banks: u32) {
         // Reset before another entry function can reuse this emission state:
         // cached IDs must dominate their uses in the current function.
         self.native.as_mut().unwrap().root_snapshot = Snapshot::default();
@@ -22,11 +23,14 @@ impl Gen {
             snapshot.words64.insert(word, value);
         }
         for bank in 0..CBUF_COUNT as u32 {
+            if used_banks & (1 << bank) == 0 {
+                continue;
+            }
             let word = ROOT_CBUF_WORD + bank * 4;
             let physical = self.native_root64(word);
-            let bytes = self.native_root32(word + 2);
-            snapshot.words64.insert(word, physical);
-            snapshot.words32.insert(word + 2, bytes);
+            let raw = self.native_root32(word + 2);
+            let bytes = self.native_cbuf_effective_extent(physical, raw);
+            snapshot.banks[bank as usize] = Some((physical, bytes));
         }
         self.native.as_mut().unwrap().root_snapshot = snapshot;
     }
@@ -65,10 +69,18 @@ impl Gen {
     }
 
     pub(super) fn native_cbuf_descriptor(&mut self, bank: u32) -> (u32, u32) {
-        let static_bank = (0..CBUF_COUNT as u32).find(|value| self.uints.get(value) == Some(&bank));
+        let static_bank = self
+            .uint_literal(bank)
+            .filter(|&bank| bank < CBUF_COUNT as u32);
         if let Some(bank) = static_bank {
+            if let Some(snapshot) = self.native.as_ref().unwrap().root_snapshot.banks[bank as usize]
+            {
+                return snapshot;
+            }
             let word = ROOT_CBUF_WORD + bank * 4;
-            return (self.native_root64(word), self.native_root32(word + 2));
+            let physical = self.native_root64(word);
+            let raw = self.native_root32(word + 2);
+            return (physical, self.native_cbuf_effective_extent(physical, raw));
         }
         // Dynamic bank selection retains its executed lookup. Only private
         // descriptor metadata is cached; guest constant contents never are.
@@ -81,6 +93,16 @@ impl Gen {
         let physical = self.native_metadata64(entry);
         let eight = self.native_u64(8);
         let size_at = self.native_add(entry, eight);
-        (physical, self.native_metadata32(size_at))
+        let raw = self.native_metadata32(size_at);
+        (physical, self.native_cbuf_effective_extent(physical, raw))
+    }
+
+    fn native_cbuf_effective_extent(&mut self, physical: u32, bytes: u32) -> u32 {
+        // Only present banks lend an extent, including compatibility-zero
+        // eligibility. A malformed null address cannot authorize a read.
+        let zero = self.native_u64(0);
+        let present = self.module.with_id(171, self.bool_ty, &[physical, zero]);
+        self.module
+            .with_id(169, self.uint_ty, &[present, bytes, self.zero])
     }
 }

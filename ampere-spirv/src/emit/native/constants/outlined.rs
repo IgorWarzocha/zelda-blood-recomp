@@ -19,7 +19,9 @@ impl Gen {
             return None;
         }
         // Dynamic/invalid bank selection keeps its original executed path.
-        let literal = (0..CBUF_COUNT as u32).find(|value| self.uints.get(value) == Some(&bank))?;
+        let literal = self
+            .uint_literal(bank)
+            .filter(|&bank| bank < CBUF_COUNT as u32)?;
         let readonly = self.native.as_ref().unwrap().readonly_constant_banks & (1 << literal) != 0;
         let index = match bytes {
             1 => 0,
@@ -79,7 +81,7 @@ impl Gen {
             let site = self.module.with_id(55, self.uint_ty, &[]);
             self.module.label();
             let width = self.uconst(bytes);
-            let bounds = self.native_cbuf_bounds(physical, size, byte, bytes);
+            let bounds = self.native_cbuf_bounds(size, byte, bytes);
             let read = self.module.id();
             let failed = self.module.id();
             let done = self.module.id();

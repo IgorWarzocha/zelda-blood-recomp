@@ -56,7 +56,6 @@ struct Gen {
     upreds: Vec<u32>,
     urs: Vec<u32>,
     pc: u32,
-    uints: BTreeMap<u32, u32>,
     cbuf: u32,
     memory: u32,
     local: u32,

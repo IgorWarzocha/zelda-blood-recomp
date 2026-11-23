@@ -8,6 +8,12 @@ mod qualified;
 mod vector;
 pub(super) use outlined::Load;
 
+pub(in crate::emit) struct VectorLoad {
+    pub values: Vec<u32>,
+    /// (slow scalar entry, common join); absent for a proved complete read.
+    pub fallback: Option<(u32, u32)>,
+}
+
 impl Gen {
     pub(in crate::emit) fn native_cbuf(&mut self, bank: u32, byte: u32, site: u32) -> u32 {
         self.native_cbuf_typed(bank, byte, site, 4)
@@ -18,11 +24,8 @@ impl Gen {
         // bank guards, faults and indirect firstInstance publication.
         if self.stage == Stage::Vertex
             && bytes == 4
-            && self.uints.get(&0) == Some(&bank)
-            && self
-                .uints
-                .get(&crate::analysis::constants::FIRST_INSTANCE_BYTE)
-                == Some(&byte)
+            && self.uint_literal(bank) == Some(0)
+            && self.uint_literal(byte) == Some(crate::analysis::constants::FIRST_INSTANCE_BYTE)
         {
             return self
                 .module
@@ -31,11 +34,24 @@ impl Gen {
         if let Some(value) = self.native_qualified_cbuf(bank, byte, bytes) {
             return value;
         }
-        if let Some(value) = self.native_outlined_cbuf(bank, byte, site, bytes) {
-            return value;
+        if let Some(literal) = self.uint_literal(bank) {
+            if literal >= CBUF_COUNT as u32 {
+                if literal != 24 {
+                    let address = self.native_pair(byte, bank);
+                    self.native_fault(address, bytes, ACCESS_READ | ACCESS_CONSTANT, site);
+                }
+                return self.zero;
+            }
+            // Fixed addresses need one unsigned extent test, not the generic
+            // helper's dynamic offset, overflow, and alignment protocol.
+            if self.uint_literal(byte).is_none()
+                && let Some(value) = self.native_outlined_cbuf(bank, byte, site, bytes)
+            {
+                return value;
+            }
+            return self.native_guarded_cbuf(bank, byte, site, bytes).0;
         }
-        let result = self.native.as_ref().unwrap().cb_result;
-        self.store(result, self.zero);
+
         let count = self.uconst(CBUF_COUNT as u32);
         let valid_bank = self.module.with_id(176, self.bool_ty, &[bank, count]);
         let valid_label = self.module.id();
@@ -59,29 +75,34 @@ impl Gen {
         self.module.label_id(checked);
         self.module.branch(done);
         self.module.label_id(valid_label);
+        let (value, read_end) = self.native_guarded_cbuf(bank, byte, site, bytes);
+        self.module.branch(done);
+        self.module.label_id(done);
+        self.module
+            .with_id(245, self.uint_ty, &[self.zero, checked, value, read_end])
+    }
+
+    /// Valid bank index; byte authority remains an executed condition.
+    fn native_guarded_cbuf(&mut self, bank: u32, byte: u32, site: u32, bytes: u32) -> (u32, u32) {
         let (physical, size) = self.native_cbuf_descriptor(bank);
-        let bounds = self.native_cbuf_bounds(physical, size, byte, bytes);
+        let bounds = self.native_cbuf_bounds(size, byte, bytes);
         let load = self.module.id();
         let fault = self.module.id();
         let merged = self.module.id();
         self.module.selection_merge(merged);
         self.module.branch_cond(bounds.valid, load, fault);
         self.module.label_id(load);
-        let offset = self.native_widen(byte);
-        let at = self.native_add(physical, offset);
-        let n = self.native.as_ref().unwrap();
-        let (ty, pointer) = match bytes {
-            1 => (n.uint8, n.ptr8),
-            2 => (n.uint16, n.ptr16),
-            _ => (self.uint_ty, n.ptr32),
-        };
-        let word = self.native_cbuf_read(bank, ty, pointer, at, bytes);
-        let word = if bytes < 4 {
-            self.module.with_id(113, self.uint_ty, &[word])
+        let offset = if let Some(byte) = self.uint_literal(byte) {
+            self.native_u64(u64::from(byte))
         } else {
-            word
+            self.native_widen(byte)
         };
-        self.store(result, word);
+        let at = self.native_add(physical, offset);
+        let word = self.native_cbuf_scalar_read(bank, at, bytes);
+        // A mixed-policy dynamic bank may have emitted its own read merge.
+        let read_end = self.module.id();
+        self.module.branch(read_end);
+        self.module.label_id(read_end);
         self.module.branch(merged);
         self.module.label_id(fault);
         let zero_bound = self.native_cbuf_zero_bound(bank, size, &bounds);
@@ -96,8 +117,24 @@ impl Gen {
         self.module.label_id(failed);
         self.module.branch(merged);
         self.module.label_id(merged);
-        self.module.branch(done);
-        self.module.label_id(done);
-        self.module.load(self.uint_ty, result)
+        let word = self
+            .module
+            .with_id(245, self.uint_ty, &[word, read_end, self.zero, failed]);
+        (word, merged)
+    }
+
+    fn native_cbuf_scalar_read(&mut self, bank: u32, address: u32, bytes: u32) -> u32 {
+        let n = self.native.as_ref().unwrap();
+        let (ty, pointer) = match bytes {
+            1 => (n.uint8, n.ptr8),
+            2 => (n.uint16, n.ptr16),
+            _ => (self.uint_ty, n.ptr32),
+        };
+        let word = self.native_cbuf_read(bank, ty, pointer, address, bytes);
+        if bytes < 4 {
+            self.module.with_id(113, self.uint_ty, &[word])
+        } else {
+            word
+        }
     }
 }

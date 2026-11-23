@@ -12,6 +12,7 @@ pub(crate) struct Module {
     code: Vec<u32>,
     type_ids: HashMap<(u32, Vec<u32>), u32>,
     constant_ids: HashMap<(u32, u64, bool), u32>,
+    word_constants: HashMap<u32, (u32, u32)>,
     specialization_ids: HashMap<u32, (u32, u32, u32)>,
     decoration_ids: HashSet<Vec<u32>>,
 }
@@ -29,6 +30,7 @@ impl Module {
             code: Vec::new(),
             type_ids: HashMap::new(),
             constant_ids: HashMap::new(),
+            word_constants: HashMap::new(),
             specialization_ids: HashMap::new(),
             decoration_ids: HashSet::new(),
         }
@@ -176,7 +178,16 @@ impl Module {
         let operands = [ty, id, bits as u32, (bits >> 32) as u32];
         put(&mut self.types, 43, &operands[..if wide { 4 } else { 3 }]);
         self.constant_ids.insert(key, id);
+        if !wide {
+            self.word_constants.insert(id, (ty, bits as u32));
+        }
         id
+    }
+
+    /// Exact literal IDs, excluding specialization constants and expressions.
+    pub(crate) fn word_literal(&self, ty: u32, id: u32) -> Option<u32> {
+        let &(actual, value) = self.word_constants.get(&id)?;
+        (actual == ty).then_some(value)
     }
 
     pub(crate) fn spec_constant(&mut self, ty: u32, bits: u32, spec_id: u32) -> u32 {
