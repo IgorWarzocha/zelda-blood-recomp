@@ -1,4 +1,5 @@
 //! Diagnostic receipt for one reached, pure packed integer instruction.
+use super::writeback::CpuFields;
 use super::{
     NativeCompiler,
     a64::{
@@ -15,7 +16,7 @@ use cranelift_codegen::ir::{
 };
 use cranelift_frontend::FunctionBuilder;
 use cranelift_module::{DataDescription, Linkage, Module};
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 
 #[derive(Clone, Copy)]
 pub struct SliceSite {
@@ -204,8 +205,8 @@ impl NativeCompiler {
         b.append_block_params_for_function_params(head);
         b.switch_to_block(head);
         let [input, output] = b.block_params(head).try_into().unwrap();
-        let mut fields = BTreeSet::new();
-        let mut packed = BTreeSet::new();
+        let mut fields = CpuFields::default();
+        let mut packed = CpuFields::default();
         for reg in [slice.source, slice.destination] {
             let lo = vector_offset(reg, false);
             fields.extend([lo, lo + 8]);

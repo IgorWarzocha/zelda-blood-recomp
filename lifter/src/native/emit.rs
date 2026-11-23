@@ -10,7 +10,7 @@ use super::registers::{
     Registers, packed_inputs, tls_offset, used_by, vector_offset, written_fields,
 };
 use super::routes::BoundRoutes;
-use super::writeback::{self, Dirty};
+use super::writeback::{self, CpuFields};
 use cranelift_codegen::ir::{self, InstBuilder, MemFlagsData, Value, types};
 use cranelift_frontend::{FunctionBuilder, Switch};
 use std::{collections::BTreeMap, mem::offset_of};
@@ -56,18 +56,23 @@ pub(super) fn function(
         fields.extend(writes);
     }
     let registers = Registers::from_fields(b, cpu, fields, packed_inputs(variants()));
-    let indirect_dirty: Dirty = variants()
-        .flat_map(|i| &i.stmts)
-        .flat_map(written_fields)
-        .chain(
-            leaves
-                .values()
-                .flat_map(|callee| callee.fields.written.iter().copied()),
-        )
-        .chain(projection_fields.into_iter().flat_map(|(_, writes)| writes))
-        .collect();
-    let incoming = (!continuations.has_special()).then(|| writeback::incoming(insns, leaves));
-    let compares = (!continuations.has_special()).then(|| super::compare::incoming(insns));
+    let special_control = continuations.has_special();
+    let indirect_dirty: CpuFields = if special_control {
+        variants()
+            .flat_map(|i| &i.stmts)
+            .flat_map(written_fields)
+            .chain(
+                leaves
+                    .values()
+                    .flat_map(|callee| callee.fields.written.iter()),
+            )
+            .chain(projection_fields.into_iter().flat_map(|(_, writes)| writes))
+            .collect()
+    } else {
+        CpuFields::default()
+    };
+    let incoming = (!special_control).then(|| writeback::incoming(insns, leaves));
+    let compares = (!special_control).then(|| super::compare::incoming(insns));
     let incoming = |pc: u64| match &incoming {
         Some(states) => &states[&pc],
         None => &indirect_dirty,
@@ -307,7 +312,7 @@ impl Emitter<'_, '_> {
         self.b.switch_to_block(done);
     }
 
-    pub(super) fn spin(&mut self, target: u64, f: ir::FuncRef, dirty: &Dirty) {
+    pub(super) fn spin(&mut self, target: u64, f: ir::FuncRef, dirty: &CpuFields) {
         self.registers.flush(self.b, self.cpu, dirty);
         let head = self.iconst(target);
         self.b.ins().call(f, &[self.cpu, head]);
@@ -318,7 +323,7 @@ impl Emitter<'_, '_> {
         &mut self,
         target: Value,
         cases: impl IntoIterator<Item = (u64, ir::Block)>,
-        dirty: &Dirty,
+        dirty: &CpuFields,
         local_fallback: Option<ir::Block>,
     ) {
         let external = self.b.create_block();
@@ -336,7 +341,12 @@ impl Emitter<'_, '_> {
         }
     }
 
-    pub(super) fn tail_exit(&mut self, target: Value, dirty: &Dirty, bound: Option<ir::FuncRef>) {
+    pub(super) fn tail_exit(
+        &mut self,
+        target: Value,
+        dirty: &CpuFields,
+        bound: Option<ir::FuncRef>,
+    ) {
         self.registers.flush(self.b, self.cpu, dirty);
         self.store_cpu(offset_of!(cpu::Cpu, pc), target);
         let tail = match bound {

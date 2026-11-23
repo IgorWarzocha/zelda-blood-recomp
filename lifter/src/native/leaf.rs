@@ -1,16 +1,16 @@
 //! Effects of native entries that cannot cross a host or dispatch boundary.
 use super::a64::ir::{Control, Insn, Stmt};
-use super::registers::{used_fields, written_fields};
+use super::{
+    registers::{used_by, written_fields},
+    writeback::CpuFields,
+};
 use cranelift_codegen::ir::FuncRef;
 use cranelift_module::FuncId;
-use std::{
-    collections::{BTreeMap, BTreeSet},
-    sync::Arc,
-};
+use std::{collections::BTreeMap, sync::Arc};
 
 pub(super) struct Fields {
-    pub used: BTreeSet<usize>,
-    pub written: BTreeSet<usize>,
+    pub used: CpuFields,
+    pub written: CpuFields,
     pub leaf: bool,
     pub depth: usize,
 }
@@ -18,7 +18,7 @@ pub(super) struct Fields {
 impl Fields {
     pub fn new(insns: &BTreeMap<u64, Insn>) -> Self {
         Self {
-            used: used_fields(insns),
+            used: used_by(insns.values()),
             written: insns
                 .values()
                 .flat_map(|insn| &insn.stmts)
@@ -42,8 +42,8 @@ impl Fields {
     }
 
     pub fn include(&mut self, callee: &Self) {
-        self.used.extend(&callee.used);
-        self.written.extend(&callee.written);
+        self.used.union(callee.used);
+        self.written.union(callee.written);
         self.depth = self.depth.max(callee.depth + 1);
     }
 }

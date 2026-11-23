@@ -6,7 +6,7 @@ use super::indirect_thunk::IndirectThunk;
 use super::leaf::LeafCall;
 use super::registers::{clear_upper, tls_offset, vector_offset, written_fields};
 use super::routes::BoundRoutes;
-use super::writeback::Dirty;
+use super::writeback::CpuFields;
 use cranelift_codegen::ir::{self, InstBuilder, MemFlagsData, Value, types};
 use std::{collections::BTreeMap, mem::offset_of};
 
@@ -26,7 +26,7 @@ pub(super) struct Lowering<'a> {
 }
 
 impl Lowering<'_> {
-    pub fn lower(&self, e: &mut Emitter<'_, '_>, insn: &Insn, incoming: &Dirty) {
+    pub fn lower(&self, e: &mut Emitter<'_, '_>, insn: &Insn, incoming: &CpuFields) {
         let Self {
             continuations,
             special,
@@ -44,7 +44,7 @@ impl Lowering<'_> {
         let pc = &insn.addr;
         let mut temps = [None; 256];
         let mut packed = None;
-        let mut dirty = incoming.clone();
+        let mut dirty = *incoming;
         for stmt in &insn.stmts {
             dirty.extend(written_fields(stmt));
             match stmt {
@@ -295,7 +295,7 @@ impl Lowering<'_> {
 }
 
 impl Emitter<'_, '_> {
-    fn zero_pair(&mut self, hook: ir::FuncRef, address: Value, dirty: &Dirty) {
+    fn zero_pair(&mut self, hook: ir::FuncRef, address: Value, dirty: &CpuFields) {
         use ir::condcodes::IntCC;
         let callback = self.b.create_block();
         let stores = self.b.create_block();

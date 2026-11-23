@@ -3,7 +3,7 @@
 //! A held field is outside the callee's entire transitive effect set, so no
 //! descendant can overwrite it. On failed admission publish every ancestor
 //! before entering dispatch; every suspended caller then reloads completely.
-use super::{emit::Emitter, writeback::Dirty};
+use super::{emit::Emitter, writeback::CpuFields};
 use cranelift_codegen::ir::{
     InstBuilder, MemFlagsData, StackSlotData, StackSlotKind, Value, types,
 };
@@ -14,7 +14,7 @@ const COUNT: i32 = 16;
 const PAIRS: i32 = 24;
 
 impl Emitter<'_, '_> {
-    pub(super) fn suspend(&mut self, held: &Dirty) -> Value {
+    pub(super) fn suspend(&mut self, held: &CpuFields) -> Value {
         // Only one callee is active at a time in this native frame. Reuse
         // its slot across call sites instead of multiplying the stack frame.
         let slot = *self.suspended.get_or_insert_with(|| {
@@ -38,8 +38,8 @@ impl Emitter<'_, '_> {
             .store(MemFlagsData::trusted(), count, frame, COUNT);
         for (index, off) in held.iter().enumerate() {
             let at = PAIRS + index as i32 * 16;
-            let offset = self.iconst(*off as u64);
-            let value = self.registers.read(self.b, *off);
+            let offset = self.iconst(off as u64);
+            let value = self.registers.read(self.b, off);
             self.b
                 .ins()
                 .store(MemFlagsData::trusted(), offset, frame, at);
@@ -50,7 +50,7 @@ impl Emitter<'_, '_> {
         frame
     }
 
-    pub(super) fn reload_suspended(&mut self, frame: Value, written: &Dirty) {
+    pub(super) fn reload_suspended(&mut self, frame: Value, written: &CpuFields) {
         let escaped = self
             .b
             .ins()

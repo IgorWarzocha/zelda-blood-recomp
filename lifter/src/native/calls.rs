@@ -1,5 +1,5 @@
 //! Selective publication for proved, admitted closed native call graphs.
-use super::{emit::Emitter, leaf::LeafCall, writeback::Dirty};
+use super::{emit::Emitter, leaf::LeafCall, writeback::CpuFields};
 use cranelift_codegen::ir::{FuncRef, InstBuilder, Value};
 
 impl Emitter<'_, '_> {
@@ -10,7 +10,7 @@ impl Emitter<'_, '_> {
         admit: FuncRef,
         fallback: Option<(FuncRef, FuncRef)>,
         dispatch: FuncRef,
-        dirty: &mut Dirty,
+        dirty: &mut CpuFields,
     ) {
         // Admission cannot enter the host or observe unpublished Cpu fields.
         // An expired grant or override takes the ordinary complete boundary.
@@ -22,14 +22,14 @@ impl Emitter<'_, '_> {
         self.b.ins().brif(admitted, fast, &[], slow, &[]);
 
         self.b.switch_to_block(fast);
-        let published = dirty.intersection(&leaf.fields.used).copied().collect();
+        let published = dirty.intersection(leaf.fields.used);
         self.registers.flush(self.b, self.cpu, &published);
         if leaf.fields.leaf {
             self.b.ins().call(leaf.function, &[self.cpu, self.context]);
             self.registers
                 .reload_fields(self.b, self.cpu, &leaf.fields.written);
         } else {
-            let held = dirty.difference(&leaf.fields.used).copied().collect();
+            let held = dirty.difference(leaf.fields.used);
             let frame = self.suspend(&held);
             self.b.ins().call(leaf.function, &[self.cpu, frame]);
             self.reload_suspended(frame, &leaf.fields.written);
@@ -46,7 +46,7 @@ impl Emitter<'_, '_> {
         self.b.switch_to_block(join);
         // The fallback returned current memory for every field. The union at
         // this join conservatively retains the fast path's unpublished fields.
-        dirty.retain(|off| !leaf.fields.used.contains(off));
+        *dirty = dirty.difference(leaf.fields.used);
     }
 
     pub(super) fn dispatch_call(

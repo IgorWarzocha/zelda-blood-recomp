@@ -5,12 +5,10 @@ use super::a64::{
     fp_status::Destination,
     ir::{Expr, Insn, Stmt, SysReg},
 };
+use super::writeback::CpuFields;
 use cranelift_codegen::ir::{Endianness, InstBuilder, MemFlagsData, Value, types};
 use cranelift_frontend::{FunctionBuilder, Variable};
-use std::{
-    collections::{BTreeMap, BTreeSet},
-    mem::offset_of,
-};
+use std::{collections::BTreeMap, mem::offset_of};
 
 pub(super) struct Registers {
     vars: BTreeMap<usize, Variable>,
@@ -25,8 +23,8 @@ impl Registers {
     pub fn from_fields(
         b: &mut FunctionBuilder<'_>,
         cpu: Value,
-        used: BTreeSet<usize>,
-        candidates: BTreeSet<usize>,
+        used: CpuFields,
+        candidates: CpuFields,
     ) -> Self {
         let cache = Self::from_values(b, used, candidates);
         cache.reload(b, cpu);
@@ -35,15 +33,15 @@ impl Registers {
 
     pub(super) fn from_values(
         b: &mut FunctionBuilder<'_>,
-        mut used: BTreeSet<usize>,
-        candidates: BTreeSet<usize>,
+        mut used: CpuFields,
+        candidates: CpuFields,
     ) -> Self {
         let packed = candidates
-            .into_iter()
+            .iter()
             .filter(|off| {
-                if used.contains(off) && used.contains(&(off + 8)) {
-                    used.remove(off);
-                    used.remove(&(off + 8));
+                if used.contains(*off) && used.contains(off + 8) {
+                    used.remove(*off);
+                    used.remove(off + 8);
                     true
                 } else {
                     false
@@ -52,7 +50,7 @@ impl Registers {
             .map(|off| (off, b.declare_var(types::I64X2)))
             .collect();
         let vars = used
-            .into_iter()
+            .iter()
             .map(|off| (off, b.declare_var(types::I64)))
             .collect();
         Self { vars, packed }
@@ -133,33 +131,33 @@ impl Registers {
         }
     }
 
-    pub fn flush(&self, b: &mut FunctionBuilder<'_>, cpu: Value, dirty: &BTreeSet<usize>) {
-        for off in dirty {
-            if let Some((var, lane)) = self.packed_lane(*off) {
-                let base = *off - 8 * usize::from(lane);
-                if lane == 0 && dirty.contains(&(base + 8)) {
+    pub fn flush(&self, b: &mut FunctionBuilder<'_>, cpu: Value, dirty: &CpuFields) {
+        for off in dirty.iter() {
+            if let Some((var, lane)) = self.packed_lane(off) {
+                let base = off - 8 * usize::from(lane);
+                if lane == 0 && dirty.contains(base + 8) {
                     let value = b.use_var(var);
                     b.ins()
                         .store(MemFlagsData::trusted(), value, cpu, base as i32);
                     continue;
                 }
-                if lane == 1 && dirty.contains(&base) {
+                if lane == 1 && dirty.contains(base) {
                     continue;
                 }
             }
-            let value = self.read(b, *off);
+            let value = self.read(b, off);
             b.ins()
-                .store(MemFlagsData::trusted(), value, cpu, *off as i32);
+                .store(MemFlagsData::trusted(), value, cpu, off as i32);
         }
     }
 
     pub fn reload(&self, b: &mut FunctionBuilder<'_>, cpu: Value) {
         // A callback or guest callee can change any register. Do not introduce
         // AAPCS64 trust at this shared continuation boundary.
-        for (off, var) in &self.vars {
+        for (&off, var) in &self.vars {
             let value = b
                 .ins()
-                .load(types::I64, MemFlagsData::trusted(), cpu, *off as i32);
+                .load(types::I64, MemFlagsData::trusted(), cpu, off as i32);
             b.def_var(*var, value);
         }
         for (&off, &var) in &self.packed {
@@ -170,11 +168,11 @@ impl Registers {
         }
     }
 
-    pub fn reload_fields(&self, b: &mut FunctionBuilder<'_>, cpu: Value, fields: &BTreeSet<usize>) {
-        for off in fields {
-            if let Some((var, lane)) = self.packed_lane(*off) {
-                let base = *off - 8 * usize::from(lane);
-                if fields.contains(&(base + if lane == 0 { 8 } else { 0 })) {
+    pub fn reload_fields(&self, b: &mut FunctionBuilder<'_>, cpu: Value, fields: &CpuFields) {
+        for off in fields.iter() {
+            if let Some((var, lane)) = self.packed_lane(off) {
+                let base = off - 8 * usize::from(lane);
+                if fields.contains(base + if lane == 0 { 8 } else { 0 }) {
                     if lane == 0 {
                         let bits =
                             b.ins()
@@ -184,13 +182,13 @@ impl Registers {
                 } else {
                     let bits = b
                         .ins()
-                        .load(types::I64, MemFlagsData::trusted(), cpu, *off as i32);
-                    self.write(b, *off, bits);
+                        .load(types::I64, MemFlagsData::trusted(), cpu, off as i32);
+                    self.write(b, off, bits);
                 }
-            } else if let Some(var) = self.vars.get(off) {
+            } else if let Some(var) = self.vars.get(&off) {
                 let value = b
                     .ins()
-                    .load(types::I64, MemFlagsData::trusted(), cpu, *off as i32);
+                    .load(types::I64, MemFlagsData::trusted(), cpu, off as i32);
                 b.def_var(*var, value);
             }
         }
@@ -210,8 +208,8 @@ fn vector_half_base(off: usize) -> Option<usize> {
 
 /// Choose one representation per register per core. Promote only where
 /// a typed consumer genuinely uses both halves of the same register.
-pub(super) fn packed_inputs<'a>(insns: impl IntoIterator<Item = &'a Insn>) -> BTreeSet<usize> {
-    let mut offsets = BTreeSet::new();
+pub(super) fn packed_inputs<'a>(insns: impl IntoIterator<Item = &'a Insn>) -> CpuFields {
+    let mut offsets = CpuFields::default();
     for stmt in insns.into_iter().flat_map(|insn| &insn.stmts) {
         let mut take = |reg| {
             offsets.insert(vector_offset(reg, false));
@@ -290,12 +288,8 @@ pub(super) fn packed_inputs<'a>(insns: impl IntoIterator<Item = &'a Insn>) -> BT
     offsets
 }
 
-pub(super) fn used_fields(insns: &BTreeMap<u64, Insn>) -> BTreeSet<usize> {
-    used_by(insns.values())
-}
-
-pub(super) fn used_by<'a>(insns: impl IntoIterator<Item = &'a Insn>) -> BTreeSet<usize> {
-    let mut used = BTreeSet::new();
+pub(super) fn used_by<'a>(insns: impl IntoIterator<Item = &'a Insn>) -> CpuFields {
+    let mut used = CpuFields::default();
     for insn in insns {
         for stmt in &insn.stmts {
             used.extend(written_fields(stmt));
@@ -449,7 +443,7 @@ pub(super) fn tls_offset(reg: SysReg) -> usize {
     }
 }
 
-fn reads(e: &Expr, used: &mut BTreeSet<usize>) {
+fn reads(e: &Expr, used: &mut CpuFields) {
     match e {
         Expr::Reg(n) => {
             used.insert(offset_of!(cpu::Cpu, x) + *n as usize * 8);
