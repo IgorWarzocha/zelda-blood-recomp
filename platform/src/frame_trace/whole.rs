@@ -248,6 +248,7 @@ pub(super) fn event(kind: &str) -> bool {
             | "nvn_wait_with_body"
             | "nvn_wait_carried"
             | "nvn_cpu_host_release"
+            | "nvn_cpu_host_release_lent"
             | "nvn_timestamp_host_release"
             | "nvn_fault_host_release"
             | "nvn_fault_release_loan"
