@@ -124,6 +124,8 @@ def main():
                         help="CPU sample duration with --after-load (default: whole causal duration + 8s)")
     parser.add_argument("--no-causal-trigger", action="store_true",
                         help="with --after-load and --sample-seconds: sample CPU without causal instrumentation; omit runner causal flags")
+    parser.add_argument("--guest-ips-only", action="store_true",
+                        help="sample direct IPs with no stacks; qualify only the admitted Rust guest ELF")
     parser.add_argument("--launch", nargs=argparse.REMAINDER,
                         help="exact unprivileged run-game command; needs --frame-causal-manual unless --no-causal-trigger")
     args = parser.parse_args()
@@ -141,6 +143,9 @@ def main():
         parser.error("--sample-seconds requires --after-load and 1..120 seconds")
     if args.no_causal_trigger and (not load_mode or args.sample_seconds is None):
         parser.error("--no-causal-trigger requires --after-load and explicit --sample-seconds")
+    if args.guest_ips_only and (not args.no_causal_trigger or not args.perf_unprivileged
+                               or args.perf_stack_bytes is not None):
+        parser.error("--guest-ips-only needs unprivileged CPU-only Load sampling without stacks")
     args.after_present = 10 if args.after_present is None and not load_mode else args.after_present
     if args.whole_run and args.wait_evidence:
         parser.error("--whole-run and --wait-evidence are separate captures")
@@ -203,6 +208,8 @@ def main():
     if (proc_root / "exe").resolve() != Path(manifest["executable"]["path"]).resolve(strict=True):
         parser.error("PID does not match the runner's recorded executable")
     guest = manifest["native_code"]
+    if args.guest_ips_only and guest.get("product", {}).get("backend") != "rust-native":
+        parser.error("--guest-ips-only requires the runner's Rust-native product receipt")
     guest_path = Path(guest["path"])
     companion = guest.get("hot_rx_sidecar") or (
         guest_path.suffix == ".so" and guest_path.with_suffix(".so.hot-rx").is_file())
@@ -234,9 +241,10 @@ def main():
                     cpu_only=args.cpu_only, perf_unprivileged=args.perf_unprivileged,
                     no_causal_trigger=args.no_causal_trigger, causal_triggered=False,
                     perf_include_kernel=args.perf_include_kernel, cpu_event=cpu_event,
-                    perf_stack_bytes=stack, decoder=decoder)
-    from profile_maps import snapshot_host
-    evidence["host_snapshot"] = snapshot_host(proc_root, output, manifest["executable"]["sha256"])
+                    perf_stack_bytes=None if args.guest_ips_only else stack, decoder=decoder)
+    if not args.guest_ips_only:
+        from profile_maps import snapshot_host
+        evidence["host_snapshot"] = snapshot_host(proc_root, output, manifest["executable"]["sha256"])
     duration = int(whole_at_load) if whole_at_load else 4
     if load_mode:
         duration = args.sample_seconds or (min(120, int(whole_at_load) + 8)
@@ -251,8 +259,10 @@ def main():
 
     save()
     configurations = [("perf", ["-p", str(args.pid), "-e", cpu_event,
-                                 "-F", "199" if args.whole_run or load_mode else "999", "--call-graph", f"dwarf,{stack}"])]
-    if args.perf_unprivileged:
+                                 "-F", "199" if args.whole_run or load_mode else "999"])]
+    if not args.guest_ips_only:
+        configurations[0][1].extend(["--call-graph", f"dwarf,{stack}"])
+    if args.perf_unprivileged and not args.guest_ips_only:
         configurations[0][1].append("--user-callchains")
     if args.whole_run and not args.cpu_only:
         configurations.append(("scheduler", ["-p", str(args.pid), "-e", "sched:sched_switch",
@@ -307,7 +317,10 @@ def main():
                     if checkpoints.exists() and '"stage": "first-guest-present"' in checkpoints.read_text():
                         ready_at = time.monotonic() + args.after_present
             time.sleep(0.05)
-        attach_deadline = ready_at + LOAD_EDGE_SLACK_SECONDS if load_mode else None
+        # A direct origin sample does not synchronize against a frame event.
+        # Record its actual interval, without racing a causal trigger deadline.
+        attach_slack = 8 if args.guest_ips_only else LOAD_EDGE_SLACK_SECONDS
+        attach_deadline = ready_at + attach_slack if load_mode else None
         if load_mode:
             # Synthesize existing tasks/maps at the measured phase. The normal
             # ping and enable acknowledgements still precede the causal trigger.
@@ -324,7 +337,8 @@ def main():
         # attribution even when the selected DWARF unwinder cannot recover callers.
         from profile_maps import capture as capture_maps
         maps_key = "maps_at_sampling" if args.no_causal_trigger else "maps_at_trigger"
-        evidence[maps_key] = capture_maps(args.pid, output)
+        evidence[maps_key] = capture_maps(
+            args.pid, output, only_path=guest["path"] if args.guest_ips_only else None)
         save()
         if load_mode and evidence[maps_key]["status"] != "captured":
             raise RuntimeError("live map receipt unavailable at the requested Load window")

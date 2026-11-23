@@ -63,12 +63,14 @@ def build_id(read, memory_base=None):
     return None
 
 
-def executable_owners(maps, proc):
+def executable_owners(maps, proc, only_path=None):
     groups = {}
     for line in maps.splitlines():
         address, permissions, offset, device, inode, *names = line.split(maxsplit=5)
         start, end = (int(value, 16) for value in address.split("-"))
         path = names[0] if names else None
+        if only_path is not None and path != only_path:
+            continue
         row = dict(start=start, end=end, permissions=permissions, file_offset=int(offset, 16),
                    device=device, inode=int(inode), path=path)
         groups.setdefault((device, int(inode), path), []).append(row)
@@ -169,14 +171,15 @@ def capture_threads(proc):
     return result
 
 
-def capture(pid, output):
-    record = dict(pid=pid, clock="CLOCK_MONOTONIC", before_ns=time.monotonic_ns())
+def capture(pid, output, only_path=None):
+    record = dict(pid=pid, clock="CLOCK_MONOTONIC", before_ns=time.monotonic_ns(),
+                  owner_scope=only_path)
     proc = Path("/proc") / str(pid)
     try:
         before = (proc / "stat").read_text().rsplit(")", 1)[1].split()[19]
         maps = (proc / "maps").read_text()
         record.update(process_start_ticks=int(before), maps=maps,
-                      executable_owners=executable_owners(maps, proc),
+                      executable_owners=executable_owners(maps, proc, only_path),
                       thread_snapshot=capture_threads(proc))
         after = (proc / "stat").read_text().rsplit(")", 1)[1].split()[19]
         if before != after:
