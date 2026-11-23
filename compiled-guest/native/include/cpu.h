@@ -33,6 +33,10 @@ _Static_assert(offsetof(Cpu, v) == 512, "v");
 
 typedef void (*GuestFn)(Cpu *);
 
+// Called by the generated scene-pair producer after loading its original P.
+uint64_t rt_scene_projection_phase(uint64_t manager, uint64_t view, uint64_t kind,
+                                   const uint16_t layout[8]);
+
 // ---- runtime services (runtime/*.c)
 void rt_dispatch(Cpu *c);                 // call function at c->pc
 void rt_spin_gate(Cpu *c, uint64_t head);  // a pass of a spin wait loop (kernel.c, recomp/patches.py `spin`)

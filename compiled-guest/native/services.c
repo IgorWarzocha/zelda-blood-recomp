@@ -1,5 +1,6 @@
 #include "bridge.h"
 #include "patches.h"
+#include <string.h>
 
 // Profiling is not installed in this execution bridge. The generated entry
 // checks remain disabled; no C host/runtime subsystem is linked.
@@ -38,6 +39,54 @@ CG_EXPORT int cg_configure_patches(const uint8_t *flags, size_t count) {
     for (size_t i = 0; i < count; ++i) if (flags[i] > 1) return 0;
     for (size_t i = 0; i < count; ++i) rt_patch_on[i] = flags[i];
     return 1;
+}
+
+uint64_t rt_scene_projection_phase(uint64_t manager, uint64_t view, uint64_t kind,
+                                   const uint16_t layout[8]) {
+    const uint16_t *l = layout;
+    if (LD32(manager + l[1]) != l[0] || LD64(manager + l[2]) != view)
+        return 0;
+    const uint64_t companion = view + l[3];
+    if (!(LD8(companion + l[4]) & 1))
+        return 0;
+    const uint64_t first_kind = LD64(view + l[5]);
+    const uint64_t second_kind = LD64(companion + l[5]);
+    if (!kind || !first_kind || !second_kind
+        || LD64(first_kind + l[6]) != kind || LD64(second_kind + l[6]) != kind)
+        return 0;
+    const uint64_t projection = view + l[7];
+    if (memcmp((const void *)(uintptr_t)view, (const void *)(uintptr_t)companion, 48)
+        || memcmp((const void *)(uintptr_t)projection,
+                  (const void *)(uintptr_t)(companion + l[7]), 64))
+        return 0;
+    // Accept only the conventional symmetric perspective used by the two
+    // main camera consumers. P[3,2] = -1, so only P[0,2]/P[1,2] need change.
+    for (unsigned i = 0; i < 16; i++) {
+        uint32_t w = LD32(projection + i * 4);
+        if ((w & UINT32_C(0x7f800000)) == UINT32_C(0x7f800000)
+            || ((i == 0 || i == 5) && (w == 0 || w >> 31)))
+            return 0;
+        if (i == 14 ? w != UINT32_C(0xbf800000)
+                    : (i != 0 && i != 5 && i != 10 && i != 11 && (w << 1) != 0))
+            return 0;
+    }
+    // Halton(2,3), 18 phases at Quality (8*(1920/1280)^2), packed
+    // P02=-2*jx/1280 and P12=+2*jy/720. Binary32 words avoid changing
+    // the active guest FP environment to calculate each phase.
+    static const uint64_t phases[] = {
+        UINT64_C(0xb9f2b9d600000000), UINT64_C(0x39f2b9d639cccccd),
+        UINT64_C(0xba8d9712b9cccccd), UINT64_C(0xb921d13a3a19999a),
+        UINT64_C(0x3a4a4588b94ccccd), UINT64_C(0xba4a4588394ccccd),
+        UINT64_C(0x3921d13aba19999a), UINT64_C(0x3a8d97123a333333),
+        UINT64_C(0xbaa88f47b8cccccd), UINT64_C(0xb9bcc96e3999999a),
+        UINT64_C(0x3a14551fba000000), UINT64_C(0xba801af83a000000),
+        UINT64_C(0xb857c1a2b999999a), UINT64_C(0x3a653dbc38cccccd),
+        UINT64_C(0xba2f4d54ba333333), UINT64_C(0x3986d9053a400000),
+        UINT64_C(0x3a9b132cb84ccccd), UINT64_C(0xba9b132c39b33333),
+    };
+    static _Atomic uint32_t sequence;
+    uint32_t phase = atomic_fetch_add_explicit(&sequence, 1, memory_order_relaxed);
+    return phases[phase % (sizeof(phases) / sizeof(*phases))];
 }
 
 void fnprof_hit(uint64_t address, uint64_t lr, uint64_t x0) {

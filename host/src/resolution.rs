@@ -23,10 +23,20 @@ pub(crate) fn configure(
     let table = native
         .patch_table()
         .map_err(|error| fault(error.to_string()))?;
-    let [set] = table.sets.as_slice() else {
-        return Err(fault(
-            "this game requires its generated oot_native1080 patch table",
-        ));
+    let (set, projection) = match table.sets.as_slice() {
+        [set] => (set, false),
+        [set, projection]
+            if projection.name == "oot_fsr_projection"
+                && projection.env == "ZELDA_FSR_PROJECTION_JITTER"
+                && !projection.default_on =>
+        {
+            (set, true)
+        }
+        _ => {
+            return Err(fault(
+                "this game requires its generated oot_native1080 patch table",
+            ));
+        }
     };
     if set.name != "oot_native1080" || set.env != "TOTK_PATCH_OOT_NATIVE1080" || set.default_on {
         return Err(fault("generated resolution patch contract mismatch"));
@@ -55,9 +65,18 @@ pub(crate) fn configure(
         }
         None => None,
     };
+    let jitter = projection
+        && preset == cfg::FsrPreset::Quality
+        && !std::env::var_os("ZELDA_FSR_PROJECTION_JITTER").is_some_and(|v| v == "0");
+    let flags = [enabled, jitter];
     native
-        .configure_patches(&[enabled])
+        .configure_patches(&flags[..1 + usize::from(projection)])
         .map_err(|error| fault(error.to_string()))?;
+    if preset == cfg::FsrPreset::Quality {
+        eprintln!(
+            "resolution: Quality world projection jitter={jitter} generated_owner={projection}"
+        );
+    }
     eprintln!(
         "resolution: oot_native1080={enabled} output={}x{} scene={}x{} FSR={} before guest initialization; aspect-fit linear presentation",
         sizes.output.width,

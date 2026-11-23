@@ -6,6 +6,7 @@ Lifted code cannot be byte-patched when the game runs, so a patch is applied whe
   set  <name> <env> <default>               a patch set: a run-time switch <env>=0/1, <default> when it is unset
   site <set> <module> <address> <original> <replacement> [<replacement> ...]
   scene <set> <byte-offset>                integer width/height pair in the patch page
+  scene_projection <set> <module> <entry> <site> <original> <manager-reg> <index-reg> <view-reg> <kind-reg> <first-projection-vreg> <view-count> <count-offset> <table-offset> <view-stride> <flags-offset> <kind-pointer-offset> <kind-offset> <projection-offset>
 
   spin <module> <head> <back-edge> [<back-edge> ...]
 
@@ -63,7 +64,7 @@ def adrp(pc, target, rd):
 class Table:
     """sets: [(name, env, default)]; sites: {module: {offset: (set index, [word | ('page', reg)], original)}}; page."""
 
-    def __init__(self, sets=(), sites=None, page=0, spins=None, builds=None, images=None, bases=None, text_ends=None, scene=None):
+    def __init__(self, sets=(), sites=None, page=0, spins=None, builds=None, images=None, bases=None, text_ends=None, scene=None, scene_projections=None):
         self.sets = list(sets)
         self.sites = sites or {}
         self.page = page
@@ -73,6 +74,11 @@ class Table:
         self.bases = bases or {}
         self.text_ends = text_ends or {}
         self.scene = scene
+        self.scene_projections = scene_projections or {}
+
+    def projections_for(self, name, base):
+        return {base + entry: (set_index, base + site, *fields)
+                for entry, (set_index, site, _, *fields) in self.scene_projections.get(name, {}).items()}
 
     def apply_image(self, mod, name):
         """After check(), replace the generator's image and text view before discovery or lifting."""
@@ -105,6 +111,7 @@ def load(path, mods):
     """Table from a patch file; mods is layout() output [(name, base, size)]."""
     sets, index, sites, spins, builds, images, text_ends = [], {}, {}, {}, {}, {}, {}
     scene = None
+    scene_projections = {}
     bases = {n: (b, s) for n, b, s in mods}
     for no, raw in enumerate(Path(path).read_text().splitlines(), 1):
         f = raw.split('#', 1)[0].split()
@@ -142,6 +149,24 @@ def load(path, mods):
             if scene is not None or f[1] not in index or offset % 4 or not 0 <= offset <= PAGE - 8:
                 raise PatchError(f'{where}: scene needs one known set and an aligned in-page integer pair')
             scene = (index[f[1]], offset)
+        elif f[0] == 'scene_projection' and len(f) == 19:
+            if f[1] not in index or f[2] not in bases:
+                raise PatchError(f'{where}: unknown projection set or module')
+            entry, site, original = (int(v, 16) for v in f[3:6])
+            regs = tuple(int(v) for v in f[6:11])
+            layout = tuple(int(v, 0) for v in f[11:])
+            view_count, count, views, stride, flags, kind_ptr, kind, projection = layout
+            if (entry < 0 or site < entry or (entry | site) & 3
+                    or not 0 <= original <= 0xffffffff or any(not 0 <= r <= 30 for r in regs[:4])
+                    or not 0 <= regs[4] <= 28 or not 2 <= view_count <= 128
+                    or not 112 <= stride <= 4096
+                    or any(not 0 <= off < 4096 for off in layout[1:])
+                    or flags >= stride or kind_ptr + 8 > stride or projection + 64 > stride):
+                raise PatchError(f'{where}: invalid scene projection contract')
+            mod = scene_projections.setdefault(f[2], {})
+            if mod:
+                raise PatchError(f'{where}: one scene projection owner per module')
+            mod[entry] = (index[f[1]], site, original, *regs, *layout)
         elif f[0] == 'site' and len(f) >= 6:
             if f[1] not in index:
                 raise PatchError(f'{where}: unknown set {f[1]}')
@@ -180,7 +205,13 @@ def load(path, mods):
             raise PatchError(f'{path}: image patches for {name} require a build guard')
         if records.keys() & (sites.get(name, {}).keys() | spins.get(name, {}).keys()):
             raise PatchError(f'{path}: image patches conflict with sites or spins in {name}')
-    return Table(sets, sites, page, spins, builds, images, bases, text_ends, scene)
+    for name, records in scene_projections.items():
+        if name not in builds:
+            raise PatchError(f'{path}: projection site in {name} needs an exact build guard')
+        for _, site, *_ in records.values():
+            if any(site in rows.get(name, {}) for rows in (sites, images, spins)):
+                raise PatchError(f'{path}: conflicting projection annotation in {name}')
+    return Table(sets, sites, page, spins, builds, images, bases, text_ends, scene, scene_projections)
 
 
 def check(table, mod, name):
@@ -188,6 +219,9 @@ def check(table, mod, name):
     want_build = table.builds.get(name)
     if want_build is not None and mod.nso.build_id.lower() != want_build:
         raise PatchError(f'{name}: build id {mod.nso.build_id} does not match {want_build}')
+    for entry, (_, site, original, *_) in table.scene_projections.get(name, {}).items():
+        if not mod.in_text(mod.base + entry) or not mod.in_text(mod.base + site) or mod.word(mod.base + site) != original:
+            raise PatchError(f'{name}+{site:#x}: original projection instruction/owner mismatch')
     if name in table.text_ends:
         end = table.text_ends[name]
         old = mod.nso.text[0] + mod.nso.text[1]
@@ -226,6 +260,8 @@ def branch_target(w, a):
 def header_text(table, marker):
     lifted = {'sites': table.sites, 'spins': table.spins,
               'text_ends': table.text_ends, 'builds': table.builds}
+    if table.scene_projections:
+        lifted['scene_projections'] = table.scene_projections
     alternatives = json.dumps(lifted, sort_keys=True, separators=(',', ':')).encode()
     fingerprint = hashlib.sha256(alternatives).hexdigest()
     scene_set, scene_offset = table.scene if table.scene is not None else (0xFFFFFFFF, 0)
