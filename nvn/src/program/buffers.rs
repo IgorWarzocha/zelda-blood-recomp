@@ -8,7 +8,7 @@ use ash::vk;
 use std::borrow::Cow;
 use vk::{AccessFlags2 as A, PipelineStageFlags2 as P};
 
-pub(super) fn visit(op: &Op, mut add: impl FnMut(&Span, Scope)) {
+pub(crate) fn visit(op: &Op, mut add: impl FnMut(&Span, Scope)) {
     let read = Scope::new(P::COPY, A::TRANSFER_READ, false);
     let write = Scope::new(P::COPY, A::TRANSFER_WRITE, true);
     match op {

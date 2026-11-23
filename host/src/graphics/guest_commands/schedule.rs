@@ -112,6 +112,9 @@ impl Batch {
                 {
                     return Ok(Advance::Blocked(block));
                 }
+                if let (Point::Scene(marker), Some(scene)) = (point, gpu.scene.as_mut()) {
+                    marker.nominate_lineage(scene, gpu.device, gpu.resources);
+                }
                 self.retiring
                     .publish(self.list, self.point, queue, gpu, native)?;
                 let pending = match point {

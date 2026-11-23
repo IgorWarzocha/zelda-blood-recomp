@@ -28,6 +28,7 @@ impl Display {
         }
         let overlay = crate::presentation::before().map_err(fault)?;
         let frames = self.frames.clone();
+        let lineage = device.postprocess_lineage().cloned();
         let id = source.identity();
         let writer = source.last_write_value();
         let spacing = if interval > 1 {
@@ -55,6 +56,9 @@ impl Display {
                     match result {
                         Ok(vk::PresentOutcome::Displayed(timings)) => {
                             let frame = frames.fetch_add(1, Ordering::Relaxed) + 1;
+                            if let Some(lineage) = &lineage {
+                                lineage.presented(id, writer, Some(frame), "displayed");
+                            }
                             if frame == 1 {
                                 eprintln!("nvn: first guest image successfully presented (vk::GameRenderer, retained attachment)");
                             }
@@ -68,12 +72,18 @@ impl Display {
                             platform::frame_trace::guest_presented(guest_window, frame, id, true, writer);
                         }
                         Ok(vk::PresentOutcome::NotDisplayed(reason)) => {
+                            if let Some(lineage) = &lineage {
+                                lineage.presented(id, writer, None, &format!("{reason:?}"));
+                            }
                             if let Some(join) = &join {
                                 join.report(guest_window, id, writer, &format!("{reason:?}"), None, report);
                             }
                             platform::frame_trace::event("wsi_unavailable", format_args!("reason={reason:?} window={guest_window}"));
                         }
                         Err(error) => {
+                            if let Some(lineage) = &lineage {
+                                lineage.presented(id, writer, None, &format!("{error:?}"));
+                            }
                             if let Some(join) = &join {
                                 join.report(guest_window, id, writer, &format!("error({error:?})"), None, None);
                             }

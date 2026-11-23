@@ -4,6 +4,7 @@ mod depth_probe;
 pub(crate) mod diagnostic;
 mod fade;
 mod input;
+mod lineage;
 mod record;
 mod timing;
 
@@ -27,6 +28,7 @@ pub use depth_probe::{WORLD_DEPTH_C3_BYTES, WorldDepthRead};
 pub use diagnostic::{CapturedFsr, CapturedTemporal, FsrCapture};
 pub use fade::{DrawDiagnostics, FADE_FRAGMENT, FADE_VERTEX, FINAL_BLIT, FadeFetch, FadeOperand};
 pub use input::{SceneHdr, SceneOrigin, whole_2d_extent};
+pub use lineage::{PostprocessLineage, PostprocessRange};
 pub use native_vk::SceneSettings;
 pub use native_vk::scene::CAMERA_BYTES;
 pub(crate) use record::SceneOp;

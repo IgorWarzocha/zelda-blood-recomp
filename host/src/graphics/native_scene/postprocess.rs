@@ -253,6 +253,35 @@ impl Lineage {
 }
 
 impl Compute {
+    pub(super) fn nominate_lineage(
+        &self,
+        trace: &nvn::scene::PostprocessLineage,
+        original: &StagePacket,
+    ) {
+        if let Some(replacement) = self.replacements.iter().find(|replacement| {
+            original.descriptors().iter().any(|d| {
+                d.write && d.binding == replacement.binding && d.element == replacement.element
+            })
+        }) {
+            trace.watch(
+                super::lineage::companion_product(self.stage),
+                Some(replacement.view.surface()),
+                Vec::new(),
+            );
+        }
+        if self.stage == Stage::TileClassify {
+            for (name, span) in ["companion_tile_list", "companion_tile_counter"]
+                .into_iter()
+                .zip(&self.spans)
+            {
+                trace.watch_private(name, &span.range);
+            }
+        }
+        if let Dispatch::Indirect(args) = &self.dispatch {
+            trace.watch_private("companion_resolve_indirect", args);
+        }
+    }
+
     /// Record after the original stage. The fork uses that stage's actual
     /// immutable roots and unchanged pipeline, not a hand-built substitute.
     pub(crate) fn encode(

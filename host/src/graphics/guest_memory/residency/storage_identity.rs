@@ -1,4 +1,5 @@
 use super::*;
+use nvn::scene::{PostprocessLineage, PostprocessRange};
 
 /// Canonical address identifies the physical pool, not a virtual wrapper or
 /// a Vulkan view. Reusing that address never reuses the pool incarnation.
@@ -17,6 +18,65 @@ impl Resources {
     ) -> Result<Option<SceneImageKey>, BootFault> {
         self.images.scene_identity(&self.pools, surface)
     }
+
+    pub(in crate::graphics) fn set_postprocess_lineage(
+        &mut self,
+        lineage: Option<PostprocessLineage>,
+    ) {
+        self.aliases.postprocess_lineage = lineage;
+    }
+
+    pub(in crate::graphics) fn postprocess_image_backings(
+        &self,
+        surface: &nvn::Surface,
+    ) -> Vec<PostprocessRange> {
+        let Ok(entries) = self.images.0.lock() else {
+            return Vec::new();
+        };
+        let Some(owner) = entries
+            .owners
+            .get(&surface.identity())
+            .filter(|o| o.pool.is_live())
+        else {
+            return Vec::new();
+        };
+        self.pools
+            .device_backings(&owner.pool, owner.storage, owner.layout.size)
+            .into_iter()
+            .filter_map(postprocess_backing)
+            .collect()
+    }
+
+    pub(in crate::graphics) fn postprocess_raw_backings(
+        &self,
+        address: u64,
+        bytes: u64,
+    ) -> Vec<PostprocessRange> {
+        self.pools
+            .storage_spans(address, bytes)
+            .unwrap_or_default()
+            .into_iter()
+            .filter_map(postprocess_backing)
+            .collect()
+    }
+}
+
+fn postprocess_backing(
+    span: crate::graphics::guest_memory::pool::StorageSpan,
+) -> Option<PostprocessRange> {
+    if !span.pool.is_live() {
+        return None;
+    }
+    let physical = span.pool.physical(span.offset, span.bytes).ok()?.address();
+    let cpu = span.pool.cpu().map(|base| {
+        let start = base + span.offset;
+        start..start + span.bytes
+    });
+    Some(PostprocessRange {
+        physical: physical..physical + span.bytes,
+        cpu,
+        generation: span.pool.serial,
+    })
 }
 
 impl Registry {

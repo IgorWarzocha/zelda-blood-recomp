@@ -214,6 +214,12 @@ fn present(guest: &mut GuestDevice, queue: u64, window: u64, index: u64) -> Resu
         w.interval,
         pixels,
     )?;
+    if guest.device.postprocess_lineage().is_some() {
+        guest
+            .device
+            .finish_postprocess_lineage(&source, copy.value());
+        guest.resources.set_postprocess_lineage(None);
+    }
     guest.commands.record_present_copy(queue, copy.clone())?;
     slot.consumer = Some(copy);
     slot.acquired = false;

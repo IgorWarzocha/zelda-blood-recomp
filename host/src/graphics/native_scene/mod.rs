@@ -3,6 +3,7 @@
 mod buffers;
 mod composite;
 pub(in crate::graphics) mod depth_probe;
+mod lineage;
 mod marker;
 mod origin;
 mod pixels;
@@ -32,6 +33,7 @@ pub(crate) struct State {
     epoch: u64,
     accepted: u64,
     branch: Option<Branch>,
+    lineage_trigger: Option<std::path::PathBuf>,
     pixel_capture: bool,
     quality_capture: Option<std::path::PathBuf>,
     world: quality::World,
@@ -112,6 +114,7 @@ impl State {
             epoch: 0,
             accepted: 0,
             branch: None,
+            lineage_trigger: lineage::trigger(),
             pixel_capture: std::env::var_os("ZELDA_NVN_SCENE_PIXELS").is_some_and(|v| v == "1"),
             quality_capture,
             world,

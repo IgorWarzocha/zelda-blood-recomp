@@ -250,6 +250,18 @@ impl AliasPrefix {
                 }
                 loan.finish_operation();
                 let groups = selected.as_ref().map(|p| point.selected_groups(p));
+                if let Some(trace) = device.postprocess_lineage() {
+                    for access in point.groups(groups.as_deref()).flat_map(rows::Group::all) {
+                        trace.image_alias(
+                            program.input_read_provenance().0,
+                            point.index,
+                            &access.image.surface,
+                            &access.image.geometry.ranges,
+                            access.read,
+                            access.write,
+                        );
+                    }
+                }
                 let operands = point.groups(groups.as_deref());
                 let copies = if let Some(audit) = &mut self.audit {
                     cut.operation::<true>(

@@ -34,6 +34,7 @@ pub struct Device {
     host_timestamps: host_timestamps::Demand,
     pub(crate) window_trace: window_trace::Trace,
     pub(crate) world_trace: Option<Box<crate::program::world_trace::Trace>>,
+    pub(crate) postprocess_lineage: Option<crate::scene::PostprocessLineage>,
     submitted: u64,
     deferred_graphics_wait: Option<u64>,
     pending: VecDeque<(u64, Program)>,
@@ -47,6 +48,9 @@ impl Device {
     }
     pub fn caps(&self) -> &crate::GpuCaps {
         self.preparation.caps()
+    }
+    pub(crate) fn observed_completion(&self) -> u64 {
+        self.timeline.observed()
     }
     pub fn graphics_storage_dma_buf(&self) -> Option<&native_vk::graphics::GraphicsStorageImport> {
         self.ctx.renderer.graphics_storage_dma_buf()
@@ -77,6 +81,7 @@ impl Device {
             host_timestamps: Default::default(),
             window_trace: Default::default(),
             world_trace: None,
+            postprocess_lineage: None,
             readbacks: Default::default(),
             ctx,
             timeline,

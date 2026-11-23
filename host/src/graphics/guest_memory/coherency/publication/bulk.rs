@@ -79,6 +79,9 @@ impl State {
             }
         }
         self.raw.remove(span.clone());
+        if let Some(trace) = &aliases.postprocess_lineage {
+            trace.cpu_publish(&span);
+        }
         if span.end - span.start == PAGE_SIZE {
             self.images.remove(&span.start);
         } else {

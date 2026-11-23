@@ -1,6 +1,7 @@
 mod accesses;
 pub use accesses::PhysicalAccesses;
 mod buffers;
+pub(crate) use buffers::visit as visit_scene_buffer_uses;
 mod build;
 mod dependencies;
 mod encode;
@@ -52,6 +53,15 @@ pub(crate) struct RetiredProgram {
 }
 
 impl Program {
+    pub(crate) fn scene_lineage_operations(&self, mut visit: impl FnMut(u64, usize, &Op, bool)) {
+        for stream in self.0.streams() {
+            let (source, gated) = (stream.source.identity, stream.gate.is_some());
+            for (op, command) in stream.ops().enumerate() {
+                visit(source, op, command, gated);
+            }
+        }
+    }
+
     /// Called only after the accepted physical receipt has completed. Shared
     /// logical Programs keep their executable; an exclusive owner cannot escape
     /// the opaque retired wrapper and may return its private tape immediately.

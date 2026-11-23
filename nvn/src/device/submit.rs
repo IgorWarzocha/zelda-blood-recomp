@@ -283,6 +283,9 @@ impl Device {
         if let Some(trace) = &mut self.world_trace {
             trace.accepted(receipt.value, &samples.programs);
         }
+        if let Some(trace) = &self.postprocess_lineage {
+            trace.accepted(receipt.value, &samples.programs);
+        }
         if crate::program::vertex_issue::enabled()
             && platform::frame_trace::event_enabled(crate::program::vertex_issue::EVENT)
         {

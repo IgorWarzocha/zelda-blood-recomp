@@ -101,6 +101,13 @@ impl Marker {
                 let Some(companion) = scene.compose(device, draw, shaders, *effects)? else {
                     return Ok(Materialize::Unrelated);
                 };
+                if let Some(trace) = device.postprocess_lineage() {
+                    trace.watch(
+                        "companion_composite",
+                        Some(&companion.output.private),
+                        Vec::new(),
+                    );
+                }
                 let mut recording = device.begin_recording();
                 let (hdr, capture) = scene.sample_hdr(device, &companion);
                 companion.encode(
@@ -111,6 +118,9 @@ impl Marker {
                     capture.as_ref(),
                 )?;
                 let program = device.finish(recording).map_err(fault)?;
+                if let Some(trace) = device.postprocess_lineage() {
+                    trace.companion("companion_composite", &program);
+                }
                 scene.composed(companion, |original| {
                     resources
                         .scene_image_key(original)?
@@ -131,12 +141,18 @@ impl Marker {
                 else {
                     return Ok(Materialize::Unrelated);
                 };
+                if let Some(trace) = device.postprocess_lineage() {
+                    companion.nominate_lineage(trace, packet);
+                }
                 let mut recording = device.begin_recording();
                 companion.encode(device, &mut recording, packet, pipeline)?;
                 if let Some(canvas) = &companion.canvas {
                     scene.sample_canvas(device, &mut recording, canvas)?;
                 }
                 let program = device.finish(recording).map_err(fault)?;
+                if let Some(trace) = device.postprocess_lineage() {
+                    trace.companion(super::lineage::companion_product(*stage), &program);
+                }
                 let publishes_canvas = companion.canvas.is_some();
                 scene.computed(*stage, companion.canvas)?;
                 (program, publishes_canvas)

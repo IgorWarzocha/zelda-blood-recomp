@@ -48,6 +48,8 @@ enum OwnerPlane {
 
 #[derive(Default)]
 pub(in crate::graphics::guest_memory) struct Aliases {
+    pub(in crate::graphics::guest_memory) postprocess_lineage:
+        Option<nvn::scene::PostprocessLineage>,
     current: Planes,
     host_visible: Intervals<HostVisible>,
     replicas: replicas::Replicas,
