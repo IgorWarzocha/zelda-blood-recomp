@@ -31,7 +31,7 @@ The PS owner is `nvn.native_graphics`, fragment artifact `b86ef602d4b5a31a04553d
 
 The current graphics recipe `3dc961e38ccbc468a899a2fc87dc998f59722c81c467bd7166729b1e0b660ab8` names fragment request `dee39e7ce4c8e9d96b9ee614995515b186e6332ab2f30e02cb53e74e92107c5c`. An older retained recipe resolves the same Source.
 
-A driver hash identifies an owning pipeline, but RGP can also attach that API hash to a separate driver-generated compute bucket. For example, the hot graphics PSO has a separate N/A/CS event of 2.606 µs. Therefore the 1108.080 µs, 3-event N/A bucket under graphics PSO`796ea32f7c233b66` is left unclassified here pending its own executed code/stage join. It must not be called guest fragment work solely from the owning graphics hash.
+A driver hash identifies an owning pipeline, but RGP can split its work into a separate N/A/CS bucket. The ELF stage mapping matters: the 444-byte hardware CS under the hot graphics PSO is API `.task`, not a compute helper. The hardware CS under graphics PSO `796ea32f7c233b66` is likewise API `.task` (225488 bytes, 96 VGPRs), mapped to native task artifact `5daa9a8b563a11e90c64b9159f647c7bc02a70d265be97590b42b0f2cc18429f`. The 1108.080 µs, 3-event N/A bucket is a candidate for expensive translated task work; its individual executed-stage costs still need confirmation in the event view. N/A or hardware CS alone does not identify driver preprocessing or guest fragment work.
 
 ## Executed events in frame7366
 
@@ -115,6 +115,7 @@ The full code inventory is generated with `tools/rgp-code-objects.py`, all three
 
 - AMD RGP event/instruction timing, hidden latency, sampling, instruction cost and per-shader utilization: https://gpuopen.com/manuals/rgp_manual/events_windows/
 - AMD RGP pipeline duration and profiler overhead: https://gpuopen.com/manuals/rgp_manual/overview_windows/
+- AMD RDNA4 ISA, scalar cache coherence and SMEM completion (§5.7.1.1): https://gpuopen.com/download/rdna4-instruction-set-architecture.pdf
 - AMD ISA view/export controls: https://gpuopen.com/manuals/rgp_manual/isa_view/
 - Mesa source for the actual installed release: https://archive.mesa3d.org/mesa-26.2.5.tar.xz
 - Mesa local selected-source root: `/home/igorw/.cache/zelda-tools/mesa-26.2.5-selected/mesa-26.2.5`.
