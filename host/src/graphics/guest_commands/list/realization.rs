@@ -1,8 +1,8 @@
 //! One queue incarnation owns the live operands. Only a runnable action
 //! borrows the shared caches; its continuation never carries that loan.
+use super::super::{prefix_trace, queue::PreparationActor};
 use super::*;
 use crate::graphics::native_backend::Preparation;
-use std::cell::RefCell;
 
 pub(in crate::graphics) struct Caches {
     pub render: render::Cache,
@@ -16,19 +16,32 @@ pub(in crate::graphics::guest_commands) struct Realization<'a> {
     pub values: &'a BTreeMap<u64, u64>,
     pub device: &'a mut Preparation,
     pub resources: &'a ReadResources,
-    pub caches: &'a RefCell<Caches>,
+    pub actor: &'a PreparationActor,
     pub recording_pool: &'a nvn::RecordingPool,
     pub modes: DeviceModes,
     pub scene_enabled: bool,
 }
 
 impl Realization<'_> {
+    /// A checkpoint owns only this continuation's cursor and retained inputs.
+    /// It does not seal, submit, sample or release any guest operation.
+    pub(in crate::graphics::guest_commands) fn preempt(&self) -> bool {
+        let preempt = self.actor.preempt(self.queue);
+        if preempt && prefix_trace::issue(self.queue) {
+            prefix_trace::event(format_args!(
+                "edge=admission-preempt queue_identity={} reservation={}",
+                self.queue, self.reservation,
+            ));
+        }
+        preempt
+    }
+
     pub(super) fn wait_reservation(&self) -> Option<usize> {
         super::super::prefix_trace::producer(self.queue).then_some(self.reservation)
     }
 
     pub(super) fn run<T>(&mut self, run: impl FnOnce(&mut Realize<'_>) -> T) -> T {
-        let mut caches = self.caches.borrow_mut();
+        let mut caches = self.actor.caches.borrow_mut();
         let Caches { render, shaders } = &mut *caches;
         run(&mut Realize {
             queue: self.queue,
@@ -43,4 +56,17 @@ impl Realization<'_> {
             scene_enabled: self.scene_enabled,
         })
     }
+}
+
+pub(in crate::graphics::guest_commands) async fn yield_owner() {
+    let mut yielded = false;
+    std::future::poll_fn(|cx| {
+        if std::mem::replace(&mut yielded, true) {
+            std::task::Poll::Ready(())
+        } else {
+            cx.waker().wake_by_ref();
+            std::task::Poll::Pending
+        }
+    })
+    .await;
 }

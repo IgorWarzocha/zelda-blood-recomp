@@ -1,7 +1,7 @@
 //! Publish retained native prefixes through the queue reservation while their
 //! suffix is prepared without the shared GuestDevice owner or a virtual core.
 use super::super::{
-    list::{Native, Publisher, Realization},
+    list::{Native, Publisher, Realization, yield_owner},
     schedule::Batch,
     sync::SyncPlan,
 };
@@ -232,13 +232,16 @@ async fn submit(
             values: &prepared.values,
             device: &mut device,
             resources: &resources,
-            caches: &actor.caches,
+            actor,
             recording_pool: &records,
             modes,
             scene_enabled,
         };
         async {
             for list in &prepared.lists {
+                if runtime.preempt() {
+                    yield_owner().await;
+                }
                 let (_, outgoing) = list.realize(&context, &mut runtime, &mut output).await?;
                 context = outgoing;
             }

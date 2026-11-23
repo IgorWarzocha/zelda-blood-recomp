@@ -192,6 +192,9 @@ impl Window {
             let Some(head) = self.entries.front_mut() else {
                 break;
             };
+            if runtime.preempt() {
+                yield_owner().await;
+            }
             if !head.ready() {
                 if !must_wait {
                     break;
@@ -302,6 +305,9 @@ impl Window {
 
     pub(super) async fn finish_unrecorded(&mut self, runtime: &mut Realization<'_>) {
         while let Some(mut entry) = self.entries.pop_front() {
+            if runtime.preempt() {
+                yield_owner().await;
+            }
             entry
                 .wait_ready(runtime.recording_pool, runtime.wait_reservation())
                 .await;

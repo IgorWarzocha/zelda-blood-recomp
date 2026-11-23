@@ -25,7 +25,7 @@ impl ExecutionPlan {
         let mut window = Window::new(retain);
         let result = async {
             for (at, step) in self.steps.iter().enumerate() {
-                if at != 0 && at % 128 == 0 {
+                if runtime.preempt() || (at != 0 && at % 128 == 0) {
                     yield_owner().await;
                 }
                 match step {
@@ -149,19 +149,6 @@ fn scene_boundary(
     } else {
         Ok(false)
     }
-}
-
-async fn yield_owner() {
-    let mut yielded = false;
-    std::future::poll_fn(|cx| {
-        if std::mem::replace(&mut yielded, true) {
-            std::task::Poll::Ready(())
-        } else {
-            cx.waker().wake_by_ref();
-            std::task::Poll::Pending
-        }
-    })
-    .await;
 }
 
 fn reference_window(operands: &LaunchOperands<'_>) -> bool {

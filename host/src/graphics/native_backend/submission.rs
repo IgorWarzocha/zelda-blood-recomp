@@ -8,6 +8,7 @@ use crate::{
 };
 use std::sync::{
     Condvar, OnceLock,
+    atomic::{AtomicU64, Ordering},
     mpsc::{self, Receiver, Sender},
 };
 use std::thread::JoinHandle;
@@ -27,11 +28,20 @@ pub(super) struct Inbox {
     sender: Sender<Option<Job>>,
     wake: Arc<Wake>,
     credits: Arc<Credits>,
+    priority_arrival: Option<Arc<AtomicU64>>,
 }
 
 impl Inbox {
     fn send(&self, job: Option<Job>) -> Result<(), BootFault> {
+        let preferred = self.priority_arrival.as_ref().filter(|_| {
+            job.as_ref()
+                .is_some_and(|job| job.accepted.queue() == guest_commands::PREFERRED_QUEUE)
+        });
         self.sender.send(job).map_err(fault)?;
+        if let Some(arrival) = preferred {
+            // The job is already readable before requesting a fresh sweep.
+            arrival.fetch_add(1, Ordering::Release);
+        }
         self.wake.notify();
         Ok(())
     }
@@ -93,6 +103,10 @@ impl Worker {
         let (sender, receiver) = mpsc::channel();
         let wake = Arc::<Wake>::default();
         let owner_wake = wake.clone();
+        let priority_arrival = (std::env::var("ZELDA_NVN_READY_PREEMPT_QUEUE1").as_deref()
+            == Ok("1"))
+        .then(Arc::<AtomicU64>::default);
+        let owner_arrival = priority_arrival.clone();
         let credits = Arc::<Credits>::default();
         let thread_credits = credits.clone();
         let failure = workers.failure.clone();
@@ -103,7 +117,7 @@ impl Worker {
             .name("nvn-prepare".into())
             .spawn(move || {
                 let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                    drive(boot, owner, receiver, owner_wake)
+                    drive(boot, owner, receiver, owner_wake, owner_arrival)
                 }))
                 .unwrap_or_else(|_| Err(fault("native NVN preparation worker panicked")));
                 thread_credits.close();
@@ -118,6 +132,7 @@ impl Worker {
                 sender,
                 wake,
                 credits,
+                priority_arrival,
             },
             join: Some(join),
             failure,
@@ -187,8 +202,9 @@ fn drive(
     device: SharedDevice,
     receiver: Receiver<Option<Job>>,
     wake: Arc<Wake>,
+    priority_arrival: Option<Arc<AtomicU64>>,
 ) -> Result<(), BootFault> {
     let _active = active::install(&mut boot);
-    let actor = guest_commands::PreparationActor::new(&device)?;
+    let actor = guest_commands::PreparationActor::new(&device, priority_arrival)?;
     ready::drive(&actor, &device, receiver, &wake)
 }

@@ -38,7 +38,7 @@ pub(in crate::graphics) use buffer::{
     RecorderOwner, ScalarOperation, cached_recorder, retain_recorder,
 };
 use list::List;
-pub(super) use queue::{Accepted, PreparationActor, Prepared};
+pub(super) use queue::{Accepted, PREFERRED_QUEUE, PreparationActor, Prepared};
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 pub(crate) use worker::Worker;
