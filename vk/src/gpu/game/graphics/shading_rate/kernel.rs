@@ -2,6 +2,28 @@
 use super::{Allocation, Converter};
 use crate::Error;
 use ash::vk;
+use vk::PipelineStageFlags2 as Stage;
+
+const RATE_READ: Stage = Stage::FRAGMENT_SHADING_RATE_ATTACHMENT_KHR;
+const RATE_WRITE: Stage = Stage::COMPUTE_SHADER;
+const RATE_CONSUMERS: Stage = Stage::from_raw(RATE_READ.as_raw() | Stage::ALL_GRAPHICS.as_raw());
+
+pub(super) fn order_reopen(device: &ash::Device, cmd: vk::CommandBuffer) {
+    // Preserve the original two execution scopes, including earlier compute
+    // work covered by the release. The prior conversion already published the
+    // exact private image in attachment layout; reopening is another read.
+    for (src, dst) in [(RATE_READ, RATE_WRITE), (RATE_WRITE, RATE_CONSUMERS)] {
+        let dependency = [vk::MemoryBarrier2::default()
+            .src_stage_mask(src)
+            .dst_stage_mask(dst)];
+        unsafe {
+            device.cmd_pipeline_barrier2(
+                cmd,
+                &vk::DependencyInfo::default().memory_barriers(&dependency),
+            )
+        };
+    }
+}
 
 #[derive(Clone, Copy)]
 pub(super) struct Kernel {
@@ -79,8 +101,8 @@ impl Kernel {
         // Contents are discarded every execution. A replay may still follow a
         // previous use of this private destination as a KHR rate attachment.
         let begin = vk::ImageMemoryBarrier2::default()
-            .src_stage_mask(vk::PipelineStageFlags2::FRAGMENT_SHADING_RATE_ATTACHMENT_KHR)
-            .dst_stage_mask(vk::PipelineStageFlags2::COMPUTE_SHADER)
+            .src_stage_mask(RATE_READ)
+            .dst_stage_mask(RATE_WRITE)
             .dst_access_mask(vk::AccessFlags2::SHADER_STORAGE_WRITE)
             .old_layout(vk::ImageLayout::UNDEFINED)
             .new_layout(vk::ImageLayout::GENERAL)
@@ -132,12 +154,9 @@ impl Kernel {
         // KHR attachment reads have their own pipeline stage/access; an
         // ALL_COMMANDS read/write barrier alone does not declare the layout.
         let barrier = vk::ImageMemoryBarrier2::default()
-            .src_stage_mask(vk::PipelineStageFlags2::COMPUTE_SHADER)
+            .src_stage_mask(RATE_WRITE)
             .src_access_mask(vk::AccessFlags2::SHADER_STORAGE_WRITE)
-            .dst_stage_mask(
-                vk::PipelineStageFlags2::FRAGMENT_SHADING_RATE_ATTACHMENT_KHR
-                    | vk::PipelineStageFlags2::ALL_GRAPHICS,
-            )
+            .dst_stage_mask(RATE_CONSUMERS)
             .dst_access_mask(vk::AccessFlags2::FRAGMENT_SHADING_RATE_ATTACHMENT_READ_KHR)
             .old_layout(vk::ImageLayout::GENERAL)
             .new_layout(vk::ImageLayout::FRAGMENT_SHADING_RATE_ATTACHMENT_OPTIMAL_KHR)

@@ -125,6 +125,9 @@ impl RateBinding {
     pub(crate) fn convert(&self, cmd: vk::CommandBuffer) {
         unsafe { self.0.physical.pass.record(cmd) }
     }
+    pub(crate) fn order_reopen(&self, cmd: vk::CommandBuffer) {
+        unsafe { self.0.physical.pass.order_reopen(cmd) }
+    }
     pub(crate) fn attachment(&self) -> vk::RenderingFragmentShadingRateAttachmentInfoKHR<'static> {
         self.0.physical.pass.attachment()
     }

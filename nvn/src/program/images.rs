@@ -16,6 +16,10 @@ enum Visibility {
 pub(super) struct Images(HashMap<vk::Image, Visibility>);
 
 impl Images {
+    pub(super) fn written(&self, image: vk::Image) -> bool {
+        matches!(self.0.get(&image), Some(Visibility::Written))
+    }
+
     pub(super) fn reader_ready(&self, use_: &ImageUse) -> bool {
         matches!(
             self.0.get(&use_.surface.0.handle),

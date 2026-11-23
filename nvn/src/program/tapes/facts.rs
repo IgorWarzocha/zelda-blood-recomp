@@ -8,7 +8,7 @@ use std::sync::{Arc, Weak};
 
 pub(super) struct Facts {
     pub samples: Arc<Effects>,
-    pub rendering: [u64; 9],
+    pub rendering: [u64; super::super::rendering::WORK],
     pub cuts: Cuts,
     pub query: outputs::Work,
     pub reports: [u64; 7],

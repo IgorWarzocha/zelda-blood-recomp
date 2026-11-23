@@ -20,6 +20,7 @@ use crate::{
     Error,
     commands::Op,
     context::Context,
+    execute::DrawScope,
     generated::{Run, storage::Storage},
     hazards::Hazards,
     samples::Recording,
@@ -139,7 +140,7 @@ pub(super) fn record(
                 let [published, acquires, _] = images.launch(cmd, launch.image_uses(), false);
                 fixed_dispatch_reads += published;
                 rendering.work[2] += acquires;
-                launch.encode(cmd, false, false, None, None, || Ok(()))?;
+                launch.encode(cmd, DrawScope::Open, false, None, None, || Ok(()))?;
                 launch.physical_image_writes(|surface| {
                     writes
                         .entry(surface.0.handle)
@@ -268,7 +269,7 @@ pub(super) fn record(
                     }
                 }
                 samples.end_draw(cmd);
-                rendering.accept(launch, continued, heap);
+                rendering.accept(launch, DrawScope::from_continued(continued), heap);
                 rendering.invalidate_draw_state();
                 launch.physical_image_writes(|surface| {
                     writes

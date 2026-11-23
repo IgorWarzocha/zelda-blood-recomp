@@ -11,7 +11,7 @@ use crate::{
     Error,
     commands::Op,
     context::Context,
-    execute::{ImageUse, Launch},
+    execute::{DrawScope, ImageUse, Launch},
     generated::Run,
     hazards::{Hazards, Scope, Use, Uses},
 };
@@ -302,7 +302,7 @@ impl<'a> Region<'a> {
     pub fn account(&self, rendering: &mut Rendering<'a>) {
         let heap = self.launches[0].resident_heap_identity();
         for (index, launch) in self.launches.iter().enumerate() {
-            rendering.accept(launch, index != 0, heap);
+            rendering.accept(launch, DrawScope::from_continued(index != 0), heap);
         }
         rendering.finished_region();
     }

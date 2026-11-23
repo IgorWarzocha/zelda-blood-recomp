@@ -223,12 +223,13 @@ impl Launch {
     pub(crate) fn encode(
         &self,
         cmd: vk::CommandBuffer,
-        continue_rendering: bool,
+        scope: DrawScope,
         same_resident_heap: bool,
         prior: Option<&Self>,
         gate: Option<&crate::predicate::Gate>,
         before_draw: impl FnOnce() -> Result<(), Error>,
     ) -> Result<[u64; 6], Error> {
+        let continue_rendering = scope.continued();
         let p = &self.pipeline.0;
         let prior = prior
             .filter(|prior| Arc::ptr_eq(p, &prior.pipeline.0))
@@ -258,7 +259,11 @@ impl Launch {
             && !continue_rendering
             && let Some(rate) = &d.rate
         {
-            rate.convert(cmd)
+            if scope == DrawScope::ReopenRate {
+                rate.order_reopen(cmd);
+            } else {
+                rate.convert(cmd);
+            }
         }
         unsafe {
             if let Some(handle) = handle {
@@ -305,6 +310,28 @@ impl Launch {
         Ok(reused)
     }
 }
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum DrawScope {
+    Open,
+    Continue,
+    ReopenRate,
+}
+
+impl DrawScope {
+    pub(crate) fn from_continued(continued: bool) -> Self {
+        if continued {
+            Self::Continue
+        } else {
+            Self::Open
+        }
+    }
+
+    pub(crate) fn continued(self) -> bool {
+        self == Self::Continue
+    }
+}
+
 impl Recorder<'_> {
     fn launch(
         &mut self,

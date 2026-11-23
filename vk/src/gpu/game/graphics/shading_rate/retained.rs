@@ -93,6 +93,14 @@ impl RatePass {
             .shading_rate_attachment_texel_size(out.texel)
     }
     /// # Safety
+    /// Outside rendering on this device, with this pass's conversion already
+    /// recorded in this primary and neither source contents nor output changed
+    /// since. Retain the pass and source through physical completion.
+    pub unsafe fn order_reopen(&self, cmd: vk::CommandBuffer) {
+        super::kernel::order_reopen(self.kernel.device.device(), cmd);
+    }
+
+    /// # Safety
     /// Caller orders source writes and records on the retained device queue
     /// outside rendering. Keep the pass and source through physical completion.
     pub unsafe fn record(&self, cmd: vk::CommandBuffer) {

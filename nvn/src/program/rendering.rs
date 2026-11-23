@@ -1,8 +1,15 @@
 //! Attachment order belongs to one rendering instance. End it only when a
 //! changed target or a real dependency requires a command outside rendering.
 use super::images::Images;
-use crate::{TextureView, commands::Op, context::Context, execute::Launch};
+use crate::{
+    TextureView,
+    commands::Op,
+    context::Context,
+    execute::{DrawScope, Launch},
+};
 use ash::vk;
+
+pub(crate) const WORK: usize = 10;
 
 #[derive(Clone, Copy)]
 pub(super) enum Cut {
@@ -58,9 +65,10 @@ pub(super) struct Rendering<'a> {
     current: Option<&'a Launch>,
     heap: Option<usize>,
     native_state: bool,
+    rate_reopens: bool,
     // Instances, continued draws, scoped acquires, removed attachment acquires,
-    // rate conversions/reuse, then color/depth/stencil NONE store operations.
-    pub(crate) work: [u64; 9],
+    // rate conversions/reuse, color/depth/stencil NONE stores, reused reopens.
+    pub(crate) work: [u64; WORK],
     pub(crate) cuts: Cuts,
     pub(crate) draw_commands_removed: [u64; 6],
 }
@@ -70,6 +78,13 @@ fn view(a: &Option<TextureView>, b: &Option<TextureView>) -> bool {
 }
 
 impl<'a> Rendering<'a> {
+    pub(super) fn ordinary(rate_reopens: bool) -> Self {
+        Self {
+            rate_reopens,
+            ..Self::default()
+        }
+    }
+
     pub(super) fn active(&self) -> bool {
         self.current.is_some()
     }
@@ -125,12 +140,28 @@ impl<'a> Rendering<'a> {
         self.current.filter(|_| self.native_state)
     }
 
+    /// The live instance owns the prior conversion receipt. Any intervening
+    /// helper, real guest barrier or generated body ends that instance.
+    pub(super) fn reopen_rate(&self, next: &Launch, images: &Images) -> Option<vk::Image> {
+        if !self.rate_reopens {
+            return None;
+        }
+        let prior = self.prior_draw()?.draw()?;
+        let next = next.draw()?;
+        let (prior_rate, rate) = prior.rate.as_ref().zip(next.rate.as_ref())?;
+        let source = rate.source().surface().0.handle;
+        (prior.area == next.area && prior_rate.same_plan(rate) && !images.written(source))
+            .then_some(source)
+    }
+
     pub(super) fn invalidate_draw_state(&mut self) {
         self.native_state = false;
         self.heap = None;
     }
 
-    pub(super) fn accept(&mut self, launch: &'a Launch, continued: bool, heap: Option<usize>) {
+    pub(super) fn accept(&mut self, launch: &'a Launch, scope: DrawScope, heap: Option<usize>) {
+        let continued = scope.continued();
+        let reopened = scope == DrawScope::ReopenRate;
         let draw = launch.draw().unwrap();
         let stores = launch.attachment_stores();
         self.heap = heap;
@@ -138,10 +169,11 @@ impl<'a> Rendering<'a> {
         self.current = Some(launch);
         self.work[usize::from(continued)] += 1;
         if draw.rate.is_some() {
-            self.work[4 + usize::from(continued)] += 1;
+            self.work[4 + usize::from(continued || reopened)] += 1;
+            self.work[9] += u64::from(reopened);
         }
         if !continued {
-            for (sum, count) in self.work[6..].iter_mut().zip(stores.none_counts()) {
+            for (sum, count) in self.work[6..9].iter_mut().zip(stores.none_counts()) {
                 *sum += count;
             }
         }

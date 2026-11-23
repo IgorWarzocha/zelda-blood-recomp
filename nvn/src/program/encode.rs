@@ -4,7 +4,9 @@ use super::{
     images::Images,
     rendering::{Command, Cut, Rendering},
 };
-use crate::{Error, commands::Op, context::Context, hazards::Hazards, surface::Transfer};
+use crate::{
+    Error, commands::Op, context::Context, execute::DrawScope, hazards::Hazards, surface::Transfer,
+};
 use ash::vk;
 
 pub(super) fn record_op<'a>(
@@ -35,6 +37,10 @@ pub(super) fn record_op<'a>(
         Err(Cut::Command(Command::for_op(op)))
     };
     let continue_rendering = continuation.is_ok();
+    let reopen = match (&continuation, op) {
+        (Err(_), Op::Launch(l)) => rendering.reopen_rate(l, images),
+        _ => None,
+    };
     if let Err(cut) = continuation {
         rendering.end(ctx, cmd, cut);
     }
@@ -46,12 +52,17 @@ pub(super) fn record_op<'a>(
         rendering.work[2] += scoped;
         rendering.work[3] += removed;
         before_execute();
+        let scope = if reopen.is_some_and(|source| !images.written(source)) {
+            DrawScope::ReopenRate
+        } else {
+            DrawScope::from_continued(continue_rendering)
+        };
         let heap = l.resident_heap_identity();
         let same_heap = continue_rendering && rendering.same_heap(heap);
         // This proof ends with the rendering instance, which excludes every
         // graphics helper and any dependency requiring an intervening command.
         let prior = rendering.prior_draw().filter(|_| continue_rendering);
-        let reused = l.encode(cmd, continue_rendering, same_heap, prior, gate, || {
+        let reused = l.encode(cmd, scope, same_heap, prior, gate, || {
             samples.begin_draw(cmd, l.samples.as_ref())
         })?;
         for (sum, value) in rendering.draw_commands_removed.iter_mut().zip(reused) {
@@ -59,7 +70,7 @@ pub(super) fn record_op<'a>(
         }
         samples.end_draw(cmd);
         if l.draw().is_some() {
-            rendering.accept(l, continue_rendering, heap);
+            rendering.accept(l, scope, heap);
         }
         return Ok(());
     }

@@ -38,7 +38,7 @@ pub(super) struct Recorded {
     pub generated_work: [u64; 10],
     pub generated_refusals: [u64; 9],
     pub native_work: [u64; 10],
-    pub rendering_work: [u64; 9],
+    pub rendering_work: [u64; super::rendering::WORK],
     pub rendering_cuts: Cuts,
     pub draw_commands_removed: [u64; 6],
     pub query_work: outputs::Work,
@@ -162,12 +162,15 @@ fn record_prepared<'a>(
     // external buffer inputs once, then carry exact hazards through every op.
     let mut mark_index = 0;
     let mut query_owners = Vec::new();
+    // Only an ordinary unpredicated primary owns the adjacent-scope proof.
+    let mut rate_reopens = regions.selected.is_empty() && marks.is_none();
     let mut at = 0;
     while at < entries.len() {
         if let Some(region) = regions.selected.get(&at) {
             at += region.len();
             continue;
         }
+        rate_reopens &= entries[at].gate.is_none();
         if let Op::Launch(launch) = entries[at].op
             && let Some(owner) = &launch.samples
         {
@@ -180,7 +183,7 @@ fn record_prepared<'a>(
     let mut dependencies = dependencies::Pending::default();
     let mut seen = Hazards::default();
     let mut images = Images::default();
-    let mut rendering = Rendering::default();
+    let mut rendering = Rendering::ordinary(rate_reopens);
     let mut entry_index = 0;
     let mut first_segment = true;
     let mut native_work = [0; 10];
