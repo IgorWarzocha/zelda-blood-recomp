@@ -203,7 +203,7 @@ impl Window {
                     .pending
                     .as_ref()
                     .map_or(0, nvn::Recording::native_commands);
-                self.seal(runtime)?;
+                self.native.flush_ready(runtime.device, &mut self.pending)?;
                 self.publish(output)?;
                 self.waits += 1;
                 let _wait = platform::frame_trace::Span::begin(

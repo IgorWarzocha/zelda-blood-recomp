@@ -48,7 +48,7 @@ impl Native {
                 self.point(self.programs.len(), &Point::Scene(marker));
             }
             Some(render::SceneDraw::Deferred { draw, after }) => {
-                self.flush(owner, pending)?;
+                self.flush_ready(owner.device, pending)?;
                 *pending = Some(draw);
                 self.flush(owner, pending)?;
                 if let Some(marker) = after {
@@ -90,15 +90,34 @@ impl Native {
         owner: &Realize<'_>,
         pending: &mut Option<nvn::Recording>,
     ) -> Result<(), BootFault> {
+        self.finish_prefix(pending, |recording| {
+            owner
+                .device
+                .finish_retained(recording, owner.recording_pool)
+        })
+    }
+
+    /// A consumer is about to suspend. Do not enqueue older ready metadata
+    /// behind the successor's already-admitted stage jobs.
+    pub(super) fn flush_ready(
+        &mut self,
+        device: &crate::graphics::native_backend::Preparation,
+        pending: &mut Option<nvn::Recording>,
+    ) -> Result<(), BootFault> {
+        self.finish_prefix(pending, |recording| device.finish_linkable(recording))
+    }
+
+    fn finish_prefix(
+        &mut self,
+        pending: &mut Option<nvn::Recording>,
+        finish: impl FnOnce(nvn::Recording) -> Result<nvn::Program, nvn::Error>,
+    ) -> Result<(), BootFault> {
         if let Some(pending) = pending.take()
             && pending.native_commands() != 0
         {
             self.requirements.mappings(pending.mapping_witnesses());
             if matches!(pending.pipelines_ready(), Ok(true)) {
-                let source = owner
-                    .device
-                    .finish_retained(pending, owner.recording_pool)
-                    .map_err(fault)?;
+                let source = finish(pending).map_err(fault)?;
                 self.programs.push(source);
             } else {
                 self.point(
