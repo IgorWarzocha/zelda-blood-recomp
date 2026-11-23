@@ -7,7 +7,7 @@ pub(in crate::graphics) struct IssueInputs {
     raw: residency::Intervals<Backing>,
     images: ImageWrites,
     blocked: residency::Intervals<()>,
-    stamps: BTreeMap<SourceRange, Option<Arc<CpuSourceStamp>>>,
+    sources: sources::Sources,
     seeds: Vec<seed::Seed>,
     operations: usize,
     copied: u64,
@@ -71,10 +71,8 @@ impl IssueInputs {
             self.reused += reused;
             self.copies += copies;
         }
-        if let Some(seed) = input.seed.take() {
-            for (key, stamp) in &seed.stamps {
-                self.stamps.insert(*key, stamp.clone());
-            }
+        if let Some(mut seed) = input.seed.take() {
+            self.sources.stage(std::mem::take(&mut seed.stamps));
             self.seeds.push(seed);
         }
     }
@@ -108,11 +106,8 @@ impl IssueInputs {
         self.blocked.gaps(range)
     }
 
-    pub(in crate::graphics::guest_memory::coherency) fn stamp(
-        &self,
-        key: &SourceRange,
-    ) -> Option<&Option<Arc<CpuSourceStamp>>> {
-        self.stamps.get(key)
+    pub(in crate::graphics::guest_memory::coherency) fn sources(&self) -> &sources::Sources {
+        &self.sources
     }
 }
 
@@ -202,7 +197,11 @@ impl Resources {
             ),
         );
         let IssueInputs {
-            raw, images, seeds, ..
+            raw,
+            images,
+            seeds,
+            sources,
+            ..
         } = inputs;
         let writes: Writes = raw
             .into_ranges()
@@ -258,8 +257,8 @@ impl Resources {
         self.aliases.commit(aliases, &receipt);
         for seed in seeds {
             seed.trace_video(&receipt);
-            self.coherence.commit_seed(seed.stamps);
         }
+        self.coherence.sources.commit(sources);
         self.coherence
             .authority
             .commit(armed, guards, &receipt, writes, images)?;

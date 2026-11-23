@@ -12,6 +12,7 @@ mod plan;
 pub(in crate::graphics) use plan::{GateInputs, IssueInputs, IssuePreparation, OperationInput};
 mod publication;
 mod seed;
+mod sources;
 mod staging;
 use super::super::native_backend::{SharedDevice, lock_device};
 use super::{
@@ -29,7 +30,7 @@ use std::{collections::BTreeMap, ops::Range, sync::Arc};
 
 #[derive(Default)]
 pub(super) struct Coherence {
-    stamps: BTreeMap<(u64, u64, u64), Arc<CpuSourceStamp>>,
+    sources: sources::Sources,
     pub(super) authority: Authority,
     plans: plan::Plans,
     small_seeds: SmallSeeds,
@@ -88,7 +89,7 @@ impl Coherence {
     }
 
     pub fn retire(&mut self, serial: u64) {
-        self.stamps.retain(|(owner, _, _), _| *owner != serial);
+        self.sources.retire(serial);
         self.plans.retire(serial);
     }
 
@@ -96,14 +97,10 @@ impl Coherence {
         self.plans.retire_images(surfaces);
     }
 
-    fn commit_seed(&mut self, stamps: Vec<(SourceRange, Option<Arc<CpuSourceStamp>>)>) {
-        for (key, stamp) in stamps {
-            if let Some(stamp) = stamp {
-                self.stamps.insert(key, stamp);
-            } else {
-                self.stamps.remove(&key);
-            }
-        }
+    fn commit_seed(&mut self, updates: sources::Updates) {
+        let mut pending = sources::Sources::default();
+        pending.stage(updates);
+        self.sources.commit(pending);
     }
 
     fn release_unsubmitted(
@@ -173,8 +170,6 @@ impl Coherence {
         Ok(())
     }
 }
-
-type SourceRange = (u64, u64, u64);
 
 impl Resources {
     pub(in crate::graphics) fn canonical_operand(&self, address: u64, size: u64) -> bool {

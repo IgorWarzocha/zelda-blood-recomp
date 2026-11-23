@@ -11,7 +11,7 @@ pub(super) use epochs::PageEpochs;
 pub(crate) use generation::ReadGeneration;
 pub(in crate::host) use generation::{GenerationMapping, Retirements};
 pub(super) use source::CanonicalEpochs;
-pub use source::{CpuSourceStamp, CpuSourceStatus};
+pub use source::{CpuSourceBytes, CpuSourceChanges, CpuSourceStamp, CpuSourceStatus};
 
 /// Page-level observation, not a lock or permission to defer CPU visibility.
 /// Native stores after the observation can still race a consumer.

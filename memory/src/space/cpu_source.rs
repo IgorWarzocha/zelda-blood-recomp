@@ -1,8 +1,31 @@
 //! Exact canonical-byte and native-page validity for retained GPU sources.
 use super::AddressSpace;
-use crate::{CpuSourceStamp, CpuSourceStatus, CpuWriteObservation, Error, GuestAddr};
+use crate::{
+    CpuSourceBytes, CpuSourceStamp, CpuSourceStatus, CpuWriteObservation, Error, GuestAddr,
+};
+use std::ops::Range;
 
 impl AddressSpace {
+    /// Admit one current CPU-owned hole. The borrowed owner can classify and
+    /// copy multiple witness fragments after a single address-space harvest.
+    pub fn cpu_source_observe(
+        &mut self,
+        range: Range<u64>,
+        observation: &mut CpuWriteObservation,
+    ) -> Result<Option<CpuSourceBytes<'_>>, Error> {
+        self.ready()?;
+        if range.start >= range.end {
+            return Ok(None);
+        }
+        self.host
+            .cpu_source_observe(range, observation)
+            .map_err(|failure| Error::Host {
+                what: "GPU source cut",
+                addr: failure.addr,
+                size: failure.size,
+            })
+    }
+
     /// Capture only at the original checked producer handoff. This is not CPU
     /// ownership; the consumer must independently validate GPU-content lineage.
     pub fn cpu_source_stamp(

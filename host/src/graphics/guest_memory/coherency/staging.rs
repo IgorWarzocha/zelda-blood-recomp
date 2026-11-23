@@ -1,6 +1,35 @@
 //! Fresh bulk ranges go straight to private transfer storage. Small dirty
 //! pages coalesce before recording so one changed run is still one GPU copy.
 use super::*;
+use std::mem::MaybeUninit;
+
+#[derive(Clone, Copy)]
+pub(super) enum CaptureSource<'a> {
+    Admitted(memory::CpuSourceBytes<'a>),
+    Canonical(&'a memory::AddressSpace),
+}
+
+impl CaptureSource<'_> {
+    fn capture<'out>(
+        self,
+        at: GuestAddr,
+        out: &'out mut [MaybeUninit<u8>],
+    ) -> Result<&'out [u8], BootFault> {
+        match self {
+            Self::Admitted(source) => source.capture(at, out),
+            Self::Canonical(space) => space.canonical_capture(at, out),
+        }
+        .map_err(mem)
+    }
+
+    fn append(self, at: GuestAddr, size: usize, out: &mut Vec<u8>) -> Result<(), BootFault> {
+        match self {
+            Self::Admitted(source) => source.append(at, size, out),
+            Self::Canonical(space) => space.canonical_read_append(at, size, out),
+        }
+        .map_err(mem)
+    }
+}
 
 pub(super) enum Payload {
     Small(Vec<u8>),
@@ -21,7 +50,7 @@ pub(super) struct Staging<'a> {
     pub(super) reused_bytes: u64,
     pub(super) direct_bytes: u64,
     pub(super) runs: Vec<Run>,
-    pub(super) stamps: Vec<(SourceRange, Option<Arc<CpuSourceStamp>>)>,
+    pub(super) stamps: sources::Updates,
 }
 
 pub(super) struct Run {
@@ -48,7 +77,7 @@ impl<'a> Staging<'a> {
 
     pub(super) fn capture(
         &mut self,
-        space: &memory::AddressSpace,
+        source: CaptureSource<'_>,
         pool: &Arc<Pool>,
         range: Range<u64>,
         proof: Option<&Arc<CpuSourceStamp>>,
@@ -56,9 +85,9 @@ impl<'a> Staging<'a> {
         let size = length(range.end - range.start)?;
         let at = GuestAddr::new(range.start);
         if size >= 64 * 1024 {
-            let src = self.device.capture_upload(size, fault, |out| {
-                space.canonical_capture(at, out).map_err(mem)
-            })?;
+            let src = self
+                .device
+                .capture_upload(size, fault, |out| source.capture(at, out))?;
             self.direct_bytes += src.size();
             self.runs.push(Run {
                 pool: pool.clone(),
@@ -80,7 +109,7 @@ impl<'a> Staging<'a> {
             && owner.serial == pool.serial
             && *start + bytes.len() as u64 == range.start
         {
-            space.canonical_read_append(at, size, bytes).map_err(mem)?;
+            source.append(at, size, bytes)?;
             if let Some(stamp) = proof {
                 if let Some((previous, original)) = proofs.last_mut()
                     && previous.end == range.start
@@ -94,9 +123,7 @@ impl<'a> Staging<'a> {
             return Ok(());
         }
         let mut bytes = Vec::new();
-        space
-            .canonical_read_append(at, size, &mut bytes)
-            .map_err(mem)?;
+        source.append(at, size, &mut bytes)?;
         self.runs.push(Run {
             pool: pool.clone(),
             start: range.start,

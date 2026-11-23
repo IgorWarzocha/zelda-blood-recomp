@@ -1,6 +1,8 @@
 //! GPU source validity separates exact canonical stores from native page writes.
 use super::*;
-use std::collections::BTreeMap;
+use crate::{Error, GuestAddr};
+use std::ops::Range;
+use std::{collections::BTreeMap, mem::MaybeUninit};
 
 /// Not CPU ownership: pair with the consumer's original GPU-content lineage.
 /// Canonical stores invalidate exactly their bytes; native/host stores and ABA
@@ -17,6 +19,26 @@ impl CpuSourceStamp {
     pub fn range(&self) -> (crate::GuestAddr, u64) {
         (crate::GuestAddr::new(self.addr), self.len)
     }
+
+    fn status(
+        &self,
+        mapping: &Mapping,
+        range: Range<u64>,
+        first: usize,
+        count: usize,
+    ) -> CpuSourceStatus {
+        let native = mapping
+            .source_epochs
+            .unchanged_since(first, count, self.native.clock);
+        let canonical = mapping.canonical_epochs.clock == self.canonical
+            || mapping.canonical_epochs.version(range.start, range.end) <= self.canonical;
+        match (native, canonical) {
+            (true, true) => CpuSourceStatus::Unchanged,
+            (false, true) => CpuSourceStatus::NativeWrite,
+            (true, false) => CpuSourceStatus::CanonicalWrite,
+            (false, false) => CpuSourceStatus::NativeAndCanonicalWrite,
+        }
+    }
 }
 
 /// `NativeWrite` identifies a native/host page-proof mismatch, including
@@ -29,6 +51,105 @@ pub enum CpuSourceStatus {
     NativeWrite,
     CanonicalWrite,
     NativeAndCanonicalWrite,
+}
+
+/// Exact changed bytes to capture at this observation cut. No result grants
+/// permission to skip a later observation or claims GPU byte authority.
+pub enum CpuSourceChanges {
+    Unchanged,
+    Whole(CpuSourceStamp),
+    Partial {
+        stamp: CpuSourceStamp,
+        ranges: Vec<Range<u64>>,
+    },
+}
+
+/// A read loan through the original checked mapping, not a borrow of live RAM.
+/// It admits copies of exact subranges only while the address space is loaned.
+#[derive(Clone, Copy)]
+pub struct CpuSourceBytes<'a> {
+    mapping: &'a Mapping,
+    start: u64,
+    end: u64,
+}
+
+impl CpuSourceBytes<'_> {
+    /// Compare the exact subrange against its original witness without
+    /// re-observing the enclosing mapping or widening canonical writes.
+    pub fn changes(self, range: Range<u64>, original: Option<&CpuSourceStamp>) -> CpuSourceChanges {
+        assert!(self.start <= range.start && range.start < range.end && range.end <= self.end);
+        let stamp = || {
+            let addr = range.start & !(PAGE_SIZE - 1);
+            let end = range.end.next_multiple_of(PAGE_SIZE);
+            let native = ObservedSpan {
+                mapping: self.mapping,
+                addr,
+                len: end - addr,
+            }
+            .stamp(self.mapping.source_epochs.checkpoint());
+            CpuSourceStamp {
+                native,
+                addr: range.start,
+                len: range.end - range.start,
+                canonical: self.mapping.canonical_epochs.clock,
+            }
+        };
+        let Some(original) = original.filter(|original| {
+            range.start >= original.addr
+                && range.end <= original.addr + original.len
+                && Arc::ptr_eq(&self.mapping.identity, &original.native.identity)
+        }) else {
+            return CpuSourceChanges::Whole(stamp());
+        };
+        let mut ranges = Vec::new();
+        changed_ranges(self.mapping, original, range.clone(), &mut ranges);
+        match ranges.as_slice() {
+            [] => CpuSourceChanges::Unchanged,
+            [only] if *only == range => CpuSourceChanges::Whole(stamp()),
+            _ => CpuSourceChanges::Partial {
+                stamp: stamp(),
+                ranges,
+            },
+        }
+    }
+
+    fn pointer(self, address: u64, size: u64) -> Option<u64> {
+        if address < self.start || address.checked_add(size)? > self.end {
+            return None;
+        }
+        Some(
+            self.mapping
+                .shared
+                .as_ref()
+                .map_or(address, |view| view.address(address - self.mapping.addr)),
+        )
+    }
+
+    pub fn append(self, at: GuestAddr, size: usize, out: &mut Vec<u8>) -> Result<(), Error> {
+        let addr = at.get();
+        if self
+            .pointer(addr, size as u64)
+            .is_some_and(|pointer| HostMap::read_append(pointer, size, out))
+        {
+            Ok(())
+        } else {
+            Err(Error::Unreadable {
+                addr,
+                size: size as u64,
+            })
+        }
+    }
+
+    pub fn capture<'out>(
+        self,
+        at: GuestAddr,
+        out: &'out mut [MaybeUninit<u8>],
+    ) -> Result<&'out [u8], Error> {
+        let (addr, size) = (at.get(), out.len() as u64);
+        self.pointer(addr, size)
+            .and_then(|pointer| HostMap::read_uninit(pointer, out))
+            .ok_or(Error::Unreadable { addr, size })
+    }
 }
 
 /// Current interval versions, not an append-only mutation history.
@@ -98,6 +219,20 @@ impl CanonicalEpochs {
 }
 
 impl HostMap {
+    pub fn cpu_source_observe(
+        &mut self,
+        range: Range<u64>,
+        observation: &mut CpuWriteObservation,
+    ) -> Result<Option<CpuSourceBytes<'_>>, Fail> {
+        Ok(self
+            .observed_span(range.start, range.end - range.start, observation)?
+            .map(|span| CpuSourceBytes {
+                mapping: span.mapping,
+                start: range.start,
+                end: range.end,
+            }))
+    }
+
     pub fn cpu_source_stamp(
         &mut self,
         addr: u64,
@@ -177,21 +312,37 @@ impl HostMap {
             return Ok(CpuSourceStatus::MappingChanged);
         }
         self.observe_cpu_range(index, lo, hi - lo, observation)?;
-        let mapping = &self.maps[index];
-        let native = mapping
-            .source_epochs
-            .unchanged_since(first, count, stamp.native.clock);
-        // The original capture owns a mapping-wide mutation watermark. No
-        // later write can be at or below it, including same-value stores.
-        // Only a changed mapping clock requires an exact interval query.
-        let canonical = mapping.canonical_epochs.clock == stamp.canonical
-            || mapping.canonical_epochs.version(addr, end) <= stamp.canonical;
-        let status = match (native, canonical) {
-            (true, true) => CpuSourceStatus::Unchanged,
-            (false, true) => CpuSourceStatus::NativeWrite,
-            (true, false) => CpuSourceStatus::CanonicalWrite,
-            (false, false) => CpuSourceStatus::NativeAndCanonicalWrite,
-        };
-        Ok(status)
+        Ok(stamp.status(&self.maps[index], addr..end, first, count))
+    }
+}
+
+fn changed_ranges(
+    mapping: &Mapping,
+    original: &CpuSourceStamp,
+    range: Range<u64>,
+    out: &mut Vec<Range<u64>>,
+) {
+    let first = (range.start - mapping.addr) / PAGE_SIZE;
+    let last = (range.end - 1 - mapping.addr) / PAGE_SIZE;
+    if original.status(
+        mapping,
+        range.clone(),
+        first as usize,
+        (last - first + 1) as usize,
+    ) == CpuSourceStatus::Unchanged
+    {
+        return;
+    }
+    if first != last {
+        let middle = mapping.addr + (first + (last - first).div_ceil(2)) * PAGE_SIZE;
+        changed_ranges(mapping, original, range.start..middle, out);
+        changed_ranges(mapping, original, middle..range.end, out);
+    } else if let Some(previous) = out
+        .last_mut()
+        .filter(|previous| previous.end == range.start)
+    {
+        previous.end = range.end;
+    } else {
+        out.push(range);
     }
 }

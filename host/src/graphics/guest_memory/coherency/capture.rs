@@ -1,6 +1,7 @@
 //! Capture only the CPU-owned holes. A single write-watch harvest covers a
 //! contiguous source; a changed witness reopens precisely its changed pages.
 use super::*;
+use staging::CaptureSource;
 
 impl Coherence {
     pub(super) fn capture(
@@ -54,97 +55,88 @@ impl Coherence {
         staged: &mut Staging,
         pending: Option<&plan::IssueInputs>,
     ) -> Result<(), BootFault> {
-        let bytes = range.end - range.start;
-        let key = (pool.serial, range.start, bytes);
-        let old = if force {
-            None
-        } else if let Some(stamp) = pending.and_then(|pending| pending.stamp(&key)) {
-            stamp.as_ref()
-        } else {
-            self.stamps.get(&key)
-        };
-        if let Some(stamp) = old
-            && space
-                .cpu_source_unchanged_observed(stamp, observation)
-                .map_err(mem)?
-        {
-            staged.reused_bytes += bytes;
+        if range.is_empty() {
             return Ok(());
         }
-        let at = GuestAddr::new(range.start);
-        let next = space
-            .cpu_source_stamp_observed(at, bytes, observation)
+        let Some(source) = space
+            .cpu_source_observe(range.clone(), observation)
             .map_err(mem)?
-            .map(Arc::new);
-        if next.is_none()
-            && let Some(mid) = split(&range)
-        {
-            // A range can cross memory mappings. Only its representable
-            // children can have a source witness; unreadable bytes still fault.
-            self.capture_gap(
-                space,
-                pool,
-                range.start..mid,
-                force,
-                observation,
-                staged,
-                pending,
-            )?;
-            return self.capture_gap(
-                space,
-                pool,
-                mid..range.end,
-                force,
-                observation,
-                staged,
-                pending,
-            );
+        else {
+            // Cross-mapping or untracked coverage keeps the checked,
+            // left-to-right path and the first unreadable-byte fault.
+            if let Some(mid) = split(&range) {
+                self.capture_gap(
+                    space,
+                    pool,
+                    range.start..mid,
+                    force,
+                    observation,
+                    staged,
+                    pending,
+                )?;
+                return self.capture_gap(
+                    space,
+                    pool,
+                    mid..range.end,
+                    force,
+                    observation,
+                    staged,
+                    pending,
+                );
+            }
+            staged.capture(CaptureSource::Canonical(space), pool, range.clone(), None)?;
+            staged.stamps.push((pool.serial, range, None));
+            return Ok(());
+        };
+        let mut capture = |part, old: Option<&Arc<CpuSourceStamp>>| {
+            Self::capture_source(source, pool, part, old.map(Arc::as_ref), staged)
+        };
+        if force {
+            return capture(range, None);
         }
-        if let Some(stamp) = old {
-            Self::changed(
-                space,
-                pool,
-                range,
-                stamp,
-                next.as_ref(),
-                observation,
-                staged,
-            )?;
-        } else {
-            staged.capture(space, pool, range, next.as_ref())?;
-        }
-        staged.stamps.push((key, next));
-        Ok(())
+        self.sources.visit(
+            pending.map(plan::IssueInputs::sources),
+            pool.serial,
+            range,
+            capture,
+        )
     }
 
-    fn changed(
-        space: &mut memory::AddressSpace,
+    fn capture_source(
+        source: memory::CpuSourceBytes<'_>,
         pool: &Arc<Pool>,
         range: Range<u64>,
-        original: &CpuSourceStamp,
-        captured: Option<&Arc<CpuSourceStamp>>,
-        observation: &mut CpuWriteObservation,
+        old: Option<&CpuSourceStamp>,
         staged: &mut Staging,
     ) -> Result<(), BootFault> {
-        if let Some(mid) = split(&range) {
-            for part in [range.start..mid, mid..range.end] {
-                let bytes = part.end - part.start;
-                if space
-                    .cpu_source_unchanged_range_observed(
-                        original,
-                        GuestAddr::new(part.start),
-                        bytes,
-                        observation,
-                    )
-                    .map_err(mem)?
-                {
-                    staged.reused_bytes += bytes;
-                } else {
-                    Self::changed(space, pool, part, original, captured, observation, staged)?;
-                }
+        let bytes = range.end - range.start;
+        match source.changes(range.clone(), old) {
+            memory::CpuSourceChanges::Unchanged => staged.reused_bytes += bytes,
+            memory::CpuSourceChanges::Whole(stamp) => {
+                let stamp = Arc::new(stamp);
+                staged.capture(
+                    CaptureSource::Admitted(source),
+                    pool,
+                    range.clone(),
+                    Some(&stamp),
+                )?;
+                staged.stamps.push((pool.serial, range, Some(stamp)));
             }
-        } else {
-            staged.capture(space, pool, range, captured)?;
+            memory::CpuSourceChanges::Partial { stamp, ranges } => {
+                let stamp = Arc::new(stamp);
+                let mut reused = bytes;
+                for run in ranges {
+                    reused -= run.end - run.start;
+                    staged.capture(
+                        CaptureSource::Admitted(source),
+                        pool,
+                        run.clone(),
+                        Some(&stamp),
+                    )?;
+                    staged.stamps.push((pool.serial, run, Some(stamp.clone())));
+                }
+                staged.reused_bytes += reused;
+            }
         }
         Ok(())
     }

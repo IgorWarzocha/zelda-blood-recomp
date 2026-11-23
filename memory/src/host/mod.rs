@@ -28,7 +28,8 @@ pub(crate) use bytes::{
 };
 pub(crate) use cpu_watch::ReadGeneration;
 pub use cpu_watch::{
-    CpuSourceStamp, CpuSourceStatus, CpuWriteCheckpoint, CpuWriteObservation, CpuWriteStamp,
+    CpuSourceBytes, CpuSourceChanges, CpuSourceStamp, CpuSourceStatus, CpuWriteCheckpoint,
+    CpuWriteObservation, CpuWriteStamp,
 };
 pub use guard::{CpuGuard, CpuGuardBroker, CpuGuardFault, CpuGuardProgress, CpuGuardWake};
 
