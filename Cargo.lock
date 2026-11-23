@@ -333,6 +333,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "guest-bridge"
+version = "0.0.0"
+dependencies = [
+ "cpu",
+ "libc",
+]
+
+[[package]]
 name = "guest-fn"
 version = "0.0.0"
 dependencies = [

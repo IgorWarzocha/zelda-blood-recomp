@@ -1,0 +1,104 @@
+use crate::{
+    checkpoint,
+    frame::{Override, RET_HOST, current},
+    services::{Step, callback, fault, in_host_window},
+};
+use cpu::{Cpu, GuestFn};
+use std::cell::Cell;
+
+unsafe extern "C" {
+    fn cg_lookup(pc: u64) -> Option<GuestFn>;
+}
+
+#[derive(Clone, Copy)]
+struct Code {
+    pc: u64,
+    entry: Option<GuestFn>,
+}
+
+thread_local! {
+    // Only immutable code identity, never eligibility. A migrated fibre reads
+    // the receiving worker's cache.
+    static CODE: [Cell<Code>; 4096] = const {
+        [const { Cell::new(Code { pc: 0, entry: None }) }; 4096]
+    };
+}
+
+#[unsafe(no_mangle)]
+unsafe extern "C" fn cg_cached_lookup(pc: u64) -> Option<GuestFn> {
+    CODE.with(|cache| {
+        let slot = &cache[((pc >> 2) ^ (pc >> 14)) as usize & 4095];
+        let old = slot.get();
+        if old.pc == pc && old.entry.is_some() {
+            (*current()).counters.lookup_hits += 1;
+            return old.entry;
+        }
+        (*current()).counters.lookup_misses += 1;
+        let entry = cg_lookup(pc);
+        if entry.is_some() {
+            slot.set(Code { pc, entry });
+        }
+        entry
+    })
+}
+
+pub unsafe fn overridden(pc: u64) -> bool {
+    let frame = current();
+    let entry = &mut (*frame).override_cache[((pc >> 2) ^ (pc >> 10)) as usize & 63];
+    if entry.kind != 0 && entry.pc == pc {
+        return entry.kind == 2;
+    }
+    let call = (*frame).call;
+    let mut lo = 0;
+    let mut hi = (*call).override_count;
+    while lo < hi {
+        let mid = lo + (hi - lo) / 2;
+        if *(*call).overrides.add(mid) < pc {
+            lo = mid + 1;
+        } else {
+            hi = mid;
+        }
+    }
+    let found = lo < (*call).override_count && *(*call).overrides.add(lo) == pc;
+    *entry = Override {
+        pc,
+        kind: if found { 2 } else { 1 },
+    };
+    found
+}
+
+#[unsafe(no_mangle)]
+unsafe extern "C" fn cg_overridden(pc: u64) -> i32 {
+    i32::from(overridden(pc))
+}
+
+unsafe fn host_address(pc: u64) -> bool {
+    (in_host_window(pc) && pc & 15 == 0) || overridden(pc)
+}
+
+pub unsafe fn resolve(c: *mut Cpu) -> Step<Option<GuestFn>> {
+    let pc = (*c).pc;
+    if (*current()).fused && pc != RET_HOST && host_address(pc) {
+        if checkpoint::host_call(c, pc)? {
+            return Ok(None);
+        }
+    } else {
+        checkpoint::checkpoint(c)?;
+    }
+    let pc = (*c).pc;
+    if pc == RET_HOST {
+        return Err(fault(format_args!(
+            "guest jumped to return-to-host sentinel"
+        )));
+    }
+    if host_address(pc) {
+        callback(c, 1, pc, 0)?;
+        return Ok(None);
+    }
+    cg_cached_lookup(pc).map(Some).ok_or_else(|| {
+        fault(format_args!(
+            "no compiled function at {pc:#x} (lr {:#x})",
+            (*c).x[30]
+        ))
+    })
+}

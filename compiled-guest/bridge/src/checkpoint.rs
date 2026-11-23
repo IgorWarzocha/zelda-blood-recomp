@@ -1,0 +1,160 @@
+use crate::{
+    abi::Dispatch,
+    dispatch::overridden,
+    fp,
+    frame::current,
+    services::{Step, callback, fault, reserved_leaf, stop_check, stop_value},
+};
+use cpu::Cpu;
+use std::mem::{MaybeUninit, take};
+
+const MAX_GRANT: u64 = 250_000;
+
+#[inline]
+fn monotonic_ns() -> Option<u64> {
+    let mut now = MaybeUninit::<libc::timespec>::uninit();
+    unsafe {
+        if libc::clock_gettime(libc::CLOCK_MONOTONIC, now.as_mut_ptr()) != 0 {
+            return None;
+        }
+        let now = now.assume_init();
+        Some(now.tv_sec as u64 * 1_000_000_000 + now.tv_nsec as u64)
+    }
+}
+
+// This probe cannot call the host, fault or transfer stacks. No private Cpu
+// registers have to be published for it; false requires ordinary dispatch.
+#[unsafe(no_mangle)]
+unsafe extern "C" fn cg_native_leaf_admit(pc: u64) -> i32 {
+    let frame = current();
+    if stop_value() != 0 || (*frame).checkpoint_after_ns == 0 || (*frame).leaf_clock_failed {
+        return 0;
+    }
+    let Some(now) = monotonic_ns() else {
+        (*frame).leaf_clock_failed = true;
+        return 0;
+    };
+    if now >= (*frame).checkpoint_after_ns || reserved_leaf(pc) || overridden(pc) {
+        return 0;
+    }
+    (*frame).counters.requested += 1;
+    1
+}
+
+unsafe fn checkpoint_clock() -> Step<(bool, u64)> {
+    stop_check()?;
+    let frame = current();
+    (*frame).counters.requested += 1;
+    if !(*frame).leaf_clock_failed
+        && let Some(now) = monotonic_ns()
+    {
+        return Ok((now >= (*frame).checkpoint_after_ns, now));
+    }
+    Err(fault(format_args!("cooperative checkpoint clock failed")))
+}
+
+pub unsafe fn try_service(cpu: *mut Cpu, imm: u32) -> Step<bool> {
+    let frame = current();
+    let Some(service) = (*frame).lease.filter(|_| imm == 0x0b || imm == 0x10) else {
+        return Ok(false);
+    };
+    stop_check()?;
+    if (*frame).leaf_clock_failed {
+        return Ok(false);
+    }
+    let Some(start) = monotonic_ns() else {
+        return Ok(false);
+    };
+    let receipt = service((*(*frame).call).context, imm, (*cpu).x[0], (*cpu).pc);
+    if receipt.remaining_ns == 0 {
+        return Ok(false);
+    }
+    if receipt.remaining_ns > MAX_GRANT {
+        return Err(fault(format_args!("invalid cooperative service grant")));
+    }
+    (*cpu).x[0] = receipt.value;
+    (*frame).counters.svc += 1;
+    (*frame).checkpoint_after_ns = start + receipt.remaining_ns;
+    Ok(true)
+}
+
+pub unsafe fn checkpoint(cpu: *mut Cpu) -> Step<()> {
+    let (due, start) = checkpoint_clock()?;
+    if !due {
+        return Ok(());
+    }
+    let frame = current();
+    (*frame).counters.actual += 1;
+    let snapshot = take(&mut (*frame).counters);
+    let remaining = callback(
+        cpu,
+        7,
+        &raw const snapshot as u64,
+        size_of_val(&snapshot) as u64,
+    )?;
+    if remaining > MAX_GRANT {
+        return Err(fault(format_args!("invalid cooperative checkpoint grant")));
+    }
+    // Anchor before the callback: scheduling/return time cannot extend a grant.
+    (*frame).checkpoint_after_ns = start + remaining;
+    Ok(())
+}
+
+// Host callback calls this between its two logical operations, before a
+// possible nested guest entry. It must return normally even when stopped.
+unsafe extern "C" fn prepare_host_call(dispatch: *mut Dispatch) -> u32 {
+    (*current()).checkpoint_after_ns = (*dispatch).start_ns + (*dispatch).remaining_ns;
+    let stop = stop_value();
+    fp::host();
+    stop
+}
+
+pub unsafe fn host_call(cpu: *mut Cpu, address: u64) -> Step<bool> {
+    let (due, start) = checkpoint_clock()?;
+    let frame = current();
+    if !due {
+        let receipt = (*frame).recorder.map_or_else(Default::default, |service| {
+            service((*(*frame).call).context, cpu, address)
+        });
+        if receipt.result != 0 {
+            if receipt.result > 2 || receipt.reserved != 0 || receipt.remaining_ns > MAX_GRANT {
+                return Err(fault(format_args!("invalid recorder service result")));
+            }
+            (*frame).counters.host_calls += 1;
+            if receipt.result == 2 || receipt.remaining_ns == 0 {
+                // Only the rendezvous remains. Redispatch would repeat the setter.
+                (*frame).counters.actual += 1;
+                (*frame).checkpoint_after_ns = 0;
+                let remaining = callback(cpu, 11, 0, 0)?;
+                if remaining > MAX_GRANT {
+                    return Err(fault(format_args!("invalid cooperative recorder grant")));
+                }
+                (*frame).checkpoint_after_ns = start + remaining;
+            } else {
+                (*frame).checkpoint_after_ns = (*frame)
+                    .checkpoint_after_ns
+                    .min(start + receipt.remaining_ns);
+            }
+            return Ok(true);
+        }
+        callback(cpu, 1, address, 0)?;
+        return Ok(true);
+    }
+    (*frame).counters.actual += 1;
+    let mut dispatch = Dispatch {
+        counters: take(&mut (*frame).counters),
+        start_ns: start,
+        remaining_ns: u64::MAX,
+        address,
+        prepare: prepare_host_call,
+        dispatched: 0,
+    };
+    callback(
+        cpu,
+        9,
+        &raw mut dispatch as u64,
+        size_of_val(&dispatch) as u64,
+    )?;
+    // Re-resolve Cpu.pc when the checkpoint redirected execution.
+    Ok(dispatch.dispatched != 0)
+}

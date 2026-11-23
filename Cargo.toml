@@ -11,6 +11,7 @@ members = [
     "draw-stream",
     "fs",
     "fsr",
+    "compiled-guest/bridge",
     "guest-fn",
     "guest-jump",
     "host",
