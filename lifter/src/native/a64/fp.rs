@@ -5,7 +5,7 @@ use super::{
 };
 use crate::bits::bits;
 use crate::runtime::{float, vector_fp, vector_fp_misc};
-use cpu::Fop;
+use cpu::{Estimate, Fop};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct Lane {
@@ -16,10 +16,16 @@ pub struct Lane {
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Arithmetic {
-    pub op: Fop,
+    pub op: Operation,
     pub wide: bool,
     pub lanes: u8,
     pub operands: [[Option<Lane>; 4]; 3],
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Operation {
+    Math(Fop),
+    Estimate(Estimate),
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -164,17 +170,12 @@ pub(in crate::native) fn lift(pc: u64, word: u32) -> Option<Insn> {
         };
         (op, plan.size == 3, lanes)
     };
-    // Estimate step semantics carry additional exceptional/intermediate
-    // rounding rules. Retain the exact arithmetic helper for those families.
-    if matches!(op, Fop::Recps | Fop::Rsqrts) {
-        return None;
-    }
     Some(packed(
         pc,
         word,
         d,
         Arithmetic {
-            op,
+            op: Operation::Math(op),
             wide,
             lanes,
             operands,
@@ -188,19 +189,13 @@ pub(in crate::native) fn lift_misc(pc: u64, word: u32) -> Option<Insn> {
     let d = bits(word, 0, 5) as u8;
     let wide = p.size == 3;
     let mut operands = [[None; 4]; 3];
-    let (op, lanes) = match p.kind {
-        vector_fp_misc::Kind::Sqrt => {
-            let lanes = ((8 << u32::from(p.q)) >> p.size) as u8;
-            for i in 0..lanes {
-                operands[0][i as usize] = Some(Lane {
-                    reg,
-                    index: i,
-                    negate: false,
-                });
-            }
-            (Fop::Sqrt, lanes)
-        }
-        vector_fp_misc::Kind::Pair(op) => {
+    use vector_fp_misc::Kind;
+    let op = match p.kind {
+        Kind::Sqrt => Operation::Math(Fop::Sqrt),
+        Kind::Recip => Operation::Estimate(Estimate::Recpe),
+        Kind::Rsqrt => Operation::Estimate(Estimate::Rsqrte),
+        Kind::RecipExponent => Operation::Estimate(Estimate::Recpx),
+        Kind::Pair(op) => {
             operands[0][0] = Some(Lane {
                 reg,
                 index: 0,
@@ -211,10 +206,24 @@ pub(in crate::native) fn lift_misc(pc: u64, word: u32) -> Option<Insn> {
                 index: 1,
                 negate: false,
             });
-            (op, 1)
+            Operation::Math(op)
         }
         _ => return None,
     };
+    let lanes = if p.scalar {
+        1
+    } else {
+        ((8 << u32::from(p.q)) >> p.size) as u8
+    };
+    if !matches!(p.kind, Kind::Pair(_)) {
+        for i in 0..lanes {
+            operands[0][i as usize] = Some(Lane {
+                reg,
+                index: i,
+                negate: false,
+            });
+        }
+    }
     Some(packed(
         pc,
         word,

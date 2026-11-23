@@ -1,8 +1,12 @@
 //! Value-only cold lane evaluation, borrowing the lifter's original slot.
-use cpu::Fop;
+use cpu::{Estimate, Fop};
 use std::mem::MaybeUninit;
 
 pub(crate) const INT_CAST: u32 = 0x80;
+pub(crate) const FP_ESTIMATE_BASE: u32 = 16;
+const RECPE: u32 = FP_ESTIMATE_BASE + Estimate::Recpe as u32;
+const RSQRTE: u32 = FP_ESTIMATE_BASE + Estimate::Rsqrte as u32;
+const RECPX: u32 = FP_ESTIMATE_BASE + Estimate::Recpx as u32;
 pub const FP_VALUE_OPERANDS: usize = 3;
 pub const FP_VALUE_OUTPUT: usize = 2 * FP_VALUE_OPERANDS;
 pub const FP_VALUE_WORDS: usize = FP_VALUE_OUTPUT + 2;
@@ -31,49 +35,77 @@ pub unsafe extern "C" fn fp_value(fpcr: u64, recipe: u32, slot: *mut FpValueSlot
         let input = unsafe { slot.inputs[0].assume_init() };
         int_cast(fpcr, recipe, input)
     } else {
-        let (op, operands) = match recipe & 0xff {
-            0 => (Fop::Add, 2),
-            1 => (Fop::Sub, 2),
-            2 => (Fop::Mul, 2),
-            3 => (Fop::Mulx, 2),
-            4 => (Fop::Nmul, 2),
-            5 => (Fop::Div, 2),
-            6 => (Fop::Abd, 2),
-            7 => (Fop::Sqrt, 1),
-            8 => (Fop::Madd, 3),
-            11 => (Fop::Max, 2),
-            12 => (Fop::Min, 2),
-            13 => (Fop::Maxnm, 2),
-            14 => (Fop::Minnm, 2),
-            _ => std::process::abort(),
-        };
+        let code = recipe & 0xff;
         let wide = recipe & 0x100 != 0;
         let lanes = recipe >> 9;
         assert!((1..=if wide { 2 } else { 4 }).contains(&lanes));
-        let zero = [0; 2];
-        let input = |index: usize| {
-            if index < operands {
-                // The emitter writes just the prefix consumed by this recipe.
-                unsafe { slot.inputs[index].assume_init_ref() }
-            } else {
-                &zero
-            }
-        };
-        let [a, b, c] = [input(0), input(1), input(2)];
-        if wide {
-            let evaluate = |i| {
-                let value = |operand: &[u64; 2]| f64::from_bits(operand[i]);
-                cpu::op_d_fpcr(fpcr, op, value(a), value(b), value(c)).to_bits()
-            };
-            [evaluate(0), if lanes == 2 { evaluate(1) } else { 0 }]
-        } else {
-            pack_singles(lanes, |word, shift| {
-                let value = |operand: &[u64; 2]| f32::from_bits((operand[word] >> shift) as u32);
-                cpu::op_s_fpcr(fpcr, op, value(a), value(b), value(c)).to_bits()
-            })
-        }
+        eval(fpcr, slot, code, wide, lanes)
     };
     slot.output.write(result);
+}
+
+fn eval(fpcr: u64, slot: &FpValueSlot, code: u32, wide: bool, lanes: u32) -> [u64; 2] {
+    let (op, operands) = match code {
+        0 => (Fop::Add, 2),
+        1 => (Fop::Sub, 2),
+        2 => (Fop::Mul, 2),
+        3 => (Fop::Mulx, 2),
+        4 => (Fop::Nmul, 2),
+        5 => (Fop::Div, 2),
+        6 => (Fop::Abd, 2),
+        7 => (Fop::Sqrt, 1),
+        8 => (Fop::Madd, 3),
+        9 => (Fop::Recps, 2),
+        10 => (Fop::Rsqrts, 2),
+        11 => (Fop::Max, 2),
+        12 => (Fop::Min, 2),
+        13 => (Fop::Maxnm, 2),
+        14 => (Fop::Minnm, 2),
+        RECPE | RSQRTE | RECPX => {
+            let kind = match code {
+                RECPE => Estimate::Recpe,
+                RSQRTE => Estimate::Rsqrte,
+                _ => Estimate::Recpx,
+            };
+            let input = unsafe { slot.inputs[0].assume_init_ref() };
+            return eval_estimate(fpcr, kind, input, wide, lanes);
+        }
+        _ => std::process::abort(),
+    };
+    let zero = [0; 2];
+    let input = |index: usize| {
+        if index < operands {
+            // The emitter writes just the prefix consumed by this recipe.
+            unsafe { slot.inputs[index].assume_init_ref() }
+        } else {
+            &zero
+        }
+    };
+    let [a, b, c] = [input(0), input(1), input(2)];
+    if wide {
+        let evaluate = |i| {
+            let value = |operand: &[u64; 2]| f64::from_bits(operand[i]);
+            cpu::op_d_fpcr(fpcr, op, value(a), value(b), value(c)).to_bits()
+        };
+        [evaluate(0), if lanes == 2 { evaluate(1) } else { 0 }]
+    } else {
+        pack_singles(lanes, |word, shift| {
+            let value = |operand: &[u64; 2]| f32::from_bits((operand[word] >> shift) as u32);
+            cpu::op_s_fpcr(fpcr, op, value(a), value(b), value(c)).to_bits()
+        })
+    }
+}
+
+fn eval_estimate(fpcr: u64, kind: Estimate, input: &[u64; 2], wide: bool, lanes: u32) -> [u64; 2] {
+    if wide {
+        let value = |i| cpu::estimate_d_fpcr(fpcr, f64::from_bits(input[i]), kind).to_bits();
+        [value(0), if lanes == 2 { value(1) } else { 0 }]
+    } else {
+        pack_singles(lanes, |word, shift| {
+            let x = f32::from_bits((input[word] >> shift) as u32);
+            cpu::estimate_s_fpcr(fpcr, x, kind).to_bits()
+        })
+    }
 }
 
 fn pack_singles(lanes: u32, mut evaluate: impl FnMut(usize, u32) -> u32) -> [u64; 2] {

@@ -2,11 +2,14 @@
 //! implements the instruction's exact scalar or packed rounding behaviour.
 //! The exact fallback consumes values and FPCR, never a published Cpu.
 use super::{
-    a64::{fp::Arithmetic, ir::SysReg},
+    a64::{
+        fp::{Arithmetic, Operation},
+        ir::SysReg,
+    },
     emit::Emitter,
     registers::{clear_upper, tls_offset},
 };
-use crate::runtime::{FP_VALUE_OUTPUT, FP_VALUE_WORDS};
+use crate::runtime::{FP_ESTIMATE_BASE, FP_VALUE_OUTPUT, FP_VALUE_WORDS};
 use cpu::Fop;
 use cranelift_codegen::ir::{
     Endianness, FuncRef, InstBuilder, MemFlagsData, Type, Value,
@@ -35,13 +38,27 @@ impl Emitter<'_, '_> {
             )
         };
         let fpcr = self.load_cpu(tls_offset(SysReg::Fpcr));
-        let multiply = matches!(plan.op, Fop::Mul | Fop::Mulx | Fop::Nmul);
+        let shape = i64::from(plan.wide) << 8 | i64::from(plan.lanes) << 9;
+        let op = match plan.op {
+            Operation::Math(op) => op,
+            Operation::Estimate(kind) => {
+                // ARM's exact estimate table is not an x86 approximation.
+                let value = self.fp_operand(&plan.operands[0], plan, i, 0);
+                let value = self.fp_packed_bits(value);
+                let recipe = shape | i64::from(FP_ESTIMATE_BASE + kind as u32);
+                return self.fp_exact(fallback, fpcr, recipe, &[value]);
+            }
+        };
+        let multiply = matches!(op, Fop::Mul | Fop::Mulx | Fop::Nmul);
         // For add/sub/absolute difference, a value near the smallest
         // normal is exact: same-sign additions are above it, and close
         // nonzero magnitudes cancel exactly. Sqrt of any nonzero input
         // is above that boundary. The bridge installs DAZ and FTZ, which
         // handle signed zero inputs and outputs for these operations.
-        let admit_fz = multiply || matches!(plan.op, Fop::Add | Fop::Sub | Fop::Abd | Fop::Sqrt);
+        // RECPS can cancel around 2, but its exact product has at most
+        // 2*p bits there. The closest nonzero difference is still normal.
+        let admit_fz =
+            multiply || matches!(op, Fop::Add | Fop::Sub | Fop::Abd | Fop::Sqrt | Fop::Recps);
         let mode_mask = cpu::FPCR_RM | if admit_fz { 0 } else { cpu::FPCR_FZ };
         let mode = self.b.ins().band_imm_u(fpcr, mode_mask as i64);
         let bad_mode = self.b.ins().icmp_imm_u(IntCC::NotEqual, mode, 0);
@@ -54,7 +71,7 @@ impl Emitter<'_, '_> {
             if operand[0].is_none() {
                 break;
             }
-            let pad = if plan.op == Fop::Div && index == 1 {
+            let pad = if op == Fop::Div && index == 1 {
                 if plan.wide {
                     1.0f64.to_bits()
                 } else {
@@ -64,7 +81,7 @@ impl Emitter<'_, '_> {
                 0
             };
             let value = self.fp_operand(operand, plan, i, pad);
-            if matches!(plan.op, Fop::Max | Fop::Min | Fop::Maxnm | Fop::Minnm) {
+            if matches!(op, Fop::Max | Fop::Min | Fop::Maxnm | Fop::Minnm) {
                 // Also leave host-flag behaviour for subnormal comparisons
                 // to the owning helper; no speculative min/max on these.
                 let magnitude = self.fp_mask(iv, !sign);
@@ -80,21 +97,21 @@ impl Emitter<'_, '_> {
                 bad_lanes = Some(self.merge_fp_reject(bad_lanes, denormal));
             }
             let exponent = self.b.ins().band(value, exp_mask);
-            if multiply {
+            if multiply || op == Fop::Rsqrts {
                 product_exp[index] = Some(exponent);
             }
             let nonfinite = self.b.ins().icmp(IntCC::Equal, exponent, exp_mask);
             bad_lanes = Some(self.merge_fp_reject(bad_lanes, nonfinite));
             args.push(value);
         }
-        if plan.op == Fop::Div {
+        if op == Fop::Div {
             let mag = self.fp_mask(iv, !sign);
             let den = self.b.ins().band(args[1], mag);
             let zero = self.fp_mask(iv, 0);
             let invalid = self.b.ins().icmp(IntCC::Equal, den, zero);
             bad_lanes = Some(self.merge_fp_reject(bad_lanes, invalid));
         }
-        if plan.op == Fop::Sqrt {
+        if op == Fop::Sqrt {
             // Negative zero is legal, but the exact arm already preserves it.
             let zero = self.fp_mask(iv, 0);
             let invalid = self.b.ins().icmp(IntCC::SignedLessThan, args[0], zero);
@@ -104,6 +121,21 @@ impl Emitter<'_, '_> {
             let [ea, eb] = product_exp.map(Option::unwrap);
             let small_fz = self.fp_product_boundary(ea, eb, fpcr, iv);
             bad_lanes = Some(self.merge_fp_reject(bad_lanes, small_fz));
+        }
+        if op == Fop::Rsqrts {
+            // The gradual nearest path first forms a*b+3. Admit only a
+            // product bounded below overflow, before executing that FMA.
+            // Other modes and possible overflow keep the rescaled helper.
+            let [ea, eb] = product_exp.map(Option::unwrap);
+            let bound = if plan.wide {
+                3066u64 << 52
+            } else {
+                378u64 << 23
+            };
+            let bound = self.fp_mask(iv, bound as i64);
+            let sum = self.b.ins().iadd(ea, eb);
+            let too_large = self.b.ins().icmp(IntCC::UnsignedGreaterThan, sum, bound);
+            bad_lanes = Some(self.merge_fp_reject(bad_lanes, too_large));
         }
         let bad_lanes = bad_lanes.unwrap();
         let bad_value = if scalar {
@@ -125,7 +157,7 @@ impl Emitter<'_, '_> {
             .collect();
         let a = floats[0];
         let b = floats.get(1).copied().unwrap_or(a);
-        let v = match plan.op {
+        let v = match op {
             Fop::Add => self.b.ins().fadd(a, b),
             Fop::Sub => self.b.ins().fsub(a, b),
             Fop::Mul | Fop::Mulx => self.b.ins().fmul(a, b),
@@ -140,8 +172,18 @@ impl Emitter<'_, '_> {
             }
             Fop::Sqrt => self.b.ins().sqrt(a),
             Fop::Madd => self.b.ins().fma(b, floats[2], a),
+            Fop::Recps => {
+                let two = self.fp_constant(fv, 2.0);
+                self.b.ins().fma(a, b, two)
+            }
+            Fop::Rsqrts => {
+                let three = self.fp_constant(fv, 3.0);
+                let half = self.fp_constant(fv, 0.5);
+                let step = self.b.ins().fma(a, b, three);
+                self.b.ins().fmul(step, half)
+            }
             Fop::Max | Fop::Maxnm | Fop::Min | Fop::Minnm => {
-                let max = matches!(plan.op, Fop::Max | Fop::Maxnm);
+                let max = matches!(op, Fop::Max | Fop::Maxnm);
                 let earlier = self.b.ins().fcmp(
                     if max {
                         FloatCC::GreaterThan
@@ -161,7 +203,6 @@ impl Emitter<'_, '_> {
                 let v = self.fp_select(equal, tied, picked, scalar);
                 self.b.ins().bitcast(fv, MemFlagsData::new(), v)
             }
-            _ => unreachable!("admitted FP arithmetic"),
         };
         let packed = if scalar {
             let lo = self.b.ins().bitcast(i, MemFlagsData::new(), v);
@@ -177,7 +218,7 @@ impl Emitter<'_, '_> {
         };
         self.b.ins().jump(join, &[packed.into()]);
         self.b.switch_to_block(slow);
-        let recipe = plan.op as i64 | i64::from(plan.wide) << 8 | i64::from(plan.lanes) << 9;
+        let recipe = shape | op as i64;
         let args: Vec<_> = args
             .into_iter()
             .map(|arg| self.fp_packed_bits(arg))
@@ -318,6 +359,19 @@ impl Emitter<'_, '_> {
 
     fn fp_mask(&mut self, ty: Type, bits: i64) -> Value {
         let lane = self.b.ins().iconst(ty.lane_type(), bits);
+        if ty.is_vector() {
+            self.b.ins().splat(ty, lane)
+        } else {
+            lane
+        }
+    }
+
+    fn fp_constant(&mut self, ty: Type, value: f64) -> Value {
+        let lane = if ty.lane_type() == F64 {
+            self.b.ins().f64const(value)
+        } else {
+            self.b.ins().f32const(value as f32)
+        };
         if ty.is_vector() {
             self.b.ins().splat(ty, lane)
         } else {

@@ -3,7 +3,7 @@
 //! The tables and the bit formulas are the ones in `runtime/simd_fp.h`.
 
 use crate::fp_class::{
-    default_nan, exp_mask, fz, is_inf_bits, is_nan_bits, is_zero_bits, magnitude, min_normal,
+    default_nan, exp_mask, flush, is_inf_bits, is_nan_bits, is_zero_bits, magnitude, min_normal,
     quiet_bit, sign,
 };
 use crate::fp_format::Fp;
@@ -11,19 +11,36 @@ use crate::simd::{FPCR_DN, FPCR_FZ, Vf32, Vf64};
 use crate::state::Cpu;
 use crate::tables::{RECIP, RSQRT};
 
-fn estimate<F: Fp>(cpu: &Cpu, value: F, kind: Estimate) -> F {
-    let bits = fz(cpu, value).bits();
+fn estimate<F: Fp>(fpcr: u64, value: F, kind: Estimate) -> F {
+    let bits = if fpcr & FPCR_FZ != 0 {
+        flush(value)
+    } else {
+        value
+    }
+    .bits();
     F::pack(match kind {
-        Estimate::Recpe => recpe_bits::<F>(cpu.fpcr, bits),
-        Estimate::Rsqrte => rsqrte_bits::<F>(cpu.fpcr, bits),
-        Estimate::Recpx => recpx_bits::<F>(cpu.fpcr, bits),
+        Estimate::Recpe => recpe_bits::<F>(fpcr, bits),
+        Estimate::Rsqrte => rsqrte_bits::<F>(fpcr, bits),
+        Estimate::Recpx => recpx_bits::<F>(fpcr, bits),
     })
 }
 
-enum Estimate {
+#[repr(u8)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Estimate {
     Recpe,
     Rsqrte,
     Recpx,
+}
+
+/// Single-precision estimate on the original value, without a published CPU.
+pub fn estimate_s_fpcr(fpcr: u64, value: f32, kind: Estimate) -> f32 {
+    estimate(fpcr, value, kind)
+}
+
+/// Double-precision estimate on the original value, without a published CPU.
+pub fn estimate_d_fpcr(fpcr: u64, value: f64, kind: Estimate) -> f64 {
+    estimate(fpcr, value, kind)
 }
 
 fn recpe_bits<F: Fp>(fpcr: u64, bits: u64) -> u64 {
@@ -99,11 +116,10 @@ fn rsqrte_bits<F: Fp>(fpcr: u64, bits: u64) -> u64 {
     let mut exp = (bits >> F::MB) as i64;
     let mut frac = bits & ((1u64 << F::MB) - 1);
     if exp == 0 {
-        while frac >> (F::MB - 1) == 0 {
-            frac <<= 1;
-            exp -= 1;
-        }
-        frac = (frac << 1) & ((1u64 << F::MB) - 1);
+        // Zero returned above. Normalize the positive subnormal in one step.
+        let shift = frac.leading_zeros() - (64 - F::MB);
+        exp = -i64::from(shift);
+        frac = (frac << (shift + 1)) & ((1u64 << F::MB) - 1);
     }
     let scaled = if exp & 1 != 0 {
         128 | (frac >> (F::MB - 7)) as usize
@@ -132,27 +148,27 @@ fn recpx_bits<F: Fp>(fpcr: u64, bits: u64) -> u64 {
 
 /// `recpe_s`.
 pub fn recpe_s(cpu: &Cpu, value: f32) -> f32 {
-    estimate(cpu, value, Estimate::Recpe)
+    estimate(cpu.fpcr, value, Estimate::Recpe)
 }
 /// `recpe_d`.
 pub fn recpe_d(cpu: &Cpu, value: f64) -> f64 {
-    estimate(cpu, value, Estimate::Recpe)
+    estimate(cpu.fpcr, value, Estimate::Recpe)
 }
 /// `rsqrte_s`.
 pub fn rsqrte_s(cpu: &Cpu, value: f32) -> f32 {
-    estimate(cpu, value, Estimate::Rsqrte)
+    estimate(cpu.fpcr, value, Estimate::Rsqrte)
 }
 /// `rsqrte_d`.
 pub fn rsqrte_d(cpu: &Cpu, value: f64) -> f64 {
-    estimate(cpu, value, Estimate::Rsqrte)
+    estimate(cpu.fpcr, value, Estimate::Rsqrte)
 }
 /// `recpx_s`.
 pub fn recpx_s(cpu: &Cpu, value: f32) -> f32 {
-    estimate(cpu, value, Estimate::Recpx)
+    estimate(cpu.fpcr, value, Estimate::Recpx)
 }
 /// `recpx_d`.
 pub fn recpx_d(cpu: &Cpu, value: f64) -> f64 {
-    estimate(cpu, value, Estimate::Recpx)
+    estimate(cpu.fpcr, value, Estimate::Recpx)
 }
 
 /// `vrecpe_s`.
