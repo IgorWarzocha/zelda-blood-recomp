@@ -272,6 +272,7 @@ impl SceneOp {
                         history.gpu.copy_motion_diagnostic(
                             vk,
                             command,
+                            frame.slot,
                             capture.motion.buffer.handle,
                         );
                         crate::readback::host_visibility(

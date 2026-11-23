@@ -257,9 +257,10 @@ fn dump_motion(dir: &Path, capture: &CapturedFsr, receipt: &mut String) -> io::R
     use std::fmt::Write as _;
     let mut file = create(&dir.join("motion.raw"))?;
     let (invalid, total, reasons) = capture
-        .with_motion(|bytes, flow| -> io::Result<_> {
+        .with_motion(|bytes, flow, depth| -> io::Result<_> {
             file.write_all(bytes)?;
             create(&dir.join("motion-flow.raw"))?.write_all(flow)?;
+            create(&dir.join("captured-depth.raw"))?.write_all(depth)?;
             // scene_motion.comp emits 4 * renderExtent as its reject sentinel.
             // Binary16(5120), binary16(2880) for this capture's fixed Quality extent.
             let reject = [0x00, 0x6d, 0xa0, 0x69];
@@ -292,5 +293,6 @@ fn dump_motion(dir: &Path, capture: &CapturedFsr, receipt: &mut String) -> io::R
         receipt,
         "motion-flow.raw: RGBA16F xy=raw_jittered_motion z=confidence w=reject_mask; overlapping reject counts [patch_cost, low_texture, ambiguous, depth_mismatch, reset, invalid_geometry, invalid_mask]={reasons:?}",
     ).unwrap();
+    writeln!(receipt, "captured-depth.raw: format=D32_SFLOAT xywh=[0, 0, 1280, 720] tightly_packed; exact FSR slot").unwrap();
     Ok(())
 }

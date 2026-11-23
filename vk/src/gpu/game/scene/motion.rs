@@ -127,7 +127,7 @@ impl Motion {
             store,
             color_aspect,
         )?;
-        let depth = DepthCaptures::new(&device, &memory, width, height)?;
+        let depth = DepthCaptures::new(&device, &memory, width, height, motion_readback)?;
         let motion_usage = store
             | if motion_readback {
                 vk::ImageUsageFlags::TRANSFER_SRC

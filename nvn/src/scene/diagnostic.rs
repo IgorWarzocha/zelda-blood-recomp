@@ -73,7 +73,7 @@ impl FsrCapture {
         } else {
             native_vk::scene::TEMPORAL_CAPTURE_BYTES
         })?;
-        let motion = staging(u64::from(width) * u64::from(height) * 12)?;
+        let motion = staging(u64::from(width) * u64::from(height) * 16)?;
         let timing = Timing::new(device.context())
             .inspect_err(|err| {
                 eprintln!("FSR capture timestamps unavailable: {err}");
@@ -160,11 +160,16 @@ impl CapturedFsr {
             .results_completed()
     }
 
-    /// Packed RG16F motion and RGBA16F flow, both at the input extent.
-    pub fn with_motion<T>(&self, consume: impl FnOnce(&[u8], &[u8]) -> T) -> Result<T, Error> {
+    /// Packed RG16F motion, RGBA16F flow, and original D32 at the input extent.
+    pub fn with_motion<T>(
+        &self,
+        consume: impl FnOnce(&[u8], &[u8], &[u8]) -> T,
+    ) -> Result<T, Error> {
         let mapped = DiagnosticReadback::map(&self.resolve.motion.buffer)?;
         let bytes = mapped.bytes();
-        let (motion, flow) = bytes.split_at(bytes.len() / 3);
-        Ok(consume(motion, flow))
+        let block = bytes.len() / 4;
+        let (motion, rest) = bytes.split_at(block);
+        let (flow, depth) = rest.split_at(block * 2);
+        Ok(consume(motion, flow, depth))
     }
 }

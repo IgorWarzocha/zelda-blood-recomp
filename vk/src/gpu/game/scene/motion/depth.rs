@@ -15,6 +15,7 @@ impl DepthCaptures {
         memory: &vk::PhysicalDeviceMemoryProperties,
         width: u32,
         height: u32,
+        readback: bool,
     ) -> Result<Self, Error> {
         let mut images = Vec::with_capacity(SLOTS);
         for _ in 0..SLOTS {
@@ -24,7 +25,12 @@ impl DepthCaptures {
                 width,
                 height,
                 vk::Format::D32_SFLOAT,
-                vk::ImageUsageFlags::TRANSFER_DST,
+                vk::ImageUsageFlags::TRANSFER_DST
+                    | if readback {
+                        vk::ImageUsageFlags::TRANSFER_SRC
+                    } else {
+                        vk::ImageUsageFlags::empty()
+                    },
                 vk::ImageAspectFlags::DEPTH,
             )?);
         }

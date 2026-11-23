@@ -250,15 +250,18 @@ impl SceneGpu {
     /// Motion readback must be enabled. The resolve must precede this copy
     /// on the same queue, before another scene overwrites the shared image.
     /// Destination has TRANSFER_DST and room for RG16F motion followed by
-    /// the same extent's RGBA16F flow and rejection mask.
+    /// the same extent's RGBA16F flow/rejection mask and captured D32 depth.
+    /// Slot is the resolve's original captured depth owner.
     pub unsafe fn copy_motion_diagnostic(
         &self,
         device: &ash::Device,
         command: vk::CommandBuffer,
+        slot: usize,
         destination: vk::Buffer,
     ) {
         let motion = self.motion.motion();
         let flow = self.motion.flow();
+        let depth = self.motion.depth(slot);
         // Motion's publication barrier already includes COPY/TRANSFER_READ.
         // Its next invocation orders reads before writes in sync::begin.
         let region = vk::BufferImageCopy::default()
@@ -286,6 +289,19 @@ impl SceneGpu {
                 vk::ImageLayout::GENERAL,
                 destination,
                 &[region.buffer_offset(u64::from(motion.width) * u64::from(motion.height) * 4)],
+            );
+            device.cmd_copy_image_to_buffer(
+                command,
+                depth.image,
+                vk::ImageLayout::GENERAL,
+                destination,
+                &[region
+                    .buffer_offset(u64::from(motion.width) * u64::from(motion.height) * 12)
+                    .image_subresource(
+                        vk::ImageSubresourceLayers::default()
+                            .aspect_mask(vk::ImageAspectFlags::DEPTH)
+                            .layer_count(1),
+                    )],
             );
         }
     }
