@@ -123,3 +123,12 @@
   still govern capture. Pending products across the book and all recorders share
   one cell/metadata bound; private publications keep their global storage charge.
   Replacing cells and releasing old physical products occurs outside the book.
+
+  A supplied control range can outlive many temporary recorder incarnations.
+  Keep unconsumed nominations in the original bounded book. AddControlMemory
+  admits a range/book/observed-handle-generation receipt; EndRecording consumes
+  only its exact slot under that receipt, in the existing seal transaction.
+  Never discard the remaining range merely because one recorder finalizes, and
+  do not move or reinsert an entire range for each short recording. Compare only
+  immutable shape/device metadata under the book and return displaced physical
+  owners before dropping them outside it.

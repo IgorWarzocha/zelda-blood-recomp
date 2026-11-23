@@ -69,7 +69,7 @@ pub(super) fn local(
         "nvnCommandBufferAddControlMemory" => {
             let buffer = recorder.buffer(address)?;
             let end = add(x[1], x[2])?;
-            let (retired, transfers) =
+            let (retired, receipt) =
                 call.with_owner(book, "NVN recorder registry", |state, _, waited| {
                     state.note_registry(waited);
                     let keys: Vec<_> = state
@@ -87,10 +87,10 @@ pub(super) fn local(
                             }
                         }
                     }
-                    let transfers = state.procedures.take(x[1], end);
-                    Ok((retired, transfers))
+                    let receipt = state.procedures.admit(x[1], end, state.next_handle);
+                    Ok((retired, receipt))
                 })?;
-            buffer.control_procedures = transfers;
+            buffer.control_procedures = Some(receipt);
             buffer.control_base = x[1];
             buffer.control_size = x[2];
             buffer.control_used = 0;
@@ -123,14 +123,13 @@ pub(super) fn finish(
     let control = (buffer.control_base != 0)
         .then(|| buffer.control_base.checked_add(pos))
         .flatten();
-    let procedures =
-        buffer
-            .control_procedures
-            .prepare(control, &buffer.device, buffer.open.as_mut().unwrap());
-    if let Some(product) = &procedures {
-        product.remember(&mut buffer.draw_sites, &mut buffer.compute_sites);
-    }
-    call.with_owner(book, "NVN recorder registry", |state, call, waited| {
+    let procedures = control.and_then(|_| {
+        super::super::list::procedures::Product::capture(
+            &buffer.device,
+            buffer.open.as_ref().unwrap(),
+        )
+    });
+    let (id, applied) = call.with_owner(book, "NVN recorder registry", |state, call, waited| {
         state.note_registry(waited);
         let id = add(state.next_handle, 1)?;
         let used = add(buffer.control_used, CONTROL_RECORDING)?;
@@ -143,6 +142,18 @@ pub(super) fn finish(
             .then(|| add(buffer.control_base, pos))
             .transpose()?;
         call.write(add(address, 4)?, &0u32.to_le_bytes())?;
+        state.procedures.record(
+            buffer.next_draw_site + buffer.next_compute_site,
+            owner.is_some(),
+        );
+        let applied = procedures.map(|product| {
+            state.procedures.adopt(
+                owner.unwrap(),
+                buffer.control_procedures.as_ref(),
+                product,
+                buffer.open.as_mut().unwrap(),
+            )
+        });
         state.next_handle = id;
         if let Some(owner) = owner {
             state.control_owners.entry(owner).or_default().insert(id);
@@ -154,11 +165,18 @@ pub(super) fn finish(
                 buffer.device.clone(),
                 owner,
                 summary,
-                procedures,
+                applied.as_ref().map(|a| a.product.clone()),
             )),
         );
         state.recording.include(std::mem::take(counts));
         state.sealed_handles += 1;
-        Ok(id)
-    })
+        Ok((id, applied))
+    })?;
+    if let Some(applied) = &applied {
+        applied
+            .product
+            .remember(&mut buffer.draw_sites, &mut buffer.compute_sites);
+    }
+    drop(applied);
+    Ok(id)
 }

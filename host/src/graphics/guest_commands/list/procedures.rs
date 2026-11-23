@@ -4,7 +4,7 @@
 use super::*;
 use std::mem::{Discriminant, discriminant, size_of};
 mod retention;
-pub(in crate::graphics::guest_commands) use retention::{Nomination, Registry, Transfers};
+pub(in crate::graphics::guest_commands) use retention::{Nomination, Receipt, Registry};
 
 #[derive(PartialEq, Eq)]
 enum Shape {
@@ -69,7 +69,10 @@ pub(in crate::graphics::guest_commands) struct Product {
     cells: Box<[Cell]>,
 }
 impl Product {
-    fn capture(device: &DeviceRef, draft: &Draft) -> Option<Arc<Self>> {
+    pub(in crate::graphics::guest_commands) fn capture(
+        device: &DeviceRef,
+        draft: &Draft,
+    ) -> Option<Arc<Self>> {
         // This is optional procedure storage. Oversized lists retain their
         // original recorder cells and take the ordinary preparation path.
         if draft.parts.len() > 4096 {
@@ -101,39 +104,40 @@ impl Product {
             })
         })
     }
-    fn mismatch(&self, device: &DeviceRef, draft: &Draft) -> Option<usize> {
-        if !self.device.same_owner(device) {
+    fn mismatch(&self, current: &Self) -> Option<usize> {
+        if !self.device.same_owner(&current.device) {
             Some(0)
-        } else if self.shape.len() != draft.parts.len() {
+        } else if self.shape.len() != current.shape.len() {
             Some(1)
-        } else if !self
-            .shape
-            .iter()
-            .zip(&draft.parts)
-            .all(|(shape, part)| *shape == Shape::of(part))
-        {
+        } else if self.shape != current.shape {
             Some(2)
         } else {
             None
         }
     }
-    fn install(&self, draft: &mut Draft) {
+    fn install(&self, draft: &mut Draft) -> Vec<Cell> {
+        let mut retired = Vec::with_capacity(self.cells.len());
         for cell in &self.cells {
             match cell {
                 Cell::Draw(index, owner) => {
                     let Part::Launch { site, .. } = &mut draft.parts[*index] else {
                         unreachable!()
                     };
-                    *site = Some(owner.clone());
+                    if let Some(old) = site.replace(owner.clone()) {
+                        retired.push(Cell::Draw(*index, old));
+                    }
                 }
                 Cell::Compute(index, owner) => {
                     let Part::Launch { compute_site, .. } = &mut draft.parts[*index] else {
                         unreachable!()
                     };
-                    *compute_site = Some(owner.clone());
+                    if let Some(old) = compute_site.replace(owner.clone()) {
+                        retired.push(Cell::Compute(*index, old));
+                    }
                 }
             }
         }
+        retired
     }
     pub(in crate::graphics::guest_commands) fn remember(
         &self,

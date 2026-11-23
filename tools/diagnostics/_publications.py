@@ -101,7 +101,8 @@ def summarize(events, boundaries, display, intervals=None):
     control = _samples(events, "nvn_recording_owners", tuple(control_prefix + key for key in (
         "nominated", "lends", "cells_lent", "budget_declines", "device_misses", "length_misses",
         "shape_misses")), tuple(control_prefix + key for key in (
-            "pending_cells", "pending_metadata_bytes")), window)
+            "pending_cells", "pending_metadata_bytes")), window,
+        tuple(control_prefix + key for key in ("receipt_misses", "no_nominee", "recorded_cells", "without_control_cells")))
     if control["qualified"]:
         d = control["delta"]
         lends = d[control_prefix + "lends"]
