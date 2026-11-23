@@ -73,6 +73,19 @@ pub struct TextureUpload<'a> {
     pub bytes: &'a [u8],
 }
 
+/// A complete private initial upload. Its image cannot escape until the
+/// ordered graphics owner has accepted the layout transition and copy.
+pub struct InitialTextureUpload {
+    surface: Surface,
+    work: Option<crate::Program>,
+}
+
+impl InitialTextureUpload {
+    pub fn allocation_bytes(&self) -> u64 {
+        self.surface.allocation_bytes()
+    }
+}
+
 pub(crate) fn aspects(f: vk::Format) -> vk::ImageAspectFlags {
     use vk::Format as F;
     match f {
@@ -112,11 +125,39 @@ impl Preparation {
 }
 
 impl Device {
-    pub fn upload_texture(
+    pub fn accept_initial_texture(
         &mut self,
+        upload: &mut InitialTextureUpload,
+    ) -> Result<Surface, Error> {
+        let work = upload
+            .work
+            .as_ref()
+            .ok_or(Error::Invalid("initial texture already accepted"))?;
+        self.submit(std::slice::from_ref(work))?;
+        upload.work = None;
+        Ok(upload.surface.clone())
+    }
+}
+
+impl Preparation {
+    pub fn prepare_initial_texture(
+        &self,
+        info: TextureInfo,
+        uploads: &[TextureUpload<'_>],
+    ) -> Result<InitialTextureUpload, Error> {
+        let surface = Image::allocate(self.context(), info)?;
+        let work = self.initial_texture_program(&surface, uploads)?;
+        Ok(InitialTextureUpload {
+            surface,
+            work: Some(work),
+        })
+    }
+
+    fn initial_texture_program(
+        &self,
         target: &Surface,
         uploads: &[TextureUpload<'_>],
-    ) -> Result<crate::Submission, Error> {
+    ) -> Result<crate::Program, Error> {
         let image = &target.0;
         if image.astc.is_some() {
             let regions = uploads
@@ -132,11 +173,10 @@ impl Device {
                     bytes: u.bytes,
                 })
                 .collect::<Vec<_>>();
-            let list = self.compile(|r| r.decode_initial_astc_upload(target, &regions))?;
-            return self.submit(&[list]);
-        }
-        if !Arc::ptr_eq(self.context(), &image.ctx) {
-            return Err(Error::WrongDevice);
+            return self.compile(|r| {
+                r.ops.push(Op::InitializeImage(target.clone()));
+                r.decode_initial_astc_upload(target, &regions)
+            });
         }
         if uploads.is_empty()
             || image.info.samples != 1
@@ -191,7 +231,8 @@ impl Device {
             chunks.push((offset, u.bytes));
         }
         let buffer = Buffer::upload_chunks(self.context(), bytes, &chunks)?;
-        let work = self.compile(|r| {
+        self.compile(|r| {
+            r.ops.push(Op::InitializeImage(target.clone()));
             r.ops.push(Op::UploadImage(Upload {
                 target: target.clone(),
                 source: crate::allocation::Span {
@@ -202,8 +243,7 @@ impl Device {
                 regions,
             }));
             Ok(())
-        })?;
-        self.submit(&[work])
+        })
     }
 }
 

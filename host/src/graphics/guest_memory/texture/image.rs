@@ -38,6 +38,8 @@ pub(in crate::graphics::guest_memory) struct TextureResidency {
     pub surfaces: std::collections::HashSet<u64>,
     pub packed_seeds: usize,
     pub packed_cpu_bytes: u64,
+    pub prepared_images: usize,
+    pub prepared_image_bytes: u64,
 }
 
 impl Textures {
@@ -58,6 +60,10 @@ impl Textures {
                     initial::SeedResidency::Packed(bytes) => {
                         census.packed_seeds += 1;
                         census.packed_cpu_bytes += bytes;
+                    }
+                    initial::SeedResidency::Upload(bytes) => {
+                        census.prepared_images += 1;
+                        census.prepared_image_bytes += bytes;
                     }
                     initial::SeedResidency::Image(id) => {
                         census.surfaces.insert(id);
@@ -292,6 +298,76 @@ impl TextureBinding {
         if let Some(surface) = &state.surface {
             return Ok(surface.clone());
         }
+        let (native, info) = self.native_texture()?;
+        let guarded = self.owner.pool.source.is_some()
+            && state.initial.is_none()
+            && !complete_overwrite
+            && !self.capture_cpu(&device.preparation(), state)?;
+        if let Some(surface) = &state.surface {
+            return Ok(surface.clone());
+        }
+        let key =
+            if self.owner.pool.source.is_none() && !complete_overwrite && state.initial.is_none() {
+                self.share_key(&device.preparation())?
+            } else {
+                None
+            };
+        if let Some(key) = key
+            && let Some(sharing::Shared::Surface(hit)) =
+                self.owner.shared.lock().map_err(fault)?.reuse(key, None)?
+        {
+            state.surface = Some(hit.clone());
+            return Ok(hit);
+        }
+        let mut create = |initial: Option<initial::SeedInput<'_>>| {
+            let surface = match initial {
+                Some(initial::SeedInput::Upload(upload)) => {
+                    device.accept_initial_texture(upload).map_err(fault)?
+                }
+                Some(initial::SeedInput::Packed(bytes)) => {
+                    match device
+                        .create_tiled_seed(native, &self.desc, &self.layout, bytes)
+                        .map_err(fault)?
+                    {
+                        Some(surface) => surface,
+                        None => {
+                            let mut upload =
+                                self.prepare_upload(&device.preparation(), native, bytes, info)?;
+                            device.accept_initial_texture(&mut upload).map_err(fault)?
+                        }
+                    }
+                }
+                None => device.create_texture(native).map_err(fault)?,
+            };
+            self.install_surface(&surface, guarded)?;
+            Ok(surface)
+        };
+        let surface = if let Some(captured) = &state.captured {
+            // A later SDK overwrite still follows earlier sampled users of
+            // this checked image. Install their original CPU contents first.
+            captured.realize(self, |seed| create(Some(seed)))?
+        } else {
+            create(
+                (!complete_overwrite)
+                    .then_some(state.initial.as_deref())
+                    .flatten()
+                    .map(initial::SeedInput::Packed),
+            )?
+        };
+        if let Some(key) = key {
+            self.owner
+                .shared
+                .lock()
+                .map_err(fault)?
+                .install_device(key, &surface);
+        }
+        state.initial = None;
+        state.captured = None;
+        state.surface = Some(surface.clone());
+        Ok(surface)
+    }
+
+    fn native_texture(&self) -> Result<(nvn::TextureInfo, layout::FormatInfo), BootFault> {
         let desc = &self.desc;
         let info = layout::format_info(desc.format).map_err(fault)?;
         let (kind, _) = shape(desc.target)?;
@@ -323,132 +399,18 @@ impl TextureBinding {
             usage,
             flags,
         };
-        let guarded = self.owner.pool.source.is_some()
-            && state.initial.is_none()
-            && !complete_overwrite
-            && !self.capture_cpu(&device.preparation(), state)?;
-        if let Some(surface) = &state.surface {
-            return Ok(surface.clone());
-        }
-        let key =
-            if self.owner.pool.source.is_none() && !complete_overwrite && state.initial.is_none() {
-                self.share_key(&device.preparation())?
-            } else {
-                None
-            };
-        if let Some(key) = key
-            && let Some(sharing::Shared::Surface(hit)) =
-                self.owner.shared.lock().map_err(fault)?.reuse(key, None)?
-        {
-            state.surface = Some(hit.clone());
-            return Ok(hit);
-        }
-        let mut create = |initial: Option<&[u8]>| {
-            let private = match initial {
-                Some(bytes) => device
-                    .create_tiled_seed(native, desc, &self.layout, bytes)
-                    .map_err(fault)?,
-                None => None,
-            };
-            let surface = match private {
-                Some(surface) => surface,
-                None => {
-                    let surface = device.create_texture(native).map_err(fault)?;
-                    if let Some(bytes) = initial {
-                        self.upload(device, &surface, bytes, info)?;
-                    }
-                    surface
-                }
-            };
-            self.owner.registry.install(
-                &surface,
-                self.desc,
-                self.layout,
-                self.storage,
-                self.owner.pool.clone(),
-                guarded,
-            )?;
-            Ok(surface)
-        };
-        let surface = if let Some(captured) = &state.captured {
-            // A later SDK overwrite still follows earlier sampled users of
-            // this checked image. Install their original CPU contents first.
-            captured.realize(self, |bytes| create(Some(bytes)))?
-        } else {
-            create(
-                (!complete_overwrite)
-                    .then_some(state.initial.as_deref())
-                    .flatten(),
-            )?
-        };
-        if let Some(key) = key {
-            self.owner
-                .shared
-                .lock()
-                .map_err(fault)?
-                .install_device(key, &surface);
-        }
-        state.initial = None;
-        state.captured = None;
-        state.surface = Some(surface.clone());
-        Ok(surface)
+        Ok((native, info))
     }
 
-    fn upload(
-        &self,
-        device: &mut nvn::Device,
-        surface: &nvn::Surface,
-        packed: &[u8],
-        info: layout::FormatInfo,
-    ) -> Result<(), BootFault> {
-        let desc = &self.desc;
-        if desc.samples > 1 {
-            return Err(unsupported("nvnTexture", "multisample CPU upload"));
-        }
-        if info.depth && info.stencil {
-            return Err(unsupported("nvnTexture", "packed depth/stencil CPU upload"));
-        }
-        let mut subresources = Vec::new();
-        for layer in 0..self.layout.layers {
-            for level in 0..desc.level_count() {
-                let g = self
-                    .layout
-                    .level_geometry(desc, level, layer)
-                    .map_err(fault)?;
-                let n = u64::from(g.row_bytes) * u64::from(g.rows) * u64::from(g.slices);
-                let mut bytes = vec![0; length(n)?];
-                self.layout
-                    .detile(desc, level, layer, packed, &mut bytes, g.row_bytes as usize)
-                    .map_err(fault)?;
-                if info.expand_rgb {
-                    let n = info.block.bytes as usize;
-                    let mut converted = Vec::with_capacity(bytes.len() / n * (n + n / 3));
-                    for texel in bytes.chunks_exact(n) {
-                        converted.extend_from_slice(texel);
-                        converted.extend_from_slice(&[0; 4][..n / 3]);
-                    }
-                    bytes = converted;
-                } else if info.conversion == layout::Conversion::Depth24ToFloat {
-                    for texel in bytes.chunks_exact_mut(4) {
-                        let bits = u32_at(texel, 0) & 0x00ff_ffff;
-                        texel.copy_from_slice(&(bits as f32 / 16_777_215.0).to_le_bytes());
-                    }
-                }
-                subresources.push((layer, level, bytes));
-            }
-        }
-        let uploads: Vec<_> = subresources
-            .iter()
-            .map(|(layer, level, bytes)| nvn::TextureUpload {
-                level: *level,
-                layer: *layer,
-                extent: extent(desc, *level),
-                aspects: aspect(info),
-                bytes,
-            })
-            .collect();
-        device.upload_texture(surface, &uploads).map_err(fault)?;
-        Ok(())
+    fn install_surface(&self, surface: &nvn::Surface, guarded: bool) -> Result<(), BootFault> {
+        self.owner.registry.install(
+            surface,
+            self.desc,
+            self.layout,
+            self.storage,
+            self.owner.pool.clone(),
+            guarded,
+        )
     }
 }
 

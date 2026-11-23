@@ -81,13 +81,30 @@ impl TextureBinding {
         if !self.owner.pool.is_live() {
             return Err(fault("NVN texture backing has retired"));
         }
-        {
+        let needs_upload_accept = {
             let mut image = self.owner.image.lock().map_err(fault)?;
             if let Some(surface) = self.retained_surface(device, &mut image)? {
                 return Ok(surface);
             }
-        }
-        device.cold_image("image_surface", |native| self.surface(native))
+            if let Some(seed) = &image.captured {
+                if let Some(surface) = seed.prepare_detached(self, device)? {
+                    image.captured = None;
+                    image.surface = Some(surface.clone());
+                    return Ok(surface);
+                }
+                true
+            } else {
+                false
+            }
+        };
+        // Never acquire Device while retaining an image or seed lock: ordered
+        // issue may already hold Device while visiting the same incarnation.
+        let role = if needs_upload_accept {
+            "image_seed_upload"
+        } else {
+            "image_surface"
+        };
+        device.cold_image(role, |native| self.surface(native))
     }
 
     fn retained_surface(
@@ -119,20 +136,10 @@ impl TextureBinding {
             return Err(fault("NVN texture backing has retired"));
         }
         let key = (self.view, usage, info.kind);
-        let surface = {
-            let mut image = self.owner.image.lock().map_err(fault)?;
-            if let Some(view) = image.views.get(&key) {
-                return Ok(view.clone());
-            }
-            self.retained_surface(device, &mut image)?
-        };
-        let Some(surface) = surface else {
-            // Never acquire Device while retaining an image-state lock: issue
-            // holds Device before visiting the same image incarnation.
-            return device.cold_image("image_view", |native| {
-                self.realize_view(native, usage, info)
-            });
-        };
+        if let Some(view) = self.owner.image.lock().map_err(fault)?.views.get(&key) {
+            return Ok(view.clone());
+        }
+        let surface = self.surface_prepared(device)?;
         let view = device.texture_view(&surface, info.clone()).map_err(fault)?;
         let mut image = self.owner.image.lock().map_err(fault)?;
         Ok(image.views.entry(key).or_insert(view).clone())

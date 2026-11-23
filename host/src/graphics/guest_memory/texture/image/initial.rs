@@ -12,11 +12,18 @@ pub(in crate::graphics::guest_memory::texture) struct CpuSeed {
 
 enum SeedState {
     Packed(Vec<u8>),
+    Upload(nvn::InitialTextureUpload),
     Image(nvn::Surface),
+}
+
+pub(super) enum SeedInput<'a> {
+    Packed(&'a [u8]),
+    Upload(&'a mut nvn::InitialTextureUpload),
 }
 
 pub(super) enum SeedResidency {
     Packed(u64),
+    Upload(u64),
     Image(u64),
 }
 
@@ -24,6 +31,7 @@ impl CpuSeed {
     pub(super) fn residency(&self) -> Result<SeedResidency, BootFault> {
         Ok(match &*self.state.lock().map_err(fault)? {
             SeedState::Packed(bytes) => SeedResidency::Packed(bytes.len() as u64),
+            SeedState::Upload(upload) => SeedResidency::Upload(upload.allocation_bytes()),
             SeedState::Image(surface) => SeedResidency::Image(surface.identity()),
         })
     }
@@ -31,25 +39,68 @@ impl CpuSeed {
     pub(super) fn realize(
         self: &Arc<Self>,
         owner: &TextureBinding,
-        create: impl FnOnce(&[u8]) -> Result<nvn::Surface, BootFault>,
+        create: impl FnOnce(SeedInput<'_>) -> Result<nvn::Surface, BootFault>,
     ) -> Result<nvn::Surface, BootFault> {
+        let mut state = self.state.lock().map_err(fault)?;
+        let input = match &mut *state {
+            SeedState::Packed(bytes) => SeedInput::Packed(bytes),
+            SeedState::Upload(upload) => SeedInput::Upload(upload),
+            SeedState::Image(surface) => return Ok(surface.clone()),
+        };
+        let surface = create(input)?;
+        *state = SeedState::Image(surface.clone());
+        drop(state);
+        self.publish(owner, &surface)?;
+        Ok(surface)
+    }
+
+    pub(super) fn prepare_detached(
+        self: &Arc<Self>,
+        owner: &TextureBinding,
+        device: &nvn::Preparation,
+    ) -> Result<Option<nvn::Surface>, BootFault> {
         let mut state = self.state.lock().map_err(fault)?;
         let bytes = match &*state {
             SeedState::Packed(bytes) => bytes,
-            SeedState::Image(surface) => return Ok(surface.clone()),
+            SeedState::Upload(_) => return Ok(None),
+            SeedState::Image(surface) => return Ok(Some(surface.clone())),
         };
-        let surface = create(bytes)?;
+        let _span = platform::frame_trace::Span::begin(
+            "nvn_prepare_image_seed_producer",
+            format_args!("packed_bytes={}", bytes.len()),
+        );
+        let (native, info) = owner.native_texture()?;
+        let surface = device
+            .create_tiled_seed(native, &owner.desc, &owner.layout, bytes)
+            .map_err(fault)?;
+        let Some(surface) = surface else {
+            // Detile, conversion, staging and command encoding are private
+            // work. Only acceptance of the finished graphics upload is ordered.
+            let upload = owner.prepare_upload(device, native, bytes, info)?;
+            *state = SeedState::Upload(upload);
+            return Ok(None);
+        };
+        owner.install_surface(&surface, false)?;
         *state = SeedState::Image(surface.clone());
         drop(state);
+        self.publish(owner, &surface)?;
+        Ok(Some(surface))
+    }
+
+    fn publish(
+        self: &Arc<Self>,
+        owner: &TextureBinding,
+        surface: &nvn::Surface,
+    ) -> Result<(), BootFault> {
         if let Some(key) = self.key {
             owner
                 .owner
                 .shared
                 .lock()
                 .map_err(fault)?
-                .publish_cpu(key, self, &surface);
+                .publish_cpu(key, self, surface);
         }
-        Ok(surface)
+        Ok(())
     }
 }
 
@@ -120,5 +171,65 @@ impl TextureBinding {
         }
         state.captured = Some(seed);
         Ok(true)
+    }
+}
+
+impl TextureBinding {
+    pub(super) fn prepare_upload(
+        &self,
+        device: &nvn::Preparation,
+        native: nvn::TextureInfo,
+        packed: &[u8],
+        info: layout::FormatInfo,
+    ) -> Result<nvn::InitialTextureUpload, BootFault> {
+        let desc = &self.desc;
+        if desc.samples > 1 {
+            return Err(unsupported("nvnTexture", "multisample CPU upload"));
+        }
+        if info.depth && info.stencil {
+            return Err(unsupported("nvnTexture", "packed depth/stencil CPU upload"));
+        }
+        let mut subresources = Vec::new();
+        for layer in 0..self.layout.layers {
+            for level in 0..desc.level_count() {
+                let g = self
+                    .layout
+                    .level_geometry(desc, level, layer)
+                    .map_err(fault)?;
+                let n = u64::from(g.row_bytes) * u64::from(g.rows) * u64::from(g.slices);
+                let mut bytes = vec![0; length(n)?];
+                self.layout
+                    .detile(desc, level, layer, packed, &mut bytes, g.row_bytes as usize)
+                    .map_err(fault)?;
+                if info.expand_rgb {
+                    let n = info.block.bytes as usize;
+                    let mut converted = Vec::with_capacity(bytes.len() / n * (n + n / 3));
+                    for texel in bytes.chunks_exact(n) {
+                        converted.extend_from_slice(texel);
+                        converted.extend_from_slice(&[0; 4][..n / 3]);
+                    }
+                    bytes = converted;
+                } else if info.conversion == layout::Conversion::Depth24ToFloat {
+                    for texel in bytes.chunks_exact_mut(4) {
+                        let bits = u32_at(texel, 0) & 0x00ff_ffff;
+                        texel.copy_from_slice(&(bits as f32 / 16_777_215.0).to_le_bytes());
+                    }
+                }
+                subresources.push((layer, level, bytes));
+            }
+        }
+        let uploads: Vec<_> = subresources
+            .iter()
+            .map(|(layer, level, bytes)| nvn::TextureUpload {
+                level: *level,
+                layer: *layer,
+                extent: extent(desc, *level),
+                aspects: aspect(info),
+                bytes,
+            })
+            .collect();
+        device
+            .prepare_initial_texture(native, &uploads)
+            .map_err(fault)
     }
 }

@@ -14,6 +14,7 @@ mod host_timestamps;
 mod raw_observer_probe;
 mod submit;
 mod texture_lane;
+pub(crate) mod texture_producer;
 
 pub struct Device {
     samples: crate::samples::Ledger,
@@ -36,7 +37,7 @@ pub struct Device {
     submitted: u64,
     deferred_graphics_wait: Option<u64>,
     pending: VecDeque<(u64, Program)>,
-    texture_lane: Option<texture_lane::Lane>,
+    texture_consumers: texture_lane::Consumers,
     pub(crate) new_images: Vec<std::sync::Weak<crate::surface::Image>>,
 }
 
@@ -61,7 +62,7 @@ impl Device {
     fn from_context(ctx: Arc<Context>) -> Result<Self, Error> {
         let timeline = Timeline::new(&ctx)?;
         let maps = Maps::default();
-        let preparation = Preparation::new(ctx.clone(), maps.clone())?;
+        let preparation = Preparation::new(ctx.clone(), maps.clone(), timeline.clone())?;
         Ok(Self {
             samples: Default::default(),
             native_tapes: Default::default(),
@@ -83,7 +84,7 @@ impl Device {
             submitted: 0,
             deferred_graphics_wait: None,
             pending: Default::default(),
-            texture_lane: None,
+            texture_consumers: Default::default(),
             new_images: Vec::new(),
         })
     }
@@ -370,9 +371,8 @@ impl Device {
         Ok(completed)
     }
     fn release(&mut self, value: u64) -> Result<(), Error> {
-        if let Some(lane) = &mut self.texture_lane {
-            self.timeline.track(lane.retire(value))?;
-        }
+        self.texture_consumers.retire(value);
+        self.timeline.track(self.preparation.0.seeds.retire())?;
         self.probe.retire(value);
         if let Some(clock) = &mut self.timestamps {
             clock.retire(value);
@@ -450,16 +450,13 @@ impl Drop for Device {
     fn drop(&mut self) {
         // Only shutdown drains the physical queue. Keep native command pools and their
         // allocations alive across user handle drops until physical completion.
+        self.preparation.0.seeds.close();
         unsafe {
-            if self.texture_lane.is_some()
-                && let Err(e) = self.ctx.renderer.drain_texture_queue()
-            {
-                eprintln!("nvn: texture queue shutdown: {e:?}");
-            }
             let _queue = self.ctx.renderer.queue_lock();
             if let Err(e) = self.ctx.vk.queue_wait_idle(self.ctx.queue) {
                 eprintln!("nvn: queue shutdown: {e:?}")
             }
         }
+        self.preparation.0.seeds.release_closed();
     }
 }

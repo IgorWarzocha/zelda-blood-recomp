@@ -18,7 +18,7 @@ mod sealing;
 pub use sealing::Sealing;
 
 /// Cloneable preparation capability. Every clone uses the same arenas and
-/// helper caches. Only `Device` can change mappings or accept GPU work.
+/// helper caches. Only `Device` changes mappings or accepts guest queue work.
 #[derive(Clone)]
 pub struct Preparation(pub(crate) Arc<Shared>, pub(crate) Maps);
 
@@ -35,14 +35,20 @@ pub(crate) struct Shared {
     pub samplers: Mutex<crate::descriptor::sampler::Cache>,
     pub rates: Mutex<crate::rate::Rates>,
     pub tiling: crate::tiling::Cache,
+    pub seeds: crate::device::texture_producer::Seeds,
     pub astc: crate::astc::Decoder,
     pub clock: OnceLock<Arc<crate::timestamp::Engine>>,
     window_extent: AtomicU64,
 }
 
 impl Preparation {
-    pub(crate) fn new(ctx: Arc<Context>, maps: Maps) -> Result<Self, Error> {
+    pub(crate) fn new(
+        ctx: Arc<Context>,
+        maps: Maps,
+        graphics: Arc<crate::timeline::Timeline>,
+    ) -> Result<Self, Error> {
         let fault = Bank::new(&ctx)?;
+        let seeds = crate::device::texture_producer::Seeds::new(&ctx, graphics)?;
         Ok(Self(
             Arc::new(Shared {
                 ctx,
@@ -57,6 +63,7 @@ impl Preparation {
                 samplers: Default::default(),
                 rates: Default::default(),
                 tiling: Default::default(),
+                seeds,
                 astc: Default::default(),
                 clock: Default::default(),
                 window_extent: Default::default(),
