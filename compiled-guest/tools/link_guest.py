@@ -65,11 +65,18 @@ def link(args):
         objects = {path: digest(path) for path in mixed_objects(args.frozen_mixed_link, args.manifest)}
         lowering = {}
         route_flags = ['-Wl,--wrap=_setjmp', '-Wl,--wrap=longjmp']
+    extra = {}
+    if args.native_capture:
+        probe = work / 'slice-receipt.o'
+        run(args.rustc, '--edition=2024', '--crate-name=guest_slice_receipt', '--crate-type=lib',
+            '--target=x86_64-unknown-linux-gnu', '--emit=obj', '-O', '-Cpanic=abort',
+            '-Crelocation-model=pic', ROOT / 'image/slice_receipt.rs', '-o', probe)
+        extra[probe] = digest(probe)
     if digest(args.manifest) != manifest_sha:
         raise ValueError('execution manifest changed during guest build')
     response = work / 'link.rsp'
     response.write_text(''.join(json.dumps(str(obj), ensure_ascii=False) + '\n'
-                                for obj in [*objects, data, dispatch, args.bridge.resolve()]))
+                                for obj in [*objects, data, dispatch, *extra, args.bridge.resolve()]))
     exports = work / 'exports.map'
     exports.write_text('{ global: ' + '; '.join(PUBLIC) + '; local: *; };\n')
     temporary = work / out.name
@@ -88,7 +95,7 @@ def link(args):
         'manifest': manifest_sha,
         'expected': digest(args.expected),
         'linked': {'sha256': digest(temporary), 'build_id': build_id[1]},
-        'objects': {**{str(path): sha for path, sha in objects.items()},
+        'objects': {**{str(path): sha for path, sha in (objects | extra).items()},
                     **{str(path): digest(path) for path in (data, dispatch, args.bridge)}},
         **lowering,
     })
@@ -111,6 +118,8 @@ def main():
                         help='native-emission.json from matching sources on the same filesystem')
     recipe.add_argument('--frozen-mixed-link', type=Path,
                         help='migration control only: trusted original mixed link response')
+    parser.add_argument('--native-capture', nargs=4, metavar=('MODULE', 'ENTRY', 'PC', 'WORD'),
+                        help='diagnostic only; capture one original packed SIMD site')
     parser.add_argument('--native-jobs', type=int, default=3,
                         help='maximum concurrent original modules to lower (default: 3)')
     parser.add_argument('--execution-revision', required=True,
@@ -118,6 +127,9 @@ def main():
     args = parser.parse_args()
     if not re.fullmatch(r'[0-9a-f]{40}', args.execution_revision):
         parser.error('provide the complete code object source revision')
+    if args.native_capture and (not args.native_compiler or not all(
+            re.fullmatch(r'[a-fA-F0-9]+', word) for word in args.native_capture[1:])):
+        parser.error('--native-capture requires a fresh native compiler and hexadecimal selector')
     if args.native_jobs < 1:
         parser.error('--native-jobs must be positive')
     os.umask(0o077)

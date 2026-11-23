@@ -3,7 +3,7 @@ mod image;
 mod manifest;
 
 use lifter::native::{
-    CodeSpace, Continuations, NativeCompiler, RegionCoverage, discover_continuations,
+    CodeSpace, Continuations, NativeCompiler, RegionCoverage, SliceSite, discover_continuations,
 };
 use manifest::Manifest;
 use std::{
@@ -28,20 +28,33 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     let args: Vec<_> = env::args().collect();
     let [_, mode, manifest_path, exefs, name, output, selected @ ..] = &args[..] else {
         return Err(
-            "usage: native-guest audit|emit|qualify-control|qualify-entries EXECUTION_JSON EXEFS MODULE OUTPUT_DIRECTORY [ENTRY_HEX ...]".into(),
+            "usage: native-guest audit|emit|qualify-control|qualify-entries|emit-capture|qualify-capture|replay-slice EXECUTION_JSON EXEFS MODULE OUTPUT_DIRECTORY [ENTRY_HEX ...]".into(),
         );
     };
-    if !matches!(
-        mode.as_str(),
-        "audit" | "emit" | "qualify-control" | "qualify-entries"
-    ) || (mode == "qualify-entries") == selected.is_empty()
-    {
-        return Err("pass one or more original entry addresses only with qualify-entries".into());
-    }
-    let selected: BTreeSet<_> = selected
-        .iter()
-        .map(|pc| u64::from_str_radix(pc.trim_start_matches("0x"), 16))
-        .collect::<Result<_, _>>()?;
+    let capture = match (mode.as_str(), selected) {
+        ("emit-capture" | "qualify-capture" | "replay-slice", [entry, pc, word]) => {
+            Some(SliceSite {
+                entry: hex(entry)?,
+                pc: hex(pc)?,
+                word: hex(word)?.try_into()?,
+            })
+        }
+        ("audit" | "emit" | "qualify-control", []) => None,
+        ("qualify-entries", entries) if !entries.is_empty() => None,
+        _ => {
+            return Err(
+                "invalid mode/selector; slice modes require ENTRY_HEX PC_HEX WORD_HEX".into(),
+            );
+        }
+    };
+    let selected: BTreeSet<_> = if mode == "qualify-entries" {
+        selected
+            .iter()
+            .map(|pc| hex(pc))
+            .collect::<Result<_, _>>()?
+    } else {
+        BTreeSet::new()
+    };
     let input: Manifest = serde_json::from_slice(&fs::read(manifest_path)?)?;
     if input.schema != 1 {
         return Err("unsupported execution manifest schema".into());
@@ -75,6 +88,33 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         })
         .transpose()?;
     let default = Continuations::default();
+    if let Some(site) = capture {
+        let index = module
+            .entries
+            .binary_search(&site.entry)
+            .map_err(|_| "unknown slice entry")?;
+        let (_, end) = module.bounds(index);
+        if !(site.entry..end).contains(&site.pc)
+            || space.word(site.pc) != Some(site.word)
+            || input.image.iter().any(|patch| patch.pc == site.pc)
+        {
+            return Err("slice selector does not match an original unpatched instruction".into());
+        }
+        if mode == "replay-slice" {
+            let mut compiler = compiler.take().unwrap();
+            compiler.compile_slice(
+                &space,
+                site,
+                end,
+                controls.get(&site.entry).unwrap_or(&default),
+            )?;
+            let isa = compiler.isa_receipt();
+            fs::write(output.join("slice.isa"), isa)?;
+            fs::write(output.join("slice.o"), compiler.finish()?)?;
+            return Ok(());
+        }
+        compiler.as_mut().unwrap().capture_slice(site);
+    }
     let mut admitted = Vec::new();
     let mut rejected = 0;
     let mut instructions = 0;
@@ -127,6 +167,11 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     }
     if mode == "qualify-control" {
         admitted.retain(|(entry, _)| controls.contains_key(entry));
+    } else if mode == "qualify-capture" {
+        admitted.retain(|(entry, _)| *entry == capture.unwrap().entry);
+        if admitted.len() != 1 {
+            return Err("qualification did not admit the selected owner".into());
+        }
     } else if mode == "qualify-entries" {
         admitted.retain(|(entry, _)| selected.contains(entry));
         if admitted.len() != selected.len() {
@@ -146,6 +191,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         output.join(format!("{stem}.native-pcmap.pending")),
     )?);
     sources.write_all(b"ZCLIFPC\x01")?;
+    let timer = partial.then(std::time::Instant::now);
     for &(entry, end) in &admitted {
         coverage.add(compiler.compile_continuations(
             &space,
@@ -159,6 +205,9 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             sources.write_all(&range.end.to_le_bytes())?;
             sources.write_all(&range.guest_pc.to_le_bytes())?;
         }
+    }
+    if let Some(timer) = timer {
+        println!("qualified_emit_wall_ns={}", timer.elapsed().as_nanos());
     }
     sources.flush()?;
     let mut thunks = BufWriter::new(fs::File::create(
@@ -186,6 +235,10 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     )?;
     println!("compiled {stem}: entries={} {coverage:?}", admitted.len());
     Ok(())
+}
+
+fn hex(s: &str) -> Result<u64, std::num::ParseIntError> {
+    u64::from_str_radix(s.trim_start_matches("0x"), 16)
 }
 
 fn code_bytes(

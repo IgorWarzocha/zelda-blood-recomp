@@ -20,6 +20,7 @@ mod registers;
 mod routes;
 mod scalar_extra;
 mod shim;
+mod slice;
 mod strict_summaries;
 mod suspended;
 mod validate;
@@ -32,6 +33,7 @@ pub use coverage::RegionCoverage;
 pub use discover::{CodeSpace, discover, discover_continuations};
 pub use leaf::{direct_call_targets, is_leaf};
 pub use patch::{Patch, Projection};
+pub use slice::SliceSite;
 
 use cranelift_codegen::{
     CodegenError, Context,
@@ -61,6 +63,7 @@ pub struct NativeCompiler {
     thunks: BTreeMap<u64, IndirectThunk>,
     thunk_sites: Vec<(u64, u64, u64)>,
     source_map: Vec<NativeSourceRange>,
+    capture: Option<SliceSite>,
 }
 
 /// One interval relative to the actual `cg_core_<entry>` ELF symbol.
@@ -153,6 +156,7 @@ impl NativeCompiler {
             thunks: BTreeMap::new(),
             thunk_sites: Vec::new(),
             source_map: Vec::new(),
+            capture: None,
         })
     }
 
@@ -284,6 +288,17 @@ impl NativeCompiler {
                 });
             }
         }
+        let capture = self.define_capture(
+            entry,
+            insns,
+            self.capture.is_some_and(|site| {
+                patches.contains_key(&site.pc)
+                    || continuations
+                        .projection
+                        .as_ref()
+                        .is_some_and(|p| p.pc == site.pc)
+            }),
+        )?;
         {
             let mut b = FunctionBuilder::new(&mut self.ctx.func, &mut self.frontend);
             emit::function(
@@ -300,6 +315,7 @@ impl NativeCompiler {
                 &leaves,
                 &self.thunks,
                 bound.as_ref(),
+                capture.as_ref(),
             );
             b.seal_all_blocks();
             b.finalize(self.module.target_config());

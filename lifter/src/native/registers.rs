@@ -22,6 +22,16 @@ impl Registers {
     pub fn from_fields(
         b: &mut FunctionBuilder<'_>,
         cpu: Value,
+        used: BTreeSet<usize>,
+        candidates: BTreeSet<usize>,
+    ) -> Self {
+        let cache = Self::from_values(b, used, candidates);
+        cache.reload(b, cpu);
+        cache
+    }
+
+    pub(super) fn from_values(
+        b: &mut FunctionBuilder<'_>,
         mut used: BTreeSet<usize>,
         candidates: BTreeSet<usize>,
     ) -> Self {
@@ -42,9 +52,7 @@ impl Registers {
             .into_iter()
             .map(|off| (off, b.declare_var(types::I64)))
             .collect();
-        let cache = Self { vars, packed };
-        cache.reload(b, cpu);
-        cache
+        Self { vars, packed }
     }
 
     pub fn read(&self, b: &mut FunctionBuilder<'_>, off: usize) -> Value {
