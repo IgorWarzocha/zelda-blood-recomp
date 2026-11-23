@@ -29,7 +29,7 @@ use std::{
 };
 
 const IDLE_BYTES: u64 = 256 * 1024 * 1024;
-const ROOT_WORK: std::ops::Range<usize> = 50..56;
+const ROOT_WORK: std::ops::Range<usize> = 50..53;
 pub(super) const WORK: usize = ROOT_WORK.end;
 
 struct Template {
@@ -210,7 +210,7 @@ impl Cache {
             let (counts, explicit_changed) = template.actions.publish(
                 |i, row| input.pack(i, row),
                 |i| input.launch(i).immutable_stage_roots(),
-                |i| input.launch(i).ordinal_operands(),
+                |i| input.launch(i).ordinal_classes(),
                 changes.as_deref_mut(),
                 (&mut work[ROOT_WORK]).try_into().unwrap(),
             )?;

@@ -29,9 +29,8 @@ impl Storage {
             | if preprocess.is_some() {
                 0x8000_0000
             } else {
-                let mut usage = vk::BufferUsageFlags::INDIRECT_BUFFER
-                    | vk::BufferUsageFlags::STORAGE_BUFFER
-                    | vk::BufferUsageFlags::UNIFORM_BUFFER;
+                let mut usage =
+                    vk::BufferUsageFlags::INDIRECT_BUFFER | vk::BufferUsageFlags::STORAGE_BUFFER;
                 if ctx.caps.conditional_rendering {
                     usage |= vk::BufferUsageFlags::TRANSFER_DST
                         | vk::BufferUsageFlags::CONDITIONAL_RENDERING_EXT;

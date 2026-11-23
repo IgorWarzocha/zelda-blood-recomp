@@ -71,9 +71,8 @@ impl GraphicsHeapArray {
         device: &RetainedDevice,
         rows: &[(u32, &super::HeapDescriptor)],
         work: &mut Work,
-        projected: &mut Option<Vec<(u32, u32)>>,
     ) -> Result<Option<Self>, Error> {
-        match self.publish_selected(rows, work, projected)? {
+        match self.publish(rows, work)? {
             Publication::Ready => return Ok(Some(self.clone())),
             Publication::Full => return Ok(None),
             Publication::Conflict => {}
@@ -87,7 +86,7 @@ impl GraphicsHeapArray {
             && !Arc::ptr_eq(&array.0, &self.0)
             && Arc::ptr_eq(&array.0.heap, &self.0.heap)
         {
-            match array.publish_selected(rows, work, projected)? {
+            match array.publish(rows, work)? {
                 Publication::Ready => return Ok(Some(array.clone())),
                 Publication::Full => return Ok(None),
                 Publication::Conflict => {}
@@ -99,10 +98,7 @@ impl GraphicsHeapArray {
             return Ok(None);
         };
         array.1 = Arc::downgrade(&owner);
-        if !matches!(
-            array.publish_selected(rows, work, projected)?,
-            Publication::Ready
-        ) {
+        if !matches!(array.publish(rows, work)?, Publication::Ready) {
             return Ok(None);
         }
         *current = Some(array.clone());

@@ -33,9 +33,9 @@ impl Launch {
         &self.packet.immutable_roots
     }
 
-    pub(crate) fn ordinal_operands(&self) -> &[native_vk::graphics::OrdinalOperand] {
+    pub(crate) fn ordinal_classes(&self) -> &[native_vk::graphics::OrdinalClass] {
         self.generated_heap()
-            .and_then(GraphicsHeapSnapshot::resident_table_operands)
+            .and_then(GraphicsHeapSnapshot::resident_table_classes)
             .unwrap_or_default()
     }
 

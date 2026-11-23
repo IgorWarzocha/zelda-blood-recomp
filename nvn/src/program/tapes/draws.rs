@@ -6,7 +6,7 @@ use std::sync::Arc;
 pub(super) struct Draws {
     pub actions: TapeActions,
     pub publication: [u64; 2],
-    pub root_work: [u64; 6],
+    pub root_work: [u64; 3],
 }
 
 impl Draws {
@@ -18,17 +18,16 @@ impl Draws {
                 launch.generated_shape().unwrap(),
                 matches!(input.kinds[draw.at], Kind::Draw { gate: None, .. }),
                 launch.immutable_stage_roots(),
-                launch.ordinal_operands(),
             )
         });
         let Some(mut actions) = TapeActions::new(ctx, inputs)? else {
             return Ok(None);
         };
-        let mut root_work = [0; 6];
+        let mut root_work = [0; 3];
         let (publication, _) = actions.publish(
             |i, row| input.pack(i, row),
             |i| input.launch(i).immutable_stage_roots(),
-            |i| input.launch(i).ordinal_operands(),
+            |_| &[],
             None,
             &mut root_work,
         )?;

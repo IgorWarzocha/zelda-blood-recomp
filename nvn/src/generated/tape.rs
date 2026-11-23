@@ -4,12 +4,12 @@ use super::{
     Shape,
     changes::Changes,
     layout::{Execution, Layout},
-    ordinals, roots,
+    roots,
     storage::Storage,
 };
 use crate::{Error, ImmutableRoot, Pipeline, context::Context};
 use ash::vk;
-use native_vk::graphics::OrdinalOperand;
+use native_vk::graphics::OrdinalClass;
 use std::{collections::HashMap, ops::Range, sync::Arc};
 
 struct Fixed {
@@ -29,7 +29,6 @@ struct Action {
     stream: Range<usize>,
     scratch: Option<Scratch>,
     roots: Range<usize>,
-    ordinals: Range<usize>,
 }
 
 pub(crate) struct TapeActions {
@@ -40,20 +39,13 @@ pub(crate) struct TapeActions {
     scratch: Vec<Storage>,
     previous: Vec<u8>,
     roots: Option<roots::Roots>,
-    ordinals: Option<ordinals::Slots>,
 }
 
 impl TapeActions {
     pub(crate) fn new<'a>(
         ctx: &Arc<Context>,
         inputs: impl ExactSizeIterator<
-            Item = (
-                &'a Pipeline,
-                &'a Shape,
-                bool,
-                &'a [(u8, ImmutableRoot)],
-                &'a [OrdinalOperand],
-            ),
+            Item = (&'a Pipeline, &'a Shape, bool, &'a [(u8, ImmutableRoot)]),
         >,
     ) -> Result<Option<Self>, Error> {
         let Some(engine) = &ctx.generated else {
@@ -74,8 +66,7 @@ impl TapeActions {
         let mut end = 0usize;
         let mut explicit_draws = 0;
         let mut roots = roots::Plan::default();
-        let mut ordinals = ordinals::Plan::default();
-        for (pipeline, shape, explicit, inputs, tables) in inputs {
+        for (pipeline, shape, explicit, inputs) in inputs {
             let key = (Arc::as_ptr(&pipeline.0), shape, explicit);
             let (index, required, group) = if let Some(&entry) = qualifications.get(&key) {
                 entry
@@ -152,11 +143,6 @@ impl TapeActions {
                 } else {
                     0..0
                 },
-                ordinals: if explicit && !inputs.is_empty() {
-                    ordinals.add(tables)
-                } else {
-                    0..0
-                },
             });
             explicit_draws += u64::from(explicit);
             end = next;
@@ -182,7 +168,6 @@ impl TapeActions {
             scratch,
             previous: Vec::new(),
             roots: roots.allocate(ctx)?,
-            ordinals: ordinals.allocate(ctx)?,
         }))
     }
 
@@ -196,14 +181,13 @@ impl TapeActions {
         &mut self,
         mut pack: impl FnMut(usize, &mut Vec<u8>) -> Result<(), Error>,
         immutable_roots: impl Fn(usize) -> &'a [(u8, ImmutableRoot)],
-        ordinal_operands: impl Fn(usize) -> &'a [OrdinalOperand],
+        ordinal_classes: impl Fn(usize) -> &'a [OrdinalClass],
         mut changes: Option<&mut Changes>,
-        root_work: &mut [u64; 6],
+        root_work: &mut [u64; 3],
     ) -> Result<([u64; 2], bool), Error> {
         let mut explicit_changed = false;
         let (actions, fixed) = (&self.actions, &self.fixed);
         let roots = &mut self.roots;
-        let ordinals = &mut self.ordinals;
         let written = self.stream.publish_rows(
             &mut self.previous,
             actions.iter().map(|action| action.stream.clone()),
@@ -211,25 +195,16 @@ impl TapeActions {
                 pack(index, row)?;
                 let action = &actions[index];
                 if fixed[action.fixed].layout.explicit {
-                    let stage_work: &mut [u64; 3] = (&mut root_work[..3]).try_into().unwrap();
                     let patched = match roots.as_mut() {
                         Some(roots) if !action.roots.is_empty() => roots.pack(
                             action.roots.clone(),
                             immutable_roots(index),
                             row,
-                            stage_work,
+                            root_work,
                         )?,
                         _ => false,
                     };
-                    stage_work[2] += u64::from(!patched);
-                    let tables = ordinal_operands(index);
-                    root_work[5] += tables.iter().filter(|table| table.address != 0).count() as u64;
-                    if patched
-                        && let Some(ordinals) = ordinals.as_mut()
-                        && !action.ordinals.is_empty()
-                    {
-                        ordinals.pack(action.ordinals.clone(), tables, row, &mut root_work[3..])?;
-                    }
+                    root_work[2] += u64::from(!patched);
                 }
                 Ok(())
             },
@@ -241,7 +216,7 @@ impl TapeActions {
                         &layout.shape,
                         layout.explicit,
                         changed.then_some((old, new)),
-                        || ordinal_operands(index),
+                        || ordinal_classes(index),
                     );
                 }
             },
@@ -287,10 +262,6 @@ impl TapeActions {
             + self.previous.capacity() as u64
             + self.scratch.iter().map(|s| s.size).sum::<u64>()
             + self.roots.as_ref().map_or(0, roots::Roots::retained_bytes)
-            + self
-                .ordinals
-                .as_ref()
-                .map_or(0, ordinals::Slots::retained_bytes)
             + (self.fixed.capacity() * std::mem::size_of::<Fixed>()
                 + self.actions.capacity() * std::mem::size_of::<Action>()) as u64
     }
