@@ -23,8 +23,8 @@ pub(super) struct Emitter<'a, 'b> {
     pub suspended: Option<ir::StackSlot>,
     pub(super) fp_slow_slot: Option<ir::StackSlot>,
     pub(super) registers: Registers,
-    pub(super) cmp: [cranelift_frontend::Variable; 2],
-    pub(super) cmp_narrow: Option<bool>,
+    pub(super) cmp: [cranelift_frontend::Variable; 3],
+    pub(super) cmp_kind: Option<super::compare::Kind>,
 }
 
 pub(super) fn function(
@@ -88,7 +88,7 @@ pub(super) fn function(
         fp_slow_slot: None,
         registers,
         cmp,
-        cmp_narrow: None,
+        cmp_kind: None,
     };
     let phase = continuations.projection.as_ref().map(|_| {
         let variable = e.b.declare_var(types::I64);
@@ -150,7 +150,7 @@ pub(super) fn function(
         e.b.set_srcloc(ir::SourceLoc::new(
             (*pc - insns.first_key_value().unwrap().0) as u32,
         ));
-        e.cmp_narrow = compares
+        e.cmp_kind = compares
             .as_ref()
             .and_then(|states| states.get(pc))
             .copied()

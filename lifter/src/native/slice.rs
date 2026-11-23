@@ -228,7 +228,7 @@ impl NativeCompiler {
             fp_slow_slot: None,
             registers,
             cmp,
-            cmp_narrow: None,
+            cmp_kind: None,
         };
         let bits = e.integer_vector(plan);
         e.registers

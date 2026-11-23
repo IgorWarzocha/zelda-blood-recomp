@@ -139,6 +139,24 @@ impl Emitter<'_, '_> {
         let ar = self.b.ins().bxor(a, r);
         let br = self.b.ins().bxor(b, r);
         let ov = self.b.ins().band(ar, br);
+        self.pack_arithmetic_flags(r, c, ov, narrow)
+    }
+
+    pub(super) fn flags_sub(&mut self, a: Value, b: Value, narrow: bool) -> Value {
+        let (a, b) = if narrow {
+            (self.r32(a), self.r32(b))
+        } else {
+            (a, b)
+        };
+        let r = self.b.ins().isub(a, b);
+        let c = self.b.ins().icmp(IntCC::UnsignedGreaterThanOrEqual, a, b);
+        let ab = self.b.ins().bxor(a, b);
+        let ar = self.b.ins().bxor(a, r);
+        let ov = self.b.ins().band(ab, ar);
+        self.pack_arithmetic_flags(r, c, ov, narrow)
+    }
+
+    fn pack_arithmetic_flags(&mut self, r: Value, c: Value, ov: Value, narrow: bool) -> Value {
         let top = if narrow { 31 } else { 63 };
         let v = self.b.ins().ushr_imm_u(ov, top);
         let n = self.b.ins().ushr_imm_u(r, top);

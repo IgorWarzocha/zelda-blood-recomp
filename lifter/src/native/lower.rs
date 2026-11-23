@@ -58,13 +58,7 @@ impl Lowering<'_> {
                     e.store_cpu(offset_of!(cpu::Cpu, sp), v);
                 }
                 Stmt::SetNzcv(expr) => {
-                    let v = e.expr(expr, &temps);
-                    e.cmp_narrow = super::compare::definition(expr).map(|(width, a, b)| {
-                        e.b.def_var(e.cmp[0], temps[a as usize].unwrap());
-                        e.b.def_var(e.cmp[1], temps[b as usize].unwrap());
-                        width
-                    });
-                    e.store_cpu(offset_of!(cpu::Cpu, nzcv), v);
+                    e.set_comparison_or_flags(expr, &temps);
                 }
                 Stmt::SetSysReg(reg, expr) => {
                     let v = e.expr(expr, &temps);
@@ -157,7 +151,7 @@ impl Lowering<'_> {
                     e.b.ins()
                         .call(runtime.as_ref().unwrap().cpu_op, &[e.cpu, id, word]);
                     e.registers.reload(e.b, e.cpu);
-                    e.cmp_narrow = None;
+                    e.cmp_kind = None;
                 }
                 Stmt::FpCompare(plan) => e.fp_set_flags(*plan, &temps),
                 Stmt::FpToInt(plan) => e.fp_to_integer(*plan),
@@ -235,12 +229,12 @@ impl Lowering<'_> {
                         });
                     }
                     e.registers.reload(e.b, e.cpu);
-                    e.cmp_narrow = None;
+                    e.cmp_kind = None;
                 }
                 Stmt::ZeroPair(address) => {
                     let address = e.expr(address, &temps);
                     e.zero_pair(runtime.unwrap().zero_pair, address, &dirty);
-                    e.cmp_narrow = None;
+                    e.cmp_kind = None;
                 }
                 Stmt::Fence => {
                     e.b.ins().fence();

@@ -32,7 +32,7 @@ impl Emitter<'_, '_> {
         } else {
             self.fp_compare_flags(plan)
         };
-        self.cmp_narrow = None;
+        self.cmp_kind = None;
         self.store_cpu(offset_of!(cpu::Cpu, nzcv), result);
     }
 
