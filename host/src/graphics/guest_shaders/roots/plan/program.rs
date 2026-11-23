@@ -1,6 +1,7 @@
 //! Source-static access shape. Invocation reads keep exact original range authority.
 use super::*;
-use crate::graphics::guest_shaders::banks::program::Shape;
+use crate::graphics::guest_shaders::banks::{BufferOwners, program::Shape};
+use std::sync::OnceLock;
 
 enum Bound {
     Uniform(usize, u32),
@@ -14,10 +15,51 @@ struct Root {
 
 pub(in crate::graphics::guest_shaders) struct Program {
     bounds: Box<[Bound]>,
+    mask: u64,
     roots: Box<[Root]>,
     source_unknown: u32,
     covered: [u64; 2],
     candidates: candidates::Program,
+}
+
+pub(in crate::graphics::guest_shaders) struct Bounds {
+    original: Box<[Window]>,
+    common_access: u32,
+    fallback: [OnceLock<Arc<[Window]>>; 4],
+}
+
+impl Bounds {
+    pub fn empty() -> Arc<Self> {
+        static EMPTY: OnceLock<Arc<Bounds>> = OnceLock::new();
+        EMPTY
+            .get_or_init(|| {
+                Arc::new(Bounds {
+                    original: Box::default(),
+                    common_access: ACCESS,
+                    fallback: Default::default(),
+                })
+            })
+            .clone()
+    }
+
+    pub fn same(&self, other: &Self) -> bool {
+        self.original == other.original
+    }
+
+    fn masked(&self, fallback: u32) -> impl Iterator<Item = Window> + '_ {
+        self.original.iter().filter_map(move |window| {
+            let access = window.access & fallback;
+            (access != 0).then_some(Window { access, ..*window })
+        })
+    }
+
+    fn canonical(&self, fallback: u32) -> Arc<[Window]> {
+        let read = usize::from(fallback & n::ACCESS_READ != 0);
+        let write = usize::from(fallback & n::ACCESS_WRITE != 0);
+        self.fallback[read | write << 1]
+            .get_or_init(|| coalesce(self.masked(fallback).collect()).into())
+            .clone()
+    }
 }
 
 impl Program {
@@ -69,6 +111,12 @@ impl Program {
                     Bound::Uniform(_, permission) | Bound::Storage(_, permission) => permission,
                 }
         });
+        let mask = bounds.iter().fold(0, |mask, bound| {
+            mask | match *bound {
+                Bound::Uniform(i, _) => BufferOwners::uniform_bit(i),
+                Bound::Storage(i, _) => BufferOwners::storage_bit(i),
+            }
+        });
         let mut counts = Counts::default();
         roots.retain(|root| {
             let emitted = analysis.indexed_global_roots[root.index].access & ACCESS;
@@ -81,6 +129,7 @@ impl Program {
         });
         Self {
             bounds,
+            mask,
             roots: roots.into_boxed_slice(),
             source_unknown,
             covered: counts.covered,
@@ -88,18 +137,11 @@ impl Program {
         }
     }
 
-    pub fn capture(
-        &self,
-        analysis: &n::Analysis,
-        input: &dyn BindingRead,
-        banks: &Banks,
-        source: &n::Source,
-        launch: Launch,
-        program: &n::ScalarProgram,
-    ) -> Result<Vec<Window>, BootFault> {
-        if analysis.global_access & ACCESS == 0 {
-            return Ok(Vec::new());
-        }
+    pub fn owner_mask(&self) -> u64 {
+        self.mask
+    }
+
+    pub fn capture_bounds(&self, input: &dyn BindingRead) -> Result<Bounds, BootFault> {
         let mut bound = Vec::with_capacity(self.bounds.len());
         for read in &self.bounds {
             let (range, access) = match *read {
@@ -110,6 +152,26 @@ impl Program {
                 bound.push(Window { range, access });
             }
         }
+        Ok(Bounds {
+            common_access: common_bound_access(&bound),
+            original: bound.into_boxed_slice(),
+            fallback: Default::default(),
+        })
+    }
+
+    pub fn capture(
+        &self,
+        analysis: &n::Analysis,
+        bounds: &Bounds,
+        banks: &Banks,
+        source: &n::Source,
+        launch: Launch,
+        program: &n::ScalarProgram,
+    ) -> Arc<[Window]> {
+        if analysis.global_access & ACCESS == 0 {
+            return Arc::default();
+        }
+        let bound = &bounds.original;
         let (groups, local) = match launch {
             Launch::Compute(groups) => (groups, analysis.program.local_size),
             _ => ([0; 3], [0; 3]),
@@ -120,7 +182,7 @@ impl Program {
             covered: self.covered,
             ..Default::default()
         };
-        let bound_access = common_bound_access(&bound);
+        let bound_access = bounds.common_access;
         for root in &self.roots {
             let emitted = analysis.indexed_global_roots[root.index].access & ACCESS;
             if emitted & !((self.source_unknown | counts.fallback()) & bound_access) == 0 {
@@ -134,7 +196,7 @@ impl Program {
                     banks,
                     source,
                     launch,
-                    &bound,
+                    bound,
                     evaluator.get_or_insert_with(|| program.evaluator(groups, local)),
                     &mut windows,
                 )
@@ -149,22 +211,34 @@ impl Program {
             }
         }
         let fallback = self.source_unknown | counts.fallback();
-        windows.extend(bound.iter().filter_map(|window| {
-            let access = window.access & fallback;
-            (access != 0).then_some(Window { access, ..*window })
-        }));
-        self.candidates
-            .append(analysis, banks, source, launch, program, &mut windows);
-        let windows = coalesce(windows);
+        let candidate_start = windows.len();
+        self.candidates.append(
+            analysis,
+            banks,
+            source,
+            launch,
+            program,
+            (bound, fallback),
+            &mut windows,
+        );
+        let windows = if windows.is_empty() {
+            // Bound-only invocations use their original canonical union even
+            // if unrelated C0 payload or launch values changed.
+            bounds.canonical(fallback)
+        } else {
+            // Keep original declaration order on the overflow/fault path.
+            windows.splice(candidate_start..candidate_start, bounds.masked(fallback));
+            coalesce(windows).into()
+        };
         trace(
             source,
             self.source_unknown,
             fallback,
             &counts,
-            &bound,
+            bound,
             &windows,
         );
-        Ok(windows)
+        windows
     }
 
     pub fn retained_bytes(&self) -> usize {

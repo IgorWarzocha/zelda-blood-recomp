@@ -10,6 +10,8 @@ pub(super) struct Counts {
     source_program_builds: AtomicU64,
     source_program_lends: AtomicU64,
     pub invocation_captures: AtomicU64,
+    pub bound_loans: AtomicU64,
+    pub geometry_loans: AtomicU64,
     pub indexed_packets: AtomicU64,
     pub indexed_material_lends: AtomicU64,
     pub sparse_banks: AtomicU64,
@@ -122,6 +124,15 @@ impl Registry {
 
     pub(in crate::graphics::guest_shaders::stages) fn report(&self, previous_requests: u64) {
         let c = &self.counts;
+        platform::frame_trace::event(
+            "nvn_global_window_loans",
+            format_args!(
+                "invocations={} bound_loans={} geometry_loans={}",
+                c.invocation_captures.load(Relaxed),
+                c.bound_loans.load(Relaxed),
+                c.geometry_loans.load(Relaxed),
+            ),
+        );
         platform::frame_trace::event(
             "nvn_stage_template",
             format_args!(

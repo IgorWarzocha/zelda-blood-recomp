@@ -13,24 +13,30 @@ pub(in crate::graphics::guest_shaders) use plan::{Program, Tables, plan};
 type Extent = Option<(i64, i64)>; // inclusive start and exclusive end
 type Consumers = Vec<(Arc<[i32]>, u32, Extent)>;
 
+#[derive(Default)]
+pub(in crate::graphics::guest_shaders) struct Expansion {
+    pub witness: Option<Arc<PointerWitness>>,
+    pub windows: Vec<Window>,
+}
+
 pub(in crate::graphics::guest_shaders) fn append(
-    tables: Tables,
+    tables: &Tables,
     banks: &Banks,
     source: &n::Source,
     launch: Launch,
     resources: &Resources,
     history: &mut PointerHistory,
-    windows: &mut Vec<Window>,
+    windows: &[Window],
     trace: bool,
-) -> Result<Option<Arc<PointerWitness>>, BootFault> {
+) -> Result<Expansion, BootFault> {
     if tables.0.is_empty() {
-        return Ok(None);
+        return Ok(Expansion::default());
     }
     let tag = trace.then(|| super::super::startup::hex(source.identity()));
     let mut witness = resources.pointer_witness()?;
     let mut reads = Captures::default();
     let mut extra = BTreeSet::new();
-    for ((bank, size, byte, stride), consumers) in tables.0 {
+    for &((bank, size, byte, stride), ref consumers) in &tables.0 {
         if consumers.iter().all(|(hops, _, _)| hops.is_empty())
             && let Bank::Guest(range) = banks.banks[usize::from(bank)]
         {
@@ -53,7 +59,7 @@ pub(in crate::graphics::guest_shaders) fn append(
                         history,
                         &rows,
                         &mut witness,
-                        &consumers,
+                        consumers,
                         &mut extra,
                     )?;
                     count = 0;
@@ -64,7 +70,7 @@ pub(in crate::graphics::guest_shaders) fn append(
                 history,
                 &rows[..count],
                 &mut witness,
-                &consumers,
+                consumers,
                 &mut extra,
             )?;
             continue;
@@ -92,7 +98,7 @@ pub(in crate::graphics::guest_shaders) fn append(
             if first == 0 {
                 continue;
             }
-            'consumer: for (hops, access, extent) in &consumers {
+            'consumer: for (hops, access, extent) in consumers {
                 let mut ptr = first;
                 let mut opaque = retained;
                 for &hop in hops.iter() {
@@ -135,19 +141,23 @@ pub(in crate::graphics::guest_shaders) fn append(
             }
         }
     }
+    let mut added = Vec::new();
     for (address, size, access) in extra {
-        if !windows.iter().any(|w| {
+        if !windows.iter().chain(&added).any(|w| {
             w.access & access == access
                 && w.range.address <= address
                 && address + size <= w.range.address.saturating_add(w.range.size)
         }) {
-            windows.push(Window {
+            added.push(Window {
                 range: Range { address, size },
                 access,
             });
         }
     }
-    Ok(Some(Arc::new(witness)))
+    Ok(Expansion {
+        witness: Some(Arc::new(witness)),
+        windows: added,
+    })
 }
 
 fn direct(

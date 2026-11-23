@@ -3,7 +3,7 @@
 //! access classes. Candidate discovery never establishes completeness.
 use super::*;
 mod program;
-pub(in crate::graphics::guest_shaders) use program::Program;
+pub(in crate::graphics::guest_shaders) use program::{Bounds, Program};
 
 const ACCESS: u32 = n::ACCESS_READ | n::ACCESS_WRITE;
 
@@ -228,7 +228,7 @@ fn admit_range(
 
 /// Coalesce logical declarations before acquiring physical owners. Interior
 /// READ/WRITE boundaries and holes survive; publication proves each backing.
-fn coalesce(windows: Vec<Window>) -> Vec<Window> {
+fn coalesce(mut windows: Vec<Window>) -> Vec<Window> {
     // Keep invalid declarations for the normal mapping fault path.
     if windows
         .iter()
@@ -236,20 +236,22 @@ fn coalesce(windows: Vec<Window>) -> Vec<Window> {
     {
         return windows;
     }
-    let mut edges = BTreeMap::<u64, [i64; 2]>::new();
-    for window in windows {
-        let end = window.range.address + window.range.size;
-        for (i, bit) in [n::ACCESS_READ, n::ACCESS_WRITE].into_iter().enumerate() {
-            if window.access & bit != 0 {
-                edges.entry(window.range.address).or_default()[i] += 1;
-                edges.entry(end).or_default()[i] -= 1;
-            }
-        }
+    windows.retain(|w| w.range.size != 0 && w.access & ACCESS != 0);
+    if windows.len() <= 1 {
+        return windows;
     }
-    let mut windows = Vec::<Window>::new();
+    let mut edges = Vec::with_capacity(windows.len() * 2);
+    for window in &windows {
+        let end = window.range.address + window.range.size;
+        edges.push((window.range.address, window.access, 1i64));
+        edges.push((end, window.access, -1));
+    }
+    edges.sort_unstable_by_key(|edge| edge.0);
+    windows.clear();
     let mut active = [0; 2];
     let mut previous = 0;
-    for (address, delta) in edges {
+    for edges in edges.chunk_by(|a, b| a.0 == b.0) {
+        let address = edges[0].0;
         let access = (if active[0] > 0 { n::ACCESS_READ } else { 0 })
             | (if active[1] > 0 { n::ACCESS_WRITE } else { 0 });
         if access != 0 {
@@ -268,8 +270,12 @@ fn coalesce(windows: Vec<Window>) -> Vec<Window> {
             }
         }
         previous = address;
-        for i in 0..2 {
-            active[i] += delta[i];
+        for &(_, access, delta) in edges {
+            for (i, bit) in [n::ACCESS_READ, n::ACCESS_WRITE].into_iter().enumerate() {
+                if access & bit != 0 {
+                    active[i] += delta;
+                }
+            }
         }
     }
     windows

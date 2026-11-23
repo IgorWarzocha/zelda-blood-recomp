@@ -213,21 +213,22 @@ impl Cache {
             qualified_constant_domain,
             device.caps(),
         )?;
-        let pointer_witness = roots::indexed::append(
-            tables,
+        let pointer = roots::indexed::append(
+            &tables,
             &banks,
             input.source,
             input.launch,
             directory.resources,
             &mut self.pointers,
-            &mut windows,
+            &windows,
             device.trace_fault_source(&input.source.identity()),
         )?;
+        windows.extend(pointer.windows);
 
         let recipe = Arc::new(Recipe {
             layout: link.layout.clone(),
             runtime_directory: link.runtime_directory,
-            pointer_witness,
+            pointer_witness: pointer.witness,
             source: Arc::clone(input.source),
             artifact,
             graphics_request: link.graphics_request,

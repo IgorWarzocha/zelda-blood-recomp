@@ -213,6 +213,7 @@ pub(super) fn event(kind: &str) -> bool {
             | "nvn_pointer_witness"
             | "nvn_preparation_owner_wait"
             | "nvn_global_access_plan"
+            | "nvn_global_window_loans"
             | "nvn_constant_footprints"
             | "nvn_alias"
             | "nvn_alias_authority_commit"

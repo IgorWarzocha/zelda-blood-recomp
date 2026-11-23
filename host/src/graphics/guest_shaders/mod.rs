@@ -24,7 +24,7 @@ use super::{BootFault, fault};
 use shader::native as n;
 use std::{collections::HashMap, path::Path, sync::Arc};
 
-pub(super) use banks::{Banks, BindingRead, BindingWrites, Bindings, Launch, Range};
+pub(super) use banks::{Banks, BindingRead, BindingWrites, Bindings, BufferOwners, Launch, Range};
 pub(crate) use cold_startup::startup_shader_worker;
 pub(super) use graphics::GraphicsInterface;
 pub(super) use packets::scene_boundary;

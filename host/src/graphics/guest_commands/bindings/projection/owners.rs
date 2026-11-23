@@ -99,6 +99,7 @@ impl Word {
 pub(super) struct StageOwners {
     words: [Word; 14],
     written: [u64; 14],
+    buffer_route: OnceLock<Arc<()>>,
 }
 
 impl StageOwners {
@@ -124,6 +125,13 @@ impl StageOwners {
     pub(super) fn owner(&self, slot: Slot) -> Option<usize> {
         let bit = slot.bit();
         self.words[bit / 64].owner(bit % 64).checked_sub(1)
+    }
+
+    pub(super) fn buffer_routes(&self, consumed: u64) -> (Option<&Arc<()>>, u64) {
+        let written = self.written[0];
+        let local =
+            (written & consumed != 0).then(|| self.buffer_route.get_or_init(|| Arc::new(())));
+        (local, consumed & !written)
     }
 
     pub(super) fn written(

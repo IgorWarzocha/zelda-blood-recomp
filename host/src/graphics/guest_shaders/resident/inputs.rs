@@ -14,17 +14,25 @@ pub(in crate::graphics::guest_shaders) struct Operands {
 impl Operands {
     pub fn capture(
         prior: Option<&Self>,
-        mut banks: Banks,
+        banks: Banks,
         windows: Vec<roots::Window>,
         hints: Vec<Option<u64>>,
-        mut slots: u32,
+        slots: u32,
     ) -> Self {
-        let banks = if let Some(prior) = prior {
+        Self {
+            banks: Self::admit_banks(prior.map(|old| &old.banks), banks, slots),
+            windows: lend(prior.map(|old| &old.windows), windows),
+            hints: lend(prior.map(|old| &old.hints), hints),
+        }
+    }
+
+    pub fn admit_banks(prior: Option<&Arc<Banks>>, mut banks: Banks, mut slots: u32) -> Arc<Banks> {
+        if let Some(prior) = prior {
             let mut changed = false;
             while slots != 0 {
                 let slot = slots.trailing_zeros() as usize;
                 slots &= slots - 1;
-                let old = &prior.banks.banks[slot];
+                let old = &prior.banks[slot];
                 let new = &mut banks.banks[slot];
                 if old.same_value(new) {
                     if matches!(old, Bank::Bytes(_)) {
@@ -37,15 +45,10 @@ impl Operands {
             if changed {
                 Arc::new(banks)
             } else {
-                prior.banks.clone()
+                prior.clone()
             }
         } else {
             Arc::new(banks)
-        };
-        Self {
-            banks,
-            windows: lend(prior.map(|old| &old.windows), windows),
-            hints: lend(prior.map(|old| &old.hints), hints),
         }
     }
 }

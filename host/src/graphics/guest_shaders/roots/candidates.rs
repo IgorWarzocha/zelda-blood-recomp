@@ -16,6 +16,7 @@ pub(super) fn append(
         source,
         launch,
         program,
+        (&[], 0),
         windows,
     )
 }
@@ -27,6 +28,7 @@ fn append_origins<'a>(
     source: &n::Source,
     launch: Launch,
     program: &n::ScalarProgram,
+    (bound, fallback): (&[Window], u32),
     windows: &mut Vec<Window>,
 ) {
     // Only expand direct pointers when the immutable bank and full address
@@ -74,15 +76,22 @@ fn append_origins<'a>(
         ) else {
             continue;
         };
+        let covers = |w: &Window| {
+            w.range.address <= start
+                && w.range
+                    .address
+                    .checked_add(w.range.size)
+                    .is_some_and(|bound| end <= bound)
+        };
         if start >= end
-            || windows.iter().chain(&extra).any(|w| {
-                w.range.address <= start
-                    && w.range
-                        .address
-                        .checked_add(w.range.size)
-                        .is_some_and(|bound| end <= bound)
-                    && w.access & permission == permission
-            })
+            || windows
+                .iter()
+                .chain(&extra)
+                .any(|w| w.access & permission == permission && covers(w))
+            || fallback & permission == permission
+                && bound
+                    .iter()
+                    .any(|w| w.access & permission == permission && covers(w))
         {
             continue;
         }
@@ -166,6 +175,7 @@ impl Program {
         source: &n::Source,
         launch: Launch,
         program: &n::ScalarProgram,
+        bound: (&[Window], u32),
         windows: &mut Vec<Window>,
     ) {
         let origins = self.0.iter().map(|origin| match *origin {
@@ -178,7 +188,9 @@ impl Program {
                 (root.bank, root.byte, root.access, root.path, &root.extent)
             }
         });
-        append_origins(analysis, origins, banks, source, launch, program, windows);
+        append_origins(
+            analysis, origins, banks, source, launch, program, bound, windows,
+        );
     }
 
     pub(super) fn retained_bytes(&self) -> usize {

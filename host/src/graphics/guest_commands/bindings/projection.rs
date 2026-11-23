@@ -5,7 +5,7 @@ use crate::{
     fault::BootFault,
     graphics::{
         fault,
-        guest_shaders::{BindingRead, BindingWrites, Range},
+        guest_shaders::{BindingRead, BindingWrites, BufferOwners, Range},
     },
 };
 use std::{collections::BTreeMap, sync::Arc};
@@ -59,6 +59,15 @@ impl<'a> BindingProjection<'a> {
 }
 
 impl BindingRead for BindingProjection<'_> {
+    fn buffer_owners(&self, consumed: u64) -> Option<BufferOwners<'_>> {
+        let (local, inherited) = self.owners.buffer_routes(consumed);
+        let mut owners = self.incoming.stages[self.stage]
+            .bindings
+            .inherited_buffers(inherited);
+        owners.local = local;
+        Some(owners)
+    }
+
     fn writes(&self) -> Option<BindingWrites> {
         Some(
             self.owners

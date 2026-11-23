@@ -6,7 +6,7 @@ mod policy;
 pub(super) mod program;
 mod read;
 pub(super) use payload::Payload;
-pub(in crate::graphics) use read::{BindingRead, BindingWrites};
+pub(in crate::graphics) use read::{BindingRead, BindingWrites, BufferOwners, BufferProof};
 
 #[derive(Clone, Copy, Debug, Default, Eq, Hash, PartialEq)]
 pub(crate) struct Range {

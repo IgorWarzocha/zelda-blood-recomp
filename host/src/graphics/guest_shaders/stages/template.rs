@@ -7,6 +7,7 @@ use crate::graphics::{
 };
 use std::sync::{Mutex, Weak};
 mod executable;
+mod geometry;
 mod invocation;
 mod program;
 mod registry;
@@ -74,22 +75,14 @@ impl State {
         let program = &template.program;
         let (banks, sparse) = program.banks.capture(input.bindings, input.launch, true)?;
         let words = program.handles(source, &banks, input.launch);
-        let mut windows = program.windows.capture(
-            &program.analysis,
-            input.bindings,
-            &banks,
-            source,
-            input.launch,
-            &program.scalar,
-        )?;
-        let tables = program.tables.capture(
-            &program.analysis,
-            &banks,
-            source,
-            input.launch,
-            &program.scalar,
-        );
-        let hints = program.hints(source, &banks, input.launch);
+        let geometry::Capture {
+            banks,
+            geometry,
+            bound_loan,
+            geometry_loan,
+        } = input
+            .site
+            .capture_geometry(source, program, input.bindings, input.launch, banks)?;
         timing.mark("roots");
         let directory = Pools::new(resources, input.textures, input.samplers, records);
         let scope = resources.descriptor_scope();
@@ -127,17 +120,25 @@ impl State {
         )?;
         timing.mark("executable");
         let pointer_witness = roots::indexed::append(
-            tables,
+            &geometry.tables,
             &banks,
             source,
             input.launch,
             resources,
             &mut self.recipes.pointers,
-            &mut windows,
+            &geometry.windows,
             device.trace_fault_source(&source.identity()),
         );
         timing.mark("pointer-witness");
         use std::sync::atomic::Ordering::Relaxed;
+        template
+            .counts
+            .bound_loans
+            .fetch_add(u64::from(bound_loan), Relaxed);
+        template
+            .counts
+            .geometry_loans
+            .fetch_add(u64::from(geometry_loan), Relaxed);
         if sparse.banks != 0 {
             template
                 .counts
@@ -153,10 +154,11 @@ impl State {
                 .fetch_add(sparse.words, Relaxed);
         }
         template.counts.invocation_captures.fetch_add(1, Relaxed);
-        let operands =
-            input
-                .site
-                .operands(banks, windows, hints, program.banks.packet_plan().slots);
+        let (witness, extra) = match pointer_witness {
+            Ok(expansion) => (Ok(expansion.witness), expansion.windows),
+            Err(error) => (Err(error), Vec::new()),
+        };
+        let operands = input.site.operands(banks, &geometry, extra);
         Ok(StageInvocation::new(
             template.clone(),
             executable,
@@ -164,7 +166,7 @@ impl State {
             selected,
             scope.clone(),
             operands,
-            pointer_witness,
+            witness,
             input.words,
             input.launch,
             input.site.clone(),

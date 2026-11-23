@@ -3,7 +3,7 @@ mod candidates;
 pub(super) mod indexed;
 mod plan;
 use super::{banks::Bank, *};
-pub(super) use plan::{Program as AccessProgram, windows};
+pub(super) use plan::{Bounds as AccessBounds, Program as AccessProgram, windows};
 use std::{
     cmp::Reverse,
     collections::{BTreeMap, BTreeSet, BinaryHeap},

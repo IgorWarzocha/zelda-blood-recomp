@@ -15,7 +15,7 @@ struct Site {
     publication: Mutex<resident::Publication>,
     retirement: Mutex<Retirement>,
     nominated: AtomicBool,
-    operands: Mutex<Option<resident::Operands>>,
+    inputs: Mutex<super::geometry::Inputs>,
 }
 
 #[derive(Default)]
@@ -82,19 +82,34 @@ impl StageSite {
         }
     }
 
-    /// Input equality is established once at ordered capture. The original
-    /// immutable payload owner then reaches every physical consumer directly.
+    pub(super) fn capture_geometry(
+        &self,
+        source: &n::Source,
+        program: &Arc<super::program::Program>,
+        bindings: &dyn BindingRead,
+        launch: Launch,
+        banks: Banks,
+    ) -> Result<super::geometry::Capture, BootFault> {
+        self.0
+            .inputs
+            .lock()
+            .map_err(fault)?
+            .capture(source, program, bindings, launch, banks)
+    }
+
+    /// Fresh table bytes add only their actual descendant windows to the
+    /// pure geometry. Physical mapping still runs on the current owners.
     pub(super) fn operands(
         &self,
-        banks: Banks,
-        windows: Vec<Window>,
-        hints: Vec<Option<u64>>,
-        slots: u32,
+        banks: Arc<Banks>,
+        geometry: &super::geometry::Geometry,
+        extra: Vec<Window>,
     ) -> resident::Operands {
-        let mut prior = self.0.operands.lock().unwrap();
-        let current = resident::Operands::capture(prior.as_ref(), banks, windows, hints, slots);
-        *prior = Some(current.clone());
-        current
+        self.0
+            .inputs
+            .lock()
+            .unwrap()
+            .operands(banks, geometry, extra)
     }
 
     pub(super) fn lend(
@@ -141,7 +156,7 @@ impl nvn::DormantInputs for Site {
             return Some(false);
         }
         let mut publication = self.publication.try_lock().ok()?;
-        let mut operands = self.operands.try_lock().ok()?;
+        let mut inputs = self.inputs.try_lock().ok()?;
         let mut material = self.material.try_lock().ok()?;
         if !owner.unwrap().load(Acquire) {
             retirement.queued = false;
@@ -150,12 +165,12 @@ impl nvn::DormantInputs for Site {
         }
         let old = (
             std::mem::take(&mut *publication),
-            operands.take(),
+            std::mem::take(&mut *inputs),
             material.take(),
         );
         retirement.queued = false;
         drop(material);
-        drop(operands);
+        drop(inputs);
         drop(publication);
         drop(retirement);
         // Immutable source/IO procedures remain installed. Current packets own
