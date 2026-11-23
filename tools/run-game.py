@@ -43,8 +43,8 @@ def descendant(pid, parent):
     return False
 
 
-def game_pid(parent):
-    result = subprocess.run(["pgrep", "-f", "^" + str(ROOT / "target/release/host") + " "],
+def game_pid(parent, executable):
+    result = subprocess.run(["pgrep", "-f", "^" + re.escape(str(executable)) + " "],
                             capture_output=True, text=True)
     return next((int(p) for p in result.stdout.split() if descendant(int(p), parent)), None)
 
@@ -89,6 +89,8 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("mode", choices=("performance", "load"))
     parser.add_argument("--build", action="store_true")
+    parser.add_argument("--host-executable", type=Path,
+                        help="run an exact retained host executable instead of the workspace release binary")
     display = parser.add_mutually_exclusive_group()
     display.add_argument("--private-display", action="store_true",
                         help="profile on a private 1080p75 Gamescope Vulkan display, without physical scanout")
@@ -100,7 +102,7 @@ def main():
                         help="retain a bounded host buffer-address ledger for GPU fault diagnosis")
     parser.add_argument("--gpu-memory-audit", action="store_true",
                         help="record allocation roles and memory-type selection for residency diagnosis; not timing acceptance")
-    parser.add_argument("--expected-compiler-id", help="require this exact native compiler identity in the release executable before launch")
+    parser.add_argument("--expected-compiler-id", help="verify the release executable's effective native compiler identity before launch")
     parser.add_argument("--gpu-telemetry-pci", help="read-only AMD telemetry for this PCI device over the first guest-present 60-second window")
     parser.add_argument("--gpu-telemetry-after", type=float, default=0,
                         help="delay the 60-second telemetry window after first guest present")
@@ -141,6 +143,13 @@ def main():
     run_capture.validate(parser, args)
     if args.expected_compiler_id and not re.fullmatch("[0-9a-f]{64}", args.expected_compiler_id):
         parser.error("--expected-compiler-id must be a lowercase SHA256 identity")
+    host_executable = ROOT / "target/release/host"
+    if args.host_executable is not None:
+        if args.build:
+            parser.error("--host-executable requires a retained binary, not --build")
+        host_executable = args.host_executable.resolve()
+        if not host_executable.is_file() or not os.access(host_executable, os.X_OK):
+            parser.error(f"host executable unavailable: {host_executable}")
     if not 0 <= args.gpu_telemetry_after < 3600:
         parser.error("--gpu-telemetry-after must be finite and between 0 and 3600 seconds")
     if args.gpu_dpm_compare and not args.gpu_telemetry_pci:
@@ -241,19 +250,19 @@ def main():
             print(f"Build failed; game not started; artifacts: {out}", flush=True)
             return build_code
         gate.checkpoint("build-complete", 0, duration=time.monotonic() - build_start)
-    manifest["executable"] = binary_identity(ROOT / "target/release/host", args.expected_compiler_id)
+    manifest["executable"] = binary_identity(host_executable, args.expected_compiler_id, env)
     if args.build:
         run_host_build.attest_binary(out, manifest["executable"]["sha256"])
     manifest["launch_source"] = run_host_build.source_identity()
     (out / "run.json").write_text(json.dumps(manifest, indent=2))
     if args.expected_compiler_id and not manifest["executable"]["compiler_id_verified"]:
         (out / "result.json").write_text(json.dumps(dict(
-            status="identity-mismatch", outcome="expected compiler absent from release executable")))
+            status="identity-mismatch", outcome="release executable did not report expected compiler identity")))
         verification(out)
         publish(out, args.report_to, "build")
         print(f"Compiler identity mismatch; game not started; artifacts: {out}", flush=True)
         return 1
-    command = [str(ROOT / "target/release/host"), str(args.game_root / "oot-update/exefs"),
+    command = [str(host_executable), str(args.game_root / "oot-update/exefs"),
                str(args.game_root / "oot-update/romfs"), str(args.game_root / "fsr411"),
                "--profile", str(profile) if args.profile is not None else "build/profile-rust",
                "--native-code", str(native_code)]
@@ -327,7 +336,7 @@ def main():
         try:
             while proc.poll() is None:
                 elapsed = time.monotonic() - start
-                pid = pid or game_pid(proc.pid)
+                pid = pid or game_pid(proc.pid, host_executable)
                 previous_ready = ready_at
                 gate.observe_log(elapsed)
                 if gpu_telemetry:

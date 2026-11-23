@@ -4,6 +4,7 @@ import re
 import hashlib
 import os
 import stat
+import subprocess
 
 from diagnostics._shared import read_json
 
@@ -18,18 +19,27 @@ def select_profile(root, explicit):
     return profile
 
 
-def binary_identity(binary, expected):
+def binary_identity(binary, expected, env):
     digest = hashlib.sha256()
-    found = False
-    tail = b""
     with binary.open("rb") as stream:
         while chunk := stream.read(1024 * 1024):
             digest.update(chunk)
-            if expected and expected.encode() in tail + chunk:
-                found = True
-            tail = chunk[-63:]
+    actual = None
+    error = None
+    if expected:
+        try:
+            probe = subprocess.run([str(binary), "--compiler-id"], env=env,
+                                   capture_output=True, check=True, text=True, timeout=5)
+            actual = probe.stdout.strip()
+            if not re.fullmatch("[0-9a-f]{64}", actual):
+                actual = None
+                error = "release executable returned an invalid compiler identity"
+        except (OSError, subprocess.SubprocessError) as exc:
+            error = str(exc)
     return dict(path=str(binary), sha256=digest.hexdigest(),
-                expected_compiler_id=expected, compiler_id_verified=found if expected else None)
+                expected_compiler_id=expected, actual_compiler_id=actual,
+                compiler_probe_error=error,
+                compiler_id_verified=(actual == expected) if expected else None)
 
 
 def environment(inherited, delay=0, *,
