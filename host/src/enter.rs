@@ -148,6 +148,7 @@ pub fn enter(scheduled: Scheduled, plan: Plan, process: Process) -> Result<Outco
     // Accepted preparation may still publish a retained native suffix. Join it
     // before queue issue and CPU publication lose their progress services.
     drop(preparation);
+    let mapped_uploads = boot.rest.native_graphics.drain_mapped_uploads();
     eprintln!(
         "host.shutdown phase=preparation-drained elapsed_ms={}",
         shutdown.elapsed().as_millis(),
@@ -174,7 +175,7 @@ pub fn enter(scheduled: Scheduled, plan: Plan, process: Process) -> Result<Outco
         Some(BootFault::Stopped {
             stop: kernel::Stop::Process(0),
             ..
-        }) => Ok(()),
+        }) => mapped_uploads,
         Some(error) => Err(error),
         None => Err(BootFault::StartReturned),
     };

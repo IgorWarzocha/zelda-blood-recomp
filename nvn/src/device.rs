@@ -11,6 +11,7 @@ use std::{
 
 mod aux_commands;
 mod host_timestamps;
+mod mapped_uploads;
 mod raw_observer_probe;
 mod submit;
 mod texture_lane;
@@ -37,6 +38,7 @@ pub struct Device {
     pub(crate) postprocess_lineage: Option<crate::scene::PostprocessLineage>,
     submitted: u64,
     deferred_graphics_wait: Option<u64>,
+    mapped_uploads: mapped_uploads::MappedUploads,
     pending: VecDeque<(u64, Program)>,
     texture_consumers: texture_lane::Consumers,
     pub(crate) new_images: Vec<std::sync::Weak<crate::surface::Image>>,
@@ -88,6 +90,7 @@ impl Device {
             maps,
             submitted: 0,
             deferred_graphics_wait: None,
+            mapped_uploads: Default::default(),
             pending: Default::default(),
             texture_consumers: Default::default(),
             new_images: Vec::new(),
@@ -188,6 +191,7 @@ impl Device {
     /// but its memory dependency must still reach the next physical consumer.
     pub fn defer_graphics_wait(&mut self, producer: &Submission) -> Result<Submission, Error> {
         self.queue_wait_info(producer)?;
+        self.drain_mapped_uploads()?;
         debug_assert!(producer.value <= self.submitted);
         self.timeline.check_alive()?;
         self.faults.status()?;
@@ -202,7 +206,7 @@ impl Device {
     }
 
     pub(crate) fn flush_graphics_wait(&mut self) -> Result<(), Error> {
-        if self.deferred_graphics_wait.is_some() {
+        if self.deferred_graphics_wait.is_some() || !self.mapped_uploads.is_empty() {
             self.enqueue(Cow::Borrowed(&[]), &[], false, false, Vec::new())?;
         }
         Ok(())
@@ -242,124 +246,6 @@ impl Device {
     }
     pub(crate) fn context(&self) -> &Arc<Context> {
         &self.ctx
-    }
-    fn enqueue(
-        &mut self,
-        mut buffers: Cow<'_, [vk::CommandBufferSubmitInfo<'_>]>,
-        waits: &[(usize, vk::SemaphoreSubmitInfo<'_>)],
-        shaders: bool,
-        timestamps: bool,
-        diagnostics: Vec<crate::predicate::diagnostic::Item>,
-    ) -> Result<Submission, Error> {
-        let value = self
-            .submitted
-            .checked_add(1)
-            .ok_or(Error::Invalid("timeline exhausted"))?;
-        self.timeline.check_alive()?;
-        self.faults.status()?;
-        if !self.pending.is_empty() && value.is_multiple_of(16) {
-            self.retire()?;
-        }
-        let snapshot = if shaders || !diagnostics.is_empty() {
-            let slot = self
-                .faults
-                .prepare(&self.preparation.0.fault, diagnostics)?;
-            if let Some(command) = slot.diagnostic_command() {
-                buffers
-                    .to_mut()
-                    .push(vk::CommandBufferSubmitInfo::default().command_buffer(command));
-            }
-            buffers
-                .to_mut()
-                .push(vk::CommandBufferSubmitInfo::default().command_buffer(slot.command()));
-            Some(slot)
-        } else {
-            None
-        };
-        let epoch = if timestamps {
-            let clock = self.timestamps.as_mut().expect("installed timestamp clock");
-            let slot = self.timeline.track(clock.prepare())?;
-            buffers.to_mut().insert(
-                0,
-                vk::CommandBufferSubmitInfo::default().command_buffer(slot.command),
-            );
-            Some(slot)
-        } else {
-            None
-        };
-        let signals = [vk::SemaphoreSubmitInfo::default()
-            .semaphore(self.timeline.semaphore)
-            .value(value)
-            .stage_mask(vk::PipelineStageFlags2::ALL_COMMANDS)];
-        let deferred = self.deferred_graphics_wait;
-        let own_wait = waits
-            .first()
-            .filter(|(at, wait)| *at == 0 && wait.semaphore == self.timeline.semaphore);
-        let single;
-        let mut merged = Cow::Borrowed(waits);
-        if let Some(producer) = deferred {
-            if let Some((_, existing)) = own_wait {
-                if producer > existing.value {
-                    merged.to_mut()[0].1.value = producer;
-                }
-            } else {
-                single = [(0, self.graphics_wait_info(producer))];
-                if waits.is_empty() {
-                    merged = Cow::Borrowed(&single);
-                } else {
-                    let mut with_wait = Vec::with_capacity(waits.len() + 1);
-                    with_wait.extend(single);
-                    with_wait.extend_from_slice(waits);
-                    merged = Cow::Owned(with_wait);
-                }
-            }
-        }
-        let submitted = submit::queue(
-            &self.ctx,
-            &buffers,
-            &merged,
-            own_wait.is_none() && deferred.is_none(),
-            epoch.is_some(),
-            &signals,
-            value,
-        );
-        if let Err(error) = submitted {
-            if let Some(slot) = epoch {
-                self.timestamps
-                    .as_mut()
-                    .unwrap()
-                    .cancel(slot, error == vk::Result::ERROR_DEVICE_LOST);
-            }
-            if let Some(snapshot) = snapshot {
-                self.faults
-                    .cancel(snapshot, error == vk::Result::ERROR_DEVICE_LOST);
-            }
-            return self.timeline.track(Err(error.into()));
-        }
-        self.deferred_graphics_wait = None;
-        if let Some(producer) = deferred {
-            platform::frame_trace::event(
-                "nvn_wait_carried",
-                format_args!(
-                    "producer={producer} batch={value} command_buffers={}",
-                    buffers.len()
-                ),
-            );
-        }
-        self.submitted = value;
-        self.ctx.work.submitted.store(value, Ordering::Relaxed);
-        if let Some(slot) = epoch {
-            self.timestamps.as_mut().unwrap().accept(value, slot);
-        }
-        if let Some(snapshot) = snapshot {
-            self.faults.accept(value, snapshot);
-        }
-        Ok(Submission {
-            timeline: self.timeline.clone(),
-            value,
-            verdict: self.faults.last.clone(),
-            released_timestamps: None,
-        })
     }
     /// Ordered linking needs completed physical slots before selecting a new
     /// executable. Poll once for the whole issue cut, never once per draw.
@@ -461,6 +347,9 @@ impl Drop for Device {
     fn drop(&mut self) {
         // Only shutdown drains the physical queue. Keep native command pools and their
         // allocations alive across user handle drops until physical completion.
+        if let Err(error) = self.drain_mapped_uploads() {
+            eprintln!("nvn: mapped upload shutdown: {error:?}");
+        }
         self.preparation.0.seeds.close();
         unsafe {
             let _queue = self.ctx.renderer.queue_lock();

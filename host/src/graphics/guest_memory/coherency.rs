@@ -166,8 +166,13 @@ impl Coherence {
             );
         }
         if let Some(seed) = self.seed(device, &space, staged)? {
-            let receipt = device.submit(&[seed.record(device)?]).map_err(fault)?;
-            seed.trace_video(&receipt);
+            if !seed.admit_mapped(device)? {
+                let receipt = device.submit(&[seed.record(device)?]).map_err(fault)?;
+                seed.trace_video(&receipt);
+            }
+            // The seed now belongs to the device's ordered graphics prefix.
+            // Later CPU decisions can use the captured payload. A native raw
+            // consumer cannot pass the retained transfers at physical issue.
             aliases.apply_cpu_seeds(&seed.physical);
             self.commit_seed(seed.stamps);
         }

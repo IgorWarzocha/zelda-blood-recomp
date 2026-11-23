@@ -90,6 +90,17 @@ pub(crate) struct Worker {
     failure: Arc<OnceLock<BootFault>>,
 }
 
+impl Owners {
+    pub(crate) fn drain_mapped_uploads(&self) -> Result<(), BootFault> {
+        self.gpu
+            .lock()
+            .map_err(fault)?
+            .device
+            .drain_mapped_uploads()
+            .map_err(fault)
+    }
+}
+
 impl Worker {
     pub(crate) fn start() -> Result<Self, BootFault> {
         let (device, workers, thread) = active::with_rest(|rest| {

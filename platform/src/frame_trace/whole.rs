@@ -175,6 +175,7 @@ pub(super) fn event(kind: &str) -> bool {
             | "nvn_video_seed"
             | "native_accept"
             | "nvn_flush_capture"
+            | "nvn_mapped_upload_issue"
             | "nvn_ordered_encoding"
             | "nvn_ordered_batch"
             | "nvn_ordered_material"

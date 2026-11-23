@@ -12,7 +12,7 @@ static PHASED: LazyLock<bool> =
 static RECENT: Mutex<VecDeque<[Range<u64>; 2]>> = Mutex::new(VecDeque::new());
 static SEED_ROWS: AtomicUsize = AtomicUsize::new(0);
 
-pub(super) fn active() -> bool {
+pub(crate) fn active() -> bool {
     *PHASED && platform::frame_trace::native_probe_generation() == 1
 }
 
