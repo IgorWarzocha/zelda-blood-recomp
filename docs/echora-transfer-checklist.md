@@ -18,7 +18,7 @@ Whole-game acceptance still means 60 FPS movies and playable 60 FPS Forest, with
 
 - [ ] **Direct hot guest calls.** Follow real sampled call chains across native regions, dispatch and SDK stubs. Remove intermediate lookups, trampolines and avoidable state exchange where the target and effects are proved. References: `1d1f03e`, `72b2b3b`.
 - [ ] **Cross-region continuations.** Extend native execution across artificial region boundaries where the real control flow permits it. Preserve preemption, overrides, faults, dynamic targets and the original fallback. Reference: `a222681`. The normal Rust product resolves all 297,415 declared entries and reaches the Forest (`58438764`). The current gate is execution evidence for the relevant control-transfer classes, beyond static admission.
-- [ ] **Vector and FP fallbacks.** Identify reached slow FP and SIMD paths in forest guest code. Keep ordinary lanes native where exact exceptional lanes, flags and rounding can be preserved. References: `ca3fda4`, `938447f`, `148e07f`. The candidate emitted the full Rust image with common scalar and packed arithmetic and shuffles lowered directly. The real-game comparison is pending.
+- [x] **Vector and FP fallbacks.** The default Rust product (`8b879835`, including the preceding FP changes) lowers common scalar and packed arithmetic directly. Exceptional inputs still use the original Rust rules through a value-only helper. The exact loaded image in `20261123T180120.795329Z-performance` reached packed native FMA from an original indexed FMLA and scalar VMULSS from an original FMUL. Ordinary Forest FPS was flat at about 2.2. References: `ca3fda4`, `938447f`, `148e07f`.
 
 ### Native shader lowering
 
