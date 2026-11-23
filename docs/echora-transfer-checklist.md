@@ -6,7 +6,7 @@ Reference: `/home/igorw/Server/Frameworks/zelda-references/echora`, `main` at `e
 
 ## How to use this list
 
-Finish neighbouring items together under one owner. Share captures and validation runs, then check off each outcome as its evidence lands. Start with the batches below. GPU supply has a dedicated owner working in parallel, delivering and validating improvements one at a time.
+Finish neighbouring items together under one owner. Use retained evidence to check off each outcome as it lands. Smaller changes share a desktop gate with the next coherent performance batch. GPU supply has a dedicated owner working in parallel.
 
 Close an item with an owning change and real-game evidence, or with a specific finding that rules out the mechanism and identifies the alternative. Preserve original guest work, ordering, faults, visibility and physical lifetimes. Report removed work separately from displayed FPS. Keep raw game inputs and captures private.
 
@@ -22,16 +22,9 @@ Whole-game acceptance still means 60 FPS movies and playable 60 FPS Forest, with
 
 ### Native shader lowering
 
-- [ ] **Vertex uniform broadcasts.** Inspect reached forest shaders for proven uniform values currently sent through subgroup broadcast. Replace the broadcast only under a valid uniformity proof. Reference: `85216c8`.
-- [ ] **Grouped shader bounds.** Compare actual emitted native code for aligned multiword accesses. Share a bounds check where the original access and fault semantics permit it. Reference: `a126b1b`.
-- [ ] **Matrix and subgroup hardware.** Join physical support, enabled device features, actual shader selection and executed GPU work. Compare cooperative matrix staging and retained accumulators on reached programs. References: `bf7adea`, `efc65b5`.
-
-### Forest foliage and visibility
-
-- [ ] **White foliage and brush popping.** The visible ground and main geometry are restored, but white foliage elements and intermittent brush remain. Reproduce the actual change across successive frames and follow the affected draw, texture, and visibility inputs. A still image cannot confirm popping.
-- [ ] **Culling authority.** Select indirect counts from the actual latest producer and backing incarnation. Echora's stale copy hid foliage and particles. Reference: `0eed0cb`.
-- [ ] **Depth lineage.** Match depth prepass and lit-pass storage and preserve consistent position calculations. Keep guest clip-depth mode. References: `bade71e`, `c3126ff`, `8ab19fa`.
-- [ ] **Reports and visibility.** Execute real occlusion reports, conditional draws and clears without assuming visibility or dropping guest work. Reference: `337198f`.
+- [x] **Vertex broadcast election.** The selected Forest vertex inputs come from lane-addressed global loads, so the equal-input broadcast removal does not apply. `db5d27c2` shares the unchanged active-lane election instead. The admitted product went from four ballots to one and kept all four shuffles and reads. `20261123T181813.109411Z-performance` accepted 272 ungated draw packets using that exact shader. References: `85216c8`.
+- [x] **Grouped shader bounds.** The exact vertex product admitted in `20261123T181813.109411Z-performance` uses one eight-byte bounds check and a vector load for the reached shader's aligned `LDG.64` sites. Split or unaligned accesses retain two ordered scalar fault checks. This verifies the installed lowering, not how often its fast arm ran. Reference: `a126b1b`.
+- [x] **Matrix and subgroup hardware.** `20261123T181813.109411Z-performance` enabled the device's native F16 cooperative 16 × 16 × 16 path with full subgroup 32 and selected both known matrix compute pipelines. The prior movie capture joined the same hardware route to device work. This verifies the native path, not an operand-reuse speedup or whole-game shader coverage. References: `bf7adea`, `efc65b5`.
 
 ## Next batches after those gates
 
@@ -49,7 +42,7 @@ Whole-game acceptance still means 60 FPS movies and playable 60 FPS Forest, with
 - [ ] **Resident report operands.** Trace each real report producer through its condition consumer. Remove GPU-to-CPU-to-GPU round trips where the GPU can consume the original data. References: `64a2e6a`, `faea6dc`, `918bc93`, `1466d11`.
 - [ ] **Conditional bodies.** Classify the real operations behind device-gate declines. Move suppressible guest actions onto a correct native conditional path, or split independently valid preparation from the gated action. Preserve skipped writes, original operands and aliases. References: `918bc93`, `1466d11`.
 - [ ] **Retained outcome and proof.** Compare Echora's queue-owned GPU result with our predicate and producer proofs. Carry the right decision or original evidence until its actual setter, writer, owner or physical storage changes. Reference: `dca222c`. `4b580ef2` indexes pending writers once at the ordered issue prefix instead of revisiting that prefix for each predicate address. The Forest captures in `20261123T141203.452581Z-performance` and `20261123T142809.665466Z-performance` keep attempt counts comparable while removing over 98% of program visits per completed interval. Native condition lifetime and the remaining host predicate fallbacks are separate.
-- [ ] **Small actual CPU reads.** Join releases to the original writer, exact bytes and real observer. `61052c3d` carried observed byte ranges into matching future producers. Standalone raw host releases fell from 740 to 129 over 20 matched displays, with comparable producer bytes and the same number of staged readbacks. `965d5371` then replaced the repeated barrier declarations with a retained RADV command, without replacing exact byte authority. Receipts: `20261123T153258.055145Z-performance` and `20261123T154310.397639Z-performance`. Other observations and explicit producer waits remain to be joined. References: `af6ca5a`, `5d797df`, `5a32be2`.
+- [ ] **Small actual CPU reads.** Join releases to the original writer, exact bytes and real observer. `61052c3d` carried observed bytes into matching future producers. `965d5371` retains the native barrier command. `447adb28` also lends its accepted visibility receipt to later observers at the unchanged graphics tail. In `20261123T181813.109411Z-performance`, 562 observers used a receipt already accepted by the driver. Standalone releases fell from 1,113 to 546 over 26 comparable displays against `20261123T174257.699741Z-performance`. Other observations and producer waits remain. References: `af6ca5a`, `5d797df`, `5a32be2`.
 - [ ] **Exact completion point.** Bind each fence, event and CPU observer to the producer that actually releases it. Later unrelated work must not widen its receipt. References: `bd33f63`, `a548381`.
 - [ ] **Validate the whole forest route.** Count reports, query resolution batches, physical rendering cuts, actual predicate CPU waits and completed displays over the same interval. A recorded device gate or a batching type alone does not establish that the old path is gone.
 
@@ -68,7 +61,7 @@ The title/menu trace joined 36 of 36 explicit waits to their actual present writ
 
 ### Guest text and execution evidence
 
-- [ ] **Hot text layout.** The ordered ELF now receives qualified huge-page backing on the normal path. On the same ordered ELF, `20261123T151256.519349Z-performance` and `20261123T151621.037874Z-performance` verified the backing and found 45.6% fewer L2 instruction-TLB misses per million instructions. Ordinary Forest FPS was flat. That pair isolates backing, not the effect of code order. References: `bc4cf7e`, `de3bcb9`.
+- [ ] **Hot text layout.** On the earlier ordered ELF, `20261123T151256.519349Z-performance` and `20261123T151621.037874Z-performance` verified huge-page backing and found 45.6% fewer L2 instruction-TLB misses per million instructions, with flat Forest FPS. The pair isolates backing, not code order, and does not qualify the current Rust-only image. References: `bc4cf7e`, `de3bcb9`.
 - [ ] **Measured executed paths.** Compare actual installed shader and guest-code identities, execution or samples, and completed work. Static code size, supported capability and synthetic results do not establish a game improvement.
 
 ## Parallel work: GPU supply
@@ -86,6 +79,15 @@ The title/menu trace joined 36 of 36 explicit waits to their actual present writ
 - [ ] **In-batch observations.** Investigate whether a real early observation can carry visibility, completion and fault verdict at its original producer cut without another physical submission. Echora's host-observable event is one design, not permission to signal completion early. Reference: `af6ca5a`.
 - [ ] **Invalidation and owner release.** Separate mapped-range invalidation from actual CPU observation. Wait for required producers outside broad SDK and memory ownership. References: `ef4935b`, `9ce2e37`.
 - [ ] **Close the loop.** Integrate compatible work, run the shortest representative real route and continue until the forest meets the acceptance target or a concrete external blocker is established.
+
+## Rendering follow-up
+
+### Forest foliage and visibility
+
+- [ ] **White foliage and brush popping.** White petal shapes beside the Forest Talk prompt and intermittent bushes are visible with a stationary camera. The recorded pair did not reproduce that patch turning white. Keep the exact landmark and reuse a later game run rather than launching one for this defect while performance is the priority.
+- [ ] **Culling authority.** Select indirect counts from the actual latest producer and backing incarnation. The stationary pair `20261123T181146.576729Z-performance` captured equal PASS13 candidate membership but 362 and 20 survivors on alternate frames. Both mesh draws consumed the original counts, so the difference is upstream of mesh forwarding. A sampled image and other input bytes differ. No evidence connects this to the white petals. Reference: `0eed0cb`.
+- [ ] **Depth lineage.** Match depth prepass and lit-pass storage and preserve consistent position calculations. Keep guest clip-depth mode. References: `bade71e`, `c3126ff`, `8ab19fa`.
+- [ ] **Reports and visibility.** Execute real occlusion reports, conditional draws and clears without assuming visibility or dropping guest work. Reference: `337198f`.
 
 ## Closed
 

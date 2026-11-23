@@ -294,10 +294,17 @@ when its mechanism is resolved. Keep run numbers and raw receipts with captures.
 
 ## Integrate and measure
 
+Use existing captures and focused compiler checks while related changes are in
+flight. A small fix or a checklist item does not earn its own full rebuild and
+game run. Reserve the desktop gate for a coherent batch that targets a material
+source of frame delay, a correctness blocker, or a concrete regression the last
+batch exposed. Fold compatible smaller changes into that gate.
+
 Inspect the combined diff and dependencies, not just PR descriptions. Confirm
-the merged runtime tree matches the measured candidate. Rebuild the host and
-query the actual shader compiler identity. Shader-source changes require their
-normal new cache identity; lifter changes additionally require fresh guest code.
+the merged runtime tree matches the measured candidate. Rebuild the host when
+its current binary differs and query the actual shader compiler identity.
+Shader-source changes require their normal new cache identity. Lifter changes
+need a freshly emitted guest product for the assembled batch, not each commit.
 
 Run `python3 tools/compare_replay.py BASE_RUN CANDIDATE_RUN` for completed
 replay captures. It joins displayed intervals, replay wall time and official
