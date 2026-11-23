@@ -75,17 +75,19 @@ def mapping(proc, dso, hot):
     file = found[0]
     if not ordinary_pages(file):
         raise ValueError('file RX backing is not ordinary 4 KiB')
+    prefixes = [entry for entry in sections if entry
+                and entry.splitlines()[0].endswith(' [anon:zelda-guest-hot-rx]')]
     if hot is None:
+        if prefixes:
+            raise ValueError('ordinary control has a live hot RX mapping')
         return dict(file=file)
     lo, hi = hot['start'], hot['end']
     length = hi - lo
     if (address(file) != (hi, lo + ((hot['filesz'] + 4095) & -4096))
             or int(file.splitlines()[0].split()[2], 16) != hot['offset'] + length):
         raise ValueError('original file RX suffix no longer joins the hot prefix')
-    prefixes = [entry for entry in sections if entry
-                and entry.splitlines()[0].endswith(' [anon:zelda-guest-hot-rx]')
-                and entry.splitlines()[0].split()[1] == 'r-xp']
-    if len(prefixes) != 1 or address(prefixes[0]) != (lo, hi):
+    if (len(prefixes) != 1 or prefixes[0].splitlines()[0].split()[1] != 'r-xp'
+            or address(prefixes[0]) != (lo, hi)):
         raise ValueError('no unique live hot RX prefix')
     kib = re.search(r'(?m)^AnonHugePages:\s+(\d+) kB$', prefixes[0])
     if not kib or int(kib[1]) * 1024 != length:

@@ -47,8 +47,7 @@ inputs and native entry inventory. Add the following options to the build
 command. The bounded CPU capture must identify the exact unstripped DSO it
 profiled. The build reads it with `perf` and `pyelftools`.
 
-```sh
-# Replace the original --out option with the new path below.
+```text
 --native-compiler /path/to/release/native-object \
 --native-retain-entries /path/to/original-objects \
 --layout-profile /path/to/performance-run \
