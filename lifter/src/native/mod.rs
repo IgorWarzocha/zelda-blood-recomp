@@ -38,7 +38,10 @@ use cranelift_frontend::{FunctionBuilder, FunctionBuilderContext};
 use cranelift_module::{FuncId, Linkage, Module, ModuleError};
 use cranelift_object::{ObjectBuilder, ObjectModule};
 use indirect_thunk::IndirectThunk;
-use std::{collections::BTreeMap, sync::Arc};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    sync::Arc,
+};
 
 pub struct NativeCompiler {
     module: ObjectModule,
@@ -350,17 +353,23 @@ impl NativeCompiler {
             .filter(|target| leaves.get(target).is_some_and(|callee| !callee.fields.leaf))
             .count();
         if !self.thunks.is_empty() {
-            let before = self.thunk_sites.len();
-            self.thunk_sites
-                .extend(insns.iter().filter_map(|(&pc, insn)| {
+            let variants = insns.values().chain(patches.values().flatten());
+            let sites: BTreeSet<_> = variants
+                .filter_map(|insn| {
                     insn.stmts.iter().find_map(|stmt| match stmt {
-                        a64::ir::Stmt::Call(target) if self.thunks.contains_key(target) => {
-                            Some((entry, pc, *target))
+                        a64::ir::Stmt::Call(target)
+                            if self.thunks.contains_key(target)
+                                && !leaves.contains_key(target)
+                                && continuations.setjmp_target(insn.addr).is_none() =>
+                        {
+                            Some((entry, insn.addr, *target))
                         }
                         _ => None,
                     })
-                }));
-            coverage.direct_thunk_calls = self.thunk_sites.len() - before;
+                })
+                .collect();
+            coverage.direct_thunk_calls = sites.len();
+            self.thunk_sites.extend(sites);
         }
         Ok(coverage)
     }

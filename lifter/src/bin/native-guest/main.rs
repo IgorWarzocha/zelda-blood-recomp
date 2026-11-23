@@ -45,20 +45,16 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         return Err("duplicate module".into());
     }
     let controls = module.controls(&input)?;
-    let image = image::load(
-        &fs::read(Path::new(exefs).join(name))?,
-        module.base,
-        module.text,
-        &module.sha256,
-        &module.patched_text_sha256,
-        &input.image,
-    )?;
+    let image = code_bytes(Path::new(exefs), module, &input)?;
     let space = CodeSpace {
         base: module.base,
         bytes: &image,
     };
     let output = Path::new(output);
     fs::create_dir_all(output)?;
+    let mut compiler = (mode != "audit")
+        .then(|| NativeCompiler::for_game(name))
+        .transpose()?;
     let default = Continuations::default();
     let mut admitted = Vec::new();
     let mut rejected = 0;
@@ -74,6 +70,14 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             Ok(insns) => {
                 admitted.push((entry, end));
                 instructions += insns.len();
+                // A normal four-word entry lends the exact checked proof
+                // from this discovery pass. Any alternate/special entry
+                // still executes via its original continuation.
+                if let Some(compiler) = &mut compiler
+                    && !controls.contains_key(&entry)
+                {
+                    compiler.consider_indirect_thunk(entry, &insns);
+                }
             }
             Err(err) => {
                 rejected += 1;
@@ -108,7 +112,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     } else {
         name.clone()
     };
-    let mut compiler = NativeCompiler::for_game(name)?;
+    let mut compiler = compiler.expect("emit and qualification have a native compiler");
     let isa = compiler.isa_receipt();
     let mut coverage = RegionCoverage::default();
     let mut sources = BufWriter::new(fs::File::create(
@@ -130,6 +134,13 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         }
     }
     sources.flush()?;
+    let mut thunks = BufWriter::new(fs::File::create(
+        output.join(format!("{stem}.thunk-sites")),
+    )?);
+    for (entry, site, target) in compiler.indirect_thunk_sites() {
+        writeln!(thunks, "{entry:x} {site:x} {target:x}")?;
+    }
+    thunks.flush()?;
     let object = output.join(format!("{stem}.o"));
     fs::write(object.with_extension("pending"), compiler.finish()?)?;
     fs::rename(object.with_extension("pending"), &object)?;
@@ -148,4 +159,19 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     )?;
     println!("compiled {stem}: entries={} {coverage:?}", admitted.len());
     Ok(())
+}
+
+fn code_bytes(
+    exefs: &Path,
+    module: &manifest::Module,
+    input: &Manifest,
+) -> Result<Vec<u8>, Box<dyn std::error::Error>> {
+    Ok(image::load(
+        &fs::read(exefs.join(&module.name))?,
+        module.base,
+        module.text,
+        &module.sha256,
+        &module.patched_text_sha256,
+        &input.image,
+    )?)
 }
