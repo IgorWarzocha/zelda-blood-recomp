@@ -25,4 +25,6 @@
   original guest completion markers. Profiling clock/gating state is a recorded
   diagnostic intervention and must be restored before normal FPS acceptance.
 
+- Use profile_rgp.py --require-scene-confirmation for Forest captures. After inspecting a retained run-local image, the integrating owner writes rgp-scene-confirmation.json with scene=Kokiri Forest, the exact run path and host_pid, image basename, sha256 and observed_monotonic_ns. The controller binds the receipt to that process/image and waits at least ten seconds before tracing. An input-time delay alone does not establish the scene; the receipt is a human observation, not automatic visual classification.
+
 - Hardware captures retain a bounded pipeline-hash map from the same process and diagnostic flags. RADV internal shader pointers are not application SPIR-V identities. Separate rendering-bearing host intervals from refresh-only captures, and keep profiler overhead and normal displayed-frame throughput separate.

@@ -80,6 +80,23 @@ def open_trace(pid, trace):
     return False
 
 
+def scene_confirmation(run, pid):
+    receipt = json_file(run / "rgp-scene-confirmation.json")
+    if receipt is None:
+        return None
+    name = receipt.get("image", "")
+    observed = receipt.get("observed_monotonic_ns")
+    if (receipt.get("scene") != "Kokiri Forest" or receipt.get("host_pid") != pid
+            or receipt.get("run") != str(run) or not isinstance(name, str)
+            or not name or Path(name).name != name or not isinstance(observed, int)
+            or not 0 < observed <= time.monotonic_ns()):
+        raise RuntimeError("scene confirmation does not identify this live Forest run")
+    image = run / name
+    if hashlib.sha256(image.read_bytes()).hexdigest() != receipt.get("sha256"):
+        raise RuntimeError("scene confirmation image hash differs")
+    return receipt
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--profile", required=True, type=Path)
@@ -89,6 +106,8 @@ def main():
     parser.add_argument("--build", action="store_true")
     parser.add_argument("--captures", type=int, choices=range(1, 13), default=3)
     parser.add_argument("--after-input", type=float, default=80)
+    parser.add_argument("--require-scene-confirmation", action="store_true",
+                        help="wait for an owner-inspected rgp-scene-confirmation.json in the run")
     parser.add_argument("--spacing", type=float, default=10)
     parser.add_argument("--seconds", type=int, default=180)
     parser.add_argument("--sqtt-buffer-mib", type=buffer_mib,
@@ -134,6 +153,7 @@ def main():
             parser.error("noninteractive permission for this exact DPM node is unavailable")
     state = dict(status="starting", diagnostic_only=True, original_policy=original, events=[],
                  trace_controls=trace_controls,
+                 scene_confirmation_required=args.require_scene_confirmation,
                  controller_sha256=hashlib.sha256(Path(__file__).read_bytes()).hexdigest(),
                  source=subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=ROOT, text=True).strip(),
                  boundary="RGP intervals follow host presentation, not necessarily complete guest frames. "
@@ -165,6 +185,7 @@ def main():
     before = {p.name for p in (ROOT / "build/diagnostics").iterdir()}
     runner, run, pid = None, None, None
     anchor, causal = None, False
+    capture_due, scene = None, None
     requested, retained = 0, set()
     reported, log_offset, partial_line = set(), 0, ""
     last_request = 0.0
@@ -212,15 +233,25 @@ def main():
                         completed = next((row for row in rows if row.get("stage") == "automatic-input-complete"), None)
                         if completed:
                             anchor = now
+                            if not args.require_scene_confirmation:
+                                capture_due = now + args.after_input
                             event("input-complete-observed", checkpoint=completed, poll_bound_seconds=.2)
-                    if anchor is not None:
+                    if anchor is not None and args.require_scene_confirmation and scene is None:
+                        scene = scene_confirmation(run, pid)
+                        if scene is not None:
+                            capture_due = max(anchor + args.after_input, now + 10)
+                            state["scene_confirmation"] = scene
+                            event("scene-confirmed", image=scene["image"], sha256=scene["sha256"],
+                                  capture_delay_seconds=capture_due - now,
+                                  boundary="Owner observation, not automatic scene recognition.")
+                    if anchor is not None and capture_due is not None:
                         elapsed = now - anchor
-                        if not causal and elapsed >= args.after_input - 10:
+                        if not causal and now >= capture_due - 10:
                             (run / "frame-causal-now").touch(exist_ok=False)
                             causal = True
                             event("causal-request", after_input_seconds=elapsed)
                         if (requested < args.captures and len(retained) >= requested
-                                and elapsed >= args.after_input and now - last_request >= args.spacing):
+                                and now >= capture_due and now - last_request >= args.spacing):
                             trigger.touch(exist_ok=False)
                             requested += 1
                             last_request = now
