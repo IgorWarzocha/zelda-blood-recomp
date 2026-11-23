@@ -162,18 +162,31 @@ impl super::GameRenderer {
         let started = std::time::Instant::now();
         let device = &self.logical.device;
         let cache = &self.logical.pipeline_cache;
-        self.graphics.astc.prepare(device, cache)?;
+        let capture = self.logical.pipeline_capture.as_ref();
+        self.graphics.astc.prepare(
+            device,
+            cache,
+            DeviceComputeCapture::new(capture, None, "vk.astc_decode"),
+        )?;
         eprintln!(
             "vk: preparation helper ready=astc elapsed_ms={}",
             started.elapsed().as_millis()
         );
-        self.graphics.detiler.prepare(device, cache)?;
+        self.graphics.detiler.prepare(
+            device,
+            cache,
+            DeviceComputeCapture::new(capture, None, "vk.detile"),
+        )?;
         eprintln!(
             "vk: preparation helper ready=detile elapsed_ms={}",
             started.elapsed().as_millis()
         );
         if self.logical.shading_rate.is_some() {
-            self.graphics.shading_rate.prepare(device, cache)?;
+            self.graphics.shading_rate.prepare(
+                device,
+                cache,
+                DeviceComputeCapture::new(capture, None, "vk.shading_rate"),
+            )?;
             eprintln!(
                 "vk: preparation helper ready=shading-rate elapsed_ms={}",
                 started.elapsed().as_millis()
