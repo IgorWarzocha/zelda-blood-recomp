@@ -16,6 +16,19 @@ pub struct HeapDescriptor {
     pub(super) resident: Arc<OnceLock<Arc<super::resident::Cell>>>,
 }
 
+impl HeapDescriptor {
+    /// Separately owned immutable metadata; the shared GPU heap is budgeted once.
+    pub fn metadata_bytes(&self) -> usize {
+        std::mem::size_of::<Bytes>()
+            + self.bytes.as_slice().len().div_ceil(8) * 8
+            + std::mem::size_of::<OnceLock<Arc<super::resident::Cell>>>()
+            + self
+                .resident
+                .get()
+                .map_or(0, |_| std::mem::size_of::<super::resident::Cell>())
+    }
+}
+
 impl RetainedDevice {
     /// Encode the exact sampled/storage view and the layout used by its consumers.
     ///

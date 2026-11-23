@@ -7,8 +7,10 @@ use std::{
     sync::{Arc, OnceLock},
 };
 mod effects;
+mod retained;
 mod views;
 pub use effects::TextureEffects;
+pub(crate) use retained::RetainedView;
 pub(crate) use views::Views;
 
 #[derive(Clone, Copy)]
@@ -35,20 +37,20 @@ pub struct TextureViewInfo {
 #[derive(Clone)]
 pub struct TextureView(pub(crate) Arc<View>);
 pub(crate) struct View {
+    // Destroy an unretained view before its last current image owner.
+    physical: RetainedView,
     pub surface: Surface,
     pub handle: vk::ImageView,
     pub info: TextureViewInfo,
     pub heap: [Option<native_vk::graphics::HeapDescriptor>; 2],
     pub heap_singletons: [OnceLock<native_vk::graphics::GraphicsHeapBindingArray>; 2],
     effects: [OnceLock<Arc<TextureEffects>>; 2],
-    _publication: Arc<views::Publication>,
-}
-impl Drop for View {
-    fn drop(&mut self) {
-        unsafe { self.surface.0.ctx.vk.destroy_image_view(self.handle, None) }
-    }
 }
 impl TextureView {
+    /// A physical operand retains no current resource or alias authority.
+    pub(crate) fn retained(&self) -> RetainedView {
+        self.0.physical.clone()
+    }
     /// Cumulative native-view requests, builds, loans, failures and pruned nominations.
     pub fn retention_totals() -> [u64; 5] {
         views::totals()

@@ -1,7 +1,7 @@
-//! One canonical live native view per exact immutable Surface descriptor.
-//! The original image owns weak nominations; a View owns only its publication
-//! cell, whose return link is weak. Neither path prolongs resource lifetime.
-use super::{TextureView, TextureViewInfo, View, aspects};
+//! Canonical physical views survive temporary current-view wrappers.
+//! Original images nominate cells weakly. Retained physical handles own cells,
+//! whose return links are weak; no cache retains current resource authority.
+use super::{RetainedView, TextureView, TextureViewInfo, View, aspects, retained::Physical};
 use crate::{Error, Preparation, Surface};
 use ash::vk;
 use std::{
@@ -18,7 +18,12 @@ pub(crate) struct Views {
 }
 #[derive(Default)]
 pub(super) struct Publication {
-    view: Mutex<Weak<View>>,
+    state: Mutex<Published>,
+}
+#[derive(Default)]
+struct Published {
+    view: Weak<View>,
+    physical: Weak<Physical>,
 }
 impl Views {
     fn publication(&self, info: &TextureViewInfo) -> Result<Arc<Publication>, Error> {
@@ -29,8 +34,8 @@ impl Views {
         if let Some(cell) = cells.get(info).and_then(Weak::upgrade) {
             return Ok(cell);
         }
-        // Only actual live Views and current constructors retain cells. Prune
-        // dead nominations on construction so this cannot become view history.
+        // Current wrappers and retained physical handles keep their own cells.
+        // Prune expired nominations so this cannot become image-view history.
         let before = cells.len();
         cells.retain(|_, cell| cell.strong_count() != 0);
         COUNTS
@@ -69,16 +74,32 @@ fn prepare_owned(
     // This per-descriptor construction cell is independent of the image's
     // nomination/lifetime locks. Vulkan allocation never holds those locks.
     let mut current = cell
-        .view
+        .state
         .lock()
         .map_err(|_| Error::Invalid("image view publication poisoned"))?;
-    if let Some(view) = current.upgrade() {
+    if let Some(view) = current.view.upgrade() {
         COUNTS.lends.fetch_add(1, Ordering::Relaxed);
         return Ok(TextureView(view));
     }
-    let view = create(surface, info, cell.clone())?;
-    *current = Arc::downgrade(&view.0);
-    COUNTS.builds.fetch_add(1, Ordering::Relaxed);
+    let physical = if let Some(physical) = current.physical.upgrade() {
+        COUNTS.lends.fetch_add(1, Ordering::Relaxed);
+        RetainedView(physical)
+    } else {
+        let physical = create(surface, info, cell.clone())?;
+        current.physical = Arc::downgrade(&physical.0);
+        COUNTS.builds.fetch_add(1, Ordering::Relaxed);
+        physical
+    };
+    let view = TextureView(Arc::new(View {
+        handle: physical.handle(),
+        info: physical.0.info.clone(),
+        heap: physical.0.heap.clone(),
+        physical,
+        surface: surface.clone(),
+        effects: Default::default(),
+        heap_singletons: Default::default(),
+    }));
+    current.view = Arc::downgrade(&view.0);
     Ok(view)
 }
 
@@ -86,7 +107,7 @@ fn create(
     surface: &Surface,
     info: TextureViewInfo,
     publication: Arc<Publication>,
-) -> Result<TextureView, Error> {
+) -> Result<RetainedView, Error> {
     let image = &surface.0;
     let layer_limit =
         if image.info.kind == vk::ImageType::TYPE_3D && info.kind != vk::ImageViewType::TYPE_3D {
@@ -148,15 +169,7 @@ fn create(
         .subresource_range(range);
     let heap = crate::descriptor::image_heap_descriptors(&image.ctx, &create, info.usage)?;
     let handle = unsafe { image.ctx.vk.create_image_view(&create, None) }?;
-    Ok(TextureView(Arc::new(View {
-        surface: surface.clone(),
-        handle,
-        info,
-        heap,
-        effects: Default::default(),
-        heap_singletons: Default::default(),
-        _publication: publication,
-    })))
+    Ok(RetainedView::new(surface, handle, info, heap, publication))
 }
 
 struct Counts {
