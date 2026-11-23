@@ -9,6 +9,7 @@ pub(super) struct Executable {
 struct Signature {
     images: Vec<n::ImageBinding>,
     samplers: Vec<n::SamplerBinding>,
+    readonly_constant_banks: u32,
 }
 struct Variant {
     signature: Signature,
@@ -30,11 +31,16 @@ impl StageTemplate {
         &self,
         material: &resident::Material,
         compilation: &mut Compilation,
+        readonly_constant_banks: u32,
         caps: &nvn::GpuCaps,
     ) -> Result<Executable, BootFault> {
-        if let Some((artifact, link)) =
-            material.cached_executable(compilation, &self.source, self.graphics.as_ref(), caps)?
-        {
+        if let Some((artifact, link)) = material.cached_executable(
+            compilation,
+            &self.source,
+            self.graphics.as_ref(),
+            readonly_constant_banks,
+            caps,
+        )? {
             compilation.material_link_hits += 1;
             self.counts.executable_hits.fetch_add(1, Relaxed);
             self.counts.executable_owner_hits.fetch_add(1, Relaxed);
@@ -42,14 +48,17 @@ impl StageTemplate {
         }
         // A new material must establish its type once. Release the procedure
         // index before publishing the qualified result into the material owner.
-        let (result, receipt) =
-            self.executables
-                .lock()
-                .map_err(fault)?
-                .select(self, material, compilation, caps)?;
+        let (result, receipt) = self.executables.lock().map_err(fault)?.select(
+            self,
+            material,
+            compilation,
+            readonly_constant_banks,
+            caps,
+        )?;
         material.remember_executable(
             &self.source,
             self.graphics.as_ref(),
+            readonly_constant_banks,
             caps,
             &result.artifact,
             &result.link,
@@ -65,6 +74,7 @@ impl Executables {
         template: &StageTemplate,
         material: &resident::Material,
         compilation: &mut Compilation,
+        readonly_constant_banks: u32,
         caps: &nvn::GpuCaps,
     ) -> Result<(Executable, Option<n::ArtifactUse>), BootFault> {
         let device = startup::ShaderCaps::from(caps);
@@ -75,7 +85,7 @@ impl Executables {
             template.counts.executable_type_checks.fetch_add(1, Relaxed);
             entry
                 .signature
-                .matches(&material.descriptors)
+                .matches(&material.descriptors, readonly_constant_banks)
                 .then(|| entry.artifact.upgrade().map(|artifact| (i, artifact)))
                 .flatten()
         });
@@ -91,7 +101,10 @@ impl Executables {
             template.counts.executable_hits.fetch_add(1, Relaxed);
             return Ok((Executable { artifact, link }, receipt));
         }
-        let mut spec = n::Specialization::default();
+        let mut spec = n::Specialization {
+            readonly_constant_banks,
+            ..Default::default()
+        };
         if let Some(graphics) = &template.graphics {
             graphics.specialize(template.program.analysis.program.stage, &mut spec);
         }
@@ -99,6 +112,7 @@ impl Executables {
         let signature = Signature {
             images: spec.images.clone(),
             samplers: spec.samplers.clone(),
+            readonly_constant_banks,
         };
         let spec = device.specialize(&template.source, spec)?;
         let (artifact, link, artifact_use) = compilation.compile(&template.source, &spec, caps)?;
@@ -134,8 +148,13 @@ impl Executables {
 }
 
 impl Signature {
-    fn matches(&self, descriptors: &Descriptors<CheckedView>) -> bool {
-        self.images.len() == descriptors.images.len()
+    fn matches(
+        &self,
+        descriptors: &Descriptors<CheckedView>,
+        readonly_constant_banks: u32,
+    ) -> bool {
+        self.readonly_constant_banks == readonly_constant_banks
+            && self.images.len() == descriptors.images.len()
             && self
                 .images
                 .iter()

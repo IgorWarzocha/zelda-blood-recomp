@@ -114,8 +114,14 @@ impl State {
             input.site.remember(&selected, scope);
             selected
         };
-        let executable =
-            template.executable(&selected.material, &mut self.compilation, device.caps())?;
+        let readonly_constant_banks =
+            banks.readonly_constant_banks(input.launch, &program.analysis);
+        let executable = template.executable(
+            &selected.material,
+            &mut self.compilation,
+            readonly_constant_banks,
+            device.caps(),
+        )?;
         let pointer_witness = roots::indexed::append(
             tables,
             &banks,

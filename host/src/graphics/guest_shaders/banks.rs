@@ -137,6 +137,29 @@ pub(super) fn validate_layout(info: n::ProgramInfo) -> Result<(), BootFault> {
 }
 
 impl Banks {
+    /// A consuming module may use read-only loads only for its private banks.
+    /// Earlier ordered argument copies remain producers of writable storage.
+    pub(super) fn readonly_constant_banks(&self, launch: Launch, analysis: &n::Analysis) -> u32 {
+        let patch = launch
+            .driver_patch()
+            .filter(|&patch| patch != (0x644, 4) || analysis.first_instance_constant);
+        // The original native-use product excludes C0 used only by CPU
+        // selection or a lowered BaseInstance load; logical Banks stay intact.
+        analysis.native_constants.iter().fold(0, |mask, used| {
+            let slot = usize::from(used.bank);
+            let readonly = match &self.banks[slot] {
+                Bank::Source { .. } => true,
+                Bank::Bytes(bytes) if bytes.len() != 0 => {
+                    slot != 0
+                        || patch.is_none()
+                        || (analysis.program.stage == n::Stage::Compute && patch == Some((4, 12)))
+                }
+                Bank::Empty | Bank::Guest(_) | Bank::Bytes(_) => false,
+            };
+            mask | (u32::from(readonly) << slot)
+        })
+    }
+
     pub(crate) fn new(
         info: n::ProgramInfo,
         bindings: &Bindings,

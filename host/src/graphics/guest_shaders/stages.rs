@@ -205,8 +205,14 @@ impl Cache {
         )?;
         let cache_key = selected.cache_key.clone();
         let material = selected.material.clone();
-        let (artifact, link) =
-            material.executable(compilation, input.source, input.graphics, device.caps())?;
+        let readonly_constant_banks = banks.readonly_constant_banks(input.launch, &analysis);
+        let (artifact, link) = material.executable(
+            compilation,
+            input.source,
+            input.graphics,
+            readonly_constant_banks,
+            device.caps(),
+        )?;
         let pointer_witness = roots::indexed::append(
             tables,
             &banks,

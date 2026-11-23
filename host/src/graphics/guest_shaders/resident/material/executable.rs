@@ -10,6 +10,7 @@ struct Executable {
     source: Arc<n::Source>,
     graphics: Option<Arc<GraphicsInterface>>,
     caps: startup::ShaderCaps,
+    readonly_constant_banks: u32,
     artifact: Weak<n::Artifact>,
     artifact_use: Option<n::ArtifactUse>,
     link: Arc<StageLink>,
@@ -21,9 +22,11 @@ impl Executable {
         source: &Arc<n::Source>,
         graphics: Option<&Arc<GraphicsInterface>>,
         stage: n::Stage,
+        readonly_constant_banks: u32,
         caps: startup::ShaderCaps,
     ) -> bool {
         self.caps == caps
+            && self.readonly_constant_banks == readonly_constant_banks
             && Arc::ptr_eq(&self.source, source)
             && match (&self.graphics, graphics) {
                 (None, None) => true,
@@ -39,6 +42,7 @@ impl Material {
         compilation: &mut Compilation,
         source: &Arc<n::Source>,
         graphics: Option<&Arc<GraphicsInterface>>,
+        readonly_constant_banks: u32,
         caps: &nvn::GpuCaps,
     ) -> Result<Option<(Arc<n::Artifact>, Arc<StageLink>)>, BootFault> {
         let stage = source.info().map_err(fault)?.stage;
@@ -47,7 +51,7 @@ impl Material {
             let mut entries = self.executables.0.lock().map_err(fault)?;
             let hit = entries.iter().enumerate().find_map(|(index, entry)| {
                 entry
-                    .matches(source, graphics, stage, caps)
+                    .matches(source, graphics, stage, readonly_constant_banks, caps)
                     .then(|| entry.artifact.upgrade().map(|artifact| (index, artifact)))
                     .flatten()
             });
@@ -65,12 +69,13 @@ impl Material {
         Ok(Some((selected.0, selected.1)))
     }
 
-    /// The caller has just qualified this exact source/interface/type/caps
+    /// The caller qualified the source/interface/type/constant-bank policy/caps
     /// product. Resource scope and current descriptor selection stay separate.
     pub(in crate::graphics::guest_shaders) fn remember_executable(
         &self,
         source: &Arc<n::Source>,
         graphics: Option<&Arc<GraphicsInterface>>,
+        readonly_constant_banks: u32,
         caps: &nvn::GpuCaps,
         artifact: &Arc<n::Artifact>,
         link: &Arc<StageLink>,
@@ -82,7 +87,7 @@ impl Material {
         let capacity = entries.capacity();
         if let Some(index) = entries
             .iter()
-            .position(|entry| entry.matches(source, graphics, stage, caps))
+            .position(|entry| entry.matches(source, graphics, stage, readonly_constant_banks, caps))
         {
             entries.remove(index);
         }
@@ -95,6 +100,7 @@ impl Material {
             source: source.clone(),
             graphics: graphics.cloned(),
             caps,
+            readonly_constant_banks,
             artifact: Arc::downgrade(artifact),
             artifact_use,
             link: link.clone(),
@@ -110,14 +116,20 @@ impl Material {
         compilation: &mut Compilation,
         source: &Arc<n::Source>,
         graphics: Option<&Arc<GraphicsInterface>>,
+        readonly_constant_banks: u32,
         caps: &nvn::GpuCaps,
     ) -> Result<(Arc<n::Artifact>, Arc<StageLink>), BootFault> {
-        if let Some(result) = self.cached_executable(compilation, source, graphics, caps)? {
+        if let Some(result) =
+            self.cached_executable(compilation, source, graphics, readonly_constant_banks, caps)?
+        {
             compilation.material_link_hits += 1;
             return Ok(result);
         }
         let stage = source.info().map_err(fault)?.stage;
-        let mut specialization = n::Specialization::default();
+        let mut specialization = n::Specialization {
+            readonly_constant_banks,
+            ..Default::default()
+        };
         if let Some(graphics) = graphics {
             graphics.specialize(stage, &mut specialization);
         }
@@ -126,7 +138,15 @@ impl Material {
             super::super::super::startup::capability_spec(source, specialization, caps)?;
         let (artifact, link, artifact_use) = compilation.compile(source, &specialization, caps)?;
         compilation.material_link_builds += 1;
-        self.remember_executable(source, graphics, caps, &artifact, &link, artifact_use)?;
+        self.remember_executable(
+            source,
+            graphics,
+            readonly_constant_banks,
+            caps,
+            &artifact,
+            &link,
+            artifact_use,
+        )?;
         Ok((artifact, link))
     }
 }
