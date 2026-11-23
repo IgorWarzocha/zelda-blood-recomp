@@ -157,8 +157,6 @@ pub struct GuestThread {
     pub waker: u32,
     pub(crate) target: Option<ThreadId>,
     pub(crate) sleep_until: u64,
-    pub(crate) waited_since: u64,
-    pub(crate) ap_last: u64,
     pub(crate) in_svc: bool,
     pub(crate) sw_head: u64,
     pub(crate) sw_t0: u64,

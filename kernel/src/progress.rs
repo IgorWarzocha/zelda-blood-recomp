@@ -1,5 +1,5 @@
 //! Exact continuations that can advance through the existing scheduler.
-use crate::{CoreGate, Phase, ThreadId};
+use crate::{Phase, ThreadId};
 use std::collections::BTreeSet;
 
 #[derive(Debug, Default)]
@@ -23,9 +23,7 @@ impl crate::Kernel {
     pub(crate) fn refresh_progress(&mut self, id: ThreadId) {
         let ready = self.threads.get(id).is_some_and(|thread| {
             thread.phase == Phase::NeedsCore
-                || (thread.phase == Phase::CoreWait
-                    && (thread.current_core.is_some()
-                        || self.cores.gate != Some(CoreGate::OneThreadPerCore)))
+                || (thread.phase == Phase::CoreWait && thread.current_core.is_some())
                 || (thread.phase == Phase::Sleeping && thread.sleep_until <= self.now_ns)
         });
         if ready {

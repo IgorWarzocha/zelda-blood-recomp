@@ -16,34 +16,14 @@ impl Kernel {
     }
 
     /// This continuation's absolute deadline, never another thread's timeout.
-    /// Native host code uses the same epoch.
-    /// Core waiters retain the existing bounded preemption retry; this does not
-    /// add signal-based interruption of live native guest continuations.
+    /// Core waiters rely on wakeups, not timed interruption of the live owner.
     pub fn next_wake_ns(&self, id: ThreadId) -> Option<u64> {
         let thread = self.threads.get(id)?;
         match thread.phase {
-            Phase::Sleeping => return Some(thread.sleep_until),
-            Phase::Blocked => return thread.deadline,
-            Phase::CoreWait => {}
-            _ => return None,
+            Phase::Sleeping => Some(thread.sleep_until),
+            Phase::Blocked => thread.deadline,
+            _ => None,
         }
-        if self.cores.preempt != Some(crate::PreemptMode::Interrupt) {
-            return None;
-        }
-        let owner = self.threads.get(thread.target?)?;
-        if owner.current_core.is_none()
-            || owner.prefix.preempt == 0
-            || owner.prefix.host_depth > 0
-        {
-            return None;
-        }
-        let first = thread.waited_since
-            .saturating_add(crate::core::PREEMPT_FIRST_WAIT_NS);
-        Some(if first > self.now_ns {
-            first
-        } else {
-            self.now_ns.saturating_add(crate::core::PREEMPT_RETRY_GAP_NS)
-        })
     }
 
     /// Yield a preempted core without consuming a parked SVC's return registers.

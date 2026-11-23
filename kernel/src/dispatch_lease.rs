@@ -1,6 +1,6 @@
 //! A worker can renew an island grant against the scheduler drive already
 //! performed by a peer. Core ownership alone is not a timer or progress proof.
-use crate::{CoreGate, Kernel, Phase, PreemptMode, ThreadId};
+use crate::{Kernel, Phase, ThreadId};
 use std::sync::{
     Arc,
     atomic::{AtomicU8, AtomicU64, Ordering},
@@ -80,12 +80,7 @@ impl Kernel {
     /// 'now_ns' is the last actual drive, not the time this view is published.
     /// Non-driving operations can narrow this horizon, never renew it.
     pub fn publish_dispatch_horizon(&self, healthy: bool, quantum: u64) {
-        let horizon = if healthy
-            && self.process_exit.is_none()
-            && self.cores.preempt == Some(PreemptMode::InheritOnly)
-            && self.cores.gate == Some(CoreGate::OneThreadPerCore)
-            && self.progress.is_empty()
-        {
+        let horizon = if healthy && self.process_exit.is_none() && self.progress.is_empty() {
             self.now_ns
                 .saturating_add(quantum)
                 .min(self.timers.next_deadline())

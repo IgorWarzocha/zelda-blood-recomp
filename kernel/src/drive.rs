@@ -10,7 +10,6 @@ use crate::svc::{Registers, SvcHandled};
 
 impl crate::Kernel {
     pub fn poll(&mut self, id: ThreadId, regs: &mut Registers) -> Result<SvcStep, KernelError> {
-        self.ensure_config();
         let previous = self.acting;
         self.acting = Some(id);
         self.settle()?;
@@ -20,13 +19,11 @@ impl crate::Kernel {
     }
 
     pub fn advance_to(&mut self, now: u64) -> Result<(), KernelError> {
-        self.ensure_config();
         if now > self.now_ns {
             self.now_ns = now;
         }
         self.expire_waits()?;
         self.wake_sleeps()?;
-        self.async_preempt()?;
         self.settle()
     }
 

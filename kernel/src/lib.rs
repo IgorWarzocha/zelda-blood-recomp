@@ -47,9 +47,7 @@ mod thread_svc;
 mod timers;
 mod wait;
 
-pub use crate::core::{
-    CoreGate, CoreMaskUpdate, CoreStats, IdealCoreArg, PreemptMode, VirtualCores,
-};
+pub use crate::core::{CoreMaskUpdate, CoreStats, IdealCoreArg, VirtualCores};
 pub use close::IpcClosed;
 pub use fiber::{Fiber, FiberInit, FiberState, FiberTable};
 pub use handle::{EventEnd, Handle, HandleKind, HandleObject, HandleTable};
@@ -91,7 +89,6 @@ pub struct Kernel {
     pub(crate) progress: progress::ProgressQueue,
     pub(crate) seq: u64,
     pub(crate) acting: Option<ThreadId>,
-    pub(crate) host_track: bool,
     pub(crate) events: std::collections::HashMap<EventId, event::EventRec>,
     pub(crate) next_event: u64,
     pub(crate) process_exit: Option<u32>,
@@ -100,8 +97,6 @@ pub struct Kernel {
     pub(crate) debug_text: Vec<Vec<u8>>,
     pub(crate) ipc_closed: Vec<close::IpcClosed>,
     pub(crate) last_break: Option<(u64, u32)>,
-    pub(crate) spin_on: bool,
-    pub(crate) spin_handoff_ns: u64,
 }
 
 impl Kernel {
@@ -125,7 +120,6 @@ impl Kernel {
             progress: progress::ProgressQueue::default(),
             seq: 0,
             acting: None,
-            host_track: false,
             events: std::collections::HashMap::new(),
             next_event: 1,
             process_exit: None,
@@ -134,8 +128,6 @@ impl Kernel {
             debug_text: Vec::new(),
             ipc_closed: Vec::new(),
             last_break: None,
-            spin_on: true,
-            spin_handoff_ns: 50_000,
         }
     }
 

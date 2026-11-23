@@ -1,7 +1,6 @@
 //! Direct lock donations observed once for one scheduling decision.
 use std::collections::HashMap;
 
-use crate::core::PreemptMode;
 use crate::id::{Fault, KernelError, ThreadId, WAITERS_BIT, WaitKind};
 use crate::phase::Phase;
 
@@ -55,11 +54,7 @@ impl crate::Kernel {
             }
             highest = highest.max(raw);
         }
-        if values.is_empty()
-            || highest == crate::id::PRIORITY_MIN
-            || matches!(self.cores.preempt, Some(PreemptMode::Off))
-            || self.lock_waiters.is_empty()
-        {
+        if values.is_empty() || highest == crate::id::PRIORITY_MIN || self.lock_waiters.is_empty() {
             return Ok(Priorities { values, owners });
         }
         // Once every candidate is at least this good, its word is irrelevant.

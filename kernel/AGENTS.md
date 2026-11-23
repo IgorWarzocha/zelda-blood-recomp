@@ -1,5 +1,5 @@
 - Kernel owns eligibility, admission and wake publication. Lend bounded capabilities to unchanged native owners. No full thread rescan. Update indexes and revoke affected facts at the transition that changes them.
-- Cooperative native preemption (`InheritOnly`). Preserve TLR preemption-disable state, per-core scratch and the live owner's stop handshake before core reassignment. Host capacity is separate from guest affinity and priority.
+- Guest scratch is indexed by virtual core. Reassign a live owner's exclusive core only at its cooperative handoff. Preserve TLR preemption-disable state, affinity and priority inheritance independently of host capacity.
 - Retained grant needs live owner + original horizon. Yield and core queries consume it. Eligible waiters route yield through kernel priority. Only a scheduler drive publishes a new horizon.
 - Update indexes at wait phase changes. Sync waits follow readable-object identity and incarnation across duplicate handles. Wake → eligibility only. Keep core admission and result publication with their owners.
 - Due timers and sync wakes → creation order. Mutex, condvar and address signals → current raw priority, then original wait sequence. Freeze broadcast order, not mutex ownership or donation.

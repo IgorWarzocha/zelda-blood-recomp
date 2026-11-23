@@ -2,18 +2,13 @@
 //!
 //! A strictly better waiter marks the worst worse owner. The owner yields at its next
 //! checkpoint, unless `TLR+0x100` is set: then the flag at `TLR+0x102` is set and
-//! SVC 0x36 performs the switch. Interrupt mode can also yield an owner in guest code
-//! after it has been waited on for [`crate::core::PREEMPT_FIRST_WAIT_NS`].
+//! SVC 0x36 performs the switch. A waiter never takes a live owner's core itself.
 
-use crate::core::{PREEMPT_FIRST_WAIT_NS, PREEMPT_RETRY_GAP_NS, PreemptMode};
 use crate::id::{CORE_COUNT, CoreId, KernelError, ThreadId};
 use crate::thread::{TLR_DISABLE_COUNT, TLR_INTERRUPT_FLAG};
 
 impl crate::Kernel {
     pub(crate) fn preemption_disabled(&self, id: ThreadId) -> Result<bool, KernelError> {
-        if matches!(self.cores.preempt, Some(PreemptMode::Off)) {
-            return Ok(false);
-        }
         let tlr = self.thread(id)?.tlr;
         Ok(self.words.read_u16(tlr + TLR_DISABLE_COUNT)? != 0)
     }
@@ -35,7 +30,6 @@ impl crate::Kernel {
     }
 
     pub(crate) fn checkpoint(&mut self, id: ThreadId) -> Result<(), KernelError> {
-        self.ensure_config();
         if self.thread(id)?.prefix.preempt == 0 {
             return Ok(());
         }
@@ -156,9 +150,6 @@ impl crate::Kernel {
     pub(crate) fn ap_sync(&mut self, id: ThreadId) -> Result<bool, KernelError> {
         let tlr = self.thread(id)?.tlr;
         self.words.write_u16(tlr + TLR_INTERRUPT_FLAG, 0)?;
-        if matches!(self.cores.preempt, Some(PreemptMode::Off)) {
-            return Ok(true);
-        }
         let Some(core) = self.thread(id)?.current_core else {
             return Ok(true);
         };
@@ -168,51 +159,5 @@ impl crate::Kernel {
         self.core_put(id)?;
         self.enqueue_core_wait(id)?;
         Ok(false)
-    }
-
-    pub(crate) fn async_preempt(&mut self) -> Result<(), KernelError> {
-        if self.cores.preempt != Some(PreemptMode::Interrupt) {
-            return Ok(());
-        }
-        for id in self.cores.wait.clone() {
-            self.ap_try(id)?;
-        }
-        Ok(())
-    }
-
-    fn ap_try(&mut self, waiter: ThreadId) -> Result<(), KernelError> {
-        let target = self.thread(waiter)?.target;
-        let since = self.thread(waiter)?.waited_since;
-        let Some(owner) = target else { return Ok(()) };
-        if self.now_ns.saturating_sub(since) < PREEMPT_FIRST_WAIT_NS {
-            return Ok(());
-        }
-        let core = self.thread(owner)?.current_core;
-        let preempt = self.thread(owner)?.prefix.preempt;
-        if core.is_none() || preempt == 0 || self.thread(owner)?.prefix.host_depth > 0 {
-            return Ok(());
-        }
-        if self.preemption_disabled(owner)? {
-            let tlr = self.thread(owner)?.tlr;
-            self.words.write_u16(tlr + TLR_INTERRUPT_FLAG, 1)?;
-            return Ok(());
-        }
-        let last = self.thread(owner)?.ap_last;
-        if last != 0 && self.now_ns.saturating_sub(last) < PREEMPT_RETRY_GAP_NS {
-            return Ok(());
-        }
-        self.thread_mut(owner)?.ap_last = self.now_ns;
-        self.ap_yield(owner)
-    }
-
-    fn ap_yield(&mut self, id: ThreadId) -> Result<(), KernelError> {
-        let preempt = self.thread(id)?.prefix.preempt != 0;
-        let core = self.thread(id)?.current_core;
-        let Some(core) = core else { return Ok(()) };
-        if preempt && !self.preemption_disabled(id)? && self.better_waiter(id, core)? {
-            self.core_put(id)?;
-            let _ = self.core_take(id)?;
-        }
-        Ok(())
     }
 }

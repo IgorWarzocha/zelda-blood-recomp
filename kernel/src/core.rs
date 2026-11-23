@@ -1,34 +1,10 @@
 //! Virtual cores.
 //!
-//! A guest thread holds one core while it runs guest code and releases it on a
-//! wait, sleep, yield, exit, or blocking host call. A waiter with a better
-//! priority asks the owner to release at its next SVC or indirect call.
-//! `TOTK_FREE_CORES` leaves the one-thread-per-core gate off.
+//! The game indexes reusable scratch storage by virtual-core ID, so only one
+//! guest thread may execute on each core. A higher-priority waiter requests a
+//! handoff at the live owner's next cooperative checkpoint.
 
 use crate::id::{AffinityMask, CORE_COUNT, CoreId, ThreadId};
-
-/// How long a waiter spins before the first asynchronous interrupt.
-pub const PREEMPT_FIRST_WAIT_NS: u64 = 250_000;
-/// Minimum gap between interrupts of the same owner.
-pub const PREEMPT_RETRY_GAP_NS: u64 = 1_000_000;
-
-/// `TOTK_ASYNC_PREEMPT`.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum PreemptMode {
-    /// `0`: raw priority, no interrupt, no preemption-disable count.
-    Off,
-    /// On: priority inheritance, preemption disable, and owner interruption.
-    Interrupt,
-    /// `2`: inheritance and preemption disable, without interrupting owners.
-    InheritOnly,
-}
-
-/// `TOTK_FREE_CORES`.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum CoreGate {
-    OneThreadPerCore,
-    Ungated,
-}
 
 /// `SetThreadCoreMask` arguments.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -76,10 +52,6 @@ pub struct VirtualCores {
     eligible: [Vec<ThreadId>; CORE_COUNT],
     pub(crate) waiting_mask: std::sync::Arc<std::sync::atomic::AtomicU64>,
     pub held_max: u32,
-    /// `None` until `TOTK_FREE_CORES` is resolved.
-    pub gate: Option<CoreGate>,
-    /// `None` until `TOTK_ASYNC_PREEMPT` is resolved.
-    pub preempt: Option<PreemptMode>,
 }
 
 impl VirtualCores {
@@ -90,8 +62,6 @@ impl VirtualCores {
             eligible: Default::default(),
             waiting_mask: Default::default(),
             held_max: 0,
-            gate: None,
-            preempt: None,
         }
     }
 

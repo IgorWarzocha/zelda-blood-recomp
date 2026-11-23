@@ -1,7 +1,7 @@
 //! Single-consumer result for one parked native SVC. The scheduler keeps the
 //! right to withdraw an unconsumed result before changing core ownership.
 use crate::phase::{Phase, Ready};
-use crate::{Kernel, PreemptMode, Registers, SvcHandled, ThreadId};
+use crate::{Kernel, Registers, SvcHandled, ThreadId};
 use std::sync::{Arc, Mutex};
 
 #[derive(Clone, Debug, Default)]
@@ -19,9 +19,6 @@ impl NativeReturn {
 
 impl Kernel {
     pub fn arm_native_return(&mut self, id: ThreadId) -> Option<NativeReturn> {
-        if self.cores.preempt != Some(PreemptMode::InheritOnly) {
-            return None;
-        }
         let thread = self.threads.get_mut(id)?;
         thread.native_return_armed = true;
         Some(

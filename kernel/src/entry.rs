@@ -12,7 +12,6 @@ impl crate::Kernel {
         imm: u32,
         regs: &mut Registers,
     ) -> Result<SvcStep, KernelError> {
-        self.ensure_config();
         if let Some(code) = self.process_exit {
             return Ok(SvcStep::Stopped(Stop::Process(code)));
         }
@@ -72,9 +71,6 @@ impl crate::Kernel {
     }
 
     fn enter_body(&mut self, id: ThreadId) {
-        if !self.host_track {
-            return;
-        }
         let Some(thread) = self.threads.get_mut(id) else {
             return;
         };
@@ -86,9 +82,6 @@ impl crate::Kernel {
     }
 
     fn leave_body(&mut self, id: ThreadId) {
-        if !self.host_track {
-            return;
-        }
         let Some(thread) = self.threads.get_mut(id) else {
             return;
         };

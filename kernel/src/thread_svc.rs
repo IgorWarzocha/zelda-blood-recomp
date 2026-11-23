@@ -1,7 +1,7 @@
 //! Thread priority, core mask, id, and preemption-synchronize SVCs.
 
 use crate::handle::Handle;
-use crate::id::{AffinityMask, KernelError, KernelResult, Priority, ThreadId};
+use crate::id::{AffinityMask, Fault, KernelError, KernelResult, Priority, ThreadId};
 use crate::phase::Finish;
 use crate::step::Exec;
 use crate::svc::{Registers, SvcHandled};
@@ -104,11 +104,11 @@ impl crate::Kernel {
     }
 
     fn current_core(&self, id: ThreadId, regs: &mut Registers) -> Result<Exec, KernelError> {
-        let thread = self.thread(id)?;
-        regs.x[0] = match thread.current_core {
-            Some(core) => u64::from(core.index()),
-            None => thread.ideal_core as u32 as u64,
-        };
+        let core = self
+            .thread(id)?
+            .current_core
+            .ok_or(KernelError::Fatal(Fault::NotRunning))?;
+        regs.x[0] = u64::from(core.index());
         Ok(Exec::Done(SvcHandled::Kernel))
     }
 

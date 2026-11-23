@@ -3,47 +3,11 @@
 //! A thread holds one core while it runs guest code. `core_put` hands that core to the
 //! best waiter: lowest effective priority, then earliest `core_seq`.
 
-use crate::core::{CoreGate, PreemptMode};
 use crate::id::{CORE_MASK, CoreId, Fault, KernelError, ThreadId};
 use crate::phase::Phase;
 use crate::thread::SchedState;
 
 impl crate::Kernel {
-    pub fn set_core_gate(&mut self, gate: CoreGate) {
-        self.cores.gate = Some(gate);
-        // Changing the global gate changes eligibility of every core waiter.
-        // Ordinary clock/checkpoint polls use transition-owned membership.
-        let ids: Vec<_> = self
-            .threads
-            .threads
-            .iter()
-            .map(|thread| thread.id)
-            .collect();
-        for id in ids {
-            self.refresh_progress(id);
-        }
-    }
-
-    pub fn set_preempt_mode(&mut self, mode: PreemptMode) {
-        self.host_track = !matches!(mode, PreemptMode::Off);
-        self.cores.preempt = Some(mode);
-    }
-
-    pub(crate) fn ensure_config(&mut self) {
-        if self.cores.gate.is_none() {
-            self.cores.gate = Some(CoreGate::OneThreadPerCore);
-        }
-        if self.cores.preempt.is_none() {
-            self.cores.preempt = Some(PreemptMode::Interrupt);
-            self.host_track = true;
-        }
-    }
-
-    pub(crate) fn cores_on(&mut self) -> bool {
-        self.ensure_config();
-        matches!(self.cores.gate, Some(CoreGate::OneThreadPerCore))
-    }
-
     pub(crate) fn bump_seq(&mut self) -> u64 {
         self.seq += 1;
         self.seq
@@ -132,10 +96,6 @@ impl crate::Kernel {
 
     /// `true` when the thread may run. A queued waiter stays queued until [`Self::core_grant`].
     pub(crate) fn core_take(&mut self, id: ThreadId) -> Result<bool, KernelError> {
-        if !self.cores_on() {
-            self.mark_running(id)?;
-            return Ok(true);
-        }
         if self.thread(id)?.current_core.is_some() {
             self.mark_running(id)?;
             return Ok(true);
@@ -170,7 +130,6 @@ impl crate::Kernel {
             thread.core_seq = seq;
             thread.target = None;
             thread.prefix.preempt = 0;
-            thread.waited_since = now;
         }
         self.cores.enqueue(id, self.thread(id)?.affinity);
         if platform::frame_trace::selected_guest_active(id.raw()) {

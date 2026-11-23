@@ -76,8 +76,6 @@ impl crate::Kernel {
             waker: 0,
             target: None,
             sleep_until: 0,
-            waited_since: 0,
-            ap_last: 0,
             in_svc: false,
             sw_head: 0,
             sw_t0: 0,

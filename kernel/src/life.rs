@@ -17,7 +17,6 @@ impl crate::Kernel {
         region_base: u64,
         region_size: u64,
     ) -> Result<ThreadId, KernelError> {
-        self.ensure_config();
         if self.threads.main.is_some() {
             return Err(KernelError::Fatal(Fault::MainExists));
         }
