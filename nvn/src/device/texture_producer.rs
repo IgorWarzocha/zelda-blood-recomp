@@ -4,6 +4,7 @@ use super::aux_commands::Commands;
 use crate::{
     Error, Preparation, Surface, TextureInfo,
     allocation::{Buffer, Span},
+    astc::Decoder,
     context::Context,
     guest_layout::{Layout, TexDesc},
     surface::Image,
@@ -18,8 +19,8 @@ use std::{
 };
 
 const SLOTS: usize = 16;
-// Live sources and scratch are separately owned from images. A slot must
-// cover both; no reuse or host wait while its device command is in flight.
+// Bound admitted source, scratch and encoded-plane bytes until the command
+// retires. Final images and later plane users own their storage separately.
 const LIVE_BYTES: u64 = 128 << 20;
 const IDLE_SCRATCH: u64 = 32 << 20;
 const IDLE_CAPTURES: u64 = 16 << 20;
@@ -28,14 +29,9 @@ struct Producer {
     value: u64,
     cmd: vk::CommandBuffer,
     image: Surface,
-    raw: Span,
+    _raw: Span,
     scratch: Option<Arc<Buffer>>,
-}
-
-impl Producer {
-    fn bytes(&self) -> u64 {
-        self.raw.len + self.scratch.as_ref().map_or(0, |buffer| buffer.size)
-    }
+    bytes: u64,
 }
 
 pub(crate) struct Seeds {
@@ -55,6 +51,7 @@ struct Lane {
     submitted: u64,
     commands: Commands,
     captures: Uploads,
+    astc: Decoder,
     pending: VecDeque<Producer>,
     live_bytes: u64,
     idle_scratch: Vec<Arc<Buffer>>,
@@ -111,6 +108,7 @@ impl Lane {
             submitted: 0,
             commands: Commands::new(ctx, family)?,
             captures: Uploads::with_idle_limit(IDLE_CAPTURES),
+            astc: Decoder::default(),
             pending: Default::default(),
             live_bytes: 0,
             idle_scratch: Vec::new(),
@@ -124,7 +122,7 @@ impl Lane {
         let done = timeline.completed()?;
         while self.pending.front().is_some_and(|job| job.value <= done) {
             let job = self.pending.pop_front().unwrap();
-            self.live_bytes -= job.bytes();
+            self.live_bytes -= job.bytes;
             if let Some(scratch) = job.scratch {
                 let idle = self
                     .idle_scratch
@@ -164,20 +162,46 @@ impl Lane {
         } else {
             0
         };
-        if self.pending.len() == SLOTS || self.live_bytes + need + padded as u64 > LIVE_BYTES {
+        let live = need + plan.encoded + padded as u64;
+        if self.pending.len() == SLOTS || self.live_bytes + live > LIVE_BYTES {
             self.retire(timeline, family)?;
-            if self.pending.len() == SLOTS || self.live_bytes + need + padded as u64 > LIVE_BYTES {
+            if self.pending.len() == SLOTS || self.live_bytes + live > LIVE_BYTES {
                 decline("busy");
                 return Ok(None);
             }
         }
         let ctx = &timeline.ctx;
+        // The GPU-written plane adds local residency even after the job
+        // retires. Decline before allocating either destination on pressure.
+        if plan.encoded != 0
+            && !ctx
+                .renderer
+                .device_memory_budget()
+                .is_some_and(|[used, limit]| {
+                    used.saturating_add(plan.encoded) < limit.saturating_sub(limit / 5)
+                })
+        {
+            decline("encoded-local-budget");
+            return Ok(None);
+        }
         let value = self
             .submitted
             .checked_add(1)
             .filter(|v| *v < crate::surface::INLINE_SEED)
             .ok_or(Error::Invalid("texture producer timeline exhausted"))?;
         let image = Image::allocate(ctx, info)?;
+        let decode = if plan.encoded != 0 {
+            match self.astc.device_seed(&image, plan.encoded_parts()) {
+                Ok(decode) => Some(decode),
+                Err(Error::Vulkan(vk::Result::ERROR_OUT_OF_DEVICE_MEMORY)) => {
+                    decline("encoded-local-allocation");
+                    return Ok(None);
+                }
+                Err(error) => return Err(error),
+            }
+        } else {
+            None
+        };
         let raw = self.captures.fill(
             ctx,
             padded,
@@ -190,19 +214,34 @@ impl Lane {
                 Ok(unsafe { out.assume_init_ref() })
             },
         )?;
-        let (scratch, kernel) = if need != 0 {
+        let scratch = if need != 0 {
             let scratch = match self.idle_scratch.iter().position(|b| b.size == need) {
                 Some(index) => self.idle_scratch.swap_remove(index),
                 None => Buffer::new(ctx, need, false)?,
             };
-            (Some(scratch), Some(tiling.kernel(ctx)?))
+            Some(scratch)
         } else {
-            (None, None)
+            None
         };
+        let kernel = (scratch.is_some() || decode.is_some())
+            .then(|| tiling.kernel(ctx))
+            .transpose()?;
         let detile = scratch.as_deref().zip(kernel.as_deref());
-        let cmd = self
-            .commands
-            .record(|cmd| plan.record(cmd, &image, &raw, detile, family))?;
+        let cmd = self.commands.record(|cmd| {
+            if let Some(decode) = &decode {
+                plan.record_astc(
+                    cmd,
+                    &image,
+                    &raw,
+                    kernel.as_deref().unwrap(),
+                    decode,
+                    family,
+                );
+                Ok(())
+            } else {
+                plan.record(cmd, &image, &raw, detile, family)
+            }
+        })?;
         let commands = [vk::CommandBufferSubmitInfo::default().command_buffer(cmd)];
         let signals = [vk::SemaphoreSubmitInfo::default()
             .semaphore(timeline.semaphore)
@@ -214,13 +253,14 @@ impl Lane {
         let result = unsafe { ctx.renderer.submit_texture(&submit) };
         if let Err(error) = result {
             if error == vk::Result::ERROR_DEVICE_LOST {
-                self.live_bytes += raw.len + need;
+                self.live_bytes += live;
                 self.pending.push_back(Producer {
                     value: u64::MAX,
                     cmd,
                     image,
-                    raw,
+                    _raw: raw,
                     scratch,
+                    bytes: live,
                 });
             } else {
                 self.commands.recycle(cmd);
@@ -228,7 +268,7 @@ impl Lane {
             return timeline.track(Err(error.into()));
         }
         self.submitted = value;
-        self.live_bytes += raw.len + need;
+        self.live_bytes += live;
         image.0.seed.store(
             if family != ctx.family {
                 value
@@ -241,17 +281,19 @@ impl Lane {
             value,
             cmd,
             image: image.clone(),
-            raw,
+            _raw: raw,
             scratch,
+            bytes: live,
         });
         platform::frame_trace::event(
             "nvn_texture_lane_producer",
             format_args!(
-                "producer={value} image={:x} family={} packed_bytes={} dense_scratch={} slots={} live_bytes={}",
+                "producer={value} image={:x} family={} packed_bytes={} dense_scratch={} encoded_bytes={} slots={} live_bytes={}",
                 image.identity(),
                 family,
                 bytes.len(),
                 plan.scratch,
+                plan.encoded,
                 self.pending.len(),
                 self.live_bytes,
             ),

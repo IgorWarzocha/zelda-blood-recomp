@@ -49,6 +49,43 @@ impl Format {
 pub(crate) struct Decoder(Mutex<Option<Arc<Workspace>>>);
 
 impl Decoder {
+    /// Bind the decoder directly to the virgin device-local plane that the
+    /// tiling kernel will fill. The same plane serves later encoded copies.
+    pub(crate) fn device_seed(
+        &self,
+        image: &Surface,
+        parts: impl Iterator<Item = (TextureRegion, u64)>,
+    ) -> Result<Payload, Error> {
+        let format = image
+            .0
+            .astc
+            .ok_or(Error::Invalid("device ASTC seed target"))?;
+        let plane = Plane::device_seed(image, format)?;
+        let uploads = parts
+            .map(|(region, bytes)| {
+                let blocks = plane.blocks(format, region)?;
+                let plan = plan::Plan::new(image, format, region, 0, 0)?;
+                if plan.bytes != bytes {
+                    return Err(Error::Invalid("device ASTC seed extent"));
+                }
+                plan.bind(blocks.span)
+            })
+            .collect::<Result<Vec<_>, _>>()?;
+        let layers = plan::LayerBatch::seeded(image, &uploads);
+        let workspace = self.workspace(image)?;
+        image
+            .0
+            .encoded
+            .set(plane)
+            .map_err(|_| Error::Invalid("device initializer requires a virgin ASTC plane"))?;
+        Ok(Payload {
+            workspace,
+            format,
+            uploads,
+            layers,
+        })
+    }
+
     /// The alias converter updates the original blocks on-device before this decode.
     pub(crate) fn from_blocks(
         &self,
@@ -173,6 +210,15 @@ pub(crate) struct Payload {
     format: Format,
     uploads: Vec<Upload>,
     layers: Vec<plan::LayerBatch>,
+}
+
+impl Payload {
+    pub(crate) fn seed_addresses(&self) -> impl Iterator<Item = u64> + '_ {
+        self.uploads.iter().map(|upload| {
+            debug_assert!(upload.capture.is_none());
+            upload.source.buffer.address + upload.source.offset
+        })
+    }
 }
 
 struct Upload {

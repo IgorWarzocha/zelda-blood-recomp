@@ -89,11 +89,23 @@ impl Consumers {
                     .dst_access_mask(A::MEMORY_READ | A::MEMORY_WRITE)
             })
             .collect::<Vec<_>>();
+        let encoded = transfers
+            .iter()
+            .filter_map(|s| {
+                s.0.encoded.get().map(|plane| {
+                    seed::encoded_handoff(s, plane, seeds.family)
+                        .dst_stage_mask(P::ALL_COMMANDS)
+                        .dst_access_mask(A::MEMORY_READ | A::MEMORY_WRITE)
+                })
+            })
+            .collect::<Vec<_>>();
         let command = self.graphics_commands.as_mut().unwrap().record(|cmd| {
             unsafe {
                 ctx.vk.cmd_pipeline_barrier2(
                     cmd,
-                    &vk::DependencyInfo::default().image_memory_barriers(&barriers),
+                    &vk::DependencyInfo::default()
+                        .image_memory_barriers(&barriers)
+                        .buffer_memory_barriers(&encoded),
                 );
             }
             Ok(())

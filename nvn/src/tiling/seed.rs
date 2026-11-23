@@ -3,14 +3,20 @@ use super::{record::buffer, region::SCRATCH, workspace::TilingKernel};
 use crate::{
     Error, Surface, TextureInfo, TextureRegion,
     allocation::{Buffer, Span},
+    astc,
     guest_layout::{self as layout, Conversion, Layout, TexDesc},
     texture::{aspects, block_geometry},
 };
 use ash::vk::{self, AccessFlags2 as A, ImageLayout as L, PipelineStageFlags2 as P};
 
+// Direct ASTC writes need no detile scratch. Keep individual packed captures
+// bounded independently of the producer's aggregate live-byte limit.
+const ENCODED_LIMIT: u64 = 64 << 20;
+
 pub(crate) struct Plan {
     parts: Vec<Part>,
     pub scratch: u64,
+    pub encoded: u64,
 }
 
 struct Part {
@@ -39,11 +45,16 @@ impl Plan {
             || format.expand_rgb
             || format.conversion != Conversion::None
             || aspects(info.format) != vk::ImageAspectFlags::COLOR
-            || (!native_astc && crate::astc::Format::of(info.format).is_some())
         {
             return Ok(Err("representation"));
         }
-        if bytes as u64 != geom.size || geom.size == 0 || geom.size > SCRATCH {
+        let emulated_astc = !native_astc && astc::Format::of(info.format).is_some();
+        let limit = if emulated_astc {
+            ENCODED_LIMIT
+        } else {
+            SCRATCH
+        };
+        if bytes as u64 != geom.size || geom.size == 0 || geom.size > limit {
             return Ok(Err("packed-size"));
         }
         let color = vk::ImageAspectFlags::COLOR;
@@ -55,6 +66,7 @@ impl Plan {
         };
         let mut parts = Vec::new();
         let mut scratch = 0u64;
+        let mut encoded = 0u64;
         for layer in 0..info.layers {
             for level in 0..info.levels {
                 let g = geom
@@ -78,7 +90,7 @@ impl Plan {
                 let size = u64::from(g.row_bytes)
                     .checked_mul(g.rows.into())
                     .and_then(|n| n.checked_mul(d.into()))
-                    .filter(|n| *n != 0 && *n <= SCRATCH);
+                    .filter(|n| *n != 0 && *n <= limit);
                 let Some(size) = size else {
                     return Ok(Err("dense-size"));
                 };
@@ -108,7 +120,8 @@ impl Plan {
                 // Linear rows have no swizzle. When the Vulkan pitch is
                 // representable in whole texel blocks, borrow the captured
                 // bytes directly and never allocate or reread pixel scratch.
-                let linear = (stride != 0
+                let linear = (!emulated_astc
+                    && stride != 0
                     && g.base.is_multiple_of(4)
                     && g.base.is_multiple_of(block)
                     && u64::from(stride).is_multiple_of(block))
@@ -119,7 +132,15 @@ impl Plan {
                         .map(|width| (g.base, if stride == g.row_bytes { 0 } else { width }))
                 })
                 .flatten();
-                let at = if linear.is_none() {
+                let at = if emulated_astc {
+                    // Every invocation fully overwrites a distinct word in
+                    // the original compressed subresource (16-byte blocks).
+                    encoded += size;
+                    if encoded > ENCODED_LIMIT {
+                        return Ok(Err("dense-size"));
+                    }
+                    0
+                } else if linear.is_none() {
                     let at = scratch.next_multiple_of(block * 4);
                     scratch = (at + size).next_multiple_of(4);
                     if scratch > SCRATCH {
@@ -163,7 +184,36 @@ impl Plan {
         if parts.is_empty() {
             return Ok(Err("empty"));
         }
-        Ok(Ok(Self { parts, scratch }))
+        Ok(Ok(Self {
+            parts,
+            scratch,
+            encoded,
+        }))
+    }
+
+    pub fn encoded_parts(&self) -> impl Iterator<Item = (TextureRegion, u64)> + '_ {
+        self.parts.iter().map(|p| (p.region, u64::from(p.push[11])))
+    }
+
+    pub fn record_astc(
+        &self,
+        cmd: vk::CommandBuffer,
+        image: &Surface,
+        raw: &Span,
+        kernel: &TilingKernel,
+        decode: &astc::Payload,
+        producer: u32,
+    ) {
+        kernel.bind_pipeline(cmd);
+        for (part, address) in self.parts.iter().zip(decode.seed_addresses()) {
+            kernel.addresses(cmd, &[raw.buffer.address + raw.offset, address, 0], [0; 2]);
+            kernel.dispatch(cmd, part.push, part.push[11]);
+        }
+        image.0.barrier(cmd, true, P::COPY, A::TRANSFER_WRITE);
+        // Decoder's exact encoded reads depend on the detile writes. Its
+        // pixel strip is owned by this queue, not the graphics decoder.
+        decode.record(image, cmd);
+        release(image, cmd, producer);
     }
 
     pub fn record(
@@ -221,24 +271,61 @@ impl Plan {
             if !linear.is_empty() {
                 d.cmd_copy_buffer_to_image(cmd, raw.buffer.handle, i.handle, L::GENERAL, &linear);
             }
-            let release = if producer != i.ctx.family {
-                handoff(image, producer)
-                    .src_stage_mask(P::COPY)
-                    .src_access_mask(A::TRANSFER_WRITE)
-            } else {
-                i.shader_read_release()
-                    .src_stage_mask(P::COPY)
-                    .src_access_mask(A::TRANSFER_WRITE)
-                    .dst_stage_mask(P::ALL_COMMANDS)
-                    .dst_access_mask(A::MEMORY_READ | A::MEMORY_WRITE)
-            };
-            d.cmd_pipeline_barrier2(
-                cmd,
-                &vk::DependencyInfo::default().image_memory_barriers(&[release]),
-            );
         }
+        release(image, cmd, producer);
         Ok(())
     }
+}
+
+fn release(image: &Surface, cmd: vk::CommandBuffer, producer: u32) {
+    let i = &image.0;
+    let foreign = producer != i.ctx.family;
+    let visible = if foreign { P::NONE } else { P::ALL_COMMANDS };
+    let access = if foreign {
+        A::NONE
+    } else {
+        A::MEMORY_READ | A::MEMORY_WRITE
+    };
+    let images = [if foreign {
+        handoff(image, producer)
+    } else {
+        i.shader_read_release()
+    }
+    .src_stage_mask(P::COPY)
+    .src_access_mask(A::TRANSFER_WRITE)
+    .dst_stage_mask(visible)
+    .dst_access_mask(access)];
+    let encoded = i.encoded.get().map(|plane| {
+        let barrier = if foreign {
+            encoded_handoff(image, plane, producer)
+        } else {
+            plane.seed_barrier()
+        };
+        barrier
+            .src_stage_mask(P::COMPUTE_SHADER)
+            .src_access_mask(A::SHADER_STORAGE_WRITE | A::SHADER_STORAGE_READ)
+            .dst_stage_mask(visible)
+            .dst_access_mask(access)
+    });
+    unsafe {
+        i.ctx.vk.cmd_pipeline_barrier2(
+            cmd,
+            &vk::DependencyInfo::default()
+                .image_memory_barriers(&images)
+                .buffer_memory_barriers(encoded.as_slice()),
+        );
+    }
+}
+
+pub(crate) fn encoded_handoff(
+    image: &Surface,
+    plane: &astc::Plane,
+    producer: u32,
+) -> vk::BufferMemoryBarrier2<'static> {
+    plane
+        .seed_barrier()
+        .src_queue_family_index(producer)
+        .dst_queue_family_index(image.0.ctx.family)
 }
 
 /// Identical image and subresource ranges for exclusive family handoff.

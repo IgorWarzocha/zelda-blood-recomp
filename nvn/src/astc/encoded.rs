@@ -30,6 +30,18 @@ impl Plane {
     }
 
     pub(super) fn new(image: &Surface, format: Format) -> Result<Self, Error> {
+        Self::allocate(image, format, |ctx, size| Buffer::astc_blocks(ctx, size))
+    }
+
+    pub(super) fn device_seed(image: &Surface, format: Format) -> Result<Self, Error> {
+        Self::allocate(image, format, |ctx, size| Buffer::new(ctx, size, false))
+    }
+
+    fn allocate(
+        image: &Surface,
+        format: Format,
+        buffer: impl FnOnce(&Arc<crate::context::Context>, u64) -> Result<Arc<Buffer>, Error>,
+    ) -> Result<Self, Error> {
         let i = image.0.info;
         let mut size = 0u64;
         let mut mips = Vec::new();
@@ -52,9 +64,18 @@ impl Plane {
                 .ok_or_else(overflow)?;
         }
         Ok(Self {
-            buffer: Buffer::astc_blocks(&image.0.ctx, size)?,
+            buffer: buffer(&image.0.ctx, size)?,
             mips,
         })
+    }
+
+    pub(crate) fn seed_barrier(&self) -> vk::BufferMemoryBarrier2<'static> {
+        vk::BufferMemoryBarrier2::default()
+            .buffer(self.handle())
+            .offset(0)
+            .size(self.buffer.size)
+            .src_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
+            .dst_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
     }
 
     pub(super) fn seed_packed(&mut self, packed: &Packed<'_>) -> Result<bool, Error> {

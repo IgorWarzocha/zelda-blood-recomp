@@ -61,8 +61,8 @@ impl Plan {
                 .queue_priorities(&self.priorities),
         ];
         if let Some(compute) = self.compute {
-            // The producer only copies whole subresources, which satisfy
-            // every minImageTransferGranularity including (0, 0, 0).
+            // Compute queues guarantee (1, 1, 1) image transfer granularity
+            // for decoder strips as well as whole-subresource copies.
             out.push(
                 vk::DeviceQueueCreateInfo::default()
                     .queue_family_index(compute)
