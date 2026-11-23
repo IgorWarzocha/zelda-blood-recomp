@@ -2,6 +2,7 @@ use crate::GpuCaps;
 use ash::vk;
 use std::sync::Arc;
 mod preflight;
+mod tape_reclaim;
 pub(crate) mod work;
 pub(crate) struct Context {
     headroom: Option<preflight::Guard>,
@@ -9,6 +10,7 @@ pub(crate) struct Context {
     // Drop idle native recording pages before the retained Vulkan device.
     pub programs: crate::program::storage::Storage,
     pub tape_commands: Arc<crate::program::tapes::CommandRecycler>,
+    pub tape_retirement: std::sync::OnceLock<std::sync::Weak<crate::program::tapes::Cache>>,
     pub allocations: crate::allocation::Allocator,
     pub artifacts: std::sync::OnceLock<native_vk::graphics::DeviceArtifacts>,
     pub heap_plans: crate::descriptor::HeapPlans,
@@ -37,6 +39,7 @@ impl Context {
             work: Default::default(),
             programs: Default::default(),
             tape_commands: Default::default(),
+            tape_retirement: Default::default(),
             allocations: Default::default(),
             artifacts: Default::default(),
             heap_plans: Default::default(),

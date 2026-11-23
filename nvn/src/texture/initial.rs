@@ -76,7 +76,9 @@ impl Preparation {
     ) -> Result<Surface, Error> {
         let ctx = self.context();
         let packed = Packed::new(info, desc, layout, source)?;
-        let surface = Image::allocate_initial(ctx, info)?;
+        let surface = ctx.allocate_required("texture-initial-image", || {
+            Image::allocate_initial(ctx, info)
+        })?;
         let (initial, route) = if surface.0.astc.is_some() {
             let astc = self.0.astc.initial_packed(&surface, &packed)?;
             let route = astc.route();

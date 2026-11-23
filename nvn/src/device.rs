@@ -75,11 +75,16 @@ impl Device {
         let timeline = Timeline::new(&ctx)?;
         let maps = Maps::default();
         let preparation = Preparation::new(ctx.clone(), maps.clone(), timeline.clone())?;
+        let retirement = crate::retirement::Retirement::start()?;
+        let native_tapes = Arc::new(crate::program::tapes::Cache::new(
+            retirement.tape_capacity.queue.clone(),
+        ));
+        let _ = ctx.tape_retirement.set(Arc::downgrade(&native_tapes));
         Ok(Self {
             samples: Default::default(),
-            native_tapes: Default::default(),
+            native_tapes,
             last_tape_budget: None,
-            retirement: crate::retirement::Retirement::start()?,
+            retirement,
             preparation,
             timestamps: None,
             faults: Default::default(),
@@ -267,7 +272,7 @@ impl Device {
             .is_none_or(|at| at.elapsed() >= Duration::from_millis(500))
         {
             self.last_tape_budget = Some(Instant::now());
-            self.native_tapes.refresh(&self.ctx, &self.retirement)?;
+            self.native_tapes.refresh(&self.ctx)?;
         }
         Ok(())
     }

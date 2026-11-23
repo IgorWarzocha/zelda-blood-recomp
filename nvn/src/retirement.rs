@@ -1,5 +1,6 @@
 //! Host reclamation follows issue/physical retirement; it does not gate it.
 use crate::Error;
+pub(crate) mod pressure;
 use std::{
     sync::{
         Arc, Mutex,
@@ -16,6 +17,7 @@ const OWNER_LIMIT: usize = 8192;
 const COHORT_LIMIT: usize = 32;
 
 pub(crate) struct Retirement {
+    pub(crate) tape_capacity: pressure::Worker,
     send: Option<SyncSender<Cohort>>,
     worker: Option<JoinHandle<()>>,
     outstanding: Arc<AtomicUsize>,
@@ -51,6 +53,7 @@ impl Retirement {
             })
             .map_err(|e| Error::Resource(e.to_string()))?;
         Ok(Self {
+            tape_capacity: pressure::Worker::start()?,
             send: Some(send),
             worker: Some(worker),
             outstanding: Arc::default(),

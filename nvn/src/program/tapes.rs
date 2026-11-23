@@ -19,6 +19,7 @@ use crate::{
     Error,
     context::Context,
     generated::{TapeActions, changes, storage::Storage},
+    retirement::pressure::{Pressure, Ticket},
     timestamp::Engine,
 };
 use ash::vk;
@@ -56,9 +57,9 @@ struct Template {
 
 /// This owner belongs to Device, not Context. Private physical query and pipeline
 /// owners can survive idle retention without creating a Context cache cycle.
-#[derive(Default)]
 pub(crate) struct Cache {
     idle: Mutex<Idle>,
+    reclaim: Arc<Pressure>,
 }
 
 pub(super) struct Lease {
@@ -77,21 +78,77 @@ pub(super) struct Product {
 }
 
 impl Cache {
-    pub(crate) fn refresh(
-        &self,
-        ctx: &Context,
-        retirement: &crate::retirement::Retirement,
-    ) -> Result<(), Error> {
-        let sample = ctx.renderer.device_memory_budget();
-        let discarded = self
+    pub(crate) fn new(reclaim: Arc<Pressure>) -> Self {
+        Self {
+            idle: Default::default(),
+            reclaim,
+        }
+    }
+
+    pub(crate) fn refresh(&self, ctx: &Context) -> Result<(), Error> {
+        let mut idle = self
             .idle
             .lock()
-            .map_err(|_| Error::Invalid("retained tape cache poisoned"))?
-            .refresh(sample);
-        if !discarded.is_empty() {
-            retirement.release("tape-capacity", discarded.len(), discarded, || sample);
+            .map_err(|_| Error::Invalid("retained tape cache poisoned"))?;
+        if self.reclaim.ticket()?.is_some() {
+            return Ok(());
         }
+        let sample = ctx.renderer.device_memory_budget();
+        let before = idle.bytes;
+        let discarded = idle.refresh(sample);
+        self.must_reclaim(idle, discarded, before, "budget")?;
         Ok(())
+    }
+
+    pub(crate) fn reclaim_for_allocation(&self) -> Result<Option<Ticket>, Error> {
+        let mut idle = self
+            .idle
+            .lock()
+            .map_err(|_| Error::Invalid("retained tape cache poisoned"))?;
+        if let Some(ticket) = self.reclaim.ticket()? {
+            return Ok(Some(ticket));
+        }
+        if idle.bytes == 0 {
+            return Ok(None);
+        }
+        let before = idle.bytes;
+        let discarded = idle.evict_for_allocation();
+        self.must_reclaim(idle, discarded, before, "allocation")
+    }
+
+    pub(crate) fn wait_reclaim_step(&self, ticket: &mut Ticket) -> Result<bool, Error> {
+        self.reclaim.wait_step(ticket)
+    }
+
+    fn must_reclaim(
+        &self,
+        mut idle: std::sync::MutexGuard<'_, Idle>,
+        discarded: Vec<Template>,
+        before: u64,
+        reason: &'static str,
+    ) -> Result<Option<Ticket>, Error> {
+        if discarded.is_empty() {
+            return Ok(None);
+        }
+        let bytes = before - idle.bytes;
+        let count = discarded.len();
+        match self.reclaim.enqueue(discarded, bytes) {
+            Ok(charge) => {
+                idle.must_reclaim = Some(charge);
+                platform::frame_trace::event(
+                    "nvn_tape_reclaim_admitted",
+                    format_args!("reason={reason} owners={count} estimated_bytes={bytes}"),
+                );
+                self.reclaim.ticket()
+            }
+            Err((error, discarded)) => {
+                // Failure is terminal for this capacity handoff. Drop only
+                // after the index lock; destructors remove their old links.
+                drop(idle);
+                drop(discarded);
+                Err(error)
+            }
+        }
     }
 
     pub(super) fn prepare<'a>(

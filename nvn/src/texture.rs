@@ -88,7 +88,8 @@ pub(crate) fn aspects(f: vk::Format) -> vk::ImageAspectFlags {
 impl Device {
     /// Layout transitions for newly created images share the next queue submission.
     pub fn create_texture(&mut self, info: TextureInfo) -> Result<Surface, Error> {
-        let surface = Image::allocate(self.context(), info)?;
+        let ctx = self.context();
+        let surface = ctx.allocate_required("texture-image", || Image::allocate(ctx, info))?;
         self.new_images.push(Arc::downgrade(&surface.0));
         Ok(surface)
     }
