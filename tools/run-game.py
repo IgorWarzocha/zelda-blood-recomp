@@ -206,7 +206,8 @@ def main():
                     visual_failure_observation=observation.metadata(),
                     instrumentation=dict(
                         driver_trace={k: v for k, v in env.items() if k.startswith(
-                            ("MESA_VK_TRACE", "RADV_THREAD_TRACE", "RADV_SPM_", "ZELDA_RGP_PIPELINE_MAP"))},
+                            ("MESA_VK_TRACE", "RADV_THREAD_TRACE", "RADV_CACHE_COUNTERS",
+                             "RADV_SPM_", "ZELDA_RGP_PIPELINE_MAP"))},
                         gpu_memory_audit=env.get("ZELDA_GPU_MEMORY_AUDIT") == "1",
                         gpu_operation_profile=env.get("ZELDA_GPU_OPERATION_PROFILE") == "1",
                         gpu_operation_causal_profile=env.get("ZELDA_GPU_OPERATION_PROFILE_CAUSAL") == "1",

@@ -14,7 +14,22 @@ import time
 
 ROOT = Path(__file__).resolve().parents[1]
 SAVED = re.compile(r"RGP capture saved to '([^']+\.rgp)'")
-PREFIXES = ("MESA_VK_TRACE", "RADV_THREAD_TRACE", "RADV_SPM_", "ZELDA_RGP_PIPELINE_MAP")
+PREFIXES = ("MESA_VK_TRACE", "RADV_THREAD_TRACE", "RADV_CACHE_COUNTERS",
+            "RADV_SPM_", "ZELDA_RGP_PIPELINE_MAP")
+
+
+def buffer_mib(value):
+    size = int(value)
+    if not 1 <= size <= 4095:
+        raise argparse.ArgumentTypeError("buffer size must be 1..4095 MiB")
+    return size
+
+
+def se_mask(value):
+    mask = int(value, 0)
+    if not 0 <= mask <= 0xffffffff:
+        raise argparse.ArgumentTypeError("SE mask must fit an unsigned 32-bit value")
+    return mask
 
 
 def json_file(path):
@@ -76,7 +91,25 @@ def main():
     parser.add_argument("--after-input", type=float, default=80)
     parser.add_argument("--spacing", type=float, default=10)
     parser.add_argument("--seconds", type=int, default=180)
+    parser.add_argument("--sqtt-buffer-mib", type=buffer_mib,
+                        help="initial SQTT storage per SE; unset keeps the driver default")
+    counters = parser.add_mutually_exclusive_group()
+    counters.add_argument("--spm-buffer-mib", type=buffer_mib,
+                          help="initial global cache-counter ring; unset keeps the driver default")
+    counters.add_argument("--no-cache-counters", action="store_true",
+                          help="omit SPM cache counters; retain SQTT wave and instruction tracing")
+    parser.add_argument("--instruction-se-mask", type=se_mask,
+                        help="instruction-timing SE bitmask (e.g. 0x1); other SE wave/events remain")
     args = parser.parse_args()
+    trace_controls = {}
+    for value, name in ((args.sqtt_buffer_mib, "RADV_THREAD_TRACE_BUFFER_SIZE"),
+                        (args.spm_buffer_mib, "RADV_CACHE_COUNTERS_BUFFER_SIZE")):
+        if value is not None:
+            trace_controls[name] = str(value * 1024 * 1024)
+    if args.instruction_se_mask is not None:
+        trace_controls["RADV_THREAD_TRACE_INSTRUCTION_TIMING_SE_MASK"] = str(args.instruction_se_mask)
+    if args.no_cache_counters:
+        trace_controls["RADV_THREAD_TRACE_CACHE_COUNTERS"] = "0"
     if not re.fullmatch(r"[0-9a-f]{4}:[0-9a-f]{2}:[0-9a-f]{2}\.[0-7]", args.pci):
         parser.error("PCI address must name one device")
     if args.after_input < 30 or args.spacing < 2:
@@ -100,6 +133,7 @@ def main():
         if permission.returncode:
             parser.error("noninteractive permission for this exact DPM node is unavailable")
     state = dict(status="starting", diagnostic_only=True, original_policy=original, events=[],
+                 trace_controls=trace_controls,
                  controller_sha256=hashlib.sha256(Path(__file__).read_bytes()).hexdigest(),
                  source=subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=ROOT, text=True).strip(),
                  boundary="RGP intervals follow host presentation, not necessarily complete guest frames. "
@@ -120,6 +154,7 @@ def main():
     env.pop("VK_LOADER_LAYERS_ENABLE", None)
     env.update(MESA_VK_TRACE="rgp", MESA_VK_TRACE_TRIGGER=str(trigger),
                ZELDA_RGP_PIPELINE_MAP=str(out / "pipeline-map"))
+    env.update(trace_controls)
     command = ["python3", "tools/run-game.py", "performance", "--private-display",
                "--profile", str(args.profile.resolve()), "--input-delay", "32", "--input-pulses", "3",
                "--seconds", str(args.seconds), "--preparation-seconds", "900",

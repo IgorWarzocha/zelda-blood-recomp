@@ -16,7 +16,8 @@ def wrap(command, env, out):
     # Driver tracing belongs to the game. A traced compositor consumes the same
     # trigger and can produce a profile containing none of the guest workload.
     tracing = [f"{name}={env.pop(name)}" for name in list(env)
-               if name.startswith(("MESA_VK_TRACE", "RADV_THREAD_TRACE", "RADV_SPM_", "ZELDA_RGP_PIPELINE_MAP"))]
+               if name.startswith(("MESA_VK_TRACE", "RADV_THREAD_TRACE", "RADV_CACHE_COUNTERS",
+                                   "RADV_SPM_", "ZELDA_RGP_PIPELINE_MAP"))]
     return ["gamescope", "--backend", "headless", "--expose-wayland",
             "-w", "1920", "-h", "1080", "-W", "1920", "-H", "1080",
             "-r", "75", "-o", "75", "--", "env", "SDL_VIDEO_DRIVER=wayland", *tracing,
