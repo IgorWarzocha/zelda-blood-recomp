@@ -183,7 +183,10 @@ impl Shared {
         super::super::read_owner::lock(&self.0, "buffer_directory")
     }
 
-    fn remove_from(directory: &mut Arc<Directory>, object: u64) -> Result<(), BootFault> {
+    pub(super) fn remove_from(
+        directory: &mut Arc<Directory>,
+        object: u64,
+    ) -> Result<(), BootFault> {
         if !directory.entries.contains_key(&object) {
             return Ok(());
         }
@@ -197,14 +200,16 @@ impl Shared {
         Ok(())
     }
 
-    pub(super) fn remove(&self, object: u64) -> Result<(), BootFault> {
-        let mut directory = self.lock()?;
-        Self::remove_from(&mut directory, object)
+    pub(super) fn owner(&self) -> &std::sync::Mutex<Arc<Directory>> {
+        &self.0
     }
 
-    pub(super) fn install(&self, object: u64, buffer: Buffer) -> Result<(), BootFault> {
-        let mut directory = self.lock()?;
-        Self::remove_from(&mut directory, object)?;
+    pub(super) fn install_in(
+        directory: &mut Arc<Directory>,
+        object: u64,
+        buffer: Buffer,
+    ) -> Result<(), BootFault> {
+        Self::remove_from(directory, object)?;
         let base = buffer.pool.address + buffer.offset;
         buffer.pool.change_buffers(base..base + buffer.size)?;
         buffer
@@ -217,7 +222,7 @@ impl Shared {
                 buffer.pool.serial, buffer.size,
             );
         }
-        Directory::write(&mut directory)?.insert(object, buffer);
+        Directory::write(directory)?.insert(object, buffer);
         Ok(())
     }
 }

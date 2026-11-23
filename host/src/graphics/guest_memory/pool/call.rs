@@ -33,12 +33,12 @@ impl Resources {
                 Some(installed as u64)
             }
             "nvnMemoryPoolFinalize" => {
-                if let Some(p) = self.pools.entries.get(&obj)
+                if let Some(p) = self.pools.entries.get(obj)?
                     && self.observe(call, [(p.address, p.size)], true)?
                 {
                     return Ok(true);
                 }
-                if let Some(pool) = self.pools.entries.get(&obj).cloned() {
+                if let Some(pool) = self.pools.entries.get(obj)? {
                     self.retire_launch_plans(&pool)?;
                 }
                 if let Some(p) = self
@@ -56,40 +56,12 @@ impl Resources {
             "nvnMemoryPoolMap" => Some(
                 self.pools
                     .entries
-                    .get(&obj)
+                    .get(obj)?
                     .and_then(|p| p.cpu())
                     .unwrap_or(0),
             ),
             "nvnMemoryPoolMapVirtual" => {
                 Some(self.pools.map_virtual(device, call, obj, x[2], x[1])? as u64)
-            }
-            "nvnBufferInitialize" => {
-                let b = call.read(x[1], 32)?;
-                let object = u64_at(&b, 8);
-                let pool = self.pools.get(object)?.clone();
-                let offset = u64_at(&b, 16);
-                let size = u64_at(&b, 24);
-                pool.range(offset, size)?;
-                let mut bytes = [0; 32];
-                bytes[..4].copy_from_slice(b"BUF\0");
-                bytes[8..].copy_from_slice(&b[8..]);
-                call.write(obj, &bytes)?;
-                self.pools.buffers.install(
-                    obj,
-                    Buffer {
-                        incarnation: Arc::new(()),
-                        pool,
-                        object,
-                        offset,
-                        size,
-                    },
-                )?;
-                Some(1)
-            }
-            "nvnBufferFinalize" => {
-                call.write(obj, &[0; 4])?;
-                self.pools.buffers.remove(obj)?;
-                None
             }
             "nvnBufferGetAddress"
             | "nvnBufferMap"
@@ -111,9 +83,9 @@ impl Resources {
                     if live.serial != b.pool.serial {
                         return Err(fault(("NVN buffer backing has been replaced", obj)));
                     }
-                    (live.clone(), b.object, b.offset, b.size)
+                    (live, b.object, b.offset, b.size)
                 } else {
-                    let p = self.pools.get(obj)?.clone();
+                    let p = self.pools.get(obj)?;
                     let size = p.size;
                     (p, obj, 0, size)
                 };

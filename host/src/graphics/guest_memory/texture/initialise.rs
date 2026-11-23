@@ -32,7 +32,7 @@ impl Resources {
         let obj = call.cpu.x[0];
         let desc = builder::description(&b[8..48]);
         let geom = layout::layout(&desc).map_err(fault)?;
-        let pool = self.pools.get(u64_at(b, 48))?.clone();
+        let pool = self.pools.get(u64_at(b, 48))?;
         let offset = u64_at(b, 56);
         let storage = self.pool_range(u64_at(b, 48), offset, geom.size)?;
         if offset % geom.alignment != 0 {

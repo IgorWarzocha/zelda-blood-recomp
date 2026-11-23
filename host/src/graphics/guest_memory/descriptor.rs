@@ -319,7 +319,7 @@ impl Resources {
                     call.cpu.x[0] = 0;
                     return Ok(true);
                 }
-                let pool = self.pools.get(x[1])?.clone();
+                let pool = self.pools.get(x[1])?;
                 let mut object = [0; 24];
                 put64(&mut object, 0, x[1]);
                 put64(&mut object, 8, x[2]);

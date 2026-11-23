@@ -146,7 +146,7 @@ impl Resources {
         object: u64,
         offset: u64,
     ) -> Result<Option<EventWord>, BootFault> {
-        let Some(pool) = self.pools.entries.get(&object) else {
+        let Some(pool) = self.pools.entries.get(object)? else {
             return Ok(None);
         };
         if !pool.directly_mapped
@@ -162,9 +162,6 @@ impl Resources {
         {
             return Ok(None);
         }
-        Ok(Some(EventWord {
-            pool: pool.clone(),
-            address,
-        }))
+        Ok(Some(EventWord { pool, address }))
     }
 }

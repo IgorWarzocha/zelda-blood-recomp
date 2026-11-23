@@ -141,7 +141,7 @@ pub(super) fn begin(guest: &mut GuestDevice, call: &mut Call<'_>) -> Result<bool
     if !call.can_retry() {
         return Ok(false);
     }
-    let Ok(pool) = guest.resources.pools.get(call.cpu.x[0]).cloned() else {
+    let Ok(pool) = guest.resources.pools.get(call.cpu.x[0]) else {
         return Ok(false);
     };
     if guest.resources.pools.closing.contains_key(&pool.serial) {

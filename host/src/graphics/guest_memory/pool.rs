@@ -1,6 +1,7 @@
 mod buffers;
 mod call;
 mod event;
+mod objects;
 mod pointers;
 mod read;
 mod storage;
@@ -8,6 +9,7 @@ use buffers::Buffer;
 pub(super) use buffers::Choice as BufferChoice;
 pub(in crate::graphics) use buffers::Directory as BufferDirectory;
 pub(in crate::graphics) use event::EventWord;
+pub(in crate::graphics) use objects::BufferObjects;
 pub(super) use read::ReadPools;
 
 use super::*;
@@ -110,7 +112,7 @@ impl Pool {
 
 #[derive(Default)]
 pub(super) struct Pools {
-    entries: BTreeMap<u64, Arc<Pool>>,
+    entries: objects::Entries,
     pub(super) closing: BTreeMap<u64, Arc<Pool>>,
     buffers: buffers::Shared,
     index: Arc<Index>,
@@ -161,10 +163,8 @@ impl Index {
 }
 
 impl Pools {
-    pub fn get(&self, object: u64) -> Result<&Arc<Pool>, BootFault> {
-        self.entries
-            .get(&object)
-            .ok_or_else(|| fault(("unknown NVN memory pool", object)))
+    pub fn get(&self, object: u64) -> Result<Arc<Pool>, BootFault> {
+        self.entries.require(object)
     }
 
     fn install(
@@ -187,7 +187,7 @@ impl Pools {
         {
             return Ok(false);
         }
-        if self.entries.contains_key(&object) {
+        if self.entries.contains(object)? {
             return Err(fault(("initialize a live NVN memory pool", object)));
         }
         let gpu_only = flags & CPU_NO_ACCESS != 0;
@@ -287,7 +287,7 @@ impl Pools {
         if let Some(registration) = &pool.physical_registration {
             registration.publish();
         }
-        self.entries.insert(object, pool);
+        self.entries.insert(object, pool)?;
         Ok(true)
     }
 
@@ -298,7 +298,7 @@ impl Pools {
         object: u64,
         descriptors: &mut super::descriptor::Descriptors,
     ) -> Result<Option<Arc<Pool>>, BootFault> {
-        let Some(pool) = self.entries.get(&object).cloned() else {
+        let Some(pool) = self.entries.get(object)? else {
             return Ok(None);
         };
         let mut bytes = call.read(object, 56)?;
@@ -336,7 +336,7 @@ impl Pools {
             registration.retire();
         }
         self.closing.remove(&pool.serial);
-        Ok(self.entries.remove(&object))
+        self.entries.remove(object)
     }
 
     fn map_virtual(
@@ -347,7 +347,7 @@ impl Pools {
         address: u64,
         count: u64,
     ) -> Result<bool, BootFault> {
-        let target = self.get(object)?.clone();
+        let target = self.get(object)?;
         if target.flags & VIRTUAL == 0 || count > i32::MAX as u64 || (count != 0 && address == 0) {
             return Ok(false);
         }
@@ -368,12 +368,12 @@ impl Pools {
             let source = if backing == 0 {
                 None
             } else {
-                let Some(p) = self.entries.get(&backing).filter(|p| {
+                let Some(p) = self.entries.get(backing)?.filter(|p| {
                     p.flags & PHYSICAL != 0 && p.native.is_some() && fit(src, size, p.size).is_ok()
                 }) else {
                     return Ok(false);
                 };
-                Some(p.clone())
+                Some(p)
             };
             plans.push((target.address + dst, size, source, src));
         }

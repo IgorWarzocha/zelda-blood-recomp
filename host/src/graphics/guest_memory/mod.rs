@@ -64,8 +64,8 @@ pub(super) use descriptor::{
     DescriptorTexture, DescriptorWitness, Scope as DescriptorScope, TexturePage, TexturePageKey,
     TexturePageSource,
 };
-pub(in crate::graphics) use pool::BufferDirectory;
 pub(super) use pool::EventWord;
+pub(in crate::graphics) use pool::{BufferDirectory, BufferObjects};
 pub(super) use residency::SceneImageKey;
 pub(in crate::graphics) use texture::UnpackagedTexture;
 pub(super) use texture::{ClearRegion, PreparedTextureView, TextureBinding, TextureUsage};
