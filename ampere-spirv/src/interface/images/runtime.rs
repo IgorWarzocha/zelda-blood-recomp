@@ -133,6 +133,7 @@ impl Specialization {
             denorm_flush_32,
             dynamic_texture_offsets,
             runtime_sampled_images,
+            readonly_constant_banks,
             images,
             samplers,
             inputs,
@@ -149,6 +150,7 @@ impl Specialization {
             && *denorm_flush_32 == other.denorm_flush_32
             && *dynamic_texture_offsets == other.dynamic_texture_offsets
             && *runtime_sampled_images == other.runtime_sampled_images
+            && *readonly_constant_banks == other.readonly_constant_banks
             && images.len() == other.images.len()
             && images
                 .iter()
