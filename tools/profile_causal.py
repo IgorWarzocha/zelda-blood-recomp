@@ -256,6 +256,7 @@ def main():
                   for name, arguments in configurations]
     pressure = Pressure(args.pid, output / "cpu-pressure.jsonl") if args.wait_evidence or args.whole_run else None
     video = None
+    runner_returncode = None
     try:
         if not load_mode:
             for recording in recordings:
@@ -385,10 +386,30 @@ def main():
                         recording.close()
                 finally:
                     save()
-                    export_recordings(recordings, decoder)
+                    if runner is not None:
+                        evidence["export_status"] = "waiting for owned runner completion"
+                        save()
+                        runner_returncode = runner.wait()
+                        evidence.update(runner_returncode=runner_returncode,
+                                        runner_wait_complete_ns=time.monotonic_ns())
+                    if runner is None and proc_root.exists():
+                        # Direct attachment does not own the game's remaining
+                        # lifetime. Keep exact raw inputs for a later offline export.
+                        evidence.update(export_status="pending; direct-attach target still live",
+                                        pending_exports=[str(r.data) for r in recordings
+                                                         if r.data.exists()])
+                        save()
+                    else:
+                        evidence.update(export_status="exporting after target closure",
+                                        export_begin_ns=time.monotonic_ns())
+                        save()
+                        export_recordings(recordings, decoder)
+                        evidence.update(export_status="export attempted; inspect per-recording results",
+                                        export_end_ns=time.monotonic_ns())
+                        save()
     print(metadata, flush=True)
     if runner is not None:
-        raise SystemExit(runner.wait())
+        raise SystemExit(runner_returncode)
 
 
 if __name__ == "__main__":
