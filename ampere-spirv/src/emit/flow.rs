@@ -9,6 +9,7 @@ mod qualified;
 mod reconvergence;
 mod scopes;
 mod table;
+mod tail_merge;
 mod tokens;
 pub(super) use acyclic::Block as AcyclicBlock;
 pub(super) use closed::prove as closed_regions;
@@ -59,8 +60,10 @@ pub(super) enum Node {
         index: usize,
         reg: u8,
         cases: Vec<Case>,
+        merge_here: bool,
     },
     Instruction(usize),
+    TokenEdge(usize),
     Terminal {
         index: usize,
         guard: BranchGuard,
@@ -76,6 +79,7 @@ pub(super) enum Node {
         end: usize,
         body: Vec<Node>,
         falls: bool,
+        compact: bool,
     },
     Skip {
         index: usize,
@@ -155,7 +159,10 @@ impl Gen {
             dispatch,
             entries,
         };
-        self.forward_nodes(&flow, nodes, None)
+        self.fragment_uniform_entry = guest.stage == Stage::Fragment;
+        let result = self.forward_nodes(&flow, nodes, None);
+        self.fragment_uniform_entry = false;
+        result
     }
 
     fn forward_nodes(
@@ -187,18 +194,37 @@ impl Gen {
         while cursor < nodes.len() {
             let node = &nodes[cursor];
             cursor += 1;
+            if !matches!(node, Node::Instruction(_)) {
+                // No admission through a token, guest branch, return, call
+                // or dispatcher. A later node needs its own cohort proof.
+                self.fragment_uniform_entry = false;
+            }
             match node {
                 Node::Acyclic { end, blocks, .. } => {
                     self.acyclic_scope(flow, blocks, *end)?;
                 }
-                Node::Switch { index, reg, cases } => {
+                Node::Switch {
+                    index,
+                    reg,
+                    cases,
+                    merge_here,
+                } => {
                     self.source_table_switch(
-                        &flow,
+                        flow,
                         *index,
                         *reg,
                         cases,
-                        exits.as_deref_mut().ok_or(Error::Code)?,
+                        if *merge_here {
+                            None
+                        } else {
+                            Some(exits.as_deref_mut().ok_or(Error::Code)?)
+                        },
                     )?;
+                }
+                Node::TokenEdge(index) => {
+                    if self.shared_branch_barrier.contains(index) {
+                        self.subgroup_shared_barrier();
+                    }
                 }
                 Node::Instruction(index) => {
                     let available = instruction_ends[cursor - 1] - index;
@@ -220,9 +246,14 @@ impl Gen {
                     end,
                     body,
                     falls,
+                    compact,
                 } => {
                     self.guest_span(guest, instructions, *start, *start + 1)?;
-                    self.single_pass_scope(flow, body, *falls)?;
+                    if *compact {
+                        self.forward_nodes(flow, body, None)?;
+                    } else {
+                        self.single_pass_scope(flow, body, *falls)?;
+                    }
                     self.guest_span(guest, instructions, *end - 1, *end)?;
                 }
                 Node::Skip {

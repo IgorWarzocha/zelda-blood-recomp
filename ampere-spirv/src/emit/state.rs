@@ -278,6 +278,7 @@ impl Gen {
             shared_load_barrier,
             shared_branch_barrier,
             guard_region: None,
+            fragment_uniform_entry: false,
             vulkan_memory_model,
         };
         generator.configure_interpolation(insts);

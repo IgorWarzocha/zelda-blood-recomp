@@ -3,7 +3,12 @@ use super::*;
 
 pub(in crate::emit) struct Qualified {
     pub valid: u32,
+    domain: Domain,
+}
+
+pub(in crate::emit::native) struct Domain {
     extents: [u32; CBUF_COUNT],
+    source_loads: Vec<u32>,
 }
 
 impl Gen {
@@ -11,6 +16,7 @@ impl Gen {
         &mut self,
         source_bytes: u32,
         uses: &[ConstantUse],
+        source_loads: &[u32],
     ) -> Qualified {
         let mut extents = [0; CBUF_COUNT];
         for usage in uses {
@@ -19,17 +25,21 @@ impl Gen {
             }
         }
         extents[1] = extents[1].max(source_bytes);
+        let domain = Domain {
+            extents,
+            source_loads: source_loads.to_vec(),
+        };
         if self.native.as_ref().unwrap().qualified_constant_domain {
             return Qualified {
                 valid: self.true_id,
-                extents,
+                domain,
             };
         }
         let zero = self.native_u64(0);
         let mask = self.native_u64(3);
         let address_ty = self.native.as_ref().unwrap().uint64;
         let mut valid = self.true_id;
-        for (bank, &bytes) in extents.iter().enumerate() {
+        for (bank, &bytes) in domain.extents.iter().enumerate() {
             if bytes == 0 {
                 continue;
             }
@@ -44,12 +54,12 @@ impl Gen {
         }
         // Only descriptor snapshots are inspected. Failure neither reads guest
         // bytes nor reports a fault; the original source arm still owns both.
-        Qualified { valid, extents }
+        Qualified { valid, domain }
     }
 
     /// Called only in the true branch of this proof's draw-uniform guard.
     pub(in crate::emit) fn native_constant_domain_enter(&mut self, proof: Qualified) {
-        self.native.as_mut().unwrap().constant_domain = Some(proof.extents);
+        self.native.as_mut().unwrap().constant_domain = Some(proof.domain);
     }
 
     pub(in crate::emit) fn native_constant_domain_leave(&mut self) {
@@ -79,10 +89,10 @@ impl Gen {
         width: u32,
         alignment: u32,
     ) -> Option<u32> {
-        let extents = self.native.as_ref()?.constant_domain.as_ref()?;
+        let domain = self.native.as_ref()?.constant_domain.as_ref()?;
         let bank = usize::try_from(self.uint_literal(bank)?).ok()?;
         let offset = self.uint_literal(byte)?;
-        let extent = *extents.get(bank)?;
+        let extent = *domain.extents.get(bank)?;
         (offset % alignment == 0 && offset.checked_add(width)? <= extent).then_some(offset)
     }
 
@@ -90,5 +100,18 @@ impl Gen {
         let (physical, _) = self.native_cbuf_descriptor(bank);
         let offset = self.native_u64(u64::from(offset));
         self.native_add(physical, offset)
+    }
+
+    pub(super) fn native_qualified_source_word(&mut self, byte: u32, site: u32) -> Option<u32> {
+        let domain = self.native.as_ref()?.constant_domain.as_ref()?;
+        domain.source_loads.binary_search(&site).ok()?;
+        let bank = self.one;
+        let (physical, _) = self.native_cbuf_descriptor(bank);
+        let byte = self.native_widen(byte);
+        let address = self.native_add(physical, byte);
+        // The retained source proof supplies the exact executed indexed
+        // domain, including no-wrap and alignment. Read the real C1 word at
+        // this PC, but do not regenerate the scalar load's failure arm.
+        Some(self.native_cbuf_scalar_read(bank, address, 4))
     }
 }

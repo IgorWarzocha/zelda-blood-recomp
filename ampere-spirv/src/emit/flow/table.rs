@@ -8,7 +8,7 @@ impl Gen {
         index: usize,
         reg: u8,
         cases: &[Case],
-        exits: &mut loops::LoopExits,
+        enclosing: Option<&mut loops::LoopExits>,
     ) -> Result<(), Error> {
         if self.shared_branch_barrier.contains(&index) {
             self.subgroup_shared_barrier();
@@ -37,17 +37,24 @@ impl Gen {
         let address = self.native_widen(byte);
         self.native_fault(address, 16, crate::interface::ACCESS_EXECUTE, u32::MAX);
         self.module.ret();
+        let local_merge = enclosing.is_none();
+        let mut local = loops::LoopExits::scope(merge);
+        let exits = match enclosing {
+            Some(exits) => exits,
+            None => &mut local,
+        };
         for (case, label) in cases.iter().zip(labels) {
             self.module.label_id(label);
-            self.forward_nodes(flow, &case.body, Some(exits))?;
+            self.forward_nodes(flow, &case.body, Some(&mut *exits))?;
             if case.falls {
                 self.module.branch(exits.merge());
             }
         }
         self.module.label_id(merge);
-        // Every case exits the containing token scope. This local selection
-        // merge is structurally present but never a new dynamic rendezvous.
-        self.module.code(255, &[]);
+        if !local_merge {
+            // Non-tail exits still belong to the enclosing synthetic loop.
+            self.module.code(255, &[]);
+        }
         Ok(())
     }
 }

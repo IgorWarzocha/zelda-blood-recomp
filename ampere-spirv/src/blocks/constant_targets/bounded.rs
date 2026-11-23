@@ -9,6 +9,7 @@ use std::{collections::BTreeSet, mem::size_of};
 pub(crate) struct Qualified {
     sites: Vec<(usize, Vec<usize>)>,
     bytes: u32,
+    loads: Vec<u32>,
 }
 
 #[derive(Clone, Copy)]
@@ -28,6 +29,7 @@ impl Qualified {
         entries: &BTreeSet<usize>,
     ) -> Option<Self> {
         let mut proved = Vec::with_capacity(sites.len());
+        let mut loads = Vec::with_capacity(sites.len());
         let mut bytes = 0;
         let mut successors = 0usize;
         for &at in sites {
@@ -77,11 +79,15 @@ impl Qualified {
                 targets.insert(target);
             }
             bytes = bytes.max(end);
+            loads.push(u32::try_from(load.checked_mul(16)?).ok()?);
             proved.push((at, targets.into_iter().collect()));
         }
+        loads.sort_unstable();
+        loads.dedup();
         (!proved.is_empty()).then_some(Self {
             sites: proved,
             bytes,
+            loads,
         })
     }
 
@@ -102,8 +108,13 @@ impl Qualified {
         self.bytes
     }
 
+    pub(crate) fn loads(&self) -> &[u32] {
+        &self.loads
+    }
+
     pub(super) fn retained_bytes(&self) -> usize {
         self.sites.capacity() * size_of::<(usize, Vec<usize>)>()
+            + self.loads.capacity() * size_of::<u32>()
             + self
                 .sites
                 .iter()

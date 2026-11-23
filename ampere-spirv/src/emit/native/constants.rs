@@ -7,6 +7,7 @@ mod outlined;
 mod qualified;
 mod vector;
 pub(super) use outlined::Load;
+pub(super) use qualified::Domain;
 
 pub(in crate::emit) struct VectorLoad {
     pub values: Vec<u32>,

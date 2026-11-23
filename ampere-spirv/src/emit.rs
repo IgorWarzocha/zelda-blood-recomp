@@ -76,6 +76,8 @@ struct Gen {
     shared_load_barrier: crate::blocks::BarrierSites,
     shared_branch_barrier: crate::blocks::BarrierSites,
     guard_region: Option<Guard>,
+    /// Instruction-only prefix of an entry-wide structured fragment arm.
+    fragment_uniform_entry: bool,
     /// Cooperative-matrix modules use the Vulkan memory model. Plain workgroup
     /// accesses are then private, and barriers without availability do not
     /// publish them.

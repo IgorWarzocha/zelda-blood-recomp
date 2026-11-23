@@ -72,7 +72,7 @@ pub(super) fn region(
                     epilogue: None,
                     scope: true,
                 };
-                let (body, falls) = plan_range(control, bodies, at + 1, exit.end(), Some(exit))
+                let (mut body, falls) = plan_range(control, bodies, at + 1, exit.end(), Some(exit))
                     .or_else(|| {
                         let blocks = super::super::acyclic::prove(
                             control.words,
@@ -89,11 +89,13 @@ pub(super) fn region(
                             true,
                         ))
                     })?;
+                let compact = super::super::tail_merge::compact(&mut body);
                 nodes.push(Node::Scope {
                     start: at,
                     end: island.end,
                     body,
                     falls,
+                    compact,
                 });
             } else {
                 nodes.push(Node::Island { start: at, island });
@@ -294,6 +296,7 @@ pub(super) fn region(
                     index: at,
                     reg,
                     cases,
+                    merge_here: false,
                 });
                 return Some((nodes, false));
             }

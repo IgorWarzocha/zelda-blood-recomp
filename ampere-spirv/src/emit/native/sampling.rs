@@ -7,6 +7,34 @@ mod wrap;
 pub(super) use policy::Policy;
 
 impl Gen {
+    pub(super) fn native_sample_gradients(
+        &mut self,
+        word: Word,
+        operands: &crate::texture::Operands,
+    ) -> (u32, u32) {
+        let start = usize::from(matches!(word.bits(61, 3), 4 | 5 | 7));
+        let values: Vec<_> = operands.coordinates[start..]
+            .iter()
+            .map(|&register| self.native_float_register(u32::from(register)))
+            .collect();
+        let ty = if values.len() == 1 {
+            self.float_ty
+        } else {
+            self.module.type_vector(self.float_ty, values.len() as u32)
+        };
+        let coordinate = self.native_float_coordinate(&values);
+        let mut dx = self.module.with_id(207, ty, &[coordinate]);
+        let mut dy = self.module.with_id(208, ty, &[coordinate]);
+        if matches!(word.bits(87, 3), 2 | 6) {
+            let bias = self.native_float_register(u32::from(operands.lod.unwrap()));
+            let scale = self.module.ext(self.float_ty, self.glsl, 29, &[bias]); // Exp2
+            let scale = self.native_float_coordinate(&vec![scale; values.len()]);
+            dx = self.module.with_id(133, ty, &[dx, scale]);
+            dy = self.module.with_id(133, ty, &[dy, scale]);
+        }
+        (dx, dy)
+    }
+
     fn native_float_register(&mut self, register: u32) -> u32 {
         let value = self.reg(register.min(255) as u8);
         self.bitcast(self.float_ty, value)

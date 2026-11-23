@@ -46,6 +46,15 @@ impl Gen {
             self.uconst(offset)
         };
         let site = self.native.as_ref().unwrap().site;
+        if word.opcode() == 0xb82
+            && word.bits(54, 5) == 1
+            && kind == 4
+            && mode == 0
+            && let Some(value) = self.native_qualified_source_word(address, site)
+        {
+            self.write(Dest::Reg(destination as u8), value, Guard::always());
+            return Ok(());
+        }
         let vector_done = if components > 1 {
             let (bank, byte) = self.native_cbuf_coordinates(address, word.bits(54, 5), mode == 2);
             let vector = self.native_cbuf_vector_begin(bank, byte, components, mode == 2);

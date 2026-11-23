@@ -38,48 +38,43 @@ impl Gen {
         } else {
             n.samplers.clone()
         };
+        let immutable_handle = matches!(
+            use_.handle,
+            ImageHandle::Constant { bank, byte }
+                if usize::from(bank) < CBUF_COUNT && byte.is_multiple_of(4)
+                    && n.readonly_constant_banks & (1u32 << bank) != 0
+        );
+        // The structured fragment prefix admits the original derivative
+        // group, including helpers. A fixed read of private bank bytes and
+        // immutable directory metadata returns the same handles, ordinals,
+        // and guard decisions for that group, even on a missing row.
+        let implicit = ordinary
+            && lod_mode == 0
+            && self.fragment_uniform_entry
+            && word.predicate() == 7
+            && immutable_handle
+            && candidates.len() == 1
+            && samplers.len() == 1
+            && operands.offset.is_none()
+            && operands.reference.is_none()
+            && !samplers[0].binding.uses_runtime_map_policy()
+            && samplers[0]
+                .binding
+                .address_modes
+                .iter()
+                .flatten()
+                .all(|&mode| matches!(mode, 1 | 3 | 5 | 6 | 7));
         // Derivatives belong to the guest quad, not a descriptor's divergent
         // type-dispatch branch. Compute them before any directory selection.
-        let gradients =
-            if ordinary && self.stage == Stage::Fragment && matches!(lod_mode, 0 | 2 | 6) {
-                let dimensions =
-                    operands.coordinates.len() - usize::from(matches!(word.bits(61, 3), 4 | 5 | 7));
-                let start = usize::from(matches!(word.bits(61, 3), 4 | 5 | 7));
-                let values: Vec<_> = operands.coordinates[start..start + dimensions]
-                    .iter()
-                    .map(|&r| {
-                        let value = self.reg(r);
-                        self.bitcast(self.float_ty, value)
-                    })
-                    .collect();
-                let ty = if dimensions == 1 {
-                    self.float_ty
-                } else {
-                    self.module.type_vector(self.float_ty, dimensions as u32)
-                };
-                let coordinate = if dimensions == 1 {
-                    values[0]
-                } else {
-                    self.module.with_id(80, ty, &values)
-                };
-                let mut dx = self.module.with_id(207, ty, &[coordinate]);
-                let mut dy = self.module.with_id(208, ty, &[coordinate]);
-                if matches!(lod_mode, 2 | 6) {
-                    let bias = self.reg(operands.lod.unwrap());
-                    let bias = self.bitcast(self.float_ty, bias);
-                    let scale = self.module.ext(self.float_ty, self.glsl, 29, &[bias]); // Exp2
-                    let scale = if dimensions == 1 {
-                        scale
-                    } else {
-                        self.module.with_id(80, ty, &vec![scale; dimensions])
-                    };
-                    dx = self.module.with_id(133, ty, &[dx, scale]);
-                    dy = self.module.with_id(133, ty, &[dy, scale]);
-                }
-                Some((dx, dy))
-            } else {
-                None
-            };
+        let gradients = if ordinary
+            && self.stage == Stage::Fragment
+            && matches!(lod_mode, 0 | 2 | 6)
+            && !implicit
+        {
+            Some(self.native_sample_gradients(word, &operands))
+        } else {
+            None
+        };
         // Sampler selection is independent of the image type group. Keep the
         // resulting SSA values while each group performs its own access checks.
         let samplers: Vec<_> = samplers

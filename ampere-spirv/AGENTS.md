@@ -7,16 +7,16 @@
 - `interface.rs` owns V/TC/TE/G/F/C/T/M root ABI, not NVN order. Slots follow `Analysis::global_hint_keys()`. Qualify full dynamic address, width and permission at every reached hint access. Miss → directory. Source/evaluator structure proves no dynamic access.
 - Original per-site hint rows own preferred global intervals with stateless misses. Invocation-local adaptive lookup only on unhinted ops. Do not thread mutable admission cache through hinted ops to work around hidden driver inlining. Count whole-vector and scalar fallback shapes separately. Exclusive arms are not duplicate executed reads.
 - Cache immutable metadata only, never guest bytes. Keep missing-resource faults at executed accesses, including scalar order and partial results. Only present, nonempty graphics C3..C16 and Geometry C17 permit aligned out-of-range zero.
-- Guarded constant-bank arms qualify immutable extents and physical base alignment once → aligned literal loads. Guard reads metadata only, no early faults or guest-byte cache. Keep dynamic checks and reached PCs. Failed guard → complete original arm. Clear emission certificate before cold arm and deferred helpers. Source-call nodes lend structure, not emitted code.
+- Guarded constant-bank arms qualify immutable extents and physical base alignment once → aligned literal loads and exact indexed sites certified by the source table. Read guest words at their original PCs. Failed guard → complete original arm. Clear the certificate before cold arms and deferred helpers.
 - Read-only loads need current physical-bank ownership. Original stage may retain proof in `Specialization.readonly_constant_banks` before executable selection. Qualify both executable keys and complete request codec. Default and explicitly decoded legacy masks are zero. Literal bank → choose form at emission. Dynamic bank → original bank guard, then mask. Preserve reached bounds, alignment, faults, vector/scalar fallback and alias-visible loads.
 - Outlined constant helpers keep separate read-only/mutable identities. Pass descriptor/fault args, never entry-function SSA. No unused runtime bank flags or cached guest values. Earlier ordered private compute-argument copies do not invalidate the consuming module promise. Other graphics/mesh patch targets stay conservative.
 
 ### Images and lanes
 
-- Share image eligibility via `ImageUse::accepts_binding`. Keep derivatives outside selection. Runtime arrays need actual header-directory route and live bounds. Software wrap and singletons keep exact counts.
+- Share image eligibility via `ImageUse::accepts_binding`. Implicit TEX requires derivative-group control, immutable uniform handle and lookup, and unmodified hardware coordinates. Otherwise keep gradients outside descriptor selection. Runtime arrays need the header-directory route and live bounds.
 - Resident sampled-image directory owns disjoint versioned prefix + per-binding pointer/count headers. Retain immutable rows and headers through physical completion. Preserve binding, live count, pointer and ordinal bounds, legacy flat maps and reached faults. Both readers reuse root admission. Physical version is separate from unchanged serialized request/artifact ABI. Rotate normal compiler identity without stranding typed requests.
 - Runtime sampler lookup returns row ordinal + policy → cache together under one invocation-local handle key. All reached consumers reuse result. Preserve root/header/binding/live-count checks, missing sentinels and original faults. Retain immutable metadata only, never guest handles or sampled texels.
-- Guest warp = 32 lanes on wave64. Predicated R2UR elects an enabled lane and writes all participating lanes. Implicit shared-store visibility needs subgroup barriers, not workgroup convergence.
+- Guest warp = 32 lanes on wave64. A proved in-segment XOR uses the ordinary shuffle execution scope. QuadSwap can add fragment helpers. Predicated R2UR elects an enabled lane and writes all participating lanes.
 - Cooperative HMMA preserves each K8 half-round and scratch reuse order. Materialise live fragments before raw reads and selected fault capture.
 
 ### Control recovery
@@ -31,7 +31,7 @@
 - Unique terminal block may stay on its sole branch. Keep every executed op, fault PC and return. Reject live tokens, interior entries, participation-sensitive effects and completed shared barriers. No copies of shared terminal bodies.
 - Changed loop continuation needs source-effect and completed barrier proofs. Shared accesses outside can inject convergent barriers inside. Check full interval, nested bodies and final latch.
 - Fragment source-table recovery keeps original C1 load and all fault continuations. Bounded unsigned index → structured forward switch only behind draw-uniform immutable C1 presence/extent guard. Missing or short → complete original dispatcher. Never assume non-faulting.
-- Switch cases need disjoint closed intervals and exact BSSY/BSYNC exit owner. Distinct properly nested live slots. Reject external entries, cross-case tails, unknown effects, shared/global stores, atomics, textures, interpolation, lane collectives and injected shared barriers. Never copy, hoist or add participants to derivatives or helper-sensitive work. Complete fallback can grow module. Judge actual hot path and issued GPU timing separately from total words.
+- Switch cases need disjoint closed intervals and exact BSSY/BSYNC exit owner. Tail-only token exits may merge in their selections if they skip no remaining work or branch barriers. Keep the enclosing loop for non-tail breaks. Never copy, hoist or add participants to helper-sensitive work.
 
 ### Evidence
 

@@ -67,7 +67,7 @@ pub(super) struct State {
     constant_loads: [Option<constants::Load>; 6],
     readonly_constant_banks: u32,
     pub(super) qualified_constant_domain: bool,
-    constant_domain: Option<[u32; CBUF_COUNT]>,
+    constant_domain: Option<constants::Domain>,
     matrix_loads: [Option<matrix_load::Load>; 2],
     outlined_spans: Option<outlined_spans::Lookup>,
     hinted_spans: Option<outlined_spans::Lookup>,

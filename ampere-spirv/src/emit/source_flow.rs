@@ -268,7 +268,12 @@ impl super::Gen {
         // all invocations of this draw. This guard is dynamically uniform in
         // every fragment derivative group, including helper invocations.
         // It qualifies a domain; it performs no guest load or early fault.
-        let proof = self.native_constant_domain(qualified.bytes, constants);
+        let targets = dispatch
+            .constant_targets
+            .as_ref()
+            .and_then(ConstantTargets::qualified)
+            .ok_or(crate::error::Error::Code)?;
+        let proof = self.native_constant_domain(qualified.bytes, constants, targets.loads());
         if self.native.as_ref().unwrap().qualified_constant_domain {
             self.native_constant_domain_enter(proof);
             self.qualified_forward_flow(guest, instructions, dispatch, qualified)?;

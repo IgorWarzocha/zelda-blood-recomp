@@ -10,6 +10,15 @@ pub(super) struct LoopExits {
 }
 
 impl LoopExits {
+    pub(super) fn scope(merge: u32) -> Self {
+        Self {
+            merge,
+            continued: None,
+            selection: None,
+            epilogue: None,
+        }
+    }
+
     pub(super) fn merge(&self) -> u32 {
         self.merge
     }
@@ -37,12 +46,7 @@ impl Gen {
         self.module.loop_merge(merge, continued);
         self.module.branch(run);
         self.module.label_id(run);
-        let mut exits = LoopExits {
-            merge,
-            continued: None,
-            selection: None,
-            epilogue: None,
-        };
+        let mut exits = LoopExits::scope(merge);
         self.forward_nodes(flow, body, Some(&mut exits))?;
         if falls {
             self.module.branch(merge);
