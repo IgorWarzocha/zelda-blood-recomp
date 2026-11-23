@@ -1,43 +1,24 @@
 use super::*;
 
 impl residency::Aliases {
-    /// Release only uncovered bytes. A newer disjoint writer does not cancel
-    /// the earlier receipt for the rest of the same original raw fragment.
-    pub(super) fn raw_release_gaps(
-        &self,
-        span: &nvn::PhysicalSlice,
-        gaps: &mut Vec<nvn::PhysicalSlice>,
-    ) -> Result<(), BootFault> {
-        let start = span.address();
-        let end = start + span.size();
-        let mut cursor = start;
-        for (part, _) in self.host_release_parts(start..end) {
-            if cursor < part.start {
-                gaps.push(
-                    span.slice(cursor - start, part.start - cursor)
-                        .map_err(fault)?,
-                );
-            }
-            cursor = part.end;
-        }
-        if cursor < end {
-            gaps.push(span.slice(cursor - start, end - cursor).map_err(fault)?);
-        }
-        Ok(())
-    }
-
+    /// Split the exact source once into already admitted releases and gaps.
+    /// A disjoint writer does not revoke the rest of a raw fragment.
     pub(super) fn collect_direct_patches(
         &self,
         span: &nvn::PhysicalSlice,
         at: usize,
         patches: &mut Vec<DirectPatch>,
-    ) -> Result<bool, BootFault> {
+        gaps: &mut Vec<nvn::PhysicalSlice>,
+    ) -> Result<(), BootFault> {
         let start = span.address();
         let end = start + span.size();
         let mut cursor = start;
         for (part, release) in self.host_release_parts(start..end) {
-            if cursor != part.start {
-                break;
+            if cursor < part.start {
+                gaps.push(
+                    span.slice(cursor - start, part.start - cursor)
+                        .map_err(fault)?,
+                );
             }
             let offset = part.start - start;
             patches.push(DirectPatch {
@@ -47,7 +28,10 @@ impl residency::Aliases {
             });
             cursor = part.end;
         }
-        Ok(cursor == end)
+        if cursor < end {
+            gaps.push(span.slice(cursor - start, end - cursor).map_err(fault)?);
+        }
+        Ok(())
     }
 }
 

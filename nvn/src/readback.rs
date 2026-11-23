@@ -16,7 +16,7 @@ pub(crate) use pixels::PixelRead;
 pub use pixels::{ImageSamples, PixelSummary};
 
 use crate::{
-    Device, Error, PhysicalSlice, Program, Submission,
+    Error, PhysicalSlice, Submission,
     allocation::{Buffer, Span},
     context::Context,
 };
@@ -161,32 +161,5 @@ impl Readback {
             return Err(ash::vk::Result::TIMEOUT.into());
         }
         Ok(PublishedReadback { stage: self.stage })
-    }
-}
-
-impl Device {
-    /// Release only storage a real CPU observer is about to consume. The exact
-    /// native sources and any alias-acquisition prefix share this receipt.
-    pub fn release_host_raw_after(
-        &mut self,
-        prefix: &[Program],
-        sources: &[PhysicalSlice],
-    ) -> Result<Submission, Error> {
-        if sources.is_empty() {
-            return Err(Error::Invalid("empty host release"));
-        }
-        if sources
-            .iter()
-            .any(|s| !s.has_raw_host_mapping() || !Arc::ptr_eq(&s.span.buffer.ctx, self.context()))
-        {
-            return Err(Error::Invalid("invalid raw host release"));
-        }
-        let (release, recorded) = self.raw_host_release(sources.iter().map(|s| &s.span))?;
-        let mut batch = Vec::with_capacity(prefix.len() + 1);
-        batch.extend_from_slice(prefix);
-        batch.push(release);
-        let receipt = self.submit(&batch)?;
-        crate::device::trace_raw_host_release(receipt.value(), sources.len(), recorded);
-        Ok(receipt)
     }
 }

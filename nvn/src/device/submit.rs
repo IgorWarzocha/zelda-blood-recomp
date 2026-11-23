@@ -234,6 +234,7 @@ impl Device {
         };
         receipt.released_timestamps = released_timestamps;
         if release_ranges != 0 {
+            self.host_raw_cut = Some(receipt.clone());
             trace_raw_host_release(receipt.value(), release_ranges, release_recorded);
         }
         if let Some(producer) = producer {
@@ -459,6 +460,7 @@ impl Device {
             );
         }
         self.submitted = value;
+        self.host_raw_cut = None;
         self.ctx.work.submitted.store(value, Ordering::Relaxed);
         if let Some(slot) = epoch {
             self.timestamps.as_mut().unwrap().accept(value, slot);

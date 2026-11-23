@@ -10,8 +10,8 @@ impl Resources {
         spans: &[nvn::PhysicalSlice],
     ) -> Result<nvn::Submission, BootFault> {
         let caller = std::panic::Location::caller();
-        let receipt = self.with_texel_read(device, spans, None, |device, prefix| {
-            let receipt = device.release_host_raw_after(prefix, spans).map_err(fault)?;
+        let (receipt, lent) = self.with_texel_read(device, spans, None, |device, prefix| {
+            let (receipt, lent) = device.release_host_raw_after(prefix, spans).map_err(fault)?;
             if let [span] = spans
                 && span.size() == 16
                 && platform::frame_trace::selected_guest_capture_active()
@@ -20,12 +20,12 @@ impl Resources {
                 platform::frame_trace::event(
                     "nvn_raw_observer_probe",
                     format_args!(
-                        "release={} allocation={allocation} physical={} bytes=16 alias_programs={} caller={caller}",
+                        "release={} allocation={allocation} physical={} bytes=16 alias_programs={} lent={lent} caller={caller}",
                         receipt.value(), span.address(), prefix.len(),
                     ),
                 );
             }
-            Ok(receipt)
+            Ok((receipt, lent))
         })?;
         let mut ranges = spans
             .iter()
@@ -35,9 +35,14 @@ impl Resources {
         self.aliases
             .host_visible
             .set_disjoint(&ranges, HostVisible::new(receipt.clone()));
-        if platform::frame_trace::event_enabled("nvn_cpu_host_release") {
+        let event = if lent {
+            "nvn_cpu_host_release_lent"
+        } else {
+            "nvn_cpu_host_release"
+        };
+        if platform::frame_trace::event_enabled(event) {
             platform::frame_trace::event(
-                "nvn_cpu_host_release",
+                event,
                 format_args!(
                     "batch={} ranges={} bytes={}",
                     receipt.value(),

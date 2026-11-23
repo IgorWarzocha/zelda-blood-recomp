@@ -29,8 +29,6 @@ impl Resources {
         let authority = self.coherence.authority.clone();
         let state = authority.lock()?;
         let mut pages = Vec::new();
-        let mut buffers: Vec<CpuSpan> = Vec::new();
-        let mut offset = 0usize;
         let mut direct = true;
         let mut direct_sources = Vec::new();
         let mut observed = Vec::new();
@@ -48,35 +46,28 @@ impl Resources {
                 .at(address)
                 .ok_or_else(|| fault("missing NVN page receipt"))?
                 .clone();
-            let mut patches = Vec::new();
             let mut mapped = Vec::new();
             direct &= state.images.get(&address).is_none_or(Vec::is_empty);
-            for (range, owner) in state.raw.overlaps(address..address + PAGE_SIZE) {
-                if direct && owner.0.direct_publication(single_page) {
+            if direct {
+                for (range, owner) in state.raw.overlaps(address..address + PAGE_SIZE) {
+                    if !owner.0.direct_publication(single_page) {
+                        direct = false;
+                        break;
+                    }
                     let span = owner.0.cpu_slice(range.start, range.end - range.start)?;
                     mapped.push(((range.start - address) as usize, span));
                     if fault_page == Some(address) {
                         observed.push((owner.0.serial, range.clone()));
                     }
-                } else {
-                    direct = false;
                 }
-                append_read(
-                    &owner.0,
-                    range,
-                    address,
-                    &mut patches,
-                    &mut offset,
-                    &mut buffers,
-                )?;
+                direct &= !mapped.is_empty();
+                direct_sources.push(mapped);
             }
-            direct &= !mapped.is_empty();
-            direct_sources.push(mapped);
             pages.push(PendingPage {
                 address,
                 generation,
                 submission,
-                patches,
+                patches: Vec::new(),
                 direct: Vec::new(),
             });
         }
@@ -87,25 +78,24 @@ impl Resources {
             // No authority or address-space owner crosses the GPU release.
             drop(state);
             let mut missing = Vec::new();
-            for (_, span) in direct_sources.iter().flatten() {
-                self.aliases.raw_release_gaps(span, &mut missing)?;
-            }
-            if !missing.is_empty() {
-                self.prepare_host_read(device, &missing)?;
-            }
-            let qualify = |aliases: &residency::Aliases, pages: &mut [PendingPage]| {
-                for (page, sources) in pages.iter_mut().zip(&direct_sources) {
-                    page.direct.clear();
-                    for (at, span) in sources {
-                        if !aliases.collect_direct_patches(span, *at, &mut page.direct)? {
-                            return Ok::<_, BootFault>(false);
+            let qualify =
+                |aliases: &residency::Aliases, pages: &mut [PendingPage], gaps: &mut Vec<_>| {
+                    gaps.clear();
+                    for (page, sources) in pages.iter_mut().zip(&direct_sources) {
+                        page.direct.clear();
+                        for (at, span) in sources {
+                            aliases.collect_direct_patches(span, *at, &mut page.direct, gaps)?;
                         }
                     }
-                }
-                Ok(true)
-            };
-            let retained = qualify(&self.aliases, &mut pages)?;
+                    Ok::<_, BootFault>(())
+                };
+            qualify(&self.aliases, &mut pages, &mut missing)?;
+            let retained = missing.is_empty();
             if !retained {
+                self.prepare_host_read(device, &missing)?;
+                qualify(&self.aliases, &mut pages, &mut missing)?;
+            }
+            if !missing.is_empty() {
                 // An alias acquisition changed a retained piece. Use the
                 // original full direct release, never partially publish a page.
                 let original = direct_sources
@@ -114,7 +104,8 @@ impl Resources {
                     .map(|(_, span)| span.clone())
                     .collect::<Vec<_>>();
                 self.prepare_host_read(device, &original)?;
-                if !qualify(&self.aliases, &mut pages)? {
+                qualify(&self.aliases, &mut pages, &mut missing)?;
+                if !missing.is_empty() {
                     return Err(fault("CPU read has no accepted host release"));
                 }
             }
@@ -125,7 +116,6 @@ impl Resources {
                 && let Some(page) = pages.iter().find(|page| page.address == address)
                 && !page.direct.is_empty()
                 && retained
-                && missing.is_empty()
             {
                 let writer_ranges = page
                     .direct
@@ -147,6 +137,22 @@ impl Resources {
                 scope: scopes,
                 codecs: Vec::new(),
             }));
+        }
+        // A direct publication owns exact slices and receipts, not a staging
+        // layout. Only the real DMA/image fallback needs packed offsets.
+        let mut buffers = Vec::new();
+        let mut offset = 0;
+        for page in &mut pages {
+            for (range, owner) in state.raw.overlaps(page.address..page.address + PAGE_SIZE) {
+                append_read(
+                    &owner.0,
+                    range,
+                    page.address,
+                    &mut page.patches,
+                    &mut offset,
+                    &mut buffers,
+                )?;
+            }
         }
         let spans = buffers
             .into_iter()
