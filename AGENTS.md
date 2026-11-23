@@ -1,5 +1,11 @@
 Build a game-specific native Zelda PC recompilation. Acceptance → full-speed 60 FPS movies and playable 60 FPS gameplay on Igor's normal desktop, with correct audio, frame pacing and responsive input. Local correctness and benchmark wins do not count as game acceptance.
 
+The normal execution path is Rust-owned from guest compilation through
+continuations and host services. Emit native guest code directly or through
+Rust; keep only machine-ABI assembly where needed. Generated C and the C
+bridge are migration inputs, not production fallbacks. Verify the loaded
+artifact and real guest route before claiming the cutover.
+
 ## Architecture and performance
 
 - Size the fix to the game's deficit, not the diff. Try reversible changes that remove whole classes of work or break the dependency holding up frames. Change interfaces and ownership as needed. Spend memory and concurrency where useful. Name guest semantics and retain a fallback for unsupported cases. Useful local cut → keep going after the throughput limit.
