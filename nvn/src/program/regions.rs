@@ -202,6 +202,7 @@ impl<'a> Regions<'a> {
                 shape,
                 &records,
                 count,
+                false,
                 |native| executable::matches_slot(native, first, entry.gate),
             )?
             else {

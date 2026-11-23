@@ -73,8 +73,8 @@ impl Shape {
 }
 #[derive(Default)]
 struct Cache {
-    layouts: HashMap<Shape, Arc<layout::Layout>>,
-    order: VecDeque<Shape>,
+    layouts: [HashMap<Shape, Arc<layout::Layout>>; 2],
+    order: VecDeque<(Shape, bool)>,
 }
 #[derive(Default)]
 struct Stats {
@@ -112,23 +112,24 @@ impl Engine {
             stats: Default::default(),
         })
     }
-    fn layout(&self, shape: &Shape) -> Result<Option<Arc<layout::Layout>>, Error> {
+    fn layout(&self, shape: &Shape, explicit: bool) -> Result<Option<Arc<layout::Layout>>, Error> {
         let mut cache = self.cache.lock().unwrap();
-        if let Some(layout) = cache.layouts.get(shape) {
+        let mode = usize::from(explicit);
+        if let Some(layout) = cache.layouts[mode].get(shape) {
             return Ok(Some(layout.clone()));
         }
         if !shape.supported(&self.device) {
             self.stats.declined.fetch_add(1, Relaxed);
             return Ok(None);
         }
-        let layout = layout::Layout::new(&self.device, self.api, shape, &self.stats)?;
-        while cache.layouts.len() >= 256 {
-            if let Some(oldest) = cache.order.pop_front() {
-                cache.layouts.remove(&oldest);
+        let layout = layout::Layout::new(&self.device, self.api, shape, explicit, &self.stats)?;
+        while cache.order.len() >= 256 {
+            if let Some((oldest, old_mode)) = cache.order.pop_front() {
+                cache.layouts[usize::from(old_mode)].remove(&oldest);
             }
         }
-        cache.order.push_back(shape.clone());
-        cache.layouts.insert(shape.clone(), layout.clone());
+        cache.order.push_back((shape.clone(), explicit));
+        cache.layouts[mode].insert(shape.clone(), layout.clone());
         Ok(Some(layout))
     }
 }

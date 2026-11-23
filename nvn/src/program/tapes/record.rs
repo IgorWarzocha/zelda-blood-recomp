@@ -41,6 +41,7 @@ pub(super) fn record(
             launch.generated_shape().unwrap(),
             &input.records[draw.records.clone()],
             1,
+            matches!(&input.kinds[draw.at], Kind::Draw { gate: None, .. }),
             |_| false,
         )?
         else {
@@ -51,7 +52,8 @@ pub(super) fn record(
         Arc::get_mut(&mut run).unwrap().take_native::<()>();
         runs.push(run);
     }
-    let command = Command::new(ctx)?;
+    let explicit_draws = runs.iter().filter(|run| run.explicit_preprocess()).count() as u64;
+    let command = Command::new(ctx, explicit_draws != 0)?;
     let cmd = command.buffer;
     let predicate = Storage::new(ctx, (u64::from(input.predicates) * 4).max(16), None)?;
     let conditional = ash::ext::conditional_rendering::Device::new(&ctx.instance, &ctx.vk);
@@ -74,6 +76,10 @@ pub(super) fn record(
     unsafe {
         ctx.vk
             .begin_command_buffer(cmd, &vk::CommandBufferBeginInfo::default())?;
+        if let Some(preprocess) = command.preprocess {
+            ctx.vk
+                .begin_command_buffer(preprocess, &vk::CommandBufferBeginInfo::default())?;
+        }
     }
     data::memory(
         ctx,
@@ -172,7 +178,14 @@ pub(super) fn record(
                         );
                     }
                 }
-                runs[draw_index].record(cmd);
+                runs[draw_index].record(
+                    cmd,
+                    if gate.is_none() {
+                        command.preprocess
+                    } else {
+                        None
+                    },
+                );
                 if gate.is_some() {
                     unsafe {
                         (conditional.fp().cmd_end_conditional_rendering_ext)(cmd);
@@ -286,6 +299,19 @@ pub(super) fn record(
             );
         }
     }
+    if let Some(preprocess) = command.preprocess {
+        // The only input is each Run's private host-published record/count.
+        // No guest data or predicates are read by this companion.
+        data::memory(
+            ctx,
+            preprocess,
+            P::COMMAND_PREPROCESS_NV,
+            A::COMMAND_PREPROCESS_WRITE_NV,
+            P::DRAW_INDIRECT,
+            A::INDIRECT_COMMAND_READ,
+        );
+        unsafe { ctx.vk.end_command_buffer(preprocess)? };
+    }
     unsafe {
         ctx.vk.end_command_buffer(cmd)?;
     }
@@ -304,13 +330,15 @@ pub(super) fn record(
             .collect(),
     };
     tables.extend(outputs.tables);
-    let bytes = 16384
+    let bytes = 16384 * (1 + u64::from(command.preprocess.is_some()))
         + predicate.size
         + runs.iter().map(|r| r.retained_bytes()).sum::<u64>()
         + tables.iter().map(Table::bytes).sum::<u64>()
         + facts.samples.slots.len() as u64 * 64;
     Ok(Some(Template {
         command,
+        explicit_draws,
+        preprocessed: false,
         identity: Arc::new(Identity::capture(input)?),
         registry: Default::default(),
         facts,

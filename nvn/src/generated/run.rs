@@ -27,6 +27,7 @@ impl Run {
         shape: &Shape,
         records: &[u8],
         count: u32,
+        explicit: bool,
         prefer: impl Fn(&dyn std::any::Any) -> bool,
     ) -> Result<Option<Arc<Self>>, Error> {
         if !std::ptr::eq(ctx, pipeline.0.ctx.as_ref()) {
@@ -47,7 +48,7 @@ impl Run {
         let Some(executable) = pipeline.executable()? else {
             return Ok(None);
         };
-        let Some(layout) = engine.layout(shape)? else {
+        let Some(layout) = engine.layout(shape, explicit)? else {
             return Ok(None);
         };
         let mut slot = layout.lease(pipeline, count, prefer)?;
@@ -78,6 +79,10 @@ impl Run {
             publication: [records.len() as u64 + 4, written as u64],
         })))
     }
+    pub fn explicit_preprocess(&self) -> bool {
+        self.layout.explicit
+    }
+
     pub fn publication(&self) -> [u64; 2] {
         self.publication
     }
@@ -190,7 +195,8 @@ impl Run {
     /// The caller has installed matching graphics/heap state and all original
     /// resource dependencies. Primary only, without SIMULTANEOUS_USE. The same
     /// Run may remain retained across submissions of its one recorded command.
-    pub fn record(&self, command: vk::CommandBuffer) {
+    pub fn record(&self, command: vk::CommandBuffer, preprocess: Option<vk::CommandBuffer>) {
+        assert_eq!(self.layout.explicit, preprocess.is_some());
         assert!(
             !self.recorded.swap(true, Relaxed),
             "generated Run recorded twice"
@@ -211,9 +217,15 @@ impl Run {
             sequence_count_address: slot.stream.address,
             max_draw_count: 1,
         };
-        // Implicit preprocessing observes these exact records and current
-        // graphics/predicate state, without an extra host round trip or queue cut.
-        unsafe { (self.layout.api.execute)(command, vk::FALSE, &info) };
+        // Snapshot this exact recording state. The caller puts this companion
+        // before execution and publishes all preprocess writes with one barrier.
+        // Predicated regions stay implicit at their original ordered byte cut.
+        unsafe {
+            if let Some(preprocess) = preprocess {
+                (self.layout.api.preprocess)(preprocess, &info, command);
+            }
+            (self.layout.api.execute)(command, u32::from(self.layout.explicit), &info);
+        }
         self.layout.stats.recorded.fetch_add(1, Relaxed);
         self.layout
             .stats

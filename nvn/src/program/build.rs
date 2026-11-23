@@ -103,10 +103,15 @@ impl Compiled {
             .transpose()?
             .flatten();
         let (commands, recorded, timestamps, tape) = if let Some(product) = retained {
+            let handles = product
+                .preprocess
+                .into_iter()
+                .chain([product.command])
+                .collect::<Vec<_>>();
             let commands = stream::commands::Commands {
                 slots: Vec::new(),
-                handles: vec![product.command],
-                generated: vec![product.command],
+                generated: handles.clone(),
+                handles,
             };
             (
                 commands,

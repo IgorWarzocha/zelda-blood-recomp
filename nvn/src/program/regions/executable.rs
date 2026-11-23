@@ -157,7 +157,7 @@ pub(super) fn record(ctx: &Context, region: &mut Region<'_>) -> Result<Body, Err
     if let Some(query) = &query {
         query.begin(cmd);
     }
-    let execute = || region.run.record(cmd);
+    let execute = || region.run.record(cmd, None);
     if region.gate.is_some() {
         region.run.conditional(cmd, execute);
     } else {

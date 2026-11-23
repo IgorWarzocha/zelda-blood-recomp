@@ -75,12 +75,15 @@ type Requirements = unsafe extern "system" fn(
     *mut vk::MemoryRequirements2<'_>,
 );
 type Execute = unsafe extern "system" fn(vk::CommandBuffer, vk::Bool32, *const CommandsInfo);
+type Preprocess =
+    unsafe extern "system" fn(vk::CommandBuffer, *const CommandsInfo, vk::CommandBuffer);
 #[derive(Clone, Copy)]
 pub(super) struct Api {
     pub create: Create,
     pub destroy: Destroy,
     pub requirements: Requirements,
     pub execute: Execute,
+    pub preprocess: Preprocess,
 }
 impl Api {
     pub(super) fn load(instance: &ash::Instance, device: &ash::Device) -> Option<Self> {
@@ -96,6 +99,7 @@ impl Api {
             destroy: load!(c"vkDestroyIndirectCommandsLayoutEXT", Destroy),
             requirements: load!(c"vkGetGeneratedCommandsMemoryRequirementsEXT", Requirements),
             execute: load!(c"vkCmdExecuteGeneratedCommandsEXT", Execute),
+            preprocess: load!(c"vkCmdPreprocessGeneratedCommandsEXT", Preprocess),
         })
     }
 }

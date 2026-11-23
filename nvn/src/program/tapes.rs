@@ -25,11 +25,14 @@ use std::{
 };
 
 const IDLE_BYTES: u64 = 256 * 1024 * 1024;
-pub(super) const WORK: usize = 40;
+pub(super) const WORK: usize = 43;
 
 struct Template {
-    // The primary dies before any resource whose physical address it embeds.
+    // Both primaries die before any resource whose physical address they embed.
     command: command::Command,
+    explicit_draws: u64,
+    // True only after this original tape completed with these exact records.
+    preprocessed: bool,
     identity: Arc<identity::Identity>,
     registry: Weak<Cache>,
     facts: facts::Facts,
@@ -76,6 +79,7 @@ pub(super) struct Lease {
 pub(super) struct Product {
     pub lease: Lease,
     pub command: vk::CommandBuffer,
+    pub preprocess: Option<vk::CommandBuffer>,
     pub timestamps: Batches,
     pub recorded: Recorded,
 }
@@ -191,6 +195,9 @@ impl Cache {
                 let counts = Arc::get_mut(run)
                     .ok_or(Error::Invalid("retired tape stream still shared"))?
                     .update(&input.records[draw.records.clone()], 1)?;
+                if run.explicit_preprocess() && counts[1] != 0 {
+                    template.preprocessed = false;
+                }
                 work[4] += counts[0];
                 work[5] += counts[1];
             }
@@ -213,9 +220,25 @@ impl Cache {
             work[15] = work[4];
             work[16] = work[5];
         }
+        let preprocess = template
+            .command
+            .preprocess
+            .filter(|_| !template.preprocessed);
+        work[40] = u64::from(preprocess.is_some());
+        work[41] = if preprocess.is_some() {
+            template.explicit_draws
+        } else {
+            0
+        };
+        work[42] = if preprocess.is_none() {
+            template.explicit_draws
+        } else {
+            0
+        };
         let recorded = template.facts.recorded(&input, reused);
         Ok(Some(Product {
             command: template.command.buffer,
+            preprocess,
             timestamps: template.timestamps.clone(),
             recorded,
             lease: Lease {
@@ -230,6 +253,9 @@ impl Cache {
 impl Lease {
     pub(super) fn mark_physical_retirement(&mut self) {
         self.physically_retired = true;
+        if let Some(template) = self.template.as_mut() {
+            template.preprocessed = true;
+        }
     }
 }
 

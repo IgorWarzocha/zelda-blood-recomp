@@ -1,4 +1,4 @@
-//! A whole physical tape has one primary and an independent native pool owner.
+//! A whole tape owns execution and optional preprocessing primaries in one native pool.
 use crate::{Error, context::Context};
 use ash::vk;
 
@@ -6,10 +6,11 @@ pub(super) struct Command {
     device: native_vk::graphics::RetainedDevice,
     pool: vk::CommandPool,
     pub buffer: vk::CommandBuffer,
+    pub preprocess: Option<vk::CommandBuffer>,
 }
 
 impl Command {
-    pub fn new(ctx: &Context) -> Result<Self, Error> {
+    pub fn new(ctx: &Context, preprocess: bool) -> Result<Self, Error> {
         let pool = unsafe {
             ctx.vk.create_command_pool(
                 &vk::CommandPoolCreateInfo::default().queue_family_index(ctx.family),
@@ -20,15 +21,18 @@ impl Command {
             device: ctx.renderer.clone(),
             pool,
             buffer: vk::CommandBuffer::null(),
+            preprocess: None,
         };
-        out.buffer = unsafe {
+        let buffers = unsafe {
             ctx.vk.allocate_command_buffers(
                 &vk::CommandBufferAllocateInfo::default()
                     .command_pool(pool)
                     .level(vk::CommandBufferLevel::PRIMARY)
-                    .command_buffer_count(1),
+                    .command_buffer_count(1 + u32::from(preprocess)),
             )
-        }?[0];
+        }?;
+        out.buffer = buffers[0];
+        out.preprocess = buffers.get(1).copied();
         Ok(out)
     }
 }

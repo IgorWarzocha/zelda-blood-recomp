@@ -16,6 +16,7 @@ const MAX_IDLE_BYTES: u64 = 64 << 20;
 
 pub(super) struct Layout {
     pub shape: Shape,
+    pub explicit: bool,
     pub handle: u64,
     pub api: abi::Api,
     pub device: native_vk::graphics::RetainedDevice,
@@ -46,6 +47,7 @@ impl Layout {
         device: &native_vk::graphics::RetainedDevice,
         api: abi::Api,
         shape: &Shape,
+        explicit: bool,
         stats: &Arc<Stats>,
     ) -> Result<Arc<Self>, Error> {
         let range = vk::PushConstantRange::default()
@@ -96,7 +98,7 @@ impl Layout {
         let info = abi::LayoutInfo {
             s_type: abi::tag(6),
             p_next: std::ptr::null(),
-            flags: 0,
+            flags: u32::from(explicit), // EXPLICIT_PREPROCESS_BIT_EXT
             stages: shape.stages,
             stride: shape.stride(),
             pipeline_layout: vk::PipelineLayout::null(),
@@ -118,6 +120,7 @@ impl Layout {
         stats.layouts.fetch_add(1, Relaxed);
         Ok(Arc::new(Self {
             shape: shape.clone(),
+            explicit,
             handle,
             api,
             device: device.clone(),
