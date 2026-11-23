@@ -210,6 +210,7 @@ pub(super) fn event(kind: &str) -> bool {
             | "nvn_global_access_plan"
             | "nvn_constant_footprints"
             | "nvn_alias"
+            | "nvn_alias_authority_commit"
             | "nvn_submit_admitted"
             | "nvn_buffer_directory_snapshot"
             | "nvn_submit_first_prefix"

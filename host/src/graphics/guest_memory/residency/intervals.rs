@@ -295,12 +295,6 @@ impl<T: Clone + PartialEq> Intervals<T> {
         self.0.extend(survivors);
     }
 
-    pub fn commit(&mut self, overlay: Self) {
-        for (start, (end, value)) in overlay.0 {
-            self.set(start..end, value);
-        }
-    }
-
     pub fn into_ranges(self) -> impl Iterator<Item = (Range<u64>, T)> {
         self.0
             .into_iter()
