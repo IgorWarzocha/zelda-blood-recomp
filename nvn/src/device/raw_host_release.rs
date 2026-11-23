@@ -25,7 +25,6 @@ impl Device {
         // tail, without overtaking queued uploads, waits or an alias bridge.
         if prefix.is_empty()
             && self.mapped_uploads.is_empty()
-            && self.new_images.is_empty()
             && self.deferred_graphics_wait.is_none()
             && self.postprocess_lineage.is_none()
             && let Some(cut) = &self.host_raw_cut

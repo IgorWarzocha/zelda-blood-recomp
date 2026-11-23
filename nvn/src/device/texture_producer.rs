@@ -218,7 +218,7 @@ impl Lane {
         let value = self
             .submitted
             .checked_add(1)
-            .filter(|v| *v < crate::surface::INLINE_SEED)
+            .filter(|v| *v < crate::surface::VIRGIN_SEED)
             .ok_or(Error::Invalid("texture producer timeline exhausted"))?;
         let image = Image::allocate(ctx, info)?;
         let decode = if plan.encoded != 0 {

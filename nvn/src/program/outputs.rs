@@ -114,7 +114,7 @@ impl<'a, 'b> Pending<'a, 'b> {
                 .and_then(|gate| gate.read_for(op))
                 .is_some_and(|read| self.writes.overlaps(&read.span))
                 .then_some(Cause::Gate),
-            Op::ClearTexture(_) | Op::CopyImage(_) | Op::InitializeImage(_) => None,
+            Op::ClearTexture(_) | Op::CopyImage(_) => None,
             // Standalone sample reductions and opaque helpers keep the cut.
             Op::SampleReduce(_) | Op::Scene(_) => Some(Cause::AliasOrOpaque),
             Op::Timestamp(_) | Op::SampleReport(..) | Op::SampleBoundary(..) => {

@@ -188,8 +188,7 @@ fn unsupported(op: &Op) -> &'static str {
         | Op::ClearTexture(_)
         | Op::Copy { .. }
         | Op::Fill { .. }
-        | Op::Image(_)
-        | Op::InitializeImage(_) => "draw-transfer",
+        | Op::Image(_) => "draw-transfer",
         Op::Clear(_) => unreachable!("render operations were admitted"),
     }
 }
