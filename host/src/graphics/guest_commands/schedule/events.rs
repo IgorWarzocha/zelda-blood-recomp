@@ -172,34 +172,37 @@ pub(super) fn advance(
             Ok(None)
         }
         Action::Wait { word, wrap, value } => {
-            // Commit any preceding native writer before selecting its exact
-            // receipt. This cut submits work; it does not wait for completion.
+            if !native.programs.is_empty()
+                && gpu
+                    .resources
+                    .event_producer_hint(word)
+                    .is_some_and(|current| matches_wait(current, *value, *wrap))
+                && native.prepare(gpu)?
+                && !native.preparation.changes_event(word.physical_address())
+                && let Ok(EventValue::Device(current, producer)) =
+                    gpu.resources.observe_event(gpu.space, word, true)
+                && matches_wait(current, *value, *wrap)
+            {
+                // The pending alias overlay proved this word unchanged. Only
+                // commands after this original position acquire the receipt.
+                device_wait(
+                    queue, native, origin, word, *value, *wrap, current, &producer, true, true,
+                );
+                queue.event_wait.clear();
+                native.preparation.wait_before_suffix(producer);
+                return Ok(None);
+            }
+            // A locally written, unknown or unresolved word still needs the
+            // actual preceding work to release it before observation.
             flush(queue, gpu, native, "wait-event")?;
             let observed = gpu.resources.observe_event(gpu.space, word, true)?;
             let observed = match observed {
                 EventValue::Device(current, producer) => {
                     let ready = matches_wait(current, *value, *wrap);
-                    platform::frame_trace::event(
-                        "nvn_event_device_wait",
-                        format_args!(
-                            "word={} queue_identity={} producer={} current={current} value={value} wrap={wrap} ready={ready}",
-                            word.address(),
-                            queue.identity,
-                            producer.value(),
-                        ),
+                    device_wait(
+                        queue, native, origin, word, *value, *wrap, current, &producer, ready,
+                        false,
                     );
-                    if prefix_trace::issue(queue.identity) {
-                        let edge = origin.edge(word, *value, "wait", Some(producer.value()));
-                        edge.report(
-                            "event-check",
-                            queue.identity,
-                            None,
-                            if ready { "ready" } else { "blocked" },
-                        );
-                        if ready {
-                            native.event_edges.push(edge);
-                        }
-                    }
                     if ready {
                         queue.event_wait.clear();
                         native.wait_after(producer);
@@ -277,6 +280,41 @@ pub(super) fn advance(
                     Ok(Some(Block::Publish(word.address())))
                 }
             }
+        }
+    }
+}
+
+fn device_wait(
+    queue: &Queue,
+    native: &mut Ready,
+    origin: Origin,
+    word: &EventWord,
+    value: u32,
+    wrap: bool,
+    current: u32,
+    producer: &nvn::Submission,
+    ready: bool,
+    interior: bool,
+) {
+    platform::frame_trace::event(
+        "nvn_event_device_wait",
+        format_args!(
+            "word={} queue_identity={} producer={} current={current} value={value} wrap={wrap} ready={ready} interior={interior}",
+            word.address(),
+            queue.identity,
+            producer.value(),
+        ),
+    );
+    if prefix_trace::issue(queue.identity) {
+        let edge = origin.edge(word, value, "wait", Some(producer.value()));
+        edge.report(
+            "event-check",
+            queue.identity,
+            None,
+            if ready { "ready" } else { "blocked" },
+        );
+        if ready {
+            native.event_edges.push(edge);
         }
     }
 }

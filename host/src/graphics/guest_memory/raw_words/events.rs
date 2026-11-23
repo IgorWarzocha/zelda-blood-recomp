@@ -21,6 +21,10 @@ impl EventProof {
     }
 }
 impl Words {
+    pub fn changes_event(&self, address: u64) -> bool {
+        self.0.overlaps(address..address + 4).next().is_some()
+    }
+
     pub fn event_result(
         &self,
         pending: &Self,

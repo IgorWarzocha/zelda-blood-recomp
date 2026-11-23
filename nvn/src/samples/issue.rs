@@ -26,12 +26,16 @@ impl Ledger {
         &self,
         device: &Device,
         programs: impl Iterator<Item = &'a Program>,
+        mut position: impl FnMut(usize, usize),
     ) -> Result<Prepared, Error> {
         let mut plan = Prepared {
             programs: Vec::with_capacity(programs.size_hint().0),
             updates: Default::default(),
         };
+        let mut input = 0;
         for program in programs {
+            position(input, plan.programs.len());
+            input += 1;
             let effects = &program.0.encoding()?.samples;
             for (counter, boundary) in &effects.leading {
                 if matches!(boundary, Boundary::Report) {
@@ -72,6 +76,7 @@ impl Ledger {
                 pending.queries.push(query.clone());
             }
         }
+        position(input, plan.programs.len());
         Ok(plan)
     }
 

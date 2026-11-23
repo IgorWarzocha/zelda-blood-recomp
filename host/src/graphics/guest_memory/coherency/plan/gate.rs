@@ -15,11 +15,23 @@ pub(in crate::graphics) struct IssuePreparation {
     pub(super) aliases: Option<AliasPrefix>,
     pub(super) programs: Vec<nvn::Program>,
     pub(super) prepared: usize,
+    pub(super) event_waits: Vec<(usize, nvn::Submission)>,
 }
 
 impl IssuePreparation {
     pub(in crate::graphics) fn is_empty(&self) -> bool {
         self.programs.is_empty()
+    }
+
+    pub(in crate::graphics) fn changes_event(&self, address: u64) -> bool {
+        self.aliases
+            .as_ref()
+            .is_some_and(|prefix| prefix.changes_event(address))
+    }
+
+    pub(in crate::graphics) fn wait_before_suffix(&mut self, producer: nvn::Submission) {
+        debug_assert!(!self.programs.is_empty());
+        self.event_waits.push((self.programs.len(), producer));
     }
 }
 
