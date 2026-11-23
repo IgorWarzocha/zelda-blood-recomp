@@ -20,31 +20,31 @@ impl Cursor {
 }
 
 pub(super) struct Output<'a> {
-    publisher: Option<&'a mut dyn Publisher>,
+    publisher: &'a mut dyn Publisher,
 }
 
 impl<'a> Output<'a> {
     pub(super) fn new(publisher: &'a mut dyn Publisher) -> Self {
-        Self {
-            publisher: Some(publisher),
+        Self { publisher }
+    }
+
+    pub(super) fn move_prefix(&mut self, native: &mut Native) -> Result<(), BootFault> {
+        if native.programs.is_empty() && native.points.is_empty() {
+            return Ok(());
         }
+        self.whole(Arc::new(Native {
+            programs: std::mem::take(&mut native.programs),
+            points: std::mem::take(&mut native.points),
+            ..Default::default()
+        }))
     }
 
-    pub(super) fn enabled(&self) -> bool {
-        self.publisher.is_some()
-    }
-
-    pub(super) fn ready(&mut self, native: &Native, cursor: &mut Cursor) -> Result<(), BootFault> {
-        // Sealed sources already own their operands and queue positions.
-        // Publish that ready prefix now; the issue accumulator owns physical
-        // batching and can combine all immediately available compatible work.
-        self.drain(native, cursor)
-    }
-
-    pub(super) fn drain(&mut self, native: &Native, cursor: &mut Cursor) -> Result<(), BootFault> {
-        if !self.enabled()
-            || (cursor.programs == native.programs.len() && cursor.points == native.points.len())
-        {
+    pub(super) fn lend_prefix(
+        &mut self,
+        native: &Native,
+        cursor: &mut Cursor,
+    ) -> Result<(), BootFault> {
+        if cursor.programs == native.programs.len() && cursor.points == native.points.len() {
             return Ok(());
         }
         // Requirements protect variant reuse. Issue consumes the programs' own
@@ -63,10 +63,8 @@ impl<'a> Output<'a> {
     }
 
     pub(super) fn whole(&mut self, native: Arc<Native>) -> Result<(), BootFault> {
-        if let Some(publisher) = self.publisher.as_mut()
-            && (!native.programs.is_empty() || !native.points.is_empty())
-        {
-            publisher.publish(native)?;
+        if !native.programs.is_empty() || !native.points.is_empty() {
+            self.publisher.publish(native)?;
         }
         Ok(())
     }

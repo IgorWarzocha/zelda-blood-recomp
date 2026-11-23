@@ -12,10 +12,15 @@ pub(super) struct Requirements {
     holes: BTreeMap<usize, nvn::MapVacancy>,
     mappings: BTreeMap<usize, nvn::MapWitness>,
     contextual: bool,
+    streaming: bool,
     pointers: BTreeMap<usize, std::sync::Arc<crate::graphics::guest_memory::PointerWitness>>,
 }
 
 impl Requirements {
+    pub fn stream(&mut self) {
+        self.streaming = true;
+    }
+
     pub fn contextual(&mut self) {
         self.contextual = true;
     }
@@ -55,6 +60,9 @@ impl Requirements {
         &mut self,
         witness: &Option<std::sync::Arc<crate::graphics::guest_memory::PointerWitness>>,
     ) {
+        if self.streaming {
+            return;
+        }
         if let Some(w) = witness {
             self.pointers
                 .entry(std::sync::Arc::as_ptr(w) as usize)
@@ -62,6 +70,9 @@ impl Requirements {
         }
     }
     pub fn holes(&mut self, holes: &[nvn::MapVacancy]) {
+        if self.streaming {
+            return;
+        }
         for hole in holes {
             self.holes
                 .entry(hole.identity())
@@ -70,8 +81,10 @@ impl Requirements {
     }
 
     pub fn mappings(&mut self, witnesses: impl IntoIterator<Item = nvn::MapWitness>) {
-        for witness in witnesses {
-            self.mappings.entry(witness.identity()).or_insert(witness);
+        if !self.streaming {
+            for witness in witnesses {
+                self.mappings.entry(witness.identity()).or_insert(witness);
+            }
         }
     }
 
@@ -85,11 +98,13 @@ impl Requirements {
 
     pub fn include(&mut self, child: &Self) -> Result<(), BootFault> {
         self.contextual |= child.contextual;
-        self.mappings(child.mappings.values().cloned());
-        self.pointers
-            .extend(child.pointers.iter().map(|(&id, v)| (id, v.clone())));
-        self.holes
-            .extend(child.holes.iter().map(|(&id, v)| (id, v.clone())));
+        if !self.streaming {
+            self.mappings(child.mappings.values().cloned());
+            self.pointers
+                .extend(child.pointers.iter().map(|(&id, v)| (id, v.clone())));
+            self.holes
+                .extend(child.holes.iter().map(|(&id, v)| (id, v.clone())));
+        }
         if let Some(modes) = child.modes {
             self.modes(modes)?;
         }

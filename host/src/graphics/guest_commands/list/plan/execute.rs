@@ -8,6 +8,7 @@ impl ExecutionPlan {
         incoming: &Context,
         runtime: &mut Realization<'_>,
         output: &mut Output<'_>,
+        retain: bool,
     ) -> Result<(Arc<Native>, Context), BootFault> {
         platform::frame_trace::event(
             "nvn_execution_plan",
@@ -21,7 +22,7 @@ impl ExecutionPlan {
                 self.sample_operations,
             ),
         );
-        let mut window = Window::default();
+        let mut window = Window::new(retain);
         let result = async {
             for (at, step) in self.steps.iter().enumerate() {
                 if at != 0 && at % 128 == 0 {
@@ -107,10 +108,7 @@ impl ExecutionPlan {
                         window.publish(output)?;
                         let context = local.materialize(incoming, runtime.values)?;
                         let (child, _) = Box::pin(list.realize_to(&context, runtime, output)).await?;
-                        window.native.append(&child)?;
-                        if output.enabled() {
-                            window.cursor.advance(&window.native);
-                        }
+                        window.include_child(&child)?;
                     }
                     Step::Launch { source, index, local } => {
                         window.advance(runtime, output, true).await?;

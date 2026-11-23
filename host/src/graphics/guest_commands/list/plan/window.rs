@@ -14,7 +14,7 @@ const SEAL_OPS: usize = 128;
 pub(super) struct Window {
     pub native: Native,
     pub pending: Option<nvn::Recording>,
-    pub cursor: Cursor,
+    retention: Option<Cursor>,
     entries: VecDeque<Entry>,
     launches: usize,
     admitted: usize,
@@ -69,6 +69,33 @@ impl Entry {
 }
 
 impl Window {
+    pub(super) fn new(retain: bool) -> Self {
+        let mut window = Self {
+            retention: retain.then(Cursor::default),
+            ..Default::default()
+        };
+        if !retain {
+            // These proofs are used only to requalify cached list variants;
+            // Programs retain the actual per-operation resource owners.
+            window.native.requirements.stream();
+        }
+        window
+    }
+
+    pub(super) fn include_child(&mut self, child: &Native) -> Result<(), BootFault> {
+        if let Some(cursor) = self.retention.as_mut() {
+            self.native.append(child)?;
+            cursor.advance(&self.native);
+        } else {
+            // A streamed child already transferred its native operations to
+            // the reservation. Keep its structural result, not another list.
+            self.native.engine = child.engine.or(self.native.engine);
+            self.native.unstable |= child.unstable;
+            self.native.requirements.include(&child.requirements)?;
+        }
+        Ok(())
+    }
+
     fn push(&mut self, entry: Entry) {
         self.launches += usize::from(entry.launch());
         self.admitted += usize::from(entry.launch());
@@ -140,7 +167,11 @@ impl Window {
     }
 
     pub(super) fn publish(&mut self, output: &mut Output<'_>) -> Result<(), BootFault> {
-        output.ready(&self.native, &mut self.cursor)
+        if let Some(cursor) = &mut self.retention {
+            output.lend_prefix(&self.native, cursor)
+        } else {
+            output.move_prefix(&mut self.native)
+        }
     }
 
     pub(super) async fn advance(

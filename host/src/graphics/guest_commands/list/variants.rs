@@ -22,7 +22,7 @@ impl List {
             return self
                 .plan
                 .get_or_init(|| plan::ExecutionPlan::compile(self))
-                .execute(incoming, runtime, output)
+                .execute(incoming, runtime, output, false)
                 .await;
         }
         let cached = runtime.run(|owner| {
@@ -53,7 +53,7 @@ impl List {
         let (native, outgoing) = self
             .plan
             .get_or_init(|| plan::ExecutionPlan::compile(self))
-            .execute(incoming, runtime, output)
+            .execute(incoming, runtime, output, true)
             .await?;
         runtime.run(|owner| self.retain_variant(incoming, owner, &native, &outgoing))?;
         Ok((native, outgoing))
