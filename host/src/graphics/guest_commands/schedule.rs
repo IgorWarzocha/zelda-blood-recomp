@@ -15,6 +15,7 @@ mod issue;
 use issue::{Ready, flush, ready_prefix};
 mod pump;
 pub(super) use pump::pump_one;
+mod present;
 mod retirement;
 pub(in crate::graphics) use retirement::PoolIssue;
 mod work;
@@ -381,27 +382,7 @@ impl Gpu<'_> {
                 Work::Batch(batch) => batch.drive(queue, self, &mut native)?,
                 Work::Present { job, end } => {
                     flush(queue, self, &mut native, "queued-present")?;
-                    let predecessor = queue.tail.as_ref().map(nvn::Submission::value);
-                    let copy = job.take().expect("original queued present").issue(
-                        self.device,
-                        self.renderer,
-                        self.scene,
-                        self.resources,
-                        self.window,
-                    )?;
-                    platform::frame_trace::event(
-                        "nvn_queued_present",
-                        format_args!(
-                            "edge=accepted queue_identity={} issue={} predecessor={predecessor:?} copy={}",
-                            queue.identity,
-                            end.trace_key(),
-                            copy.value()
-                        ),
-                    );
-                    self.accepted_submission = true;
-                    self.publish(end, Some(copy.clone()))?;
-                    queue.tail = Some(copy);
-                    Advance::Complete
+                    self.issue_present(queue, job, end)?
                 }
                 Work::Wait { source, end } => {
                     flush(queue, self, &mut native, "queue-wait")?;

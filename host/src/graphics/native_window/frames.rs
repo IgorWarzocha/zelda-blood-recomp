@@ -24,9 +24,6 @@ impl Display {
         credit: Option<super::queued::Credit>,
     ) -> Result<nvn::Submission, BootFault> {
         let window = GameWindow::attached();
-        if window.close_requested() {
-            return Err(fault("game window closed"));
-        }
         let overlay = crate::presentation::before().map_err(fault)?;
         let frames = self.frames.clone();
         let lineage = device.postprocess_lineage().cloned();

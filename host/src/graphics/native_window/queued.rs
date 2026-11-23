@@ -57,7 +57,13 @@ impl PresentJob {
         scene: &mut Option<native_scene::State>,
         resources: &mut Resources,
         state: &mut State,
-    ) -> Result<nvn::Submission, BootFault> {
+    ) -> Result<Option<nvn::Submission>, BootFault> {
+        // SDL close is a process-stop request, not a device failure. It may
+        // arrive while the admission is still queued. Once issue starts, keep
+        // the normal copy, WSI disposition and error path to retirement.
+        if GameWindow::attached().close_requested() {
+            return Ok(None);
+        }
         let source = self.binding.present_source()?;
         let pixels = if let Some(scene) = scene.as_mut() {
             scene.before_present()?;
@@ -85,7 +91,7 @@ impl PresentJob {
         if let Some(scene) = scene {
             scene.after_present(device);
         }
-        Ok(copy)
+        Ok(Some(copy))
     }
 
     pub(super) fn issue_inline(
@@ -93,16 +99,20 @@ impl PresentJob {
         guest: &mut GuestDevice,
         queue: u64,
         index: u64,
+        pc: u64,
     ) -> Result<(), BootFault> {
         let window = self.window;
         guest.commands.queue_tail(queue)?;
-        let copy = self.issue(
+        let Some(copy) = self.issue(
             &mut guest.device,
             &mut guest.renderer,
             &mut guest.scene,
             &mut guest.resources,
             &mut guest.window,
-        )?;
+        )?
+        else {
+            return Err(window_closed(pc));
+        };
         guest.commands.record_present_copy(queue, copy.clone())?;
         guest
             .window
@@ -111,11 +121,21 @@ impl PresentJob {
     }
 }
 
+pub(super) fn window_closed(pc: u64) -> BootFault {
+    BootFault::Stopped {
+        pc,
+        stop: kernel::Stop::Process(0),
+    }
+}
+
 pub(super) fn enqueue(
     guest: &mut GuestDevice,
     call: &mut Call<'_>,
     progress: &Progress,
 ) -> Result<(), BootFault> {
+    if GameWindow::attached().close_requested() {
+        return Err(window_closed(call.cpu.pc));
+    }
     let [queue, window, index] = call.cpu.x[..3].try_into().unwrap();
     let pending = guest.window.present_pending.clone();
     if pending.load(Ordering::Acquire) {
@@ -149,7 +169,7 @@ pub(super) fn enqueue(
         wake: progress.guest.clone(),
     });
     if !fixed {
-        return job.issue_inline(guest, queue, index);
+        return job.issue_inline(guest, queue, index, call.cpu.pc);
     }
     let end = QueueIssue::pending();
     guest.commands.enqueue_present(queue, job, end.clone())?;
