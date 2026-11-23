@@ -1,0 +1,2052 @@
+{
+  "run": "/home/igorw/Documents/zelda-rust/build/diagnostics/20261123T042013.850936Z-performance",
+  "summary": {
+    "window": {
+      "start_ns": 110489734928579,
+      "end_ns": 110501206126077,
+      "intervals": 22,
+      "seconds": 11.471197498,
+      "scope": "initial_consecutive_displayed_intervals"
+    },
+    "available": true,
+    "available_intervals": 38,
+    "requested_intervals": 22,
+    "valid_batches": 1304,
+    "batches_without_region_fields": 0,
+    "invalid_batches": 0,
+    "missing_fields": [],
+    "totals": {
+      "generated_argument_bytes": 6726428,
+      "generated_candidates": 53979,
+      "generated_dependency_cuts": 324,
+      "generated_draws": 44815,
+      "generated_duplicate_binding": 0,
+      "generated_dynamic_stride": 0,
+      "generated_fixed_state_cuts": 3766,
+      "generated_index_bounds": 0,
+      "generated_native_identity": 0,
+      "generated_native_mismatch": 30,
+      "generated_native_mixed": 0,
+      "generated_native_no_region": 6568,
+      "generated_native_observed": 0,
+      "generated_native_predicate_copies": 0,
+      "generated_native_recorded": 783,
+      "generated_native_reused": 5803,
+      "generated_native_sample_regions": 40589,
+      "generated_native_sampled": 0,
+      "generated_new_draws": 44815,
+      "generated_new_regions": 40589,
+      "generated_push_bounds": 0,
+      "generated_query_owner_cuts": 0,
+      "generated_record_leases": 40589,
+      "generated_regions": 40589,
+      "generated_resident_heap": 0,
+      "generated_singletons": 8004,
+      "generated_unsupported": 836,
+      "generated_unsupported_args": 836,
+      "generated_vertex_bounds": 0
+    },
+    "per_display_interval": {
+      "generated_argument_bytes": 305746.7272727273,
+      "generated_candidates": 2453.590909090909,
+      "generated_dependency_cuts": 14.727272727272727,
+      "generated_draws": 2037.0454545454545,
+      "generated_duplicate_binding": 0.0,
+      "generated_dynamic_stride": 0.0,
+      "generated_fixed_state_cuts": 171.1818181818182,
+      "generated_index_bounds": 0.0,
+      "generated_native_identity": 0.0,
+      "generated_native_mismatch": 1.3636363636363635,
+      "generated_native_mixed": 0.0,
+      "generated_native_no_region": 298.54545454545456,
+      "generated_native_observed": 0.0,
+      "generated_native_predicate_copies": 0.0,
+      "generated_native_recorded": 35.59090909090909,
+      "generated_native_reused": 263.77272727272725,
+      "generated_native_sample_regions": 1844.9545454545455,
+      "generated_native_sampled": 0.0,
+      "generated_new_draws": 2037.0454545454545,
+      "generated_new_regions": 1844.9545454545455,
+      "generated_push_bounds": 0.0,
+      "generated_query_owner_cuts": 0.0,
+      "generated_record_leases": 1844.9545454545455,
+      "generated_regions": 1844.9545454545455,
+      "generated_resident_heap": 0.0,
+      "generated_singletons": 363.8181818181818,
+      "generated_unsupported": 38.0,
+      "generated_unsupported_args": 38.0,
+      "generated_vertex_bounds": 0.0
+    },
+    "tapes": {
+      "available": true,
+      "qualified": true,
+      "valid_batches": 1304,
+      "batches_without_tape_fields": 0,
+      "invalid_batches": 0,
+      "missing_fields": [],
+      "totals": {
+        "tape_recorded": 370,
+        "tape_reused": 5033,
+        "tape_draws": 39406,
+        "tape_ops": 131467,
+        "tape_input_bytes": 12240664,
+        "tape_written_bytes": 7260720,
+        "tape_capability": 0,
+        "tape_operation": 641,
+        "tape_arguments": 551,
+        "tape_storage": 66,
+        "tape_diagnostic": 0,
+        "tape_window": 0,
+        "tape_no_draw": 83,
+        "tape_no_clock": 0,
+        "tape_generated_decline": 0,
+        "tape_record_input_bytes": 2121720,
+        "tape_record_written_bytes": 2106532,
+        "tape_replay_input_bytes": 10118944,
+        "tape_replay_written_bytes": 5154188,
+        "tape_cache_empty": 174,
+        "tape_cache_shape": 0,
+        "tape_cache_graphics": 172,
+        "tape_cache_counter": 0,
+        "tape_cache_scope": 0,
+        "tape_cache_copy": 21,
+        "tape_cache_busy": 3,
+        "tape_cache_evicted": 690,
+        "tape_cache_returned": 5404,
+        "tape_cache_unretained": 0,
+        "tape_cache_expired": 0,
+        "tape_cache_physical_returns": 5404,
+        "tape_expired_pipeline": 0,
+        "tape_expired_heap": 0,
+        "tape_expired_view": 0,
+        "tape_expired_rate": 0,
+        "tape_expired_copy": 0
+      },
+      "per_display_interval": {
+        "tape_recorded": 16.818181818181817,
+        "tape_reused": 228.77272727272728,
+        "tape_draws": 1791.1818181818182,
+        "tape_ops": 5975.772727272727,
+        "tape_input_bytes": 556393.8181818182,
+        "tape_written_bytes": 330032.7272727273,
+        "tape_capability": 0.0,
+        "tape_operation": 29.136363636363637,
+        "tape_arguments": 25.045454545454547,
+        "tape_storage": 3.0,
+        "tape_diagnostic": 0.0,
+        "tape_window": 0.0,
+        "tape_no_draw": 3.772727272727273,
+        "tape_no_clock": 0.0,
+        "tape_generated_decline": 0.0,
+        "tape_record_input_bytes": 96441.81818181818,
+        "tape_record_written_bytes": 95751.45454545454,
+        "tape_replay_input_bytes": 459952.0,
+        "tape_replay_written_bytes": 234281.27272727274,
+        "tape_cache_empty": 7.909090909090909,
+        "tape_cache_shape": 0.0,
+        "tape_cache_graphics": 7.818181818181818,
+        "tape_cache_counter": 0.0,
+        "tape_cache_scope": 0.0,
+        "tape_cache_copy": 0.9545454545454546,
+        "tape_cache_busy": 0.13636363636363635,
+        "tape_cache_evicted": 31.363636363636363,
+        "tape_cache_returned": 245.63636363636363,
+        "tape_cache_unretained": 0.0,
+        "tape_cache_expired": 0.0,
+        "tape_cache_physical_returns": 245.63636363636363,
+        "tape_expired_pipeline": 0.0,
+        "tape_expired_heap": 0.0,
+        "tape_expired_view": 0.0,
+        "tape_expired_rate": 0.0,
+        "tape_expired_copy": 0.0
+      },
+      "replay_share": 0.9315195261891541,
+      "host_written_share": 0.5931639002590056,
+      "unchanged_input_bytes": 4979944,
+      "unchanged_input_bytes_scope": "exact",
+      "byte_attribution": {
+        "exact_path_counters": true,
+        "by_path": {
+          "record": {
+            "input_bytes": 2121720,
+            "written_bytes": 2106532
+          },
+          "replay": {
+            "input_bytes": 10118944,
+            "written_bytes": 5154188
+          }
+        },
+        "complete_split_available": true,
+        "batches": {
+          "first_record_only": {
+            "batches": 30,
+            "recorded": 35,
+            "reused": 0,
+            "input_bytes": 240824,
+            "written_bytes": 239804
+          },
+          "replay_only": {
+            "batches": 256,
+            "recorded": 0,
+            "reused": 3093,
+            "input_bytes": 6114552,
+            "written_bytes": 3125144
+          },
+          "mixed": {
+            "batches": 100,
+            "recorded": 335,
+            "reused": 1940,
+            "input_bytes": 5885288,
+            "written_bytes": 3895772
+          }
+        },
+        "accounting": "exact_changed_writes",
+        "scope": "Input bytes are the full record/count/table payload on first linked use. Current counters separate exact initial writes from changed replay writes. Older first-record charges are upper bounds when a generic stream already contains unchanged bytes; replay-only batch writes remain exact. Older mixed batches do not expose the per-path split. These are host publications, not GPU memory traffic."
+      },
+      "retention": {
+        "available": true,
+        "counters": {
+          "tape_cache_empty": 174,
+          "tape_cache_shape": 0,
+          "tape_cache_graphics": 172,
+          "tape_cache_counter": 0,
+          "tape_cache_scope": 0,
+          "tape_cache_copy": 21,
+          "tape_cache_busy": 3,
+          "tape_cache_evicted": 690,
+          "tape_cache_returned": 5404,
+          "tape_cache_unretained": 0,
+          "tape_cache_expired": 0,
+          "tape_cache_physical_returns": 5404,
+          "tape_expired_pipeline": 0,
+          "tape_expired_heap": 0,
+          "tape_expired_view": 0,
+          "tape_expired_rate": 0,
+          "tape_expired_copy": 0
+        },
+        "gauge_peaks": {
+          "tape_cache_idle_bytes": 268433996,
+          "tape_cache_largest_bytes": 293040,
+          "tape_cache_live_templates": 6293,
+          "tape_cache_fixed_bytes": 1066296
+        },
+        "scope": "Misses classify the nearest live template in a source/pipeline/operation bucket. Copy-address variants share a bucket but still require exact native operands. Empty can mean a changed group/pipeline or no retained candidate. Busy means an identical template is still owned by an invocation, not proof the GPU is busy. Return/eviction/oversize deltas arrive at the next eligible admission and can lag retirement. Expired counts permanently dead fixed operands. Expiration classes can overlap within one template. Fixed-byte gauge charges shared physical view/pass owners once across idle templates, including native-object estimates and exact private rate-image allocations. Physical returns release an exclusive completed tape before heavy source reclamation. Gauge values are peaks, never per-display sums."
+      },
+      "boundary": "Tape counters are charged on first linked use of each physical Program encoding. A tape can contain many DGC executions, pipeline changes and original observations inside one primary. Reusing the exact same immutable Encoding does not claim another host input write. Declines count attempted programmes, not draws."
+    },
+    "command_chains": {
+      "available": true,
+      "qualified": true,
+      "accepted_submits": 8355,
+      "invalid_submits": 0,
+      "missing_fields": [],
+      "totals": {
+        "original_programs": 19898,
+        "issued_programs": 20688,
+        "program_commands": 23054,
+        "generated_commands": 6586,
+        "probe_commands": 0
+      },
+      "per_display_interval": {
+        "original_programs": 904.4545454545455,
+        "issued_programs": 940.3636363636364,
+        "program_commands": 1047.909090909091,
+        "generated_commands": 299.3636363636364,
+        "probe_commands": 0.0
+      },
+      "primary_commands": 23054,
+      "generated_primary_commands": 6586,
+      "extra_primary_commands": 2366,
+      "primary_commands_per_issued_program": 1.1143658159319412,
+      "boundary": "Every accepted Device submit in the same original display interval. Original programmes are submit inputs; issued programmes include image initialisation, selected window cuts and semantic query-ledger reductions. Primary commands flatten those issued programmes before endpoint probe markers. Generated primary commands contain DGC and can contain multiple generated executions. Probe commands are reported separately. Enqueue fault and epoch auxiliaries are outside these counters. This submit domain also includes helpers outside ordered-batch events, so it is not a one-for-one generated-execution denominator."
+    },
+    "display_issues": [],
+    "display_limits": [],
+    "boundary": "Events are clipped to original completed guest-display endpoints. Generated regions are DGC execution occurrences, which can share a whole-tape primary. Accepted draws include reuse, not GPU completions or predicate outcomes. New-region/new-draw counts describe first linked use of a Program encoding and can include retained commands. Native-recorded/native-reused counts describe island or whole-tape primary templates on that first linked use, not repeated issue of the same Program. Argument records, host writes, primary command buffers and physical completion remain separate. Missing fields or older instrumentation are unavailable, not zero."
+  },
+  "cpu": {
+    "all_direct_ips": 7052,
+    "all_stack_headers": 7052,
+    "malformed_ips": 0,
+    "first_ns": 110489590859058,
+    "last_ns": 110509584984105,
+    "selected_samples": 3867,
+    "stack_depth": {
+      "2": 432,
+      "3": 215,
+      "4": 51,
+      "1": 710,
+      "5": 13,
+      "10": 2,
+      "0": 2428,
+      "8": 4,
+      "7": 4,
+      "11": 1,
+      "6": 5,
+      "9": 2
+    },
+    "leaf_symbols": [
+      [
+        "[unknown]",
+        807
+      ],
+      [
+        "<std::sys::sync::mutex::futex::Mutex>::lock_contended",
+        126
+      ],
+      [
+        "syscall",
+        121
+      ],
+      [
+        "nvn::descriptor::material::footprint::material::<<host::graphics::guest_shaders::resident::material::Material>::measure::{closure#0}>",
+        95
+      ],
+      [
+        "__vdso_clock_gettime",
+        72
+      ],
+      [
+        "audio::voice::sample_at",
+        64
+      ],
+      [
+        "malloc",
+        56
+      ],
+      [
+        "fesetenv",
+        46
+      ],
+      [
+        "cfree",
+        45
+      ],
+      [
+        "<host::graphics::guest_shaders::resident::publication::Publication>::packet",
+        41
+      ],
+      [
+        "<hashbrown::map::HashMap<usize, (), std::hash::random::RandomState>>::insert",
+        40
+      ],
+      [
+        "<core::hash::sip::Hasher<core::hash::sip::Sip13Rounds> as core::hash::Hasher>::write",
+        35
+      ],
+      [
+        "<host::graphics::guest_shaders::resident::material::Material>::measure",
+        35
+      ],
+      [
+        "process_vm_readv",
+        34
+      ],
+      [
+        "audio::voice::render",
+        30
+      ],
+      [
+        "__lll_lock_wake_private",
+        30
+      ],
+      [
+        "realloc",
+        28
+      ],
+      [
+        "process_vm_writev",
+        27
+      ],
+      [
+        "<std::hash::random::RandomState as core::hash::BuildHasher>::hash_one::<&ash::vk::bitflags::PipelineStageFlags2>",
+        26
+      ],
+      [
+        "core::ptr::drop_glue::<nvn::physical::PhysicalSlice>",
+        22
+      ],
+      [
+        "<std::hash::random::RandomState as core::hash::BuildHasher>::hash_one::<&ash::vk::definitions::Image>",
+        21
+      ],
+      [
+        "<host::graphics::guest_memory::residency::Entries>::material",
+        21
+      ],
+      [
+        "<alloc::collections::btree::node::NodeRef<alloc::collections::btree::node::marker::Immut, u64, memory::host::guard::pages::Run, alloc::collections::btree::node::marker::LeafOrInternal>>::find_leaf_edges_spanning_range::<u64, core::ops::range::Range<u64>>",
+        21
+      ],
+      [
+        "<alloc::collections::btree::node::NodeRef<alloc::collections::btree::node::marker::Immut, u64, alloc::sync::Arc<nvn::map::Mapping>, alloc::collections::btree::node::marker::LeafOrInternal>>::find_leaf_edges_spanning_range::<u64, core::ops::range::RangeToInclusive<u64>>",
+        20
+      ],
+      [
+        "ioctl",
+        20
+      ],
+      [
+        "__lll_lock_wait_private",
+        20
+      ],
+      [
+        "<alloc::collections::btree::node::NodeRef<alloc::collections::btree::node::marker::Immut, u64, alloc::vec::Vec<host::graphics::guest_memory::residency::ImagePage>, alloc::collections::btree::node::marker::LeafOrInternal>>::find_leaf_edges_spanning_range::<u64, core::ops::range::Range<u64>>",
+        19
+      ],
+      [
+        "<alloc::collections::btree::node::NodeRef<alloc::collections::btree::node::marker::ValMut, u64, (u64, host::graphics::guest_memory::residency::aliases::OwnerPlane), alloc::collections::btree::node::marker::LeafOrInternal>>::find_leaf_edges_spanning_range::<u64, core::ops::range::RangeTo<u64>>",
+        18
+      ],
+      [
+        "<vk::gpu::game::graphics::retained_heap::binding_array::GraphicsHeapBindingArray>::visit_metadata",
+        18
+      ],
+      [
+        "<host::graphics::guest_memory::coherency::Coherence>::capture_gap",
+        18
+      ],
+      [
+        "<alloc::collections::btree::node::NodeRef<alloc::collections::btree::node::marker::Immut, (u64, usize), alloc::collections::btree::set_val::SetValZST, alloc::collections::btree::node::marker::LeafOrInternal>>::find_leaf_edges_spanning_range::<(u64, usize), core::ops::range::Range<(u64, usize)>>",
+        17
+      ],
+      [
+        "<alloc::collections::btree::node::NodeRef<alloc::collections::btree::node::marker::Immut, usize, u8, alloc::collections::btree::node::marker::LeafOrInternal>>::find_leaf_edges_spanning_range::<usize, (core::ops::range::Bound<usize>, core::ops::range::Bound<usize>)>",
+        16
+      ],
+      [
+        "<nvn::publication::storage::Slot>::update",
+        16
+      ],
+      [
+        "fegetenv",
+        15
+      ],
+      [
+        "<nvn::program::source::Source>::seal",
+        15
+      ],
+      [
+        "<std::hash::random::RandomState as core::hash::BuildHasher>::hash_one::<&kernel::object_id::EventId>",
+        14
+      ],
+      [
+        "<host::graphics::guest_shaders::stages::materials::Selections>::retention_totals",
+        14
+      ],
+      [
+        "host::graphics::native_backend::invoke",
+        14
+      ],
+      [
+        "<std::sync::mpmc::array::Channel<alloc::string::String>>::try_send",
+        14
+      ],
+      [
+        "<host::native::Callbacks as compiled_guest::callback::Host>::callback",
+        13
+      ]
+    ],
+    "modules": [
+      [
+        "/home/igorw/Documents/zelda-rust/target/release/host",
+        2365
+      ],
+      [
+        "/usr/lib/libc.so.6",
+        1055
+      ],
+      [
+        "/home/igorw/Documents/zelda-rust/build/compiled-guest/oot-update.so",
+        163
+      ],
+      [
+        "/usr/lib/libvulkan_radeon.so",
+        143
+      ],
+      [
+        "[vdso]",
+        72
+      ],
+      [
+        "/usr/lib/libm.so.6",
+        61
+      ],
+      [
+        "/usr/lib/ld-linux-x86-64.so.2",
+        4
+      ],
+      [
+        "/usr/lib/libdrm_amdgpu.so.1.134.0",
+        3
+      ],
+      [
+        "/usr/lib/spa-0.2/audioconvert/libspa-audioconvert.so",
+        1
+      ]
+    ],
+    "threads": [
+      [
+        1942414,
+        1016
+      ],
+      [
+        1942415,
+        858
+      ],
+      [
+        1942093,
+        176
+      ],
+      [
+        1942542,
+        164
+      ],
+      [
+        1942615,
+        163
+      ],
+      [
+        1942619,
+        158
+      ],
+      [
+        1942618,
+        145
+      ],
+      [
+        1942617,
+        141
+      ],
+      [
+        1942411,
+        140
+      ],
+      [
+        1942616,
+        129
+      ],
+      [
+        1945469,
+        56
+      ],
+      [
+        1942422,
+        56
+      ],
+      [
+        1942428,
+        45
+      ],
+      [
+        1942418,
+        45
+      ],
+      [
+        1942419,
+        45
+      ],
+      [
+        1942543,
+        44
+      ],
+      [
+        1942424,
+        43
+      ],
+      [
+        1942417,
+        43
+      ],
+      [
+        1942425,
+        42
+      ],
+      [
+        1942426,
+        42
+      ],
+      [
+        1942420,
+        41
+      ],
+      [
+        1942421,
+        41
+      ],
+      [
+        1942423,
+        40
+      ],
+      [
+        1942416,
+        40
+      ],
+      [
+        1942412,
+        37
+      ],
+      [
+        1942547,
+        23
+      ],
+      [
+        1942127,
+        13
+      ],
+      [
+        1942629,
+        13
+      ],
+      [
+        1942630,
+        9
+      ],
+      [
+        1942633,
+        9
+      ],
+      [
+        1942128,
+        9
+      ],
+      [
+        1942631,
+        9
+      ],
+      [
+        1942632,
+        8
+      ],
+      [
+        1942634,
+        8
+      ],
+      [
+        1942119,
+        8
+      ],
+      [
+        1942516,
+        4
+      ],
+      [
+        1942612,
+        2
+      ],
+      [
+        1942541,
+        2
+      ]
+    ],
+    "by_thread": {
+      "1942415": [
+        [
+          "[unknown]",
+          137
+        ],
+        [
+          "nvn::descriptor::material::footprint::material::<<host::graphics::guest_shaders::resident::material::Material>::measure::{closure#0}>",
+          95
+        ],
+        [
+          "<hashbrown::map::HashMap<usize, (), std::hash::random::RandomState>>::insert",
+          40
+        ],
+        [
+          "<host::graphics::guest_shaders::resident::material::Material>::measure",
+          35
+        ],
+        [
+          "<vk::gpu::game::graphics::retained_heap::binding_array::GraphicsHeapBindingArray>::visit_metadata",
+          18
+        ],
+        [
+          "<core::hash::sip::Hasher<core::hash::sip::Sip13Rounds> as core::hash::Hasher>::write",
+          17
+        ],
+        [
+          "<std::hash::random::RandomState as core::hash::BuildHasher>::hash_one::<&ash::vk::bitflags::PipelineStageFlags2>",
+          16
+        ],
+        [
+          "syscall",
+          16
+        ],
+        [
+          "<host::graphics::guest_shaders::stages::materials::Selections>::retention_totals",
+          14
+        ],
+        [
+          "<nvn::commands::Recorder>::admit_physical",
+          13
+        ],
+        [
+          "<std::hash::random::RandomState as core::hash::BuildHasher>::hash_one::<&ash::vk::definitions::Image>",
+          12
+        ],
+        [
+          "malloc",
+          11
+        ],
+        [
+          "<hashbrown::raw::RawTable<(usize, ())>>::reserve_rehash::<hashbrown::map::make_hasher<usize, (), std::hash::random::RandomState>::{closure#0}>",
+          9
+        ],
+        [
+          "<host::graphics::guest_memory::descriptor::cache::Cached<host::graphics::guest_shaders::stages::materials::Selected>>::inspect_retained::<(), <host::graphics::guest_shaders::stages::materials::Selections>::measure::{closure#0}>",
+          9
+        ],
+        [
+          "<alloc::collections::btree::node::NodeRef<alloc::collections::btree::node::marker::Immut, u64, alloc::sync::Arc<nvn::map::Mapping>, alloc::collections::btree::node::marker::LeafOrInternal>>::find_leaf_edges_spanning_range::<u64, core::ops::range::RangeToInclusive<u64>>",
+          8
+        ],
+        [
+          "__lll_lock_wake_private",
+          8
+        ],
+        [
+          "realloc",
+          7
+        ],
+        [
+          "<core::iter::adapters::cloned::Cloned<core::slice::iter::Iter<nvn::physical::PhysicalUse>> as core::iter::traits::iterator::Iterator>::fold::<(), core::iter::traits::iterator::Iterator::for_each::call<nvn::physical::PhysicalUse, <alloc::vec::Vec<nvn::physical::PhysicalUse>>::extend_trusted<core::iter::adapters::cloned::Cloned<core::slice::iter::Iter<nvn::physical::PhysicalUse>>>::{closure#0}>::{closure#0}>",
+          7
+        ],
+        [
+          "<alloc::collections::btree::node::NodeRef<alloc::collections::btree::node::marker::Immut, u64, u64, alloc::collections::btree::node::marker::LeafOrInternal>>::find_leaf_edges_spanning_range::<u64, core::ops::range::RangeInclusive<u64>>",
+          7
+        ],
+        [
+          "<host::graphics::guest_commands::bindings::projection::BindingProjection as host::graphics::guest_shaders::banks::read::BindingRead>::uniform",
+          7
+        ],
+        [
+          "cfree",
+          6
+        ],
+        [
+          "<host::graphics::guest_shaders::banks::program::Program>::capture",
+          6
+        ],
+        [
+          "host::graphics::guest_shaders::roots::plan::coalesce",
+          6
+        ],
+        [
+          "<host::graphics::guest_commands::list::plan::ExecutionPlan>::execute",
+          6
+        ],
+        [
+          "<host::graphics::guest_commands::list::plan::window::draw::Captured>::record",
+          6
+        ],
+        [
+          "<host::graphics::guest_shaders::stages::template::selection::StageSite>::lend",
+          6
+        ],
+        [
+          "<host::graphics::guest_commands::list::plan::owners::LocalOwners>::append",
+          5
+        ],
+        [
+          "<host::graphics::guest_shaders::State>::capture_template",
+          5
+        ],
+        [
+          "<std::sync::mpmc::waker::SyncWaker>::notify",
+          5
+        ],
+        [
+          "core::fmt::write",
+          5
+        ]
+      ],
+      "1942414": [
+        [
+          "[unknown]",
+          276
+        ],
+        [
+          "syscall",
+          23
+        ],
+        [
+          "<host::graphics::guest_memory::residency::Entries>::material",
+          21
+        ],
+        [
+          "<alloc::collections::btree::node::NodeRef<alloc::collections::btree::node::marker::Immut, u64, alloc::vec::Vec<host::graphics::guest_memory::residency::ImagePage>, alloc::collections::btree::node::marker::LeafOrInternal>>::find_leaf_edges_spanning_range::<u64, core::ops::range::Range<u64>>",
+          19
+        ],
+        [
+          "<alloc::collections::btree::node::NodeRef<alloc::collections::btree::node::marker::ValMut, u64, (u64, host::graphics::guest_memory::residency::aliases::OwnerPlane), alloc::collections::btree::node::marker::LeafOrInternal>>::find_leaf_edges_spanning_range::<u64, core::ops::range::RangeTo<u64>>",
+          18
+        ],
+        [
+          "<host::graphics::guest_memory::coherency::Coherence>::capture_gap",
+          18
+        ],
+        [
+          "<alloc::collections::btree::node::NodeRef<alloc::collections::btree::node::marker::Immut, (u64, usize), alloc::collections::btree::set_val::SetValZST, alloc::collections::btree::node::marker::LeafOrInternal>>::find_leaf_edges_spanning_range::<(u64, usize), core::ops::range::Range<(u64, usize)>>",
+          17
+        ],
+        [
+          "ioctl",
+          17
+        ],
+        [
+          "<host::graphics::guest_memory::predicate::PredicatePrefix>::classify",
+          13
+        ],
+        [
+          "<alloc::collections::btree::node::NodeRef<alloc::collections::btree::node::marker::Immut, u64, alloc::sync::Arc<host::graphics::guest_memory::pool::Pool>, alloc::collections::btree::node::marker::LeafOrInternal>>::find_leaf_edges_spanning_range::<u64, core::ops::range::RangeToInclusive<u64>>",
+          12
+        ],
+        [
+          "<host::graphics::guest_memory::coherency::plan::Plans>::select",
+          12
+        ],
+        [
+          "malloc",
+          11
+        ],
+        [
+          "<alloc::collections::btree::node::NodeRef<alloc::collections::btree::node::marker::Immut, u64, alloc::sync::Arc<nvn::map::Mapping>, alloc::collections::btree::node::marker::LeafOrInternal>>::find_leaf_edges_spanning_range::<u64, core::ops::range::RangeTo<u64>>",
+          11
+        ],
+        [
+          "<host::graphics::guest_memory::residency::aliases::planes::Planes>::commit",
+          10
+        ],
+        [
+          "<alloc::collections::btree::node::NodeRef<alloc::collections::btree::node::marker::Immut, u64, alloc::sync::Arc<host::graphics::guest_memory::pool::Pool>, alloc::collections::btree::node::marker::LeafOrInternal>>::find_leaf_edges_spanning_range::<u64, core::ops::range::RangeTo<u64>>",
+          10
+        ],
+        [
+          "<host::graphics::guest_memory::residency::Registry>::scene_identity",
+          10
+        ],
+        [
+          "<alloc::collections::btree::node::NodeRef<alloc::collections::btree::node::marker::Immut, u64, alloc::sync::Arc<host::graphics::guest_memory::pool::Pool>, alloc::collections::btree::node::marker::LeafOrInternal>>::find_leaf_edges_spanning_range::<u64, core::ops::range::Range<u64>>",
+          9
+        ],
+        [
+          "<alloc::collections::btree::node::NodeRef<alloc::collections::btree::node::marker::ValMut, u64, (u64, host::graphics::guest_memory::residency::aliases::observation::HostVisible), alloc::collections::btree::node::marker::LeafOrInternal>>::find_leaf_edges_spanning_range::<u64, core::ops::range::RangeTo<u64>>",
+          9
+        ],
+        [
+          "<host::graphics::guest_memory::residency::Entries>::effect_rows",
+          9
+        ],
+        [
+          "cfree",
+          9
+        ],
+        [
+          "<memory::host::cpu_watch::epochs::PageEpochs>::unchanged_since",
+          8
+        ],
+        [
+          "<core::hash::sip::Hasher<core::hash::sip::Sip13Rounds> as core::hash::Hasher>::write",
+          8
+        ],
+        [
+          "host::graphics::guest_memory::residency::aliases::copies::group",
+          8
+        ],
+        [
+          "<std::hash::random::RandomState as core::hash::BuildHasher>::hash_one::<&ash::vk::bitflags::PipelineStageFlags2>",
+          8
+        ],
+        [
+          "<host::graphics::guest_memory::residency::intervals::Intervals<host::graphics::guest_memory::residency::aliases::OwnerPlane>>::visible_ranges::<<host::graphics::guest_memory::residency::aliases::state::Cut>::operation<false, core::iter::adapters::copied::Copied<core::slice::iter::Iter<nvn::program::ordered::PhysicalAccess>>, core::iter::adapters::filter::Filter<core::iter::adapters::copied::Copied<core::slice::iter::Iter<nvn::program::ordered::PhysicalAccess>>, <host::graphics::guest_memory::residency::aliases::prefix::AliasPrefix>::append::{closure#1}::{closure#0}::{closure#0}>, core::iter::adapters::chain::Chain<core::iter::adapters::chain::Chain<core::iter::adapters::map::Map<core::iter::adapters::filter_map::FilterMap<core::slice::iter::Iter<host::graphics::guest_memory::residency::aliases::selection::Bound>, <host::graphics::guest_memory::residency::aliases::selection::AliasPoint>::groups::{closure#0}>, host::graphics::guest_memory::residency::aliases::rows::Group::Material>, core::iter::adapters::copied::Copied<core::slice::iter::Iter<host::graphics::guest_memory::residency::aliases::rows::Group>>>, core::iter::adapters::map::Map<core::slice::iter::Iter<alloc::sync::Arc<host::graphics::guest_memory::residency::aliases::rows::Segment>>, host::graphics::guest_memory::residency::aliases::rows::Group::Segment>>>::{closure#2}>",
+          8
+        ],
+        [
+          "<alloc::collections::btree::node::NodeRef<alloc::collections::btree::node::marker::Immut, u64, (u64, host::graphics::guest_memory::residency::aliases::observation::HostVisible), alloc::collections::btree::node::marker::LeafOrInternal>>::find_leaf_edges_spanning_range::<u64, core::ops::range::RangeToInclusive<u64>>",
+          8
+        ],
+        [
+          "<alloc::collections::btree::node::NodeRef<alloc::collections::btree::node::marker::Immut, u64, (u64, host::graphics::guest_memory::residency::aliases::OwnerPlane), alloc::collections::btree::node::marker::LeafOrInternal>>::find_leaf_edges_spanning_range::<u64, core::ops::range::RangeToInclusive<u64>>",
+          7
+        ],
+        [
+          "realloc",
+          7
+        ],
+        [
+          "<host::graphics::guest_memory::residency::intervals::Intervals<()>>::set",
+          7
+        ],
+        [
+          "<std::hash::random::RandomState as core::hash::BuildHasher>::hash_one::<&ash::vk::definitions::Image>",
+          7
+        ]
+      ]
+    }
+  },
+  "ordered_totals": {
+    "record_wall_ns": 1066148907,
+    "logical": 69259,
+    "physical": 12847,
+    "recorded": 6744,
+    "reused": 0,
+    "tape_recorded": 370,
+    "tape_reused": 5033,
+    "tape_draws": 39406,
+    "tape_ops": 131467,
+    "tape_input_bytes": 12240664,
+    "tape_written_bytes": 7260720,
+    "generated_candidates": 53979,
+    "generated_native_no_region": 6568,
+    "generated_native_recorded": 783,
+    "generated_native_reused": 5803,
+    "sample_reports": 40442,
+    "sample_resets": 40442,
+    "report_chunks": 19778,
+    "report_query_copies": 40632,
+    "timestamp_sources": 19608
+  },
+  "record_ms_per_display": 48.46131395454545,
+  "batch_cost": {
+    "no_tapes": {
+      "batches": 918,
+      "record_wall_ns": 156555294,
+      "logical": 3353,
+      "physical": 2355,
+      "recorded": 912,
+      "reused": 0,
+      "tape_recorded": 0,
+      "tape_reused": 0,
+      "tape_draws": 0,
+      "tape_ops": 0,
+      "tape_input_bytes": 0,
+      "tape_written_bytes": 0,
+      "generated_candidates": 9224,
+      "generated_native_no_region": 1593,
+      "generated_native_recorded": 394,
+      "generated_native_reused": 580,
+      "sample_reports": 1952,
+      "sample_resets": 1939,
+      "report_chunks": 501,
+      "report_query_copies": 1022,
+      "timestamp_sources": 502
+    },
+    "record_only": {
+      "batches": 30,
+      "record_wall_ns": 97623902,
+      "logical": 630,
+      "physical": 80,
+      "recorded": 51,
+      "reused": 0,
+      "tape_recorded": 35,
+      "tape_reused": 0,
+      "tape_draws": 1157,
+      "tape_ops": 2637,
+      "tape_input_bytes": 240824,
+      "tape_written_bytes": 239804,
+      "generated_candidates": 1657,
+      "generated_native_no_region": 38,
+      "generated_native_recorded": 35,
+      "generated_native_reused": 15,
+      "sample_reports": 723,
+      "sample_resets": 724,
+      "report_chunks": 22,
+      "report_query_copies": 123,
+      "timestamp_sources": 22
+    },
+    "replay_only": {
+      "batches": 256,
+      "record_wall_ns": 220084169,
+      "logical": 37059,
+      "physical": 6306,
+      "recorded": 3460,
+      "reused": 0,
+      "tape_recorded": 0,
+      "tape_reused": 3093,
+      "tape_draws": 19709,
+      "tape_ops": 65373,
+      "tape_input_bytes": 6114552,
+      "tape_written_bytes": 3125144,
+      "generated_candidates": 24200,
+      "generated_native_no_region": 3115,
+      "generated_native_recorded": 18,
+      "generated_native_reused": 3248,
+      "sample_reports": 19516,
+      "sample_resets": 19512,
+      "report_chunks": 10657,
+      "report_query_copies": 21603,
+      "timestamp_sources": 10484
+    },
+    "mixed": {
+      "batches": 100,
+      "record_wall_ns": 591885542,
+      "logical": 28217,
+      "physical": 4106,
+      "recorded": 2321,
+      "reused": 0,
+      "tape_recorded": 335,
+      "tape_reused": 1940,
+      "tape_draws": 18540,
+      "tape_ops": 63457,
+      "tape_input_bytes": 5885288,
+      "tape_written_bytes": 3895772,
+      "generated_candidates": 18898,
+      "generated_native_no_region": 1822,
+      "generated_native_recorded": 336,
+      "generated_native_reused": 1960,
+      "sample_reports": 18251,
+      "sample_resets": 18267,
+      "report_chunks": 8598,
+      "report_query_copies": 17884,
+      "timestamp_sources": 8600
+    }
+  },
+  "weighted_miss_batches": {
+    "copy": {
+      "batches": 21,
+      "misses": 21,
+      "batch_record_wall_ns": 18892104,
+      "all_new_tapes_in_batches": 21,
+      "all_reused_tapes_in_batches": 9
+    },
+    "graphics": {
+      "batches": 72,
+      "misses": 172,
+      "batch_record_wall_ns": 478949272,
+      "all_new_tapes_in_batches": 271,
+      "all_reused_tapes_in_batches": 1423
+    },
+    "empty": {
+      "batches": 71,
+      "misses": 174,
+      "batch_record_wall_ns": 510816168,
+      "all_new_tapes_in_batches": 249,
+      "all_reused_tapes_in_batches": 1145
+    },
+    "busy": {
+      "batches": 3,
+      "misses": 3,
+      "batch_record_wall_ns": 10140691,
+      "all_new_tapes_in_batches": 16,
+      "all_reused_tapes_in_batches": 91
+    }
+  },
+  "costliest_batches": [
+    {
+      "at": 110494706039814,
+      "thread": 1942414,
+      "record_wall_ns": 38519114,
+      "logical": 22,
+      "physical": 22,
+      "recorded": 12,
+      "reused": 0,
+      "tape_recorded": 11,
+      "tape_reused": 1,
+      "tape_draws": 460,
+      "tape_ops": 1362,
+      "tape_input_bytes": 121472,
+      "tape_written_bytes": 119200,
+      "generated_candidates": 460,
+      "generated_native_no_region": 10,
+      "generated_native_recorded": 11,
+      "generated_native_reused": 1,
+      "sample_reports": 451,
+      "sample_resets": 451,
+      "report_chunks": 12,
+      "report_query_copies": 36,
+      "timestamp_sources": 12,
+      "tape_cache_empty": 9,
+      "tape_cache_shape": 0,
+      "tape_cache_graphics": 2,
+      "tape_cache_counter": 0,
+      "tape_cache_scope": 0,
+      "tape_cache_copy": 0,
+      "tape_cache_busy": 0,
+      "tape_cache_evicted": 20,
+      "tape_cache_returned": 8,
+      "tape_cache_unretained": 0,
+      "tape_cache_idle_bytes": 268412432,
+      "tape_cache_largest_bytes": 293040,
+      "tape_cache_live_templates": 6156,
+      "tape_cache_expired": 0,
+      "tape_cache_physical_returns": 8,
+      "tape_cache_fixed_bytes": 969168
+    },
+    {
+      "at": 110498871890276,
+      "thread": 1942414,
+      "record_wall_ns": 29098695,
+      "logical": 23,
+      "physical": 23,
+      "recorded": 12,
+      "reused": 0,
+      "tape_recorded": 10,
+      "tape_reused": 2,
+      "tape_draws": 455,
+      "tape_ops": 1355,
+      "tape_input_bytes": 120688,
+      "tape_written_bytes": 107732,
+      "generated_candidates": 455,
+      "generated_native_no_region": 11,
+      "generated_native_recorded": 10,
+      "generated_native_reused": 2,
+      "sample_reports": 450,
+      "sample_resets": 450,
+      "report_chunks": 12,
+      "report_query_copies": 40,
+      "timestamp_sources": 12,
+      "tape_cache_empty": 8,
+      "tape_cache_shape": 0,
+      "tape_cache_graphics": 2,
+      "tape_cache_counter": 0,
+      "tape_cache_scope": 0,
+      "tape_cache_copy": 0,
+      "tape_cache_busy": 0,
+      "tape_cache_evicted": 11,
+      "tape_cache_returned": 8,
+      "tape_cache_unretained": 0,
+      "tape_cache_idle_bytes": 268426020,
+      "tape_cache_largest_bytes": 293040,
+      "tape_cache_live_templates": 6051,
+      "tape_cache_expired": 0,
+      "tape_cache_physical_returns": 8,
+      "tape_cache_fixed_bytes": 872040
+    },
+    {
+      "at": 110495348172206,
+      "thread": 1942414,
+      "record_wall_ns": 17946007,
+      "logical": 12,
+      "physical": 12,
+      "recorded": 6,
+      "reused": 0,
+      "tape_recorded": 5,
+      "tape_reused": 1,
+      "tape_draws": 262,
+      "tape_ops": 768,
+      "tape_input_bytes": 66672,
+      "tape_written_bytes": 60988,
+      "generated_candidates": 262,
+      "generated_native_no_region": 6,
+      "generated_native_recorded": 5,
+      "generated_native_reused": 1,
+      "sample_reports": 253,
+      "sample_resets": 253,
+      "report_chunks": 6,
+      "report_query_copies": 41,
+      "timestamp_sources": 6,
+      "tape_cache_empty": 3,
+      "tape_cache_shape": 0,
+      "tape_cache_graphics": 2,
+      "tape_cache_counter": 0,
+      "tape_cache_scope": 0,
+      "tape_cache_copy": 0,
+      "tape_cache_busy": 0,
+      "tape_cache_evicted": 2,
+      "tape_cache_returned": 1,
+      "tape_cache_unretained": 0,
+      "tape_cache_idle_bytes": 268402496,
+      "tape_cache_largest_bytes": 293040,
+      "tape_cache_live_templates": 6124,
+      "tape_cache_expired": 0,
+      "tape_cache_physical_returns": 1,
+      "tape_cache_fixed_bytes": 969168
+    },
+    {
+      "at": 110491117748166,
+      "thread": 1942414,
+      "record_wall_ns": 17297819,
+      "logical": 14,
+      "physical": 14,
+      "recorded": 7,
+      "reused": 0,
+      "tape_recorded": 5,
+      "tape_reused": 2,
+      "tape_draws": 271,
+      "tape_ops": 808,
+      "tape_input_bytes": 72888,
+      "tape_written_bytes": 65336,
+      "generated_candidates": 271,
+      "generated_native_no_region": 7,
+      "generated_native_recorded": 5,
+      "generated_native_reused": 2,
+      "sample_reports": 268,
+      "sample_resets": 269,
+      "report_chunks": 7,
+      "report_query_copies": 25,
+      "timestamp_sources": 7,
+      "tape_cache_empty": 5,
+      "tape_cache_shape": 0,
+      "tape_cache_graphics": 0,
+      "tape_cache_counter": 0,
+      "tape_cache_scope": 0,
+      "tape_cache_copy": 0,
+      "tape_cache_busy": 0,
+      "tape_cache_evicted": 4,
+      "tape_cache_returned": 4,
+      "tape_cache_unretained": 0,
+      "tape_cache_idle_bytes": 268312884,
+      "tape_cache_largest_bytes": 293040,
+      "tape_cache_live_templates": 6240,
+      "tape_cache_expired": 0,
+      "tape_cache_physical_returns": 4,
+      "tape_cache_fixed_bytes": 1066296
+    },
+    {
+      "at": 110494658687838,
+      "thread": 1942414,
+      "record_wall_ns": 17272509,
+      "logical": 7,
+      "physical": 7,
+      "recorded": 5,
+      "reused": 0,
+      "tape_recorded": 5,
+      "tape_reused": 0,
+      "tape_draws": 218,
+      "tape_ops": 640,
+      "tape_input_bytes": 54888,
+      "tape_written_bytes": 54888,
+      "generated_candidates": 218,
+      "generated_native_no_region": 2,
+      "generated_native_recorded": 5,
+      "generated_native_reused": 0,
+      "sample_reports": 211,
+      "sample_resets": 211,
+      "report_chunks": 5,
+      "report_query_copies": 25,
+      "timestamp_sources": 5,
+      "tape_cache_empty": 3,
+      "tape_cache_shape": 0,
+      "tape_cache_graphics": 2,
+      "tape_cache_counter": 0,
+      "tape_cache_scope": 0,
+      "tape_cache_copy": 0,
+      "tape_cache_busy": 0,
+      "tape_cache_evicted": 0,
+      "tape_cache_returned": 0,
+      "tape_cache_unretained": 0,
+      "tape_cache_idle_bytes": 268086992,
+      "tape_cache_largest_bytes": 293040,
+      "tape_cache_live_templates": 6164,
+      "tape_cache_expired": 0,
+      "tape_cache_physical_returns": 0,
+      "tape_cache_fixed_bytes": 969168
+    },
+    {
+      "at": 110494266895032,
+      "thread": 1942414,
+      "record_wall_ns": 15535659,
+      "logical": 20,
+      "physical": 20,
+      "recorded": 10,
+      "reused": 0,
+      "tape_recorded": 5,
+      "tape_reused": 5,
+      "tape_draws": 373,
+      "tape_ops": 1106,
+      "tape_input_bytes": 99512,
+      "tape_written_bytes": 74884,
+      "generated_candidates": 373,
+      "generated_native_no_region": 10,
+      "generated_native_recorded": 5,
+      "generated_native_reused": 5,
+      "sample_reports": 366,
+      "sample_resets": 367,
+      "report_chunks": 10,
+      "report_query_copies": 29,
+      "timestamp_sources": 10,
+      "tape_cache_empty": 4,
+      "tape_cache_shape": 0,
+      "tape_cache_graphics": 1,
+      "tape_cache_counter": 0,
+      "tape_cache_scope": 0,
+      "tape_cache_copy": 0,
+      "tape_cache_busy": 0,
+      "tape_cache_evicted": 15,
+      "tape_cache_returned": 6,
+      "tape_cache_unretained": 0,
+      "tape_cache_idle_bytes": 268312092,
+      "tape_cache_largest_bytes": 293040,
+      "tape_cache_live_templates": 6178,
+      "tape_cache_expired": 0,
+      "tape_cache_physical_returns": 6,
+      "tape_cache_fixed_bytes": 969168
+    },
+    {
+      "at": 110495366341775,
+      "thread": 1942414,
+      "record_wall_ns": 14408516,
+      "logical": 16,
+      "physical": 16,
+      "recorded": 8,
+      "reused": 0,
+      "tape_recorded": 4,
+      "tape_reused": 4,
+      "tape_draws": 284,
+      "tape_ops": 850,
+      "tape_input_bytes": 76640,
+      "tape_written_bytes": 60336,
+      "generated_candidates": 284,
+      "generated_native_no_region": 8,
+      "generated_native_recorded": 4,
+      "generated_native_reused": 4,
+      "sample_reports": 283,
+      "sample_resets": 283,
+      "report_chunks": 8,
+      "report_query_copies": 23,
+      "timestamp_sources": 8,
+      "tape_cache_empty": 3,
+      "tape_cache_shape": 0,
+      "tape_cache_graphics": 1,
+      "tape_cache_counter": 0,
+      "tape_cache_scope": 0,
+      "tape_cache_copy": 0,
+      "tape_cache_busy": 0,
+      "tape_cache_evicted": 0,
+      "tape_cache_returned": 0,
+      "tape_cache_unretained": 0,
+      "tape_cache_idle_bytes": 268174160,
+      "tape_cache_largest_bytes": 293040,
+      "tape_cache_live_templates": 6129,
+      "tape_cache_expired": 0,
+      "tape_cache_physical_returns": 0,
+      "tape_cache_fixed_bytes": 969168
+    },
+    {
+      "at": 110497818095318,
+      "thread": 1942414,
+      "record_wall_ns": 14004671,
+      "logical": 9,
+      "physical": 9,
+      "recorded": 6,
+      "reused": 0,
+      "tape_recorded": 4,
+      "tape_reused": 2,
+      "tape_draws": 266,
+      "tape_ops": 768,
+      "tape_input_bytes": 66128,
+      "tape_written_bytes": 53464,
+      "generated_candidates": 266,
+      "generated_native_no_region": 3,
+      "generated_native_recorded": 4,
+      "generated_native_reused": 2,
+      "sample_reports": 251,
+      "sample_resets": 251,
+      "report_chunks": 6,
+      "report_query_copies": 45,
+      "timestamp_sources": 6,
+      "tape_cache_empty": 2,
+      "tape_cache_shape": 0,
+      "tape_cache_graphics": 2,
+      "tape_cache_counter": 0,
+      "tape_cache_scope": 0,
+      "tape_cache_copy": 0,
+      "tape_cache_busy": 0,
+      "tape_cache_evicted": 0,
+      "tape_cache_returned": 0,
+      "tape_cache_unretained": 0,
+      "tape_cache_idle_bytes": 268148304,
+      "tape_cache_largest_bytes": 293040,
+      "tape_cache_live_templates": 6068,
+      "tape_cache_expired": 0,
+      "tape_cache_physical_returns": 0,
+      "tape_cache_fixed_bytes": 889056
+    },
+    {
+      "at": 110496442748673,
+      "thread": 1942414,
+      "record_wall_ns": 13966091,
+      "logical": 16,
+      "physical": 16,
+      "recorded": 8,
+      "reused": 0,
+      "tape_recorded": 4,
+      "tape_reused": 4,
+      "tape_draws": 283,
+      "tape_ops": 843,
+      "tape_input_bytes": 76072,
+      "tape_written_bytes": 60660,
+      "generated_candidates": 283,
+      "generated_native_no_region": 8,
+      "generated_native_recorded": 4,
+      "generated_native_reused": 4,
+      "sample_reports": 280,
+      "sample_resets": 280,
+      "report_chunks": 8,
+      "report_query_copies": 40,
+      "timestamp_sources": 8,
+      "tape_cache_empty": 4,
+      "tape_cache_shape": 0,
+      "tape_cache_graphics": 0,
+      "tape_cache_counter": 0,
+      "tape_cache_scope": 0,
+      "tape_cache_copy": 0,
+      "tape_cache_busy": 0,
+      "tape_cache_evicted": 2,
+      "tape_cache_returned": 11,
+      "tape_cache_unretained": 0,
+      "tape_cache_idle_bytes": 268222588,
+      "tape_cache_largest_bytes": 293040,
+      "tape_cache_live_templates": 6066,
+      "tape_cache_expired": 0,
+      "tape_cache_physical_returns": 11,
+      "tape_cache_fixed_bytes": 889056
+    },
+    {
+      "at": 110494245586547,
+      "thread": 1942414,
+      "record_wall_ns": 13785109,
+      "logical": 12,
+      "physical": 12,
+      "recorded": 6,
+      "reused": 0,
+      "tape_recorded": 4,
+      "tape_reused": 2,
+      "tape_draws": 261,
+      "tape_ops": 768,
+      "tape_input_bytes": 65848,
+      "tape_written_bytes": 53692,
+      "generated_candidates": 261,
+      "generated_native_no_region": 6,
+      "generated_native_recorded": 4,
+      "generated_native_reused": 2,
+      "sample_reports": 254,
+      "sample_resets": 253,
+      "report_chunks": 6,
+      "report_query_copies": 25,
+      "timestamp_sources": 6,
+      "tape_cache_empty": 3,
+      "tape_cache_shape": 0,
+      "tape_cache_graphics": 1,
+      "tape_cache_counter": 0,
+      "tape_cache_scope": 0,
+      "tape_cache_copy": 0,
+      "tape_cache_busy": 0,
+      "tape_cache_evicted": 3,
+      "tape_cache_returned": 1,
+      "tape_cache_unretained": 0,
+      "tape_cache_idle_bytes": 268386632,
+      "tape_cache_largest_bytes": 293040,
+      "tape_cache_live_templates": 6188,
+      "tape_cache_expired": 0,
+      "tape_cache_physical_returns": 1,
+      "tape_cache_fixed_bytes": 969168
+    },
+    {
+      "at": 110500915645528,
+      "thread": 1942414,
+      "record_wall_ns": 13762589,
+      "logical": 14,
+      "physical": 14,
+      "recorded": 7,
+      "reused": 0,
+      "tape_recorded": 5,
+      "tape_reused": 2,
+      "tape_draws": 238,
+      "tape_ops": 712,
+      "tape_input_bytes": 63728,
+      "tape_written_bytes": 55780,
+      "generated_candidates": 238,
+      "generated_native_no_region": 7,
+      "generated_native_recorded": 5,
+      "generated_native_reused": 2,
+      "sample_reports": 237,
+      "sample_resets": 237,
+      "report_chunks": 7,
+      "report_query_copies": 31,
+      "timestamp_sources": 7,
+      "tape_cache_empty": 5,
+      "tape_cache_shape": 0,
+      "tape_cache_graphics": 0,
+      "tape_cache_counter": 0,
+      "tape_cache_scope": 0,
+      "tape_cache_copy": 0,
+      "tape_cache_busy": 0,
+      "tape_cache_evicted": 0,
+      "tape_cache_returned": 5,
+      "tape_cache_unretained": 0,
+      "tape_cache_idle_bytes": 268051768,
+      "tape_cache_largest_bytes": 293040,
+      "tape_cache_live_templates": 5984,
+      "tape_cache_expired": 0,
+      "tape_cache_physical_returns": 5,
+      "tape_cache_fixed_bytes": 872040
+    },
+    {
+      "at": 110495809726916,
+      "thread": 1942414,
+      "record_wall_ns": 11315259,
+      "logical": 553,
+      "physical": 92,
+      "recorded": 51,
+      "reused": 0,
+      "tape_recorded": 11,
+      "tape_reused": 37,
+      "tape_draws": 172,
+      "tape_ops": 686,
+      "tape_input_bytes": 65256,
+      "tape_written_bytes": 52344,
+      "generated_candidates": 173,
+      "generated_native_no_region": 44,
+      "generated_native_recorded": 11,
+      "generated_native_reused": 37,
+      "sample_reports": 175,
+      "sample_resets": 176,
+      "report_chunks": 164,
+      "report_query_copies": 325,
+      "timestamp_sources": 163,
+      "tape_cache_empty": 0,
+      "tape_cache_shape": 0,
+      "tape_cache_graphics": 11,
+      "tape_cache_counter": 0,
+      "tape_cache_scope": 0,
+      "tape_cache_copy": 0,
+      "tape_cache_busy": 0,
+      "tape_cache_evicted": 0,
+      "tape_cache_returned": 1,
+      "tape_cache_unretained": 0,
+      "tape_cache_idle_bytes": 268405524,
+      "tape_cache_largest_bytes": 293040,
+      "tape_cache_live_templates": 6086,
+      "tape_cache_expired": 0,
+      "tape_cache_physical_returns": 1,
+      "tape_cache_fixed_bytes": 969168
+    },
+    {
+      "at": 110496836942657,
+      "thread": 1942414,
+      "record_wall_ns": 11106058,
+      "logical": 14,
+      "physical": 14,
+      "recorded": 7,
+      "reused": 0,
+      "tape_recorded": 3,
+      "tape_reused": 4,
+      "tape_draws": 272,
+      "tape_ops": 808,
+      "tape_input_bytes": 72848,
+      "tape_written_bytes": 53564,
+      "generated_candidates": 272,
+      "generated_native_no_region": 7,
+      "generated_native_recorded": 3,
+      "generated_native_reused": 4,
+      "sample_reports": 268,
+      "sample_resets": 268,
+      "report_chunks": 7,
+      "report_query_copies": 36,
+      "timestamp_sources": 7,
+      "tape_cache_empty": 3,
+      "tape_cache_shape": 0,
+      "tape_cache_graphics": 0,
+      "tape_cache_counter": 0,
+      "tape_cache_scope": 0,
+      "tape_cache_copy": 0,
+      "tape_cache_busy": 0,
+      "tape_cache_evicted": 0,
+      "tape_cache_returned": 4,
+      "tape_cache_unretained": 0,
+      "tape_cache_idle_bytes": 267543712,
+      "tape_cache_largest_bytes": 293040,
+      "tape_cache_live_templates": 6068,
+      "tape_cache_expired": 0,
+      "tape_cache_physical_returns": 4,
+      "tape_cache_fixed_bytes": 889056
+    },
+    {
+      "at": 110495893576013,
+      "thread": 1942414,
+      "record_wall_ns": 10899017,
+      "logical": 520,
+      "physical": 28,
+      "recorded": 21,
+      "reused": 0,
+      "tape_recorded": 11,
+      "tape_reused": 10,
+      "tape_draws": 175,
+      "tape_ops": 678,
+      "tape_input_bytes": 66184,
+      "tape_written_bytes": 55108,
+      "generated_candidates": 175,
+      "generated_native_no_region": 7,
+      "generated_native_recorded": 11,
+      "generated_native_reused": 10,
+      "sample_reports": 164,
+      "sample_resets": 164,
+      "report_chunks": 163,
+      "report_query_copies": 322,
+      "timestamp_sources": 163,
+      "tape_cache_empty": 0,
+      "tape_cache_shape": 0,
+      "tape_cache_graphics": 11,
+      "tape_cache_counter": 0,
+      "tape_cache_scope": 0,
+      "tape_cache_copy": 0,
+      "tape_cache_busy": 0,
+      "tape_cache_evicted": 0,
+      "tape_cache_returned": 48,
+      "tape_cache_unretained": 0,
+      "tape_cache_idle_bytes": 268323860,
+      "tape_cache_largest_bytes": 293040,
+      "tape_cache_live_templates": 6105,
+      "tape_cache_expired": 0,
+      "tape_cache_physical_returns": 48,
+      "tape_cache_fixed_bytes": 969168
+    },
+    {
+      "at": 110499497835702,
+      "thread": 1942414,
+      "record_wall_ns": 10820495,
+      "logical": 14,
+      "physical": 14,
+      "recorded": 7,
+      "reused": 0,
+      "tape_recorded": 3,
+      "tape_reused": 4,
+      "tape_draws": 276,
+      "tape_ops": 820,
+      "tape_input_bytes": 74136,
+      "tape_written_bytes": 54520,
+      "generated_candidates": 276,
+      "generated_native_no_region": 7,
+      "generated_native_recorded": 3,
+      "generated_native_reused": 4,
+      "sample_reports": 272,
+      "sample_resets": 272,
+      "report_chunks": 7,
+      "report_query_copies": 30,
+      "timestamp_sources": 7,
+      "tape_cache_empty": 3,
+      "tape_cache_shape": 0,
+      "tape_cache_graphics": 0,
+      "tape_cache_counter": 0,
+      "tape_cache_scope": 0,
+      "tape_cache_copy": 0,
+      "tape_cache_busy": 0,
+      "tape_cache_evicted": 0,
+      "tape_cache_returned": 5,
+      "tape_cache_unretained": 0,
+      "tape_cache_idle_bytes": 267743204,
+      "tape_cache_largest_bytes": 293040,
+      "tape_cache_live_templates": 6016,
+      "tape_cache_expired": 0,
+      "tape_cache_physical_returns": 5,
+      "tape_cache_fixed_bytes": 872040
+    },
+    {
+      "at": 110490632170929,
+      "thread": 1942414,
+      "record_wall_ns": 10679625,
+      "logical": 521,
+      "physical": 30,
+      "recorded": 22,
+      "reused": 0,
+      "tape_recorded": 10,
+      "tape_reused": 12,
+      "tape_draws": 175,
+      "tape_ops": 678,
+      "tape_input_bytes": 66128,
+      "tape_written_bytes": 52724,
+      "generated_candidates": 175,
+      "generated_native_no_region": 8,
+      "generated_native_recorded": 10,
+      "generated_native_reused": 12,
+      "sample_reports": 164,
+      "sample_resets": 164,
+      "report_chunks": 163,
+      "report_query_copies": 324,
+      "timestamp_sources": 163,
+      "tape_cache_empty": 5,
+      "tape_cache_shape": 0,
+      "tape_cache_graphics": 5,
+      "tape_cache_counter": 0,
+      "tape_cache_scope": 0,
+      "tape_cache_copy": 0,
+      "tape_cache_busy": 0,
+      "tape_cache_evicted": 0,
+      "tape_cache_returned": 48,
+      "tape_cache_unretained": 0,
+      "tape_cache_idle_bytes": 268167276,
+      "tape_cache_largest_bytes": 293040,
+      "tape_cache_live_templates": 6293,
+      "tape_cache_expired": 0,
+      "tape_cache_physical_returns": 48,
+      "tape_cache_fixed_bytes": 1066296
+    },
+    {
+      "at": 110499865559082,
+      "thread": 1942414,
+      "record_wall_ns": 10359569,
+      "logical": 10,
+      "physical": 10,
+      "recorded": 5,
+      "reused": 0,
+      "tape_recorded": 3,
+      "tape_reused": 2,
+      "tape_draws": 153,
+      "tape_ops": 459,
+      "tape_input_bytes": 40304,
+      "tape_written_bytes": 36452,
+      "generated_candidates": 153,
+      "generated_native_no_region": 5,
+      "generated_native_recorded": 3,
+      "generated_native_reused": 2,
+      "sample_reports": 153,
+      "sample_resets": 153,
+      "report_chunks": 5,
+      "report_query_copies": 15,
+      "timestamp_sources": 5,
+      "tape_cache_empty": 2,
+      "tape_cache_shape": 0,
+      "tape_cache_graphics": 1,
+      "tape_cache_counter": 0,
+      "tape_cache_scope": 0,
+      "tape_cache_copy": 0,
+      "tape_cache_busy": 0,
+      "tape_cache_evicted": 0,
+      "tape_cache_returned": 8,
+      "tape_cache_unretained": 0,
+      "tape_cache_idle_bytes": 268399576,
+      "tape_cache_largest_bytes": 293040,
+      "tape_cache_live_templates": 6007,
+      "tape_cache_expired": 0,
+      "tape_cache_physical_returns": 8,
+      "tape_cache_fixed_bytes": 872040
+    },
+    {
+      "at": 110500879628113,
+      "thread": 1942414,
+      "record_wall_ns": 10095726,
+      "logical": 2,
+      "physical": 2,
+      "recorded": 1,
+      "reused": 0,
+      "tape_recorded": 1,
+      "tape_reused": 0,
+      "tape_draws": 128,
+      "tape_ops": 128,
+      "tape_input_bytes": 22160,
+      "tape_written_bytes": 22148,
+      "generated_candidates": 128,
+      "generated_native_no_region": 1,
+      "generated_native_recorded": 1,
+      "generated_native_reused": 0,
+      "sample_reports": 0,
+      "sample_resets": 0,
+      "report_chunks": 0,
+      "report_query_copies": 0,
+      "timestamp_sources": 0,
+      "tape_cache_empty": 0,
+      "tape_cache_shape": 0,
+      "tape_cache_graphics": 1,
+      "tape_cache_counter": 0,
+      "tape_cache_scope": 0,
+      "tape_cache_copy": 0,
+      "tape_cache_busy": 0,
+      "tape_cache_evicted": 0,
+      "tape_cache_returned": 31,
+      "tape_cache_unretained": 0,
+      "tape_cache_idle_bytes": 268420840,
+      "tape_cache_largest_bytes": 293040,
+      "tape_cache_live_templates": 5974,
+      "tape_cache_expired": 0,
+      "tape_cache_physical_returns": 31,
+      "tape_cache_fixed_bytes": 872040
+    },
+    {
+      "at": 110500351396303,
+      "thread": 1942414,
+      "record_wall_ns": 9642141,
+      "logical": 2,
+      "physical": 2,
+      "recorded": 1,
+      "reused": 0,
+      "tape_recorded": 1,
+      "tape_reused": 0,
+      "tape_draws": 128,
+      "tape_ops": 128,
+      "tape_input_bytes": 20720,
+      "tape_written_bytes": 20648,
+      "generated_candidates": 128,
+      "generated_native_no_region": 1,
+      "generated_native_recorded": 1,
+      "generated_native_reused": 0,
+      "sample_reports": 0,
+      "sample_resets": 0,
+      "report_chunks": 0,
+      "report_query_copies": 0,
+      "timestamp_sources": 0,
+      "tape_cache_empty": 1,
+      "tape_cache_shape": 0,
+      "tape_cache_graphics": 0,
+      "tape_cache_counter": 0,
+      "tape_cache_scope": 0,
+      "tape_cache_copy": 0,
+      "tape_cache_busy": 0,
+      "tape_cache_evicted": 0,
+      "tape_cache_returned": 8,
+      "tape_cache_unretained": 0,
+      "tape_cache_idle_bytes": 268418468,
+      "tape_cache_largest_bytes": 293040,
+      "tape_cache_live_templates": 5988,
+      "tape_cache_expired": 0,
+      "tape_cache_physical_returns": 8,
+      "tape_cache_fixed_bytes": 872040
+    },
+    {
+      "at": 110492526319020,
+      "thread": 1942414,
+      "record_wall_ns": 9451479,
+      "logical": 2,
+      "physical": 2,
+      "recorded": 1,
+      "reused": 0,
+      "tape_recorded": 1,
+      "tape_reused": 0,
+      "tape_draws": 128,
+      "tape_ops": 128,
+      "tape_input_bytes": 22016,
+      "tape_written_bytes": 22016,
+      "generated_candidates": 128,
+      "generated_native_no_region": 1,
+      "generated_native_recorded": 1,
+      "generated_native_reused": 0,
+      "sample_reports": 0,
+      "sample_resets": 0,
+      "report_chunks": 0,
+      "report_query_copies": 0,
+      "timestamp_sources": 0,
+      "tape_cache_empty": 0,
+      "tape_cache_shape": 0,
+      "tape_cache_graphics": 1,
+      "tape_cache_counter": 0,
+      "tape_cache_scope": 0,
+      "tape_cache_copy": 0,
+      "tape_cache_busy": 0,
+      "tape_cache_evicted": 1,
+      "tape_cache_returned": 31,
+      "tape_cache_unretained": 0,
+      "tape_cache_idle_bytes": 268354040,
+      "tape_cache_largest_bytes": 293040,
+      "tape_cache_live_templates": 6227,
+      "tape_cache_expired": 0,
+      "tape_cache_physical_returns": 31,
+      "tape_cache_fixed_bytes": 986184
+    },
+    {
+      "at": 110496810488692,
+      "thread": 1942414,
+      "record_wall_ns": 9385578,
+      "logical": 2,
+      "physical": 2,
+      "recorded": 1,
+      "reused": 0,
+      "tape_recorded": 1,
+      "tape_reused": 0,
+      "tape_draws": 128,
+      "tape_ops": 128,
+      "tape_input_bytes": 22088,
+      "tape_written_bytes": 21572,
+      "generated_candidates": 128,
+      "generated_native_no_region": 1,
+      "generated_native_recorded": 1,
+      "generated_native_reused": 0,
+      "sample_reports": 0,
+      "sample_resets": 0,
+      "report_chunks": 0,
+      "report_query_copies": 0,
+      "timestamp_sources": 0,
+      "tape_cache_empty": 0,
+      "tape_cache_shape": 0,
+      "tape_cache_graphics": 1,
+      "tape_cache_counter": 0,
+      "tape_cache_scope": 0,
+      "tape_cache_copy": 0,
+      "tape_cache_busy": 0,
+      "tape_cache_evicted": 0,
+      "tape_cache_returned": 30,
+      "tape_cache_unretained": 0,
+      "tape_cache_idle_bytes": 268360712,
+      "tape_cache_largest_bytes": 293040,
+      "tape_cache_live_templates": 6064,
+      "tape_cache_expired": 0,
+      "tape_cache_physical_returns": 30,
+      "tape_cache_fixed_bytes": 889056
+    },
+    {
+      "at": 110492713375476,
+      "thread": 1942414,
+      "record_wall_ns": 9245855,
+      "logical": 520,
+      "physical": 28,
+      "recorded": 21,
+      "reused": 0,
+      "tape_recorded": 11,
+      "tape_reused": 10,
+      "tape_draws": 175,
+      "tape_ops": 678,
+      "tape_input_bytes": 66184,
+      "tape_written_bytes": 55136,
+      "generated_candidates": 175,
+      "generated_native_no_region": 7,
+      "generated_native_recorded": 11,
+      "generated_native_reused": 10,
+      "sample_reports": 164,
+      "sample_resets": 164,
+      "report_chunks": 163,
+      "report_query_copies": 323,
+      "timestamp_sources": 163,
+      "tape_cache_empty": 4,
+      "tape_cache_shape": 0,
+      "tape_cache_graphics": 7,
+      "tape_cache_counter": 0,
+      "tape_cache_scope": 0,
+      "tape_cache_copy": 0,
+      "tape_cache_busy": 0,
+      "tape_cache_evicted": 0,
+      "tape_cache_returned": 49,
+      "tape_cache_unretained": 0,
+      "tape_cache_idle_bytes": 268101172,
+      "tape_cache_largest_bytes": 293040,
+      "tape_cache_live_templates": 6253,
+      "tape_cache_expired": 0,
+      "tape_cache_physical_returns": 49,
+      "tape_cache_fixed_bytes": 986184
+    },
+    {
+      "at": 110493224154423,
+      "thread": 1942414,
+      "record_wall_ns": 8954203,
+      "logical": 10,
+      "physical": 10,
+      "recorded": 5,
+      "reused": 0,
+      "tape_recorded": 3,
+      "tape_reused": 2,
+      "tape_draws": 156,
+      "tape_ops": 466,
+      "tape_input_bytes": 40984,
+      "tape_written_bytes": 30992,
+      "generated_candidates": 156,
+      "generated_native_no_region": 5,
+      "generated_native_recorded": 3,
+      "generated_native_reused": 2,
+      "sample_reports": 155,
+      "sample_resets": 155,
+      "report_chunks": 5,
+      "report_query_copies": 26,
+      "timestamp_sources": 5,
+      "tape_cache_empty": 2,
+      "tape_cache_shape": 0,
+      "tape_cache_graphics": 1,
+      "tape_cache_counter": 0,
+      "tape_cache_scope": 0,
+      "tape_cache_copy": 0,
+      "tape_cache_busy": 0,
+      "tape_cache_evicted": 6,
+      "tape_cache_returned": 4,
+      "tape_cache_unretained": 0,
+      "tape_cache_idle_bytes": 268317536,
+      "tape_cache_largest_bytes": 293040,
+      "tape_cache_live_templates": 6218,
+      "tape_cache_expired": 0,
+      "tape_cache_physical_returns": 4,
+      "tape_cache_fixed_bytes": 969168
+    },
+    {
+      "at": 110492630501201,
+      "thread": 1942414,
+      "record_wall_ns": 8740802,
+      "logical": 554,
+      "physical": 93,
+      "recorded": 51,
+      "reused": 0,
+      "tape_recorded": 8,
+      "tape_reused": 41,
+      "tape_draws": 172,
+      "tape_ops": 688,
+      "tape_input_bytes": 65392,
+      "tape_written_bytes": 46612,
+      "generated_candidates": 173,
+      "generated_native_no_region": 44,
+      "generated_native_recorded": 8,
+      "generated_native_reused": 41,
+      "sample_reports": 175,
+      "sample_resets": 176,
+      "report_chunks": 164,
+      "report_query_copies": 323,
+      "timestamp_sources": 163,
+      "tape_cache_empty": 3,
+      "tape_cache_shape": 0,
+      "tape_cache_graphics": 5,
+      "tape_cache_counter": 0,
+      "tape_cache_scope": 0,
+      "tape_cache_copy": 0,
+      "tape_cache_busy": 0,
+      "tape_cache_evicted": 0,
+      "tape_cache_returned": 1,
+      "tape_cache_unretained": 0,
+      "tape_cache_idle_bytes": 268332880,
+      "tape_cache_largest_bytes": 293040,
+      "tape_cache_live_templates": 6235,
+      "tape_cache_expired": 0,
+      "tape_cache_physical_returns": 1,
+      "tape_cache_fixed_bytes": 986184
+    },
+    {
+      "at": 110490550187454,
+      "thread": 1942414,
+      "record_wall_ns": 8701023,
+      "logical": 553,
+      "physical": 92,
+      "recorded": 51,
+      "reused": 0,
+      "tape_recorded": 8,
+      "tape_reused": 40,
+      "tape_draws": 172,
+      "tape_ops": 686,
+      "tape_input_bytes": 65256,
+      "tape_written_bytes": 47544,
+      "generated_candidates": 173,
+      "generated_native_no_region": 44,
+      "generated_native_recorded": 8,
+      "generated_native_reused": 40,
+      "sample_reports": 175,
+      "sample_resets": 176,
+      "report_chunks": 164,
+      "report_query_copies": 324,
+      "timestamp_sources": 163,
+      "tape_cache_empty": 7,
+      "tape_cache_shape": 0,
+      "tape_cache_graphics": 1,
+      "tape_cache_counter": 0,
+      "tape_cache_scope": 0,
+      "tape_cache_copy": 0,
+      "tape_cache_busy": 0,
+      "tape_cache_evicted": 0,
+      "tape_cache_returned": 1,
+      "tape_cache_unretained": 0,
+      "tape_cache_idle_bytes": 268380800,
+      "tape_cache_largest_bytes": 293040,
+      "tape_cache_live_templates": 6275,
+      "tape_cache_expired": 0,
+      "tape_cache_physical_returns": 1,
+      "tape_cache_fixed_bytes": 1066296
+    }
+  ],
+  "capture": {
+    "footer": "# capture_end frames=38 dropped=0 missing_gpu_results=0 collection_cap_reached=true ; missing or truncated edges must not be inferred",
+    "rows": 1570270,
+    "selected_rows": 878736,
+    "last_retained_ns": 110510039148733
+  },
+  "source_revision": "61bd1e73f20c768181c8782ecd784d44557a8eeb",
+  "direct_slot_family": {
+    "current_issue_samples": 1016,
+    "current_slot_family": 1,
+    "previous_issue_samples": 1041,
+    "previous_slot_family": 37,
+    "scope": "direct leaves only; incomplete recovered callchains"
+  }
+}
