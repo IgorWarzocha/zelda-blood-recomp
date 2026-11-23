@@ -3,7 +3,6 @@
 import argparse
 from contextlib import ExitStack
 import datetime
-import hashlib
 import json
 import os
 from pathlib import Path
@@ -16,7 +15,7 @@ import sys
 import time
 
 from run_reports import destination, publish
-from run_evidence import binary_identity, environment, finish, select_profile, verification
+from run_evidence import binary_identity, environment, finish, native_code_identity, select_profile, verification
 import run_capture
 import run_gamescope
 import run_host_build
@@ -116,6 +115,8 @@ def main():
     parser.add_argument("--native-code", type=Path,
                         default=ROOT / "build/compiled-guest/oot-update.so",
                         help="compiled guest library passed to host; default: baseline oot-update.so")
+    parser.add_argument("--native-product", type=Path,
+                        help="require the matching Rust-native execution product receipt")
     run_capture.arguments(parser)
     parser.add_argument("--report-to", action="append", type=destination, default=[],
                         metavar="SCOPE=TERMINAL", help="deliver one area-specific hc report after run exit (or build failure); repeat per owner")
@@ -180,10 +181,10 @@ def main():
         return scoped_status
     os.chdir(ROOT)
     native_code = args.native_code.resolve()
-    if not native_code.is_file():
-        parser.error(f"compiled guest library unavailable: {native_code}")
-    with native_code.open("rb") as library:
-        native_sha256 = hashlib.file_digest(library, "sha256").hexdigest()
+    try:
+        native_identity = native_code_identity(native_code, args.native_product)
+    except (OSError, ValueError, KeyError, subprocess.SubprocessError) as error:
+        parser.error(str(error))
     os.umask(0o077)
     if (args.report_to or args.checkpoint_to) and not shutil.which("hc"):
         parser.error("report delivery requires hc")
@@ -212,8 +213,6 @@ def main():
         parser.error(str(error))
     if args.mode == "load":
         env["ZELDA_GUEST_ORDINARY_RX"] = "1"
-    companion = native_code.with_suffix(".so.hot-rx") if native_code.suffix == ".so" else None
-    sidecar = str(companion) if companion and companion.is_file() else None
     causal_trigger = run_capture.causal_environment(args, env, out)
     causal_input_at = None
     env.pop("ZELDA_HOST_BDA_LEDGER", None)
@@ -234,7 +233,7 @@ def main():
                     cpu_budget=run_resources.settings(args.cpu_limit),
                     revision=subprocess.check_output(["git", "rev-parse", "HEAD"], text=True).strip(),
                     dirty=subprocess.check_output(["git", "status", "--short"], text=True),
-                    native_code=dict(path=str(native_code), sha256=native_sha256, hot_rx_sidecar=sidecar),
+                    native_code=native_identity,
                     flags={k: v for k, v in env.items() if k.startswith("ZELDA_")})
     (out / "run.json").write_text(json.dumps(manifest, indent=2))
     live_input = out / "live-input.txt" if args.mode == "load" or args.input_pulses else None

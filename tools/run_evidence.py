@@ -19,11 +19,33 @@ def select_profile(root, explicit):
     return profile
 
 
+def native_code_identity(library, receipt):
+    with library.open("rb") as stream:
+        sha = hashlib.file_digest(stream, "sha256").hexdigest()
+    companion = library.with_suffix(".so.hot-rx") if library.suffix == ".so" else None
+    identity = dict(path=str(library), sha256=sha, hot_rx_sidecar=(
+        str(companion) if companion and companion.is_file() else None))
+    if receipt is None:
+        return identity
+    receipt = receipt.resolve(strict=True)
+    product = json.loads(receipt.read_text())
+    linked = product.get("linked", {})
+    if (product.get("schema") != 1 or product.get("backend") != "rust-native"
+            or linked.get("sha256") != sha):
+        raise ValueError(f"not the matching Rust-native execution product: {receipt}")
+    notes = subprocess.check_output(["readelf", "-nW", library], text=True, timeout=10)
+    build_ids = re.findall(r"\bBuild ID: ([0-9a-f]+)", notes)
+    if build_ids != [linked.get("build_id")]:
+        raise ValueError(f"guest library build ID does not match {receipt}")
+    identity["product"] = dict(receipt=str(receipt), backend=product["backend"],
+                               build_id=build_ids[0], manifest=product["manifest"],
+                               execution_revision=product["execution_revision"])
+    return identity
+
+
 def binary_identity(binary, expected, env):
-    digest = hashlib.sha256()
     with binary.open("rb") as stream:
-        while chunk := stream.read(1024 * 1024):
-            digest.update(chunk)
+        sha = hashlib.file_digest(stream, "sha256").hexdigest()
     actual = None
     error = None
     if expected:
@@ -36,7 +58,7 @@ def binary_identity(binary, expected, env):
                 error = "release executable returned an invalid compiler identity"
         except (OSError, subprocess.SubprocessError) as exc:
             error = str(exc)
-    return dict(path=str(binary), sha256=digest.hexdigest(),
+    return dict(path=str(binary), sha256=sha,
                 expected_compiler_id=expected, actual_compiler_id=actual,
                 compiler_probe_error=error,
                 compiler_id_verified=(actual == expected) if expected else None)
