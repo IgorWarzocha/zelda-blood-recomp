@@ -143,6 +143,14 @@ pub(super) fn route_insn(pc: u64, word: u32) -> Result<Insn, String> {
         if matches!(
             op,
             crate::runtime::Operation::VectorFpMisc | crate::runtime::Operation::ScalarFp
+        ) && let Some(insn) =
+            a64::fp_status::lift(pc, word, op == crate::runtime::Operation::ScalarFp)
+        {
+            return Ok(insn);
+        }
+        if matches!(
+            op,
+            crate::runtime::Operation::VectorFpMisc | crate::runtime::Operation::ScalarFp
         ) && let Some(insn) = a64::fp::lift_int_cast(pc, word)
         {
             return Ok(insn);

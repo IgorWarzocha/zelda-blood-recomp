@@ -1,7 +1,10 @@
 // SSA register caching adapted from Kirikae clif.rs @
 // 304a1093114f9ddbe268897e2ddb5576676d9b11.
 // Copyright (c) 2026 The Kirikae authors. MIT; see ../../LICENSE-Kirikae.
-use super::a64::ir::{Expr, Insn, Stmt, SysReg};
+use super::a64::{
+    fp_status::Destination,
+    ir::{Expr, Insn, Stmt, SysReg},
+};
 use cranelift_codegen::ir::{Endianness, InstBuilder, MemFlagsData, Value, types};
 use cranelift_frontend::{FunctionBuilder, Variable};
 use std::{
@@ -224,6 +227,7 @@ pub(super) fn packed_inputs<'a>(insns: impl IntoIterator<Item = &'a Insn>) -> BT
                     }
                 }
             }
+            Stmt::FpToInt(plan) if plan.uses_high() => take(plan.source),
             Stmt::FpFromInt(plan)
                 if u16::from(plan.lanes) * if plan.source_wide { 64 } else { 32 } == 128 =>
             {
@@ -312,6 +316,18 @@ pub(super) fn used_by<'a>(insns: impl IntoIterator<Item = &'a Insn>) -> BTreeSet
                 }
                 Stmt::Service { args, .. } => args.iter().for_each(|e| reads(e, &mut used)),
                 Stmt::ZeroPair(addr) => reads(addr, &mut used),
+                Stmt::FpCompare(plan) => {
+                    used.insert(vector_offset(plan.n, false));
+                    if let Some(m) = plan.m {
+                        used.insert(vector_offset(m, false));
+                    }
+                }
+                Stmt::FpToInt(plan) => {
+                    used.insert(vector_offset(plan.source, false));
+                    if plan.uses_high() {
+                        used.insert(vector_offset(plan.source, true));
+                    }
+                }
                 Stmt::FpFromInt(plan) => {
                     reads(&plan.source, &mut used);
                     if let Expr::V { reg, .. } = plan.source
@@ -386,16 +402,27 @@ pub(super) fn written_fields(stmt: &Stmt) -> impl Iterator<Item = usize> {
     let primary = match stmt {
         Stmt::SetReg(n, _) => Some(offset_of!(cpu::Cpu, x) + *n as usize * 8),
         Stmt::SetSp(_) => Some(offset_of!(cpu::Cpu, sp)),
-        Stmt::SetNzcv(_) => Some(offset_of!(cpu::Cpu, nzcv)),
+        Stmt::SetNzcv(_) | Stmt::FpCompare(_) => Some(offset_of!(cpu::Cpu, nzcv)),
         Stmt::SetSysReg(reg, _) => Some(tls_offset(*reg)),
         Stmt::SetV { reg, hi, .. } => Some(vector_offset(*reg, *hi)),
         Stmt::SetPackedV { reg, .. } => Some(vector_offset(*reg, true)),
+        Stmt::FpToInt(plan) => match plan.destination {
+            Destination::General(n) if n != 31 => {
+                Some(offset_of!(cpu::Cpu, x) + usize::from(n) * 8)
+            }
+            Destination::Vector(n) => Some(vector_offset(n, true)),
+            _ => None,
+        },
         _ => None,
     };
     primary
         .into_iter()
         .chain(match stmt {
             Stmt::SetPackedV { reg, upper: false } => Some(vector_offset(*reg, false)),
+            Stmt::FpToInt(plan) => match plan.destination {
+                Destination::Vector(n) => Some(vector_offset(n, false)),
+                _ => None,
+            },
             _ => None,
         })
         .chain(

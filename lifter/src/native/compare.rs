@@ -31,7 +31,8 @@ pub(super) fn incoming(insns: &BTreeMap<u64, Insn>) -> BTreeMap<u64, Option<bool
         for stmt in &insn.stmts {
             match stmt {
                 Stmt::SetNzcv(e) => out = definition(e).map(|(width, _, _)| width),
-                Stmt::Call(_)
+                Stmt::FpCompare(_)
+                | Stmt::Call(_)
                 | Stmt::CallIndirect(_)
                 | Stmt::Svc(_)
                 | Stmt::CpuOp(_)

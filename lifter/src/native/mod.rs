@@ -10,6 +10,7 @@ mod discover;
 mod emit;
 mod fp_convert;
 mod fp_emit;
+mod fp_status_emit;
 mod immediates;
 mod imports;
 mod indirect_thunk;

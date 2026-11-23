@@ -64,6 +64,9 @@ pub(super) fn inventory(insns: &BTreeMap<u64, Insn>) -> RegionCoverage {
                     counts.tls_reads += 1;
                 }
                 Stmt::SetSysReg(SysReg::TpidrEl0, _) => counts.tls_writes += 1,
+                Stmt::FpCompare(_) => counts.fp_scalar_alu += 1,
+                Stmt::FpToInt(plan) if plan.count == 1 => counts.fp_scalar_alu += 1,
+                Stmt::FpToInt(_) => counts.fp_vector_alu += 1,
                 Stmt::FpFromInt(plan) if plan.lanes == 1 => counts.fp_scalar_alu += 1,
                 Stmt::FpFromInt(_) => counts.fp_vector_alu += 1,
                 Stmt::Fp(plan) if plan.lanes == 1 => counts.fp_scalar_alu += 1,

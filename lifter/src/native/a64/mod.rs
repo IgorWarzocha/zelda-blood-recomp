@@ -6,6 +6,7 @@ mod branch;
 mod common;
 pub(super) mod extended;
 pub(super) mod fp;
+pub(super) mod fp_status;
 mod imm;
 pub mod ir;
 mod memory;

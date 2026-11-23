@@ -159,6 +159,8 @@ impl Lowering<'_> {
                     e.registers.reload(e.b, e.cpu);
                     e.cmp_narrow = None;
                 }
+                Stmt::FpCompare(plan) => e.fp_set_flags(*plan, &temps),
+                Stmt::FpToInt(plan) => e.fp_to_integer(*plan),
                 Stmt::FpFromInt(plan) => {
                     packed = Some(e.fp_from_integer(plan, &temps, runtime.unwrap().fp_value));
                 }

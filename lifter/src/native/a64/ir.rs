@@ -104,6 +104,8 @@ pub enum Stmt {
     CpuOp(crate::runtime::Operation),
     Fp(Box<super::fp::Arithmetic>),
     FpFromInt(super::fp::IntConversion),
+    FpCompare(super::fp_status::Compare),
+    FpToInt(super::fp_status::ToInt),
     VectorInt(Box<super::vector_int::Plan>),
     VectorMemory {
         plan: super::vector_memory::Plan,
