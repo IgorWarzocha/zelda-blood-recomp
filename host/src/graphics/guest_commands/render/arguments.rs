@@ -80,7 +80,7 @@ pub(super) fn physical_args(
             // The NVN 1D ABI is {count, first}. Vulkan instead reads
             // {x, y, z}; first is delivered through the stage inputs below.
             let dims = device
-                .private_data(&[0, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0])
+                .draw_operand_data(&[0, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0])
                 .map_err(fault)?;
             (DrawArgs::MeshIndirect { source: dims }, None)
         }
@@ -99,11 +99,11 @@ pub(super) fn patch_indirect(
         } => (source.slice(if *indexed { 16 } else { 12 }, 4)?, 4),
         DrawArgs::MeshIndirect { source } => {
             if let Some(words) = mesh_words {
-                record.copy_physical(words, source, 4)?;
+                record.patch_draw_operand(words, source, 4)?;
                 let first = words.slice(4, 4)?;
                 for stage in stages.iter().flatten() {
                     if let Some(root) = &stage.indirect_first_group {
-                        record.copy_physical(&first, root, 4)?;
+                        record.patch_draw_operand(&first, root, 4)?;
                     }
                 }
                 if let Some(bank) = stages[2]
@@ -111,7 +111,7 @@ pub(super) fn patch_indirect(
                     .or(stages[3].as_ref())
                     .and_then(|initial| initial.indirect_driver.as_ref())
                 {
-                    record.copy_physical(&first, &bank.slice(16, 4)?, 4)?;
+                    record.patch_draw_operand(&first, &bank.slice(16, 4)?, 4)?;
                 }
             }
             (source.clone(), 12)
@@ -120,7 +120,7 @@ pub(super) fn patch_indirect(
     };
     for stage in stages.iter().flatten() {
         if let Some(input) = &stage.indirect_driver {
-            record.copy_physical(&source, input, len)?;
+            record.patch_draw_operand(&source, input, len)?;
         }
     }
     Ok(())

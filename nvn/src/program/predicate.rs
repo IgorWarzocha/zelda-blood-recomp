@@ -1,6 +1,9 @@
 //! Qualify original render bodies whose guest writes are covered by a device gate.
 use super::{Compiled, Product, Program};
-use crate::{Device, LaunchMaterials, commands::Op};
+use crate::{
+    Device, DrawArgs, LaunchMaterials,
+    commands::{CopyOrigin, Op},
+};
 use std::sync::Arc;
 mod diagnostic;
 
@@ -97,6 +100,32 @@ fn shape(program: &Program, device: &Device) -> Result<(), &'static str> {
     if body.source.ops.is_empty() {
         return Err("draw-empty");
     }
+    let setup_draw = body
+        .source
+        .ops
+        .last()
+        .and_then(|op| {
+            let Op::Launch(launch) = op else { return None };
+            let draw = launch.draw()?;
+            matches!(
+                draw.args,
+                DrawArgs::Indirect { .. } | DrawArgs::MeshIndirect { .. }
+            )
+            .then_some(launch)
+        })
+        .filter(|_| {
+            body.source.ops[..body.source.ops.len() - 1]
+                .iter()
+                .all(|op| {
+                    matches!(
+                        op,
+                        Op::Copy {
+                            origin: CopyOrigin::DrawOperand,
+                            ..
+                        }
+                    )
+                })
+        });
     for op in &body.source.ops {
         match op {
             // Clear::encode uses LOAD plus gated ClearAttachments, never an
@@ -106,6 +135,22 @@ fn shape(program: &Program, device: &Device) -> Result<(), &'static str> {
             Op::Launch(launch) if launch.draw().is_some() => {
                 // Non-late launches own a checked native binding. The caller
                 // qualifies each late launch's original or selected material.
+            }
+            Op::Copy {
+                dst,
+                origin: CopyOrigin::DrawOperand,
+                ..
+            } if setup_draw.is_some_and(|draw| {
+                draw.buffer_uses().iter().any(|use_| {
+                    !use_.scope.write
+                        && Arc::ptr_eq(&use_.span.buffer, &dst.buffer)
+                        && use_.span.offset <= dst.offset
+                        && dst.offset + dst.len <= use_.span.offset + use_.span.len
+                })
+            }) =>
+            {
+                // Only this invocation can observe the patched range. Encode
+                // the transfer normally; conditional rendering gates the draw.
             }
             other => return Err(unsupported(other)),
         }

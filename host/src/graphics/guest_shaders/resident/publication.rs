@@ -231,7 +231,7 @@ impl Publication {
         let root_words = state.words();
         let root = if input.patch_first_group {
             device
-                .private_data(&roots::words(root_words))
+                .draw_operand_data(&roots::words(root_words))
                 .map_err(fault)?
         } else {
             self.root

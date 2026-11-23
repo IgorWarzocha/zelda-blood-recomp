@@ -72,6 +72,14 @@ impl Preparation {
         ))
     }
 
+    /// Fresh, disjoint bytes for the owning indirect draw. Never publish a
+    /// mapping, descriptor, host observer or retained-bank loan for them.
+    pub fn draw_operand_data(&self, bytes: &[u8]) -> Result<PhysicalSlice, Error> {
+        Ok(PhysicalSlice::draw_operand(
+            self.0.shader_data.capture(self.context(), bytes)?,
+        ))
+    }
+
     /// Assign a lane only for an actual retained packet, never for prediction.
     pub fn fault_lane(&self, source: &[u8; 32]) -> Result<(u64, bool), Error> {
         self.0.fault.lane(source)

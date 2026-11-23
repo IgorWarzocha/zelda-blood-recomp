@@ -14,6 +14,7 @@ pub struct PhysicalSlice {
     pub(crate) span: Span,
     origin: Option<Arc<Origin>>,
     private_data: bool,
+    draw_operand: bool,
     pub(crate) writable: bool,
     prepared: Option<Arc<crate::program::shader_data::Receipt>>,
 }
@@ -28,6 +29,7 @@ impl PhysicalSlice {
             })),
             span,
             private_data: false,
+            draw_operand: false,
             writable: true,
             prepared: None,
         }
@@ -65,6 +67,12 @@ impl PhysicalSlice {
         Self::prepared(span, writable, None)
     }
 
+    pub(crate) fn draw_operand(span: Span) -> Self {
+        let mut slice = Self::private(span, true);
+        slice.draw_operand = true;
+        slice
+    }
+
     pub(crate) fn prepared(
         span: Span,
         writable: bool,
@@ -74,6 +82,7 @@ impl PhysicalSlice {
             span,
             origin: None,
             private_data: true,
+            draw_operand: false,
             writable,
             prepared,
         }
@@ -131,6 +140,7 @@ impl PhysicalSlice {
             span: self.span.slice(offset, size),
             origin: self.origin.clone(),
             private_data: self.private_data,
+            draw_operand: self.draw_operand,
             writable: self.writable,
             prepared: self.prepared.clone(),
         })
@@ -149,6 +159,7 @@ impl Pool {
             },
             origin: None,
             private_data: false,
+            draw_operand: false,
             writable: true,
             prepared: None,
         })
@@ -323,6 +334,32 @@ impl Recorder<'_> {
         dst: &PhysicalSlice,
         size: u64,
     ) -> Result<(), Error> {
+        self.copy_physical_origin(src, dst, size, crate::commands::CopyOrigin::Operand)
+    }
+
+    /// Patch one fresh indirect draw input. Its allocation is neither guest
+    /// mapped nor a retained payload; only the owning draw may observe it.
+    pub fn patch_draw_operand(
+        &mut self,
+        src: &PhysicalSlice,
+        dst: &PhysicalSlice,
+        size: u64,
+    ) -> Result<(), Error> {
+        if !dst.draw_operand {
+            return Err(Error::Invalid(
+                "indirect draw patch lacks private operand owner",
+            ));
+        }
+        self.copy_physical_origin(src, dst, size, crate::commands::CopyOrigin::DrawOperand)
+    }
+
+    fn copy_physical_origin(
+        &mut self,
+        src: &PhysicalSlice,
+        dst: &PhysicalSlice,
+        size: u64,
+        origin: crate::commands::CopyOrigin,
+    ) -> Result<(), Error> {
         if size == 0 {
             return Ok(());
         }
@@ -336,7 +373,7 @@ impl Recorder<'_> {
         self.ops.push(crate::commands::Op::Copy {
             src: src.span,
             dst: dst.span,
-            origin: crate::commands::CopyOrigin::Operand,
+            origin,
         });
         Ok(())
     }

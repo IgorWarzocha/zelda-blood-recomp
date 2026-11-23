@@ -93,7 +93,7 @@ impl Summary {
                     }
                     self.has_shaders = true;
                 }
-                Op::Copy { origin, .. } => self.copy_work[*origin as usize] += 1,
+                Op::Copy { origin, .. } => self.copy_work[origin.stat_index()] += 1,
                 Op::Compare(_)
                 | Op::EventSignal(_)
                 | Op::Fill { .. }

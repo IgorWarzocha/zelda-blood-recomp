@@ -23,7 +23,7 @@ impl Program {
                     let _ = write!(
                         out,
                         " origin={} src={} dst={}",
-                        CopyOrigin::NAMES[*origin as usize],
+                        CopyOrigin::NAMES[origin.stat_index()],
                         SpanTag(src),
                         SpanTag(dst),
                     );

@@ -347,7 +347,7 @@ impl<'a> Input<'a> {
                             src.len,
                         ],
                         flush,
-                        origin: *origin as usize,
+                        origin: origin.stat_index(),
                     }
                 }
                 Op::Fill { dst, word } => {

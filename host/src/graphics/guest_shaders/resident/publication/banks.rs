@@ -79,7 +79,13 @@ impl Binding {
                 && let Some((offset, size)) = input.physical_driver_patch()
             {
                 *self = Self::Empty;
-                let slice = device.private_data(&bytes.dense()).map_err(fault)?;
+                let bytes = bytes.dense();
+                let slice = if input.artifact.stage == n::Stage::Compute {
+                    device.private_data(&bytes)
+                } else {
+                    device.draw_operand_data(&bytes)
+                }
+                .map_err(fault)?;
                 let indirect = Some(slice.slice(offset, size).map_err(fault)?);
                 // Compute's argument copy publishes this private bank before
                 // its consumer. The shader cannot write or guest-alias it.

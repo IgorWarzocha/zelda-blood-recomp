@@ -18,9 +18,18 @@ pub(crate) enum CopyOrigin {
     Operand,
     Upload,
     Helper,
+    /// Writes a fresh invocation's private indirect draw input.
+    DrawOperand,
 }
 
 impl CopyOrigin {
+    pub(crate) fn stat_index(self) -> usize {
+        match self {
+            Self::DrawOperand => Self::Operand as usize,
+            other => other as usize,
+        }
+    }
+
     pub(crate) const NAMES: [&'static str; 5] = [
         "copy_guest",
         "copy_uniform",

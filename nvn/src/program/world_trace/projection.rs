@@ -31,7 +31,7 @@ impl Projection {
     pub(super) fn note(&mut self, at: (u64, usize, usize), op: &Op) {
         let (kind, src) = match op {
             Op::Copy { origin, src, .. } => (
-                CopyOrigin::NAMES[*origin as usize],
+                CopyOrigin::NAMES[origin.stat_index()],
                 Some(src.buffer.address + src.offset),
             ),
             Op::Launch(launch) => (launch.kind(), None),

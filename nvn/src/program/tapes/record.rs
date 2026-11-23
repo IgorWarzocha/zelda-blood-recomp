@@ -355,7 +355,7 @@ pub(super) fn record(
                                 &regions,
                             );
                         }
-                        copies[*origin as usize] += 1;
+                        copies[origin.stat_index()] += 1;
                     }
                     Op::Fill { dst, word } => unsafe {
                         ctx.vk

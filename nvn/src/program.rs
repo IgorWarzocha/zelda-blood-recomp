@@ -199,6 +199,24 @@ impl Program {
     }
 
     pub(crate) fn with_gpu_gate(&self, gate: Arc<crate::predicate::Gate>) -> Self {
+        if platform::frame_trace::event_enabled("nvn_predicate_private_setup")
+            && matches!(
+                self.0.source.ops.first(),
+                Some(Op::Copy {
+                    origin: crate::commands::CopyOrigin::DrawOperand,
+                    ..
+                })
+            )
+        {
+            platform::frame_trace::event(
+                "nvn_predicate_private_setup",
+                format_args!(
+                    "body={:x} copies={}",
+                    self.lifetime_key().0,
+                    self.0.source.ops.len() - 1,
+                ),
+            );
+        }
         let mut gated = Compiled::unencoded(
             self.0.source.clone(),
             self.0.ctx.clone(),
