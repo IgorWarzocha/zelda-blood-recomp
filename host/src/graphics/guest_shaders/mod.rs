@@ -167,7 +167,7 @@ impl Compilation {
         specialization: &n::Specialization,
     ) -> Result<Option<(Arc<n::Artifact>, Arc<StageLink>, Option<n::ArtifactUse>)>, BootFault> {
         let identity = source.identity();
-        self.startup_compute.observe(source, identity);
+        self.startup_compute.sources.observe(source);
         let products = self.products.entry(identity).or_default();
         products.retain(|product| product.artifact.strong_count() != 0);
         for product in products

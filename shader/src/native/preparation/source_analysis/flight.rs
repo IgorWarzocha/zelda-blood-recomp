@@ -46,7 +46,11 @@ fn key(source: &Arc<Source>) -> usize {
 }
 
 impl Flights {
-    fn failed(&self, source: &Source) -> bool {
+    pub(super) fn active(&self, id: usize) -> bool {
+        self.active.contains_key(&id)
+    }
+
+    pub(super) fn failed(&self, source: &Source) -> bool {
         self.failed
             .get(&std::ptr::from_ref(source).addr())
             .is_some_and(|owner| owner.strong_count() != 0)
@@ -68,11 +72,7 @@ impl Flights {
         if !head && self.active.len() >= LOOKAHEAD {
             return None;
         }
-        let flight = Arc::new(Flight {
-            source: source.clone(),
-            state: Default::default(),
-        });
-        self.active.insert(id, flight.clone());
+        let flight = self.open(source);
         if head {
             self.heads.push_back(flight.clone());
         } else {
@@ -81,31 +81,38 @@ impl Flights {
         Some(flight)
     }
 
-    pub(super) fn next(&mut self) -> Option<Arc<Flight>> {
-        self.heads.pop_front().or_else(|| self.jobs.pop_front())
+    pub(super) fn open(&mut self, source: &Arc<Source>) -> Arc<Flight> {
+        let flight = Arc::new(Flight {
+            source: source.clone(),
+            state: Default::default(),
+        });
+        let previous = self.active.insert(key(source), flight.clone());
+        debug_assert!(previous.is_none(), "only one exact Source flight can run");
+        flight
     }
 
-    pub(super) fn finish(&mut self, flight: &Arc<Flight>) {
-        self.active.remove(&key(&flight.source));
+    pub(super) fn next(&mut self) -> Option<Arc<Flight>> {
+        self.heads.pop_front().or_else(|| self.jobs.pop_front())
     }
 }
 
 impl Flight {
-    pub(super) fn run(&self, pool: &Pool) {
+    pub(super) fn run(&self, pool: &Pool, known: bool) {
         const EVENT: &str = "nvn_source_analysis_flight";
         let trace = platform::frame_trace::event_enabled(EVENT).then(platform::frame_trace::now_ns);
-        if std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let panicked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             let _ = self.source.analysis();
         }))
-        .is_err()
+        .is_err();
         {
-            // Like a shader-error result, an internal failure is observed
-            // only if the original operation actually consumes this source.
-            pool.queue
-                .lock()
-                .unwrap()
-                .flights
-                .remember_failure(&self.source);
+            let mut queue = pool.queue.lock().unwrap();
+            if panicked {
+                // Like a shader-error result, an internal failure is observed
+                // only if the original operation actually consumes this source.
+                queue.flights.remember_failure(&self.source);
+            }
+            queue.known.finish(&self.source, known);
+            queue.flights.active.remove(&key(&self.source));
         }
         let waiters = {
             let mut state = self.state.lock().unwrap();
@@ -119,7 +126,7 @@ impl Flight {
             platform::frame_trace::event(
                 EVENT,
                 format_args!(
-                    "begin_ns={begin_ns} end_ns={} source={:02x?}",
+                    "begin_ns={begin_ns} end_ns={} source={:02x?} startup={known}",
                     platform::frame_trace::now_ns(),
                     self.source.identity(),
                 ),
@@ -177,6 +184,7 @@ impl Source {
             && !queue.flights.failed(self)
             && queue.flights.request(self, false).is_some()
         {
+            queue.known.promote(self);
             drop(queue);
             pool.wake.notify_one();
         }
@@ -198,7 +206,9 @@ impl Source {
             if self.analysis_result_ready() || queue.flights.failed(self) {
                 return;
             }
-            queue.flights.request(self, true).unwrap()
+            let flight = queue.flights.request(self, true).unwrap();
+            queue.known.promote(self);
+            flight
         };
         pool.wake.notify_one();
         std::future::poll_fn(|cx| flight.poll(cx)).await;

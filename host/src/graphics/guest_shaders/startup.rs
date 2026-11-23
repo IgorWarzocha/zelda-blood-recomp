@@ -13,8 +13,12 @@ use std::{
 };
 
 mod offline_target;
-mod source_proofs;
-pub(super) use source_proofs::ComputeProducts;
+
+#[derive(Default)]
+pub(super) struct ComputeProducts {
+    artifacts: Vec<Arc<n::Artifact>>,
+    pub(super) sources: n::KnownComputeSources,
+}
 
 pub(super) const RETAINED_GRAPHICS: usize = 256;
 
@@ -185,8 +189,7 @@ impl State {
         let claimed = Mutex::new(HashSet::new());
         let (mut cached, mut built, mut pipelines, mut shared) = (0, 0, 0, 0);
         let mut waiting = Vec::new();
-        let mut source_proofs = source_proofs::Preparation::default();
-        let source_claims = source_proofs::Claims::default();
+        let mut qualified_sources = HashSet::new();
         let mut done = 0;
         progress(device, "Known compute shaders", 0, total)?;
         drive_startup(
@@ -210,18 +213,17 @@ impl State {
                     .insert((artifact.fingerprint, layout.clone()));
                 let outcome = new
                     .then(|| install_compute(&driver, &artifact, &layout, workers, cancel, false));
-                let proof = (!cancel.load(std::sync::atomic::Ordering::Acquire))
-                    .then(|| source_claims.prepare(source))
-                    .flatten();
-                Ok((hit, artifact, layout, outcome, proof))
+                Ok((hit, artifact, layout, outcome))
             },
             |result| {
                 if let Some((nth, result)) = result {
                     done += 1;
                     let (source, spec, key, _) = &jobs[nth];
                     match result {
-                        Ok((hit, artifact, layout, outcome, proof)) => {
-                            source_proofs.admit(&mut self.compilation.startup_compute, proof);
+                        Ok((hit, artifact, layout, outcome)) => {
+                            if source.task().is_none() {
+                                qualified_sources.insert(source.identity());
+                            }
                             self.compilation.install_startup(
                                 source.identity(),
                                 spec.clone(),
@@ -328,7 +330,11 @@ impl State {
             started.elapsed().as_millis(),
             n::compiler_identity()
         );
-        source_proofs.report(&self.compilation.startup_compute);
+        self.compilation.startup_compute.sources.enqueue(
+            jobs.into_iter()
+                .map(|(source, _, _, _)| source)
+                .filter(|source| qualified_sources.remove(&source.identity())),
+        );
         Ok(())
     }
 }

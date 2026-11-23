@@ -11,10 +11,12 @@ use std::{
 };
 mod demand;
 mod flight;
+mod known;
 use demand::Demand;
 pub use demand::{PacketSourceObserver, PacketSourceSample};
 pub use flight::SourceAnalysisFailure;
 pub(super) use flight::inherit_failure;
+pub use known::KnownComputeSources;
 
 const BACKLOG: usize = 64;
 const INPUT_BYTES: usize = 8 * 1024 * 1024;
@@ -48,6 +50,7 @@ struct Job {
 struct Queue {
     jobs: VecDeque<Job>,
     flights: flight::Flights,
+    known: known::Known,
     demand: Option<Arc<Demand>>,
     running: Vec<[u8; 32]>,
     bytes: usize,
@@ -219,16 +222,21 @@ impl Pool {
                 let mut queue = self.queue.lock().expect("source analysis queue poisoned");
                 loop {
                     if let Some(flight) = queue.flights.next() {
-                        break Work::Flight(flight);
+                        break Work::Flight(flight, false);
                     }
                     if let Some(demand) = &queue.demand {
                         if demand.admit_helper() {
                             break Work::Demand(demand.clone());
                         }
-                    } else if let Some(job) = queue.jobs.pop_back() {
-                        queue.bytes -= job.bytes;
-                        queue.running.push(job.identity);
-                        break Work::Speculation(job);
+                    } else {
+                        if let Some(source) = queue.known.next() {
+                            break Work::Flight(queue.flights.open(&source), true);
+                        }
+                        if let Some(job) = queue.jobs.pop_back() {
+                            queue.bytes -= job.bytes;
+                            queue.running.push(job.identity);
+                            break Work::Speculation(job);
+                        }
                     }
                     queue = self
                         .wake
@@ -242,9 +250,8 @@ impl Pool {
                     demand.help();
                     continue;
                 }
-                Work::Flight(flight) => {
-                    flight.run(self);
-                    self.queue.lock().unwrap().flights.finish(&flight);
+                Work::Flight(flight, known) => {
+                    flight.run(self, known);
                     continue;
                 }
             };
@@ -318,7 +325,7 @@ impl Pool {
 }
 
 enum Work {
-    Flight(Arc<flight::Flight>),
+    Flight(Arc<flight::Flight>, bool),
     Demand(Arc<Demand>),
     Speculation(Job),
 }
@@ -345,6 +352,9 @@ impl Source {
             pool.enqueue_skipped.fetch_add(1, Ordering::Relaxed);
             return;
         };
+        if self.analysis_result_ready() || queue.known.contains(self) {
+            return;
+        }
         queue
             .entries
             .retain(|_, entry| entry.source.strong_count() != 0);

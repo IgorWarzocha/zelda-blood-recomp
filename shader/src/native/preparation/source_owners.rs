@@ -15,29 +15,6 @@ struct Owners {
 
 static OWNERS: LazyLock<Mutex<Owners>> = LazyLock::new(|| Mutex::new(Owners::default()));
 
-/// Unpublished decode for one authenticated startup compute source.
-pub struct StartupAnalysis {
-    source: Arc<Source>,
-    decoded: ampere_spirv::DecodedSource,
-}
-
-impl StartupAnalysis {
-    pub fn retained_bytes(&self) -> usize {
-        self.decoded
-            .retained_bytes()
-            .saturating_add(self.source.control().len())
-            .saturating_add(self.source.code().len())
-            .saturating_add(std::mem::size_of::<Source>() + 2 * std::mem::size_of::<usize>())
-    }
-
-    /// Transfer only a successful immutable decode. The first ordered
-    /// consumer still owns shader errors and every mutable binding check.
-    pub fn publish(self) -> Arc<Source> {
-        let _ = self.source.decoded.set(Ok(self.decoded));
-        self.source
-    }
-}
-
 impl Source {
     /// Program serials own their lifetimes, not duplicate source analyses.
     pub fn shared(control: &[u8], code: &[u8], task: Option<Arc<Source>>) -> Arc<Self> {
@@ -51,22 +28,6 @@ impl Source {
         identity: &[u8; 32],
     ) -> Result<Arc<Self>, String> {
         Self::load_native(root, identity).map(Self::intern)
-    }
-
-    /// Prepare independently of the native pipeline and leave publication to
-    /// the startup product's byte budget. A failed proof is not a boot fault.
-    pub fn prepare_startup_compute(self: &Arc<Self>) -> Result<StartupAnalysis, Error> {
-        if self.info()?.stage != Stage::Compute || self.task().is_some() {
-            return Err(Error::Control);
-        }
-        let decoded = match self.decoded.get() {
-            Some(result) => result.clone()?,
-            None => ampere_spirv::DecodedSource::new(self.control.clone(), self.code.clone())?,
-        };
-        Ok(StartupAnalysis {
-            source: self.clone(),
-            decoded,
-        })
     }
 
     /// Pair task identity without requalifying the already-owned mesh bytes.

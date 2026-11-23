@@ -36,6 +36,7 @@ pub fn identity() -> String {
             "src/native/preparation/source_analysis.rs",
             "src/native/preparation/source_analysis/demand.rs",
             "src/native/preparation/source_analysis/flight.rs",
+            "src/native/preparation/source_analysis/known.rs",
             "src/native/preparation/source_owners.rs",
             "src/native/preparation/vertex.rs",
             "src/native/prepared.rs",
