@@ -240,19 +240,20 @@ impl Window {
             }
             Entry::Dispatch(compute::CapturedDispatch {
                 dispatch,
-                mut packets,
+                packets,
                 plan,
                 argument_probe,
             }) => {
                 // Only StagePacket preparation moved ahead. Binding the live
                 // indirect slice, driver words and dispatch stay at this cut.
-                let packet = packets
-                    .next(owner.shaders, owner.device)
-                    .expect("one result per captured dispatch");
-                packets.finish(owner.shaders, owner.device)?;
+                let [Some(packet), None, None, None] =
+                    packets.results(owner.shaders, owner.device)?
+                else {
+                    unreachable!("one stage packet per captured dispatch");
+                };
                 let marker = dispatch.record_prepared(
                     &plan,
-                    packet?,
+                    packet,
                     owner.shaders,
                     owner.device,
                     recording.get_or_insert_with(|| owner.device.begin_recording()),
@@ -305,7 +306,7 @@ impl Window {
             runtime.run(|owner| match entry {
                 Entry::Draw(draw) => draw.finish(owner),
                 Entry::Conditional(body) => body.finish(owner),
-                Entry::Dispatch(mut body) => {
+                Entry::Dispatch(body) => {
                     let _ = body.packets.finish(owner.shaders, owner.device);
                 }
                 _ => {}

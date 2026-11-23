@@ -1,0 +1,213 @@
+//! A captured operation lends one typed result slot to its worker and issuer.
+use super::super::{Error, RecordingPool, Work};
+use super::{Credit, IN_METADATA, MetadataScope, SERIAL};
+use std::{
+    sync::{
+        Arc, Condvar, Mutex,
+        atomic::{AtomicBool, Ordering},
+        mpsc,
+    },
+    task::{Context, Poll, Waker},
+};
+
+type Job = Box<dyn FnOnce() + Send>;
+
+enum ResultState<T> {
+    Waiting(Option<Waker>),
+    Completed(Result<T, Error>),
+    Taken,
+}
+
+struct Slot<T> {
+    completed: AtomicBool,
+    state: Mutex<ResultState<T>>,
+    finished: Condvar,
+}
+
+impl<T> Slot<T> {
+    fn publish(&self, result: Result<T, Error>) {
+        let waiter = {
+            let mut state = self.state.lock().unwrap();
+            let ResultState::Waiting(waiter) =
+                std::mem::replace(&mut *state, ResultState::Completed(result))
+            else {
+                unreachable!("only the original preparation producer publishes");
+            };
+            self.completed.store(true, Ordering::Release);
+            waiter
+        };
+        self.finished.notify_one();
+        if let Some(waiter) = waiter {
+            waiter.wake();
+        }
+    }
+}
+
+// A queued job can be dropped during pool shutdown without entering its body.
+// Deliver that cancellation to the original consumer, including blocking drains.
+struct Producer<T>(Option<Arc<Slot<T>>>);
+
+impl<T> Producer<T> {
+    fn finish(mut self, result: Result<T, Error>) {
+        self.0.take().unwrap().publish(result);
+    }
+}
+
+impl<T> Drop for Producer<T> {
+    fn drop(&mut self) {
+        if let Some(slot) = self.0.take() {
+            slot.publish(Err(Error::Invalid("native metadata preparation cancelled")));
+        }
+    }
+}
+
+/// Work and cancellation both resolve the same ordered consumer's receipt.
+#[must_use = "An admitted metadata job must be completed or drained"]
+pub struct PreparedMetadata<T> {
+    slot: Arc<Slot<T>>,
+    inline: Option<Job>,
+    serial: usize,
+}
+
+impl<T> PreparedMetadata<T> {
+    pub fn serial(&self) -> usize {
+        self.serial
+    }
+
+    pub fn ready(&self) -> bool {
+        self.slot.completed.load(Ordering::Acquire)
+    }
+
+    /// Start a deferred fallback only when its owning operation reaches the
+    /// ordered head. A returned job has never run and can finish locally.
+    pub fn poll_ready(&mut self, pool: &RecordingPool, cx: &Context<'_>) -> Poll<()> {
+        if self.ready() {
+            return Poll::Ready(());
+        }
+        if let Some(job) = self.inline.take()
+            && let Err(mpsc::SendError(Work::Metadata(job))) = pool
+                .send
+                .as_ref()
+                .expect("live retained recording pool")
+                .send(Work::Metadata(job))
+        {
+            job();
+        }
+        let mut state = self.slot.state.lock().unwrap();
+        if let ResultState::Waiting(waiter) = &mut *state {
+            if waiter.as_ref().is_none_or(|w| !w.will_wake(cx.waker())) {
+                *waiter = Some(cx.waker().clone());
+            }
+            Poll::Pending
+        } else {
+            Poll::Ready(())
+        }
+    }
+
+    fn complete(&mut self) {
+        if let Some(job) = self.inline.take() {
+            job();
+        }
+        if !self.ready() {
+            let state = self.slot.state.lock().unwrap();
+            drop(
+                self.slot
+                    .finished
+                    .wait_while(state, |state| matches!(state, ResultState::Waiting(_)))
+                    .unwrap(),
+            );
+        }
+    }
+
+    pub fn finish(mut self) -> Result<T, Error> {
+        self.complete();
+        match std::mem::replace(&mut *self.slot.state.lock().unwrap(), ResultState::Taken) {
+            ResultState::Completed(result) => result,
+            _ => unreachable!("one original metadata completion"),
+        }
+    }
+}
+
+impl<T> Drop for PreparedMetadata<T> {
+    fn drop(&mut self) {
+        // Pending work must not outlive admitted input and accounting owners.
+        self.complete();
+    }
+}
+
+impl RecordingPool {
+    /// Start one captured operation immediately. The typed return shape
+    /// belongs to its consumer, and submission does not copy it via a channel.
+    pub fn prepare_owned<T: Send + 'static>(
+        &self,
+        role: &'static str,
+        count: usize,
+        prepare: impl FnOnce() -> T + Send + 'static,
+    ) -> PreparedMetadata<T> {
+        let serial = SERIAL.fetch_add(1, Ordering::Relaxed);
+        let credit = if !IN_METADATA.get()
+            && self
+                .credits
+                .try_update(Ordering::AcqRel, Ordering::Acquire, |count| {
+                    (count < super::super::MAX_WORK_JOBS).then_some(count + 1)
+                })
+                .is_ok()
+        {
+            Some(Credit(self.credits.clone()))
+        } else {
+            None
+        };
+        let asynchronous = credit.is_some();
+        let slot = Arc::new(Slot {
+            completed: AtomicBool::new(false),
+            state: Mutex::new(ResultState::Waiting(None)),
+            finished: Condvar::new(),
+        });
+        let producer = Producer(Some(slot.clone()));
+        let job = Box::new(move || {
+            let _credit = credit;
+            let _metadata = MetadataScope::enter();
+            let _span = platform::frame_trace::Span::begin(
+                "nvn_parallel_preparation_job",
+                format_args!("serial={serial} role={role} lane=0 rows={count} consumer_batch=true"),
+            );
+            let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(prepare))
+                .map_err(|_| Error::Invalid("native metadata preparation worker panicked"));
+            let complete = result.is_ok();
+            producer.finish(result);
+            platform::frame_trace::event(
+                "nvn_parallel_preparation_summary",
+                format_args!(
+                    "serial={serial} role={role} rows={count} consumer_batch=true complete={complete}"
+                ),
+            );
+        }) as Job;
+        let inline = if asynchronous {
+            match self
+                .send
+                .as_ref()
+                .expect("live retained recording pool")
+                .send(Work::Metadata(job))
+            {
+                Ok(()) => None,
+                Err(mpsc::SendError(Work::Metadata(job))) => Some(job),
+                Err(_) => unreachable!("only owned metadata was sent"),
+            }
+        } else {
+            Some(job)
+        };
+        platform::frame_trace::event(
+            "nvn_parallel_preparation",
+            format_args!(
+                "serial={serial} role={role} rows={count} lanes=1 consumer_batch=true queued_jobs={} deferred_inline_jobs={} result=slot",
+                usize::from(inline.is_none()),
+                usize::from(inline.is_some()),
+            ),
+        );
+        PreparedMetadata {
+            slot,
+            inline,
+            serial,
+        }
+    }
+}

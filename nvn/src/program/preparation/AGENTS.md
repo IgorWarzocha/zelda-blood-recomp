@@ -1,7 +1,6 @@
 - Seal sources/prepare metadata under bounded admission. Accepted source/batch owns captured operands and original result. Ready is not bytes, alias or GPU authority.
-- Capture one actual consumer's ordered inputs → start its independent metadata immediately. PreparedBatch may be ready during later capture. No unrelated completion group or final caller lane before receipt.
-- Bound metadata/upload together. No credit → retain an owned fallback, never run it in a poll. Nested work must not wait for children queued behind itself; run locally or use independent capacity.
-- Preserve input/result order and first failure. Consume or drain every accepted receipt before releasing its owners. Cancellation may hand off drainage with operands and accounting intact; no mandatory caller join. Ordered owner still accounts every material after earlier recording failure.
-- Poll and blocking consume share one completion owner. Register the exact waiting head against receipt publication, not a timeout or whole-window wake. Deferred fallback may enter the pool at the consumed head only. Queued failure stays error.
+- Start one consumer's independent metadata immediately after ordered capture. PreparedMetadata owns one typed result slot, shared by producer, registered head and blocking drain. No result-channel transfer or wait for unrelated consumers.
+- Bound metadata/upload together. No credit → retain owned fallback until the consuming head. Only there dispatch it or run locally if the queue has stopped. Nested work must not wait for children behind itself.
+- Preserve input/result order and first failure. Consume or drain every accepted receipt before releasing its owners. Cancellation resolves the original receipt as an error. Ordered owner still accounts every material after earlier recording failure.
 - Seal lends original unencoded source and exact footprint to ordered issue. Per-consumer receipt supplies work, no new rendering/submit dependency.
 - `consumer_batch=true`: `nvn_parallel_preparation` records immediate admission and queue vs inline. Matching job span records execution. Admission duration/job count ≠ frame latency/GPU throughput.

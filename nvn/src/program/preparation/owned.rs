@@ -10,8 +10,8 @@ use std::{
     },
 };
 
-mod batch;
-pub use batch::PreparedBatch;
+mod receipt;
+pub use receipt::PreparedMetadata;
 static SERIAL: AtomicUsize = AtomicUsize::new(1);
 
 thread_local! {
@@ -20,15 +20,25 @@ thread_local! {
     static IN_METADATA: Cell<bool> = const { Cell::new(false) };
 }
 
-struct Active<'a> {
-    count: &'a AtomicUsize,
-    previous: bool,
+struct MetadataScope(bool);
+
+impl MetadataScope {
+    fn enter() -> Self {
+        Self(IN_METADATA.replace(true))
+    }
 }
+
+impl Drop for MetadataScope {
+    fn drop(&mut self) {
+        IN_METADATA.set(self.0);
+    }
+}
+
+struct Active<'a>(&'a AtomicUsize);
 
 impl Drop for Active<'_> {
     fn drop(&mut self) {
-        self.count.fetch_sub(1, Ordering::Release);
-        IN_METADATA.set(self.previous);
+        self.0.fetch_sub(1, Ordering::Release);
     }
 }
 
@@ -112,10 +122,8 @@ impl RecordingPool {
                 let _credit = credit;
                 let active = running.active.fetch_add(1, Ordering::AcqRel) + 1;
                 running.peak.fetch_max(active, Ordering::Relaxed);
-                let _active = Active {
-                    count: &running.active,
-                    previous: IN_METADATA.replace(true),
-                };
+                let _active = Active(&running.active);
+                let _metadata = MetadataScope::enter();
                 let _span = platform::frame_trace::Span::begin(
                     "nvn_parallel_preparation_job",
                     format_args!(

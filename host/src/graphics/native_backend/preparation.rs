@@ -27,6 +27,10 @@ impl Preparation {
         move || Self::new(owner.clone(), native.clone())
     }
 
+    pub(in crate::graphics) fn fork(&self) -> Self {
+        Self::new(self.owner.clone(), self.native.clone())
+    }
+
     pub(in crate::graphics) fn include_counters(&self, (mappings, images): (usize, usize)) {
         self.mappings.set(self.mappings.get() + mappings);
         self.cold_images.set(self.cold_images.get() + images);

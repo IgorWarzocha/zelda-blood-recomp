@@ -32,48 +32,38 @@ async fn wait_receipt(
 type Completed = (
     Result<Arc<StagePacket>, BootFault>,
     MaterialLease,
-    (usize, usize),
     Option<Arc<Pending>>,
 );
+type Captures = [Option<StageInvocation>; 4];
+type Rows = [Option<Completed>; 4];
+type Batch = (Rows, (usize, usize));
 
 struct Deferred {
-    invocations: Vec<StageInvocation>,
+    invocations: Captures,
     native: Arc<resident::NativeCache>,
-    factory: Box<dyn Fn() -> Preparation + Send + Sync>,
+    device: Preparation,
     tail_fault: Option<BootFault>,
 }
 
-fn prepare(
-    records: &nvn::RecordingPool,
-    invocations: Vec<StageInvocation>,
-    native: Arc<resident::NativeCache>,
-    factory: impl Fn() -> Preparation + Send + Sync + 'static,
-) -> Result<nvn::PreparedBatch<Completed>, BootFault> {
-    records
-        .prepare_owned("shader_invocations", invocations, move |invocation| {
-            let mut device = factory();
-            // No packet worker waits on compiler work or a nested metadata job.
-            let packet = invocation.packet(&native, &mut device);
-            let install = invocation.pending().cloned();
-            (packet, invocation.0.material, device.counters(), install)
-        })
-        .map_err(fault)
+enum Work {
+    Deferred(Box<Deferred>),
+    Pending(nvn::PreparedMetadata<Batch>),
+    Failed(BootFault, Captures),
+    Empty,
 }
 
 /// Keep every admitted result until its original ordered owner applies accounting.
 #[must_use = "Finish every admitted stage batch, including after a consumer failure"]
-pub(in crate::graphics) struct StagePackets {
-    deferred: Option<Box<Deferred>>,
-    pending: Option<nvn::PreparedBatch<Completed>>,
-    completed: std::vec::IntoIter<Completed>,
-    failure: Option<BootFault>,
-    failed_capture: Vec<StageInvocation>,
-}
+pub(in crate::graphics) struct StagePackets(Work);
 
 impl StagePackets {
     /// Poll only. Backpressure or an actual ordered cut executes inline fallback.
-    pub(in crate::graphics) fn ready(&mut self) -> bool {
-        self.deferred.is_none() && self.pending.as_mut().is_none_or(nvn::PreparedBatch::ready)
+    pub(in crate::graphics) fn ready(&self) -> bool {
+        match &self.0 {
+            Work::Deferred(_) => false,
+            Work::Pending(pending) => pending.ready(),
+            Work::Failed(..) | Work::Empty => true,
+        }
     }
 
     pub(in crate::graphics) async fn wait_ready(
@@ -81,12 +71,11 @@ impl StagePackets {
         records: &nvn::RecordingPool,
         reservation: Option<usize>,
     ) {
-        if let Some(deferred) = self.deferred.as_ref() {
+        if let Work::Deferred(deferred) = &self.0 {
             // Complete the original capture verdicts first. A later mapping
             // or native packet fault cannot overtake any prior capture fault.
-            let device = (deferred.factory)();
             let mut failure = None;
-            for invocation in &deferred.invocations {
+            for invocation in deferred.invocations.iter().flatten() {
                 if let Some(pending) = invocation.pending() {
                     wait_receipt(
                         reservation.map(|reservation| (reservation, pending.flight_key())),
@@ -95,98 +84,108 @@ impl StagePackets {
                     )
                     .await;
                 }
-                if let Err(error) = invocation.captured(device.caps()) {
+                if let Err(error) = invocation.captured(deferred.device.caps()) {
                     failure = Some(error);
                     break;
                 }
             }
+            let Work::Deferred(deferred) = std::mem::replace(&mut self.0, Work::Empty) else {
+                unreachable!();
+            };
             let Deferred {
                 invocations,
                 native,
-                factory,
+                device,
                 tail_fault,
-            } = *self.deferred.take().unwrap();
-            self.admit_preparation(
-                failure.or(tail_fault),
-                records,
-                invocations,
-                native,
-                factory,
-            );
+            } = *deferred;
+            self.0 = admit(failure.or(tail_fault), records, invocations, native, device);
         }
-        if let Some(batch) = self.pending.as_mut() {
-            wait_receipt(reservation.zip(batch.pending_serial()), "metadata", |cx| {
+        if let Work::Pending(batch) = &mut self.0 {
+            wait_receipt(reservation.map(|r| (r, batch.serial())), "metadata", |cx| {
                 batch.poll_ready(records, cx)
             })
             .await;
         }
     }
 
-    pub(in crate::graphics) fn next(
-        &mut self,
+    pub(in crate::graphics) fn results(
+        self,
         shaders: &mut State,
         device: &mut Preparation,
-    ) -> Option<Result<Arc<StagePacket>, BootFault>> {
-        assert!(
-            self.deferred.is_none(),
-            "wait on the exact compiler receipt before ordered issue"
-        );
-        if let Some(pending) = self.pending.take() {
-            match pending.finish() {
-                Ok(rows) => self.completed = rows.into_iter(),
-                Err(error) => self.failure = Some(fault(error)),
+    ) -> Result<[Option<Arc<StagePacket>>; 4], BootFault> {
+        let rows: Rows = match self.0 {
+            Work::Pending(pending) => {
+                let (rows, counters) = pending.finish().map_err(fault)?;
+                device.include_counters(counters);
+                rows
             }
-        }
-        if let Some(error) = self.failure.take() {
-            for invocation in self.failed_capture.drain(..) {
-                if let Some(pending) = invocation.pending() {
-                    pending.install(&mut shaders.compilation);
+            Work::Failed(error, invocations) => {
+                for invocation in invocations.into_iter().flatten() {
+                    if let Some(pending) = invocation.pending() {
+                        pending.install(&mut shaders.compilation);
+                    }
+                    StageInvocation::finish(invocation.0.material, &mut shaders.recipes);
                 }
-                StageInvocation::finish(invocation.0.material, &mut shaders.recipes);
+                return Err(error);
             }
-            return Some(Err(error));
-        }
-        let (packet, material, counters, install) = self.completed.next()?;
-        if let Some(install) = install {
-            install.install(&mut shaders.compilation);
-        }
-        device.include_counters(counters);
-        StageInvocation::finish(material, &mut shaders.recipes);
-        Some(packet)
+            Work::Empty => Default::default(),
+            Work::Deferred(_) => unreachable!("wait on the original compiler receipt"),
+        };
+        let mut failure = None;
+        // Drain the admitted cohort even when the first stage fails. Each
+        // packet stays in its original graphics stage slot.
+        let packets = rows.map(|row| {
+            let (packet, material, install) = row?;
+            if let Some(install) = install {
+                install.install(&mut shaders.compilation);
+            }
+            StageInvocation::finish(material, &mut shaders.recipes);
+            match packet {
+                Ok(packet) => Some(packet),
+                Err(error) => {
+                    failure.get_or_insert(error);
+                    None
+                }
+            }
+        });
+        failure.map_or(Ok(packets), Err)
     }
 
     pub(in crate::graphics) fn finish(
-        &mut self,
+        self,
         shaders: &mut State,
         device: &mut Preparation,
     ) -> Result<(), BootFault> {
-        let mut failure = None;
-        while let Some(result) = self.next(shaders, device) {
-            if failure.is_none() {
-                failure = result.err();
-            }
-        }
-        failure.map_or(Ok(()), Err)
+        self.results(shaders, device).map(|_| ())
     }
+}
 
-    fn admit_preparation(
-        &mut self,
-        failure: Option<BootFault>,
-        records: &nvn::RecordingPool,
-        invocations: Vec<StageInvocation>,
-        native: Arc<resident::NativeCache>,
-        factory: impl Fn() -> Preparation + Send + Sync + 'static,
-    ) {
-        if let Some(error) = failure {
-            self.failure = Some(error);
-            self.failed_capture = invocations;
-        } else {
-            match prepare(records, invocations, native, factory) {
-                Ok(batch) => self.pending = Some(batch),
-                Err(error) => self.failure = Some(error),
-            }
-        }
+fn admit(
+    failure: Option<BootFault>,
+    records: &nvn::RecordingPool,
+    invocations: Captures,
+    native: Arc<resident::NativeCache>,
+    mut device: Preparation,
+) -> Work {
+    if let Some(error) = failure {
+        return Work::Failed(error, invocations);
     }
+    let count = invocations.iter().flatten().count();
+    if count == 0 {
+        return Work::Empty;
+    }
+    Work::Pending(records.prepare_owned("shader_invocations", count, move || {
+        // All stages borrow the same admitted device snapshot. The original
+        // ordered actor still installs each result and drains its accounting.
+        let rows = invocations.map(|invocation| {
+            invocation.map(|invocation| {
+                let packet = invocation.packet(&native, &mut device);
+                let install = invocation.pending().cloned();
+                (packet, invocation.0.material, install)
+            })
+        });
+        (rows, device.counters())
+    }))
 }
 
 impl State {
@@ -195,38 +194,31 @@ impl State {
     pub(in crate::graphics) fn stream_invocations(
         &mut self,
         device: &mut Preparation,
-        _resources: &ReadResources,
-        invocations: Vec<StageInvocation>,
+        invocations: Captures,
         records: &nvn::RecordingPool,
         tail_fault: Option<BootFault>,
     ) -> StagePackets {
         let native = self.stable.native.clone();
-        let factory = device.factory();
+        let worker = device.fork();
         let cold = invocations
             .iter()
+            .flatten()
             .filter_map(StageInvocation::pending)
             .any(|pending| !pending.ready());
-        let mut packets = StagePackets {
-            deferred: None,
-            pending: None,
-            completed: Vec::new().into_iter(),
-            failure: None,
-            failed_capture: Vec::new(),
-        };
-        if cold {
-            packets.deferred = Some(Box::new(Deferred {
+        StagePackets(if cold {
+            Work::Deferred(Box::new(Deferred {
                 invocations,
                 native,
-                factory: Box::new(factory),
+                device: worker,
                 tail_fault,
-            }));
+            }))
         } else {
             let failure = invocations
                 .iter()
+                .flatten()
                 .find_map(|invocation| invocation.captured(device.caps()).err())
                 .or(tail_fault);
-            packets.admit_preparation(failure, records, invocations, native, factory);
-        }
-        packets
+            admit(failure, records, invocations, native, worker)
+        })
     }
 }

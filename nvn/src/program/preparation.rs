@@ -16,7 +16,7 @@ mod owned;
 // Shared admission for independent metadata and immutable upload jobs.
 // Exhaustion retains the original deferred-inline path, never a false receipt.
 const MAX_WORK_JOBS: usize = 2048;
-pub use owned::PreparedBatch;
+pub use owned::PreparedMetadata;
 
 type Notify = Arc<dyn Fn() + Send + Sync>;
 

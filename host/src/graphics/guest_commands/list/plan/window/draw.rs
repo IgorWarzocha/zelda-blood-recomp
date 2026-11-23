@@ -3,7 +3,6 @@ use super::*;
 
 pub(super) struct Captured {
     invocation: render::DrawInvocation,
-    stages: [bool; 4],
     packets: guest_shaders::StagePackets,
 }
 
@@ -20,16 +19,10 @@ impl Captured {
         let Some(mut invocation) = site.capture_invocation(draw, operands, runtime).await? else {
             return Ok(None);
         };
-        let stages = invocation.stages.each_ref().map(Option::is_some);
-        let inputs = invocation
-            .stages
-            .iter_mut()
-            .filter_map(Option::take)
-            .collect();
+        let inputs = std::mem::take(&mut invocation.stages);
         let packets = runtime.run(|owner| {
             owner.shaders.stream_invocations(
                 owner.device,
-                owner.resources,
                 inputs,
                 owner.recording_pool,
                 invocation.capture_error.take(),
@@ -37,7 +30,6 @@ impl Captured {
         });
         Ok(Some(Self {
             invocation,
-            stages,
             packets,
         }))
     }
@@ -60,42 +52,23 @@ impl Captured {
         native: &mut Native,
         pending: &mut Option<nvn::Recording>,
     ) -> Result<(), BootFault> {
-        let Self {
-            invocation,
-            stages: required,
-            mut packets,
-        } = self;
-        let result = (|| {
-            let mut stages = [None, None, None, None];
-            for (slot, required) in required.into_iter().enumerate() {
-                if required {
-                    stages[slot] = Some(
-                        packets
-                            .next(owner.shaders, owner.device)
-                            .expect("one result per admitted stage invocation")?,
-                    );
-                }
-            }
-            let recording = pending.get_or_insert_with(|| owner.device.begin_recording());
-            let scene = owner.render.record_invocation(
-                invocation,
-                stages,
-                owner.modes,
-                owner.resources,
-                owner.device,
-                recording,
-                &mut native.requirements,
-                owner.scene_enabled,
-                owner.samples,
-            )?;
-            native.after_draw(scene, owner, pending)
-        })();
-        // A consumer failure cannot detach another admitted stage's accounting.
-        let finished = packets.finish(owner.shaders, owner.device);
-        result.and(finished)
+        let stages = self.packets.results(owner.shaders, owner.device)?;
+        let recording = pending.get_or_insert_with(|| owner.device.begin_recording());
+        let scene = owner.render.record_invocation(
+            self.invocation,
+            stages,
+            owner.modes,
+            owner.resources,
+            owner.device,
+            recording,
+            &mut native.requirements,
+            owner.scene_enabled,
+            owner.samples,
+        )?;
+        native.after_draw(scene, owner, pending)
     }
 
-    pub(super) fn finish(mut self, owner: &mut Realize<'_>) {
+    pub(super) fn finish(self, owner: &mut Realize<'_>) {
         let _ = self.packets.finish(owner.shaders, owner.device);
     }
 }

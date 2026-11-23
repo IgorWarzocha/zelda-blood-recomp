@@ -80,8 +80,7 @@ impl Template {
         let packets = runtime.run(|owner| {
             owner.shaders.stream_invocations(
                 owner.device,
-                owner.resources,
-                vec![invocation],
+                [Some(invocation), None, None, None],
                 owner.recording_pool,
                 None,
             )
