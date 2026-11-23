@@ -8,7 +8,7 @@ import mmap
 from pathlib import Path
 import struct
 
-from link_guest import SOURCE_MAP, digest
+from native_emission import SOURCE_MAP, digest
 from text_layout import inspect
 
 ROW = struct.Struct('<QIIQ')
