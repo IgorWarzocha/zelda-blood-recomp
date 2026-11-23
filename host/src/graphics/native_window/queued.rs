@@ -4,14 +4,9 @@ use crate::graphics::{
     Progress, guest_commands::QueueIssue, guest_memory::Resources, native_scene,
 };
 use std::sync::{
-    Arc, OnceLock,
+    Arc,
     atomic::{AtomicBool, Ordering},
 };
-
-pub(super) fn enabled() -> bool {
-    static ENABLED: OnceLock<bool> = OnceLock::new();
-    *ENABLED.get_or_init(|| std::env::var("ZELDA_NVN_QUEUED_PRESENT").as_deref() == Ok("1"))
-}
 
 pub(super) struct Credit {
     pending: Arc<AtomicBool>,

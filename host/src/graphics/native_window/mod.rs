@@ -71,15 +71,8 @@ pub(super) fn invoke(
         return Ok(true);
     }
     if name == "nvnQueuePresentTexture" {
-        if queued::enabled() {
-            let progress =
-                crate::active::with_rest(|rest| rest.workers.graphics_progress().clone());
-            queued::enqueue(guest, call, &progress)?;
-            return Ok(true);
-        }
-        if !guest.commands.defer_queue_issue(call, x[0])? {
-            present(guest, x[0], x[1], x[2], call.cpu.pc)?;
-        }
+        let progress = crate::active::with_rest(|rest| rest.workers.graphics_progress().clone());
+        queued::enqueue(guest, call, &progress)?;
         return Ok(true);
     }
     let Some(op) = name.strip_prefix("nvnWindow") else {
@@ -186,17 +179,6 @@ impl Window {
         }
         Ok(Some(crop.map(|v| v as u32)))
     }
-}
-
-fn present(
-    guest: &mut GuestDevice,
-    queue: u64,
-    window: u64,
-    index: u64,
-    pc: u64,
-) -> Result<(), BootFault> {
-    let (owner, slot) = guest.window.present_slot(window, index)?;
-    PresentJob::new(window, owner, slot)?.issue_inline(guest, queue, index, pc)
 }
 
 impl State {
