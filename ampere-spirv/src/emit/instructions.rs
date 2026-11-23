@@ -18,11 +18,7 @@ impl Gen {
         if self.shared_load_barrier.contains(&index) {
             self.subgroup_shared_barrier();
         }
-        if guest.stage == Stage::Vertex
-            && guest.words[index].opcode() == 0x3c2
-            && available > 1
-            && crate::vertex_r2ur_shared_election()
-        {
+        if guest.stage == Stage::Vertex && guest.words[index].opcode() == 0x3c2 && available > 1 {
             let consumed = self.native_vertex_r2ur_region(instructions, index, available);
             if consumed != 0 {
                 return Ok(consumed);

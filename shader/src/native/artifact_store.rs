@@ -145,13 +145,12 @@ pub(super) fn key(source: &Source, specialization: &Specialization) -> [u8; 32] 
     let mut bytes = MAGIC.to_vec();
     let ordinary = env!("ZELDA_DIRECT_COMPILER_ID");
     let selected = super::compiler_identity();
-    // The pilot consumes consecutive 16-byte R2UR instructions in a vertex
+    // Shared election consumes consecutive 16-byte R2UR instructions in a vertex
     // shader on a split guest warp. The vertex header is 16-byte aligned;
     // scanning the complete original code can overselect header/constants,
     // but cannot omit a real group. Legal entries, guards and barriers are
     // still qualified by the decoder/emitter, not by this namespace filter.
-    let compiler = if selected != ordinary
-        && specialization.subgroup_size != 32
+    let compiler = if specialization.subgroup_size != 32
         && source.info().is_ok_and(|info| info.stage == Stage::Vertex)
         && has_adjacent_r2ur(source.code())
     {

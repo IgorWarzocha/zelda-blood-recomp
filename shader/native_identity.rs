@@ -81,7 +81,9 @@ pub fn identity() -> String {
         } else if path == lowering {
             lowering_digest
         } else {
-            crate::sha256::sha256(&fs::read(path).expect("read direct compiler input"))
+            let digest =
+                crate::sha256::sha256(&fs::read(&path).expect("read direct compiler input"));
+            vertex_election_digest(&path, digest)
         };
         bytes.extend_from_slice(&digest);
     }
@@ -98,6 +100,24 @@ pub fn identity() -> String {
         .iter()
         .map(|b| format!("{b:02x}"))
         .collect()
+}
+
+// The selected policy already keys changed vertex output separately. These
+// exact edits only remove the environment gate; preserve both checked
+// namespaces, not a blanket equivalence for future compiler edits.
+fn vertex_election_digest(path: &Path, digest: [u8; 32]) -> [u8; 32] {
+    let (current, previous) = match path.to_str() {
+        Some("../ampere-spirv/src/lib.rs") => (
+            "7297308a922642c97610f15b550f9c0765f899c2dd6bec2006df17fe333e35e1",
+            "ee5e40971dc858309f3c5b5b7eaa2b4c1c0415d2f683d2b60ee43f0f22dd3138",
+        ),
+        Some("../ampere-spirv/src/emit/instructions.rs") => (
+            "6b59b45d67669e846b36a63c886cf32f62c972381187de0a7c4fc7dba2e418ab",
+            "44dc87494664588f8040b07a700b3f53c3d25aec543954833d69e005b28ed8fa",
+        ),
+        _ => return digest,
+    };
+    crate::equivalent_digest(digest, current, previous)
 }
 
 fn optimizer_inputs(identity: &mut Vec<u8>) {

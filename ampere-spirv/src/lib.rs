@@ -28,14 +28,6 @@ pub use program::Stage;
 pub use program::inspect;
 pub use source::DecodedSource;
 
-/// Compiler policy for the retained vertex R2UR election pilot.
-/// Callers that retain compiled products must key it separately.
-pub fn vertex_r2ur_shared_election() -> bool {
-    static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ENABLED
-        .get_or_init(|| std::env::var("ZELDA_VERTEX_R2UR_SHARED_ELECTION").as_deref() == Ok("1"))
-}
-
 /// Compile the original native source against actual resident resource types.
 /// Descriptor counts and scalar classes belong to the specialization identity.
 /// Every consumer must preserve the native ABI's immutable source C1 binding.

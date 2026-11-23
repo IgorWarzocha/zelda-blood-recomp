@@ -23,11 +23,8 @@ pub use vertex::{
 
 pub fn compiler_identity() -> &'static str {
     const BASE: &str = env!("ZELDA_DIRECT_COMPILER_ID");
-    if !ampere_spirv::vertex_r2ur_shared_election() {
-        return BASE;
-    }
-    static PILOT: std::sync::OnceLock<String> = std::sync::OnceLock::new();
-    PILOT.get_or_init(|| {
+    static ELECTION: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    ELECTION.get_or_init(|| {
         let input = format!("{BASE}:vertex-r2ur-shared-election");
         crate::identity::hex_encode(&crate::sha256::sha256(input.as_bytes()))
     })
