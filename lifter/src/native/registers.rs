@@ -18,8 +18,8 @@ impl Registers {
         self.vars.len()
     }
 
-    pub fn new(b: &mut FunctionBuilder<'_>, cpu: Value, insns: &BTreeMap<u64, Insn>) -> Self {
-        let vars = used_fields(insns)
+    pub fn from_fields(b: &mut FunctionBuilder<'_>, cpu: Value, used: BTreeSet<usize>) -> Self {
+        let vars = used
             .into_iter()
             .map(|off| (off, b.declare_var(types::I64)))
             .collect();
@@ -73,8 +73,12 @@ impl Registers {
 }
 
 pub(super) fn used_fields(insns: &BTreeMap<u64, Insn>) -> BTreeSet<usize> {
+    used_by(insns.values())
+}
+
+pub(super) fn used_by<'a>(insns: impl IntoIterator<Item = &'a Insn>) -> BTreeSet<usize> {
     let mut used = BTreeSet::new();
-    for insn in insns.values() {
+    for insn in insns {
         for stmt in &insn.stmts {
             if let Some(off) = written_field(stmt) {
                 used.insert(off);
@@ -94,6 +98,8 @@ pub(super) fn used_fields(insns: &BTreeMap<u64, Insn>) -> BTreeSet<usize> {
                     reads(addr, &mut used);
                     reads(value, &mut used);
                 }
+                Stmt::Service { args, .. } => args.iter().for_each(|e| reads(e, &mut used)),
+                Stmt::ZeroPair(addr) => reads(addr, &mut used),
                 _ => {}
             }
         }
@@ -106,7 +112,7 @@ pub(super) fn written_field(stmt: &Stmt) -> Option<usize> {
         Stmt::SetReg(n, _) => Some(offset_of!(cpu::Cpu, x) + *n as usize * 8),
         Stmt::SetSp(_) => Some(offset_of!(cpu::Cpu, sp)),
         Stmt::SetNzcv(_) => Some(offset_of!(cpu::Cpu, nzcv)),
-        Stmt::SetSysReg(SysReg::TpidrEl0, _) => Some(offset_of!(cpu::Cpu, tpidr)),
+        Stmt::SetSysReg(reg, _) => Some(tls_offset(*reg)),
         Stmt::SetV { reg, hi, .. } => Some(vector_offset(*reg, *hi)),
         _ => None,
     }
@@ -120,7 +126,9 @@ pub(super) fn tls_offset(reg: SysReg) -> usize {
     match reg {
         SysReg::TpidrEl0 => offset_of!(cpu::Cpu, tpidr),
         SysReg::TpidrroEl0 => offset_of!(cpu::Cpu, tpidrro),
-        _ => unreachable!("validated private TLS register"),
+        SysReg::Fpcr => offset_of!(cpu::Cpu, fpcr),
+        SysReg::Fpsr => offset_of!(cpu::Cpu, fpsr),
+        _ => unreachable!("validated private CPU register"),
     }
 }
 
@@ -147,6 +155,10 @@ fn reads(e: &Expr, used: &mut BTreeSet<usize>) {
             }
         }
         Expr::Load { addr, .. } | Expr::AtomicLoad { addr, .. } => reads(addr, used),
+        Expr::AtomicRmw { addr, value, .. } => {
+            reads(addr, used);
+            reads(value, used);
+        }
         Expr::AtomicCas {
             addr,
             expected,

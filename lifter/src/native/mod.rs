@@ -9,9 +9,12 @@ mod coverage;
 mod discover;
 mod emit;
 mod immediates;
+mod imports;
 mod indirect_thunk;
 mod integer;
 mod leaf;
+mod lower;
+mod patch;
 mod registers;
 mod scalar_extra;
 mod shim;
@@ -23,6 +26,7 @@ pub use control::{Continuations, IndirectTargets};
 pub use coverage::RegionCoverage;
 pub use discover::{CodeSpace, discover, discover_continuations};
 pub use leaf::{direct_call_targets, is_leaf};
+pub use patch::{Patch, Projection};
 
 use cranelift_codegen::{
     Context,
@@ -46,6 +50,15 @@ pub struct NativeCompiler {
     leaves: BTreeMap<u64, leaf::Leaf>,
     thunks: BTreeMap<u64, IndirectThunk>,
     thunk_sites: Vec<(u64, u64, u64)>,
+    source_map: Vec<NativeSourceRange>,
+}
+
+/// One interval relative to the actual `cg_core_<entry>` ELF symbol.
+#[derive(Clone, Copy, Debug)]
+pub struct NativeSourceRange {
+    pub start: u32,
+    pub end: u32,
+    pub guest_pc: u64,
 }
 
 impl NativeCompiler {
@@ -108,6 +121,7 @@ impl NativeCompiler {
             leaves: BTreeMap::new(),
             thunks: BTreeMap::new(),
             thunk_sites: Vec::new(),
+            source_map: Vec::new(),
         })
     }
 
@@ -127,7 +141,7 @@ impl NativeCompiler {
     ) -> Result<RegionCoverage, String> {
         let continuations = Continuations::default();
         let insns = discover(space, entry, end, limit)?;
-        self.define(entry, &insns, &continuations)
+        self.define(entry, &insns, &continuations, &BTreeMap::new(), false)
     }
 
     pub fn compile_continuations(
@@ -138,7 +152,8 @@ impl NativeCompiler {
         continuations: &Continuations,
     ) -> Result<RegionCoverage, String> {
         let insns = discover_continuations(space, entry, end, continuations)?;
-        self.define(entry, &insns, continuations)
+        let patches = patch::decode(space, continuations)?;
+        self.define(entry, &insns, continuations, &patches, true)
     }
 
     fn define(
@@ -146,6 +161,8 @@ impl NativeCompiler {
         entry: u64,
         insns: &BTreeMap<u64, a64::ir::Insn>,
         continuations: &Continuations,
+        patches: &BTreeMap<u64, Vec<a64::ir::Insn>>,
+        rust_route: bool,
     ) -> Result<RegionCoverage, String> {
         let sites = u32::try_from(continuations.resume_sites(insns).count())
             .map_err(|_| "too many setjmp sites in one entry")?;
@@ -200,23 +217,27 @@ impl NativeCompiler {
             .module
             .declare_func_in_func(self.leaf_admit, &mut self.ctx.func);
         let special = if continuations.has_special() {
-            let mut sig = self.module.make_signature();
-            sig.params.push(AbiParam::new(types::I64));
-            let longjmp = self
-                .module
-                .declare_function("rt_guest_longjmp", Linkage::Import, &sig)
-                .map_err(|e| e.to_string())?;
-            sig.params.push(AbiParam::new(types::I64));
-            let spin = self
-                .module
-                .declare_function("rt_spin_gate", Linkage::Import, &sig)
-                .map_err(|e| e.to_string())?;
-            Some(emit::Special {
-                longjmp: self
-                    .module
-                    .declare_func_in_func(longjmp, &mut self.ctx.func),
-                spin: self.module.declare_func_in_func(spin, &mut self.ctx.func),
-            })
+            Some(imports::Special::declare(
+                &mut self.module,
+                &mut self.ctx.func,
+            )?)
+        } else {
+            None
+        };
+        let runtime = if rust_route {
+            Some(imports::Runtime::declare(
+                &mut self.module,
+                &mut self.ctx.func,
+            )?)
+        } else {
+            None
+        };
+        let patch_abi = if !patches.is_empty() || continuations.projection.is_some() {
+            Some(imports::Patches::declare(
+                &mut self.module,
+                &mut self.ctx.func,
+                continuations.projection.is_some(),
+            )?)
         } else {
             None
         };
@@ -241,6 +262,9 @@ impl NativeCompiler {
                 insns,
                 continuations,
                 special,
+                runtime,
+                patches,
+                patch_abi,
                 dispatch,
                 svc,
                 leaf_admit,
@@ -253,6 +277,23 @@ impl NativeCompiler {
         self.module
             .define_function(core, &mut self.ctx)
             .map_err(|e| e.to_string())?;
+        self.source_map.clear();
+        if rust_route {
+            let compiled = self
+                .ctx
+                .compiled_code()
+                .ok_or("native source map lacks compiled core")?;
+            for range in compiled.buffer.get_srclocs_sorted() {
+                let loc = range.loc.as_abs();
+                if !loc.is_default() && range.start < range.end {
+                    self.source_map.push(NativeSourceRange {
+                        start: range.start,
+                        end: range.end,
+                        guest_pc: entry + u64::from(loc.bits()),
+                    });
+                }
+            }
+        }
         let trampoline = if sites == 0 {
             self.trampoline
         } else {
@@ -304,6 +345,12 @@ impl NativeCompiler {
     /// Private static receipt. The runtime may still decline the live admission.
     pub fn indirect_thunk_sites(&self) -> &[(u64, u64, u64)] {
         &self.thunk_sites
+    }
+
+    /// Intervals for the most recently emitted complete-entry native core.
+    /// Host instructions with no source location are intentionally absent.
+    pub fn last_source_map(&self) -> &[NativeSourceRange] {
+        &self.source_map
     }
 
     pub fn finish(self) -> Result<Vec<u8>, String> {

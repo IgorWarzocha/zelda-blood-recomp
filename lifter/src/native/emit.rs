@@ -1,21 +1,18 @@
 // Expression lowering adapted from Kirikae clif.rs @ 304a1093114f9ddbe268897e2ddb5576676d9b11.
 // Copyright (c) 2026 The Kirikae authors. MIT; see ../../LICENSE-Kirikae.
-use super::a64::ir::{Control, Expr, Insn, Stmt};
-use super::control::{Continuations, IndirectTargets};
+use super::a64::ir::{Control, Expr, Insn};
+use super::control::Continuations;
+use super::imports::{Patches, Runtime, Special};
 use super::indirect_thunk::IndirectThunk;
 use super::leaf::LeafCall;
-use super::registers::{Registers, tls_offset, vector_offset, written_field};
+use super::lower::Lowering;
+use super::registers::{Registers, tls_offset, used_by, vector_offset, written_field};
 use super::writeback::{self, Dirty};
 use cranelift_codegen::ir::{self, InstBuilder, MemFlagsData, Value, types};
 use cranelift_frontend::{FunctionBuilder, Switch};
 use std::{collections::BTreeMap, mem::offset_of};
 
 pub(super) type Temps = [Option<Value>; 256];
-pub(super) struct Special {
-    pub longjmp: ir::FuncRef,
-    pub spin: ir::FuncRef,
-}
-
 pub(super) struct Emitter<'a, 'b> {
     pub b: &'a mut FunctionBuilder<'b>,
     pub cpu: Value,
@@ -31,6 +28,9 @@ pub(super) fn function(
     insns: &BTreeMap<u64, Insn>,
     continuations: &Continuations,
     special: Option<Special>,
+    runtime: Option<Runtime>,
+    patches: &BTreeMap<u64, Vec<Insn>>,
+    patch_abi: Option<Patches>,
     dispatch: ir::FuncRef,
     svc: ir::FuncRef,
     leaf_admit: ir::FuncRef,
@@ -42,9 +42,15 @@ pub(super) fn function(
     b.switch_to_block(head);
     let cpu = b.block_params(head)[0];
     let context = b.block_params(head)[1];
-    let registers = Registers::new(b, cpu, insns);
-    let indirect_dirty: Dirty = insns
-        .values()
+    let variants = || insns.values().chain(patches.values().flatten());
+    let mut fields = used_by(variants());
+    let projection_fields = continuations.projection.as_ref().map(projection_fields);
+    if let Some((reads, writes)) = projection_fields {
+        fields.extend(reads);
+        fields.extend(writes);
+    }
+    let registers = Registers::from_fields(b, cpu, fields);
+    let indirect_dirty: Dirty = variants()
         .flat_map(|i| &i.stmts)
         .filter_map(written_field)
         .chain(
@@ -52,6 +58,7 @@ pub(super) fn function(
                 .values()
                 .flat_map(|callee| callee.fields.written.iter().copied()),
         )
+        .chain(projection_fields.into_iter().flat_map(|(_, writes)| writes))
         .collect();
     let incoming = (!continuations.has_special()).then(|| writeback::incoming(insns, leaves));
     let compares = (!continuations.has_special()).then(|| super::compare::incoming(insns));
@@ -71,7 +78,13 @@ pub(super) fn function(
         cmp,
         cmp_narrow: None,
     };
-    let entire_entry = continuations.entire_entry().then(|| {
+    let phase = continuations.projection.as_ref().map(|_| {
+        let variable = e.b.declare_var(types::I64);
+        let zero = e.iconst(0);
+        e.b.def_var(variable, zero);
+        variable
+    });
+    let entire_entry = continuations.entire_entry(insns).then(|| {
         let jump = e.b.create_block();
         let address = e.b.append_block_param(jump, types::I64);
         (jump, address)
@@ -104,148 +117,53 @@ pub(super) fn function(
     } else {
         e.b.ins().jump(initial, &[]);
     }
+    let lowering = Lowering {
+        continuations,
+        special: special.as_ref(),
+        runtime: runtime.as_ref(),
+        dispatch,
+        svc,
+        leaf_admit,
+        leaves,
+        thunks,
+        blocks: &blocks,
+        edges: &edges,
+        entire_entry,
+    };
     for (pc, insn) in insns {
         e.b.switch_to_block(blocks[pc]);
+        e.b.set_srcloc(ir::SourceLoc::new(
+            (*pc - insns.first_key_value().unwrap().0) as u32,
+        ));
         e.cmp_narrow = compares
             .as_ref()
             .and_then(|states| states.get(pc))
             .copied()
             .flatten();
-        let mut temps = [None; 256];
-        let mut dirty = incoming(*pc).clone();
-        for stmt in &insn.stmts {
-            if let Some(off) = written_field(stmt) {
-                dirty.insert(off);
+        if let Some(replacements) = patches.get(pc) {
+            let on = e.b.create_block();
+            let off = e.b.create_block();
+            let join = e.b.create_block();
+            e.patch_branch(
+                patch_abi.as_ref().unwrap(),
+                continuations.patches[pc].switch,
+                on,
+                off,
+            );
+            e.b.switch_to_block(on);
+            for replacement in replacements {
+                lowering.lower(&mut e, replacement, incoming(*pc));
             }
-            match stmt {
-                Stmt::Let(n, expr) => temps[*n as usize] = Some(e.expr(expr, &temps)),
-                Stmt::SetReg(n, expr) => {
-                    let v = e.expr(expr, &temps);
-                    e.store_cpu(offset_of!(cpu::Cpu, x) + *n as usize * 8, v);
-                }
-                Stmt::SetSp(expr) => {
-                    let v = e.expr(expr, &temps);
-                    e.store_cpu(offset_of!(cpu::Cpu, sp), v);
-                }
-                Stmt::SetNzcv(expr) => {
-                    let v = e.expr(expr, &temps);
-                    e.cmp_narrow = super::compare::definition(expr).map(|(width, a, b)| {
-                        e.b.def_var(e.cmp[0], temps[a as usize].unwrap());
-                        e.b.def_var(e.cmp[1], temps[b as usize].unwrap());
-                        width
-                    });
-                    e.store_cpu(offset_of!(cpu::Cpu, nzcv), v);
-                }
-                Stmt::SetSysReg(reg, expr) => {
-                    let v = e.expr(expr, &temps);
-                    e.store_cpu(tls_offset(*reg), v);
-                }
-                Stmt::SetV { reg, hi, value } => {
-                    let v = e.expr(value, &temps);
-                    e.store_cpu(vector_offset(*reg, *hi), v);
-                }
-                Stmt::Store { size, addr, value } | Stmt::AtomicStore { size, addr, value } => {
-                    let p = e.expr(addr, &temps);
-                    let v = e.expr(value, &temps);
-                    let v = if *size == 8 {
-                        v
-                    } else {
-                        e.b.ins().ireduce(int_type(*size), v)
-                    };
-                    if matches!(stmt, Stmt::AtomicStore { .. }) {
-                        // Cranelift's sequentially consistent atomic operation
-                        // preserves STLR ordering, including a following LDAR.
-                        e.b.ins().atomic_store(MemFlagsData::new(), v, p);
-                    } else {
-                        e.b.ins().store(MemFlagsData::new(), v, p, 0);
-                    }
-                }
-                Stmt::Jump(target) => {
-                    if continuations.spin_target(*pc).is_some() {
-                        e.spin(*target, special.as_ref().unwrap().spin, &dirty);
-                    }
-                    e.b.ins().jump(edges[target], &[]);
-                }
-                Stmt::JumpIf(cond, target) => {
-                    let c = e.expr(cond, &temps);
-                    if continuations.spin_target(*pc).is_some() {
-                        let gate = e.b.create_block();
-                        e.b.ins().brif(c, gate, &[], edges[&(pc + 4)], &[]);
-                        e.b.switch_to_block(gate);
-                        e.spin(*target, special.as_ref().unwrap().spin, &dirty);
-                        e.b.ins().jump(edges[target], &[]);
-                    } else {
-                        e.b.ins().brif(c, edges[target], &[], edges[&(pc + 4)], &[]);
-                    }
-                }
-                Stmt::Call(target) => {
-                    let address = e.iconst(*target);
-                    e.store_cpu(offset_of!(cpu::Cpu, pc), address);
-                    if continuations.setjmp_target(*pc).is_some() {
-                        e.registers.flush(e.b, e.cpu, &dirty);
-                        let checkpoint = e.b.ins().iconst(types::I32, 2);
-                        e.b.ins().return_(&[checkpoint]);
-                    } else if let Some(leaf) = leaves.get(target) {
-                        e.leaf_call(address, leaf, leaf_admit, dispatch, &mut dirty);
-                    } else {
-                        // Callers of an indirect-tail thunk cannot have a
-                        // closed-call summary, so they cannot hold ancestors.
-                        e.registers.flush(e.b, e.cpu, &dirty);
-                        dirty.clear();
-                        if let Some(thunk) = thunks.get(target) {
-                            e.select_thunk_target(address, *thunk, leaf_admit);
-                        }
-                        e.b.ins().call(dispatch, &[e.cpu]);
-                        e.registers.reload(e.b, e.cpu);
-                    }
-                }
-                Stmt::CallIndirect(target) => {
-                    let target = e.expr(target, &temps);
-                    e.store_cpu(offset_of!(cpu::Cpu, pc), target);
-                    e.registers.flush(e.b, e.cpu, &dirty);
-                    dirty.clear();
-                    e.b.ins().call(dispatch, &[e.cpu]);
-                    e.registers.reload(e.b, e.cpu);
-                }
-                Stmt::Svc(imm) => {
-                    let imm = e.b.ins().iconst(types::I32, i64::from(*imm));
-                    let at = e.iconst(*pc);
-                    e.registers.flush(e.b, e.cpu, &dirty);
-                    dirty.clear();
-                    e.b.ins().call(svc, &[e.cpu, imm, at]);
-                    e.registers.reload(e.b, e.cpu);
-                }
-                Stmt::JumpIndirect(target) => {
-                    let target = e.expr(target, &temps);
-                    if continuations.is_longjmp(*pc) {
-                        e.registers.flush(e.b, e.cpu, &dirty);
-                        e.store_cpu(offset_of!(cpu::Cpu, pc), target);
-                        e.b.ins().call(special.as_ref().unwrap().longjmp, &[e.cpu]);
-                        e.b.ins().trap(user_trap());
-                        continue;
-                    }
-                    match continuations.at(*pc) {
-                        Some(IndirectTargets::Cases(cases)) => {
-                            e.indirect(target, cases.iter().map(|pc| (*pc, blocks[pc])), &dirty)
-                        }
-                        Some(IndirectTargets::EntireEntry) => {
-                            e.b.ins().jump(entire_entry.unwrap().0, &[target.into()]);
-                        }
-                        None => e.tail_exit(target, &dirty),
-                    }
-                }
-                Stmt::Return(target) => {
-                    if matches!(insn.word, 0xd65f_03c0 | 0xd65f_0bff | 0xd65f_0fff) {
-                        e.registers.flush(e.b, e.cpu, &dirty);
-                        let normal = e.b.ins().iconst(types::I32, 0);
-                        e.b.ins().return_(&[normal]);
-                    } else {
-                        let target = e.expr(target, &temps);
-                        e.tail_exit(target, &dirty);
-                    }
-                }
-                _ => unreachable!("validated native region"),
-            }
+            e.b.ins().jump(join, &[]);
+            e.b.switch_to_block(off);
+            lowering.lower(&mut e, insn, incoming(*pc));
+            e.b.ins().jump(join, &[]);
+            e.b.switch_to_block(join);
+        } else {
+            lowering.lower(&mut e, insn, incoming(*pc));
+        }
+        if let Some(projection) = continuations.projection.as_ref().filter(|p| p.pc == *pc) {
+            e.project(projection, patch_abi.as_ref().unwrap(), phase.unwrap());
         }
         if continuations.setjmp_target(*pc).is_none()
             && matches!(
@@ -258,6 +176,7 @@ pub(super) fn function(
             e.b.ins().jump(edges[&(pc + 4)], &[]);
         }
     }
+    e.b.set_srcloc(ir::SourceLoc::default());
     for (target, block) in edges {
         if !blocks.contains_key(&target) {
             e.b.switch_to_block(block);
@@ -271,11 +190,21 @@ pub(super) fn function(
     }
 }
 
-fn user_trap() -> ir::TrapCode {
+fn projection_fields(p: &super::Projection) -> ([usize; 4], [usize; 2]) {
+    (
+        [p.manager, p.index, p.view, p.kind].map(|r| offset_of!(cpu::Cpu, x) + r as usize * 8),
+        [
+            vector_offset(p.vector, true),
+            vector_offset(p.vector + 1, true),
+        ],
+    )
+}
+
+pub(super) fn user_trap() -> ir::TrapCode {
     ir::TrapCode::user(1).expect("nonzero user trap")
 }
 
-fn int_type(bytes: u8) -> ir::Type {
+pub(super) fn int_type(bytes: u8) -> ir::Type {
     match bytes {
         1 => types::I8,
         2 => types::I16,
@@ -285,14 +214,85 @@ fn int_type(bytes: u8) -> ir::Type {
     }
 }
 impl Emitter<'_, '_> {
-    fn spin(&mut self, target: u64, f: ir::FuncRef, dirty: &Dirty) {
+    fn patch_branch(&mut self, patch: &Patches, switch: u32, on: ir::Block, off: ir::Block) {
+        let symbols = self.b.ins().symbol_value(types::I64, patch.switches);
+        let index = self.iconst(u64::from(switch));
+        let ptr = self.b.ins().iadd(symbols, index);
+        let enabled = self
+            .b
+            .ins()
+            .load(types::I8, MemFlagsData::trusted(), ptr, 0);
+        self.b.ins().brif(enabled, on, &[], off, &[]);
+    }
+
+    fn project(
+        &mut self,
+        p: &super::Projection,
+        patch: &Patches,
+        phase: cranelift_frontend::Variable,
+    ) {
+        use ir::condcodes::IntCC;
+        let active = self.b.create_block();
+        let capture = self.b.create_block();
+        let check = self.b.create_block();
+        let apply = self.b.create_block();
+        let done = self.b.create_block();
+        self.patch_branch(patch, p.switch, active, done);
+        self.b.switch_to_block(active);
+        let ([manager, index, view, kind], [first, second]) = projection_fields(p);
+        let ordinal = self.load_cpu(index);
+        let initial = self.b.ins().icmp_imm_u(IntCC::Equal, ordinal, 0);
+        self.b.ins().brif(initial, capture, &[], check, &[]);
+        self.b.switch_to_block(capture);
+        let layout = self.b.create_sized_stack_slot(ir::StackSlotData::new(
+            ir::StackSlotKind::ExplicitSlot,
+            16,
+            1,
+        ));
+        for (i, field) in p.layout.into_iter().enumerate() {
+            let value = self.b.ins().iconst(types::I16, i64::from(field));
+            self.b
+                .ins()
+                .stack_store(types::I64, value, layout, i as i32 * 2);
+        }
+        let ptr = self.b.ins().stack_addr(types::I64, layout, 0);
+        let args = [
+            self.load_cpu(manager),
+            self.load_cpu(view),
+            self.load_cpu(kind),
+            ptr,
+        ];
+        let call = self.b.ins().call(patch.project.unwrap(), &args);
+        let result = self.b.inst_results(call)[0];
+        self.b.def_var(phase, result);
+        self.b.ins().jump(check, &[]);
+        self.b.switch_to_block(check);
+        let value = self.b.use_var(phase);
+        let ready = self.b.ins().icmp_imm_u(IntCC::NotEqual, value, 0);
+        let allowed = self.b.ins().icmp_imm_u(IntCC::UnsignedLessThan, ordinal, 2);
+        let qualified = self.b.ins().band(ready, allowed);
+        self.b.ins().brif(qualified, apply, &[], done, &[]);
+        self.b.switch_to_block(apply);
+        let low = self.b.ins().band_imm_u(value, i64::from(u32::MAX));
+        let high = self.b.ins().ushr_imm_u(value, 32);
+        for (offset, lane) in [(first, low), (second, high)] {
+            let old = self.load_cpu(offset);
+            let kept = self.b.ins().band_imm_u(old, !i64::from(u32::MAX));
+            let new = self.b.ins().bor(kept, lane);
+            self.store_cpu(offset, new);
+        }
+        self.b.ins().jump(done, &[]);
+        self.b.switch_to_block(done);
+    }
+
+    pub(super) fn spin(&mut self, target: u64, f: ir::FuncRef, dirty: &Dirty) {
         self.registers.flush(self.b, self.cpu, dirty);
         let head = self.iconst(target);
         self.b.ins().call(f, &[self.cpu, head]);
         self.registers.reload(self.b, self.cpu);
     }
 
-    fn indirect(
+    pub(super) fn indirect(
         &mut self,
         target: Value,
         cases: impl IntoIterator<Item = (u64, ir::Block)>,
@@ -308,7 +308,7 @@ impl Emitter<'_, '_> {
         self.tail_exit(target, dirty);
     }
 
-    fn tail_exit(&mut self, target: Value, dirty: &Dirty) {
+    pub(super) fn tail_exit(&mut self, target: Value, dirty: &Dirty) {
         self.registers.flush(self.b, self.cpu, dirty);
         self.store_cpu(offset_of!(cpu::Cpu, pc), target);
         let tail = self.b.ins().iconst(types::I32, 1);
@@ -320,7 +320,7 @@ impl Emitter<'_, '_> {
     fn load_cpu(&mut self, off: usize) -> Value {
         self.registers.read(self.b, off)
     }
-    fn store_cpu(&mut self, off: usize, v: Value) {
+    pub(super) fn store_cpu(&mut self, off: usize, v: Value) {
         if !self.registers.write(self.b, off, v) {
             self.b
                 .ins()
@@ -374,6 +374,29 @@ impl Emitter<'_, '_> {
                     .b
                     .ins()
                     .atomic_cas(MemFlagsData::new(), p, expected, value);
+                if *size == 8 {
+                    old
+                } else {
+                    self.b.ins().uextend(types::I64, old)
+                }
+            }
+            Expr::AtomicRmw {
+                size,
+                op,
+                addr,
+                value,
+            } => {
+                let addr = self.expr(addr, t);
+                let value = self.expr(value, t);
+                let value = if *size == 8 {
+                    value
+                } else {
+                    self.b.ins().ireduce(int_type(*size), value)
+                };
+                let old =
+                    self.b
+                        .ins()
+                        .atomic_rmw(int_type(*size), MemFlagsData::new(), *op, addr, value);
                 if *size == 8 {
                     old
                 } else {

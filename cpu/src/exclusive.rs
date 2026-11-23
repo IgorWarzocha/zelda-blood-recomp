@@ -179,7 +179,7 @@ pub unsafe fn stxp128(cpu: &mut Cpu, addr: u64, lo: u64, hi: u64) -> u32 {
 }
 
 /// Compare-and-swap of one aligned 16-byte cell. `Ok` means `next` was stored.
-unsafe fn cas128(addr: u64, expected: u128, next: u128) -> Result<u128, u128> {
+pub unsafe fn cas128(addr: u64, expected: u128, next: u128) -> Result<u128, u128> {
     #[cfg(target_arch = "x86_64")]
     {
         let mut lo = expected as u64;

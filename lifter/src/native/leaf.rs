@@ -63,11 +63,16 @@ pub fn is_leaf(insns: &BTreeMap<u64, Insn>) -> bool {
 pub(super) fn closed_body(insns: &BTreeMap<u64, Insn>) -> bool {
     !insns.is_empty()
         && insns.values().all(|insn| {
-            if insn
-                .stmts
-                .iter()
-                .any(|stmt| matches!(stmt, Stmt::CallIndirect(_) | Stmt::Svc(_)))
-            {
+            if insn.stmts.iter().any(|stmt| {
+                matches!(
+                    stmt,
+                    Stmt::CallIndirect(_)
+                        | Stmt::Svc(_)
+                        | Stmt::CpuOp(_)
+                        | Stmt::Service { .. }
+                        | Stmt::ZeroPair(_)
+                )
+            }) {
                 return false;
             }
             match insn.control() {

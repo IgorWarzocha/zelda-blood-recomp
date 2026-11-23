@@ -552,6 +552,9 @@ dependencies = [
  "cranelift-object",
  "guest-fn",
  "layout",
+ "serde",
+ "serde_json",
+ "sha2",
 ]
 
 [[package]]

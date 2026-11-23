@@ -51,6 +51,12 @@ pub enum Expr {
         expected: Box<Expr>,
         value: Box<Expr>,
     },
+    AtomicRmw {
+        size: u8,
+        op: cranelift_codegen::ir::AtomicRmwOp,
+        addr: Box<Expr>,
+        value: Box<Expr>,
+    },
     SysReg(SysReg),
     V {
         reg: u8,
@@ -93,7 +99,16 @@ pub enum Stmt {
         status: u8,
     },
     Fence,
+    ClearExclusive,
     Svc(u16),
+    CpuOp(crate::runtime::Operation),
+    Service {
+        kind: Service,
+        args: Vec<Expr>,
+        result: Option<u8>,
+    },
+    ZeroPair(Expr),
+    Trap(Trap),
     Simd(u32),
     Jump(u64),
     JumpIf(Expr, u64),
@@ -102,6 +117,20 @@ pub enum Stmt {
     CallIndirect(Expr),
     Return(Expr),
     Undefined(u32),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Trap {
+    Undefined,
+    Break(u16),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Service {
+    Ticks,
+    TickHz,
+    Pacga,
+    FpcrSync,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -133,6 +162,7 @@ impl Insn {
             Some(Stmt::CallIndirect(_)) => Control::CallIndirect,
             Some(Stmt::Return(_)) => Control::Return,
             Some(Stmt::Undefined(_)) => Control::Undefined,
+            Some(Stmt::Trap(_)) => Control::Undefined,
             _ => Control::Fallthrough,
         }
     }

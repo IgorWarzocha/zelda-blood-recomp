@@ -4,6 +4,7 @@
 mod bits;
 mod branch;
 mod common;
+pub(super) mod extended;
 mod imm;
 pub mod ir;
 mod memory;

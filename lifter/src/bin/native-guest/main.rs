@@ -1,0 +1,146 @@
+//! Strict artifact construction and a coverage receipt for declared Rust routes.
+mod image;
+mod manifest;
+
+use lifter::native::{
+    CodeSpace, Continuations, NativeCompiler, RegionCoverage, discover_continuations,
+};
+use manifest::Manifest;
+use std::{
+    env, fs,
+    io::{BufWriter, Write},
+    path::Path,
+    process::ExitCode,
+};
+
+fn main() -> ExitCode {
+    match run() {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(error) => {
+            eprintln!("native-guest: {error}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+fn run() -> Result<(), Box<dyn std::error::Error>> {
+    let args: Vec<_> = env::args().collect();
+    let [_, mode, manifest_path, exefs, name, output] = &args[..] else {
+        return Err(
+            "usage: native-guest audit|emit|qualify-control EXECUTION_JSON EXEFS MODULE OUTPUT_DIRECTORY".into(),
+        );
+    };
+    if !matches!(mode.as_str(), "audit" | "emit" | "qualify-control") {
+        return Err("expected audit, emit, or qualify-control".into());
+    }
+    let input: Manifest = serde_json::from_slice(&fs::read(manifest_path)?)?;
+    if input.schema != 1 {
+        return Err("unsupported execution manifest schema".into());
+    }
+    let mut modules = input.modules.iter().filter(|m| &m.name == name);
+    let module = modules
+        .next()
+        .ok_or("module is not declared in execution manifest")?;
+    if modules.next().is_some() {
+        return Err("duplicate module".into());
+    }
+    let controls = module.controls(&input)?;
+    let image = image::load(
+        &fs::read(Path::new(exefs).join(name))?,
+        module.base,
+        module.text,
+        &module.sha256,
+        &module.patched_text_sha256,
+        &input.image,
+    )?;
+    let space = CodeSpace {
+        base: module.base,
+        bytes: &image,
+    };
+    let output = Path::new(output);
+    fs::create_dir_all(output)?;
+    let default = Continuations::default();
+    let mut admitted = Vec::new();
+    let mut rejected = 0;
+    let mut instructions = 0;
+    let mut failures = BufWriter::new(fs::File::create(
+        output.join(format!("{name}.private.rejected")),
+    )?);
+    for i in 0..module.entries.len() {
+        let (entry, end) = module.bounds(i);
+        let control = controls.get(&entry).unwrap_or(&default);
+        let result = discover_continuations(&space, entry, end, control);
+        match result {
+            Ok(insns) => {
+                admitted.push((entry, end));
+                instructions += insns.len();
+            }
+            Err(err) => {
+                rejected += 1;
+                writeln!(failures, "{entry:x} {err}")?;
+            }
+        }
+    }
+    failures.flush()?;
+    let summary = format!(
+        "{name} declared={} admitted={} native_region_instructions={instructions} \
+         rejected={rejected} control_owners={}\n",
+        module.entries.len(),
+        admitted.len(),
+        controls.len(),
+    );
+    fs::write(output.join(format!("{name}.summary")), &summary)?;
+    print!("{summary}");
+    if mode == "audit" {
+        return Ok(());
+    }
+    let partial = mode == "qualify-control";
+    if !partial && admitted.len() != module.entries.len() {
+        return Err(
+            "production object withheld: unresolved guest routes (see private receipt)".into(),
+        );
+    }
+    if partial {
+        admitted.retain(|(entry, _)| controls.contains_key(entry));
+    }
+    let stem = if partial {
+        format!("{name}.control-private")
+    } else {
+        name.clone()
+    };
+    let mut compiler = NativeCompiler::with_function_sections(name, true)?;
+    let mut coverage = RegionCoverage::default();
+    let mut sources = BufWriter::new(fs::File::create(
+        output.join(format!("{stem}.native-pcmap.pending")),
+    )?);
+    sources.write_all(b"ZCLIFPC\x01")?;
+    for &(entry, end) in &admitted {
+        coverage.add(compiler.compile_continuations(
+            &space,
+            entry,
+            end,
+            controls.get(&entry).unwrap_or(&default),
+        )?);
+        for range in compiler.last_source_map() {
+            sources.write_all(&entry.to_le_bytes())?;
+            sources.write_all(&range.start.to_le_bytes())?;
+            sources.write_all(&range.end.to_le_bytes())?;
+            sources.write_all(&range.guest_pc.to_le_bytes())?;
+        }
+    }
+    sources.flush()?;
+    let object = output.join(format!("{stem}.o"));
+    fs::write(object.with_extension("pending"), compiler.finish()?)?;
+    fs::rename(object.with_extension("pending"), &object)?;
+    fs::rename(
+        output.join(format!("{stem}.native-pcmap.pending")),
+        output.join(format!("{stem}.native-pcmap")),
+    )?;
+    let mut entries = BufWriter::new(fs::File::create(output.join(format!("{stem}.entries")))?);
+    for (pc, _) in &admitted {
+        writeln!(entries, "f_{pc:x}")?;
+    }
+    entries.flush()?;
+    println!("compiled {stem}: entries={} {coverage:?}", admitted.len());
+    Ok(())
+}

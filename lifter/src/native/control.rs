@@ -3,6 +3,7 @@
 //! The loader's function table is not a catalogue of internal labels. A
 //! computed branch may reach those labels without re-entering the dispatcher.
 use super::a64::ir::{Control, Insn};
+use super::patch::{Patch, Projection};
 use std::collections::{BTreeMap, BTreeSet};
 
 #[derive(Clone, Debug, Default)]
@@ -11,6 +12,8 @@ pub struct Continuations {
     setjmp: BTreeMap<u64, u64>,
     longjmp: BTreeSet<u64>,
     spins: BTreeMap<u64, u64>,
+    pub(super) patches: BTreeMap<u64, Patch>,
+    pub(super) projection: Option<Projection>,
 }
 
 #[derive(Clone, Debug)]
@@ -22,6 +25,20 @@ pub enum IndirectTargets {
 }
 
 impl Continuations {
+    pub fn patch(&mut self, pc: u64, patch: Patch) -> Result<(), String> {
+        if patch.replacements.is_empty() || self.patches.insert(pc, patch).is_some() {
+            return Err(format!("missing or duplicate patch alternative at {pc:#x}"));
+        }
+        Ok(())
+    }
+
+    pub fn project(&mut self, projection: Projection) -> Result<(), String> {
+        if self.projection.replace(projection).is_some() {
+            return Err("multiple projection records in one entry".into());
+        }
+        Ok(())
+    }
+
     pub fn setjmp(&mut self, pc: u64, target: u64) -> Result<(), String> {
         insert_site(&mut self.setjmp, pc, target)
     }
@@ -64,6 +81,8 @@ impl Continuations {
             || !self.setjmp.is_empty()
             || !self.longjmp.is_empty()
             || !self.spins.is_empty()
+            || !self.patches.is_empty()
+            || self.projection.is_some()
     }
 
     pub(super) fn has_indirect(&self) -> bool {
@@ -84,9 +103,32 @@ impl Continuations {
             .keys()
             .chain(&self.longjmp)
             .chain(self.spins.keys())
+            .chain(self.patches.keys())
+            .chain(self.projection.iter().map(|p| &p.pc))
         {
             if !valid(site) {
                 return Err(format!("special continuation {site:#x} outside its entry"));
+            }
+        }
+        if let Some(p) = &self.projection {
+            if self.has_indirect()
+                || !self.setjmp.is_empty()
+                || p.vector >= 31
+                || [p.manager, p.index, p.view, p.kind]
+                    .into_iter()
+                    .any(|r| r >= 31)
+                || self.patches.contains_key(&p.pc)
+            {
+                return Err(format!("invalid projection owner at {:#x}", p.pc));
+            }
+        }
+        for &site in self.patches.keys() {
+            if self.setjmp.contains_key(&site)
+                || self.longjmp.contains(&site)
+                || self.indirect.contains_key(&site)
+                || self.spins.contains_key(&site)
+            {
+                return Err(format!("patch at {site:#x} overlaps a control site"));
             }
         }
         for (&site, &head) in &self.spins {
@@ -119,10 +161,10 @@ impl Continuations {
         self.indirect.get(&pc)
     }
 
-    pub(super) fn entire_entry(&self) -> bool {
-        self.indirect
-            .values()
-            .any(|targets| matches!(targets, IndirectTargets::EntireEntry))
+    pub(super) fn entire_entry(&self, insns: &BTreeMap<u64, Insn>) -> bool {
+        self.indirect.iter().any(|(pc, targets)| {
+            insns.contains_key(pc) && matches!(targets, IndirectTargets::EntireEntry)
+        })
     }
 }
 

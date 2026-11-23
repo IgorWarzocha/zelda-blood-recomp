@@ -45,6 +45,7 @@ pub fn discover_continuations(
     continuations: &Continuations,
 ) -> Result<BTreeMap<u64, Insn>, String> {
     continuations.validate(entry, end)?;
+    super::patch::decode(space, continuations)?;
     discover_region(space, entry, end, usize::MAX, continuations, true)
 }
 
@@ -80,7 +81,16 @@ fn discover_region(
                 reason
             }
         };
-        let insn = a64::lift(pc, word).ok_or_else(|| describe("instruction class".into()))?;
+        let insn = if exact_error {
+            route_insn(pc, word).map_err(describe)?
+        } else {
+            let insn = a64::lift(pc, word).ok_or_else(|| describe("instruction class".into()))?;
+            if insn.control() == Control::Undefined {
+                return Err(describe("undefined control".into()));
+            }
+            super::validate::instruction(&insn).map_err(describe)?;
+            insn
+        };
         if continuations.at(pc).is_some() && insn.control() != Control::JumpIndirect {
             return Err(format!("{pc:#x}: declared computed branch is not a BR"));
         }
@@ -101,10 +111,6 @@ fn discover_region(
                 ));
             }
         }
-        if insn.control() == Control::Undefined {
-            return Err(describe("undefined control".into()));
-        }
-        super::validate::instruction(&insn).map_err(describe)?;
         let successors = control::successors(&insn, continuations, entry, end);
         if matches!(successors, Successors::EntireEntry { .. }) {
             if !queued_entire_entry {
@@ -118,4 +124,35 @@ fn discover_region(
         instructions.insert(pc, insn);
     }
     Ok(instructions)
+}
+
+pub(super) fn route_insn(pc: u64, word: u32) -> Result<Insn, String> {
+    use a64::ir::{Stmt, Trap};
+    if let Some(insn) = a64::extended::lift(pc, word) {
+        return Ok(insn);
+    }
+    if let Some(insn) = a64::lift(pc, word) {
+        if insn.control() != Control::Undefined && super::validate::instruction(&insn).is_ok() {
+            return Ok(insn);
+        }
+    }
+    let stmt = if let Some(op) = crate::runtime::operation(word) {
+        Stmt::CpuOp(op)
+    } else if word & 0xffe0_001f == 0xd420_0000 {
+        Stmt::Trap(Trap::Break(((word >> 5) & 0xffff) as u16))
+    } else {
+        // Only original traps get trap semantics. A valid but not yet
+        // lowerable opcode cannot silently become UDF.
+        let reference = crate::Lifter::new(crate::SimdLowering::C).lift(word, pc);
+        match reference {
+            Ok(crate::Insn::Trap { .. }) => Stmt::Trap(Trap::Undefined),
+            Ok(insn) => return Err(format!("unsupported Rust lowering ({})", insn.kind())),
+            Err(err) => return Err(format!("unclassified instruction: {err}")),
+        }
+    };
+    Ok(Insn {
+        addr: pc,
+        word,
+        stmts: vec![stmt],
+    })
 }

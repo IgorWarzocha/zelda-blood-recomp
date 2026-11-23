@@ -23,6 +23,7 @@ use crate::bits::bits;
 use crate::simd::emit::{vr, vw};
 
 pub(crate) use fp::crc;
+pub(crate) use imm::{simd_expand_imm, vfp_expand_imm};
 
 pub(crate) fn dp(word: u32) -> Result<String, Unsupported> {
     if (word & 0x9fe0_fc00) == 0x0e80_9400 {

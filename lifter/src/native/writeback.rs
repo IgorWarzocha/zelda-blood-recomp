@@ -25,7 +25,11 @@ pub(super) fn incoming(
                 Stmt::Call(target) if leaves.contains_key(target) => {
                     dirty.retain(|off| !leaves[target].fields.used.contains(off));
                 }
-                Stmt::Call(_) | Stmt::CallIndirect(_) | Stmt::Svc(_) => {
+                Stmt::Call(_)
+                | Stmt::CallIndirect(_)
+                | Stmt::Svc(_)
+                | Stmt::CpuOp(_)
+                | Stmt::Service { .. } => {
                     // The callback sees every preceding write and reloads the
                     // complete used register set. Its returned memory is current.
                     dirty.clear();

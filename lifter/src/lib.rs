@@ -12,7 +12,7 @@
 //! direct Cranelift object emission. NSO preparation and continuation-aware
 //! entry selection belong to `compiled-guest/tools/native_regions.py`.
 
-#![forbid(unsafe_code)]
+#![deny(unsafe_code)]
 
 mod asm;
 mod bits;
@@ -31,6 +31,8 @@ mod ldst_excl;
 pub mod native;
 mod place;
 mod regs;
+#[allow(unsafe_code)]
+pub mod runtime;
 mod simd;
 
 pub use asm::emit_asm_batch;
