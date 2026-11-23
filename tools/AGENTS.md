@@ -13,3 +13,9 @@
 - Start offline shader rebuilds GUI-first on the desktop: `hc run --bg --name zelda-shader-prep -- python3 tools/prepare-shaders-offline.py --request-tsv REQUEST --expected-compiler-id ID --out NEW_RUN`. Use `<profile>/shader-cache/native-preparation-target.tsv` captured by native startup. No `--headless` or `--desktop-only` unless Igor asks. `--attach` observes an existing job. Exit 2 means incomplete coverage.
 - Freeze producer source for timed runs and offload. Keep concurrent documentation work in isolated worktrees until capture provenance is sealed. Reuse a binary only by exact revision or verified controller/docs-only equivalence, not compiler ID. Preserve completed cache work across cancellation. Reap owned groups before releasing their lease, never stop the shared CPU slice.
 - Run `benchmark_captured_shader.py` and `benchmark_cold_transport.py` on the server only. The server is not a gameplay fallback. Keep per-program coverage, raw stack bytes and game inputs private when force-adding bounded evidence under `build/`.
+
+- Scope driver capture environment to the owned game process, excluding its
+  private compositor. A consumed RGP trigger is not a completed trace. Retain
+  the driver file after it closes and correlate its host-present interval with
+  original guest completion markers. Profiling clock/gating state is a recorded
+  diagnostic intervention and must be restored before normal FPS acceptance.

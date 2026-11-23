@@ -38,6 +38,11 @@ correctness and benchmark wins are not game acceptance.
   for a named recompilation requirement or hardware/API/driver constraint, preserving
   guest semantics. Missing implementation and reference precedent are not constraints.
   Keep comments for non-obvious hazards, invariants and compatibility boundaries.
+- Missing profiling tools and dependencies are setup work within an authorised
+  performance task. Install the required analyser and use it. Carry identified
+  implementation work through real workload validation instead of stopping at
+  a report or merged intermediate PR. Stop only at the requested outcome or a
+  concrete blocker that cannot be resolved within the existing authorisation.
 - Prioritise research into the actual GPU and driver capabilities. Compare
   physical support, the logical device's enabled feature receipt and operations
   reached by the real workload. Use current vendor and API primary sources to
