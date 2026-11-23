@@ -78,10 +78,9 @@ impl RetainedQuery {
 #[derive(Clone)]
 pub(crate) struct Query(Arc<Lease>);
 
-impl Query {
-    pub(crate) fn new(owner: &Samples) -> Result<Self, Error> {
-        let mut slots = owner.0.slots.lock().unwrap();
-        if slots.free.is_empty() {
+impl Slots {
+    fn take(&mut self, owner: &Samples) -> Result<Query, Error> {
+        if self.free.is_empty() {
             let raw =
                 crate::allocation::Buffer::new(&owner.0.ctx, u64::from(PAGE_SLOTS) * 8, false)?;
             let device = &owner.0.ctx.vk;
@@ -98,14 +97,13 @@ impl Query {
                 pool,
                 raw: Arc::downgrade(&raw),
             });
-            slots.result_pages.push(raw);
-            slots
-                .free
+            self.result_pages.push(raw);
+            self.free
                 .extend((0..PAGE_SLOTS).rev().map(|index| (page.clone(), index)));
         }
-        let (page, index) = slots.free.pop().unwrap();
+        let (page, index) = self.free.pop().unwrap();
         let raw = page.raw.upgrade().expect("live counter query result page");
-        Ok(Self(Arc::new(Lease {
+        Ok(Query(Arc::new(Lease {
             owner: owner.clone(),
             physical: Arc::new(Physical {
                 owner: Arc::downgrade(&owner.0),
@@ -114,6 +112,20 @@ impl Query {
             }),
             raw,
         })))
+    }
+}
+
+impl Query {
+    pub(crate) fn new(owner: &Samples) -> Result<Self, Error> {
+        owner.0.slots.lock().unwrap().take(owner)
+    }
+
+    pub(super) fn append(owner: &Samples, count: usize, out: &mut Vec<Self>) -> Result<(), Error> {
+        let mut slots = owner.0.slots.lock().unwrap();
+        for _ in 0..count {
+            out.push(slots.take(owner)?);
+        }
+        Ok(())
     }
 
     pub(crate) fn retain(&self) -> RetainedQuery {

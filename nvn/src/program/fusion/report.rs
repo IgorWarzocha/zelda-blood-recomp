@@ -5,6 +5,20 @@ impl LinkedBatch<'_> {
     pub(super) fn accepted(&self, receipt: &Submission) {
         if platform::frame_trace::configured() {
             let physical = self.programs.len();
+            let recording = &self.stats.recording;
+            if recording.submitted != 0 {
+                platform::frame_trace::event(
+                    "nvn_link_recording",
+                    format_args!(
+                        "batch={} jobs={} issuer_claims={} record_service_ns={} ordered_join_ns={}",
+                        receipt.value(),
+                        recording.submitted,
+                        recording.claimed,
+                        recording.service_ns,
+                        recording.join_ns,
+                    ),
+                );
+            }
             let mut first_use = 0;
             let [read_acquires_removed, image_releases] =
                 self.programs

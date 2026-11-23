@@ -12,6 +12,12 @@ use std::{
 
 type Job = Box<dyn FnOnce() + Send>;
 
+type Claim = Arc<Mutex<Option<Job>>>;
+
+fn take_claim(claim: &Claim) -> Option<Job> {
+    claim.lock().unwrap().take()
+}
+
 enum ResultState<T> {
     Waiting(Option<Waker>),
     Completed(Result<T, Error>),
@@ -66,6 +72,7 @@ impl<T> Drop for Producer<T> {
 pub struct PreparedMetadata<T> {
     slot: Arc<Slot<T>>,
     inline: Option<Job>,
+    claim: Option<Claim>,
     serial: usize,
 }
 
@@ -104,8 +111,13 @@ impl<T> PreparedMetadata<T> {
         }
     }
 
-    fn complete(&mut self) {
-        if let Some(job) = self.inline.take() {
+    fn complete(&mut self) -> bool {
+        let local = self
+            .inline
+            .take()
+            .or_else(|| self.claim.take().and_then(|claim| take_claim(&claim)));
+        let ran_here = local.is_some();
+        if let Some(job) = local {
             job();
         }
         if !self.ready() {
@@ -117,14 +129,21 @@ impl<T> PreparedMetadata<T> {
                     .unwrap(),
             );
         }
+        ran_here
     }
 
-    pub fn finish(mut self) -> Result<T, Error> {
-        self.complete();
-        match std::mem::replace(&mut *self.slot.state.lock().unwrap(), ResultState::Taken) {
-            ResultState::Completed(result) => result,
-            _ => unreachable!("one original metadata completion"),
-        }
+    pub fn finish(self) -> Result<T, Error> {
+        self.finish_claimed().0
+    }
+
+    pub(in crate::program) fn finish_claimed(mut self) -> (Result<T, Error>, bool) {
+        let ran_here = self.complete();
+        let result =
+            match std::mem::replace(&mut *self.slot.state.lock().unwrap(), ResultState::Taken) {
+                ResultState::Completed(result) => result,
+                _ => unreachable!("one original metadata completion"),
+            };
+        (result, ran_here)
     }
 }
 
@@ -144,6 +163,27 @@ impl RecordingPool {
         count: usize,
         prepare: impl FnOnce() -> T + Send + 'static,
     ) -> PreparedMetadata<T> {
+        self.prepare(role, count, false, prepare)
+    }
+
+    /// Ordered issue can take an unstarted encoding instead of waiting on
+    /// unrelated metadata ahead of it on the shared worker queue.
+    pub(in crate::program) fn prepare_claimable<T: Send + 'static>(
+        &self,
+        role: &'static str,
+        count: usize,
+        prepare: impl FnOnce() -> T + Send + 'static,
+    ) -> PreparedMetadata<T> {
+        self.prepare(role, count, true, prepare)
+    }
+
+    fn prepare<T: Send + 'static>(
+        &self,
+        role: &'static str,
+        count: usize,
+        claimable: bool,
+        prepare: impl FnOnce() -> T + Send + 'static,
+    ) -> PreparedMetadata<T> {
         let serial = SERIAL.fetch_add(1, Ordering::Relaxed);
         let credit = if !IN_METADATA.get()
             && self
@@ -158,6 +198,13 @@ impl RecordingPool {
             None
         };
         let asynchronous = credit.is_some();
+        // If issue takes the work, its no-op queue entry is still in the
+        // inbox. Charge that entry until a worker actually removes it.
+        let (queue_credit, credit) = if claimable {
+            (credit, None)
+        } else {
+            (None, credit)
+        };
         let slot = Arc::new(Slot {
             completed: AtomicBool::new(false),
             state: Mutex::new(ResultState::Waiting(None)),
@@ -182,19 +229,33 @@ impl RecordingPool {
                 ),
             );
         }) as Job;
-        let inline = if asynchronous {
+        let (inline, claim) = if asynchronous && claimable {
+            let claim = Arc::new(Mutex::new(Some(job)));
+            let worker = claim.clone();
+            let _ = self
+                .send
+                .as_ref()
+                .expect("live retained recording pool")
+                .send(Work::Metadata(Box::new(move || {
+                    let _credit = queue_credit;
+                    if let Some(job) = take_claim(&worker) {
+                        job();
+                    }
+                })));
+            (None, Some(claim))
+        } else if asynchronous {
             match self
                 .send
                 .as_ref()
                 .expect("live retained recording pool")
                 .send(Work::Metadata(job))
             {
-                Ok(()) => None,
-                Err(mpsc::SendError(Work::Metadata(job))) => Some(job),
+                Ok(()) => (None, None),
+                Err(mpsc::SendError(Work::Metadata(job))) => (Some(job), None),
                 Err(_) => unreachable!("only owned metadata was sent"),
             }
         } else {
-            Some(job)
+            (Some(job), None)
         };
         platform::frame_trace::event(
             "nvn_parallel_preparation",
@@ -207,6 +268,7 @@ impl RecordingPool {
         PreparedMetadata {
             slot,
             inline,
+            claim,
             serial,
         }
     }

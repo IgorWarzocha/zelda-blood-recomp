@@ -182,6 +182,7 @@ pub(super) fn flush(
             &batch.programs,
             std::mem::take(&mut batch.preparation),
             producer.as_ref(),
+            gpu.recording_pool,
         )?
     };
     gpu.accepted_submission = true;

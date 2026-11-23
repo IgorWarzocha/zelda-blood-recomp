@@ -21,6 +21,7 @@ use crate::{
     timestamp::Engine,
 };
 use ash::vk::{self, Handle};
+pub(crate) use command::Recycler as CommandRecycler;
 use data::Table;
 use plan::Input;
 use std::{
@@ -283,7 +284,7 @@ impl Cache {
         work[45] = counts.replicas;
         let preprocess = template
             .command
-            .preprocess
+            .preprocess()
             .filter(|_| !template.preprocessed);
         work[40] = u64::from(preprocess.is_some());
         work[41] = if preprocess.is_some() {
@@ -299,7 +300,7 @@ impl Cache {
         let recorded = template.facts.recorded(counts, seeds, reused);
         template.physically_retired = false;
         Product {
-            command: template.command.buffer,
+            command: template.command.buffer(),
             preprocess,
             timestamps: template.timestamps.clone(),
             recorded,
@@ -351,7 +352,7 @@ impl Drop for Lease {
                 let rows = idle.rows.get_mut(&hash).unwrap();
                 let index = rows
                     .iter()
-                    .position(|row| row.command.buffer.as_raw() == command)
+                    .position(|row| row.command.buffer().as_raw() == command)
                     .unwrap();
                 let old = rows.swap_remove(index);
                 if rows.is_empty() {
@@ -430,7 +431,7 @@ impl Template {
     }
 
     fn recency(&self) -> (u64, u64, u64) {
-        (self.last_use, self.hash, self.command.buffer.as_raw())
+        (self.last_use, self.hash, self.command.buffer().as_raw())
     }
 }
 

@@ -178,6 +178,8 @@ pub(super) fn event(kind: &str) -> bool {
             | "nvn_mapped_upload_issue"
             | "nvn_ordered_encoding"
             | "nvn_ordered_batch"
+            | "nvn_link_recording"
+            | "nvn_tape_command_pool"
             | "nvn_tape_token_changes"
             | "nvn_tape_root_slots"
             | "nvn_ordered_material"

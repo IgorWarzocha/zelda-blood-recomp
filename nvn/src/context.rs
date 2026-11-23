@@ -8,6 +8,7 @@ pub(crate) struct Context {
     pub work: Arc<work::WorkProgress>,
     // Drop idle native recording pages before the retained Vulkan device.
     pub programs: crate::program::storage::Storage,
+    pub tape_commands: Arc<crate::program::tapes::CommandRecycler>,
     pub allocations: crate::allocation::Allocator,
     pub artifacts: std::sync::OnceLock<native_vk::graphics::DeviceArtifacts>,
     pub heap_plans: crate::descriptor::HeapPlans,
@@ -35,6 +36,7 @@ impl Context {
             headroom: preflight::Guard::enabled(),
             work: Default::default(),
             programs: Default::default(),
+            tape_commands: Default::default(),
             allocations: Default::default(),
             artifacts: Default::default(),
             heap_plans: Default::default(),

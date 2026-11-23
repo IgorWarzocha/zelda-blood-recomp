@@ -48,10 +48,11 @@ impl Recording {
             }
             slots.to_vec()
         } else {
-            owners
-                .iter()
-                .map(Query::new)
-                .collect::<Result<Vec<_>, _>>()?
+            let mut slots = Vec::with_capacity(owners.len());
+            for run in owners.chunk_by(Samples::same) {
+                Query::append(&run[0], run.len(), &mut slots)?;
+            }
+            slots
         };
         Ok(Self {
             active: None,

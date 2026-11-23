@@ -1,16 +1,103 @@
-//! A whole tape owns execution and optional preprocessing primaries in one native pool.
+//! One tape leases a native pool exclusively. Eviction returns the reset pool,
+//! never a recording that still names the old tape's operands.
 use crate::{Error, context::Context};
 use ash::vk;
+use std::sync::{
+    Mutex, Weak,
+    atomic::{AtomicU64, Ordering::Relaxed},
+};
+
+const MAX_IDLE_PER_KIND: usize = 16;
+
+#[derive(Default)]
+pub(crate) struct Recycler {
+    bins: Mutex<[Vec<Native>; 2]>,
+    created: AtomicU64,
+    reused: AtomicU64,
+    requests: AtomicU64,
+}
 
 pub(super) struct Command {
+    native: Option<Native>,
+    recycler: Weak<Recycler>,
+}
+
+struct Native {
     device: native_vk::graphics::RetainedDevice,
     pool: vk::CommandPool,
-    pub buffer: vk::CommandBuffer,
-    pub preprocess: Option<vk::CommandBuffer>,
+    body: vk::CommandBuffer,
+    preprocess: Option<vk::CommandBuffer>,
 }
 
 impl Command {
     pub fn new(ctx: &Context, preprocess: bool) -> Result<Self, Error> {
+        let recycler = &ctx.tape_commands;
+        let cached = recycler.bins.lock().unwrap()[usize::from(preprocess)].pop();
+        let native = if let Some(native) = cached {
+            recycler.reused.fetch_add(1, Relaxed);
+            native
+        } else {
+            let native = Native::new(ctx, preprocess)?;
+            recycler.created.fetch_add(1, Relaxed);
+            native
+        };
+        let requests = recycler.requests.fetch_add(1, Relaxed) + 1;
+        if requests == 1 || requests.is_multiple_of(256) {
+            platform::frame_trace::event(
+                "nvn_tape_command_pool",
+                format_args!(
+                    "requests={requests} created={} reused={}",
+                    recycler.created.load(Relaxed),
+                    recycler.reused.load(Relaxed),
+                ),
+            );
+        }
+        Ok(Self {
+            native: Some(native),
+            recycler: std::sync::Arc::downgrade(recycler),
+        })
+    }
+
+    pub fn buffer(&self) -> vk::CommandBuffer {
+        self.native.as_ref().unwrap().body
+    }
+
+    pub fn preprocess(&self) -> Option<vk::CommandBuffer> {
+        self.native.as_ref().unwrap().preprocess
+    }
+}
+
+impl Drop for Command {
+    fn drop(&mut self) {
+        let native = self.native.take().unwrap();
+        let Some(recycler) = self.recycler.upgrade() else {
+            return;
+        };
+        let kind = usize::from(native.preprocess.is_some());
+        if recycler.bins.lock().unwrap()[kind].len() >= MAX_IDLE_PER_KIND {
+            return;
+        }
+        // No other tape can record from the pool here. The template owns it
+        // until physical retirement, or was never submitted.
+        if unsafe {
+            native
+                .device
+                .device()
+                .reset_command_pool(native.pool, vk::CommandPoolResetFlags::RELEASE_RESOURCES)
+        }
+        .is_err()
+        {
+            return;
+        }
+        let mut bins = recycler.bins.lock().unwrap();
+        if bins[kind].len() < MAX_IDLE_PER_KIND {
+            bins[kind].push(native);
+        }
+    }
+}
+
+impl Native {
+    fn new(ctx: &Context, preprocess: bool) -> Result<Self, Error> {
         let pool = unsafe {
             ctx.vk.create_command_pool(
                 &vk::CommandPoolCreateInfo::default().queue_family_index(ctx.family),
@@ -20,7 +107,7 @@ impl Command {
         let mut out = Self {
             device: ctx.renderer.clone(),
             pool,
-            buffer: vk::CommandBuffer::null(),
+            body: vk::CommandBuffer::null(),
             preprocess: None,
         };
         let buffers = unsafe {
@@ -31,13 +118,13 @@ impl Command {
                     .command_buffer_count(1 + u32::from(preprocess)),
             )
         }?;
-        out.buffer = buffers[0];
+        out.body = buffers[0];
         out.preprocess = buffers.get(1).copied();
         Ok(out)
     }
 }
 
-impl Drop for Command {
+impl Drop for Native {
     fn drop(&mut self) {
         unsafe { self.device.device().destroy_command_pool(self.pool, None) };
     }

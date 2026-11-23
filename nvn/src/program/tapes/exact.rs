@@ -71,7 +71,7 @@ impl Idle {
         let (_, hash, command) = *self.exact.get(key)?;
         let rows = self.rows.get_mut(&hash)?;
         let at = rows.iter().position(|row| {
-            row.command.buffer.as_raw() == command && Arc::ptr_eq(&row._engine, engine)
+            row.command.buffer().as_raw() == command && Arc::ptr_eq(&row._engine, engine)
         })?;
         let tape = rows.swap_remove(at);
         if rows.is_empty() {

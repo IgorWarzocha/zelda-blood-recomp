@@ -1,8 +1,9 @@
 //! Physical grouping of already linked fragments within one issue cut.
-use super::{Compiled, Product, Source, stream::Stream};
-use crate::{Device, Error, Program, Submission, commands::Op};
+use super::{Product, Source, stream::Stream};
+use crate::{Device, Error, Program, RecordingPool, Submission, commands::Op};
 use std::{borrow::Cow, sync::Arc};
 
+mod recording;
 mod report;
 
 const MAX_FRAGMENTS: usize = 32;
@@ -43,7 +44,8 @@ pub(super) enum Linked {
 /// A pending run has no Vulkan allocation yet.
 pub struct OrderedBatch<'a> {
     original: &'a [Program],
-    selected: Vec<Program>,
+    pool: Option<&'a RecordingPool>,
+    recording: recording::Ordered,
     next: usize,
     pending: Vec<Fragment>,
     first: usize,
@@ -71,6 +73,7 @@ struct Stats {
     max_group_members: usize,
     fused_timestamp_sources: usize,
     record_wall_ns: u64,
+    recording: recording::Work,
 }
 
 impl Stats {
@@ -93,11 +96,16 @@ impl Stats {
 }
 
 impl<'a> OrderedBatch<'a> {
-    pub fn new(device: &mut Device, original: &'a [Program]) -> Result<Self, Error> {
+    pub fn new(
+        device: &mut Device,
+        original: &'a [Program],
+        pool: Option<&'a RecordingPool>,
+    ) -> Result<Self, Error> {
         device.retire_for_linking()?;
         Ok(Self {
             original,
-            selected: Vec::new(),
+            pool,
+            recording: recording::Ordered::default(),
             next: 0,
             pending: Vec::new(),
             first: 0,
@@ -116,9 +124,16 @@ impl<'a> OrderedBatch<'a> {
         transfers: &[super::AliasTransfer<'_>],
         launches: &[super::LaunchMaterials],
     ) -> Result<bool, Error> {
-        let result = self.link_next(device, index, transfers, launches);
-        self.failed |= result.is_err();
-        result
+        match self.link_next(device, index, transfers, launches) {
+            Ok(reused) => Ok(reused),
+            Err(error) => {
+                self.failed = true;
+                // A previously closed group used to encode before this link.
+                // Its failure must still win, even when it ran on a worker.
+                self.recording.drain()?;
+                Err(error)
+            }
+        }
     }
 
     fn check_cut(&self, device: &Device) -> Result<(), Error> {
@@ -154,17 +169,18 @@ impl<'a> OrderedBatch<'a> {
         let linked = device.link_ordered(original, transfers, launches)?;
         self.cut.get_or_insert((index, device.maps.revision()));
         if self.next != index {
-            self.flush(device)?;
-            self.selected
-                .extend_from_slice(&self.original[self.next..index]);
+            self.flush(device, false)?;
+            for program in &self.original[self.next..index] {
+                self.recording.lend(program.clone());
+            }
         }
         self.next = index + 1;
         self.stats.linked += 1;
         self.stats.linked_preencoded += usize::from(preencoded);
         match linked {
             Linked::Cached(program) => {
-                self.flush(device)?;
-                self.selected.push(program);
+                self.flush(device, false)?;
+                self.recording.lend(program);
                 self.stats.reused += 1;
                 Ok(true)
             }
@@ -175,7 +191,7 @@ impl<'a> OrderedBatch<'a> {
                     || self.pending.len() == MAX_FRAGMENTS
                     || self.pending_ops + count > MAX_OPS
                 {
-                    self.flush(device)?;
+                    self.flush(device, false)?;
                 }
                 if self.pending.is_empty() {
                     self.first = index;
@@ -184,14 +200,14 @@ impl<'a> OrderedBatch<'a> {
                 self.pending_ops += count;
                 self.pending.push(fragment);
                 if standalone {
-                    self.flush(device)?;
+                    self.flush(device, false)?;
                 }
                 Ok(false)
             }
         }
     }
 
-    fn flush(&mut self, device: &Device) -> Result<(), Error> {
+    fn flush(&mut self, device: &Device, tail_cut: bool) -> Result<(), Error> {
         if self.pending.is_empty() {
             return Ok(());
         }
@@ -213,40 +229,44 @@ impl<'a> OrderedBatch<'a> {
             self.pending.drain(..).collect()
         };
         let fused = !tail.is_empty();
-        let begin = platform::frame_trace::configured().then(platform::frame_trace::now_ns);
-        let program = Compiled::build_streams(
-            device.context(),
-            first,
-            tail,
-            device.maps.revision(),
-            device.timestamps.as_ref().map(|clock| &clock.engine),
-            Some(&device.native_tapes),
-        )?;
-        if let Some(begin) = begin {
-            self.stats.record_wall_ns += platform::frame_trace::now_ns().saturating_sub(begin);
-        }
-        if let Some(key) = self.first_key.take()
-            && !fused
-            && program.0.encoding()?.generated_use().is_none()
-            && let Product::Linking(cache) = &self.original[self.first].0.product
-        {
-            cache.insert(key, &program)?;
+        let key = self.first_key.take();
+        let independent = first.can_group() && (fused || key.is_none());
+        let group = recording::Group { first, tail };
+        if let Some(pool) = self.pool.filter(|_| independent && !tail_cut) {
+            self.recording.start(device, pool, group)?;
+        } else {
+            let program = self.recording.record_inline(device, group, independent)?;
+            if let Some(key) = key
+                && !fused
+                && program.0.encoding()?.generated_use().is_none()
+                && let Product::Linking(cache) = &self.original[self.first].0.product
+            {
+                cache.insert(key, &program)?;
+            }
+            self.recording.lend(program);
         }
         self.stats.recorded += 1;
         self.pending_ops = 0;
-        self.selected.push(program);
         Ok(())
     }
 
     pub fn finish(mut self, device: &Device) -> Result<LinkedBatch<'a>, Error> {
-        self.check_cut(device)?;
+        if let Err(error) = self.check_cut(device) {
+            self.recording.drain()?;
+            return Err(error);
+        }
         let programs = if self.next == 0 {
             Cow::Borrowed(self.original)
         } else {
-            self.flush(device)?;
-            self.selected.extend_from_slice(&self.original[self.next..]);
-            Cow::Owned(self.selected)
+            self.flush(device, true)?;
+            self.recording.drain()?;
+            self.recording
+                .programs
+                .extend_from_slice(&self.original[self.next..]);
+            Cow::Owned(self.recording.programs)
         };
+        self.stats.record_wall_ns = self.recording.work.service_ns;
+        self.stats.recording = self.recording.work;
         Ok(LinkedBatch {
             programs,
             logical: self.original.len(),

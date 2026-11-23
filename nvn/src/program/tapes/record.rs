@@ -31,7 +31,7 @@ pub(super) fn record(
     draws: super::draws::Draws,
 ) -> Result<Template, Error> {
     let command = Command::new(ctx, draws.actions.explicit_draws() != 0)?;
-    let cmd = command.buffer;
+    let cmd = command.buffer();
     let predicate = Storage::new(ctx, (u64::from(input.predicates) * 4).max(16), None)?;
     let conditional = ash::ext::conditional_rendering::Device::new(&ctx.instance, &ctx.vk);
     let owners = (0..input.draws.len())
@@ -56,7 +56,7 @@ pub(super) fn record(
     unsafe {
         ctx.vk
             .begin_command_buffer(cmd, &vk::CommandBufferBeginInfo::default())?;
-        if let Some(preprocess) = command.preprocess {
+        if let Some(preprocess) = command.preprocess() {
             ctx.vk
                 .begin_command_buffer(preprocess, &vk::CommandBufferBeginInfo::default())?;
         }
@@ -227,7 +227,7 @@ pub(super) fn record(
                         );
                     }
                 }
-                draws.actions.record(draw_index, cmd, command.preprocess);
+                draws.actions.record(draw_index, cmd, command.preprocess());
                 if gate.is_some() {
                     unsafe {
                         (conditional.fp().cmd_end_conditional_rendering_ext)(cmd);
@@ -393,7 +393,7 @@ pub(super) fn record(
             );
         }
     }
-    if let Some(preprocess) = command.preprocess {
+    if let Some(preprocess) = command.preprocess() {
         // The only input is the tape's private host-published records/count.
         // No guest data or predicates are read by this companion.
         data::memory(
@@ -425,7 +425,7 @@ pub(super) fn record(
             .collect(),
     };
     tables.extend(outputs.tables);
-    let bytes = 16384 * (1 + u64::from(command.preprocess.is_some()))
+    let bytes = 16384 * (1 + u64::from(command.preprocess().is_some()))
         + predicate.size
         + draws.actions.retained_bytes()
         + tables.iter().map(Table::bytes).sum::<u64>()

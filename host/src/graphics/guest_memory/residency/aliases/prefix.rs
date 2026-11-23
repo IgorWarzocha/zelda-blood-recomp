@@ -325,6 +325,7 @@ impl AliasPrefix {
         accepted: &Aliases,
         device: &mut nvn::Device,
         programs: &'a [nvn::Program],
+        workers: Option<&'a nvn::RecordingPool>,
     ) -> Result<AliasBatch<'a>, BootFault> {
         if programs.len() != self.steps.len()
             || programs
@@ -334,7 +335,7 @@ impl AliasPrefix {
         {
             return Err(fault("ordered alias prefix changed programme sequence"));
         }
-        let mut linked = nvn::OrderedBatch::new(device, programs).map_err(fault)?;
+        let mut linked = nvn::OrderedBatch::new(device, programs, workers).map_err(fault)?;
         let mut count = 0;
         let mut bytes = 0;
         let mut direct = 0;
