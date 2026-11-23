@@ -28,6 +28,7 @@ pub(in crate::graphics) struct GraphicsStartupWorker {
     root: Arc<PathBuf>,
     caps: ShaderCaps,
     background: bool,
+    flights: Arc<artifact_flights::Flights>,
 }
 
 impl GraphicsStartupWorker {
@@ -38,6 +39,7 @@ impl GraphicsStartupWorker {
             root: Arc::clone(&self.root),
             caps: self.caps,
             background: self.background,
+            flights: self.flights.clone(),
         }
     }
 
@@ -68,19 +70,53 @@ impl GraphicsStartupWorker {
         {
             return Ok(None);
         }
-        let (hit, artifact) = cold_startup::product(
-            &mut self.compiler,
-            &self.root,
-            cold_startup::Request::Graphics(key),
-            self.caps,
-            &source,
-            &spec,
-            cancel,
-            !self.background,
-        )?;
+        let demand = n::ExecutableRequest::new(Arc::new(source), spec).map_err(fault)?;
+        let (flight, producer) = self.flights.claim(&demand, !self.background);
+        let (hit, artifact) = if let Some(producer) = producer {
+            let product = cold_startup::requested_product(
+                &mut self.compiler,
+                &self.root,
+                cold_startup::Request::Graphics(key),
+                self.caps,
+                &demand,
+                cancel,
+                !self.background,
+            );
+            match product {
+                Ok((hit, built)) => {
+                    let artifact = built.artifact.clone();
+                    producer.publish(Ok(built));
+                    (hit, artifact)
+                }
+                Err(cold_startup::Failure::Fault(error)) => {
+                    producer.publish(Err(error.clone()));
+                    return Err(error);
+                }
+                Err(cold_startup::Failure::Declined(error)) => {
+                    let Err(producer) = producer.decline(error.clone()) else {
+                        return Err(error);
+                    };
+                    // Optional admission couldn't run under the live owner's
+                    // memory horizon. Keep its exact flight and use the normal
+                    // required compiler path, without starting another job.
+                    eprintln!(
+                        "native shader exact demand escalated after optional decline: {error}"
+                    );
+                    let result = artifact_flights::compile(&mut self.compiler, &demand);
+                    let artifact = result
+                        .as_ref()
+                        .map(|compiled| compiled.artifact.clone())
+                        .map_err(Clone::clone);
+                    producer.publish(result);
+                    (false, artifact?)
+                }
+            }
+        } else {
+            (true, flight.wait()?.artifact)
+        };
         Ok(Some(GraphicsStartupProduct {
-            source: source.identity(),
-            spec,
+            source: demand.source().identity(),
+            spec: demand.specialization().clone(),
             artifact,
             hit,
         }))
@@ -100,6 +136,7 @@ impl State {
             root,
             caps: caps.into(),
             background: false,
+            flights: self.compilation.flights.clone(),
         }
     }
 

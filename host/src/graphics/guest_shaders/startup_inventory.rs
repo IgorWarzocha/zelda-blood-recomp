@@ -23,12 +23,10 @@ struct Queue {
     order: VecDeque<Key>,
     pending: HashSet<Key>,
     active: Option<Key>,
-    demanded: Option<Key>,
     ready: HashMap<Key, GraphicsStartupProduct>,
     demand: usize,
     retained: usize,
     capacity: usize,
-    stopped: bool,
     cached: usize,
     compiled: usize,
     unsupported: usize,
@@ -111,7 +109,7 @@ impl Inventory {
                             queue.compiled += usize::from(!product.hit);
                             // Consuming a retained product transfers its existing
                             // credit to Compilation; it cannot refill this budget.
-                            if queue.demanded == Some(key) || queue.retained < queue.capacity {
+                            if queue.retained < queue.capacity {
                                 queue.retained += 1;
                                 queue.ready.insert(key, product);
                             }
@@ -138,8 +136,9 @@ impl Inventory {
         })
     }
 
-    /// Remove queued work from optional admission. An already running exact
-    /// request is the only background job a live consumer ever joins.
+    /// Claim queued historical demand and stop unrelated optional admissions.
+    /// Active work is joined through the canonical compiler flight, never by
+    /// blocking this inventory owner on a historical request fingerprint.
     pub(super) fn demand(
         &self,
         request: Option<Key>,
@@ -154,12 +153,7 @@ impl Inventory {
             queue.claimed += 1;
         }
         if queue.active == Some(key) {
-            queue.demanded = Some(key);
             queue.joined += 1;
-            while queue.active == Some(key) && !queue.stopped {
-                queue = self.shared.wake.wait(queue).map_err(fault)?;
-            }
-            queue.demanded = None;
         }
         let product = queue.ready.remove(&key);
         Ok((priority, product))
@@ -202,7 +196,6 @@ impl Drop for WorkerExit {
     fn drop(&mut self) {
         let mut queue = self.shared.queue.lock().unwrap_or_else(|e| e.into_inner());
         queue.active = None;
-        queue.stopped = true;
         eprintln!(
             "native.startup background stages total={} cache_hits={} compiled={} unsupported={} failed={} live_claims={} exact_joins={} remaining={} cancelled={} elapsed_ms={}",
             self.total,

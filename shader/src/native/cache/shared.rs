@@ -37,7 +37,7 @@ fn poisoned() -> CompileFailure {
 }
 
 impl Shared {
-    fn get(&self, key: &Key) -> Result<Option<Arc<Artifact>>, CompileFailure> {
+    pub(super) fn get(&self, key: &Key) -> Result<Option<Arc<Artifact>>, CompileFailure> {
         let mut index = self.index.lock().map_err(|_| poisoned())?;
         let artifact = index.artifacts.get(key).and_then(Weak::upgrade);
         if artifact.is_none() {

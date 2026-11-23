@@ -24,6 +24,7 @@ mod scene;
 pub use cache::Compiler;
 pub use eligibility::{ArchiveEligibility, ArchiveProgress};
 pub use preparation::*;
+pub use prepared::ExecutableRequest;
 pub use scene::ScenePostprocessStage;
 
 #[derive(Clone, Debug)]

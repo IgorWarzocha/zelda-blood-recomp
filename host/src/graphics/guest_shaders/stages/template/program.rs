@@ -28,7 +28,7 @@ impl Program {
         analysis: Arc<n::Analysis>,
         scalar: n::ScalarProgram,
     ) -> Result<Self, BootFault> {
-        let banks = BankProgram::new(analysis.program, &analysis.constants)?;
+        let banks = BankProgram::new(&analysis)?;
         let windows = roots::AccessProgram::new(&analysis, &banks.shapes);
         let tables = roots::indexed::Program::new(&analysis, &banks.shapes);
         let qualification = resident::QualificationProgram::new(&analysis);

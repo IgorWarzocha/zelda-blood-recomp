@@ -75,6 +75,7 @@ impl DrawTemplate {
 
 pub(in crate::graphics::guest_commands) struct DrawInvocation {
     pub(in crate::graphics::guest_commands) stages: [Option<StageInvocation>; 4],
+    pub(in crate::graphics::guest_commands) capture_error: Option<BootFault>,
     geometry: Geometry,
     graphics: OwnedGraphicsProjection,
     sources: [Option<Arc<Source>>; 2],
@@ -114,48 +115,56 @@ impl Cache {
         template.state.lock().unwrap().inputs = Some(geometry.inputs.clone());
         let mut stages: [Option<StageInvocation>; 4] = Default::default();
         let mut origin = None;
-        for input in stages::inputs(next, operands, shaders)
-            .into_iter()
-            .flatten()
-        {
-            let input = input?;
-            let procedure = template.stage(
-                input.output,
-                &input.source,
-                &geometry.inputs.interface,
-                shaders,
-            )?;
-            let bindings = operands.bindings(input.slot);
-            stages[input.output] = Some(shaders.capture_template(
-                &procedure.program,
-                device,
-                resources,
-                StageInvocationRequest {
-                    bindings: &bindings,
-                    launch: input.launch,
-                    site: &procedure.site,
-                    words: RootWords {
-                        flags: (graphics.color().unwrap_or(COLOR) >> 12) & 15,
-                        alpha_reference: graphics.alpha_ref().unwrap_or_default().to_bits(),
-                        first_mesh_group: input.first_mesh_group,
+        let capture: Result<(), BootFault> = (|| {
+            for input in stages::inputs(next, operands, shaders)
+                .into_iter()
+                .flatten()
+            {
+                let input = input?;
+                let procedure = template.stage(
+                    input.output,
+                    &input.source,
+                    &geometry.inputs.interface,
+                    shaders,
+                )?;
+                let bindings = operands.bindings(input.slot);
+                stages[input.output] = Some(shaders.capture_template(
+                    &procedure.program,
+                    device,
+                    resources,
+                    StageInvocationRequest {
+                        bindings: &bindings,
+                        launch: input.launch,
+                        site: &procedure.site,
+                        words: RootWords {
+                            flags: (graphics.color().unwrap_or(COLOR) >> 12) & 15,
+                            alpha_reference: graphics.alpha_ref().unwrap_or_default().to_bits(),
+                            first_mesh_group: input.first_mesh_group,
+                        },
+                        textures: operands.textures(),
+                        samplers: operands.samplers(),
                     },
-                    textures: operands.textures(),
-                    samplers: operands.samplers(),
-                },
-                records,
-            )?);
-            if input.output == 1 && procedure.program.scene_origin_reader() {
-                // These are the scene reader's two actual operands. GPU byte
-                // admission remains at Marker::origin's original position.
-                origin = Some(Origin {
-                    texture: bindings.texture(10)?,
-                    camera: bindings.uniform(0)?,
-                    directory: operands.textures().cloned(),
-                });
+                    records,
+                )?);
+                if input.output == 1 && procedure.program.scene_origin_reader() {
+                    // These are the scene reader's two actual operands. GPU byte
+                    // admission remains at Marker::origin's original position.
+                    origin = Some(Origin {
+                        texture: bindings.texture(10)?,
+                        camera: bindings.uniform(0)?,
+                        directory: operands.textures().cloned(),
+                    });
+                }
             }
-        }
+            Ok(())
+        })();
+        let capture_error = match capture {
+            Err(error) if stages.iter().all(Option::is_none) => return Err(error),
+            result => result.err(),
+        };
         Ok(Some(DrawInvocation {
             stages,
+            capture_error,
             geometry,
             graphics: operands.owned_graphics(),
             sources: [if mesh { 7 } else { 0 }, 1].map(|slot| operands.source(slot).cloned()),

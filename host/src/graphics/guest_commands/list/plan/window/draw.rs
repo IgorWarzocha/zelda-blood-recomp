@@ -40,7 +40,8 @@ impl Captured {
             owner.resources,
             inputs,
             owner.recording_pool,
-        )?;
+            invocation.capture_error.take(),
+        );
         Ok(Some(Self {
             invocation,
             stages,

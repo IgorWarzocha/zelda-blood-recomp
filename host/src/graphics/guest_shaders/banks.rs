@@ -2,6 +2,7 @@
 use super::*;
 mod dependencies;
 mod payload;
+mod policy;
 pub(super) mod program;
 mod read;
 pub(super) use payload::Payload;
@@ -165,51 +166,16 @@ impl Banks {
         analysis: &n::Analysis,
         caps: &nvn::GpuCaps,
     ) -> (u32, bool) {
-        let patch = launch
-            .driver_patch()
-            .filter(|&patch| patch != (0x644, 4) || analysis.first_instance_constant);
-        // shader_data buffers have uniform/storage usage. Their valid BDA is
-        // nonzero and honors those memory alignments; arena offsets are 256B.
-        let alignment = caps
-            .limits
-            .min_uniform_buffer_offset_alignment
-            .max(caps.limits.min_storage_buffer_offset_alignment);
-        let domain = alignment >= 4
-            && alignment.is_multiple_of(4)
-            && analysis.qualified_constant_bytes.is_some_and(|bytes| {
-                matches!(&self.banks[1], Bank::Source { offset, len }
-                    if *offset == analysis.program.constants_offset as usize
-                        && *len == analysis.program.constants_bytes as usize
-                        && offset.is_multiple_of(4) && *len >= bytes as usize)
-            });
-        // Reuse the native-use traversal that already admits the readonly mask.
-        // A nonzero minimum also guarantees the published Bytes prefix: the
-        // same native use rounds it up to words, or retains the whole bank for
-        // indexed/unknown reads. Extra consumers only widen that prefix.
-        analysis
-            .native_constants
-            .iter()
-            .fold((0, domain), |(mask, domain), used| {
-                let slot = usize::from(used.bank);
-                let (readonly, covers) = match &self.banks[slot] {
-                    Bank::Source { offset, len } => (
-                        true,
-                        offset.is_multiple_of(4) && *len >= used.minimum_bytes as usize,
-                    ),
-                    Bank::Bytes(bytes) if bytes.len() != 0 => (
-                        slot != 0
-                            || patch.is_none()
-                            || (analysis.program.stage == n::Stage::Compute
-                                && patch == Some((4, 12))),
-                        bytes.len() >= used.minimum_bytes as usize,
-                    ),
-                    Bank::Empty | Bank::Guest(_) | Bank::Bytes(_) => (false, false),
-                };
-                (
-                    mask | (u32::from(readonly) << slot),
-                    domain && (used.minimum_bytes == 0 || covers),
-                )
-            })
+        use policy::Storage;
+        policy::Policy::new(analysis, |slot| match &self.banks[slot] {
+            Bank::Source { offset, len } => Storage::Source {
+                offset: *offset,
+                len: *len,
+            },
+            Bank::Bytes(bytes) => Storage::Private(bytes.len()),
+            Bank::Empty | Bank::Guest(_) => Storage::Mutable,
+        })
+        .project(launch, caps)
     }
 
     pub(crate) fn new(

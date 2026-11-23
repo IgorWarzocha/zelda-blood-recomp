@@ -33,7 +33,7 @@ const INDEX_PRUNE_INTERVAL: usize = 256;
 
 /// The exact store product selected by the compiler, including optimizer policy.
 #[derive(Clone, Copy)]
-pub struct ArtifactUse([u8; 32]);
+pub struct ArtifactUse(pub(super) [u8; 32]);
 
 struct Entry {
     artifact: Weak<Artifact>,
@@ -264,6 +264,15 @@ impl Compiler {
     /// its compiler key. This reports the use to the existing eviction owner.
     pub fn touch_artifact(&mut self, receipt: ArtifactUse, artifact: &Arc<Artifact>) {
         let Some(entry) = self.artifacts.entries.get_mut(&receipt.0) else {
+            if self
+                .shared
+                .get(&receipt.0)
+                .ok()
+                .flatten()
+                .is_some_and(|owner| Arc::ptr_eq(&owner, artifact))
+            {
+                self.artifacts.insert(receipt.0, artifact.clone());
+            }
             return;
         };
         if !std::ptr::eq(entry.artifact.as_ptr(), Arc::as_ptr(artifact)) {
@@ -313,8 +322,34 @@ impl Compiler {
         source: &Source,
         specialization: &Specialization,
     ) -> Result<(ArtifactUse, Arc<Artifact>), CompileFailure> {
-        let optimize = optimizer::enabled()?;
-        match self.prepared(source, specialization) {
+        let canonical = artifact_store::specialization(source, specialization)?;
+        let keys = super::prepared::Keys::new(source, &canonical)?;
+        self.compile_keys(source, specialization, &canonical, &keys)
+    }
+
+    /// Required work on the original compiler demand, after the live request
+    /// has been journalled by its ordered admission owner.
+    pub fn compile_executable(
+        &mut self,
+        request: &super::ExecutableRequest,
+    ) -> Result<(ArtifactUse, Arc<Artifact>), CompileFailure> {
+        self.compile_keys(
+            request.source(),
+            request.specialization(),
+            request.canonical(),
+            request.keys(),
+        )
+    }
+
+    fn compile_keys(
+        &mut self,
+        source: &Source,
+        exact: &Specialization,
+        specialization: &Specialization,
+        keys: &super::prepared::Keys,
+    ) -> Result<(ArtifactUse, Arc<Artifact>), CompileFailure> {
+        let optimize = keys.optimize;
+        match self.prepared_keys(source, exact, specialization, keys) {
             Ok(Some((key, artifact))) => {
                 if optimize {
                     optimizer::cache_hit();
@@ -324,10 +359,8 @@ impl Compiler {
             Ok(None) => (),
             Err(error) => eprintln!("native artifact rejected, recompiling: {error}"),
         }
-        let canonical = artifact_store::specialization(source, specialization)?;
-        let specialization = canonical.as_ref();
-        let normal_key = artifact_store::key(source, specialization, optimize);
-        let large_key = optimizer::policy::cache_key(&normal_key);
+        let normal_key = keys.normal;
+        let large_key = keys.large;
         let started = std::time::Instant::now();
         let mut receipt = ColdCompilation::begin(source, &normal_key, source.info()?.stage);
         let (artifact, large_cfg) = super::emit(source, specialization, optimize)?;

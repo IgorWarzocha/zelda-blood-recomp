@@ -73,7 +73,8 @@ impl Template {
             },
             records,
         )?;
-        let packets = shaders.stream_invocations(device, resources, vec![invocation], records)?;
+        let packets =
+            shaders.stream_invocations(device, resources, vec![invocation], records, None);
         platform::frame_trace::event(
             "nvn_projected_launch",
             format_args!("kind=compute retained_program={retained}"),

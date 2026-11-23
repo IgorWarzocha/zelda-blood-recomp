@@ -1,17 +1,96 @@
 //! Checked publication/ingestion of complete production preparation products.
 use super::*;
 
+/// Immutable compiler demand. The live declaration stays exact while its
+/// canonical executable and optimizer variants are chosen once by this owner.
+pub struct ExecutableRequest {
+    source: Arc<Source>,
+    exact: Specialization,
+    canonical: Option<Specialization>,
+    keys: Keys,
+}
+
+pub(super) struct Keys {
+    pub normal: [u8; 32],
+    pub large: [u8; 32],
+    pub bounded: [u8; 32],
+    pub optimize: bool,
+}
+
+impl Keys {
+    pub(super) fn new(source: &Source, canonical: &Specialization) -> Result<Self, CompileFailure> {
+        let optimize = optimizer::enabled()?;
+        let normal = artifact_store::key(source, canonical, optimize);
+        Ok(Self {
+            normal,
+            large: optimizer::policy::cache_key(&normal),
+            bounded: optimizer::bounded::key(&normal),
+            optimize,
+        })
+    }
+}
+
+impl ExecutableRequest {
+    pub fn new(source: Arc<Source>, exact: Specialization) -> Result<Self, CompileFailure> {
+        use std::borrow::Cow;
+        let canonical = match artifact_store::specialization(&source, &exact)? {
+            Cow::Borrowed(_) => None,
+            Cow::Owned(canonical) => Some(canonical),
+        };
+        let keys = Keys::new(&source, canonical.as_ref().unwrap_or(&exact))?;
+        Ok(Self {
+            source,
+            exact,
+            canonical,
+            keys,
+        })
+    }
+
+    pub fn identity(&self) -> [u8; 32] {
+        self.keys.normal
+    }
+
+    pub fn source(&self) -> &Source {
+        &self.source
+    }
+
+    pub fn specialization(&self) -> &Specialization {
+        &self.exact
+    }
+
+    pub(super) fn canonical(&self) -> &Specialization {
+        self.canonical.as_ref().unwrap_or(&self.exact)
+    }
+
+    pub(super) fn keys(&self) -> &Keys {
+        &self.keys
+    }
+}
+
 impl Compiler {
     pub(super) fn prepared(
         &mut self,
         source: &Source,
         specialization: &Specialization,
     ) -> Result<Option<([u8; 32], Arc<Artifact>)>, CompileFailure> {
-        let optimize = optimizer::enabled()?;
         let canonical = artifact_store::specialization(source, specialization)?;
-        let normal = artifact_store::key(source, &canonical, optimize);
-        let large = optimizer::policy::cache_key(&normal);
-        let bounded = optimizer::bounded::key(&normal);
+        let keys = Keys::new(source, &canonical)?;
+        self.prepared_keys(source, specialization, &canonical, &keys)
+    }
+
+    pub(super) fn prepared_keys(
+        &mut self,
+        source: &Source,
+        specialization: &Specialization,
+        canonical: &Specialization,
+        policy: &Keys,
+    ) -> Result<Option<([u8; 32], Arc<Artifact>)>, CompileFailure> {
+        let Keys {
+            normal,
+            large,
+            bounded,
+            optimize,
+        } = *policy;
         let keys = [large, normal, bounded];
         let variants = if optimize {
             &keys[..]
@@ -30,18 +109,33 @@ impl Compiler {
             };
             return Ok(Some((key, artifact)));
         }
-        if canonical.as_ref() != specialization {
+        if canonical != specialization {
             let previous = artifact_store::previous_specialization(source, specialization)?;
-            if previous.as_ref() != specialization && previous.as_ref() != canonical.as_ref() {
+            if previous.as_ref() != specialization && previous.as_ref() != canonical {
                 if let Some(product) =
-                    self.promote_equivalent(source, &previous, &canonical, optimize)?
+                    self.promote_equivalent(source, &previous, canonical, optimize)?
                 {
                     return Ok(Some(product));
                 }
             }
-            return self.promote_equivalent(source, specialization, &canonical, optimize);
+            return self.promote_equivalent(source, specialization, canonical, optimize);
         }
         Ok(None)
+    }
+
+    /// Ingest only the checked artifact selected by this executable demand.
+    pub fn load_executable(
+        &mut self,
+        request: &ExecutableRequest,
+    ) -> Result<Option<(super::cache::ArtifactUse, Arc<Artifact>)>, CompileFailure> {
+        Ok(self
+            .prepared_keys(
+                request.source(),
+                request.specialization(),
+                request.canonical(),
+                request.keys(),
+            )?
+            .map(|(key, artifact)| (super::cache::ArtifactUse(key), artifact)))
     }
 
     /// Old exact requests retain useful code. Removed inputs never affect

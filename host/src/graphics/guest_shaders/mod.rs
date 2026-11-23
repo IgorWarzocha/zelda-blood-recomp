@@ -1,7 +1,9 @@
 //! Program installation retains original Ampere source independently of the
 //! guest program wrapper. Queue state and compiled products use these owners.
+mod artifact_flights;
 mod banks;
 mod cold_startup;
+mod compilation;
 mod descriptors;
 mod footprint;
 mod graphics;
@@ -57,6 +59,8 @@ struct Compilation {
     startup_graphics: std::collections::VecDeque<Arc<n::Artifact>>,
     startup_graphics_checked: std::collections::HashSet<[u8; 32]>,
     startup_inventory: Option<startup_inventory::Inventory>,
+    flights: Arc<artifact_flights::Flights>,
+    workers: Option<artifact_flights::Workers>,
     material_link_hits: u64,
     material_link_builds: u64,
 }
@@ -84,12 +88,12 @@ impl StageLink {
         artifact: &n::Artifact,
         specialization: &n::Specialization,
     ) -> Arc<Self> {
-        let selector = if artifact.interface.writes_shading_rate {
-            nvn::graphics::rate_palette::selector_words(&artifact.spirv)
-        } else {
-            nvn::graphics::rate_palette::Selector::DefaultZero
-        };
-        Self::with_selector(identity, artifact.stage, specialization, selector)
+        Self::with_selector(
+            identity,
+            artifact.stage,
+            specialization,
+            rate_selector(artifact),
+        )
     }
 
     fn with_selector(
@@ -105,6 +109,14 @@ impl StageLink {
             runtime_directory: specialization.runtime_image_directory(),
             rate_selector,
         })
+    }
+}
+
+fn rate_selector(artifact: &n::Artifact) -> nvn::graphics::rate_palette::Selector {
+    if artifact.interface.writes_shading_rate {
+        nvn::graphics::rate_palette::selector_words(&artifact.spirv)
+    } else {
+        nvn::graphics::rate_palette::Selector::DefaultZero
     }
 }
 
@@ -173,54 +185,6 @@ impl State {
 }
 
 impl Compilation {
-    fn compile(
-        &mut self,
-        source: &n::Source,
-        specialization: &n::Specialization,
-        device: &nvn::GpuCaps,
-    ) -> Result<(Arc<n::Artifact>, Arc<StageLink>, Option<n::ArtifactUse>), BootFault> {
-        let identity = source.identity();
-        if let Some(hit) = self.cached(source, specialization)? {
-            return Ok(hit);
-        }
-        let stage = source.info().map_err(fault)?.stage;
-        let (_priority, prepared) = match &self.startup_inventory {
-            Some(inventory) => {
-                let key = (stage != n::Stage::Compute)
-                    .then(|| n::GraphicsRequest::key(identity, specialization));
-                let (priority, prepared) = inventory.demand(key)?;
-                (Some(priority), prepared)
-            }
-            None => (None, None),
-        };
-        if let Some(prepared) = prepared {
-            self.install_startup(prepared.source, prepared.spec, prepared.artifact);
-            if let Some(hit) = self.cached(source, specialization)? {
-                return Ok(hit);
-            }
-        }
-        if stage == n::Stage::Compute {
-            self.compiler.remember(source).map_err(fault)?;
-            if let Some(root) = self.compiler.source_directory() {
-                shader::compute_requests::record(root, identity, specialization).map_err(fault)?;
-            }
-        }
-        let (artifact_use, artifact) = self
-            .compiler
-            .compile_live(source, specialization)
-            .map_err(|error| fault(format!("native Ampere source={identity:02x?}: {error}")))?;
-        graphics::qualify(&artifact, device)?;
-        let link = StageLink::new(identity, &artifact, specialization);
-        self.products.entry(identity).or_default().push(Product {
-            specialization: specialization.clone(),
-            artifact: Arc::downgrade(&artifact),
-            artifact_use: Some(artifact_use),
-            link: Some(link.clone()),
-            from_startup: false,
-        });
-        Ok((artifact, link, Some(artifact_use)))
-    }
-
     fn cached(
         &mut self,
         source: &n::Source,

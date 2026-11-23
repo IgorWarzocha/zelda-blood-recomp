@@ -1,4 +1,5 @@
 //! Source-owned bank layout. Capture writes only invocation values at compiled offsets.
+use super::policy::{Policy, Storage};
 use super::*;
 
 #[derive(Clone, Copy)]
@@ -127,6 +128,7 @@ pub(in crate::graphics::guest_shaders) struct SparseWrites {
 pub(in crate::graphics::guest_shaders) struct Program {
     operations: Box<[(usize, Operation)]>,
     pub shapes: [Shape; n::CBUF_COUNT],
+    pub policy: Policy,
     compute: bool,
     packet: PacketPlan,
 }
@@ -149,12 +151,13 @@ impl PacketPlan {
 }
 
 impl Program {
-    pub fn new(info: n::ProgramInfo, uses: &[n::ConstantUse]) -> Result<Self, BootFault> {
+    pub fn new(analysis: &n::Analysis) -> Result<Self, BootFault> {
+        let info = analysis.program;
         validate_layout(info)?;
         let mut operations = Vec::new();
         let mut shapes = [Shape::Empty; n::CBUF_COUNT];
         let mut seen = [false; n::CBUF_COUNT];
-        for usage in uses {
+        for usage in &analysis.constants {
             let slot = usize::from(usage.bank);
             let installed = seen
                 .get_mut(slot)
@@ -189,6 +192,14 @@ impl Program {
             operations.push((slot, operation));
         }
         Ok(Self {
+            policy: Policy::new(analysis, |slot| match shapes[slot] {
+                Shape::Immutable(len) if slot == 1 => Storage::Source {
+                    offset: info.constants_offset as usize,
+                    len,
+                },
+                Shape::Immutable(len) => Storage::Private(len),
+                Shape::Guest | Shape::Empty => Storage::Mutable,
+            }),
             packet: PacketPlan::new(&operations),
             operations: operations.into_boxed_slice(),
             shapes,

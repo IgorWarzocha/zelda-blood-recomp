@@ -40,8 +40,83 @@ pub(super) fn product(
     cancel: &AtomicBool,
     wait_for_memory: bool,
 ) -> Result<(bool, Arc<n::Artifact>), BootFault> {
-    if let Some(hit) = compiler.load_prepared(source, spec).map_err(fault)? {
-        return Ok((true, hit));
+    isolated(
+        compiler,
+        root,
+        request,
+        caps,
+        source,
+        cancel,
+        wait_for_memory,
+        |compiler| compiler.load_prepared(source, spec).map_err(fault),
+    )
+    .map_err(Failure::into_fault)
+}
+
+pub(super) enum Failure {
+    Declined(BootFault),
+    Fault(BootFault),
+}
+
+impl From<BootFault> for Failure {
+    fn from(error: BootFault) -> Self {
+        Self::Fault(error)
+    }
+}
+
+impl Failure {
+    fn into_fault(self) -> BootFault {
+        match self {
+            Self::Declined(error) | Self::Fault(error) => error,
+        }
+    }
+}
+
+pub(super) fn requested_product(
+    compiler: &mut n::Compiler,
+    root: &Path,
+    request: Request<'_>,
+    caps: ShaderCaps,
+    demand: &n::ExecutableRequest,
+    cancel: &AtomicBool,
+    wait_for_memory: bool,
+) -> Result<(bool, artifact_flights::Compiled), Failure> {
+    isolated(
+        compiler,
+        root,
+        request,
+        caps,
+        demand.source(),
+        cancel,
+        wait_for_memory,
+        |compiler| {
+            compiler
+                .load_executable(demand)
+                .map(|product| {
+                    product.map(|(receipt, artifact)| {
+                        artifact_flights::Compiled::new(receipt, artifact)
+                    })
+                })
+                .map_err(fault)
+        },
+    )
+}
+
+fn isolated<T>(
+    compiler: &mut n::Compiler,
+    root: &Path,
+    request: Request<'_>,
+    caps: ShaderCaps,
+    source: &n::Source,
+    cancel: &AtomicBool,
+    wait_for_memory: bool,
+    load: impl Fn(&mut n::Compiler) -> Result<Option<T>, BootFault>,
+) -> Result<(bool, T), Failure> {
+    match load(compiler) {
+        Ok(Some(hit)) => return Ok((true, hit)),
+        Ok(None) => {}
+        Err(error) if !wait_for_memory => return Err(Failure::Declined(error)),
+        Err(error) => return Err(error.into()),
     }
     let code_bytes = source.code().len();
     let initial = CompilationPermit::cold_initial_estimate(code_bytes);
@@ -62,7 +137,13 @@ pub(super) fn product(
         } else {
             CompilationPermit::try_acquire_isolated(requested, cancel)
         }
-        .map_err(fault)?;
+        .map_err(|error| {
+            if !wait_for_memory && error.kind() == std::io::ErrorKind::WouldBlock {
+                Failure::Declined(fault(error))
+            } else {
+                Failure::Fault(fault(error))
+            }
+        })?;
         let budget = permit.bytes();
         let mode = if attempt == 0 {
             0
@@ -101,14 +182,12 @@ pub(super) fn product(
         let status = Owned(Some(command.spawn().map_err(fault)?)).wait(cancel)?;
         drop(permit);
         if status.success() {
-            let artifact = compiler
-                .load_prepared(source, spec)
-                .map_err(fault)?
+            let artifact = load(compiler)?
                 .ok_or_else(|| fault("startup compiler exited without a checked artifact"))?;
             return Ok((false, artifact));
         }
         if status.code() != Some(i32::from(NEEDS_MEMORY)) {
-            return Err(fault(format!("startup shader compiler exited {status}")));
+            return Err(fault(format!("startup shader compiler exited {status}")).into());
         }
         if attempt == 0 {
             eprintln!(
@@ -116,9 +195,7 @@ pub(super) fn product(
             );
         }
     }
-    Err(fault(
-        "startup shader exhausted bounded compiler allocation retry",
-    ))
+    Err(fault("startup shader exhausted bounded compiler allocation retry").into())
 }
 
 struct Owned(Option<Child>);

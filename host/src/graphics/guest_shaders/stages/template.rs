@@ -113,13 +113,11 @@ impl State {
             input.site.remember(&selected, scope);
             selected
         };
-        let (readonly_constant_banks, qualified_constant_domain) =
-            banks.native_constant_policy(input.launch, &program.analysis, device.caps());
+        let constant_policy = program.banks.policy.project(input.launch, device.caps());
         let executable = template.executable(
             &selected.material,
             &mut self.compilation,
-            readonly_constant_banks,
-            qualified_constant_domain,
+            constant_policy,
             device.caps(),
         )?;
         let pointer_witness = roots::indexed::append(
@@ -131,8 +129,11 @@ impl State {
             &mut self.recipes.pointers,
             &mut windows,
             device.trace_fault_source(&source.identity()),
-        )?;
-        selected.material.admit_inputs(device)?;
+        )
+        .and_then(|witness| {
+            selected.material.admit_inputs(device)?;
+            Ok(witness)
+        });
         use std::sync::atomic::Ordering::Relaxed;
         if sparse.banks != 0 {
             template
@@ -156,6 +157,7 @@ impl State {
         Ok(StageInvocation::new(
             template.clone(),
             executable,
+            constant_policy,
             selected,
             scope.clone(),
             operands,

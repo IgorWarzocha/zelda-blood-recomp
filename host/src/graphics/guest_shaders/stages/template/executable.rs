@@ -1,24 +1,59 @@
-//! Executable typing follows the retained procedure, independent of descriptor authority.
-use super::*;
+//! Procedure typing borrows the exact executable or its original pending link.
+use super::{
+    compilation::{Pending, Selection},
+    *,
+};
 use std::{collections::VecDeque, mem::size_of, sync::atomic::Ordering::Relaxed};
 
-pub(super) struct Executable {
-    pub artifact: Arc<n::Artifact>,
-    pub link: Arc<StageLink>,
-}
 struct Signature {
     images: Vec<n::ImageBinding>,
     samplers: Vec<n::SamplerBinding>,
-    readonly_constant_banks: u32,
-    qualified_constant_domain: bool,
+    constant_policy: (u32, bool),
 }
+
 struct Variant {
     signature: Signature,
     caps: startup::ShaderCaps,
-    artifact: Weak<n::Artifact>,
-    artifact_use: Option<n::ArtifactUse>,
-    link: Arc<StageLink>,
+    product: Product,
     bytes: usize,
+}
+
+enum Product {
+    Pending(Weak<Pending>),
+    Ready {
+        artifact: Weak<n::Artifact>,
+        receipt: Option<n::ArtifactUse>,
+        link: Arc<StageLink>,
+    },
+}
+
+impl Product {
+    fn lend(&self) -> Option<Selection> {
+        match self {
+            Self::Pending(pending) => Some(Selection::Pending(pending.upgrade()?)),
+            Self::Ready {
+                artifact,
+                receipt,
+                link,
+            } => Some(Selection::Ready((
+                artifact.upgrade()?,
+                link.clone(),
+                *receipt,
+            ))),
+        }
+    }
+
+    fn ready(
+        artifact: &Arc<n::Artifact>,
+        link: &Arc<StageLink>,
+        receipt: Option<n::ArtifactUse>,
+    ) -> Self {
+        Self::Ready {
+            artifact: Arc::downgrade(artifact),
+            link: link.clone(),
+            receipt,
+        }
+    }
 }
 
 #[derive(Default)]
@@ -32,130 +67,159 @@ impl StageTemplate {
         &self,
         material: &resident::Material,
         compilation: &mut Compilation,
-        readonly_constant_banks: u32,
-        qualified_constant_domain: bool,
+        constant_policy: (u32, bool),
         caps: &nvn::GpuCaps,
-    ) -> Result<Executable, BootFault> {
+    ) -> Result<Selection, BootFault> {
+        let (readonly, qualified) = constant_policy;
         if let Some((artifact, link)) = material.cached_executable(
             compilation,
             &self.source,
             self.graphics.as_ref(),
-            readonly_constant_banks,
-            qualified_constant_domain,
+            readonly,
+            qualified,
             caps,
         )? {
             compilation.material_link_hits += 1;
             self.counts.executable_hits.fetch_add(1, Relaxed);
             self.counts.executable_owner_hits.fetch_add(1, Relaxed);
-            return Ok(Executable { artifact, link });
+            return Ok(Selection::Ready((artifact, link, None)));
         }
-        // A new material must establish its type once. Release the procedure
-        // index before publishing the qualified result into the material owner.
-        let (result, receipt) = self.executables.lock().map_err(fault)?.select(
-            self,
-            material,
-            compilation,
-            readonly_constant_banks,
-            qualified_constant_domain,
-            caps,
-        )?;
+        let device = startup::ShaderCaps::from(caps);
+        let hit =
+            self.executables
+                .lock()
+                .map_err(fault)?
+                .lend(self, material, constant_policy, device);
+        let selected = if let Some(hit) = hit {
+            compilation.material_link_hits += 1;
+            self.counts.executable_hits.fetch_add(1, Relaxed);
+            if let Selection::Ready((artifact, _, Some(receipt))) = &hit {
+                compilation.compiler.touch_artifact(*receipt, artifact);
+            }
+            hit
+        } else {
+            let mut spec = n::Specialization {
+                readonly_constant_banks: readonly,
+                qualified_constant_domain: qualified,
+                ..Default::default()
+            };
+            if let Some(graphics) = &self.graphics {
+                graphics.specialize(self.program.analysis.program.stage, &mut spec);
+            }
+            material.descriptors.specialize(&mut spec);
+            let signature = Signature {
+                images: spec.images.clone(),
+                samplers: spec.samplers.clone(),
+                constant_policy,
+            };
+            let spec = device.specialize(&self.source, spec)?;
+            // No procedure or material lock spans persistence, executor
+            // admission, or a wait on someone else's exact generation.
+            let selected = compilation.request(&self.source, spec)?;
+            compilation.material_link_builds += 1;
+            self.counts.executable_builds.fetch_add(1, Relaxed);
+            self.executables
+                .lock()
+                .map_err(fault)?
+                .insert(signature, device, &selected);
+            selected
+        };
+        if let Selection::Ready((artifact, link, receipt)) = &selected {
+            self.remember_material(material, constant_policy, caps, artifact, link, *receipt)?;
+        }
+        Ok(selected)
+    }
+
+    pub(super) fn remember_material(
+        &self,
+        material: &resident::Material,
+        (readonly, qualified): (u32, bool),
+        caps: &nvn::GpuCaps,
+        artifact: &Arc<n::Artifact>,
+        link: &Arc<StageLink>,
+        receipt: Option<n::ArtifactUse>,
+    ) -> Result<(), BootFault> {
         material.remember_executable(
             &self.source,
             self.graphics.as_ref(),
-            readonly_constant_banks,
-            qualified_constant_domain,
+            readonly,
+            qualified,
             caps,
-            &result.artifact,
-            &result.link,
+            artifact,
+            link,
             receipt,
-        )?;
-        Ok(result)
+        )
     }
 }
 
 impl Executables {
-    pub(super) fn select(
+    fn lend(
         &mut self,
         template: &StageTemplate,
         material: &resident::Material,
-        compilation: &mut Compilation,
-        readonly_constant_banks: u32,
-        qualified_constant_domain: bool,
-        caps: &nvn::GpuCaps,
-    ) -> Result<(Executable, Option<n::ArtifactUse>), BootFault> {
-        let device = startup::ShaderCaps::from(caps);
-        let hit = self.entries.iter().enumerate().find_map(|(i, entry)| {
-            if entry.caps != device {
+        constant_policy: (u32, bool),
+        caps: startup::ShaderCaps,
+    ) -> Option<Selection> {
+        let (index, hit) = self.entries.iter().enumerate().find_map(|(i, entry)| {
+            if entry.caps != caps {
                 return None;
             }
             template.counts.executable_type_checks.fetch_add(1, Relaxed);
             entry
                 .signature
-                .matches(
-                    &material.descriptors,
-                    readonly_constant_banks,
-                    qualified_constant_domain,
-                )
-                .then(|| entry.artifact.upgrade().map(|artifact| (i, artifact)))
-                .flatten()
+                .matches(&material.descriptors, constant_policy)
+                .then(|| (i, entry.product.lend()))
+                .and_then(|(i, product)| Some((i, product?)))
+        })?;
+        let entry = self.entries.remove(index).unwrap();
+        self.entries.push_front(entry);
+        Some(hit)
+    }
+
+    fn insert(&mut self, signature: Signature, caps: startup::ShaderCaps, selected: &Selection) {
+        let product = match selected {
+            Selection::Pending(pending) => Product::Pending(Arc::downgrade(pending)),
+            Selection::Ready((artifact, link, receipt)) => Product::ready(artifact, link, *receipt),
+        };
+        let bytes = size_of::<Variant>() + signature.bytes() + 2 * size_of::<usize>();
+        self.retain(Variant {
+            signature,
+            caps,
+            product,
+            bytes,
         });
-        if let Some((i, artifact)) = hit {
-            let entry = self.entries.remove(i).unwrap();
-            if let Some(receipt) = entry.artifact_use {
-                compilation.compiler.touch_artifact(receipt, &artifact);
-            }
-            let link = entry.link.clone();
-            let receipt = entry.artifact_use;
-            self.entries.push_front(entry);
-            compilation.material_link_hits += 1;
-            template.counts.executable_hits.fetch_add(1, Relaxed);
-            return Ok((Executable { artifact, link }, receipt));
-        }
-        let mut spec = n::Specialization {
-            readonly_constant_banks,
-            qualified_constant_domain,
-            ..Default::default()
-        };
-        if let Some(graphics) = &template.graphics {
-            graphics.specialize(template.program.analysis.program.stage, &mut spec);
-        }
-        material.descriptors.specialize(&mut spec);
-        let signature = Signature {
-            images: spec.images.clone(),
-            samplers: spec.samplers.clone(),
-            readonly_constant_banks,
-            qualified_constant_domain,
-        };
-        let spec = device.specialize(&template.source, spec)?;
-        let (artifact, link, artifact_use) = compilation.compile(&template.source, &spec, caps)?;
-        compilation.material_link_builds += 1;
-        template.counts.executable_builds.fetch_add(1, Relaxed);
-        let bytes = size_of::<Variant>()
-            + signature.bytes()
-            + 2 * size_of::<usize>()
-            + size_of::<StageLink>()
-            + link.layout.metadata_bytes();
-        // This index owns only type metadata. Artifacts remain under the compiler's
-        // original byte budget; no row, descriptor scope or packet is held here.
+    }
+
+    pub(super) fn promote(
+        &mut self,
+        pending: &Arc<Pending>,
+        artifact: &Arc<n::Artifact>,
+        link: &Arc<StageLink>,
+        receipt: Option<n::ArtifactUse>,
+    ) {
+        let Some(index) = self.entries.iter().position(|entry| {
+            matches!(&entry.product, Product::Pending(owner) if owner.as_ptr() == Arc::as_ptr(pending))
+        }) else { return; };
+        let mut entry = self.entries.remove(index).unwrap();
+        self.bytes -= entry.bytes;
+        entry.product = Product::ready(artifact, link, receipt);
+        self.retain(entry);
+    }
+
+    fn retain(&mut self, mut entry: Variant) {
         const LIMIT: usize = 256 * 1024;
-        if bytes <= LIMIT {
-            while self.entries.len() >= 8 || self.bytes + bytes > LIMIT {
-                let Some(old) = self.entries.pop_back() else {
-                    break;
-                };
-                self.bytes -= old.bytes;
-            }
-            self.bytes += bytes;
-            self.entries.push_front(Variant {
-                signature,
-                caps: device,
-                artifact: Arc::downgrade(&artifact),
-                artifact_use,
-                link: link.clone(),
-                bytes,
-            });
+        // Retention owns only exact type metadata, never the module, a
+        // descriptor scope, or a pending compiler job.
+        if let Product::Ready { link, .. } = &entry.product {
+            entry.bytes += size_of::<StageLink>() + link.layout.metadata_bytes();
         }
-        Ok((Executable { artifact, link }, artifact_use))
+        if entry.bytes <= LIMIT {
+            while self.entries.len() >= 8 || self.bytes + entry.bytes > LIMIT {
+                self.bytes -= self.entries.pop_back().unwrap().bytes;
+            }
+            self.bytes += entry.bytes;
+            self.entries.push_front(entry);
+        }
     }
 }
 
@@ -163,11 +227,9 @@ impl Signature {
     fn matches(
         &self,
         descriptors: &Descriptors<CheckedView>,
-        readonly_constant_banks: u32,
-        qualified_constant_domain: bool,
+        constant_policy: (u32, bool),
     ) -> bool {
-        self.readonly_constant_banks == readonly_constant_banks
-            && self.qualified_constant_domain == qualified_constant_domain
+        self.constant_policy == constant_policy
             && self.images.len() == descriptors.images.len()
             && self
                 .images
@@ -185,6 +247,7 @@ impl Signature {
                         && a.address_modes == rows.modes
                 })
     }
+
     fn bytes(&self) -> usize {
         self.images.capacity() * size_of::<n::ImageBinding>()
             + self.samplers.capacity() * size_of::<n::SamplerBinding>()
