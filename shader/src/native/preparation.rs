@@ -44,11 +44,8 @@ pub fn compilation_identity(
     specialization: &Specialization,
 ) -> Result<[u8; 32], CompileFailure> {
     let canonical = artifact_store::specialization(source, specialization)?;
-    Ok(artifact_store::key(
-        source,
-        &canonical,
-        optimizer::enabled()?,
-    ))
+    optimizer::verify()?;
+    Ok(artifact_store::key(source, &canonical))
 }
 
 pub fn cold_source_bytes(source: &Source) -> usize {
@@ -133,8 +130,8 @@ pub fn optimizer_progress() -> OptimizerProgress {
     optimizer::progress()
 }
 
-pub fn optimization_enabled() -> Result<bool, CompileFailure> {
-    optimizer::enabled()
+pub fn verify_optimizer() -> Result<(), CompileFailure> {
+    optimizer::verify()
 }
 
 impl Compiler {

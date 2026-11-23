@@ -42,9 +42,10 @@ impl ColdRequest {
         };
         let compiler = compiler_identity().as_bytes();
         let header = 8 + compiler.len();
-        let optimize = u8::from(optimizer::enabled().map_err(|e| e.to_string())?);
+        optimizer::verify().map_err(|e| e.to_string())?;
         let mut keys = Vec::new();
         let mut incompatible = 0;
+        let mut unoptimized = 0;
         for entry in entries {
             let path = entry.map_err(|e| e.to_string())?.path();
             if path.extension().is_none_or(|ext| ext != "request") {
@@ -64,8 +65,8 @@ impl ColdRequest {
             if prefix[header + 4] > 1 {
                 return Err("invalid cold request optimizer flag".into());
             }
-            if prefix[header + 4] != optimize {
-                incompatible += 1;
+            if prefix[header + 4] == 0 {
+                unoptimized += 1;
                 continue;
             }
             let name = path
@@ -84,9 +85,9 @@ impl ColdRequest {
         }
         keys.sort();
         keys.dedup();
-        if incompatible != 0 {
+        if incompatible != 0 || unoptimized != 0 {
             eprintln!(
-                "native: cold request recovery ignored_incompatible={incompatible}; current compiler/optimizer requests only, old artifacts retained"
+                "native: cold request recovery ignored_incompatible={incompatible} rejected_unoptimized={unoptimized}; old artifacts retained"
             );
         }
         Ok(keys)
@@ -121,12 +122,13 @@ impl ColdRequest {
             return Err("cold request compiler/header/checksum mismatch".into());
         }
         let mut input = &bytes[header..];
-        if u32::get(&mut input).map_err(str::to_owned)? != ABI_VERSION
-            || bool::get(&mut input).map_err(str::to_owned)?
-                != optimizer::enabled().map_err(|e| e.to_string())?
-        {
-            return Err("cold request ABI/optimizer configuration mismatch".into());
+        if u32::get(&mut input).map_err(str::to_owned)? != ABI_VERSION {
+            return Err("cold request ABI mismatch".into());
         }
+        if !bool::get(&mut input).map_err(str::to_owned)? {
+            return Err("unoptimized cold requests are no longer supported".into());
+        }
+        optimizer::verify().map_err(|e| e.to_string())?;
         let source = <[u8; 32]>::get(&mut input).map_err(str::to_owned)?;
         let specialization = Specialization::get(&mut input).map_err(str::to_owned)?;
         if !input.is_empty() {
@@ -177,7 +179,8 @@ impl Compiler {
         let mut bytes = MAGIC.to_vec();
         bytes.extend_from_slice(compiler_identity().as_bytes());
         ABI_VERSION.put(&mut bytes);
-        optimizer::enabled()?.put(&mut bytes);
+        optimizer::verify()?;
+        true.put(&mut bytes);
         source.identity().put(&mut bytes);
         specialization.put(&mut bytes);
         if bytes.len() as u64 > MAX_BYTES {

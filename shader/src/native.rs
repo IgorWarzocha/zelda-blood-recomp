@@ -15,6 +15,7 @@ mod artifact_codec;
 mod artifact_store;
 mod cache;
 mod eligibility;
+mod lowering;
 mod optimizer;
 mod persistence;
 mod preparation;
@@ -182,27 +183,4 @@ impl From<Error> for CompileFailure {
     fn from(error: Error) -> Self {
         Self::Shader(error)
     }
-}
-
-fn emit(
-    source: &Source,
-    specialization: &Specialization,
-    optimize: bool,
-) -> Result<(Artifact, bool), CompileFailure> {
-    let mut artifact = source.decoded()?.compile(
-        source
-            .task
-            .as_ref()
-            .map(|task| (&*task.control, &*task.code)),
-        specialization,
-    )?;
-    let large_cfg = optimize && optimizer::policy::large_cfg(&artifact);
-    if optimize {
-        optimizer::optimize(
-            &mut artifact,
-            large_cfg,
-            specialization.dynamic_texture_offsets,
-        )?;
-    }
-    Ok((artifact, large_cfg))
 }

@@ -31,7 +31,7 @@ def install(session, key):
 
 
 class Job:
-    def __init__(self, session, token, args, size, optimize):
+    def __init__(self, session, token, args, size):
         self.session = session
         self.token = token
         self.cancelled = session.directory / "live-cold" / (token + ".cancelled")
@@ -41,7 +41,7 @@ class Job:
         self.errors = (session.directory / "live-cold" / (token + ".err")).open("ab", buffering=0)
         command = remote_command(["python3", session.remote + "/cold.py",
                                   session.remote + "/prepare-shaders",
-                                  session.remote_cache + "/native-source", token, size, optimize, *args])
+                                  session.remote_cache + "/native-source", token, size, *args])
         try:
             self.process = session._spawn(session._owned_command(command, cold_token=token),
                                           stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=self.errors)

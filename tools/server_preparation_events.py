@@ -10,8 +10,8 @@ def header(event, request, inventory=None, resume=None):
         raise ValueError("producer version/compiler mismatch")
     if version == 4:
         keys += ("candidates",)
-    if type(event.get("optimize")) is not int or event["optimize"] != int(request["optimize"]):
-        raise ValueError("producer optimization mode differs from execution request")
+    if type(event.get("optimize")) is not int or event["optimize"] != 1:
+        raise ValueError("producer must report optimize=1; unoptimized work is no longer supported")
     if event.get("policy") != "chunks" or type(event.get("chunk_size")) is not int or event["chunk_size"] != CHUNK_SIZE:
         raise ValueError("producer chunk policy differs from execution request")
     if not isinstance(event.get("work"), str) or not HEX.fullmatch(event["work"]):

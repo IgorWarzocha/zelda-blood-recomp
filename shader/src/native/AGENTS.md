@@ -6,6 +6,6 @@
 - Keep preparation and scheduling out of `native_identity.rs` emission hash. Eligibility receipts key source/frontend separately and prove analysis success only.
 - Use complete specialisation codec. Device F16 preservation and F32 denorm flush are independent of matrix support. Decode legacy explicitly. Graphics schemas 1–5 retain version-specific fields and zero read-only bank mask. Schemas carrying an admitted mask include it in complete identity.
 - Validate in native optimizer. Installed `spirv-opt` cannot forward maintenance8 options. Qualified validation → publish. Reap child before releasing admission.
-- `ZELDA_NATIVE_SPIRV_OPTIMIZE=0` selects separate records. Large-CFG policy in `optimizer/policy.rs` also keys separately. Never silently substitute unoptimised output.
+- Keep the existing optimized artifact namespace. Reject legacy unoptimized requests. Large-CFG and allocation-failure policies retain separate keys and Vulkan validation.
 - Warm eligibility: `python3 tools/benchmark-native-eligibility.py SOURCE_ROOT` with prebuilt `native-eligibility`. Keep receipts.
 - Optimizer: `python3 tools/benchmark-native-optimizer.py --output PRIVATE_DIR CAPTURE.spv`. Large-CFG policy → `--local-redundancy`. Keep captures private.

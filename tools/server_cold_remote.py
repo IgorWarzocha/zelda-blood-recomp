@@ -11,7 +11,7 @@ from server_cold_budget import MIB, reservation
 
 
 def run():
-    executable, root, token, code_bytes, optimize, *target = sys.argv[1:]
+    executable, root, token, code_bytes, *target = sys.argv[1:]
     if len(target) != 5:
         raise ValueError("invalid cold target arguments")
     estimate = max(2048 * MIB, 512 * MIB + int(code_bytes) * 131072)
@@ -28,8 +28,7 @@ def run():
                 resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
                 resource.setrlimit(resource.RLIMIT_AS, (budget, budget))
 
-            env = dict(os.environ, ZELDA_NATIVE_COMPILER_BUDGET=str(budget),
-                       ZELDA_NATIVE_SPIRV_OPTIMIZE=optimize)
+            env = dict(os.environ, ZELDA_NATIVE_COMPILER_BUDGET=str(budget))
             env.pop("ZELDA_NATIVE_PREP_STREAM", None)
             wait_ms = (time.monotonic() - admission_at) * 1000
             print(f"native.server_cold token={token} attempt={attempt} credits={credits} address_limit={budget} admission_ms={wait_ms:.3f}",

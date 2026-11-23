@@ -53,7 +53,6 @@ pub(super) fn publish_outcome(
     root: &Path,
     work: &str,
     target: CpuPreparationTarget,
-    optimize: u8,
     receipts: &mut dyn Write,
     index: usize,
     input: &[u8; 32],
@@ -74,7 +73,7 @@ pub(super) fn publish_outcome(
         .join("native-preparation-outcomes")
         .join(n::compiler_identity())
         .join(format!(
-            "{work}-{optimize}-{}-{}-{}-{}-{}-{}-{}",
+            "{work}-1-{}-{}-{}-{}-{}-{}-{}",
             "native",
             target.compute_subgroup_size,
             u8::from(target.dynamic_texture_offsets),

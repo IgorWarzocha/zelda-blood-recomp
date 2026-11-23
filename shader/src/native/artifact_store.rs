@@ -141,10 +141,11 @@ pub(super) fn previous_specialization<'a>(
     Ok(Cow::Owned(canonical))
 }
 
-pub(super) fn key(source: &Source, specialization: &Specialization, optimized: bool) -> [u8; 32] {
+pub(super) fn key(source: &Source, specialization: &Specialization) -> [u8; 32] {
     let mut bytes = MAGIC.to_vec();
     bytes.extend_from_slice(super::compiler_identity().as_bytes());
-    bytes.push(u8::from(optimized));
+    // Keep the optimized namespace. Old unoptimized records have distinct keys.
+    bytes.push(1);
     bytes.extend_from_slice(&ABI_VERSION.to_le_bytes());
     bytes.extend_from_slice(&source.identity());
     specialization.put(&mut bytes);

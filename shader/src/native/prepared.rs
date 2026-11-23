@@ -14,18 +14,16 @@ pub(super) struct Keys {
     pub normal: [u8; 32],
     pub large: [u8; 32],
     pub bounded: [u8; 32],
-    pub optimize: bool,
 }
 
 impl Keys {
     pub(super) fn new(source: &Source, canonical: &Specialization) -> Result<Self, CompileFailure> {
-        let optimize = optimizer::enabled()?;
-        let normal = artifact_store::key(source, canonical, optimize);
+        optimizer::verify()?;
+        let normal = artifact_store::key(source, canonical);
         Ok(Self {
             normal,
             large: optimizer::policy::cache_key(&normal),
             bounded: optimizer::bounded::key(&normal),
-            optimize,
         })
     }
 }
@@ -89,22 +87,15 @@ impl Compiler {
             normal,
             large,
             bounded,
-            optimize,
         } = *policy;
-        let keys = [large, normal, bounded];
-        let variants = if optimize {
-            &keys[..]
-        } else {
-            std::slice::from_ref(&normal)
-        };
-        for &key in variants {
+        let variants = [large, normal, bounded];
+        for key in variants {
             if let Some(artifact) = self.cached_artifact(&key)? {
                 return Ok(Some((key, artifact)));
             }
         }
-        for &key in variants {
-            let Some(artifact) = self.stored_artifact(&key, source, optimize && key == normal)?
-            else {
+        for key in variants {
+            let Some(artifact) = self.stored_artifact(&key, source, key == normal)? else {
                 continue;
             };
             return Ok(Some((key, artifact)));
@@ -112,13 +103,11 @@ impl Compiler {
         if canonical != specialization {
             let previous = artifact_store::previous_specialization(source, specialization)?;
             if previous.as_ref() != specialization && previous.as_ref() != canonical {
-                if let Some(product) =
-                    self.promote_equivalent(source, &previous, canonical, optimize)?
-                {
+                if let Some(product) = self.promote_equivalent(source, &previous, canonical)? {
                     return Ok(Some(product));
                 }
             }
-            return self.promote_equivalent(source, specialization, canonical, optimize);
+            return self.promote_equivalent(source, specialization, canonical);
         }
         Ok(None)
     }
@@ -146,10 +135,9 @@ impl Compiler {
         source: &Source,
         requested: &Specialization,
         canonical: &Specialization,
-        optimize: bool,
     ) -> Result<Option<([u8; 32], Arc<Artifact>)>, CompileFailure> {
-        let old_normal = artifact_store::key(source, requested, optimize);
-        let new_normal = artifact_store::key(source, canonical, optimize);
+        let old_normal = artifact_store::key(source, requested);
+        let new_normal = artifact_store::key(source, canonical);
         let pairs = [
             (
                 optimizer::policy::cache_key(&old_normal),
@@ -157,10 +145,10 @@ impl Compiler {
             ),
             (old_normal, new_normal),
         ];
-        for (old, new) in pairs.into_iter().skip(usize::from(!optimize)) {
+        for (old, new) in pairs {
             let artifact = match self.cached_artifact(&old)? {
                 Some(artifact) => Some(artifact),
-                None => self.stored_artifact(&old, source, optimize && old == old_normal)?,
+                None => self.stored_artifact(&old, source, old == old_normal)?,
             };
             let Some(artifact) = artifact else {
                 continue;

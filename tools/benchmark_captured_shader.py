@@ -171,7 +171,7 @@ def one(args, label, producer, remaining_ms):
             session.stop.wait(0.005)
         validation_at = time.monotonic()
         validate(session, session.remote + "/prepare-shaders", target,
-                 request, [job], results, transport)
+                 [job], results, transport)
         report["validation_ms"] = round((time.monotonic() - validation_at) * 1000, 3)
         diagnostics = (live / (job["token"] + ".err")).read_text()
         (output / "compile.err").write_text(diagnostics)

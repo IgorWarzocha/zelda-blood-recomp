@@ -14,7 +14,7 @@ use std::{
     time::Instant,
 };
 
-static CONFIG: OnceLock<Result<bool, String>> = OnceLock::new();
+static VERIFIED: OnceLock<Result<(), String>> = OnceLock::new();
 static COMPILED: AtomicU64 = AtomicU64::new(0);
 static CACHE_HITS: AtomicU64 = AtomicU64::new(0);
 static INPUT_BYTES: AtomicU64 = AtomicU64::new(0);
@@ -29,31 +29,23 @@ pub(super) fn progress() -> super::OptimizerProgress {
     }
 }
 
-pub(super) fn enabled() -> Result<bool, CompileFailure> {
-    CONFIG.get_or_init(|| {
-        let enabled = match std::env::var("ZELDA_NATIVE_SPIRV_OPTIMIZE") {
-            Err(std::env::VarError::NotPresent) => true,
-            Ok(value) if value == "0" => false,
-            Ok(value) if value == "1" => true,
-            _ => return Err("ZELDA_NATIVE_SPIRV_OPTIMIZE must be 0 or 1".into()),
-        };
-        if enabled {
-            // The standalone CLIs contribute build-time pass-list/identity
-            // inputs. Only this owned executable and its libraries execute.
-            for (path, expected) in [
-                (env!("ZELDA_SPIRV_NATIVE_OPT_PATH"), env!("ZELDA_SPIRV_NATIVE_OPT_HASH")),
-                (env!("ZELDA_SPIRV_OPT_LIBRARY_PATH"), env!("ZELDA_SPIRV_OPT_LIBRARY_HASH")),
-                (env!("ZELDA_SPIRV_CORE_LIBRARY_PATH"), env!("ZELDA_SPIRV_CORE_LIBRARY_HASH")),
-            ] {
-                let bytes = std::fs::read(path).map_err(|error| format!("read {path}: {error}"))?;
-                let actual = crate::identity::hex_encode(&crate::sha256::sha256(&bytes));
-                if actual != expected {
-                    return Err(format!("SPIRV-Tools input changed since build: {path}; rebuild shader"));
-                }
+pub(super) fn verify() -> Result<(), CompileFailure> {
+    VERIFIED.get_or_init(|| {
+        // The standalone CLIs contribute build-time pass-list/identity
+        // inputs. Only this owned executable and its libraries execute.
+        for (path, expected) in [
+            (env!("ZELDA_SPIRV_NATIVE_OPT_PATH"), env!("ZELDA_SPIRV_NATIVE_OPT_HASH")),
+            (env!("ZELDA_SPIRV_OPT_LIBRARY_PATH"), env!("ZELDA_SPIRV_OPT_LIBRARY_HASH")),
+            (env!("ZELDA_SPIRV_CORE_LIBRARY_PATH"), env!("ZELDA_SPIRV_CORE_LIBRARY_HASH")),
+        ] {
+            let bytes = std::fs::read(path).map_err(|error| format!("read {path}: {error}"))?;
+            let actual = crate::identity::hex_encode(&crate::sha256::sha256(&bytes));
+            if actual != expected {
+                return Err(format!("SPIRV-Tools input changed since build: {path}; rebuild shader"));
             }
-            eprintln!("native compiler: maintained SPIRV-Tools -O, Vulkan1.4, preserve bindings/interface/spec constants, validate input and output; max_active_optimizer_heaps={} per-process, cold preparation uses supervised memory-bounded jobs, typed artifact cache enabled", slots::ACTIVE);
         }
-        Ok(enabled)
+        eprintln!("native compiler: maintained SPIRV-Tools -O, Vulkan1.4, preserve bindings/interface/spec constants, validate input and output; max_active_optimizer_heaps={} per-process, cold preparation uses supervised memory-bounded jobs, typed artifact cache enabled", slots::ACTIVE);
+        Ok(())
     }).clone().map_err(CompileFailure::Optimizer)
 }
 

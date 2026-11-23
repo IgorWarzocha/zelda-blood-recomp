@@ -197,9 +197,11 @@ def parse_request(path, expected, *, recorded_exact=False):
         capacity = request["sampled_capacity_limit"]
         if not capacity.isascii() or not capacity.isdigit() or int(capacity) > 0xffffffff:
             raise ValueError("invalid execution-device sampled capacity limit")
-    for key in ("dynamic_offsets", "cooperative_matrix", "preserved_float16", "denorm_flush_32", "optimize"):
+    for key in ("dynamic_offsets", "cooperative_matrix", "preserved_float16", "denorm_flush_32"):
         if request[key] not in ("0", "1"):
             raise ValueError(f"invalid requested preparation boolean: {key}")
+    if request["optimize"] != "1":
+        raise ValueError("preparation requires optimize=1; unoptimized requests are no longer supported")
     if version == "8" and request["vulkan_memory_model"] not in ("0", "1"):
         raise ValueError("invalid requested Vulkan memory model")
     if request["fault_source"] != "-" and not HEX.fullmatch(request["fault_source"]):

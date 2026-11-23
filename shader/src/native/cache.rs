@@ -294,11 +294,10 @@ impl Compiler {
     ) -> Result<Arc<Artifact>, CompileFailure> {
         self.remember(source)?;
         let canonical = artifact_store::specialization(source, specialization)?;
-        let normal = artifact_store::key(source, &canonical, true);
+        let normal = artifact_store::key(source, &canonical);
         let key = optimizer::bounded::key(&normal);
         let mut receipt = ColdCompilation::begin(source, &key, source.info()?.stage);
-        let (mut artifact, _) = super::emit(source, &canonical, false)?;
-        optimizer::bounded::optimize(&mut artifact, canonical.dynamic_texture_offsets)?;
+        let artifact = super::lowering::compile_after_allocation_failure(source, &canonical)?;
         let root = self.directory.as_ref().ok_or_else(|| {
             CompileFailure::SourcePersistence(
                 "startup allocation fallback has no artifact store".into(),
@@ -348,12 +347,9 @@ impl Compiler {
         specialization: &Specialization,
         keys: &super::prepared::Keys,
     ) -> Result<(ArtifactUse, Arc<Artifact>), CompileFailure> {
-        let optimize = keys.optimize;
         match self.prepared_keys(source, exact, specialization, keys) {
             Ok(Some((key, artifact))) => {
-                if optimize {
-                    optimizer::cache_hit();
-                }
+                optimizer::cache_hit();
                 return Ok((ArtifactUse(key), artifact));
             }
             Ok(None) => (),
@@ -361,21 +357,13 @@ impl Compiler {
         }
         let normal_key = keys.normal;
         let large_key = keys.large;
-        let started = std::time::Instant::now();
         let mut receipt = ColdCompilation::begin(source, &normal_key, source.info()?.stage);
-        let (artifact, large_cfg) = super::emit(source, specialization, optimize)?;
+        let (artifact, large_cfg) = super::lowering::compile(source, specialization)?;
         let key = if large_cfg { large_key } else { normal_key };
         let artifact = Arc::new(artifact);
-        // Cache every optimized product to avoid repeating external passes.
-        // Ordinary emission retains only expensive artifacts, never live owners.
-        if self.artifacts.transient()
-            || optimize
-            || started.elapsed() >= std::time::Duration::from_millis(20)
-        {
-            if let Some(root) = &self.directory {
-                artifact_store::remember(root, &key, &artifact)
-                    .map_err(CompileFailure::SourcePersistence)?;
-            }
+        if let Some(root) = &self.directory {
+            artifact_store::remember(root, &key, &artifact)
+                .map_err(CompileFailure::SourcePersistence)?;
         }
         let artifact = self.publish_artifact(key, artifact)?;
         receipt.success = true;

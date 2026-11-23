@@ -47,6 +47,8 @@ class Resume:
             raise ValueError("unsupported resume producer receipt version")
         for key in ("version", "sources", "recipes", "graphics", "optimize", "chunk_size"):
             self.inventory[key] = int(self.inventory[key])
+        if self.inventory["optimize"] != 1:
+            raise ValueError("cannot resume unoptimized preparation work")
         if "candidates" in self.inventory:
             self.inventory["candidates"] = int(self.inventory["candidates"])
         self.jobs = {}

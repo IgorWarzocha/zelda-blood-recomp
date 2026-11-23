@@ -57,14 +57,32 @@ pub fn identity() -> String {
     );
     files.sort();
     let mut bytes = b"DIRECT-RUST-EMISSION-2".to_vec();
+    let lowering = Path::new(crate::LOWERING_MODULE);
+    let native = Path::new(crate::NATIVE_MODULE);
+    let native_digest = crate::sha256::sha256(&fs::read(native).expect("read native source"));
+    let previous = crate::native_source_digest(native, native_digest);
+    let lowering_digest = crate::sha256::sha256(&fs::read(lowering).expect("read native lowering"));
+    let equivalent = previous != native_digest
+        && crate::matches_digest(
+            lowering_digest,
+            "28d381b1eb4fcdb53967685e44f7a6d2c59123fb40c76a89fc8573f151f3345a",
+        );
     for path in files {
         println!("cargo:rerun-if-changed={}", path.display());
+        if equivalent && path == lowering {
+            continue;
+        }
         let name = path.to_string_lossy();
         bytes.extend_from_slice(&(name.len() as u64).to_le_bytes());
         bytes.extend_from_slice(name.as_bytes());
-        bytes.extend_from_slice(&crate::sha256::sha256(
-            &fs::read(path).expect("read direct compiler input"),
-        ));
+        let digest = if path == native {
+            if equivalent { previous } else { native_digest }
+        } else if path == lowering {
+            lowering_digest
+        } else {
+            crate::sha256::sha256(&fs::read(path).expect("read direct compiler input"))
+        };
+        bytes.extend_from_slice(&digest);
     }
     optimizer_inputs(&mut bytes);
     let rustc = Command::new(env::var_os("RUSTC").expect("Rust compiler"))

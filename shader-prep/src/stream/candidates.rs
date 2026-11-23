@@ -75,7 +75,6 @@ impl Candidates {
         compiler: &mut n::Compiler,
         coverage: &mut coverage::Coverage,
         work: &str,
-        optimize: u8,
         receipts: &mut dyn Write,
     ) -> Result<Stats, Error> {
         let mut stats = Stats::default();
@@ -123,7 +122,6 @@ impl Candidates {
                 root,
                 work,
                 target,
-                optimize,
                 receipts,
                 index + offset,
                 &identity,

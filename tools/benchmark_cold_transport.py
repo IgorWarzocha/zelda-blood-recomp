@@ -52,9 +52,10 @@ def copy_closure(root, destination, job, request, transport):
     record = read(f"native-cold-requests/{token}.request", 1024 * 1024)
     if (len(record) < 109 or record[:8] != b"TKNJOB01"
             or record[8:72] != request["compiler"].encode()
-            or record[76] != int(request["optimize"])
             or hashlib.sha256(record).hexdigest() != token):
         raise ValueError("captured ColdRequest identity/header mismatch")
+    if request["optimize"] != "1" or record[76] != 1:
+        raise ValueError("captured ColdRequest requires optimize=1; unoptimized requests are no longer supported")
     source = record[77:109]
     if source.hex() != job["attempts"][-1]["source"]:
         raise ValueError("captured source differs from recorded worker")
@@ -82,7 +83,7 @@ def copy_closure(root, destination, job, request, transport):
     return sorted(files)
 
 
-def validate(session, producer, target, request, jobs, results, transport):
+def validate(session, producer, target, jobs, results, transport):
     artifacts = session.source_root / "native-artifacts"
     before = {path.stem: digest(path) for path in artifacts.glob("*.spv-cache")}
     if len(before) != len(jobs):
@@ -91,7 +92,7 @@ def validate(session, producer, target, request, jobs, results, transport):
         token = job["token"]
         command = transport.remote_command([
             "env", "-u", "ZELDA_NATIVE_PREP_STREAM",
-            "ZELDA_NATIVE_SPIRV_OPTIMIZE=" + request["optimize"], producer,
+            producer,
             "--native-preparation-job", str(session.source_root), "exact-record", token, *target, "-"])
         error_path = session.directory / (token + ".validation.err")
         with error_path.open("xb") as errors:
@@ -243,7 +244,7 @@ def run(args):
         while session.progress.get("live_completed") != len(jobs):
             session._check()
             session.stop.wait(0.005)
-        validate(session, session.remote + "/prepare-shaders", target, request, jobs, report["results"], transport)
+        validate(session, session.remote + "/prepare-shaders", target, jobs, report["results"], transport)
         report["validation_ms"] = round((time.monotonic() - validation_at) * 1000, 3)
         compiles = sum((live / (job["token"] + ".err")).read_text().count("native.artifact_compile begin") for job in jobs)
         report["counts"] = dict(requests=len(jobs), artifacts=len(report["results"]), validated=len(report["results"]), compiles=compiles)

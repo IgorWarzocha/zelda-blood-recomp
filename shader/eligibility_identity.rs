@@ -56,9 +56,9 @@ pub fn identity() -> String {
         let name = path.to_string_lossy();
         bytes.extend_from_slice(&(name.len() as u64).to_le_bytes());
         bytes.extend_from_slice(name.as_bytes());
-        bytes.extend_from_slice(&crate::sha256::sha256(
-            &fs::read(&path).expect("read native eligibility contract"),
-        ));
+        let digest =
+            crate::sha256::sha256(&fs::read(&path).expect("read native eligibility contract"));
+        bytes.extend_from_slice(&crate::eligibility_source_digest(&path, digest));
     }
     crate::sha256::sha256(&bytes)
         .iter()

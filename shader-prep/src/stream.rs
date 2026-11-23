@@ -41,18 +41,16 @@ pub(super) fn run(
     let candidates = candidates::Candidates::new(root, assets, target, graphics_device)?;
     let mut work_bytes = work_identity(&digests, &recipes)?.into_bytes();
     work_bytes.extend_from_slice(b"NVN-OFFLINE-GRAPHICS-WORK-2");
-    work_bytes.push(u8::from(
-        n::optimization_enabled().map_err(|e| failure(e.to_string()))?,
-    ));
+    // Keep existing optimized work and journal identities.
+    work_bytes.push(1);
     for key in &graphics_keys {
         work_bytes.extend_from_slice(key);
     }
     candidates.work_bytes(&mut work_bytes);
     work_bytes.extend_from_slice(format!("{target:?}{graphics_device:?}").as_bytes());
     let work = hex(&n::preparation_digest(&work_bytes));
-    let optimize = u8::from(n::optimization_enabled().map_err(|e| failure(e.to_string()))?);
     let header = format!(
-        "\"version\":4,\"compiler\":{},\"work\":{},\"optimize\":{optimize},\"policy\":\"chunks\",\"chunk_size\":{},\"sources\":{},\"recipes\":{},\"graphics\":{},\"candidates\":{}",
+        "\"version\":4,\"compiler\":{},\"work\":{},\"optimize\":1,\"policy\":\"chunks\",\"chunk_size\":{},\"sources\":{},\"recipes\":{},\"graphics\":{},\"candidates\":{}",
         string(n::compiler_identity()),
         string(&work),
         sources::CHUNK_SIZE,
@@ -155,7 +153,6 @@ pub(super) fn run(
                     root,
                     &work,
                     target,
-                    optimize,
                     receipts,
                     index,
                     &input,
@@ -187,7 +184,6 @@ pub(super) fn run(
             &mut compiler,
             &mut coverage,
             &work,
-            optimize,
             receipts,
         )?;
         candidate_artifacts += prepared.artifacts;
@@ -278,7 +274,6 @@ pub(super) fn run(
                     root,
                     &work,
                     target,
-                    optimize,
                     receipts,
                     index + source_offset,
                     &input,

@@ -43,10 +43,10 @@ pub(super) fn run(args: &[String]) -> Result<bool, String> {
     if value("policy")? != "chunks" || value("chunk_size")? != "5000" {
         return Err("preparation work policy must be fixed 5000-job chunks".into());
     }
-    let optimize = boolean(value("optimize")?)?;
-    if shader::native::optimization_enabled().map_err(|e| e.to_string())? != optimize {
-        return Err("preparation optimizer mode differs from execution request".into());
+    if !boolean(value("optimize")?)? {
+        return Err("unoptimized preparation requests are no longer supported".into());
     }
+    shader::native::verify_optimizer().map_err(|e| e.to_string())?;
     let graphics = graphics_device(
         value("graphics_subgroups")?,
         value("sampled_capacity_limit")?,

@@ -58,6 +58,8 @@ def publish_failure(session, directory, token, error):
 
 
 def serve(session, request):
+    if request["optimize"] != "1":
+        raise ValueError("cold preparation requires optimize=1; unoptimized requests are no longer supported")
     if session.remote is None or session.lease is None:
         raise RuntimeError("exact cold service requires the prepared session lease")
     directory = session.directory / "live-cold"
@@ -121,7 +123,7 @@ def serve(session, request):
                         session._check()
                         if (directory / (token + ".cancelled")).exists():
                             continue
-                        active[token] = Job(session, token, args, size, request["optimize"])
+                        active[token] = Job(session, token, args, size)
                         started += 1
                     changed = True
                 except Exception as error:
