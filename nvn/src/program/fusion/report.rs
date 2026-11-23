@@ -1,0 +1,199 @@
+//! Accepted work accounting shares the issued programme owners.
+use super::*;
+
+impl LinkedBatch<'_> {
+    pub(super) fn accepted(&self, receipt: &Submission) {
+        if platform::frame_trace::configured() {
+            let physical = self.programs.len();
+            let mut first_use = 0;
+            let [read_acquires_removed, image_releases] =
+                self.programs
+                    .iter()
+                    .fold([0, 0], |[reads, releases], program| {
+                        let [r, w] = program.0.encoding().unwrap().image_publication;
+                        [reads + r, releases + w]
+                    });
+            let mut rendering = [0u64; 9];
+            let mut draw_commands_removed = [0u64; 6];
+            let mut cuts = [0u64; 7];
+            let mut query = [0u64; 5];
+            let mut reports = [0u64; 7];
+            let mut dependencies = [0u64; 12];
+            let mut copies = [0u64; 5];
+            let mut generated = [0u64; 10];
+            let mut generated_new = [0u64; 2];
+            let mut generated_refusals = [0u64; 7];
+            let mut native_work = [0u64; 10];
+            let mut tapes = [0u64; super::super::tapes::WORK];
+            for program in self.programs.iter() {
+                let encoding = program.0.encoding().unwrap();
+                for (sum, value) in generated.iter_mut().zip(encoding.generated_work) {
+                    *sum += value;
+                }
+                for (sum, value) in generated_refusals
+                    .iter_mut()
+                    .zip(encoding.generated_refusals)
+                {
+                    *sum += value;
+                }
+                if encoding.first_linked_use() {
+                    first_use += 1;
+                    for (sum, value) in tapes.iter_mut().zip(encoding.tape_work) {
+                        *sum += value;
+                    }
+                    generated_new[0] += encoding.generated_work[1];
+                    generated_new[1] += encoding.generated_work[2];
+                    for (sum, value) in native_work.iter_mut().zip(encoding.native_work) {
+                        *sum += value;
+                    }
+                    for (sum, value) in draw_commands_removed
+                        .iter_mut()
+                        .zip(encoding.draw_commands_removed)
+                    {
+                        *sum += value;
+                    }
+                }
+                for (sum, value) in rendering.iter_mut().zip(encoding.rendering_work) {
+                    *sum += value;
+                }
+                for (sum, value) in cuts.iter_mut().zip(encoding.rendering_cuts) {
+                    *sum += value;
+                }
+                for (sum, value) in dependencies.iter_mut().zip(encoding.dependency_work) {
+                    *sum += value;
+                }
+                for (sum, value) in copies.iter_mut().zip(encoding.copy_work) {
+                    *sum += value;
+                }
+                for (at, value) in encoding.report_work.into_iter().enumerate() {
+                    if at == 4 {
+                        reports[at] = reports[at].max(value);
+                    } else {
+                        reports[at] += value;
+                    }
+                }
+                for (at, value) in encoding.query_work.into_iter().enumerate() {
+                    if at == 4 {
+                        query[at] = query[at].max(value);
+                    } else {
+                        query[at] += value;
+                    }
+                }
+            }
+            let [pipeline, viewport, scissor, vertex_input, vertex, index] = draw_commands_removed;
+            platform::frame_trace::event(
+                "nvn_ordered_batch",
+                format_args!(
+                    "batch={} logical={} physical={physical} linked={} reused={} recorded={} fused_members={} first_use={first_use} repeat_use={} shader_read_acquires_removed={read_acquires_removed} shader_read_releases={image_releases} source_linkable={} source_preencoded={} timestamp_sources={} scene_sources={} window_sources={} oversize_sources={} linked_preencoded={} grouped_recordings={} max_group_members={} fused_timestamp_sources={} record_wall_ns={} render_scopes={} render_continued={} image_scoped_acquires={} attachment_acquires_removed={} rate_conversions={} rate_reused={} color_store_none={} depth_store_none={} stencil_store_none={} cut_target={} cut_image={} cut_buffer={} cut_query_output={} cut_command={} cut_finish={} cut_store_policy={} sample_reports={} timestamp_outputs={} sample_resets={} query_flushes={} max_pending_outputs={} report_chunks={} report_query_copies={} report_query_values={} report_table_bytes={} max_report_steps={} report_chunk_splits={} report_reduction_splits={} guest_barriers={} primitive_barriers={} fragment_barriers={} indirect_barriers={} cache_barriers={} deferred_barriers={} dependency_barriers={} barrier_scope_ends={} unknown_barriers={} tiled_actions={} tiled_flushes={} barrier_readonly_crossings={} copy_guest={} copy_uniform={} copy_operand={} copy_upload={} copy_helper={} pipeline_removed={pipeline} viewport_removed={viewport} scissor_removed={scissor} vertex_input_removed={vertex_input} vertex_bind_removed={vertex} index_bind_removed={index} generated_candidates={} generated_regions={} generated_draws={} generated_argument_bytes={} generated_unsupported={} generated_fixed_state_cuts={} generated_query_owner_cuts={} generated_dependency_cuts={} generated_singletons={} generated_record_leases={} generated_new_regions={} generated_new_draws={} generated_unsupported_args={} generated_dynamic_stride={} generated_vertex_bounds={} generated_index_bounds={} generated_duplicate_binding={} generated_resident_heap={} generated_push_bounds={} generated_native_recorded={} generated_native_reused={} generated_native_mixed={} generated_native_sampled={} generated_native_observed={} generated_native_no_region={} generated_native_identity={} generated_native_mismatch={} generated_native_sample_regions={} generated_native_predicate_copies={} tape_recorded={} tape_reused={} tape_draws={} tape_ops={} tape_input_bytes={} tape_written_bytes={} tape_capability={} tape_operation={} tape_arguments={} tape_storage={} tape_diagnostic={} tape_window={} tape_no_draw={} tape_no_clock={} tape_generated_decline={}",
+                    receipt.value(),
+                    self.logical,
+                    self.stats.linked,
+                    self.stats.reused,
+                    self.stats.recorded,
+                    self.stats.fused,
+                    physical - first_use,
+                    self.stats.source_linkable,
+                    self.stats.source_preencoded,
+                    self.stats.timestamp_sources,
+                    self.stats.scene_sources,
+                    self.stats.window_sources,
+                    self.stats.oversize_sources,
+                    self.stats.linked_preencoded,
+                    self.stats.grouped_recordings,
+                    self.stats.max_group_members,
+                    self.stats.fused_timestamp_sources,
+                    self.stats.record_wall_ns,
+                    rendering[0],
+                    rendering[1],
+                    rendering[2],
+                    rendering[3],
+                    rendering[4],
+                    rendering[5],
+                    rendering[6],
+                    rendering[7],
+                    rendering[8],
+                    cuts[0],
+                    cuts[1],
+                    cuts[2],
+                    cuts[3],
+                    cuts[4],
+                    cuts[5],
+                    cuts[6],
+                    query[0],
+                    query[1],
+                    query[2],
+                    query[3],
+                    query[4],
+                    reports[0],
+                    reports[1],
+                    reports[2],
+                    reports[3],
+                    reports[4],
+                    reports[5],
+                    reports[6],
+                    dependencies[0],
+                    dependencies[1],
+                    dependencies[2],
+                    dependencies[3],
+                    dependencies[4],
+                    dependencies[5],
+                    dependencies[6],
+                    dependencies[7],
+                    dependencies[8],
+                    dependencies[9],
+                    dependencies[10],
+                    dependencies[11],
+                    copies[0],
+                    copies[1],
+                    copies[2],
+                    copies[3],
+                    copies[4],
+                    generated[0],
+                    generated[1],
+                    generated[2],
+                    generated[3],
+                    generated[4],
+                    generated[5],
+                    generated[6],
+                    generated[7],
+                    generated[8],
+                    generated[9],
+                    generated_new[0],
+                    generated_new[1],
+                    generated_refusals[0],
+                    generated_refusals[1],
+                    generated_refusals[2],
+                    generated_refusals[3],
+                    generated_refusals[4],
+                    generated_refusals[5],
+                    generated_refusals[6],
+                    native_work[0],
+                    native_work[1],
+                    native_work[2],
+                    native_work[3],
+                    native_work[4],
+                    native_work[5],
+                    native_work[6],
+                    native_work[7],
+                    native_work[8],
+                    native_work[9],
+                    tapes[0],
+                    tapes[1],
+                    tapes[2],
+                    tapes[3],
+                    tapes[4],
+                    tapes[5],
+                    tapes[6],
+                    tapes[7],
+                    tapes[8],
+                    tapes[9],
+                    tapes[10],
+                    tapes[11],
+                    tapes[12],
+                    tapes[13],
+                    tapes[14],
+                ),
+            );
+        }
+    }
+}

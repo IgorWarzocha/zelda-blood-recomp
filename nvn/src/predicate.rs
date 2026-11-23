@@ -207,6 +207,35 @@ impl Engine {
 }
 
 impl Comparison {
+    pub(crate) fn gate_identity(&self) -> usize {
+        Arc::as_ptr(&self.gate) as usize
+    }
+
+    pub(crate) fn tape_words(&self, mirror: u64) -> Option<[u64; 8]> {
+        if self.diagnostic.is_some() {
+            return None;
+        }
+        let mut mask = u64::from(self.not_equal) << 2;
+        let operands = std::array::from_fn::<_, 2, _>(|i| match &self.operands[i] {
+            PredicateOperand::Immediate(value) => *value,
+            PredicateOperand::Device(slice) => {
+                mask |= 1 << i;
+                slice.address()
+            }
+        });
+        let dst = self.result();
+        Some([
+            4,
+            mask,
+            operands[0],
+            operands[1],
+            dst.buffer.address + dst.offset,
+            mirror,
+            0,
+            0,
+        ])
+    }
+
     pub(crate) fn result(&self) -> &Span {
         &self.gate.read.span
     }

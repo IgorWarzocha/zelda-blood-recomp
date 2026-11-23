@@ -59,6 +59,12 @@ pub(crate) struct Report {
     top: bool,
 }
 
+impl Report {
+    pub(crate) fn position(&self) -> (u32, bool) {
+        (self.slot, self.top)
+    }
+}
+
 impl Device {
     pub fn set_timestamp_clock(&mut self, now: fn() -> u64, hz: u64) -> Result<(), Error> {
         if self.timestamps.is_some() || hz == 0 {
@@ -161,7 +167,11 @@ impl Engine {
     }
 
     pub(crate) fn report_commands(&self, cmd: vk::CommandBuffer, table: &Span, count: u32) {
-        let words = [table.buffer.address + table.offset, u64::from(count)];
+        self.report_commands_address(cmd, table.buffer.address + table.offset, count);
+    }
+
+    pub(crate) fn report_commands_address(&self, cmd: vk::CommandBuffer, address: u64, count: u32) {
+        let words = [address, u64::from(count)];
         let push: [u8; 16] = std::array::from_fn(|i| words[i / 8].to_ne_bytes()[i % 8]);
         unsafe {
             self.ctx

@@ -9,10 +9,10 @@ use std::sync::Arc;
 
 /// Count bytes 0..4 belong to the CPU. Predicate bytes 4..8 belong to the
 /// ordered GPU copy. Records begin at 16 and never overwrite either word.
-pub(super) const RECORD_OFFSET: usize = 16;
-pub(super) const PREDICATE_OFFSET: u64 = 4;
+pub(crate) const RECORD_OFFSET: usize = 16;
+pub(crate) const PREDICATE_OFFSET: u64 = 4;
 
-pub(super) struct Storage {
+pub(crate) struct Storage {
     pub handle: vk::Buffer,
     pub address: u64,
     pub size: u64,
@@ -20,7 +20,7 @@ pub(super) struct Storage {
     device: native_vk::graphics::RetainedDevice,
 }
 impl Storage {
-    pub(super) fn new(
+    pub(crate) fn new(
         ctx: &Arc<Context>,
         size: u64,
         preprocess: Option<vk::MemoryRequirements>,
@@ -29,7 +29,8 @@ impl Storage {
             | if preprocess.is_some() {
                 0x8000_0000
             } else {
-                let mut usage = vk::BufferUsageFlags::INDIRECT_BUFFER;
+                let mut usage =
+                    vk::BufferUsageFlags::INDIRECT_BUFFER | vk::BufferUsageFlags::STORAGE_BUFFER;
                 if ctx.caps.conditional_rendering {
                     usage |= vk::BufferUsageFlags::TRANSFER_DST
                         | vk::BufferUsageFlags::CONDITIONAL_RENDERING_EXT;
@@ -95,7 +96,7 @@ impl Storage {
             }
         }
     }
-    pub(super) fn write_count(&mut self, count: u32) -> Result<(), Error> {
+    pub(crate) fn write_count(&mut self, count: u32) -> Result<(), Error> {
         if self.size < RECORD_OFFSET as u64 {
             return Err(Error::Invalid("generated count storage bounds"));
         }
@@ -103,7 +104,7 @@ impl Storage {
         unsafe { mapped.as_ptr().cast::<u32>().write_unaligned(count) };
         Ok(())
     }
-    pub(super) fn write_changed(
+    pub(crate) fn write_changed(
         &mut self,
         bytes: &[u8],
         stride: usize,

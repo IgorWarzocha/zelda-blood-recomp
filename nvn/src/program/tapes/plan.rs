@@ -1,0 +1,323 @@
+//! Current operand admission identifies only the native structure that can change.
+use super::super::{buffers, regions::Entry, stream::Stream};
+use crate::{Error, commands::Op, context::Context, execute::Launch, samples::Boundary};
+use ash::vk::{self, AccessFlags2 as A, Handle, PipelineStageFlags2 as P};
+use std::{
+    collections::{HashMap, HashSet},
+    hash::{DefaultHasher, Hash, Hasher},
+    ops::Range,
+};
+
+#[derive(Clone, PartialEq, Eq, Hash)]
+pub(super) enum Kind {
+    Draw {
+        gate: Option<u32>,
+        copy_gate: bool,
+        flush: bool,
+        images: Vec<[u64; 4]>,
+    },
+    Compare(u32),
+    Timestamp((u32, bool)),
+    Report((u32, bool)),
+    Boundary(bool),
+    Barrier([u32; 3]),
+    Copy {
+        operands: [u64; 5],
+        flush: bool,
+        origin: usize,
+    },
+    Fill {
+        operands: [u64; 4],
+        flush: bool,
+    },
+}
+
+pub(super) struct Draw {
+    pub at: usize,
+    pub records: Range<usize>,
+}
+pub(super) struct Input<'a> {
+    pub entries: Vec<Entry<'a>>,
+    pub kinds: Vec<Kind>,
+    pub draws: Vec<Draw>,
+    pub records: Vec<u8>,
+    pub sources: Vec<u32>,
+    pub predicates: u32,
+    pub entry: [u64; 4],
+    pub hash: u64,
+    pub published_reads: u64,
+}
+
+#[derive(Clone, Copy)]
+pub(super) enum Decline {
+    Capability,
+    Operation,
+    Arguments,
+    Storage,
+    Diagnostic,
+    Window,
+}
+
+impl<'a> Input<'a> {
+    pub fn new(
+        ctx: &Context,
+        streams: impl Iterator<Item = Stream<'a>> + Clone,
+    ) -> Result<Result<Option<Self>, Decline>, Error> {
+        if ctx.generated.is_none() {
+            return Ok(Err(Decline::Capability));
+        }
+        if streams.clone().any(|s| s.source.window_extent.is_some()) {
+            return Ok(Err(Decline::Window));
+        }
+        let sources = streams.clone().map(|s| s.source.timestamp_count).collect();
+        let entries = streams
+            .enumerate()
+            .flat_map(|(source, stream)| {
+                stream.ops().map(move |op| Entry {
+                    source,
+                    op,
+                    gate: stream.gate,
+                })
+            })
+            .collect::<Vec<_>>();
+        let mut targets = HashMap::new();
+        for entry in &entries {
+            if let Op::Launch(launch) = entry.op
+                && let Some(draw) = launch.draw()
+            {
+                for view in draw
+                    .colors
+                    .iter()
+                    .chain([&draw.depth, &draw.stencil])
+                    .flatten()
+                {
+                    let next = targets.len() as u64;
+                    targets.entry(view.surface().0.handle).or_insert(next);
+                }
+            }
+        }
+        let mut out = Self {
+            entries,
+            kinds: Vec::new(),
+            draws: Vec::new(),
+            records: Vec::new(),
+            sources,
+            predicates: 0,
+            entry: [0; 4],
+            hash: 0,
+            published_reads: 0,
+        };
+        let mut gates = HashMap::new();
+        let mut produced = HashSet::new();
+        let mut pending = Vec::<&crate::allocation::Span>::new();
+        let shaders = shaders(&ctx.caps);
+        let writers = shaders | P::ALL_TRANSFER;
+        let readers = writers | P::VERTEX_ATTRIBUTE_INPUT | P::INDEX_INPUT | P::DRAW_INDIRECT;
+        for (at, entry) in out.entries.iter().enumerate() {
+            buffers::visit(entry.op, |span, scope| {
+                let extra = if span.buffer.conditional {
+                    P::CONDITIONAL_RENDERING_EXT
+                } else {
+                    P::empty()
+                };
+                out.entry[0] |= (if scope.write {
+                    readers | extra
+                } else {
+                    writers
+                })
+                .as_raw();
+                out.entry[1] |= (if scope.write {
+                    A::MEMORY_READ | A::MEMORY_WRITE
+                } else {
+                    A::MEMORY_WRITE
+                })
+                .as_raw();
+                out.entry[2] |= scope.stages.as_raw();
+                out.entry[3] |= scope.access.as_raw();
+            });
+            let overlaps = |op: &Op| {
+                let mut overlap = false;
+                buffers::visit(op, |span, _| {
+                    overlap |= pending.iter().any(|old| {
+                        old.buffer.handle == span.buffer.handle
+                            && old.offset < span.offset + span.len
+                            && span.offset < old.offset + old.len
+                    })
+                });
+                overlap
+            };
+            let kind = match entry.op {
+                Op::Launch(launch) => {
+                    if launch.generated_shape().is_none() {
+                        return Ok(Err(Decline::Arguments));
+                    }
+                    if launch.buffer_uses().iter().any(|u| u.scope.write)
+                        || launch
+                            .image_uses()
+                            .iter()
+                            .any(|u| !u.attachment_only && u.writes())
+                    {
+                        return Ok(Err(Decline::Storage));
+                    }
+                    let flush = overlaps(entry.op);
+                    if flush {
+                        pending.clear();
+                    }
+                    let (gate, copy_gate) = if let Some(gate) = entry.gate {
+                        let key = gate as *const _ as usize;
+                        let next = gates.len() as u32;
+                        let index = *gates.entry(key).or_insert(next);
+                        out.entry[0] |= writers.as_raw();
+                        out.entry[1] |= A::MEMORY_WRITE.as_raw();
+                        out.entry[2] |= P::COMPUTE_SHADER.as_raw();
+                        out.entry[3] |= A::SHADER_STORAGE_READ.as_raw();
+                        (Some(index), produced.insert(key))
+                    } else {
+                        (None, false)
+                    };
+                    if copy_gate {
+                        pending.clear();
+                    }
+                    let mut images = Vec::new();
+                    for u in launch.image_uses() {
+                        if let Some(target) = targets.get(&u.surface.0.handle) {
+                            images.push([
+                                *target,
+                                u.stages.as_raw(),
+                                u.access.as_raw(),
+                                u64::from(u.shader_read)
+                                    | u64::from(u.attachment_only) << 1
+                                    | u64::from(u.guest_write) << 2,
+                            ]);
+                        } else if u.shader_read {
+                            out.published_reads += 1;
+                        } else {
+                            return Ok(Err(Decline::Storage));
+                        }
+                    }
+                    images.sort_unstable();
+                    let start = out.records.len();
+                    launch.append_generated(&mut out.records)?;
+                    out.draws.push(Draw {
+                        at,
+                        records: start..out.records.len(),
+                    });
+                    Kind::Draw {
+                        gate,
+                        copy_gate,
+                        flush: flush || copy_gate,
+                        images,
+                    }
+                }
+                Op::Compare(comparison) => {
+                    if comparison.tape_words(0).is_none() {
+                        return Ok(Err(Decline::Diagnostic));
+                    }
+                    pending.clear();
+                    let key = comparison.gate_identity();
+                    let next = gates.len() as u32;
+                    let index = *gates.entry(key).or_insert(next);
+                    produced.insert(key);
+                    Kind::Compare(index)
+                }
+                Op::Timestamp(report) => {
+                    pending.push(&report.dst);
+                    Kind::Timestamp(report.position())
+                }
+                Op::SampleReport(owner, report) => {
+                    pending.push(&report.dst);
+                    pending.push(owner.words());
+                    Kind::Report(report.position())
+                }
+                Op::SampleBoundary(owner, boundary) => {
+                    pending.push(owner.words());
+                    Kind::Boundary(matches!(boundary, Boundary::Reset))
+                }
+                Op::Barrier(barrier) => {
+                    if barrier.global_scope() {
+                        pending.clear();
+                    }
+                    Kind::Barrier([
+                        barrier.guest_bits().unwrap_or(u32::MAX),
+                        barrier.tiled_action().unwrap_or(u32::MAX),
+                        u32::from(barrier.global_scope()),
+                    ])
+                }
+                Op::Copy { src, dst, origin } => {
+                    let flush = overlaps(entry.op);
+                    if flush {
+                        pending.clear();
+                    }
+                    Kind::Copy {
+                        operands: [
+                            src.buffer.handle.as_raw(),
+                            src.offset,
+                            dst.buffer.handle.as_raw(),
+                            dst.offset,
+                            src.len,
+                        ],
+                        flush,
+                        origin: *origin as usize,
+                    }
+                }
+                Op::Fill { dst, word } => {
+                    let flush = overlaps(entry.op);
+                    if flush {
+                        pending.clear();
+                    }
+                    Kind::Fill {
+                        operands: [
+                            dst.buffer.handle.as_raw(),
+                            dst.offset,
+                            dst.len,
+                            u64::from(*word),
+                        ],
+                        flush,
+                    }
+                }
+                _ => return Ok(Err(Decline::Operation)),
+            };
+            out.kinds.push(kind);
+        }
+        if out.draws.is_empty() {
+            return Ok(Ok(None));
+        }
+        out.predicates = gates.len() as u32;
+        let mut hash = DefaultHasher::new();
+        out.sources.hash(&mut hash);
+        out.kinds.hash(&mut hash);
+        for draw in &out.draws {
+            let launch = match out.entries[draw.at].op {
+                Op::Launch(launch) => launch,
+                _ => unreachable!(),
+            };
+            (std::sync::Arc::as_ptr(&launch.generated_pipeline().0) as usize).hash(&mut hash);
+        }
+        out.hash = hash.finish();
+        Ok(Ok(Some(out)))
+    }
+
+    pub fn launch(&self, draw: usize) -> &'a Launch {
+        match self.entries[self.draws[draw].at].op {
+            Op::Launch(launch) => launch,
+            _ => unreachable!(),
+        }
+    }
+}
+
+fn shaders(caps: &crate::GpuCaps) -> P {
+    let mut stages = P::VERTEX_SHADER | P::FRAGMENT_SHADER | P::COMPUTE_SHADER;
+    if caps.core.geometry_shader != 0 {
+        stages |= P::GEOMETRY_SHADER;
+    }
+    if caps.core.tessellation_shader != 0 {
+        stages |= P::TESSELLATION_CONTROL_SHADER | P::TESSELLATION_EVALUATION_SHADER;
+    }
+    if caps.mesh_shader {
+        stages |= P::MESH_SHADER_EXT;
+    }
+    if caps.task_shader {
+        stages |= P::TASK_SHADER_EXT;
+    }
+    stages
+}

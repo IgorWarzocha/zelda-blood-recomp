@@ -37,7 +37,7 @@ impl Run {
         let Some(caps) = ctx.caps.generated_commands else {
             return Ok(None);
         };
-        if count < 2 || count > caps.max_sequences {
+        if count == 0 || count > caps.max_sequences {
             return Ok(None);
         }
         if u64::from(shape.stride()) * u64::from(count) != records.len() as u64 {
@@ -76,6 +76,33 @@ impl Run {
             recorded: AtomicBool::new(false),
         })))
     }
+    /// Update only under the exclusive retired whole-programme lease.
+    pub fn update(&mut self, records: &[u8], count: u32) -> Result<[u64; 2], Error> {
+        let slot = self.slot.as_mut().unwrap();
+        if count == 0
+            || count > slot.capacity
+            || records.len() as u64 != u64::from(count) * u64::from(self.layout.shape.stride())
+        {
+            return Err(Error::Invalid("retained generated record shape"));
+        }
+        let mut written = slot.stream.write_changed(
+            records,
+            self.layout.shape.stride() as usize,
+            &mut slot.previous,
+        )?;
+        if slot.previous_count != count {
+            slot.stream.write_count(count)?;
+            slot.previous_count = count;
+            written += 4;
+        }
+        self.count = count;
+        Ok([records.len() as u64 + 4, written as u64])
+    }
+
+    pub fn retained_bytes(&self) -> u64 {
+        self.slot.as_ref().unwrap().bytes()
+    }
+
     /// Stable across sequential leases of this physical storage. It does not
     /// establish that any current resources or command-buffer state match.
     pub fn slot_id(&self) -> u64 {

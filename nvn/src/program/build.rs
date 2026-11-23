@@ -72,7 +72,7 @@ impl Compiled {
             Box::default(),
             revision,
             clock,
-            false,
+            None,
         )
     }
 
@@ -82,7 +82,7 @@ impl Compiled {
         tail: Box<[fusion::Fragment]>,
         revision: u64,
         clock: Option<&Arc<crate::timestamp::Engine>>,
-        allow_generated: bool,
+        tapes: Option<&Arc<tapes::Cache>>,
     ) -> Result<Program, Error> {
         let fusion::Fragment {
             source,
@@ -90,10 +90,6 @@ impl Compiled {
             launches: replacements,
             gate,
         } = first;
-        let timestamps = timestamps::Batches::new(
-            std::iter::once(&*source).chain(tail.iter().map(|fragment| &*fragment.source)),
-            clock,
-        )?;
         let stream = Stream {
             source: &source,
             bridges: &bridges,
@@ -101,8 +97,32 @@ impl Compiled {
             gate: gate.as_deref(),
         };
         let streams = std::iter::once(stream).chain(tail.iter().map(|f| f.stream()));
-        let (commands, recorded) =
-            stream::record_owned(ctx, streams, &timestamps, allow_generated)?;
+        let mut tape_work = [0; tapes::WORK];
+        let retained = tapes
+            .map(|cache| cache.prepare(ctx, streams.clone(), clock, &mut tape_work))
+            .transpose()?
+            .flatten();
+        let (commands, recorded, timestamps, tape) = if let Some(product) = retained {
+            let commands = stream::commands::Commands {
+                slots: Vec::new(),
+                handles: vec![product.command],
+                generated: vec![product.command],
+            };
+            (
+                commands,
+                product.recorded,
+                product.timestamps,
+                Some(product.lease),
+            )
+        } else {
+            let timestamps = timestamps::Batches::new(
+                std::iter::once(&*source).chain(tail.iter().map(|f| &*f.source)),
+                clock,
+            )?;
+            let (commands, recorded) =
+                stream::record_owned(ctx, streams, &timestamps, tapes.is_some())?;
+            (commands, recorded, timestamps, None)
+        };
         Ok(Program(Arc::new(Self {
             source,
             _bridges: bridges,
@@ -112,7 +132,9 @@ impl Compiled {
             tail,
             product: Product::Ready(Encoding {
                 samples: recorded.samples,
-                generated: recorded.generated,
+                _generated: recorded.generated,
+                _tape: tape,
+                tape_work,
                 generated_work: recorded.generated_work,
                 generated_refusals: recorded.generated_refusals,
                 native_work: recorded.native_work,

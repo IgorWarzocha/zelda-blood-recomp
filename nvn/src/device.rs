@@ -13,6 +13,7 @@ mod submit;
 
 pub struct Device {
     samples: crate::samples::Ledger,
+    pub(crate) native_tapes: Arc<crate::program::tapes::Cache>,
     retirement: crate::retirement::Retirement,
     pub(crate) preparation: Preparation,
     pub(crate) timestamps: Option<crate::timestamp::Clock>,
@@ -51,6 +52,7 @@ impl Device {
         let preparation = Preparation::new(ctx.clone(), maps.clone())?;
         Ok(Self {
             samples: Default::default(),
+            native_tapes: Default::default(),
             retirement: crate::retirement::Retirement::start()?,
             preparation,
             timestamps: None,

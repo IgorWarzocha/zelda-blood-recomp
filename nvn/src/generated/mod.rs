@@ -2,7 +2,7 @@
 mod abi;
 mod layout;
 mod run;
-mod storage;
+pub(crate) mod storage;
 use crate::Error;
 use ash::vk;
 pub(crate) use run::Run;

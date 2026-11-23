@@ -18,6 +18,9 @@ layout(buffer_reference, std430, buffer_reference_align = 8) readonly buffer Tab
 layout(buffer_reference, std430, buffer_reference_align = 8) buffer Value {
     coherent volatile uint64_t word;
 };
+layout(buffer_reference, std430, buffer_reference_align = 4) buffer Value32 {
+    coherent volatile uint word;
+};
 layout(push_constant) uniform Params {
     Table table;
     uint count;
@@ -28,7 +31,17 @@ void main() {
         uint at = i * 8;
         uint kind = uint(p.table.words[at]);
         uint64_t counter = p.table.words[at + 1];
-        if (kind == 0) {
+        if (kind == 4) {
+            uint64_t a = p.table.words[at + 2];
+            uint64_t b = p.table.words[at + 3];
+            if ((counter & 1ul) != 0ul) a = Value(a).word;
+            if ((counter & 2ul) != 0ul) b = Value(b).word;
+            uint result = uint((a == b) != ((counter & 4ul) != 0ul));
+            Value32(p.table.words[at + 4]).word = result;
+            Value32(p.table.words[at + 5]).word = result;
+        } else if (kind == 5) {
+            Value32(p.table.words[at + 2]).word = Value32(counter).word;
+        } else if (kind == 0) {
             Value(counter).word = 0ul;
         } else {
             uint64_t total = 0ul;

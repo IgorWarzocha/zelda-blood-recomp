@@ -1,0 +1,66 @@
+//! Immutable private query effects and weak publication targets accompany replay.
+use super::{super::stream::Recorded, plan::Input};
+use crate::{
+    samples::Effects,
+    surface::{Image, Surface},
+};
+use std::sync::{Arc, Weak};
+
+pub(super) struct Facts {
+    pub samples: Arc<Effects>,
+    pub rendering: [u64; 9],
+    pub cuts: [u64; 7],
+    pub query: [u64; 5],
+    pub reports: [u64; 7],
+    pub dependencies: [u64; 12],
+    pub copies: [u64; 5],
+    pub buffers: [u64; 4],
+    pub writes: Vec<Weak<Image>>,
+}
+
+impl Facts {
+    pub fn recorded(&self, input: &Input<'_>, reused: bool) -> Recorded {
+        let draws = input.draws.len() as u64;
+        let mut native = [0; 10];
+        native[usize::from(reused)] = 1;
+        native[8] = self.samples.slots.len() as u64;
+        Recorded {
+            samples: self.samples.clone(),
+            generated: Vec::new(),
+            generated_work: [
+                draws,
+                draws,
+                draws,
+                input.records.len() as u64,
+                0,
+                0,
+                0,
+                0,
+                0,
+                draws,
+            ],
+            generated_refusals: [0; 7],
+            native_work: native,
+            rendering_work: self.rendering,
+            rendering_cuts: self.cuts,
+            draw_commands_removed: [0; 6],
+            query_work: self.query,
+            report_work: self.reports,
+            reports: Vec::new(),
+            dependency_work: self.dependencies,
+            copy_work: self.copies,
+            detile_work: [0; 2],
+            buffer_work: self.buffers,
+            writes: self
+                .writes
+                .iter()
+                .map(|image| Surface(image.upgrade().expect("matched tape target")))
+                .collect(),
+            has_shaders: true,
+            scene: Vec::new(),
+            window_writes: Default::default(),
+            published_reads: input.published_reads,
+            reader_releases: self.writes.len() as u64,
+        }
+    }
+}

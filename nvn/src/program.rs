@@ -18,6 +18,7 @@ pub(crate) mod shader_data;
 mod source;
 pub(crate) mod storage;
 mod stream;
+pub(crate) mod tapes;
 mod timestamps;
 pub(crate) mod window_trace;
 use crate::surface::Surface;
@@ -199,8 +200,10 @@ enum Product {
 }
 
 pub(crate) struct Encoding {
-    pub(crate) samples: crate::samples::Effects,
-    generated: Vec<Arc<crate::generated::Run>>,
+    pub(crate) samples: Arc<crate::samples::Effects>,
+    _generated: Vec<Arc<crate::generated::Run>>,
+    _tape: Option<tapes::Lease>,
+    pub(crate) tape_work: [u64; tapes::WORK],
     pub(crate) generated_work: [u64; 10],
     pub(crate) generated_refusals: [u64; 7],
     pub(crate) native_work: [u64; 10],
@@ -257,7 +260,8 @@ impl Encoding {
     }
 
     pub(crate) fn generated_use(&self) -> Option<u64> {
-        (!self.generated.is_empty()).then(|| self.last_generated_use.load(Ordering::Acquire))
+        (!self.generated_commands.is_empty())
+            .then(|| self.last_generated_use.load(Ordering::Acquire))
     }
 
     pub fn has_scene(&self) -> bool {
@@ -272,7 +276,7 @@ impl Encoding {
     }
 
     pub fn accepted(&self, value: u64) {
-        if !self.generated.is_empty() {
+        if !self.generated_commands.is_empty() {
             self.last_generated_use.store(value, Ordering::Release);
         }
         for scene in &self.scene {

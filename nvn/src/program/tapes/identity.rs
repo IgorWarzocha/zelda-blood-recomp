@@ -1,0 +1,87 @@
+//! Fixed Vulkan operands have weak incarnation witnesses. Shader operands do not.
+use super::plan::{Input, Kind};
+use crate::{Error, Samples, allocation::Buffer, commands::Op, execute::GeneratedIdentity};
+use std::sync::{Arc, Weak};
+
+pub(super) struct Identity {
+    kinds: Vec<Kind>,
+    sources: Vec<u32>,
+    entry: [u64; 4],
+    graphics: Vec<GeneratedIdentity>,
+    counters: Vec<Option<Samples>>,
+    copies: Vec<(usize, Vec<Weak<Buffer>>)>,
+}
+
+impl Identity {
+    pub fn capture(input: &Input<'_>) -> Result<Self, Error> {
+        let graphics = (0..input.draws.len())
+            .map(|i| {
+                input
+                    .launch(i)
+                    .generated_identity()
+                    .ok_or(Error::Invalid("retained tape graphics qualification"))
+            })
+            .collect::<Result<_, _>>()?;
+        let mut counters = Vec::new();
+        let mut copies = Vec::new();
+        for (at, entry) in input.entries.iter().enumerate() {
+            counters.push(counter(entry.op).cloned());
+            let owners = fixed_buffers(entry.op);
+            if !owners.is_empty() {
+                copies.push((at, owners.into_iter().map(Arc::downgrade).collect()));
+            }
+        }
+        Ok(Self {
+            kinds: input.kinds.clone(),
+            sources: input.sources.clone(),
+            entry: input.entry,
+            graphics,
+            counters,
+            copies,
+        })
+    }
+
+    pub fn matches(&self, input: &Input<'_>) -> bool {
+        self.sources == input.sources
+            && self.kinds == input.kinds
+            && self.entry == input.entry
+            && self
+                .graphics
+                .iter()
+                .enumerate()
+                .all(|(i, identity)| identity.matches(input.launch(i)))
+            && self
+                .counters
+                .iter()
+                .zip(&input.entries)
+                .all(|(old, entry)| match (old, counter(entry.op)) {
+                    (None, None) => true,
+                    (Some(old), Some(now)) => old.same(now),
+                    _ => false,
+                })
+            && self.copies.iter().all(|(at, old)| {
+                let now = fixed_buffers(input.entries[*at].op);
+                old.len() == now.len()
+                    && old
+                        .iter()
+                        .zip(now)
+                        .all(|(old, now)| old.as_ptr() == Arc::as_ptr(now))
+            })
+    }
+}
+
+fn counter(op: &Op) -> Option<&Samples> {
+    match op {
+        Op::Launch(launch) => launch.samples.as_ref(),
+        Op::SampleReport(owner, _) | Op::SampleBoundary(owner, _) => Some(owner),
+        _ => None,
+    }
+}
+
+fn fixed_buffers(op: &Op) -> Vec<&Arc<Buffer>> {
+    match op {
+        Op::Copy { src, dst, .. } => vec![&src.buffer, &dst.buffer],
+        Op::Fill { dst, .. } => vec![&dst.buffer],
+        _ => Vec::new(),
+    }
+}

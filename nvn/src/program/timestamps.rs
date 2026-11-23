@@ -8,8 +8,8 @@ use crate::{
 use ash::vk;
 use std::sync::Arc;
 
-#[derive(Default)]
-pub(super) struct Batches(Vec<(usize, Batch)>);
+#[derive(Clone, Default)]
+pub(super) struct Batches(Arc<[(usize, Batch)]>);
 
 impl Batches {
     pub fn new<'a>(
@@ -23,7 +23,7 @@ impl Batches {
                 batches.push((index, Batch::new(clock, source.timestamp_count)?));
             }
         }
-        Ok(Self(batches))
+        Ok(Self(batches.into()))
     }
 
     pub fn is_empty(&self) -> bool {
@@ -38,7 +38,7 @@ impl Batches {
     }
 
     pub fn begin(&self, cmd: vk::CommandBuffer) {
-        for (_, batch) in &self.0 {
+        for (_, batch) in self.0.iter() {
             batch.begin(cmd);
         }
     }

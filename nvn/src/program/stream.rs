@@ -18,7 +18,7 @@ use crate::{
 };
 use ash::vk;
 use std::sync::Arc;
-mod commands;
+pub(super) mod commands;
 mod summary;
 use commands::Chain;
 use summary::Summary;
@@ -33,7 +33,7 @@ pub(super) struct Stream<'a> {
 }
 
 pub(super) struct Recorded {
-    pub samples: crate::samples::Effects,
+    pub samples: Arc<crate::samples::Effects>,
     pub generated: Vec<Arc<crate::generated::Run>>,
     pub generated_work: [u64; 10],
     pub generated_refusals: [u64; 7],
@@ -356,7 +356,7 @@ fn record_prepared<'a>(
         }
         region.account(&mut rendering);
     }
-    let samples = samples.finish()?;
+    let samples = Arc::new(samples.finish()?);
     Ok(Recorded {
         samples,
         generated: regions
