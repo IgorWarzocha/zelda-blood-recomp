@@ -196,6 +196,7 @@ impl Resources {
         );
         let IssueInputs {
             raw,
+            blocked: _,
             images,
             seeds,
             sources,
