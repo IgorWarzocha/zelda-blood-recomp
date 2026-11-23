@@ -1,6 +1,6 @@
 # Dense publication: cold and warm qualification
 
-The first warm run of `09121f92` measured **2.033197573 FPS**. Its FPS and later CPU windows contain no native compiler work. This is close to the prior 2.014465882 FPS and below the pinned 2.242942398 FPS baseline, but the new runs used a different Rust toolchain. They do not isolate a runtime-source effect. Root is restoring the original toolchain before accepting or rejecting the runtime batch.
+The first warm run of `09121f92` measured **2.033197573 FPS**. Its FPS and later CPU windows contain no native compiler work. This is close to the prior 2.014465882 FPS and below the pinned 2.242942398 FPS baseline, but the new runs used a different Rust toolchain. They do not isolate a runtime-source effect. The user subsequently confirmed that Rust1.100 is the required project version. The old1.99 comparisons below remain historical diagnostics. The required-version warm baseline is now pinned in `rust1100-warm-pair.md`; it supersedes these cross-toolchain ratios for acceptance.
 
 ## Runs and exact clocks
 
