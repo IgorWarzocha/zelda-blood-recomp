@@ -294,11 +294,11 @@ when its mechanism is resolved. Keep run numbers and raw receipts with captures.
 
 ## Integrate and measure
 
-Use existing captures and focused compiler checks while related changes are in
-flight. A small fix or a checklist item does not earn its own full rebuild and
-game run. Reserve the desktop gate for a coherent batch that targets a material
-source of frame delay, a correctness blocker, or a concrete regression the last
-batch exposed. Fold compatible smaller changes into that gate.
+Use existing captures and scoped Rust builds as changes arrive. Agent delivery
+does not trigger a benchmark. Integrate compatible changes and benchmark the
+assembled series once, against a retained baseline. Fold smaller changes into
+that gate. Use a separate game run only for a correctness blocker or a concrete
+regression the last batch exposed.
 
 Inspect the combined diff and dependencies, not just PR descriptions. Confirm
 the merged runtime tree matches the measured candidate. Rebuild the host when
