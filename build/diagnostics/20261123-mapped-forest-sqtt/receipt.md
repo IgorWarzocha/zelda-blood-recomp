@@ -101,6 +101,14 @@ The exact CS artifact has 68795 SPIR-V words and 14400 instructions. Its seriali
 
 The actionable candidate is a qualified constant-bank read path that exposes a true immutable/non-writable bank to the backend, allowing uniform scalar memory lowering without weakening alias or guest visibility semantics. Generic writable/aliased bank reads must preserve their existing behavior. Memory placement and actual compiler output need verification before claiming a gain. The next same-run RGP comparison should check the actual new executable and these waits, alongside an ordinary uncontended forest run.
 
+### Qualified scalar-load legality
+
+The exact installed Mesa 26.2.5 source permits, rather than forces, scalar lowering of qualified loads. In `src/amd/common/nir/ac_nir_lower_mem_access_bit_sizes.c`, `set_smem_access_flags` accepts global/SSBO/constant loads on ACO (lines 54–61), rejects divergent results (68–69), and requires either `nir_intrinsic_can_reorder` or `ACCESS_NON_WRITEABLE` without `ACCESS_VOLATILE` (74–76). It then adds `ACCESS_SMEM_AMD` (81). The enclosing pass performs divergence analysis first (91–107). Coherent/volatile accesses have an additional pre-GFX8 exclusion, and atomic 64-bit SSBO loads are excluded. This source file's SHA256 is `697c2d76db809c76655b03e5adf07bea6b00065d5c7d33b5a0f21b5dee3e0c90`, verified against the official release archive. A divergent address remains ineligible even if its bank is non-writable.
+
+SPIR-V defines NonWritable as a module-level no-write promise about the backing memory; it does not assert that the memory can never change across synchronized executions. The aliasing rules do not grant nonaliasing assumptions to arbitrary converted physical-address SSA values. The proposed implementation therefore qualifies only current private byte/source publications, whose contents cannot be changed through a guest alias during the invocation. Generic guest-memory banks retain their alias-visible reader and original memory-model operands. This is a stronger ownership proof than identifying a load syntactically as a constant-buffer read. It also respects RDNA4's separate readonly scalar cache, which is not coherent with vector L1/L2 (§5.7.1.1).
+
+Source validation establishes legality and eligibility only. The next trace must positively identify the same Source in the same run, show sampled execution of the qualified branch and its C3/C5 scalar loads, and compare sampled waits. Static presence of `s_load` instructions is insufficient because the mutable branch intentionally remains available. No execution or performance result for the proposed path is claimed in this receipt.
+
 ## Reproduction and retained evidence
 
 The full code inventory is generated with `tools/rgp-code-objects.py`, all three closed profiles, `--pipeline-map` pointing to the same PID's TSV, and `--reference-json` pointing to the prior profile inventory. Only selected metadata is committed here:
@@ -117,6 +125,8 @@ The full code inventory is generated with `tools/rgp-code-objects.py`, all three
 - AMD RGP pipeline duration and profiler overhead: https://gpuopen.com/manuals/rgp_manual/overview_windows/
 - AMD RDNA4 ISA, scalar cache coherence and SMEM completion (§5.7.1.1): https://gpuopen.com/download/rdna4-instruction-set-architecture.pdf
 - AMD ISA view/export controls: https://gpuopen.com/manuals/rgp_manual/isa_view/
+- SPIR-V NonWritable and physical-pointer aliasing (§2.18.2): https://registry.khronos.org/SPIR-V/specs/unified1/SPIRV.html
+- Mesa SMEM eligibility in the actual release: https://gitlab.freedesktop.org/mesa/mesa/-/blob/mesa-26.2.5/src/amd/common/nir/ac_nir_lower_mem_access_bit_sizes.c
 - Mesa source for the actual installed release: https://archive.mesa3d.org/mesa-26.2.5.tar.xz
 - Mesa local selected-source root: `/home/igorw/.cache/zelda-tools/mesa-26.2.5-selected/mesa-26.2.5`.
 - Driver statistic `Driver pipeline hash`: `src/amd/vulkan/radv_pipeline.c`; SQTT/ELF containers: `src/amd/common/ac_rgp.c`,`ac_rgp_elf_object_pack.c`,`ac_sqtt.h`.
