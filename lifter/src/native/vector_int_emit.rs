@@ -60,6 +60,35 @@ impl Emitter<'_, '_> {
             Op::Add => self.b.ins().iadd(a, b.unwrap()),
             Op::Sub => self.b.ins().isub(a, b.unwrap()),
             Op::Mul => self.b.ins().imul(a, b.unwrap()),
+            Op::Saturate { sub, unsigned } => {
+                self.saturating_lanes(ty, a, b.unwrap(), sub, unsigned)
+            }
+            Op::NarrowSat {
+                in_unsigned,
+                out_unsigned,
+            } => self.saturating_narrow(a, plan.size, in_unsigned, out_unsigned),
+            Op::WidenPair { unsigned } => {
+                let bits = if packed {
+                    a
+                } else {
+                    self.b.ins().scalar_to_vector(I64X2, a)
+                };
+                let x = self.little_bitcast(lane_type(plan.size - 1, true), bits);
+                let sum = self.widen_pairs(x, plan.size - 1, unsigned);
+                if let Some(acc) = acc {
+                    let acc = if packed {
+                        acc
+                    } else {
+                        self.b.ins().scalar_to_vector(I64X2, acc)
+                    };
+                    self.b.ins().iadd(sum, acc)
+                } else {
+                    sum
+                }
+            }
+            Op::Reduce { op, unsigned } => {
+                return self.reduce_lanes(a, plan.size, plan.count, op, unsigned);
+            }
             Op::AccMul { sub } => self.mul_acc(a, b.unwrap(), acc.unwrap(), sub),
             Op::Compare(cc) => {
                 let b = b.unwrap_or_else(|| self.integer_constant(ty, 0));
@@ -71,6 +100,11 @@ impl Emitter<'_, '_> {
                 self.lane_mask(IntCC::NotEqual, bits, zero)
             }
             Op::MinMax { max, unsigned } => self.minmax(a, b.unwrap(), max, unsigned),
+            Op::Pair { op: PairOp::Add }
+                if matches!(ty, I16X8 | I32X4) && (u16::from(plan.count) << plan.size) == 16 =>
+            {
+                self.b.ins().iadd_pairwise(a, b.unwrap())
+            }
             Op::Pair { op } => {
                 let (x, y) = self.pair_lanes(a, b.unwrap(), plan.size, plan.count);
                 match op {
@@ -222,7 +256,7 @@ impl Emitter<'_, '_> {
         }
     }
 
-    fn pack_integer(&mut self, x: Value, size: u8, count: u8) -> Value {
+    pub(super) fn pack_integer(&mut self, x: Value, size: u8, count: u8) -> Value {
         let scalar = lane_type(size, false);
         let ty = self.b.func.dfg.value_type(x);
         if !ty.is_vector() {
@@ -280,7 +314,7 @@ impl Emitter<'_, '_> {
         )
     }
 
-    fn lane_shuffle(&mut self, a: Value, b: Value, mask: [u8; 16], ty: Type) -> Value {
+    pub(super) fn lane_shuffle(&mut self, a: Value, b: Value, mask: [u8; 16], ty: Type) -> Value {
         let a = self.little_bitcast(I8X16, a);
         let b = self.little_bitcast(I8X16, b);
         let mask = self.b.func.dfg.immediates.push(mask.as_slice().into());
@@ -288,7 +322,7 @@ impl Emitter<'_, '_> {
         self.little_bitcast(ty, x)
     }
 
-    fn minmax(&mut self, a: Value, b: Value, max: bool, unsigned: bool) -> Value {
+    pub(super) fn minmax(&mut self, a: Value, b: Value, max: bool, unsigned: bool) -> Value {
         match (max, unsigned) {
             (true, true) => self.b.ins().umax(a, b),
             (true, false) => self.b.ins().smax(a, b),
@@ -297,7 +331,7 @@ impl Emitter<'_, '_> {
         }
     }
 
-    fn lane_mask(&mut self, cc: IntCC, a: Value, b: Value) -> Value {
+    pub(super) fn lane_mask(&mut self, cc: IntCC, a: Value, b: Value) -> Value {
         let mask = self.b.ins().icmp(cc, a, b);
         let ty = self.b.func.dfg.value_type(a);
         if ty.is_vector() {
@@ -359,6 +393,6 @@ impl Emitter<'_, '_> {
     }
 }
 
-fn lane_type(size: u8, packed: bool) -> Type {
+pub(super) fn lane_type(size: u8, packed: bool) -> Type {
     [I8, I16, I32, I64, I8X16, I16X8, I32X4, I64X2][usize::from(size) + 4 * usize::from(packed)]
 }

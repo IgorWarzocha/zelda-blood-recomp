@@ -30,6 +30,21 @@ pub(in crate::native) enum Op {
     Add,
     Sub,
     Mul,
+    Saturate {
+        sub: bool,
+        unsigned: bool,
+    },
+    NarrowSat {
+        in_unsigned: bool,
+        out_unsigned: bool,
+    },
+    WidenPair {
+        unsigned: bool,
+    },
+    Reduce {
+        op: u8,
+        unsigned: bool,
+    },
     AccMul {
         sub: bool,
     },
@@ -238,6 +253,33 @@ pub(in crate::native) fn lift(pc: u64, word: u32, operation: Operation) -> Optio
                 upper = lanes.keep;
                 from_lanes(lanes, n, d)?
             }
+            two::Kind::PairAdd(size, wide, unsigned, accumulate) => simple(
+                size + 1,
+                (4 << u32::from(wide)) >> size,
+                Op::WidenPair { unsigned },
+                None,
+                accumulate,
+            ),
+            two::Kind::Reduce(op, size, wide, unsigned) => simple(
+                size,
+                (8 << u32::from(wide)) >> size,
+                Op::Reduce {
+                    op: op as u8,
+                    unsigned,
+                },
+                None,
+                false,
+            ),
+            two::Kind::ScalarAddPair => simple(
+                3,
+                2,
+                Op::Reduce {
+                    op: 0,
+                    unsigned: false,
+                },
+                None,
+                false,
+            ),
             two::Kind::Not(q) => simple(3, 1 + u32::from(q), Op::Not, None, false),
             two::Kind::Reverse(size, group, count) => {
                 let bytes = 1 << size;
@@ -280,7 +322,6 @@ pub(in crate::native) fn lift(pc: u64, word: u32, operation: Operation) -> Optio
                 };
                 simple(size, count, op, None, false)
             }
-            _ => return None,
         },
         Operation::VectorShift => match shifts::decode(word)? {
             shifts::Kind::Lanes(lanes) => {
@@ -340,6 +381,14 @@ fn from_lanes(l: three::Lanes, n: u8, d: u8) -> Option<Plan> {
         Shll => Op::WidenLeft {
             amount: 8 << l.width,
             unsigned: true,
+        },
+        Sqadd | Uqadd | Sqsub | Uqsub => Op::Saturate {
+            sub: matches!(l.op, Sqsub | Uqsub),
+            unsigned: matches!(l.op, Uqadd | Uqsub),
+        },
+        Sqxtn | Uqxtn | Sqxtun => Op::NarrowSat {
+            in_unsigned: l.op == Uqxtn,
+            out_unsigned: l.op != Sqxtn,
         },
         Xtn | Shrn | Rshrn => Op::NarrowRight {
             amount: immediate,

@@ -30,6 +30,7 @@ mod validate;
 mod vector_int_emit;
 mod vector_lane;
 mod vector_memory_emit;
+mod vector_reduce;
 mod vector_shift_emit;
 mod writeback;
 pub use call_graph::CallGraph;
