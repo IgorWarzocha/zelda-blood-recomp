@@ -15,26 +15,44 @@ enum Source {
 pub(super) struct Bank {
     source: Source,
     end: usize,
+    prefix: usize,
     ignored: Option<u32>,
 }
 impl Bank {
     pub fn sparse(data: &SparseData, prefix: usize, ignored: Option<u32>) -> Result<Self, Error> {
-        bounds(data.len())?;
+        if data.len() == 0 {
+            return Err(Error::Invalid("empty resident bank"));
+        }
+        let prefix = prefix.min(data.len());
         Ok(Self {
             end: data
                 .words()
                 .partition_point(|(at, _)| usize::from(*at) < prefix),
             source: Source::Sparse(data.clone()),
+            prefix,
             ignored,
         })
     }
     pub fn dense(data: &Arc<[u8]>, prefix: usize, ignored: Option<u32>) -> Result<Self, Error> {
         bounds(data.len())?;
+        let prefix = prefix.min(data.len());
         Ok(Self {
-            end: prefix.min(data.len()).div_ceil(4),
+            end: prefix.div_ceil(4),
             source: Source::Dense(data.clone()),
+            prefix,
             ignored,
         })
+    }
+    pub fn is_sparse(&self, data: &SparseData, prefix: usize, ignored: Option<u32>) -> bool {
+        self.prefix == prefix.min(data.len())
+            && self.ignored == ignored
+            && matches!(&self.source, Source::Sparse(owner) if owner.same_owner(data))
+    }
+
+    pub fn is_dense(&self, data: &Arc<[u8]>, prefix: usize, ignored: Option<u32>) -> bool {
+        self.prefix == prefix.min(data.len())
+            && self.ignored == ignored
+            && matches!(&self.source, Source::Dense(owner) if Arc::ptr_eq(owner, data))
     }
     pub fn len(&self) -> usize {
         match &self.source {

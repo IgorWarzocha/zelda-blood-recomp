@@ -69,8 +69,7 @@ impl State {
         self.recipes.requested(&self.compilation, &self.stable)?;
         let source = &template.source;
         let program = &template.program;
-        let (mut banks, sparse) = program.banks.capture(input.bindings, input.launch, true)?;
-        input.site.canonicalize(&mut banks);
+        let (banks, sparse) = program.banks.capture(input.bindings, input.launch, true)?;
         let words = program.handles(source, &banks, input.launch);
         let mut windows = program.windows.capture(
             &program.analysis,
@@ -150,15 +149,17 @@ impl State {
                 .fetch_add(sparse.words, Relaxed);
         }
         template.counts.invocation_captures.fetch_add(1, Relaxed);
+        let operands =
+            input
+                .site
+                .operands(banks, windows, hints, program.banks.packet_plan().slots);
         Ok(StageInvocation::new(
             template.clone(),
             executable,
             selected,
             scope.clone(),
-            banks,
-            windows,
+            operands,
             pointer_witness,
-            hints,
             input.words,
             input.launch,
             input.site.clone(),

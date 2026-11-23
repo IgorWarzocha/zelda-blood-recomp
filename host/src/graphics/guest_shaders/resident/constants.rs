@@ -30,33 +30,6 @@ pub(super) fn binding(
     Ok(Some(slice))
 }
 
-pub(super) fn read_prefix(
-    uses: &[n::ConstantUse],
-    slot: usize,
-    declared: u64,
-    extra_consumer: bool,
-) -> u64 {
-    // Scene companions retain the original root for another consumption path;
-    // fade diagnostics can copy C7 beyond the ordinary shader's static loads.
-    if extra_consumer {
-        return declared;
-    }
-    let mut end = 0;
-    for used in uses.iter().filter(|used| usize::from(used.bank) == slot) {
-        if used.indexed || used.minimum_bytes == 0 {
-            return declared;
-        }
-        // For an unindexed bank this is the maximum end of every static
-        // operand, including vector loads and constant texture handles.
-        end = end.max(u64::from(used.minimum_bytes));
-    }
-    if end == 0 {
-        declared
-    } else {
-        declared.min(end)
-    }
-}
-
 #[derive(Default)]
 pub(super) struct Counters {
     banks: AtomicU64,

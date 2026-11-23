@@ -1,6 +1,62 @@
 //! A materialization borrow over one admitted invocation, independent of recipe retention.
 use super::*;
 
+/// Original operands of one captured invocation. A procedure can renew one
+/// component without changing the identity of the other two. None of these
+/// owners prove current descriptor eligibility, byte authority or mappings.
+#[derive(Clone)]
+pub(in crate::graphics::guest_shaders) struct Operands {
+    pub banks: Arc<Banks>,
+    pub windows: Arc<[roots::Window]>,
+    pub hints: Arc<[Option<u64>]>,
+}
+
+impl Operands {
+    pub fn capture(
+        prior: Option<&Self>,
+        mut banks: Banks,
+        windows: Vec<roots::Window>,
+        hints: Vec<Option<u64>>,
+        mut slots: u32,
+    ) -> Self {
+        let banks = if let Some(prior) = prior {
+            let mut changed = false;
+            while slots != 0 {
+                let slot = slots.trailing_zeros() as usize;
+                slots &= slots - 1;
+                let old = &prior.banks.banks[slot];
+                let new = &mut banks.banks[slot];
+                if old.same_value(new) {
+                    if matches!(old, Bank::Bytes(_)) {
+                        *new = old.clone();
+                    }
+                } else {
+                    changed = true;
+                }
+            }
+            if changed {
+                Arc::new(banks)
+            } else {
+                prior.banks.clone()
+            }
+        } else {
+            Arc::new(banks)
+        };
+        Self {
+            banks,
+            windows: lend(prior.map(|old| &old.windows), windows),
+            hints: lend(prior.map(|old| &old.hints), hints),
+        }
+    }
+}
+
+fn lend<T: PartialEq>(prior: Option<&Arc<[T]>>, next: Vec<T>) -> Arc<[T]> {
+    match prior {
+        Some(owner) if owner.as_ref() == next => owner.clone(),
+        _ => next.into(),
+    }
+}
+
 pub(in crate::graphics::guest_shaders) struct PacketInputs<'a> {
     pub source: &'a Arc<n::Source>,
     pub artifact: &'a Arc<n::Artifact>,
@@ -8,10 +64,8 @@ pub(in crate::graphics::guest_shaders) struct PacketInputs<'a> {
     pub graphics_request: Option<[u8; 32]>,
     pub rate_selector: nvn::graphics::rate_palette::Selector,
     pub runtime_directory: bool,
-    pub banks: &'a Banks,
-    pub windows: &'a [roots::Window],
+    pub operands: &'a Operands,
     pub pointer_witness: &'a Option<Arc<crate::graphics::guest_memory::PointerWitness>>,
-    pub hint_pointers: &'a [Option<u64>],
     pub material: &'a Arc<Material>,
     pub words: stages::RootWords,
     pub driver_patch: Option<(u64, u64)>,
@@ -29,10 +83,8 @@ impl<'a> From<&'a Recipe> for PacketInputs<'a> {
             graphics_request: recipe.graphics_request,
             rate_selector: recipe.rate_selector,
             runtime_directory: recipe.runtime_directory,
-            banks: &recipe.banks,
-            windows: &recipe.windows,
+            operands: &recipe.operands,
             pointer_witness: &recipe.pointer_witness,
-            hint_pointers: &recipe.hint_pointers,
             material: &recipe.material,
             words: recipe.words,
             driver_patch: recipe.driver_patch,

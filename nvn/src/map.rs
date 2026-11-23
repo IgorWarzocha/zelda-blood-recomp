@@ -74,11 +74,17 @@ impl MapWitness {
 /// Observing a mapping generation grants no address lookup or mutation.
 /// Removed owners become dead before their new generation is published.
 #[derive(Clone, Default)]
-pub(crate) struct Epoch(Arc<AtomicU64>);
+pub(crate) struct Epoch(Arc<Revisions>);
+
+#[derive(Default)]
+struct Revisions {
+    removed: AtomicU64,
+    inserted: AtomicU64,
+}
 
 impl Epoch {
     pub fn revision(&self) -> u64 {
-        self.0.load(Ordering::Acquire)
+        self.0.removed.load(Ordering::Acquire)
     }
 }
 
@@ -118,6 +124,13 @@ impl Index {
         {
             return Err(Error::Invalid("overlapping or out-of-range pool mapping"));
         }
+        let inserted = self
+            .epoch
+            .0
+            .inserted
+            .load(Ordering::Relaxed)
+            .checked_add(1)
+            .ok_or(Error::Invalid("map insertions exhausted"))?;
         // Installing into a proven hole cannot revoke an existing mapping receipt.
         if let Some((&lo, (hi, _))) = self.holes.range(..end).next_back()
             && *hi > start
@@ -137,6 +150,7 @@ impl Index {
                 },
             }),
         );
+        self.epoch.0.inserted.store(inserted, Ordering::Release);
         Ok(())
     }
     pub fn unmap(&mut self, base: u64) -> Result<(), Error> {
@@ -158,7 +172,7 @@ impl Index {
             .unwrap()
             .live
             .store(false, Ordering::Release);
-        self.epoch.0.store(self.revision, Ordering::Release);
+        self.epoch.0.removed.store(self.revision, Ordering::Release);
         Ok(())
     }
     fn bump(&mut self) -> Result<(), Error> {

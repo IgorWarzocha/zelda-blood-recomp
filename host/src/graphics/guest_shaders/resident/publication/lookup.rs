@@ -24,16 +24,19 @@ impl Lookup {
             || self.runtime != input.runtime_directory
             || !self.mappings_current(device)
         {
-            self.uses.clear();
+            let proof = MappingProof::capture(device);
+            let mut uses = Vec::new();
             let mut checks = Vec::new();
-            self.image = input.material.lookup(
+            let image = input.material.lookup(
                 input.runtime_directory,
                 &cache.directories,
                 device,
-                &mut self.uses,
+                &mut uses,
                 &mut checks,
             )?;
-            self.proof = MappingProof::capture(device);
+            self.image = image;
+            self.uses = uses;
+            self.proof = proof;
             self.checks = checks.into();
             self.owner = Arc::downgrade(input.material);
             self.runtime = input.runtime_directory;

@@ -3,17 +3,16 @@ use super::*;
 
 /// Original artifact proof; unknown/indexed reads retain the whole bank.
 pub(super) fn read_prefixes(uses: &[n::ConstantUse]) -> [usize; n::CBUF_COUNT] {
-    std::array::from_fn(|slot| {
-        uses.iter()
-            .filter(|used| usize::from(used.bank) == slot)
-            .fold(0, |prefix, used| {
-                prefix.max(if used.indexed || used.minimum_bytes == 0 {
-                    usize::MAX
-                } else {
-                    (used.minimum_bytes as usize).next_multiple_of(4)
-                })
-            })
-    })
+    let mut prefixes = [0; n::CBUF_COUNT];
+    for used in uses {
+        let prefix = &mut prefixes[usize::from(used.bank)];
+        *prefix = (*prefix).max(if used.indexed || used.minimum_bytes == 0 {
+            usize::MAX
+        } else {
+            used.minimum_bytes as usize
+        });
+    }
+    prefixes
 }
 
 #[derive(Default)]
@@ -54,17 +53,6 @@ impl Binding {
         }
     }
 
-    pub fn mappings_current(&mut self, device: &Device) -> bool {
-        match self {
-            Self::Mapped(mapped) => {
-                mapped
-                    .proof
-                    .current(device, mapped.usage.as_slice(), &[], &mapped.holes)
-            }
-            _ => true,
-        }
-    }
-
     pub fn bind(
         &mut self,
         slot: usize,
@@ -74,7 +62,7 @@ impl Binding {
         extra_consumer: bool,
         native_prefix: usize,
     ) -> Result<Bound<'_>, BootFault> {
-        let bank = &input.banks.banks[slot];
+        let bank = &input.operands.banks.banks[slot];
         if !extra_consumer && native_prefix == 0 && matches!(bank, Bank::Bytes(_)) {
             *self = Self::Empty;
             return Ok(Bound::default());
@@ -112,7 +100,7 @@ impl Binding {
             let prefix = if extra_consumer {
                 bytes.len()
             } else {
-                native_prefix.min(bytes.len())
+                native_prefix.min(bytes.len()).next_multiple_of(4)
             };
             let ignored =
                 (slot == 0 && !extra_consumer && input.omits_first_instance()).then_some(0x644);
@@ -136,7 +124,7 @@ impl Binding {
         }
         let current = match self {
             Self::Mapped(mapped) => {
-                identity::same_bank(&mapped.input, bank)
+                mapped.input.same_owner(bank)
                     && mapped
                         .proof
                         .current(device, mapped.usage.as_slice(), &[], &mapped.holes)
@@ -145,6 +133,7 @@ impl Binding {
         };
         if !current {
             *self = Self::Empty;
+            let proof = MappingProof::capture(device);
             let mut holes = Vec::new();
             let slice = match bank {
                 Bank::Empty => None,
@@ -157,12 +146,11 @@ impl Binding {
             };
             let (constant, usage) = if let Some(slice) = slice {
                 let bytes = if matches!(bank, Bank::Guest(_)) {
-                    let bytes = constants::read_prefix(
-                        &input.artifact.interface.constants,
-                        slot,
-                        slice.size(),
-                        extra_consumer,
-                    );
+                    let bytes = if extra_consumer || native_prefix == 0 {
+                        slice.size()
+                    } else {
+                        slice.size().min(native_prefix as u64)
+                    };
                     cache.constant_reads.record(slice.size(), bytes);
                     bytes
                 } else {
@@ -182,7 +170,6 @@ impl Binding {
             } else {
                 (n::ConstantBank::default(), None)
             };
-            let proof = MappingProof::capture(device);
             *self = Self::Mapped(Mapped {
                 input: bank.clone(),
                 usage,

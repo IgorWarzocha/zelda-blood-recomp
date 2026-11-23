@@ -64,6 +64,15 @@ impl DataPublication {
         prefix: usize,
         ignored: Option<u32>,
     ) -> Result<PhysicalSlice, Error> {
+        if self.current.as_ref().is_some_and(|slot| {
+            slot.shadow
+                .bank()
+                .is_some_and(|bank| bank.is_sparse(data, prefix, ignored))
+        }) {
+            return self
+                .lend(device)?
+                .ok_or(Error::Invalid("missing bank publication"));
+        }
         let input = bank::Bank::sparse(data, prefix, ignored)?;
         self.publish_input(device, input.len(), input)
     }
@@ -77,23 +86,37 @@ impl DataPublication {
         prefix: usize,
         ignored: Option<u32>,
     ) -> Result<PhysicalSlice, Error> {
+        if self.current.as_ref().is_some_and(|slot| {
+            slot.shadow
+                .bank()
+                .is_some_and(|bank| bank.is_dense(data, prefix, ignored))
+        }) {
+            return self
+                .lend(device)?
+                .ok_or(Error::Invalid("missing bank publication"));
+        }
         let input = bank::Bank::dense(data, prefix, ignored)?;
         self.publish_input(device, input.len(), input)
     }
 
-    /// Dense records have implicit offsets and a fixed complete word count.
-    /// Borrow their original immutable representation without sparse staging.
-    pub fn publish_record<I>(
+    /// Each original typed row supplies its complete words. The width proof
+    /// comes from the type, not an extra traversal of the input.
+    pub fn publish_rows<R, const WORDS: usize>(
         &mut self,
         device: &Preparation,
-        len: usize,
-        words: I,
-    ) -> Result<PhysicalSlice, Error>
-    where
-        I: IntoIterator<Item = u32>,
-        I::IntoIter: Clone,
-    {
-        self.publish_input(device, len, words::Dense::new(len, words.into_iter())?)
+        rows: &[R],
+        words: fn(&R) -> [u32; WORDS],
+    ) -> Result<PhysicalSlice, Error> {
+        let len = rows
+            .len()
+            .checked_mul(WORDS)
+            .and_then(|n| n.checked_mul(4))
+            .ok_or(Error::Invalid("resident publication record size"))?;
+        self.publish_input(
+            device,
+            len,
+            words::Dense::new(len, rows.iter().flat_map(words))?,
+        )
     }
 
     fn publish_input(
@@ -107,7 +130,9 @@ impl DataPublication {
             if !Arc::ptr_eq(&slot.buffer.ctx, device.context()) {
                 return Err(Error::WrongDevice);
             }
-            if slot.len == len && input.same(&slot.shadow) {
+            // Exclusive storage can merge old and new words directly. Only
+            // an in-flight slot needs a no-change decision before forking.
+            if slot.len == len && Arc::strong_count(&slot.buffer) != 1 && input.same(&slot.shadow) {
                 store.lent();
                 return Ok(slot.slice());
             }

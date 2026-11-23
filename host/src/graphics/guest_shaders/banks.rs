@@ -120,6 +120,27 @@ pub(crate) struct Banks {
     pub banks: [Bank; n::CBUF_COUNT],
 }
 
+impl Bank {
+    pub(super) fn same_owner(&self, other: &Self) -> bool {
+        match (self, other) {
+            (Self::Empty, Self::Empty) => true,
+            (Self::Guest(a), Self::Guest(b)) => a == b,
+            (Self::Source { offset: a, len: x }, Self::Source { offset: b, len: y }) => {
+                a == b && x == y
+            }
+            (Self::Bytes(a), Self::Bytes(b)) => a.same_owner(b),
+            _ => false,
+        }
+    }
+
+    pub(super) fn same_value(&self, other: &Self) -> bool {
+        match (self, other) {
+            (Self::Bytes(a), Self::Bytes(b)) => a.same(b),
+            _ => self.same_owner(other),
+        }
+    }
+}
+
 pub(super) fn validate_layout(info: n::ProgramInfo) -> Result<(), BootFault> {
     let layout = info.driver;
     if layout.kind == n::DriverKind::Compute

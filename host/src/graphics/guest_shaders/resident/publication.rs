@@ -3,12 +3,29 @@
 use super::*;
 use nvn::abi as vk;
 mod banks;
-mod identity;
 mod lookup;
+mod proof;
 mod qualifier;
 mod windows;
-pub(in crate::graphics::guest_shaders) use identity::PacketBuild;
-use identity::{Identity, MappingProof};
+use proof::MappingProof;
+use std::sync::Weak;
+
+#[derive(Clone, Copy)]
+#[repr(usize)]
+pub(in crate::graphics::guest_shaders) enum PacketBuild {
+    Empty,
+    Mutable,
+    Unretained,
+    Code,
+    Layout,
+    Material,
+    Roots,
+    Driver,
+    Banks,
+    Windows,
+    Hints,
+    Mapping,
+}
 
 #[derive(Default)]
 pub(in crate::graphics::guest_shaders) struct Publication {
@@ -21,11 +38,43 @@ pub(in crate::graphics::guest_shaders) struct Publication {
     qualifier: qualifier::Qualifier,
     facts: Option<Facts>,
 }
-// These products serve only whole-packet lending. Mutable or unretained
-// invocations keep their component owners without constructing this snapshot.
+// Lend the assembled output only while its original producers still match.
+// No bank bytes, directory rows or mapping witnesses are copied into a key.
 struct RetainedPacket {
     packet: Arc<PhysicalPacket>,
-    identity: Identity,
+    operands: Operands,
+    material: Weak<Material>,
+    words: stages::RootWords,
+    runtime: bool,
+    driver_patch: Option<(u64, u64)>,
+    proof: MappingProof,
+}
+impl RetainedPacket {
+    fn changed(&self, input: &PacketInputs<'_>) -> Option<PacketBuild> {
+        use PacketBuild::*;
+        if !self.packet.layout.same_owner(input.layout) || self.runtime != input.runtime_directory {
+            return Some(Layout);
+        }
+        if self.material.as_ptr() != Arc::as_ptr(input.material) {
+            return Some(Material);
+        }
+        if self.words != input.words {
+            return Some(Roots);
+        }
+        if self.driver_patch != input.driver_patch {
+            return Some(Driver);
+        }
+        if !Arc::ptr_eq(&self.operands.banks, &input.operands.banks) {
+            return Some(Banks);
+        }
+        if !Arc::ptr_eq(&self.operands.windows, &input.operands.windows) {
+            return Some(Windows);
+        }
+        if !Arc::ptr_eq(&self.operands.hints, &input.operands.hints) {
+            return Some(Hints);
+        }
+        None
+    }
 }
 struct Facts {
     source: Arc<n::Source>,
@@ -68,32 +117,16 @@ impl Publication {
         let reason = if mutable {
             Some(PacketBuild::Mutable)
         } else if let Some(current) = &mut self.current {
-            let logical_banks = if diagnostic || current.packet.scene.is_some() {
-                u32::MAX
-            } else {
-                self.qualifier.captured_banks
-            };
             let reason = if same_code {
-                current
-                    .identity
-                    .mismatch(
-                        input,
-                        input.omits_first_instance()
-                            && !diagnostic
-                            && current.packet.scene.is_none()
-                            && !self.qualifier.first_instance_input,
-                        &self.facts.as_ref().unwrap().prefixes,
-                        logical_banks,
-                    )
-                    .or_else(|| {
-                        (!self
-                            .banks
-                            .iter_mut()
-                            .all(|bank| bank.mappings_current(device))
-                            || !self.windows.mappings_current(device)
-                            || !self.lookup.mappings_current(device))
-                        .then_some(PacketBuild::Mapping)
-                    })
+                current.changed(input).or_else(|| {
+                    (!current.proof.current(
+                        device,
+                        &current.packet.uses,
+                        &current.packet.null_checks,
+                        &current.packet.holes,
+                    ))
+                    .then_some(PacketBuild::Mapping)
+                })
             } else {
                 Some(PacketBuild::Code)
             };
@@ -114,12 +147,9 @@ impl Publication {
         // Return this optional use before publishing changed bytes. Actual
         // recorded consumers still hold their original Buffer leases.
         self.current = None;
+        let proof = MappingProof::capture(device);
         if !same_code {
             self.banks = std::array::from_fn(|_| banks::Binding::default());
-            self.windows = Default::default();
-            self.hints = Default::default();
-            self.lookup = Default::default();
-            self.qualifier = Default::default();
             let (fault_address, tagged) =
                 device.fault_lane(&input.source.identity()).map_err(fault)?;
             self.facts = Some(Facts {
@@ -162,7 +192,7 @@ impl Publication {
             if let Some(usage) = bank.usage {
                 if fade_fragment
                     && slot == 7
-                    && let Bank::Guest(range) = input.banks.banks[slot]
+                    && let Bank::Guest(range) = input.operands.banks.banks[slot]
                 {
                     fade_operand =
                         usage
@@ -179,11 +209,11 @@ impl Publication {
             holes.extend_from_slice(bank.holes);
             indirect_driver = indirect_driver.or(bank.indirect);
         }
-        let windows = self.windows.bind(input.windows, device)?;
+        let windows = self.windows.bind(&input.operands.windows, device)?;
         uses.extend_from_slice(&windows.uses);
         holes.extend_from_slice(&windows.holes);
         let (hint_address, hint_count, hint_use) =
-            self.hints.bind(&windows, input.hint_pointers, device)?;
+            self.hints.bind(&windows, &input.operands.hints, device)?;
         uses.extend(hint_use);
         let (image, lookup_uses, null_checks) = self.lookup.bind(input, cache, device)?;
         uses.extend_from_slice(lookup_uses);
@@ -198,7 +228,7 @@ impl Publication {
                 .map_err(fault)?
         } else {
             self.root
-                .publish_record(device, n::ROOT_WORDS * 4, root_words.iter().copied())
+                .publish_rows(device, std::slice::from_ref(&root_words), |words| *words)
                 .map_err(fault)?
         };
         if fade_vertex {
@@ -215,8 +245,8 @@ impl Publication {
             eprintln!(
                 "nvn.fault_packet source={} roots={:x?} requested={:x?} resident={ranges:x?}",
                 super::super::startup::hex(input.source.identity()),
-                input.hint_pointers,
-                input.windows
+                input.operands.hints,
+                input.operands.windows
             );
         }
         let indirect_first_group = input
@@ -240,7 +270,7 @@ impl Publication {
         let scene = facts.scene.map(|stage| {
             scene::Original::retain(
                 stage,
-                input.banks,
+                &input.operands.banks,
                 state,
                 windows.spans.get().unwrap().to_vec(),
             )
@@ -273,8 +303,13 @@ impl Publication {
             && self.hints.retained()
         {
             self.current = Some(RetainedPacket {
-                identity: Identity::capture(input),
                 packet: packet.clone(),
+                operands: input.operands.clone(),
+                material: Arc::downgrade(input.material),
+                words: input.words,
+                runtime: input.runtime_directory,
+                driver_patch: input.driver_patch,
+                proof,
             });
         }
         Ok((StagePacket::admitted(packet, input), reason))

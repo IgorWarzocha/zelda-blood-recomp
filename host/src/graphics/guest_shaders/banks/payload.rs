@@ -9,45 +9,18 @@ pub(in crate::graphics::guest_shaders) enum Payload {
 }
 
 impl Payload {
-    pub fn same(&self, other: &Self) -> bool {
+    pub fn same_owner(&self, other: &Self) -> bool {
         match (self, other) {
-            (Self::Dense(a), Self::Dense(b)) => Arc::ptr_eq(a, b) || a == b,
-            (Self::Sparse(a), Self::Sparse(b)) => a.same(b),
+            (Self::Dense(a), Self::Dense(b)) => Arc::ptr_eq(a, b),
+            (Self::Sparse(a), Self::Sparse(b)) => a.same_owner(b),
             _ => false,
         }
     }
 
-    /// Physical consumers retain the declared length, but an unindexed native
-    /// interface can prove a smaller read prefix. Logical captures stay whole.
-    pub fn same_prefix(&self, other: &Self, prefix: usize, ignored: Option<u32>) -> bool {
-        if self.len() != other.len() {
-            return false;
-        }
-        let prefix = prefix.min(self.len());
+    pub fn same(&self, other: &Self) -> bool {
         match (self, other) {
-            (Self::Dense(a), Self::Dense(b)) => {
-                Arc::ptr_eq(a, b)
-                    || match ignored.map(|at| at as usize) {
-                        Some(at) if at < prefix => {
-                            a[..at] == b[..at]
-                                && a[(at + 4).min(prefix)..prefix]
-                                    == b[(at + 4).min(prefix)..prefix]
-                        }
-                        _ => a[..prefix] == b[..prefix],
-                    }
-            }
-            (Self::Sparse(a), Self::Sparse(b)) => {
-                a.same_owner(b)
-                    || a.words()
-                        .iter()
-                        .take_while(|(at, _)| usize::from(*at) < prefix)
-                        .filter(|(at, _)| Some(u32::from(*at)) != ignored)
-                        .eq(b
-                            .words()
-                            .iter()
-                            .take_while(|(at, _)| usize::from(*at) < prefix)
-                            .filter(|(at, _)| Some(u32::from(*at)) != ignored))
-            }
+            (Self::Dense(a), Self::Dense(b)) => Arc::ptr_eq(a, b) || a == b,
+            (Self::Sparse(a), Self::Sparse(b)) => a.same(b),
             _ => false,
         }
     }

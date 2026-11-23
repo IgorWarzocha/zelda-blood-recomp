@@ -10,7 +10,7 @@ pub(super) fn vertex(
 ) -> Option<FadeOperand> {
     // The exact overlay VS reads color basis vectors at C0[0x170]+0x30..0x70,
     // with two weights at +0x70..0x78. C0[0x178] is SSBO 6's declared bound.
-    let Bank::Bytes(driver) = &recipe.banks.banks[0] else {
+    let Bank::Bytes(driver) = &recipe.operands.banks.banks[0] else {
         return None;
     };
     let base = u64::from(driver.word(0x170)?) | u64::from(driver.word(0x174)?) << 32;

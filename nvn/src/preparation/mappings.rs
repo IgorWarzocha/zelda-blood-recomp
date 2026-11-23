@@ -6,6 +6,13 @@ use crate::{Error, MapVacancy, PhysicalSlice, allocation::Span, map::Owners};
 use std::collections::BTreeMap;
 
 impl Preparation {
+    /// Removal and insertion revisions of the original admitted row cut.
+    /// A new insertion does not revoke older positive mapping witnesses,
+    /// but a later result must not supply rows absent from an earlier cut.
+    pub fn mapping_cut(&self) -> (u64, u64) {
+        self.1.cut()
+    }
+
     pub fn binding_tail(&self, guest: u64) -> Result<PhysicalSlice, Error> {
         let (row, span, revision) = self.1.tail(guest)?;
         Ok(PhysicalSlice::bound(

@@ -16,6 +16,7 @@ pub(crate) struct Maps {
 struct Admitted {
     rows: Arc<Rows>,
     revision: u64,
+    inserted: u64,
 }
 
 impl Default for Maps {
@@ -40,6 +41,11 @@ impl Maps {
             admitted: Some(Arc::new(Admitted {
                 rows: index.rows.clone(),
                 revision: index.revision,
+                inserted: self
+                    .epoch
+                    .0
+                    .inserted
+                    .load(std::sync::atomic::Ordering::Relaxed),
             })),
         })
     }
@@ -91,6 +97,21 @@ impl Maps {
 
     pub fn revision(&self) -> u64 {
         self.epoch.revision()
+    }
+
+    pub fn cut(&self) -> (u64, u64) {
+        self.admitted.as_ref().map_or_else(
+            || {
+                (
+                    self.revision(),
+                    self.epoch
+                        .0
+                        .inserted
+                        .load(std::sync::atomic::Ordering::Acquire),
+                )
+            },
+            |admitted| (admitted.revision, admitted.inserted),
+        )
     }
 
     pub fn current(&self, receipt: &Arc<Mapping>) -> bool {

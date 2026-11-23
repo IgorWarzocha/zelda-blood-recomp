@@ -227,7 +227,7 @@ fn admit_range(
 }
 
 /// Coalesce logical declarations before acquiring physical owners. Interior
-/// READ/WRITE boundaries and holes survive; resident_uses proves each backing.
+/// READ/WRITE boundaries and holes survive; publication proves each backing.
 fn coalesce(windows: Vec<Window>) -> Vec<Window> {
     // Keep invalid declarations for the normal mapping fault path.
     if windows

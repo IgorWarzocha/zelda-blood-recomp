@@ -15,7 +15,7 @@ use nvn::{
 use std::collections::VecDeque;
 mod constants;
 mod inputs;
-pub(super) use inputs::PacketInputs;
+pub(super) use inputs::{Operands, PacketInputs};
 mod fade;
 mod mappings;
 mod material;
@@ -23,7 +23,6 @@ mod qualification;
 pub(super) use qualification::Program as QualificationProgram;
 mod publication;
 mod root_data;
-use mappings::resident_uses;
 pub(super) use material::Material;
 pub(super) use publication::{PacketBuild, Publication};
 

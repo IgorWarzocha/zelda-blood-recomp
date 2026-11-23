@@ -158,13 +158,6 @@ struct BoundSelector {
 }
 
 impl Selector {
-    pub(super) fn first_instance_input(&self) -> bool {
-        self.plan
-            .dependencies
-            .iter()
-            .any(|&(bank, byte)| bank == 0 && byte < 0x648 && byte.saturating_add(4) > 0x644)
-    }
-
     pub(super) fn bank_mask(&self) -> u32 {
         self.plan
             .dependencies
@@ -184,13 +177,14 @@ impl Selector {
             if !byte.is_multiple_of(4) {
                 return None;
             }
-            let input = if let Some(word) =
-                recipe
-                    .banks
-                    .immutable_word(&recipe.source, recipe.driver_patch, bank, byte)
-            {
+            let input = if let Some(word) = recipe.operands.banks.immutable_word(
+                &recipe.source,
+                recipe.driver_patch,
+                bank,
+                byte,
+            ) {
                 Input::Constant(word)
-            } else if let Bank::Guest(range) = &recipe.banks.banks[slot] {
+            } else if let Bank::Guest(range) = &recipe.operands.banks.banks[slot] {
                 let mapped = constants.get(slot)?;
                 if mapped.address == 0
                     || mapped.flags & n::ACCESS_READ == 0

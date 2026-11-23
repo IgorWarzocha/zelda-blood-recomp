@@ -8,8 +8,6 @@ pub(super) struct Qualifier {
     spans: std::sync::Weak<std::sync::OnceLock<Arc<[n::MemorySpan]>>>,
     banks: Vec<(usize, Bank, [u64; 3])>,
     driver_patch: Option<(u64, u64)>,
-    pub first_instance_input: bool,
-    pub captured_banks: u32,
     bound: Arc<[Arc<dyn nvn::TextureQualifier>]>,
 }
 impl Qualifier {
@@ -37,20 +35,21 @@ impl Qualifier {
             && self.spans.as_ptr() == Arc::as_ptr(spans)
             && self.driver_patch == input.driver_patch
             && self.banks.iter().all(|(slot, bank, physical)| {
-                identity::same_bank(bank, &input.banks.banks[*slot]) && *physical == constant(*slot)
+                bank.same_owner(&input.operands.banks.banks[*slot]) && *physical == constant(*slot)
             })
         {
             return self.bound.clone();
         }
-        self.first_instance_input = selector.first_instance_input();
         let mut mask = selector.bank_mask();
-        self.captured_banks = mask;
         self.banks.clear();
         while mask != 0 {
             let slot = mask.trailing_zeros() as usize;
             mask &= mask - 1;
-            self.banks
-                .push((slot, input.banks.banks[slot].clone(), constant(slot)));
+            self.banks.push((
+                slot,
+                input.operands.banks.banks[slot].clone(),
+                constant(slot),
+            ));
         }
         self.bound = selector
             .bind(input, constants, spans.clone())

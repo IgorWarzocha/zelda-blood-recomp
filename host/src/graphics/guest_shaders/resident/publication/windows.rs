@@ -5,10 +5,15 @@ use super::*;
 pub(super) struct Windows {
     current: Option<Arc<Resolved>>,
     proof: MappingProof,
+    ranges: HashMap<Range, Admission>,
     data: nvn::DataPublication,
 }
+struct Admission {
+    proof: MappingProof,
+    mapped: mappings::WindowMapping,
+}
 pub(super) struct Resolved {
-    input: Vec<roots::Window>,
+    input: Arc<[roots::Window]>,
     pub uses: Vec<PhysicalUse>,
     pub holes: Vec<nvn::MapVacancy>,
     pub spans: root_data::Spans,
@@ -20,19 +25,13 @@ impl Windows {
             .as_ref()
             .is_some_and(|current| current.memory.1 == 0 || self.data.retained())
     }
-    pub fn mappings_current(&mut self, device: &Device) -> bool {
-        self.current.as_ref().is_some_and(|current| {
-            self.proof
-                .current(device, &current.uses, &[], &current.holes)
-        })
-    }
     pub fn bind(
         &mut self,
-        input: &[roots::Window],
+        input: &Arc<[roots::Window]>,
         device: &mut Device,
     ) -> Result<Arc<Resolved>, BootFault> {
         if let Some(current) = &self.current
-            && current.input == input
+            && Arc::ptr_eq(&current.input, input)
             && self
                 .proof
                 .current(device, &current.uses, &[], &current.holes)
@@ -40,19 +39,44 @@ impl Windows {
             return Ok(current.clone());
         }
         self.current = None;
-        let mut uses = Vec::new();
+        let proof = MappingProof::capture(device);
+        let mut prior = std::mem::take(&mut self.ranges);
+        let mut uses = Vec::<PhysicalUse>::new();
         let mut holes = Vec::new();
         let mut by_range = HashMap::new();
         let mut resolved = Vec::new();
-        for window in input {
-            for (range, index) in resident_uses(
-                device,
-                &mut by_range,
-                &mut uses,
-                window.range,
-                window.access & n::ACCESS_WRITE != 0,
-                &mut holes,
-            )? {
+        for window in input.iter() {
+            use std::collections::hash_map::Entry;
+            let mapping = match self.ranges.entry(window.range) {
+                Entry::Occupied(entry) => entry.into_mut(),
+                Entry::Vacant(entry) => {
+                    let admission = if let Some(mut old) = prior.remove(&window.range)
+                        && old
+                            .proof
+                            .current(device, &old.mapped.uses, &[], &old.mapped.holes)
+                    {
+                        old
+                    } else {
+                        Admission {
+                            proof: MappingProof::capture(device),
+                            mapped: mappings::WindowMapping::resolve(device, window.range)?,
+                        }
+                    };
+                    holes.extend_from_slice(&admission.mapped.holes);
+                    entry.insert(admission)
+                }
+            };
+            let write = window.access & n::ACCESS_WRITE != 0;
+            for (range, slice) in mapping.mapped.pieces() {
+                let index = *by_range.entry(range).or_insert_with(|| {
+                    let index = uses.len();
+                    uses.push(PhysicalUse {
+                        range: slice.clone(),
+                        write,
+                    });
+                    index
+                });
+                uses[index].write |= write;
                 resolved.push(ResolvedWindow {
                     range,
                     physical: uses[index].range.address(),
@@ -60,18 +84,30 @@ impl Windows {
                 });
             }
         }
-        let spans: Arc<[n::MemorySpan]> = roots::disjoint(&resolved).into();
+        // The source normally supplies canonical, disjoint windows. Indexed
+        // refinements can overlap; retain original ordinal tie order there.
+        let spans: Arc<[n::MemorySpan]> = if resolved.windows(2).all(|pair| {
+            let first = pair[0].range;
+            first.address + first.size <= pair[1].range.address
+        }) {
+            resolved
+                .into_iter()
+                .map(|row| n::MemorySpan {
+                    guest: row.range.address,
+                    physical: row.physical,
+                    bytes: row.range.size,
+                    access: row.access,
+                })
+                .collect()
+        } else {
+            roots::disjoint(&resolved).into()
+        };
         let memory = if spans.is_empty() {
             (0, 0)
         } else {
-            let bytes = spans.len() * n::MEMORY_SPAN_WORDS * 4;
             let slice = self
                 .data
-                .publish_record(
-                    device,
-                    bytes,
-                    spans.iter().copied().flat_map(n::MemorySpan::words),
-                )
+                .publish_rows(device, &spans, |span| span.words())
                 .map_err(fault)?;
             let memory = (slice.address(), spans.len() as u32);
             uses.push(PhysicalUse {
@@ -80,11 +116,11 @@ impl Windows {
             });
             memory
         };
-        self.proof = MappingProof::capture(device);
+        self.proof = proof;
         let published = root_data::Spans::default();
         let _ = published.set(spans);
         let current = Arc::new(Resolved {
-            input: input.to_vec(),
+            input: input.clone(),
             uses,
             holes,
             spans: published,
@@ -100,7 +136,7 @@ impl Windows {
 #[derive(Default)]
 pub(super) struct Hints {
     windows: std::sync::Weak<Resolved>,
-    input: Vec<Option<u64>>,
+    input: Option<Arc<[Option<u64>]>>,
     data: nvn::DataPublication,
     current: Option<PhysicalSlice>,
     count: u32,
@@ -112,26 +148,27 @@ impl Hints {
     pub fn bind(
         &mut self,
         windows: &Arc<Resolved>,
-        input: &[Option<u64>],
+        input: &Arc<[Option<u64>]>,
         device: &Device,
     ) -> Result<(u64, u32, Option<PhysicalUse>), BootFault> {
-        if self.windows.as_ptr() != Arc::as_ptr(windows) || self.input != input {
+        if self.windows.as_ptr() != Arc::as_ptr(windows)
+            || !self
+                .input
+                .as_ref()
+                .is_some_and(|prior| Arc::ptr_eq(prior, input))
+        {
             self.current = None;
             let spans = roots::hint_spans(input, windows.spans.get().unwrap());
             self.count = spans.len() as u32;
             if !spans.is_empty() {
                 self.current = Some(
                     self.data
-                        .publish_record(
-                            device,
-                            spans.len() * n::MEMORY_SPAN_WORDS * 4,
-                            spans.iter().copied().flat_map(n::MemorySpan::words),
-                        )
+                        .publish_rows(device, &spans, |span| span.words())
                         .map_err(fault)?,
                 );
             }
             self.windows = Arc::downgrade(windows);
-            self.input = input.to_vec();
+            self.input = Some(input.clone());
         }
         let result = self.current.as_ref().map_or((0, 0, None), |slice| {
             (

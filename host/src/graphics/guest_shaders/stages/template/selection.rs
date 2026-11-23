@@ -1,7 +1,6 @@
 //! One original recorder stage owns scalar inputs and physical publications.
 //! Its material nomination remains weak and grants no descriptor authority.
 use super::*;
-use crate::graphics::guest_shaders::banks::Bank;
 use std::sync::atomic::{
     AtomicBool,
     Ordering::{Acquire, Release},
@@ -16,7 +15,7 @@ struct Site {
     publication: Mutex<resident::Publication>,
     retirement: Mutex<Retirement>,
     nominated: AtomicBool,
-    payloads: Mutex<[Option<crate::graphics::guest_shaders::banks::Payload>; n::CBUF_COUNT]>,
+    operands: Mutex<Option<resident::Operands>>,
 }
 
 #[derive(Default)]
@@ -85,19 +84,17 @@ impl StageSite {
 
     /// Input equality is established once at ordered capture. The original
     /// immutable payload owner then reaches every physical consumer directly.
-    pub(super) fn canonicalize(&self, banks: &mut Banks) {
-        let mut payloads = self.0.payloads.lock().unwrap();
-        for (bank, prior) in banks.banks.iter_mut().zip(payloads.iter_mut()) {
-            if let Bank::Bytes(bytes) = bank {
-                if let Some(old) = prior.as_ref().filter(|old| old.same(bytes)) {
-                    *bytes = old.clone();
-                } else {
-                    *prior = Some(bytes.clone());
-                }
-            } else {
-                *prior = None;
-            }
-        }
+    pub(super) fn operands(
+        &self,
+        banks: Banks,
+        windows: Vec<Window>,
+        hints: Vec<Option<u64>>,
+        slots: u32,
+    ) -> resident::Operands {
+        let mut prior = self.0.operands.lock().unwrap();
+        let current = resident::Operands::capture(prior.as_ref(), banks, windows, hints, slots);
+        *prior = Some(current.clone());
+        current
     }
 
     pub(super) fn lend(
@@ -144,7 +141,7 @@ impl nvn::DormantInputs for Site {
             return Some(false);
         }
         let mut publication = self.publication.try_lock().ok()?;
-        let mut payloads = self.payloads.try_lock().ok()?;
+        let mut operands = self.operands.try_lock().ok()?;
         let mut material = self.material.try_lock().ok()?;
         if !owner.unwrap().load(Acquire) {
             retirement.queued = false;
@@ -153,12 +150,12 @@ impl nvn::DormantInputs for Site {
         }
         let old = (
             std::mem::take(&mut *publication),
-            std::mem::take(&mut *payloads),
+            operands.take(),
             material.take(),
         );
         retirement.queued = false;
         drop(material);
-        drop(payloads);
+        drop(operands);
         drop(publication);
         drop(retirement);
         // Immutable source/IO procedures remain installed. Current packets own

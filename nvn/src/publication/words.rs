@@ -13,6 +13,13 @@ pub(super) enum Shadow {
     Dense(Box<[u32]>),
 }
 impl Shadow {
+    pub fn bank(&self) -> Option<&Bank> {
+        match self {
+            Self::Bank(bank) => bank.as_ref(),
+            _ => None,
+        }
+    }
+
     pub fn new(form: Form, bytes: usize) -> Self {
         match form {
             Form::Bank => Self::Bank(None),
@@ -52,9 +59,6 @@ pub(super) struct Dense<I> {
 impl<I: Iterator<Item = u32> + Clone> Dense<I> {
     pub fn new(len: usize, words: I) -> Result<Self, Error> {
         bounds(len)?;
-        if words.clone().count() != len / 4 {
-            return Err(Error::Invalid("resident publication record size"));
-        }
         Ok(Self { words, len })
     }
 }
