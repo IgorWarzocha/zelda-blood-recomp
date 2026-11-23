@@ -360,7 +360,6 @@ impl SceneGpu {
             &MotionCamera {
                 buffer,
                 offset: self.camera.constants,
-                stride: self.camera.stride,
             },
             reset,
         )?;

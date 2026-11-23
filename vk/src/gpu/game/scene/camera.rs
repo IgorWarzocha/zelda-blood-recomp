@@ -9,7 +9,6 @@ pub(super) struct Camera {
     layout: vk::PipelineLayout,
     pipeline: vk::Pipeline,
     pub constants: u64,
-    pub stride: u64,
     pub temporal: u64,
     pub status: u64,
 }
@@ -21,9 +20,8 @@ impl Camera {
         alignment: u64,
         capture: Option<super::super::graphics::DeviceComputeCapture<'_>>,
     ) -> Result<Self, Error> {
-        let stride = 176u64.div_ceil(alignment) * alignment;
         let constants = 336u64.div_ceil(alignment) * alignment;
-        let temporal = constants + 5 * stride;
+        let temporal = constants + 176u64.div_ceil(alignment) * alignment;
         let mut result = Self {
             device,
             buffers: Vec::new(),
@@ -31,7 +29,6 @@ impl Camera {
             layout: vk::PipelineLayout::null(),
             pipeline: vk::Pipeline::null(),
             constants,
-            stride,
             temporal,
             status: temporal + 16,
         };
@@ -66,7 +63,7 @@ impl Camera {
         .map_err(|_| Error::Pipeline)?;
         let ranges = [vk::PushConstantRange::default()
             .stage_flags(vk::ShaderStageFlags::COMPUTE)
-            .size(36)];
+            .size(32)];
         result.layout = unsafe {
             result.device.create_pipeline_layout(
                 &vk::PipelineLayoutCreateInfo::default()
@@ -185,7 +182,6 @@ impl Camera {
         let constants = [
             width,
             height,
-            (self.stride / 4) as u32,
             (self.constants / 4) as u32,
             (self.temporal / 4) as u32,
             (self.status / 4) as u32,

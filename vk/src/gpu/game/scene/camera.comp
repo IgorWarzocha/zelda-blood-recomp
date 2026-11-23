@@ -7,7 +7,7 @@ layout(std430,set=0,binding=1) readonly buffer Previous { vec4 previous[21]; };
 layout(std430,set=0,binding=2) buffer Derived { uint words[]; };
 layout(std430,set=0,binding=3) buffer Fault { uint fault_words[]; };
 layout(push_constant) uniform Params {
-    uint width, height, stride, constants;
+    uint width, height, constants;
     uint temporal, status, reset, has_previous, report_fault;
 } p;
 
@@ -42,17 +42,15 @@ void main() {
     vec2 jitter=vec2(-current[7].z,current[8].z)*size*0.5;
     vec2 old_jitter=reset ? jitter : vec2(-previous[7].z,previous[8].z)*size*0.5;
     mat4 old_clip=reset ? now : clip(true);
-    for (uint level=0;level<5;level++) {
-        uint base=p.constants+level*p.stride;
-        for (uint c=0;c<4;c++) for (uint r=0;r<4;r++) {
-            put(base+c*4+r,inverse_now[c][r]);
-            put(base+16+c*4+r,old_clip[c][r]);
-        }
-        put(base+32,size.x); put(base+33,size.y); put(base+34,float(level)); put(base+35,4);
-        put(base+36,old_jitter.x-jitter.x); put(base+37,old_jitter.y-jitter.y);
-        put(base+38,0); put(base+39,0);
-        put(base+40,near_plane); put(base+41,far_plane); put(base+42,reset ? 0 : 1); put(base+43,0);
+    uint base=p.constants;
+    for (uint c=0;c<4;c++) for (uint r=0;r<4;r++) {
+        put(base+c*4+r,inverse_now[c][r]);
+        put(base+16+c*4+r,old_clip[c][r]);
     }
+    put(base+32,size.x); put(base+33,size.y); put(base+34,0); put(base+35,0);
+    put(base+36,old_jitter.x-jitter.x); put(base+37,old_jitter.y-jitter.y);
+    put(base+38,0); put(base+39,0);
+    put(base+40,near_plane); put(base+41,far_plane); put(base+42,reset ? 0 : 1); put(base+43,0);
     // Invalid camera data is rejected by the normal immutable fault verdict
     // before canonical bytes, guest events or presentation can be published.
     put(p.temporal,jitter.x); put(p.temporal+1,jitter.y);

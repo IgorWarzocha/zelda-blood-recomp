@@ -293,7 +293,7 @@ fn dump_motion(dir: &Path, capture: &CapturedFsr, receipt: &mut String) -> io::R
     .unwrap();
     writeln!(
         receipt,
-        "motion-flow.raw: RGBA16F xy=raw_jittered_motion z=confidence w=reject_mask_or_camera_fallback; counts [patch_cost, low_texture, ambiguous, depth_mismatch, reset, invalid_geometry, accepted_camera_fallback, invalid_mask]={reasons:?}",
+        "motion-flow.raw: RGBA16F xy=raw_jittered_camera_displacement z=qualified w=reject_mask_or_camera; counts [radiance_mismatch, unused, unused, depth_mismatch, reset, invalid_geometry, accepted_camera, invalid_mask]={reasons:?}",
     ).unwrap();
     writeln!(receipt, "captured-depth.raw: format=D32_SFLOAT xywh=[0, 0, 1280, 720] tightly_packed; exact FSR slot").unwrap();
     Ok(())

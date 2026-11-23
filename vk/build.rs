@@ -51,7 +51,7 @@ fn main() {
         String::from_utf8_lossy(&result.stdout),
         String::from_utf8_lossy(&result.stderr)
     );
-    for name in ["prepare", "pyramid", "motion", "camera"] {
+    for name in ["prepare", "motion", "camera"] {
         let input = if name == "camera" {
             PathBuf::from("src/gpu/game/scene/camera.comp")
         } else {
