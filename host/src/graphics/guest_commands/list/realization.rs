@@ -11,6 +11,7 @@ pub(in crate::graphics) struct Caches {
 
 pub(in crate::graphics::guest_commands) struct Realization<'a> {
     pub queue: u32,
+    pub reservation: usize,
     pub samples: Option<&'a nvn::Samples>,
     pub values: &'a BTreeMap<u64, u64>,
     pub device: &'a mut Preparation,

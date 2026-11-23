@@ -209,8 +209,9 @@ impl Window {
                 let _wait = platform::frame_trace::Span::begin(
                     "nvn_realization_wait",
                     format_args!(
-                        "queue_identity={} reason={kind} cut={drain} prefix_ops={prefix_ops} pending_entries={}",
+                        "queue_identity={} reservation={} reason={kind} cut={drain} prefix_ops={prefix_ops} pending_entries={}",
                         runtime.queue,
+                        runtime.reservation,
                         self.entries.len()
                     ),
                 );

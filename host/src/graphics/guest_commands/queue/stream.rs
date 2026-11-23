@@ -217,6 +217,7 @@ async fn submit(
         );
         let mut runtime = Realization {
             queue: identity,
+            reservation: output.reservation.end.trace_key(),
             samples: samples.as_ref(),
             values: &prepared.values,
             device: &mut device,

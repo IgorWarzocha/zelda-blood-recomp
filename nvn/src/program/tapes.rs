@@ -26,7 +26,7 @@ use std::{
 };
 
 const IDLE_BYTES: u64 = 256 * 1024 * 1024;
-pub(super) const WORK: usize = 44;
+pub(super) const WORK: usize = 45;
 
 struct Template {
     // Both primaries die before any resource whose physical address they embed.
@@ -264,6 +264,7 @@ impl Cache {
         work[usize::from(reused)] = 1;
         work[2] = counts.draws;
         work[3] = counts.entries;
+        work[44] = counts.dispatches;
         let preprocess = template
             .command
             .preprocess

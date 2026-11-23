@@ -18,6 +18,7 @@ pub(super) fn key<'a>(streams: impl Iterator<Item = Stream<'a>>) -> Option<Vec<u
 pub(super) struct Counts {
     pub draws: u64,
     pub entries: u64,
+    pub dispatches: u64,
     pub record_bytes: u64,
     pub published_reads: u64,
 }
@@ -27,6 +28,7 @@ impl From<&Input<'_>> for Counts {
         Self {
             draws: input.draws.len() as u64,
             entries: input.entries.len() as u64,
+            dispatches: input.dispatches,
             record_bytes: input.record_bytes,
             published_reads: input.published_reads,
         }

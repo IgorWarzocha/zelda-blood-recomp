@@ -77,6 +77,7 @@ pub(super) struct Input<'a> {
     pub kinds: Vec<Kind>,
     pub draws: Vec<Draw>,
     pub record_bytes: u64,
+    pub dispatches: u64,
     pub sources: Vec<u32>,
     pub predicates: u32,
     pub entry: [u64; 4],
@@ -145,6 +146,7 @@ impl<'a> Input<'a> {
             kinds: Vec::new(),
             draws: Vec::new(),
             record_bytes: 0,
+            dispatches: 0,
             sources,
             predicates: 0,
             entry: [0; 4],
@@ -211,6 +213,7 @@ impl<'a> Input<'a> {
                         out.seed_images.add(&use_.surface);
                         out.published_reads += u64::from(use_.shader_read);
                     }
+                    out.dispatches += 1;
                     Kind::Dispatch {
                         scope,
                         writes,
