@@ -6,7 +6,7 @@ pub(crate) mod float;
 mod fp_value;
 pub(crate) mod vector_copy;
 pub(crate) mod vector_fp;
-mod vector_fp_misc;
+pub(crate) mod vector_fp_misc;
 pub(crate) mod vector_int;
 pub(crate) mod vector_int_misc;
 mod vector_memory;

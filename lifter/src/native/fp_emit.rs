@@ -220,6 +220,64 @@ impl Emitter<'_, '_> {
         result
     }
 
+    pub(super) fn fp_ordered_mask(
+        &mut self,
+        ty: Type,
+        a: Value,
+        b: Value,
+        relation: FloatCC,
+        absolute: bool,
+    ) -> Value {
+        // Comparisons never round. The bridge's DAZ setting implements
+        // FZ signed zero before either scalar or AVX packed comparison.
+        let floats = match ty {
+            I32 => F32,
+            I64 => F64,
+            I32X4 => F32X4,
+            I64X2 => F64X2,
+            _ => unreachable!("admitted floating compare lanes"),
+        };
+        let to_float = |e: &mut Self, bits| e.little_bitcast(floats, bits);
+        let (a, b) = if absolute {
+            let keep = self.fp_mask(ty, !(1i64 << (ty.lane_bits() - 1)));
+            (self.b.ins().band(a, keep), self.b.ins().band(b, keep))
+        } else {
+            (a, b)
+        };
+        if ty == I32 {
+            // The exact f32 helper uses packed EQ/LT/LE predicates even
+            // for a scalar lane. Preserve their signaling behaviour with
+            // +0 in the unused lanes.
+            let x = self.b.ins().scalar_to_vector(I32X4, a);
+            let y = self.b.ins().scalar_to_vector(I32X4, b);
+            let x = self.little_bitcast(F32X4, x);
+            let y = self.little_bitcast(F32X4, y);
+            let mask = self.b.ins().fcmp(relation, x, y);
+            return self.b.ins().extractlane(mask, 0);
+        }
+        let x = to_float(self, a);
+        let y = to_float(self, b);
+        if !ty.is_vector() {
+            let predicate = self.b.ins().fcmp(relation, x, y);
+            let ones = self.fp_mask(ty, -1);
+            let zero = self.fp_mask(ty, 0);
+            return self.b.ins().select(predicate, ones, zero);
+        }
+        if ty == I32X4 || relation == FloatCC::Equal {
+            return self.b.ins().fcmp(relation, x, y);
+        }
+        // The v3 backend uses signaling LT/LE predicates. The original
+        // f64 lane comparison used quiet UCOMISD: classify with a quiet
+        // unordered compare (including sNaN status), then mask out NaNs.
+        let unordered = self.b.ins().fcmp(FloatCC::Unordered, x, y);
+        let a = self.b.ins().band_not(a, unordered);
+        let b = self.b.ins().band_not(b, unordered);
+        let x = to_float(self, a);
+        let y = to_float(self, b);
+        let ordered = self.b.ins().fcmp(relation, x, y);
+        self.b.ins().band_not(ordered, unordered)
+    }
+
     fn fp_product_boundary(&mut self, a: Value, b: Value, fpcr: Value, ty: Type) -> Value {
         // The sum of the unbiased exponents bounds the exact product
         // below: mantissas of normal inputs are >= 1. Exponent zero is

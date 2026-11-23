@@ -4,7 +4,7 @@ use crate::bits::bits;
 use cpu::{Cpu, Fop, Lop, lane_get, lane_set, lop};
 
 #[derive(Clone, Copy)]
-pub(super) enum Kind {
+pub(crate) enum Kind {
     Narrow { odd: bool },
     Widen,
     Round(i32),
@@ -25,15 +25,15 @@ pub(super) enum Kind {
 }
 
 #[derive(Clone, Copy)]
-pub(super) struct Plan {
-    kind: Kind,
-    q: bool,
-    scalar: bool,
-    size: u32,
+pub(crate) struct Plan {
+    pub kind: Kind,
+    pub q: bool,
+    pub scalar: bool,
+    pub size: u32,
     unsigned: bool,
 }
 
-pub(super) fn decode(w: u32) -> Option<Plan> {
+pub(crate) fn decode(w: u32) -> Option<Plan> {
     use Kind::*;
     let scalar = super::simd_scalar(w)?;
     let q = bits(w, 30, 1) != 0;

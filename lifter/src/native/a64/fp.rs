@@ -1,7 +1,7 @@
 //! Resolve the arithmetic shape, register lanes, and signs at AOT admission.
 use super::ir::{Insn, Stmt};
 use crate::bits::bits;
-use crate::runtime::{float, vector_fp};
+use crate::runtime::{float, vector_fp, vector_fp_misc};
 use cpu::Fop;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -105,20 +105,75 @@ pub(in crate::native) fn lift(pc: u64, word: u32) -> Option<Insn> {
     if matches!(op, Fop::Recps | Fop::Rsqrts) {
         return None;
     }
-    Some(Insn {
+    Some(packed(
+        pc,
+        word,
+        d,
+        Arithmetic {
+            op,
+            wide,
+            lanes,
+            operands,
+        },
+    ))
+}
+
+pub(in crate::native) fn lift_misc(pc: u64, word: u32) -> Option<Insn> {
+    let p = vector_fp_misc::decode(word)?;
+    let reg = bits(word, 5, 5) as u8;
+    let d = bits(word, 0, 5) as u8;
+    let wide = p.size == 3;
+    let mut operands = [[None; 4]; 3];
+    let (op, lanes) = match p.kind {
+        vector_fp_misc::Kind::Sqrt => {
+            let lanes = ((8 << u32::from(p.q)) >> p.size) as u8;
+            for i in 0..lanes {
+                operands[0][i as usize] = Some(Lane {
+                    reg,
+                    index: i,
+                    negate: false,
+                });
+            }
+            (Fop::Sqrt, lanes)
+        }
+        vector_fp_misc::Kind::Pair(op) => {
+            operands[0][0] = Some(Lane {
+                reg,
+                index: 0,
+                negate: false,
+            });
+            operands[1][0] = Some(Lane {
+                reg,
+                index: 1,
+                negate: false,
+            });
+            (op, 1)
+        }
+        _ => return None,
+    };
+    Some(packed(
+        pc,
+        word,
+        d,
+        Arithmetic {
+            op,
+            wide,
+            lanes,
+            operands,
+        },
+    ))
+}
+
+fn packed(pc: u64, word: u32, d: u8, plan: Arithmetic) -> Insn {
+    Insn {
         addr: pc,
         word,
         stmts: vec![
-            Stmt::Fp(Box::new(Arithmetic {
-                op,
-                wide,
-                lanes,
-                operands,
-            })),
+            Stmt::Fp(Box::new(plan)),
             Stmt::SetPackedV {
                 reg: d,
                 upper: false,
             },
         ],
-    })
+    }
 }

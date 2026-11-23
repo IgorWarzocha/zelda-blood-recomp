@@ -2,10 +2,11 @@
 //! fallback. Register identities and lane geometry are compile-time facts.
 use super::{common::*, ir::*};
 use crate::runtime::{
-    Operation, vector_int as three, vector_int_misc as two, vector_shift as shifts,
+    Operation, vector_fp, vector_fp_misc as fp_misc, vector_int as three, vector_int_misc as two,
+    vector_shift as shifts,
 };
 use cpu::Lop;
-use cranelift_codegen::ir::condcodes::IntCC;
+use cranelift_codegen::ir::condcodes::{FloatCC, IntCC};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(in crate::native) struct Input {
@@ -45,6 +46,14 @@ pub(in crate::native) enum Op {
     Abs,
     Neg,
     Not,
+    FpSign {
+        negate: bool,
+    },
+    FpMask {
+        relation: FloatCC,
+        absolute: bool,
+        swap: bool,
+    },
     Left(u8),
     Right {
         amount: u8,
@@ -119,8 +128,51 @@ pub(in crate::native) fn lift(pc: u64, word: u32, operation: Operation) -> Optio
         size: size as u8,
         count: count as u8,
     };
+    let compare = |condition, swap| Op::FpMask {
+        relation: match condition {
+            0 => FloatCC::Equal,
+            1 | 3 => FloatCC::GreaterThanOrEqual,
+            _ => FloatCC::GreaterThan,
+        },
+        absolute: condition >= 3,
+        swap,
+    };
     let mut upper = false;
     let plan = match operation {
+        Operation::VectorFp => {
+            let p = vector_fp::decode(word)?;
+            let vector_fp::Shape::Compare(condition) = p.shape else {
+                return None;
+            };
+            simple(
+                p.size,
+                p.lanes,
+                compare(condition, false),
+                Some(input(field(word, 16, 5) as u8, p.size)),
+                false,
+            )
+        }
+        Operation::VectorFpMisc => {
+            use fp_misc::Kind::*;
+            let p = fp_misc::decode(word)?;
+            let size = if matches!(p.kind, HalfAbs | HalfNeg) {
+                1
+            } else {
+                p.size
+            };
+            let count = if p.scalar {
+                1
+            } else {
+                (8 << u32::from(p.q)) >> size
+            };
+            let op = match p.kind {
+                Abs | HalfAbs => Op::FpSign { negate: false },
+                Neg | HalfNeg => Op::FpSign { negate: true },
+                CompareZero(condition, swap) => compare(condition, swap),
+                _ => return None,
+            };
+            simple(size, count, op, None, false)
+        }
         Operation::VectorInt => match three::decode(word)? {
             three::Kind::Lanes(lanes) => {
                 upper = lanes.keep;

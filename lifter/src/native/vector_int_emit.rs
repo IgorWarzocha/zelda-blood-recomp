@@ -85,6 +85,23 @@ impl Emitter<'_, '_> {
             }
             Op::Neg => self.b.ins().ineg(a),
             Op::Not => self.b.ins().bnot(a),
+            Op::FpSign { negate } => {
+                let sign = self.integer_constant(ty, 1i64 << (ty.lane_bits() - 1));
+                if negate {
+                    self.b.ins().bxor(a, sign)
+                } else {
+                    self.b.ins().band_not(a, sign)
+                }
+            }
+            Op::FpMask {
+                relation,
+                absolute,
+                swap,
+            } => {
+                let b = b.unwrap_or_else(|| self.integer_constant(ty, 0));
+                let (a, b) = if swap { (b, a) } else { (a, b) };
+                self.fp_ordered_mask(ty, a, b, relation, absolute)
+            }
             Op::Left(amount) => self.b.ins().ishl_imm_u(a, i64::from(amount)),
             Op::Right {
                 amount,
