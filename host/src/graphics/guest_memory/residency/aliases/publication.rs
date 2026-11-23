@@ -27,14 +27,7 @@ impl Resources {
             }
             Ok((receipt, lent))
         })?;
-        let mut ranges = spans
-            .iter()
-            .map(|span| span.address()..span.address() + span.size())
-            .collect();
-        writes::coalesce(&mut ranges);
-        self.aliases
-            .host_visible
-            .set_disjoint(&ranges, HostVisible::new(receipt.clone()));
+        self.aliases.record_observed_host_raw(spans, &receipt);
         let event = if lent {
             "nvn_cpu_host_release_lent"
         } else {
@@ -141,6 +134,37 @@ impl Resources {
         let pending = cut.finish();
         self.aliases.accept(pending, None);
         Ok(accepted)
+    }
+}
+
+impl Aliases {
+    /// No bridge or CPU seed may have changed any of these exact raw fragments.
+    /// The caller still needs current guarded writer receipts for their bytes.
+    pub(in crate::graphics::guest_memory) fn observes_only_raw(
+        &self,
+        spans: &[nvn::PhysicalSlice],
+    ) -> bool {
+        spans.iter().all(|span| {
+            let range = span.address()..span.address() + span.size();
+            self.current
+                .overlaps(range.clone())
+                .next()
+                .is_some_and(|(part, owner)| part == range && matches!(owner, OwnerPlane::Raw))
+        })
+    }
+
+    pub(in crate::graphics::guest_memory) fn record_observed_host_raw(
+        &mut self,
+        spans: &[nvn::PhysicalSlice],
+        receipt: &nvn::Submission,
+    ) {
+        let mut ranges = spans
+            .iter()
+            .map(|span| span.address()..span.address() + span.size())
+            .collect();
+        writes::coalesce(&mut ranges);
+        self.host_visible
+            .set_disjoint(&ranges, HostVisible::new(receipt.clone()));
     }
 }
 

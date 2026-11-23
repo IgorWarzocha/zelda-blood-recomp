@@ -24,11 +24,8 @@ impl Device {
         // the requesting observer's spans. Lend it only at the same accepted
         // tail, without overtaking queued uploads, waits or an alias bridge.
         if prefix.is_empty()
-            && self.mapped_uploads.is_empty()
-            && self.new_images.is_empty()
-            && self.deferred_graphics_wait.is_none()
-            && self.postprocess_lineage.is_none()
-            && let Some(cut) = &self.host_raw_cut
+            && let Some(cut) = self.raw_host_coverage()
+            && cut.value() == self.submitted
         {
             self.timeline.check_alive()?;
             self.faults.status()?;
@@ -42,6 +39,36 @@ impl Device {
         self.host_raw_cut = Some(receipt.clone());
         trace(receipt.value(), sources.len(), recorded);
         Ok((receipt, false))
+    }
+
+    /// A previously accepted broad barrier can cover an older original writer
+    /// even after unrelated submits. The caller must qualify the exact still-Raw
+    /// fragments and their latest guarded writers; this grants no byte authority.
+    pub fn lend_observed_host_raw(
+        &self,
+        newest: &Submission,
+        sources: &[PhysicalSlice],
+    ) -> Option<Submission> {
+        let cut = self.raw_host_coverage()?;
+        if !cut.same_timeline(newest)
+            || cut.value() < newest.value()
+            || sources.is_empty()
+            || sources.iter().any(|s| {
+                !s.has_raw_host_mapping() || !Arc::ptr_eq(&s.span.buffer.ctx, self.context())
+            })
+        {
+            return None;
+        }
+        Some(cut.clone())
+    }
+
+    fn raw_host_coverage(&self) -> Option<&Submission> {
+        self.host_raw_cut.as_ref().filter(|_| {
+            self.mapped_uploads.is_empty()
+                && self.new_images.is_empty()
+                && self.deferred_graphics_wait.is_none()
+                && self.postprocess_lineage.is_none()
+        })
     }
 
     pub(crate) fn raw_host_release<'a>(

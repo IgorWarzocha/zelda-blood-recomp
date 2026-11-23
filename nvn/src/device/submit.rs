@@ -441,7 +441,6 @@ impl Device {
             );
         }
         self.submitted = value;
-        self.host_raw_cut = None;
         self.ctx.work.submitted.store(value, Ordering::Relaxed);
         if let Some(slot) = epoch {
             self.timestamps.as_mut().unwrap().accept(value, slot);

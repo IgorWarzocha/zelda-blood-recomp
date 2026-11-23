@@ -255,6 +255,7 @@ pub(super) fn event(kind: &str) -> bool {
             | "nvn_timestamp_host_release"
             | "nvn_fault_host_release"
             | "nvn_fault_release_loan"
+            | "nvn_fault_bulk_release_loan"
             | "nvn_fault_publication"
             | "nvn_fault_release_demand"
             | "nvn_fault_release_budget"

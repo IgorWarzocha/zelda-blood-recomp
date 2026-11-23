@@ -1,5 +1,43 @@
 use super::*;
 
+// Uncached BAR reads are not a substitute for bulk DMA. Only a bounded
+// native fault with an existing broad release can bypass its queue trip.
+pub(super) const FAULT_LOAN_BYTES: usize = 32 * 1024;
+pub(super) const FAULT_LOAN_SPANS: usize = 64;
+
+pub(super) fn lend_packed_raw(
+    pages: &mut [PendingPage],
+    spans: &[nvn::PhysicalSlice],
+    release: &nvn::Submission,
+) -> Result<(), BootFault> {
+    let mut spans = spans.iter().peekable();
+    let mut base = 0;
+    // append_read produced the same ordered packed offsets and coalesced
+    // source spans, so each patch must be wholly inside one source.
+    for page in pages {
+        for (at, patch) in std::mem::take(&mut page.patches) {
+            while spans
+                .peek()
+                .is_some_and(|span| base + span.size() as usize <= patch.start)
+            {
+                base += spans.next().unwrap().size() as usize;
+            }
+            let span = spans
+                .peek()
+                .ok_or_else(|| fault("raw publication patch has no source span"))?;
+            let offset = patch.start - base;
+            page.direct.push(DirectPatch {
+                at,
+                span: span
+                    .slice(offset as u64, patch.len() as u64)
+                    .map_err(fault)?,
+                release: release.clone(),
+            });
+        }
+    }
+    Ok(())
+}
+
 impl residency::Aliases {
     /// Split the exact source once into already admitted releases and gaps.
     /// A disjoint writer does not revoke the rest of a raw fragment.
