@@ -19,10 +19,11 @@ impl Draw {
         }
         for (at, (binding, slice)) in self.vertices.iter().enumerate() {
             native_size(slice).ok_or("vertex_bounds")?;
-            self.vertex_input
-                .as_ref()
-                .and_then(|input| input.stride(*binding))
-                .ok_or("dynamic_stride")?;
+            let input = self.vertex_input.as_ref().ok_or("dynamic_stride")?;
+            input.stride(*binding).ok_or("dynamic_stride")?;
+            if !input.generated_binding(*binding) {
+                return Err("sparse_vertex_binding");
+            }
             if self.vertices[..at].iter().any(|(old, _)| old == binding) {
                 return Err("duplicate_binding");
             }

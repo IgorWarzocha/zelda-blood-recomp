@@ -42,7 +42,7 @@ pub(super) struct Regions<'a> {
     // Candidates, regions, draws, argument bytes, unsupported, fixed state,
     // query/predicate owner, dependency, singleton and dynamic record leases.
     pub work: [u64; 10],
-    pub refusals: [u64; 8],
+    pub refusals: [u64; 9],
 }
 
 fn same_gate(a: Option<&crate::predicate::Gate>, b: Option<&crate::predicate::Gate>) -> bool {
@@ -112,6 +112,7 @@ impl<'a> Regions<'a> {
                         "resident_heap" => 5,
                         "push_bounds" => 6,
                         "primitive_restart" => 7,
+                        "sparse_vertex_binding" => 8,
                         _ => unreachable!("generated eligibility reason"),
                     };
                     out.refusals[index] += 1;

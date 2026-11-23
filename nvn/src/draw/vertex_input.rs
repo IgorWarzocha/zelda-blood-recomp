@@ -124,6 +124,12 @@ impl VertexInput {
             .map(|row| row.stride)
     }
 
+    pub(super) fn generated_binding(&self, binding: u32) -> bool {
+        // VUID-VkIndirectCommandsVertexBufferTokenEXT-vertexBindingUnit-11134
+        // imposes a narrower domain than ordinary Vk vertex-binding labels.
+        (binding as usize) < self.bindings.len()
+    }
+
     pub(super) fn encode(&self, ctx: &Context, cmd: vk::CommandBuffer) {
         let input = ctx
             .renderer
