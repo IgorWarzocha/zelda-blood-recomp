@@ -76,24 +76,33 @@ unsafe fn host_address(pc: u64) -> bool {
     (in_host_window(pc) && pc & 15 == 0) || overridden(pc)
 }
 
-pub unsafe fn resolve(c: *mut Cpu) -> Step<Option<GuestFn>> {
-    let pc = (*c).pc;
-    if (*current()).fused && pc != RET_HOST && host_address(pc) {
-        if checkpoint::host_call(c, pc)? {
+pub unsafe fn resolve(c: *mut Cpu, bound: Option<(u64, GuestFn)>) -> Step<Option<GuestFn>> {
+    let initial = (*c).pc;
+    let preflight = (*current()).fused && initial != RET_HOST;
+    let still_native = if preflight && host_address(initial) {
+        if checkpoint::host_call(c, initial)? {
             return Ok(None);
         }
+        false
     } else {
-        checkpoint::checkpoint(c)?;
-    }
+        !checkpoint::checkpoint(c)? && preflight
+    };
     let pc = (*c).pc;
     if pc == RET_HOST {
         return Err(fault(format_args!(
             "guest jumped to return-to-host sentinel"
         )));
     }
-    if host_address(pc) {
+    // Only reuse a non-host verdict across a checkpoint that never entered
+    // the host. A callback can redirect PC or rebind the live override owner.
+    if !(still_native && pc == initial) && host_address(pc) {
         callback(c, 1, pc, 0)?;
         return Ok(None);
+    }
+    if let Some((expected, entry)) = bound
+        && pc == expected
+    {
+        return Ok(Some(entry));
     }
     cg_cached_lookup(pc).map(Some).ok_or_else(|| {
         fault(format_args!(

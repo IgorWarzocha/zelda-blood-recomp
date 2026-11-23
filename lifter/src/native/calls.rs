@@ -8,6 +8,7 @@ impl Emitter<'_, '_> {
         target: Value,
         leaf: &LeafCall,
         admit: FuncRef,
+        fallback: Option<(FuncRef, FuncRef)>,
         dispatch: FuncRef,
         dirty: &mut Dirty,
     ) {
@@ -38,7 +39,7 @@ impl Emitter<'_, '_> {
         self.b.switch_to_block(slow);
         self.publish_ancestors();
         self.registers.flush(self.b, self.cpu, dirty);
-        self.b.ins().call(dispatch, &[self.cpu]);
+        self.dispatch_call(dispatch, fallback, target);
         self.registers.reload(self.b, self.cpu);
         self.b.ins().jump(join, &[]);
 
@@ -46,5 +47,22 @@ impl Emitter<'_, '_> {
         // The fallback returned current memory for every field. The union at
         // this join conservatively retains the fast path's unpublished fields.
         dirty.retain(|off| !leaf.fields.used.contains(off));
+    }
+
+    pub(super) fn dispatch_call(
+        &mut self,
+        dispatch: FuncRef,
+        bound: Option<(FuncRef, FuncRef)>,
+        expected: Value,
+    ) {
+        if let Some((gateway, entry)) = bound {
+            let entry = self
+                .b
+                .ins()
+                .func_addr(cranelift_codegen::ir::types::I64, entry);
+            self.b.ins().call(gateway, &[self.cpu, expected, entry]);
+        } else {
+            self.b.ins().call(dispatch, &[self.cpu]);
+        }
     }
 }

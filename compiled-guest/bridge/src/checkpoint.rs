@@ -78,10 +78,11 @@ pub unsafe fn try_service(cpu: *mut Cpu, imm: u32) -> Step<bool> {
     Ok(true)
 }
 
-pub unsafe fn checkpoint(cpu: *mut Cpu) -> Step<()> {
+/// True when control entered the host and prior frame-local facts are stale.
+pub unsafe fn checkpoint(cpu: *mut Cpu) -> Step<bool> {
     let (due, start) = checkpoint_clock()?;
     if !due {
-        return Ok(());
+        return Ok(false);
     }
     let frame = current();
     (*frame).counters.actual += 1;
@@ -97,7 +98,7 @@ pub unsafe fn checkpoint(cpu: *mut Cpu) -> Step<()> {
     }
     // Anchor before the callback: scheduling/return time cannot extend a grant.
     (*frame).checkpoint_after_ns = start + remaining;
-    Ok(())
+    Ok(true)
 }
 
 // Host callback calls this between its two logical operations, before a

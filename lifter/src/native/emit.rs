@@ -7,6 +7,7 @@ use super::indirect_thunk::IndirectThunk;
 use super::leaf::LeafCall;
 use super::lower::Lowering;
 use super::registers::{Registers, tls_offset, used_by, vector_offset, written_field};
+use super::routes::BoundRoutes;
 use super::writeback::{self, Dirty};
 use cranelift_codegen::ir::{self, InstBuilder, MemFlagsData, Value, types};
 use cranelift_frontend::{FunctionBuilder, Switch};
@@ -37,6 +38,7 @@ pub(super) fn function(
     leaf_admit: ir::FuncRef,
     leaves: &BTreeMap<u64, LeafCall>,
     thunks: &BTreeMap<u64, IndirectThunk>,
+    bound: Option<&BoundRoutes>,
 ) {
     let head = b.create_block();
     b.append_block_params_for_function_params(head);
@@ -130,6 +132,7 @@ pub(super) fn function(
         leaf_admit,
         leaves,
         thunks,
+        bound,
         blocks: &blocks,
         edges: &edges,
         entire_entry,
@@ -181,11 +184,18 @@ pub(super) fn function(
         }
     }
     e.b.set_srcloc(ir::SourceLoc::default());
+    // A target can occur in both the BL map and an exit edge. Setjmp's
+    // continuation trampoline only consumes action codes, never a GuestFn.
+    let tail_bindings = bound.filter(|_| resume.is_none());
     for (target, block) in edges {
         if !blocks.contains_key(&target) {
             e.b.switch_to_block(block);
             let value = e.iconst(target);
-            e.tail_exit(value, incoming(target));
+            e.tail_exit(
+                value,
+                incoming(target),
+                tail_bindings.and_then(|r| r.entries.get(&target).copied()),
+            );
         }
     }
     if let Some((block, address)) = entire_entry {
@@ -314,15 +324,23 @@ impl Emitter<'_, '_> {
             self.store_cpu(offset_of!(cpu::Cpu, pc), target);
             self.b.ins().jump(local, &[target.into()]);
         } else {
-            self.tail_exit(target, dirty);
+            self.tail_exit(target, dirty, None);
         }
     }
 
-    pub(super) fn tail_exit(&mut self, target: Value, dirty: &Dirty) {
+    pub(super) fn tail_exit(&mut self, target: Value, dirty: &Dirty, bound: Option<ir::FuncRef>) {
         self.registers.flush(self.b, self.cpu, dirty);
         self.store_cpu(offset_of!(cpu::Cpu, pc), target);
-        let tail = self.b.ins().iconst(types::I32, 1);
+        let tail = match bound {
+            Some(entry) => self.b.ins().func_addr(types::I64, entry),
+            None => self.action(1),
+        };
         self.b.ins().return_(&[tail]);
+    }
+
+    pub(super) fn action(&mut self, code: i64) -> Value {
+        let ty = self.b.func.signature.returns[0].value_type;
+        self.b.ins().iconst(ty, code)
     }
     pub(super) fn iconst(&mut self, v: u64) -> Value {
         self.b.ins().iconst(types::I64, v as i64)

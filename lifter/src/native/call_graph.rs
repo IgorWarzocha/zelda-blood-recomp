@@ -18,6 +18,14 @@ impl CallGraph {
         );
     }
 
+    pub(super) fn insert_closed(&mut self, entry: u64, calls: BTreeSet<u64>) {
+        self.calls.insert(entry, Some(calls));
+    }
+
+    pub(super) fn targets(&self, entry: u64) -> impl Iterator<Item = u64> + '_ {
+        self.calls[&entry].iter().flatten().copied()
+    }
+
     /// Definitions precede all their summarized callers. Missing targets and
     /// call cycles never drain, so cannot acquire a transitive summary.
     pub fn closed_order(&self) -> Vec<u64> {

@@ -12,6 +12,7 @@
     .size \name, .-\name
 .endm
 op rt_dispatch, {dispatch}
+op cg_dispatch_bound, {dispatch_bound}
 op bridge_guest_returned, {returned}
 op cg_callback, {callback}
 op cg_stop_check, {stop}
@@ -167,6 +168,30 @@ cg_native_entry:
     ret
     .cfi_endproc
 .size cg_native_entry, .-cg_native_entry
+
+# Strict core result: 0 return, 1 unresolved tail, or a link-bound GuestFn.
+# Pop the completed core frame before following either kind of tail.
+.globl cg_native_route_entry
+.hidden cg_native_route_entry
+.type cg_native_route_entry,@function
+cg_native_route_entry:
+    .cfi_startproc
+    pushq %rdi
+    .cfi_def_cfa_offset 16
+    callq *%r11
+    popq %rdi
+    .cfi_def_cfa_offset 8
+    testq %rax, %rax
+    jz .Lroute_return
+    cmpq $1, %rax
+    je rt_dispatch
+    movq {cpu_pc}(%rdi), %rsi
+    movq %rax, %rdx
+    jmp cg_dispatch_bound
+.Lroute_return:
+    ret
+    .cfi_endproc
+.size cg_native_route_entry, .-cg_native_route_entry
 
 # Save SysV callee-saved registers and the FP controls on the outgoing
 # stack. The return PC belongs to the incoming stack (or its initial entry).

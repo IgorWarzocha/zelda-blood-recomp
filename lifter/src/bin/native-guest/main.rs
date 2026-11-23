@@ -52,8 +52,18 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     };
     let output = Path::new(output);
     fs::create_dir_all(output)?;
+    let partial = mode == "qualify-control";
     let mut compiler = (mode != "audit")
-        .then(|| NativeCompiler::for_game(name))
+        .then(|| {
+            NativeCompiler::for_game(
+                name,
+                input
+                    .modules
+                    .iter()
+                    .flat_map(|module| module.entries.iter().copied())
+                    .collect(),
+            )
+        })
         .transpose()?;
     let default = Continuations::default();
     let mut admitted = Vec::new();
@@ -77,6 +87,9 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                     && !controls.contains_key(&entry)
                 {
                     compiler.consider_indirect_thunk(entry, &insns);
+                    if !partial {
+                        compiler.consider_game_summary(entry, &insns);
+                    }
                 }
             }
             Err(err) => {
@@ -98,7 +111,6 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     if mode == "audit" {
         return Ok(());
     }
-    let partial = mode == "qualify-control";
     if !partial && admitted.len() != module.entries.len() {
         return Err(
             "production object withheld: unresolved guest routes (see private receipt)".into(),
@@ -113,6 +125,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         name.clone()
     };
     let mut compiler = compiler.expect("emit and qualification have a native compiler");
+    compiler.close_game_summaries()?;
     let isa = compiler.isa_receipt();
     let mut coverage = RegionCoverage::default();
     let mut sources = BufWriter::new(fs::File::create(

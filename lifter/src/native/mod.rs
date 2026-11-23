@@ -17,8 +17,10 @@ mod leaf;
 mod lower;
 mod patch;
 mod registers;
+mod routes;
 mod scalar_extra;
 mod shim;
+mod strict_summaries;
 mod suspended;
 mod validate;
 mod writeback;
@@ -50,8 +52,10 @@ pub struct NativeCompiler {
     dispatch: FuncId,
     svc: FuncId,
     trampoline: FuncId,
+    strict: Option<routes::StrictRoutes>,
     leaf_admit: FuncId,
     leaves: BTreeMap<u64, leaf::Leaf>,
+    summaries: strict_summaries::Summaries,
     thunks: BTreeMap<u64, IndirectThunk>,
     thunk_sites: Vec<(u64, u64, u64)>,
     source_map: Vec<NativeSourceRange>,
@@ -78,8 +82,10 @@ impl NativeCompiler {
 
     /// Production objects may be emitted on a different machine from the
     /// gaming desktop. Do not inherit the build host's vector extensions.
-    pub fn for_game(name: &str) -> Result<Self, String> {
-        Self::with_isa(name, true, false)
+    pub fn for_game(name: &str, entries: Vec<u64>) -> Result<Self, String> {
+        let mut compiler = Self::with_isa(name, true, false)?;
+        compiler.strict = Some(routes::StrictRoutes::new(&mut compiler.module, entries)?);
+        Ok(compiler)
     }
 
     fn with_isa(name: &str, function_sections: bool, host_native: bool) -> Result<Self, String> {
@@ -138,8 +144,10 @@ impl NativeCompiler {
             dispatch,
             svc,
             trampoline,
+            strict: None,
             leaf_admit,
             leaves: BTreeMap::new(),
+            summaries: strict_summaries::Summaries::default(),
             thunks: BTreeMap::new(),
             thunk_sites: Vec::new(),
             source_map: Vec::new(),
@@ -151,6 +159,12 @@ impl NativeCompiler {
         if let Some(thunk) = IndirectThunk::prove(insns) {
             self.thunks.insert(entry, thunk);
         }
+    }
+
+    /// Consume discovery before emission, only for ordinary entries whose
+    /// definitions are required in this production object.
+    pub fn consider_game_summary(&mut self, entry: u64, insns: &BTreeMap<u64, a64::ir::Insn>) {
+        self.summaries.consider(entry, insns);
     }
 
     pub fn compile(
@@ -187,6 +201,7 @@ impl NativeCompiler {
     ) -> Result<RegionCoverage, String> {
         let sites = u32::try_from(continuations.resume_sites(insns).count())
             .map_err(|_| "too many setjmp sites in one entry")?;
+        let strict = self.strict.is_some();
         self.ctx.func.signature = self.module.make_signature();
         self.ctx
             .func
@@ -203,31 +218,22 @@ impl NativeCompiler {
             .map_err(|e| e.to_string())?;
         // The private native core carries a stack-owned suspended-ancestor
         // chain. Public GuestFn entries always start a fresh, empty chain.
-        self.ctx
-            .func
-            .signature
-            .params
-            .push(AbiParam::new(types::I64));
-        if sites != 0 {
-            self.ctx
-                .func
-                .signature
-                .params
-                .push(AbiParam::new(types::I64));
-        }
-        self.ctx
-            .func
-            .signature
-            .returns
-            .push(AbiParam::new(types::I32));
-        let core = self
-            .module
-            .declare_function(
-                &format!("cg_core_{entry:x}"),
-                Linkage::Local,
-                &self.ctx.func.signature,
-            )
-            .map_err(|e| e.to_string())?;
+        let sig = strict_summaries::core_signature(&self.module, strict, sites != 0);
+        let core = strict_summaries::declare_core(&mut self.module, entry, &sig)?;
+        self.ctx.func.signature = sig;
+        let bound = self
+            .strict
+            .as_ref()
+            .map(|routes| {
+                routes.declare(
+                    &mut self.module,
+                    &mut self.ctx.func,
+                    insns,
+                    patches,
+                    sites != 0,
+                )
+            })
+            .transpose()?;
         let dispatch = self
             .module
             .declare_func_in_func(self.dispatch, &mut self.ctx.func);
@@ -291,6 +297,7 @@ impl NativeCompiler {
                 leaf_admit,
                 &leaves,
                 &self.thunks,
+                bound.as_ref(),
             );
             b.seal_all_blocks();
             b.finalize(self.module.target_config());
@@ -321,7 +328,9 @@ impl NativeCompiler {
             }
         }
         let trampoline = if sites == 0 {
-            self.trampoline
+            self.strict
+                .as_ref()
+                .map_or(self.trampoline, |routes| routes.trampoline)
         } else {
             let mut sig = self.module.make_signature();
             sig.params.push(AbiParam::new(types::I64));
@@ -334,7 +343,8 @@ impl NativeCompiler {
         // Register effects only after both native definitions exist. A weak
         // baseline body, an unselected entry or an undeclared future function
         // can never satisfy this proof.
-        if !continuations.has_special()
+        if !strict
+            && !continuations.has_special()
             && let Some(fields) = leaf::Fields::closed(insns, &self.leaves)
         {
             self.leaves.insert(

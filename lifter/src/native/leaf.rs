@@ -36,11 +36,15 @@ impl Fields {
         let mut fields = Self::new(insns);
         for target in direct_call_targets(insns) {
             let callee = defined.get(&target)?;
-            fields.used.extend(&callee.fields.used);
-            fields.written.extend(&callee.fields.written);
-            fields.depth = fields.depth.max(callee.fields.depth + 1);
+            fields.include(&callee.fields);
         }
         (fields.depth <= super::call_graph::MAX_DEPTH).then_some(fields)
+    }
+
+    pub fn include(&mut self, callee: &Self) {
+        self.used.extend(&callee.used);
+        self.written.extend(&callee.written);
+        self.depth = self.depth.max(callee.depth + 1);
     }
 }
 

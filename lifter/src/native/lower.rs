@@ -5,6 +5,7 @@ use super::imports::{Runtime, Special};
 use super::indirect_thunk::IndirectThunk;
 use super::leaf::LeafCall;
 use super::registers::{tls_offset, vector_offset, written_field};
+use super::routes::BoundRoutes;
 use super::writeback::Dirty;
 use cranelift_codegen::ir::{self, InstBuilder, MemFlagsData, Value, types};
 use std::{collections::BTreeMap, mem::offset_of};
@@ -18,6 +19,7 @@ pub(super) struct Lowering<'a> {
     pub leaf_admit: ir::FuncRef,
     pub leaves: &'a BTreeMap<u64, LeafCall>,
     pub thunks: &'a BTreeMap<u64, IndirectThunk>,
+    pub bound: Option<&'a BoundRoutes>,
     pub blocks: &'a BTreeMap<u64, ir::Block>,
     pub edges: &'a BTreeMap<u64, ir::Block>,
     pub entire_entry: Option<(ir::Block, Value)>,
@@ -34,6 +36,7 @@ impl Lowering<'_> {
             leaf_admit,
             leaves,
             thunks,
+            bound,
             blocks,
             edges,
             entire_entry,
@@ -111,20 +114,24 @@ impl Lowering<'_> {
                     e.store_cpu(offset_of!(cpu::Cpu, pc), address);
                     if continuations.setjmp_target(*pc).is_some() {
                         e.registers.flush(e.b, e.cpu, &dirty);
-                        let checkpoint = e.b.ins().iconst(types::I32, 2);
+                        let checkpoint = e.action(2);
                         e.b.ins().return_(&[checkpoint]);
-                    } else if let Some(leaf) = leaves.get(target) {
-                        e.leaf_call(address, leaf, leaf_admit, dispatch, &mut dirty);
                     } else {
-                        // Callers of an indirect-tail thunk cannot have a
-                        // closed-call summary, so they cannot hold ancestors.
-                        e.registers.flush(e.b, e.cpu, &dirty);
-                        dirty.clear();
-                        if let Some(thunk) = thunks.get(target) {
-                            e.select_thunk_target(address, *thunk, leaf_admit);
+                        let binding = bound
+                            .and_then(|r| r.entries.get(target).map(|&entry| (r.gateway, entry)));
+                        if let Some(leaf) = leaves.get(target) {
+                            e.leaf_call(address, leaf, leaf_admit, binding, dispatch, &mut dirty);
+                        } else {
+                            // A closed caller cannot reach an unsummarized callee
+                            // with an unpublished ancestor chain.
+                            e.registers.flush(e.b, e.cpu, &dirty);
+                            dirty.clear();
+                            if let Some(thunk) = thunks.get(target) {
+                                e.select_thunk_target(address, *thunk, leaf_admit);
+                            }
+                            e.dispatch_call(dispatch, binding, address);
+                            e.registers.reload(e.b, e.cpu);
                         }
-                        e.b.ins().call(dispatch, &[e.cpu]);
-                        e.registers.reload(e.b, e.cpu);
                     }
                 }
                 Stmt::CallIndirect(target) => {
@@ -249,17 +256,17 @@ impl Lowering<'_> {
                             e.store_cpu(offset_of!(cpu::Cpu, pc), target);
                             e.b.ins().jump(entire_entry.unwrap().0, &[target.into()]);
                         }
-                        None => e.tail_exit(target, &dirty),
+                        None => e.tail_exit(target, &dirty, None),
                     }
                 }
                 Stmt::Return(target) => {
                     if matches!(insn.word, 0xd65f_03c0 | 0xd65f_0bff | 0xd65f_0fff) {
                         e.registers.flush(e.b, e.cpu, &dirty);
-                        let normal = e.b.ins().iconst(types::I32, 0);
+                        let normal = e.action(0);
                         e.b.ins().return_(&[normal]);
                     } else {
                         let target = e.expr(target, &temps);
-                        e.tail_exit(target, &dirty);
+                        e.tail_exit(target, &dirty, None);
                     }
                 }
                 _ => unreachable!("validated native region"),

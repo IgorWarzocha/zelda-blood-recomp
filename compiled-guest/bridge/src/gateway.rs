@@ -76,6 +76,7 @@ enum Op {
     Longjmp,
     ContFault,
     Fnprof,
+    DispatchBound,
 }
 
 #[unsafe(no_mangle)]
@@ -88,15 +89,25 @@ unsafe extern "C" fn bridge_operation(
 ) -> Action {
     let cpu = first as *mut Cpu;
     let result: Step<u64> = match op {
-        Op::Dispatch => match dispatch::resolve(cpu) {
-            Ok(Some(entry)) => return Action::tail(entry),
-            Ok(None) => Ok(0),
-            Err(control) => Err(control),
-        },
+        Op::Dispatch | Op::DispatchBound => {
+            let bound = matches!(op, Op::DispatchBound).then(|| {
+                // Strict emission relocates this operand to a GuestFn in the
+                // same linked image. The ordinary gateway has no such operand.
+                (
+                    second,
+                    std::mem::transmute::<usize, GuestFn>(third as usize),
+                )
+            });
+            match dispatch::resolve(cpu, bound) {
+                Ok(Some(entry)) => return Action::tail(entry),
+                Ok(None) => Ok(0),
+                Err(control) => Err(control),
+            }
+        }
         Op::Returned => services::returned(cpu),
         Op::Callback => services::callback(cpu, second as u32, third, fourth),
         Op::Stop => services::stop_check().map(|()| 0),
-        Op::Checkpoint => checkpoint::checkpoint(cpu).map(|()| 0),
+        Op::Checkpoint => checkpoint::checkpoint(cpu).map(|_| 0),
         Op::CheckpointHostCall => checkpoint::host_call(cpu, second).map(u64::from),
         Op::TryService => checkpoint::try_service(cpu, second as u32).map(u64::from),
         Op::Svc => checkpoint::try_service(cpu, second as u32).and_then(|done| {
@@ -152,6 +163,8 @@ global_asm!(
     include_str!("gateway.s"),
     frame_bytes = const size_of::<Frame>().next_multiple_of(16),
     dispatch = const Op::Dispatch as u32,
+    dispatch_bound = const Op::DispatchBound as u32,
+    cpu_pc = const offset_of!(Cpu, pc),
     returned = const Op::Returned as u32,
     callback = const Op::Callback as u32,
     stop = const Op::Stop as u32,
