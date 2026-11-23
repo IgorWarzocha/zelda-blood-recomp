@@ -12,6 +12,7 @@ members = [
     "fs",
     "fsr",
     "compiled-guest/bridge",
+    "compiled-guest/image",
     "guest-fn",
     "guest-jump",
     "host",

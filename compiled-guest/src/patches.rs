@@ -1,28 +1,10 @@
 //! Startup-only switches for alternatives already lifted in the matching guest.
-use crate::{NativeGuest, RunError, library::symbol};
-use std::ffi::{CStr, c_char, c_void};
-
-#[repr(C)]
-struct RawSet {
-    name: *const c_char,
-    env: *const c_char,
-    default_on: u32,
-}
-
-#[repr(C)]
-struct RawTable {
-    version: u32,
-    count: u32,
-    sets: *const RawSet,
-    page: u64,
-}
-
-#[repr(C)]
-struct RawTableV2 {
-    base: RawTable,
-    scene_set: u32,
-    scene_offset: u32,
-}
+use crate::{
+    NativeGuest, RunError,
+    image_abi::{RawTable, RawTableV2},
+    library::symbol,
+};
+use std::ffi::{CStr, c_void};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct SceneParameters {

@@ -1,7 +1,7 @@
 //! Executes generated guest code, not the former C host runtime.
 //!
-//! The shared object is built by `tools/build.py` from generated chunks and
-//! this crate's C island. All guest frames and nonlocal jumps stay in C.
+//! Loads the guest image and provides host callbacks. The separate guest
+//! bridge owns execution frames and nonlocal jumps.
 
 mod abi;
 mod callback;
@@ -9,15 +9,17 @@ mod dispatch;
 mod fiber;
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 mod hot_text;
+#[allow(dead_code)] // Also consumed by the guest image builder and dispatch object.
+mod image_abi;
 mod lease_service;
 mod library;
 mod patches;
 mod pauth;
 mod recorder_service;
 
-pub use abi::ImagePatch;
 pub use callback::{CallbackError, CpuCounters, Event, Host, IntegerServices};
 pub use fiber::{FiberTarget, NativeFiber, Reservation};
+pub use image_abi::ImagePatch;
 pub use lease_service::{LeaseService, ServiceLease};
 pub use library::{FileHash, Module, NativeGuest};
 pub use patches::{PatchSet, PatchTable, SceneParameters};
