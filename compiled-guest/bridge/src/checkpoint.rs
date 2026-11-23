@@ -1,6 +1,6 @@
 use crate::{
     abi::Dispatch,
-    dispatch::overridden,
+    dispatch::overridden_in,
     fp,
     frame::current,
     services::{Step, callback, fault, reserved_leaf, stop_check, stop_value},
@@ -27,14 +27,17 @@ fn monotonic_ns() -> Option<u64> {
 #[unsafe(no_mangle)]
 unsafe extern "C" fn cg_native_leaf_admit(pc: u64) -> i32 {
     let frame = current();
-    if stop_value() != 0 || (*frame).checkpoint_after_ns == 0 || (*frame).leaf_clock_failed {
+    if (*(*(*frame).call).stop).load(std::sync::atomic::Ordering::Relaxed) != 0
+        || (*frame).checkpoint_after_ns == 0
+        || (*frame).leaf_clock_failed
+    {
         return 0;
     }
     let Some(now) = monotonic_ns() else {
         (*frame).leaf_clock_failed = true;
         return 0;
     };
-    if now >= (*frame).checkpoint_after_ns || reserved_leaf(pc) || overridden(pc) {
+    if now >= (*frame).checkpoint_after_ns || reserved_leaf(pc) || overridden_in(frame, pc) {
         return 0;
     }
     (*frame).counters.requested += 1;
