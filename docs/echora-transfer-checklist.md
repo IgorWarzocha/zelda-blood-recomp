@@ -6,7 +6,7 @@ Reference: `/home/igorw/Server/Frameworks/zelda-references/echora`, `main` at `e
 
 ## How to use this list
 
-Finish neighbouring items together under one owner. Share captures and validation runs, then check off each outcome as its evidence lands. Start with the batches below. Keep larger work-supply changes parked until the current batches finish, unless a fault blocks them.
+Finish neighbouring items together under one owner. Share captures and validation runs, then check off each outcome as its evidence lands. Start with the batches below. GPU supply has a dedicated owner working in parallel, delivering and validating improvements one at a time.
 
 Close an item with an owning change and real-game evidence, or with a specific finding that rules out the mechanism and identifies the alternative. Preserve original guest work, ordering, faults, visibility and physical lifetimes. Report removed work separately from displayed FPS. Keep raw game inputs and captures private.
 
@@ -71,7 +71,7 @@ The title/menu trace joined 36 of 36 explicit waits to their actual present writ
 - [ ] **Hot text layout.** The ordered ELF now receives qualified huge-page backing on the normal path. On the same ordered ELF, `20261123T151256.519349Z-performance` and `20261123T151621.037874Z-performance` verified the backing and found 45.6% fewer L2 instruction-TLB misses per million instructions. Ordinary Forest FPS was flat. That pair isolates backing, not the effect of code order. References: `bc4cf7e`, `de3bcb9`.
 - [ ] **Measured executed paths.** Compare actual installed shader and guest-code identities, execution or samples, and completed work. Static code size, supported capability and synthetic results do not establish a game improvement.
 
-## Architecture after the smaller batches
+## Parallel work: GPU supply
 
 ### Work supply and retirement
 
@@ -80,7 +80,7 @@ The title/menu trace joined 36 of 36 explicit waits to their actual present writ
 - [ ] **Capacity and backpressure.** Examine submission slots, upload and descriptor storage, retained products, queue credits and actual memory headroom as one lifetime system. Increase host-policy capacity where it limits overlap. Publish ready work before capacity is full. Reference: `fed8930`.
 - [ ] **Physical retirement.** Retain old image, buffer, descriptor, command and staging incarnations until their actual last device consumer completes. Do not wait for unrelated work merely to replace or resize an object. References: `492d45a`, `6e73644`.
 - [ ] **Submission ownership.** Reference: `714b852`. `5ef56887` retains mapped CPU flush bytes in the ordered graphics prefix. The native Forest run `20261123T152028.066781Z-performance` folded 1,498 uploads into 284 existing physical submissions across 19 completed display intervals. All 284 receipts joined accepted driver calls. The original transfers still ran. The previous capture used one standalone driver call per copied flush. This does not close the remaining CPU visibility submits or establish a per-change FPS gain.
-- [ ] **Actual device supply.** Join enqueue, GPU start, actual work, completion and genuine display in the same scene. Distinguish an empty device queue from a queue occupied by costly work. `5120e9f3` and `58ce9df6` retain exact stage roots and admitted ordinal words through their tape consumers. In the same-binary ordinal comparison (`20261123T174257.699741Z-performance` and `20261123T173917.972015Z-performance`), explicit preprocess draws fell from 30,181 to 27,338 across 26 displayed intervals. Display rate was effectively flat at 1.63 to 1.66 FPS in these instrumented windows. The latest Forest trace joins long present-copy admission delays to earlier queued work. The larger change waits until the active batches finish. Reference: `abe21db`, `crates/echora-gpu/src/renderer.rs`.
+- [ ] **Actual device supply.** Join enqueue, GPU start, actual work, completion and genuine display in the same scene. Distinguish an empty device queue from a queue occupied by costly work. `5120e9f3` and `58ce9df6` retain exact stage roots and admitted ordinal words through their tape consumers. In the same-binary ordinal comparison (`20261123T174257.699741Z-performance` and `20261123T173917.972015Z-performance`), explicit preprocess draws fell from 30,181 to 27,338 across 26 displayed intervals. Display rate was effectively flat at 1.63 to 1.66 FPS in these instrumented windows. The latest Forest trace records long waits between present admission and the original predecessor being submitted. Reference: `abe21db`, `crates/echora-gpu/src/renderer.rs`.
 - [ ] **Trace the work before present.** Attribute the actual GPU work and dependencies ahead of late presents. A prompt wake or an earlier marker cannot make an unfinished producer finish sooner.
 - [ ] **Real completion and reuse.** Do not let guest frame parameters or storage be overwritten before the actual prior consumer is done. Reference: `66d8fe1`.
 - [ ] **In-batch observations.** Investigate whether a real early observation can carry visibility, completion and fault verdict at its original producer cut without another physical submission. Echora's host-observable event is one design, not permission to signal completion early. Reference: `af6ca5a`.
