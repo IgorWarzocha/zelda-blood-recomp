@@ -103,6 +103,11 @@ pub(super) fn event(kind: &str) -> bool {
                 | "texture_feed"
                 | "texture_retire"
                 | "texture_table_reuse"
+                | "nvn_texture_lane_producer"
+                | "nvn_texture_lane_consumer"
+                | "nvn_texture_lane_done"
+                | "nvn_texture_lane_decline"
+                | "nvn_alias_image_replica"
         );
     }
     matches!(
@@ -162,6 +167,11 @@ pub(super) fn event(kind: &str) -> bool {
             | "nvn_stage_template"
             | "nvn_view_effects"
             | "nvn_shared_image_loan"
+            | "nvn_texture_lane_producer"
+            | "nvn_texture_lane_consumer"
+            | "nvn_texture_lane_done"
+            | "nvn_texture_lane_decline"
+            | "nvn_alias_image_replica"
             | "nvn_alias_geometry"
             | "nvn_resident_heap"
             | "nvn_physical_accesses"
