@@ -223,6 +223,7 @@ pub(super) fn event(kind: &str) -> bool {
             | "nvn_query_output_cut"
             | "nvn_render_command_cut"
             | "nvn_predicate_private_setup"
+            | "nvn_predicate_first_authority"
             | "nvn_issue_receipt"
             | "nvn_event"
             | "nvn_event_device_signal"

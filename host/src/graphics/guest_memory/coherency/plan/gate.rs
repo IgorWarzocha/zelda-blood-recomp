@@ -4,6 +4,8 @@ use super::inputs::{IssueInputs, OperationInput};
 use super::*;
 use residency::{AliasPrefix, Choices, LinkImages};
 
+mod authority_trace;
+
 /// Owned by one Ready interval under the SDK owner. Its logical count does not
 /// include physical seed copies, so predicate cursors keep original indices.
 #[derive(Default)]
@@ -56,6 +58,12 @@ impl Resources {
                     .all(|write| state.raw.covers(&write.range, &Backing(write.pool.clone())))
             })
         {
+            if let Some(attempt) = authority_trace::begin() {
+                // This candidate is already rejected. Release any existing
+                // loan before taking SharedSpace then authority for diagnostics.
+                drop(capture_loan);
+                authority_trace::rejected(self, space, preparation, &input, program, attempt);
+            }
             return Err("new-cpu-authority");
         }
         let aliases = preparation

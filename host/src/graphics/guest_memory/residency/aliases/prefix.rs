@@ -31,6 +31,19 @@ impl Choices {
 }
 
 impl Aliases {
+    pub(in crate::graphics::guest_memory) fn gated_preservation_has_image(
+        &self,
+        prefix: Option<&AliasPrefix>,
+        range: Range<u64>,
+    ) -> bool {
+        let empty = Planes::default();
+        let overlay = prefix.map_or(&empty, |prefix| &prefix.state.pending.current);
+        let mut has_image = false;
+        self.current
+            .visit_images(overlay, range, |_, _| has_image = true);
+        has_image
+    }
+
     pub(in crate::graphics::guest_memory) fn prefix(&mut self) -> AliasPrefix {
         AliasPrefix {
             state: CutState::default(),
