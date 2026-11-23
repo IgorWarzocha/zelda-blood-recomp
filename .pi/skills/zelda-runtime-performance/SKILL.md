@@ -232,8 +232,11 @@ when its mechanism is resolved. Keep run numbers and raw receipts with captures.
   cohorts: disjoint reset phases can resolve without inter-phase memory
   barriers, but live SUM, aliasing and fused compares keep their ordered path.
   Distinguish admitted parallel lanes, query-copy calls, actual rendering
-  breaks and GPU time. Do not sweep unavailable slots into copies or move a
-  promised writer past completion.
+  breaks and GPU time. Match the actual resolve cohort, output counts and
+  query values before comparing issued copies. If an older receipt lacks
+  copy kinds, subtract precise-count values from its total WAIT copies to
+  bound timestamp copies from below. Do not sweep unavailable slots into
+  copies or move a promised writer past completion.
 - **Native rendering coverage.** Audit issued recipes and exact shader products
   against the actual device, including render/upscale extents, compression,
   shading-rate output values and arithmetic precision. Keep the requested
