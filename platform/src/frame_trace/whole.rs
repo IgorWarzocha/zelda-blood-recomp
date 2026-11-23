@@ -215,6 +215,8 @@ pub(super) fn event(kind: &str) -> bool {
             | "nvn_input_authority_range"
             | "nvn_input_authority_coverage"
             | "nvn_dma_buf_storage_candidate"
+            | "nvn_dma_buf_storage_import"
+            | "nvn_dma_buf_storage_accepted"
             | "nvn_prefix_accepted"
             | "nvn_prefix_block"
             | "nvn_prefix_edge"

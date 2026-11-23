@@ -7,6 +7,8 @@ mod retained_device;
 pub(in crate::gpu::game) mod retained_heap;
 mod retained_present;
 pub use crate::gpu::logical::dma_buf::GraphicsStorageImport;
+#[cfg(target_os = "linux")]
+pub use crate::gpu::logical::dma_buf::SealedStorage;
 pub use retained_device::{GeneratedCommandsCaps, GpuCaps, RetainedDevice};
 pub use retained_heap::{
     GraphicsHeapArray, GraphicsHeapArrayOwner, GraphicsHeapBindingArray,

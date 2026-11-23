@@ -3,6 +3,11 @@
 use crate::gpu::{adapter::Adapter, instance::Loaded};
 use ash::vk;
 
+#[cfg(target_os = "linux")]
+pub use payload::SealedStorage;
+#[cfg(target_os = "linux")]
+mod payload;
+
 #[derive(Clone, Copy, Debug)]
 pub struct GraphicsStorageImport {
     pub create_flags: vk::BufferCreateFlags,

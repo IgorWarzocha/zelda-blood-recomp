@@ -99,6 +99,16 @@ impl Program {
             .overlaps(start, end)
     }
 
+    pub(crate) fn imported_readonly_storage(&self) -> impl Iterator<Item = (u64, u64)> + '_ {
+        self.0
+            .ops()
+            .filter_map(|op| match op {
+                Op::Launch(launch) => Some(launch.imported_readonly_storage()),
+                _ => None,
+            })
+            .flatten()
+    }
+
     pub fn refers_to(&self, query: &impl crate::ResourceQuery) -> bool {
         std::iter::once(&*self.0.source)
             .chain(self.0.tail.iter().map(|fragment| &*fragment.source))

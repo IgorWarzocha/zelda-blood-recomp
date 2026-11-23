@@ -7,6 +7,7 @@ pub(super) struct Windows {
     proof: MappingProof,
     ranges: HashMap<Range, Admission>,
     data: nvn::DataPublication,
+    imported: Option<(Arc<[n::MemorySpan]>, PhysicalSlice)>,
 }
 struct Admission {
     proof: MappingProof,
@@ -21,14 +22,15 @@ pub(super) struct Resolved {
 }
 impl Windows {
     pub fn retained(&self) -> bool {
-        self.current
-            .as_ref()
-            .is_some_and(|current| current.memory.1 == 0 || self.data.retained())
+        self.current.as_ref().is_some_and(|current| {
+            current.memory.1 == 0 || self.imported.is_some() || self.data.retained()
+        })
     }
     pub fn bind(
         &mut self,
         input: &Arc<[roots::Window]>,
         device: &mut Device,
+        graphics: bool,
     ) -> Result<Arc<Resolved>, BootFault> {
         if let Some(current) = &self.current
             && Arc::ptr_eq(&current.input, input)
@@ -120,10 +122,7 @@ impl Windows {
         let memory = if spans.is_empty() {
             (0, 0)
         } else {
-            let slice = self
-                .data
-                .publish_rows(device, &spans, |span| span.words())
-                .map_err(fault)?;
+            let slice = self.publish_directory(device, &spans, graphics)?;
             let memory = (slice.address(), spans.len() as u32);
             uses.push(PhysicalUse {
                 range: slice,
@@ -142,12 +141,61 @@ impl Windows {
             spans: published,
             memory,
         });
-        if memory.1 == 0 || self.data.retained() {
+        if memory.1 == 0 || self.imported.is_some() || self.data.retained() {
             self.current = Some(current.clone());
         } else {
             self.ranges.clear();
         }
         Ok(current)
+    }
+
+    fn publish_directory(
+        &mut self,
+        device: &Device,
+        spans: &Arc<[n::MemorySpan]>,
+        graphics: bool,
+    ) -> Result<PhysicalSlice, BootFault> {
+        #[cfg(target_os = "linux")]
+        if graphics && device.imports_readonly_storage() {
+            let bytes = spans.len() * (std::mem::size_of::<u32>() * n::MEMORY_SPAN_WORDS);
+            if let Some((prior, slice)) = &self.imported
+                && prior.as_ref() == spans.as_ref()
+                && device.owns_physical(slice)
+            {
+                return Ok(slice.clone());
+            }
+            // Replace the original affine directory allocation, not the
+            // separately ordered guest payload addressed by its entries.
+            match device.import_readonly_storage(bytes, |out| {
+                for (dst, word) in out
+                    .chunks_exact_mut(4)
+                    .zip(spans.iter().flat_map(|span| span.words()))
+                {
+                    dst.copy_from_slice(&word.to_le_bytes());
+                }
+                Ok(())
+            }) {
+                Ok(slice) => {
+                    self.imported = Some((spans.clone(), slice.clone()));
+                    return Ok(slice);
+                }
+                Err(error @ nvn::Error::Vulkan(vk::Result::ERROR_DEVICE_LOST)) => {
+                    return Err(fault(error));
+                }
+                Err(error) => {
+                    static FIRST: std::sync::Once = std::sync::Once::new();
+                    FIRST.call_once(|| {
+                        eprintln!("nvn.dma_buf_storage_directory resident_fallback={error:?}")
+                    });
+                }
+            }
+        }
+        #[cfg(not(target_os = "linux"))]
+        let _ = graphics;
+        self.imported = None;
+        self.data
+            .publish_rows(device, spans, |span| span.words())
+            .map_err(fault)
     }
 }
 

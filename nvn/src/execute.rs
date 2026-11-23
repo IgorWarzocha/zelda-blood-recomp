@@ -52,6 +52,19 @@ impl Launch {
         self.resources.shader_writes()
     }
 
+    pub(crate) fn imported_readonly_storage(&self) -> impl Iterator<Item = (u64, u64)> + '_ {
+        self.packet.uses.iter().filter_map(|usage| {
+            let range = &usage.range;
+            range
+                .span
+                .buffer
+                .memory
+                .block
+                .imported_readonly()
+                .then(|| (range.address(), range.size()))
+        })
+    }
+
     pub(crate) fn materials(&self) -> &Arc<[DescriptorMaterial]> {
         &self.packet.materials
     }

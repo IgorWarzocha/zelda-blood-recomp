@@ -81,7 +81,7 @@ pub(super) struct State {
 #[derive(Default)]
 pub(crate) struct Allocator {
     state: Arc<Mutex<State>>,
-    stats: Arc<Counters>,
+    pub(super) stats: Arc<Counters>,
 }
 
 impl Allocator {

@@ -216,7 +216,11 @@ impl Publication {
             holes.extend_from_slice(bank.holes);
             indirect_driver = indirect_driver.or(bank.indirect);
         }
-        let windows = self.windows.bind(&input.operands.windows, device)?;
+        let windows = self.windows.bind(
+            &input.operands.windows,
+            device,
+            input.artifact.stage != n::Stage::Compute,
+        )?;
         uses.extend_from_slice(&windows.uses);
         holes.extend_from_slice(&windows.holes);
         let (hint_address, hint_count, hint_use) =

@@ -240,6 +240,33 @@ impl Device {
             );
         }
         self.raw_observer_probe.accepted(receipt.value(), lists);
+        const IMPORTS: &str = "nvn_dma_buf_storage_accepted";
+        if self.graphics_storage_dma_buf().is_some()
+            && platform::frame_trace::event_enabled(IMPORTS)
+        {
+            let mut uses = 0u64;
+            let mut bytes = 0u64;
+            let owners: std::collections::HashSet<_> = samples
+                .programs
+                .iter()
+                .flat_map(Program::imported_readonly_storage)
+                .inspect(|&(_, size)| {
+                    uses += 1;
+                    bytes += size;
+                })
+                .collect();
+            if uses != 0 {
+                let unique_bytes = owners.iter().map(|&(_, size)| size).sum::<u64>();
+                platform::frame_trace::event(
+                    IMPORTS,
+                    format_args!(
+                        "batch={} uses={uses} declared_bytes={bytes} unique_slices={} unique_bytes={unique_bytes}",
+                        receipt.value(),
+                        owners.len()
+                    ),
+                );
+            }
+        }
         platform::frame_trace::event(
             "nvn_command_chain_submit",
             format_args!(

@@ -6,6 +6,8 @@ mod guest;
 pub(crate) use guest::GuestOrigin;
 pub use guest::GuestRegistration;
 mod block;
+#[cfg(target_os = "linux")]
+pub(crate) mod dma_buf;
 mod memory;
 mod placement;
 mod pool;

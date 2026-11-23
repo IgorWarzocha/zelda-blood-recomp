@@ -18,9 +18,18 @@ pub(crate) struct Block {
     mapped: OnceLock<usize>,
     map_lock: Mutex<()>,
     _charge: Option<audit::Charge>,
+    #[cfg(target_os = "linux")]
+    _import: Option<super::dma_buf::Credit>,
 }
 
 impl Block {
+    pub(crate) fn imported_readonly(&self) -> bool {
+        #[cfg(target_os = "linux")]
+        return self._import.is_some();
+        #[cfg(not(target_os = "linux"))]
+        return false;
+    }
+
     pub(super) fn new(
         ctx: &Context,
         bytes: u64,
@@ -81,9 +90,31 @@ impl Block {
             );
         }
         let raw = result?;
+        Ok(Self::adopt(
+            ctx,
+            raw,
+            bytes,
+            index,
+            site,
+            stats,
+            #[cfg(target_os = "linux")]
+            None,
+        ))
+    }
+
+    pub(super) fn adopt(
+        ctx: &Context,
+        raw: vk::DeviceMemory,
+        bytes: u64,
+        index: u32,
+        site: &'static std::panic::Location<'static>,
+        stats: &Arc<Counters>,
+        #[cfg(target_os = "linux")] import: Option<super::dma_buf::Credit>,
+    ) -> Arc<Self> {
+        let memory_type = ctx.heaps.memory_types[index as usize];
         stats.blocks.fetch_add(1, Relaxed);
         stats.reserved_bytes.fetch_add(bytes, Relaxed);
-        Ok(Arc::new(Self {
+        Arc::new(Self {
             raw,
             bytes,
             flags: memory_type.property_flags,
@@ -91,8 +122,10 @@ impl Block {
             device: ctx.renderer.clone(),
             mapped: OnceLock::new(),
             map_lock: Mutex::new(()),
-            _charge: audit::Charge::new(heap, site, bytes),
-        }))
+            _charge: audit::Charge::new(memory_type.heap_index, site, bytes),
+            #[cfg(target_os = "linux")]
+            _import: import,
+        })
     }
 
     #[track_caller]
@@ -103,6 +136,12 @@ impl Block {
         {
             return Err(Error::Invalid(
                 "native allocation requires coherent host mapping",
+            ));
+        }
+        #[cfg(target_os = "linux")]
+        if self._import.is_some() {
+            return Err(Error::Invalid(
+                "immutable imported allocation is not host mapped",
             ));
         }
         let mapped = |pointer| NonNull::new(pointer as *mut u8).expect("successful Vulkan mapping");
