@@ -25,13 +25,15 @@ impl Source {
     /// Decoding describes the mesh program alone; lowering still sees the task.
     pub fn shared_pair(mesh: &Self, task: Arc<Self>) -> Arc<Self> {
         let task_identity = crate::ampere::identity(task.control(), task.code()).ok();
-        Self::intern(Self {
+        let pair = Self::intern(Self {
             task: Some(task),
             task_identity,
             identity: OnceLock::new(),
             scene_stage: OnceLock::new(),
             ..mesh.clone()
-        })
+        });
+        super::source_analysis::inherit_failure(mesh, &pair);
+        pair
     }
 
     fn intern(source: Self) -> Arc<Self> {

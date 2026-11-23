@@ -13,6 +13,8 @@ mod demand;
 mod flight;
 use demand::Demand;
 pub use demand::{PacketSourceObserver, PacketSourceSample};
+pub use flight::SourceAnalysisFailure;
+pub(super) use flight::inherit_failure;
 
 const BACKLOG: usize = 64;
 const INPUT_BYTES: usize = 8 * 1024 * 1024;
@@ -241,7 +243,7 @@ impl Pool {
                     continue;
                 }
                 Work::Flight(flight) => {
-                    flight.run();
+                    flight.run(self);
                     self.queue.lock().unwrap().flights.finish(&flight);
                     continue;
                 }
@@ -325,7 +327,7 @@ impl Source {
     /// A result is already present on this exact Source. A miss here does not
     /// identify the owner or readiness of the shared Ampere decoding entry.
     pub fn analysis_result_ready(&self) -> bool {
-        self.decoded.get().is_some() || self.analysis_panicked.get().is_some()
+        self.decoded.get().is_some()
     }
 
     /// Enqueue after a recorded bind; no analysis, I/O or waiting under frontend ownership.

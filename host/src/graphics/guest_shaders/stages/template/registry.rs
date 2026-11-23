@@ -93,7 +93,7 @@ impl Registry {
             self.counts.source_program_lends.fetch_add(1, Relaxed);
             program
         } else {
-            let analysis = source.analysis().map_err(fault)?;
+            let analysis = source.prepared_analysis().map_err(fault)?;
             let scalar = scalars.get(&source, &analysis);
             let mut product = program::Program::new(&source, analysis, scalar)?;
             let bytes = product.retained_bytes();

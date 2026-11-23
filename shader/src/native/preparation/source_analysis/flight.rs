@@ -10,7 +10,25 @@ pub(super) struct Flights {
     jobs: VecDeque<Arc<Flight>>,
     heads: VecDeque<Arc<Flight>>,
     active: HashMap<usize, Arc<Flight>>,
+    failed: HashMap<usize, Weak<Source>>,
 }
+
+#[derive(Debug)]
+pub enum SourceAnalysisFailure {
+    Shader(Error),
+    WorkerPanicked,
+}
+
+impl std::fmt::Display for SourceAnalysisFailure {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Shader(error) => std::fmt::Display::fmt(error, f),
+            Self::WorkerPanicked => f.write_str("native source analysis worker panicked"),
+        }
+    }
+}
+
+impl std::error::Error for SourceAnalysisFailure {}
 
 pub(super) struct Flight {
     source: Arc<Source>,
@@ -28,6 +46,17 @@ fn key(source: &Arc<Source>) -> usize {
 }
 
 impl Flights {
+    fn failed(&self, source: &Source) -> bool {
+        self.failed
+            .get(&std::ptr::from_ref(source).addr())
+            .is_some_and(|owner| owner.strong_count() != 0)
+    }
+
+    fn remember_failure(&mut self, source: &Arc<Source>) {
+        self.failed.retain(|_, owner| owner.strong_count() != 0);
+        self.failed.insert(key(source), Arc::downgrade(source));
+    }
+
     fn request(&mut self, source: &Arc<Source>, head: bool) -> Option<Arc<Flight>> {
         let id = key(source);
         if let Some(flight) = self.active.get(&id) {
@@ -62,7 +91,7 @@ impl Flights {
 }
 
 impl Flight {
-    pub(super) fn run(&self) {
+    pub(super) fn run(&self, pool: &Pool) {
         const EVENT: &str = "nvn_source_analysis_flight";
         let trace = platform::frame_trace::event_enabled(EVENT).then(platform::frame_trace::now_ns);
         if std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
@@ -72,7 +101,11 @@ impl Flight {
         {
             // Like a shader-error result, an internal failure is observed
             // only if the original operation actually consumes this source.
-            let _ = self.source.analysis_panicked.set(());
+            pool.queue
+                .lock()
+                .unwrap()
+                .flights
+                .remember_failure(&self.source);
         }
         let waiters = {
             let mut state = self.state.lock().unwrap();
@@ -106,7 +139,30 @@ impl Flight {
     }
 }
 
+pub(in crate::native::preparation) fn inherit_failure(source: &Source, pair: &Arc<Source>) {
+    let Some(pool) = POOL.get().filter(|_| !source.analysis_result_ready()) else {
+        return;
+    };
+    let mut queue = pool.queue.lock().unwrap();
+    if queue.flights.failed(source) {
+        queue.flights.remember_failure(pair);
+    }
+}
+
 impl Source {
+    /// Consume the original result at the actual ordered stage. An analysis
+    /// worker failure cannot turn an unseen or skipped operation into a fault.
+    pub fn prepared_analysis(&self) -> Result<Arc<Analysis>, SourceAnalysisFailure> {
+        if !self.analysis_result_ready()
+            && POOL
+                .get()
+                .is_some_and(|pool| pool.queue.lock().unwrap().flights.failed(self))
+        {
+            return Err(SourceAnalysisFailure::WorkerPanicked);
+        }
+        self.analysis().map_err(SourceAnalysisFailure::Shader)
+    }
+
     /// Predict only immutable source analysis, never an invocation operand.
     pub fn nominate_analysis(self: &Arc<Self>) {
         if self.analysis_result_ready() {
@@ -117,7 +173,10 @@ impl Source {
             return;
         }
         let mut queue = pool.queue.lock().unwrap();
-        if !self.analysis_result_ready() && queue.flights.request(self, false).is_some() {
+        if !self.analysis_result_ready()
+            && !queue.flights.failed(self)
+            && queue.flights.request(self, false).is_some()
+        {
             drop(queue);
             pool.wake.notify_one();
         }
@@ -136,7 +195,7 @@ impl Source {
         }
         let flight = {
             let mut queue = pool.queue.lock().unwrap();
-            if self.analysis_result_ready() {
+            if self.analysis_result_ready() || queue.flights.failed(self) {
                 return;
             }
             queue.flights.request(self, true).unwrap()

@@ -38,7 +38,6 @@ pub struct Source {
     original_identity: OnceLock<Result<u64, Error>>,
     scene_stage: OnceLock<Result<Option<ScenePostprocessStage>, Error>>,
     decoded: OnceLock<Result<ampere_spirv::DecodedSource, Error>>,
-    analysis_panicked: OnceLock<()>,
     info: OnceLock<Result<ProgramInfo, Error>>,
 }
 
@@ -70,7 +69,6 @@ impl Source {
             original_identity: OnceLock::new(),
             scene_stage: OnceLock::new(),
             decoded: OnceLock::new(),
-            analysis_panicked: OnceLock::new(),
             info: OnceLock::new(),
         }
     }
@@ -146,10 +144,6 @@ impl Source {
     }
 
     fn decoded(&self) -> Result<&ampere_spirv::DecodedSource, Error> {
-        assert!(
-            self.analysis_panicked.get().is_none(),
-            "source analysis panicked"
-        );
         self.decoded
             .get_or_init(|| {
                 ampere_spirv::DecodedSource::new(Arc::clone(&self.control), Arc::clone(&self.code))
