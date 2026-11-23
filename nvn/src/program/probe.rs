@@ -472,7 +472,6 @@ pub(super) fn kind(op: &Op) -> &'static str {
         Op::Copy { .. } => "copy",
         Op::Fill { .. } => "fill",
         Op::Image(_) => "image",
-        Op::InitializeImage(_) => "init",
         Op::Barrier(_) => "barrier",
         Op::HostRead(_) => "host_read",
         Op::HostRaw(_) => "host_raw",

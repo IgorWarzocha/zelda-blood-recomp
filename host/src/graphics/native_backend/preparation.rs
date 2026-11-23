@@ -62,15 +62,14 @@ impl Preparation {
     pub(in crate::graphics) fn cold_image<T>(
         &self,
         role: &'static str,
-        create: impl FnOnce(&mut nvn::Device) -> Result<T, BootFault>,
+        create: impl FnOnce(&nvn::Preparation) -> Result<T, BootFault>,
     ) -> Result<T, BootFault> {
         self.cold_images.set(self.cold_images.get() + 1);
         let _span = platform::frame_trace::Span::begin(
             "nvn_prepare_cold_image",
-            format_args!("role={role}"),
+            format_args!("role={role} route=detached"),
         );
-        let mut guest = lock_preparation_device(&self.owner, role)?;
-        create(&mut guest.device)
+        create(&self.native)
     }
 
     pub(in crate::graphics) fn counters(&self) -> Counts {

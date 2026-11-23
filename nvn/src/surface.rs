@@ -8,9 +8,11 @@ use std::sync::{Arc, Mutex, atomic::Ordering};
 
 use crate::texture::initial::Initial;
 
-pub(crate) const INLINE_SEED: u64 = u64::MAX - 1;
+pub(crate) const VIRGIN_SEED: u64 = u64::MAX - 2;
+const INLINE_SEED: u64 = u64::MAX - 1;
 
 pub(crate) enum PendingSeed {
+    Virgin,
     Initial,
     Transfer(u64),
 }
@@ -67,12 +69,14 @@ impl Surface {
     /// inline initializer must execute before the first physical consumer.
     /// Neither its presence nor a writer value is a completion receipt.
     pub fn has_contents(&self) -> bool {
-        self.0.seed.load(Ordering::Acquire) != 0 || self.last_write_value().is_some()
+        !matches!(self.0.seed.load(Ordering::Acquire), 0 | VIRGIN_SEED)
+            || self.last_write_value().is_some()
     }
 
     pub(crate) fn pending_seed(&self) -> Option<PendingSeed> {
         match self.0.seed.load(Ordering::Acquire) {
             0 | u64::MAX => None,
+            VIRGIN_SEED => Some(PendingSeed::Virgin),
             INLINE_SEED => Some(PendingSeed::Initial),
             value => Some(PendingSeed::Transfer(value)),
         }

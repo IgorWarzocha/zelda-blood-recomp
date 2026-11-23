@@ -47,7 +47,6 @@ pub struct Device {
     mapped_uploads: mapped_uploads::MappedUploads,
     pending: VecDeque<(u64, Program)>,
     texture_consumers: texture_lane::Consumers,
-    pub(crate) new_images: Vec<std::sync::Weak<crate::surface::Image>>,
 }
 
 impl Device {
@@ -102,7 +101,6 @@ impl Device {
             mapped_uploads: Default::default(),
             pending: Default::default(),
             texture_consumers: Default::default(),
-            new_images: Vec::new(),
         })
     }
     /// Capture GPU program endpoints only during the host's diagnostic window.

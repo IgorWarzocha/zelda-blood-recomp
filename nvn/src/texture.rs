@@ -1,4 +1,7 @@
-use crate::{Device, Error, Preparation, Surface, surface::Image};
+use crate::{
+    Device, Error, Preparation, Surface,
+    surface::{Image, VIRGIN_SEED},
+};
 use ash::vk;
 use std::{
     ops::Range,
@@ -86,11 +89,9 @@ pub(crate) fn aspects(f: vk::Format) -> vk::ImageAspectFlags {
 }
 
 impl Device {
-    /// Layout transitions for newly created images share the next queue submission.
-    pub fn create_texture(&mut self, info: TextureInfo) -> Result<Surface, Error> {
-        let surface = Image::allocate(self.context(), info)?;
-        self.new_images.push(Arc::downgrade(&surface.0));
-        Ok(surface)
+    #[track_caller]
+    pub fn create_texture(&self, info: TextureInfo) -> Result<Surface, Error> {
+        self.preparation.create_texture(info)
     }
     pub fn texture_view(
         &self,
@@ -102,6 +103,18 @@ impl Device {
 }
 
 impl Preparation {
+    /// The new image owns its pending layout transition. Neither allocation
+    /// nor the first-use transition establishes a content producer.
+    #[track_caller]
+    pub fn create_texture(&self, info: TextureInfo) -> Result<Surface, Error> {
+        let surface = Image::allocate(self.context(), info)?;
+        surface
+            .0
+            .seed
+            .store(VIRGIN_SEED, std::sync::atomic::Ordering::Relaxed);
+        Ok(surface)
+    }
+
     pub fn texture_view(
         &self,
         surface: &Surface,
@@ -116,12 +129,7 @@ impl Image {
         use vk::{AccessFlags2 as A, ImageLayout as L, PipelineStageFlags2 as P};
         vk::ImageMemoryBarrier2::default()
             .image(self.handle)
-            .subresource_range(
-                vk::ImageSubresourceRange::default()
-                    .aspect_mask(aspects(self.format))
-                    .level_count(self.info.levels)
-                    .layer_count(self.info.layers),
-            )
+            .subresource_range(self.full_range())
             .old_layout(L::GENERAL)
             .new_layout(L::GENERAL)
             .src_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
@@ -139,11 +147,7 @@ impl Image {
         dst: vk::PipelineStageFlags2,
         access: vk::AccessFlags2,
     ) {
-        let range = vk::ImageSubresourceRange::default()
-            .aspect_mask(aspects(self.format))
-            .level_count(self.info.levels)
-            .layer_count(self.info.layers);
-        self.barrier_range(cmd, initial, dst, access, range);
+        self.barrier_range(cmd, initial, dst, access, self.full_range());
     }
     pub(crate) fn barrier_range(
         &self,
@@ -153,8 +157,40 @@ impl Image {
         access: vk::AccessFlags2,
         range: vk::ImageSubresourceRange,
     ) {
+        let barrier = [self.layout_barrier(initial, dst, access, range)];
+        unsafe {
+            self.ctx.vk.cmd_pipeline_barrier2(
+                cmd,
+                &vk::DependencyInfo::default().image_memory_barriers(&barrier),
+            )
+        }
+    }
+
+    pub(crate) fn first_use_barrier(&self) -> vk::ImageMemoryBarrier2<'static> {
+        self.layout_barrier(
+            true,
+            vk::PipelineStageFlags2::ALL_COMMANDS,
+            vk::AccessFlags2::MEMORY_READ | vk::AccessFlags2::MEMORY_WRITE,
+            self.full_range(),
+        )
+    }
+
+    fn full_range(&self) -> vk::ImageSubresourceRange {
+        vk::ImageSubresourceRange::default()
+            .aspect_mask(aspects(self.format))
+            .level_count(self.info.levels)
+            .layer_count(self.info.layers)
+    }
+
+    fn layout_barrier(
+        &self,
+        initial: bool,
+        dst: vk::PipelineStageFlags2,
+        access: vk::AccessFlags2,
+        range: vk::ImageSubresourceRange,
+    ) -> vk::ImageMemoryBarrier2<'static> {
         use vk::{AccessFlags2 as A, ImageLayout as L, PipelineStageFlags2 as P};
-        let barrier = [vk::ImageMemoryBarrier2::default()
+        vk::ImageMemoryBarrier2::default()
             .image(self.handle)
             .subresource_range(range)
             .src_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
@@ -168,13 +204,7 @@ impl Image {
                 A::MEMORY_WRITE | A::MEMORY_READ
             })
             .dst_stage_mask(dst)
-            .dst_access_mask(access)];
-        unsafe {
-            self.ctx.vk.cmd_pipeline_barrier2(
-                cmd,
-                &vk::DependencyInfo::default().image_memory_barriers(&barrier),
-            )
-        }
+            .dst_access_mask(access)
     }
 }
 fn payload_size(

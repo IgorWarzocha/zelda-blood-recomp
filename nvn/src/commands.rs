@@ -65,7 +65,6 @@ pub(crate) enum Op {
         word: u32,
     },
     Image(ImageCopy),
-    InitializeImage(Surface),
     Barrier(crate::Barrier),
     HostRead(crate::readback::Release),
     /// Immutable execution scope. Byte ranges are optional lineage metadata;

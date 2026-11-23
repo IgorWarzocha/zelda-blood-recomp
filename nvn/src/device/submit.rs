@@ -120,19 +120,6 @@ impl Device {
             timestamps |= encoding.has_timestamps();
             scene |= encoding.has_scene();
         }
-        let init = if self.new_images.is_empty() {
-            None
-        } else {
-            Some(self.compile(|r| {
-                r.ops.extend(
-                    self.new_images
-                        .iter()
-                        .filter_map(std::sync::Weak::upgrade)
-                        .map(|img| crate::commands::Op::InitializeImage(crate::Surface(img))),
-                );
-                Ok(())
-            })?)
-        };
         let timestamp_spans = self.host_timestamps.destinations(lists);
         let released_timestamps = if timestamp_spans.is_empty() {
             None
@@ -162,12 +149,9 @@ impl Device {
         };
         let mut cuts = self.window_trace.prepare_cuts(self, lists);
         let ordered = cuts.interleave(lists);
-        let samples = self.samples.prepare(
-            self,
-            init.iter()
-                .chain(ordered.iter())
-                .chain(host_visibility.iter()),
-        )?;
+        let samples = self
+            .samples
+            .prepare(self, ordered.iter().chain(host_visibility.iter()))?;
         let mut buffers = Vec::with_capacity(samples.programs.len());
         let mut seed_groups = Vec::new();
         for (index, program) in samples.programs.iter().enumerate() {
@@ -283,7 +267,6 @@ impl Device {
         if let Some(sample) = probe {
             self.probe.retain(receipt.value, sample);
         }
-        self.new_images.clear();
         if let Some(trace) = &mut self.world_trace {
             trace.accepted(receipt.value, &samples.programs);
         }
