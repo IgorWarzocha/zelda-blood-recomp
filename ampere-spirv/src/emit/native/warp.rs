@@ -101,8 +101,31 @@ impl Gen {
     }
 
     pub(super) fn native_shfl(&mut self, word: Word, guard: Guard) -> Result<(), Error> {
-        let lane = self.native_lane();
         let input = self.reg(word.bits(24, 8) as u8);
+        let output = word.bits(81, 3) as usize;
+        if word.opcode() == 0xf89 && word.bits(58, 2) == 3 {
+            let control = word.bits(40, 13);
+            let segment = (control >> 8) & 31;
+            let within = 31 ^ segment;
+            let mask = word.bits(53, 5);
+            // An immediate XOR confined to the segment always passes a
+            // full-segment clamp. This includes the quad X/Y exchanges and
+            // cannot cross a guest warp on wave64. Keep the shuffle execution
+            // scope (QuadSwap would permit additional fragment helpers).
+            if mask & segment == 0 && control & within == within {
+                let scope = self.uconst(3);
+                let mask = self.uconst(mask);
+                let result = self
+                    .module
+                    .with_id(346, self.uint_ty, &[scope, input, mask]);
+                self.write(Dest::Reg(word.bits(16, 8) as u8), result, guard);
+                if output != 7 {
+                    self.store(self.preds[output], self.true_id);
+                }
+                return Ok(());
+            }
+        }
+        let lane = self.native_lane();
         let amount = if word.opcode() == 0x589 {
             self.reg(word.bits(32, 8) as u8)
         } else {
@@ -146,7 +169,6 @@ impl Gen {
             .with_id(169, self.uint_ty, &[valid, index, lane]);
         let result = self.native_shuffle(input, index);
         self.write(Dest::Reg(word.bits(16, 8) as u8), result, guard);
-        let output = word.bits(81, 3) as usize;
         if output != 7 {
             self.store(self.preds[output], valid);
         }
