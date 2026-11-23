@@ -210,8 +210,10 @@ def main():
                           gpu_operation_causal_profile=args.gpu_operation_causal_profile)
     except ValueError as error:
         parser.error(str(error))
-    if args.mode == "load" and env.pop("ZELDA_GUEST_HOT_TEXT", None) is not None:
-        print("Guest hot text: ordinary file RX retained for debugger mode", flush=True)
+    if args.mode == "load":
+        env["ZELDA_GUEST_ORDINARY_RX"] = "1"
+    companion = native_code.with_suffix(".so.hot-rx") if native_code.suffix == ".so" else None
+    sidecar = str(companion) if companion and companion.is_file() else None
     causal_trigger = run_capture.causal_environment(args, env, out)
     causal_input_at = None
     env.pop("ZELDA_HOST_BDA_LEDGER", None)
@@ -232,7 +234,7 @@ def main():
                     cpu_budget=run_resources.settings(args.cpu_limit),
                     revision=subprocess.check_output(["git", "rev-parse", "HEAD"], text=True).strip(),
                     dirty=subprocess.check_output(["git", "status", "--short"], text=True),
-                    native_code=dict(path=str(native_code), sha256=native_sha256),
+                    native_code=dict(path=str(native_code), sha256=native_sha256, hot_rx_sidecar=sidecar),
                     flags={k: v for k, v in env.items() if k.startswith("ZELDA_")})
     (out / "run.json").write_text(json.dumps(manifest, indent=2))
     live_input = out / "live-input.txt" if args.mode == "load" or args.input_pulses else None
@@ -300,7 +302,6 @@ def main():
                     interrupt_at=args.interrupt_at,
                     input_delay=args.input_delay, input_pulses=args.input_pulses,
                     memory_gib=args.memory_gib, command=command,
-                    native_code=dict(path=str(native_code), sha256=native_sha256),
                     live_input=env.get("DKB_LIVE_INPUT"),
                     flags={k: v for k, v in env.items() if k.startswith("ZELDA_")})
     (out / "run.json").write_text(json.dumps(manifest, indent=2))

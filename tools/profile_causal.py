@@ -38,7 +38,7 @@ def load_edge(run, pid):
 def launch(command, *, causal=True):
     """Consume the runner's own path publication, without a human relay."""
     child = subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-                             text=True, bufsize=1)
+                             env=dict(os.environ, ZELDA_GUEST_ORDINARY_RX="1"), text=True, bufsize=1)
     published = []
 
     def forward():
@@ -162,8 +162,6 @@ def main():
     if args.launch:
         if args.run or args.pid:
             parser.error("--launch cannot be combined with run/pid")
-        if os.environ.get("ZELDA_GUEST_HOT_TEXT"):
-            parser.error("unset ZELDA_GUEST_HOT_TEXT for file-backed CPU symbolization")
         if not args.no_causal_trigger and "--frame-causal-manual" not in args.launch:
             parser.error("launched runner requires --frame-causal-manual")
         args.run, args.pid, runner = launch(args.launch, causal=not args.no_causal_trigger)
@@ -197,8 +195,10 @@ def main():
     if args.perf_unprivileged and proc_root.stat().st_uid != os.getuid():
         parser.error("--perf-unprivileged requires a host owned by the current user")
     live_flags = (proc_root / "environ").read_bytes().split(b"\0")
-    if any(flag.startswith(b"ZELDA_GUEST_HOT_TEXT=") for flag in live_flags):
-        parser.error("symbolized CPU profile requires a fresh run without ZELDA_GUEST_HOT_TEXT")
+    if (manifest["native_code"].get("hot_rx_sidecar")
+            and b"ZELDA_GUEST_ORDINARY_RX=1" not in live_flags
+            and not any(flag.startswith(b"ZELDA_FRAME_CAUSAL_TRACE=") for flag in live_flags)):
+        parser.error("symbolized CPU profile requires a fresh run with ZELDA_GUEST_ORDINARY_RX=1")
     if args.no_causal_trigger:
         if any(flag.startswith(b"ZELDA_FRAME_CAUSAL_TRACE=") for flag in live_flags):
             parser.error("live host has causal instrumentation configured")

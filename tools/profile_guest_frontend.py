@@ -35,7 +35,10 @@ def workers(proc):
 
 def hot_receipt(run, manifest):
     """Join the installation receipt to the manifest and demanded sidecar."""
-    sidecar = manifest['flags'].get('ZELDA_GUEST_HOT_TEXT')
+    sidecar = manifest['native_code'].get('hot_rx_sidecar')
+    ordinary = manifest['flags'].get('ZELDA_GUEST_ORDINARY_RX') == '1'
+    if ordinary:
+        return None
     if not sidecar:
         return None
     fields = Path(sidecar).read_text().split()

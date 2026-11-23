@@ -92,7 +92,7 @@ def main():
     parser.add_argument('--fp-lane-div-census', action='store_true',
                         help='diagnostic guest build counting successful FDIV .2S as well as FP vector retries')
     parser.add_argument('--layout-profile', type=Path,
-                        help='private bounded run directory for an experimental guest text order')
+                        help='private bounded run directory for a profile-ordered guest library')
     parser.add_argument('--layout-profile-dso', type=Path,
                         help='exact unstripped guest DSO that was loaded in --layout-profile')
     parser.add_argument('--jobs', type=int,
@@ -125,9 +125,10 @@ def main():
             parser.error('layout requires fresh sectioned objects and exact --native-retain-entries')
         out = args.out.resolve()
         control = out.with_name(out.stem + '-unordered.so')
+        companion = out.with_suffix('.so.hot-rx')
         if (out.suffix != '.so' or args.out.is_symlink() or out == args.layout_profile_dso.resolve()
-                or out.exists() or control.is_symlink() or control.exists()):
-            parser.error('layout requires new ordered (--out) and paired *-unordered.so outputs')
+                or any(path.exists() or path.is_symlink() for path in (out, control, companion))):
+            parser.error('layout requires new ordered, unordered and adjacent hot-RX output paths')
     if (args.native_profile_extra < 0 or bool(args.native_profile) != (args.native_profile_extra > 0)
             or (args.native_profile and not args.native_compiler)):
         parser.error('profile selection requires --native-compiler, --native-profile and positive --native-profile-extra')
@@ -143,8 +144,8 @@ def main():
     if status is not None:
         return status
     if args.layout_profile:
-        from text_layout import (ALIGN_LINK, capture_profile, order_file,
-                                 verify_native_objects, verify_order)
+        from text_layout import (ALIGN_LINK, capture_profile, hot_rx_admission, order_file,
+                                 private_write, verify_native_objects, verify_order)
         text_profile = capture_profile(args.layout_profile, args.layout_profile_dso)
     root = Path(__file__).resolve().parents[1]
     generated = args.generated.resolve()
@@ -252,12 +253,22 @@ def main():
         planned = order_file(work, text_profile, control_temp)
         run([*linker, *ALIGN_LINK, '-Xlinker', '--symbol-ordering-file=' + str(planned[0]),
              '-o', temporary])
-        verify_order(work, planned, temporary, control_temp)
-        control_temp.replace(control)
+        receipt = verify_order(work, planned, temporary, control_temp)
+        admission = hot_rx_admission(receipt)
+        if admission:
+            private_write(companion, admission)
+            print(companion)
+        else:
+            print('layout: ordered product retained on ordinary RX (no bounded hot prefix)')
+        # Fail rather than replacing a product that arrived during this build.
+        os.link(control_temp, control)
+        control_temp.unlink()
+        os.link(temporary, out)
+        temporary.unlink()
         print(control)
     else:
         run([*linker, '-o', temporary])
-    temporary.replace(out)
+        temporary.replace(out)
     print(out)
 
 

@@ -13,6 +13,7 @@ from elftools.elf.elffile import ELFFile
 
 
 HUGE = 2 * 1024 * 1024
+HOT_RX_MAX_PAGES = 8
 SHN_XINDEX = 0xffff
 ALIGN_LINK = ['-Wl,-z,max-page-size=0x200000', '-Wl,-z,separate-loadable-segments',
               '-Wl,-z,text', '-Wl,--build-id=sha1', '-Wl,--no-relax', '-Wl,--icf=none']
@@ -28,6 +29,23 @@ def read_json(path):
 def private_write(path, value):
     path.touch(mode=0o600, exist_ok=False)
     path.write_text(value)
+
+
+def companion_path(dso):
+    return dso.with_suffix('.so.hot-rx')
+
+
+def hot_rx_admission(receipt):
+    """One bounded ordered prefix; the unordered member never gets a sidecar."""
+    ordered, control = receipt['ordered'], receipt['unordered']
+    pages = ordered['prefix_90pct_2mib_pages']
+    if (type(pages) is not int or not 1 <= pages <= HOT_RX_MAX_PAGES
+            or pages >= control['prefix_90pct_2mib_pages']
+            or pages * HUGE >= ordered['rx_size']
+            or not 0 < receipt['matched_samples'] <= receipt['profile']['function_samples']):
+        return None
+    fields = (ordered['rx_file_offset'], ordered['rx_vaddr'], ordered['rx_size'], pages * HUGE)
+    return f"ZELDAHOT01 {ordered['sha256']} {ordered['build_id']} " + ' '.join(f'{n:x}' for n in fields) + '\n'
 
 
 @dataclass(frozen=True)
@@ -255,3 +273,4 @@ def verify_order(work, planned, ordered_path, control_path):
     path = work / 'guest-text-layout.private.json'
     private_write(path, json.dumps(result, indent=2) + '\n')
     print(f'layout proof: {path}', flush=True)
+    return result

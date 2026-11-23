@@ -1,5 +1,6 @@
 //! Replace only a profile-qualified guest RX prefix before publishing the DSO.
 
+mod elf;
 mod maps;
 
 use std::{
@@ -98,11 +99,26 @@ impl From<io::Error> for Error {
 /// Caller owns this not-yet-published DSO and guarantees immutable file bytes.
 pub(super) unsafe fn prepare(
     dso: &Path,
-    sidecar: &Path,
     describe: usize,
     hash: impl FnOnce(&Path) -> io::Result<String>,
 ) -> Result<(), RunError> {
-    match unsafe { install(dso, sidecar, describe, hash) } {
+    let result = (|| {
+        let dso = dso.canonicalize()?;
+        if dso.extension().is_none_or(|ext| ext != "so") {
+            return Ok(());
+        }
+        let sidecar = dso.with_extension("so.hot-rx");
+        match sidecar.symlink_metadata() {
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
+            Err(error) => return Err(error.into()),
+            Ok(meta) if !meta.is_file() => {
+                return Err(Error::decline("not a regular hot-RX sidecar"));
+            }
+            Ok(_) => {}
+        }
+        unsafe { install(&dso, &sidecar, describe, hash) }
+    })();
+    match result {
         Ok(()) => Ok(()),
         Err(Error::Fallback(reason)) => {
             eprintln!("guest-hot-text: ordinary RX ({reason})");
@@ -115,6 +131,9 @@ pub(super) unsafe fn prepare(
 }
 
 fn ordinary_requested() -> Result<bool, Error> {
+    if std::env::var_os("ZELDA_GUEST_ORDINARY_RX").as_deref() == Some("1".as_ref()) {
+        return Ok(true);
+    }
     let status = std::fs::read_to_string("/proc/self/status")?;
     let tracer = status
         .lines()
@@ -142,7 +161,7 @@ unsafe fn install(
 ) -> Result<(), Error> {
     if ordinary_requested()? {
         return Err(Error::decline(
-            "debugger or symbolized causal capture requested",
+            "ordinary mapping requested by launch or active debugger",
         ));
     }
     if unsafe { libc::sysconf(libc::_SC_PAGESIZE) } != BASE_PAGE as libc::c_long {
@@ -154,6 +173,7 @@ unsafe fn install(
     if !metadata.is_file() || metadata.len() < plan.offset + plan.filesz {
         return Err(Error::decline("not the retained regular ELF"));
     }
+    elf::validate(&file, &plan)?;
     let fd = file.as_raw_fd();
     // Hash the pinned inode, never a second lookup of the launch path.
     if hash(&PathBuf::from(format!("/proc/self/fd/{fd}")))? != plan.sha {
