@@ -17,7 +17,16 @@ pub(crate) fn install(
     profile: &Path,
     fsr_assets: &Path,
 ) -> Result<(), BootFault> {
-    let _ = now_ns();
+    // Bound the private presentation clock in the profiler's monotonic domain
+    // once at installation, without enabling per-frame causal accounting.
+    let before = platform::time::now_ns();
+    let private_ns = now_ns();
+    let after = platform::time::now_ns();
+    if let (Ok(before_ns), Ok(after_ns)) = (before, after) {
+        eprintln!(
+            "present.clock_bridge: private_ns={private_ns} monotonic_before_ns={before_ns} monotonic_after_ns={after_ns}"
+        );
+    }
     player::install(settings, profile, fsr_assets).map_err(|error| BootFault::Media {
         detail: error.to_string(),
     })?;

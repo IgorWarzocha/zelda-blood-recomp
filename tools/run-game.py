@@ -383,7 +383,7 @@ def main():
                                                  press=presses, buttons="A" if held else "")) + "\n")
                     inputs.flush()
                     if not held and args.input_pulses is not None and presses >= args.input_pulses:
-                        gate.checkpoint("automatic-input-complete", elapsed, presses=presses,
+                        gate.checkpoint("automatic-input-complete", elapsed, monotonic_ns=edge, presses=presses,
                                         meaning="input released; scene awaits inspection, not verified gameplay")
                 elif live_input is not None and held:
                     held = False
