@@ -207,6 +207,7 @@ impl PostprocessLineage {
                     }
                 }
                 if let Op::Launch(launch) = command {
+                    let mut matched = false;
                     for descriptor in launch.materials().iter().flat_map(|m| m.diagnostic_descriptors()) {
                         let view = match &descriptor.value {
                             DescriptorValue::Texture(view)
@@ -217,10 +218,14 @@ impl PostprocessLineage {
                         if trace.watches.iter().any(|watch| watch.surface.as_ref()
                             .is_some_and(|surface| surface.matches(view.surface())))
                         {
+                            matched = true;
                             trace.row(format_args!("{at} binding={} element={} image={:#x} view_format={:?} usage={:?} levels={:?} layers={:?} write={}",
                                 descriptor.binding, descriptor.element, view.surface().identity(), view.info().format,
                                 view.info().usage, view.info().levels, view.info().layers, descriptor.write));
                         }
+                    }
+                    if matched {
+                        trace.row(format_args!("{at} executable {}", launch.diagnostic()));
                     }
                 }
                 let mut images = ImageFootprint::default();

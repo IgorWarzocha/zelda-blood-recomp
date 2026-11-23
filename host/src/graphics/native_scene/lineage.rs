@@ -48,6 +48,7 @@ impl Marker {
         };
         match self {
             Self::Composite { draw, .. } if matches!(&branch.phase, Phase::Composite) => {
+                image("guest_world_hdr", branch.frame.original_hdr());
                 if let [Some(output)] = &*draw.colors {
                     image("guest_composite", output.surface());
                 }
