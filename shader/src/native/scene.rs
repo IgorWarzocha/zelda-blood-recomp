@@ -30,9 +30,6 @@ pub enum ScenePostprocessStage {
     /// index=96*group_x+thread_x; index>=counter[0] exits before list access.
     /// The record's x/4,y/4 fetch the classifier map; x&3,y&3 select its bits.
     /// The indirect X word is counter+4; Y/Z are not written by TileClassify.
-    /// This exact source reads no C0 bytes below +0x20: all constant operands
-    /// are literal. Its only launch-coordinate reads are local X and group X.
-    /// Dispatch dimensions therefore need no copy into its private C0 header.
     /// C0+0x20/+0x24 also participate in floating coordinate multiplication.
     /// Output operations are storage-image reductions, not ordinary stores.
     TileResolve,
@@ -50,12 +47,6 @@ pub enum ScenePostprocessStage {
     /// alone do not prove replacement ratios: retain the neural model and its
     /// gathers/stores while validating the actual input/output domain equations.
     Neural,
-}
-
-impl ScenePostprocessStage {
-    pub fn uses_indirect_driver_header(self) -> bool {
-        !matches!(self, Self::TileResolve)
-    }
 }
 
 impl Source {

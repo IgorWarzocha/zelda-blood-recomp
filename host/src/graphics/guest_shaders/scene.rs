@@ -9,6 +9,13 @@ use std::collections::BTreeMap;
 
 pub(super) const ORIGIN_SOURCE: u64 = 0x2407_c9a1_4d62_a1d6;
 
+/// Only the authenticated TileResolve source omits this mirror. Its literal
+/// C0 reads begin at +0x20 (PC +0x2040); it has no indexed CBUF reads. Its
+/// only launch coordinates are local X and group X, supplied by the dispatch.
+pub(super) fn uses_indirect_driver_header(stage: Stage) -> bool {
+    stage != Stage::TileResolve
+}
+
 pub(super) struct Original {
     stage: Stage,
     root: n::RootState,
@@ -105,7 +112,11 @@ impl StagePacket {
             &mut root,
             &mut uses,
         )?;
-        if self.indirect_driver.is_some() {
+        if self.indirect_driver.is_some()
+            || (request.groups.is_none()
+                && request.stage != Stage::Composite
+                && uses_indirect_driver_header(original.stage))
+        {
             return Err(fault(
                 "native scene fork requires an invariant driver header",
             ));

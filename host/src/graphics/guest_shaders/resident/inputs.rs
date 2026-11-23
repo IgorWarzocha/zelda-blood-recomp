@@ -107,7 +107,7 @@ impl PacketInputs<'_> {
             (0x644, 4) => self.artifact.interface.first_instance_constant,
             (4, 12) => !matches!(
                 self.source.scene_postprocess_stage(),
-                Ok(Some(stage)) if !stage.uses_indirect_driver_header()
+                Ok(Some(stage)) if !scene::uses_indirect_driver_header(stage)
             ),
             _ => true,
         })
