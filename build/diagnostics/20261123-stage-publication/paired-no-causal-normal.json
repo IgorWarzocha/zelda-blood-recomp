@@ -1,0 +1,200 @@
+{
+  "schema": "zelda-matched-no-causal-normal-v1",
+  "source_only_baseline_diff": [
+    "tools/AGENTS.md",
+    "tools/profile_causal.py"
+  ],
+  "common": {
+    "mode": "performance",
+    "seconds": 180,
+    "preparation_seconds": 900,
+    "input_delay": 32,
+    "input_pulses": 3,
+    "flags": {
+      "ZELDA_NATIVE_SPIRV_OPTIMIZE": "1",
+      "ZELDA_GPU_MEMORY_AUDIT": "0",
+      "ZELDA_CPU_STATS": "1",
+      "ZELDA_GPU_OPERATION_PROFILE": "0",
+      "ZELDA_GPU_OPERATION_PROFILE_CAUSAL": "0",
+      "ZELDA_GPU_OPERATION_PROFILE_AFTER_PRESENT": "1",
+      "ZELDA_GPU_OPERATION_PROFILE_AFTER_MS": "0",
+      "ZELDA_GPU_OPERATION_PROFILE_DURATION_MS": "60000",
+      "ZELDA_EXPERIMENT_RESIDENT_TEXTURE_TRANSFER": "1",
+      "ZELDA_EXPERIMENT_BATCH_CHECKPOINTS": "1",
+      "ZELDA_EXPERIMENT_C_TEXTURE_FENCE_POLICY": "1"
+    },
+    "causal_configured": false,
+    "gpu_operation_profile": false,
+    "recording_command": [
+      "sudo",
+      "-n",
+      "perf",
+      "record",
+      "-p",
+      "<host-pid>",
+      "-e",
+      "cpu-clock",
+      "-F",
+      "199",
+      "--call-graph",
+      "dwarf,16384",
+      "--proc-map-timeout",
+      "1500",
+      "-k",
+      "mono",
+      "-N",
+      "-B",
+      "-m",
+      "1024",
+      "-D",
+      "-1",
+      "--control",
+      "fifo:<run-private>/perf-control.fifo,<run-private>/perf-ack.fifo",
+      "-o",
+      "<run-private>/perf.data"
+    ],
+    "decoder": {
+      "executable": "/usr/bin/perf",
+      "sha256": "99915acdaa90a558e27eb7d532d801f8eee2c91bb4fd2a39a17b8bef472d9387",
+      "unwind": "libdw",
+      "inline_symbols": false
+    }
+  },
+  "manifest_only_difference": "Current instrumentation has driver_trace={} metadata; baseline omits that field. Root checked the runner changes and the relevant trace environment was empty in both runs.",
+  "runs": [
+    {
+      "run": "20261123T045140.793760Z-performance",
+      "source": "71e1bcd7563e6bccf23f826fd3a6d9169fa92030",
+      "runtime": "61bd1e73",
+      "host_sha256": "55295f6f4f26e946fa9065a6e8bfe4fb1487a8d3dc84d9fe24c0eb9218598d59",
+      "native_guest_sha256": "7d58669d0b430a7210ab2c3b5870000d3f2fe1d362d0edd4ca56bf3ab18b03f7",
+      "input_complete_elapsed": 56.94384840299608,
+      "third_press_monotonic_ns": 112209717365860,
+      "third_release_monotonic_ns": 112210117805928,
+      "fps": {
+        "qualification": "nominal runner elapsed applied to private present clock; no exact origin bridge retained",
+        "offset_seconds": [
+          77,
+          107
+        ],
+        "first": {
+          "frame": 3397,
+          "present_ns": 134822528866,
+          "line": 10071
+        },
+        "last": {
+          "frame": 3454,
+          "present_ns": 163117870332,
+          "line": 10157
+        },
+        "frames": 57,
+        "seconds": 28.295341466,
+        "value": 2.0144658819011547
+      },
+      "native_compile_rows_total": 0,
+      "native_compile_rows_in_fps_window": 0,
+      "source_clean": true,
+      "host_snapshot_matches": true,
+      "runner_exit": 0,
+      "runner_escalated_stop": false,
+      "selected_fault_marker_count": 0,
+      "causal_files_present": false,
+      "sampling": {
+        "clock": "CLOCK_MONOTONIC",
+        "causal_configured": false,
+        "causal_triggered": false,
+        "causal_inactive_at_end": true,
+        "no_causal_trigger": true,
+        "perf_include_kernel": true,
+        "perf_unprivileged": false,
+        "cpu_event": "cpu-clock",
+        "perf_stack_bytes": 16384,
+        "after_load_seconds": 110.0,
+        "sample_seconds": 20.0,
+        "sample_begin_ns": 112321475601164,
+        "sample_end_ns": 112341485636159,
+        "runner_returncode": 0,
+        "runner_wait_complete_ns": 112358628963967,
+        "export_begin_ns": 112358628966267,
+        "export_end_ns": 112362762328811
+      },
+      "perf_enable_ack_ns": 112321475360442,
+      "perf_disable_ack_ns": 112341485358765,
+      "perf_returncode": -2,
+      "decoded_samples_returncode": 0,
+      "decoded_ips_returncode": 0,
+      "runner_dpm_restore": "not-run"
+    },
+    {
+      "run": "20261123T050042.566941Z-performance",
+      "source": "6ad1bc064d5783a522c8fa7fd7131944c8ca9771",
+      "runtime": "c6f2e7ae",
+      "host_sha256": "df5efe66aa0965ce3c09ff1e304baad7f53834a1e51549ce30fbcf4d00fcca22",
+      "native_guest_sha256": "7d58669d0b430a7210ab2c3b5870000d3f2fe1d362d0edd4ca56bf3ab18b03f7",
+      "input_complete_elapsed": 56.93677499300975,
+      "third_press_monotonic_ns": 112808692693753,
+      "third_release_monotonic_ns": 112809093141024,
+      "fps": {
+        "qualification": "nominal runner elapsed applied to private present clock; no exact origin bridge retained",
+        "offset_seconds": [
+          77,
+          107
+        ],
+        "first": {
+          "frame": 3434,
+          "present_ns": 134665540634,
+          "line": 10041
+        },
+        "last": {
+          "frame": 3498,
+          "present_ns": 163199487853,
+          "line": 10128
+        },
+        "frames": 64,
+        "seconds": 28.533947219,
+        "value": 2.242942398007384
+      },
+      "native_compile_rows_total": 0,
+      "native_compile_rows_in_fps_window": 0,
+      "source_clean": true,
+      "host_snapshot_matches": true,
+      "runner_exit": 0,
+      "runner_escalated_stop": false,
+      "selected_fault_marker_count": 0,
+      "causal_files_present": false,
+      "sampling": {
+        "clock": "CLOCK_MONOTONIC",
+        "causal_configured": false,
+        "causal_triggered": false,
+        "causal_inactive_at_end": true,
+        "no_causal_trigger": true,
+        "perf_include_kernel": true,
+        "perf_unprivileged": false,
+        "cpu_event": "cpu-clock",
+        "perf_stack_bytes": 16384,
+        "after_load_seconds": 110.0,
+        "sample_seconds": 20.0,
+        "sample_begin_ns": 112919911520677,
+        "sample_end_ns": 112939920070079,
+        "runner_returncode": 0,
+        "runner_wait_complete_ns": 112956444367181,
+        "export_begin_ns": 112956444369821,
+        "export_end_ns": 112958074280882
+      },
+      "perf_enable_ack_ns": 112919911369755,
+      "perf_disable_ack_ns": 112939919844906,
+      "perf_returncode": -2,
+      "decoded_samples_returncode": 0,
+      "decoded_ips_returncode": 0,
+      "runner_dpm_restore": "not-run"
+    }
+  ],
+  "comparison": {
+    "current_over_baseline": 0.89813536169756,
+    "fps_absolute": -0.22847651610622943
+  },
+  "clock_qualification": "Each reported interval duration is exact in its own private clock. Selection by runner input elapsed is nominal: presentation START is an unexported OnceLock<Instant>, and no causal same-frame monotonic receipt exists. Wall/monotonic screenshot pairs and later HUD heartbeats do not establish that origin.",
+  "scope": "CPU profiler begins after third automatic A press+110s. No first22 causal or publication-counter comparison is available.",
+  "power_qualification": "The recorded run commands requested no GPU performance-policy override; verification says dpm_restore=not-run. Device-policy observations belong to root\u2019s separate run receipts.",
+  "ordinary_counters": "No publication, stage-template, control-owner or ordered-batch event snapshots were captured. The exit callback CPU report covers the first displayed-present60s, not these FPS endpoints or the later perf sample."
+}
