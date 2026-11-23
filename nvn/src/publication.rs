@@ -2,10 +2,13 @@
 //! Buffer ownership, including every native Span, excludes overwrite in flight.
 use crate::{Error, PhysicalSlice, Preparation, allocation::Span};
 use std::sync::Arc;
+mod bank;
 mod retirement;
+mod sparse;
 mod storage;
 mod words;
 pub use retirement::DormantInputs;
+pub use sparse::SparseData;
 use storage::Slot;
 pub(crate) use storage::{PhysicalCharge, Store};
 
@@ -52,20 +55,30 @@ impl DataPublication {
         Ok(Some(slot.slice()))
     }
 
-    /// Offsets are ordered, disjoint 32-bit words. Omitted words are zero.
-    /// The iterator borrows one immutable input, including across its clones.
-    /// A value change may fork the storage, never an outstanding consumer.
-    pub fn publish<I>(
+    /// Publish a view of the original validated sparse input. Unselected and
+    /// omitted words are zero; prior native consumers keep their old value.
+    pub fn publish_sparse(
         &mut self,
         device: &Preparation,
-        len: usize,
-        words: I,
-    ) -> Result<PhysicalSlice, Error>
-    where
-        I: IntoIterator<Item = (u32, u32)>,
-        I::IntoIter: Clone,
-    {
-        self.publish_input(device, len, words::Sparse::new(len, words.into_iter())?)
+        data: &SparseData,
+        prefix: usize,
+        ignored: Option<u32>,
+    ) -> Result<PhysicalSlice, Error> {
+        let input = bank::Bank::sparse(data, prefix, ignored)?;
+        self.publish_input(device, input.len(), input)
+    }
+
+    /// Borrow the original immutable dense bank without making sparse pairs.
+    /// The selected view and original Arc become the physical value receipt.
+    pub fn publish_bytes(
+        &mut self,
+        device: &Preparation,
+        data: &Arc<[u8]>,
+        prefix: usize,
+        ignored: Option<u32>,
+    ) -> Result<PhysicalSlice, Error> {
+        let input = bank::Bank::dense(data, prefix, ignored)?;
+        self.publish_input(device, input.len(), input)
     }
 
     /// Dense records have implicit offsets and a fixed complete word count.

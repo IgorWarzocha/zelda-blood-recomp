@@ -102,11 +102,13 @@ impl Output {
         Ok(())
     }
 
-    fn finish(self, len: usize) -> Payload {
-        match self {
+    fn finish(self, len: usize) -> Result<Payload, BootFault> {
+        Ok(match self {
             Self::Dense(bytes) => Payload::Dense(bytes.into()),
-            Self::Sparse(words) => Payload::Sparse(Arc::new(Patch::new(len, words))),
-        }
+            Self::Sparse(words) => {
+                Payload::Sparse(nvn::SparseData::new(len, words).map_err(fault)?)
+            }
+        })
     }
 }
 enum Operation {
@@ -239,7 +241,7 @@ impl Program {
                         sparse_writes.dense_bytes += bytes.len as u64;
                         sparse_writes.words += words.len() as u64;
                     }
-                    Bank::Bytes(out.finish(bytes.len))
+                    Bank::Bytes(out.finish(bytes.len)?)
                 }
             };
         }

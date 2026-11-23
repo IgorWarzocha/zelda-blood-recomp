@@ -26,7 +26,6 @@ pub(in crate::graphics::guest_shaders) struct Publication {
 struct RetainedPacket {
     packet: Arc<PhysicalPacket>,
     identity: Identity,
-    proof: MappingProof,
 }
 struct Facts {
     source: Arc<n::Source>,
@@ -86,7 +85,15 @@ impl Publication {
                         &self.facts.as_ref().unwrap().prefixes,
                         logical_banks,
                     )
-                    .or_else(|| (!current.proof.current(device)).then_some(PacketBuild::Mapping))
+                    .or_else(|| {
+                        (!self
+                            .banks
+                            .iter_mut()
+                            .all(|bank| bank.mappings_current(device))
+                            || !self.windows.mappings_current(device)
+                            || !self.lookup.mappings_current(device))
+                        .then_some(PacketBuild::Mapping)
+                    })
             } else {
                 Some(PacketBuild::Code)
             };
@@ -169,7 +176,7 @@ impl Publication {
                 }
                 uses.push(usage);
             }
-            holes.extend(bank.holes);
+            holes.extend_from_slice(bank.holes);
             indirect_driver = indirect_driver.or(bank.indirect);
         }
         let windows = self.windows.bind(input.windows, device)?;
@@ -267,12 +274,6 @@ impl Publication {
         {
             self.current = Some(RetainedPacket {
                 identity: Identity::capture(input),
-                proof: MappingProof::capture(
-                    device,
-                    &packet.uses,
-                    &packet.null_checks,
-                    &packet.holes,
-                ),
                 packet: packet.clone(),
             });
         }

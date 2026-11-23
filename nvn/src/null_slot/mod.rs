@@ -109,6 +109,14 @@ impl NullCheck {
             .flat_map(|usage| usage.range.mapping_witnesses())
     }
 
+    /// The packet already retains every original mapped input.
+    pub fn mappings_current(&self) -> bool {
+        self.packet
+            .uses
+            .iter()
+            .all(|usage| usage.range.mappings_current())
+    }
+
     pub(crate) fn record(&self, r: &mut Recorder<'_>) -> Result<(), Error> {
         r.dispatch(&self.pipeline, &self.packet, [1; 3])
     }

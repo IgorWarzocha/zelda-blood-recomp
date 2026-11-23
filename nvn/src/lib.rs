@@ -50,7 +50,7 @@ mod preparation;
 mod publication;
 pub use predicate::{PredicateDraw, PredicateLineage, PredicateOperand};
 pub use preparation::{Preparation, Sealing};
-pub use publication::{DataPublication, DormantInputs};
+pub use publication::{DataPublication, DormantInputs, SparseData};
 mod upload_arena;
 pub use map::{MapVacancy, MapWitness};
 pub use physical::{AllocationWitness, PhysicalSlice, PhysicalUse};

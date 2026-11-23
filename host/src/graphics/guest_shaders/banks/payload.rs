@@ -5,34 +5,14 @@ use std::sync::Arc;
 #[derive(Clone)]
 pub(in crate::graphics::guest_shaders) enum Payload {
     Dense(Arc<[u8]>),
-    Sparse(Arc<Patch>),
-}
-
-#[derive(PartialEq)]
-pub(in crate::graphics::guest_shaders) struct Patch {
-    len: usize,
-    words: Vec<(u16, u32)>,
-}
-
-impl Patch {
-    pub(super) fn new(len: usize, mut words: Vec<(u16, u32)>) -> Self {
-        words.sort_unstable_by_key(|&(at, _)| at);
-        debug_assert!(words.windows(2).all(|w| w[0].0 < w[1].0));
-        Self { len, words }
-    }
-
-    fn at(&self, byte: usize) -> u32 {
-        self.words
-            .binary_search_by_key(&(byte as u16), |&(at, _)| at)
-            .map_or(0, |index| self.words[index].1)
-    }
+    Sparse(nvn::SparseData),
 }
 
 impl Payload {
     pub fn same(&self, other: &Self) -> bool {
         match (self, other) {
             (Self::Dense(a), Self::Dense(b)) => Arc::ptr_eq(a, b) || a == b,
-            (Self::Sparse(a), Self::Sparse(b)) => Arc::ptr_eq(a, b) || a == b,
+            (Self::Sparse(a), Self::Sparse(b)) => a.same(b),
             _ => false,
         }
     }
@@ -57,13 +37,13 @@ impl Payload {
                     }
             }
             (Self::Sparse(a), Self::Sparse(b)) => {
-                Arc::ptr_eq(a, b)
-                    || a.words
+                a.same_owner(b)
+                    || a.words()
                         .iter()
                         .take_while(|(at, _)| usize::from(*at) < prefix)
                         .filter(|(at, _)| Some(u32::from(*at)) != ignored)
                         .eq(b
-                            .words
+                            .words()
                             .iter()
                             .take_while(|(at, _)| usize::from(*at) < prefix)
                             .filter(|(at, _)| Some(u32::from(*at)) != ignored))
@@ -80,38 +60,15 @@ impl Payload {
         ignored: Option<u32>,
     ) -> Result<nvn::PhysicalSlice, nvn::Error> {
         match self {
-            Self::Dense(bytes) => publication.publish(
-                device,
-                bytes.len(),
-                bytes
-                    .chunks_exact(4)
-                    .take(prefix.div_ceil(4))
-                    .enumerate()
-                    .map(|(i, bytes)| {
-                        (
-                            (i * 4) as u32,
-                            u32::from_le_bytes(bytes.try_into().unwrap()),
-                        )
-                    })
-                    .filter(|(at, _)| (*at as usize) < prefix && Some(*at) != ignored),
-            ),
-            Self::Sparse(patch) => publication.publish(
-                device,
-                patch.len,
-                patch
-                    .words
-                    .iter()
-                    .take_while(|(at, _)| usize::from(*at) < prefix)
-                    .map(|&(at, word)| (u32::from(at), word))
-                    .filter(|(at, _)| (*at as usize) < prefix && Some(*at) != ignored),
-            ),
+            Self::Dense(bytes) => publication.publish_bytes(device, bytes, prefix, ignored),
+            Self::Sparse(patch) => publication.publish_sparse(device, patch, prefix, ignored),
         }
     }
 
     pub fn len(&self) -> usize {
         match self {
             Self::Dense(bytes) => bytes.len(),
-            Self::Sparse(patch) => patch.len,
+            Self::Sparse(patch) => patch.len(),
         }
     }
 
@@ -124,11 +81,11 @@ impl Payload {
             Self::Sparse(patch) => {
                 let aligned = byte & !3;
                 let bits = (byte & 3) * 8;
-                let low = patch.at(aligned);
+                let low = sparse_word(patch, aligned);
                 if bits == 0 {
                     low
                 } else {
-                    low >> bits | patch.at(aligned + 4) << (32 - bits)
+                    low >> bits | sparse_word(patch, aligned + 4) << (32 - bits)
                 }
             }
         })
@@ -140,7 +97,7 @@ impl Payload {
         match self {
             Self::Dense(bytes) => dst.copy_from_slice(bytes),
             Self::Sparse(patch) => {
-                for &(at, value) in &patch.words {
+                for &(at, value) in patch.words() {
                     let at = usize::from(at);
                     dst[at..at + 4].copy_from_slice(&value.to_le_bytes());
                 }
@@ -156,4 +113,11 @@ impl Payload {
         self.write_zeroed(&mut bytes);
         bytes.into()
     }
+}
+
+fn sparse_word(patch: &nvn::SparseData, byte: usize) -> u32 {
+    patch
+        .words()
+        .binary_search_by_key(&(byte as u16), |&(at, _)| at)
+        .map_or(0, |index| patch.words()[index].1)
 }

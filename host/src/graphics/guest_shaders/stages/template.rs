@@ -114,12 +114,13 @@ impl State {
             input.site.remember(&selected, scope);
             selected
         };
-        let readonly_constant_banks =
-            banks.readonly_constant_banks(input.launch, &program.analysis);
+        let (readonly_constant_banks, qualified_constant_domain) =
+            banks.native_constant_policy(input.launch, &program.analysis, device.caps());
         let executable = template.executable(
             &selected.material,
             &mut self.compilation,
             readonly_constant_banks,
+            qualified_constant_domain,
             device.caps(),
         )?;
         let pointer_witness = roots::indexed::append(

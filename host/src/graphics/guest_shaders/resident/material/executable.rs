@@ -11,6 +11,7 @@ struct Executable {
     graphics: Option<Arc<GraphicsInterface>>,
     caps: startup::ShaderCaps,
     readonly_constant_banks: u32,
+    qualified_constant_domain: bool,
     artifact: Weak<n::Artifact>,
     artifact_use: Option<n::ArtifactUse>,
     link: Arc<StageLink>,
@@ -23,10 +24,12 @@ impl Executable {
         graphics: Option<&Arc<GraphicsInterface>>,
         stage: n::Stage,
         readonly_constant_banks: u32,
+        qualified_constant_domain: bool,
         caps: startup::ShaderCaps,
     ) -> bool {
         self.caps == caps
             && self.readonly_constant_banks == readonly_constant_banks
+            && self.qualified_constant_domain == qualified_constant_domain
             && Arc::ptr_eq(&self.source, source)
             && match (&self.graphics, graphics) {
                 (None, None) => true,
@@ -43,6 +46,7 @@ impl Material {
         source: &Arc<n::Source>,
         graphics: Option<&Arc<GraphicsInterface>>,
         readonly_constant_banks: u32,
+        qualified_constant_domain: bool,
         caps: &nvn::GpuCaps,
     ) -> Result<Option<(Arc<n::Artifact>, Arc<StageLink>)>, BootFault> {
         let stage = source.info().map_err(fault)?.stage;
@@ -51,7 +55,14 @@ impl Material {
             let mut entries = self.executables.0.lock().map_err(fault)?;
             let hit = entries.iter().enumerate().find_map(|(index, entry)| {
                 entry
-                    .matches(source, graphics, stage, readonly_constant_banks, caps)
+                    .matches(
+                        source,
+                        graphics,
+                        stage,
+                        readonly_constant_banks,
+                        qualified_constant_domain,
+                        caps,
+                    )
                     .then(|| entry.artifact.upgrade().map(|artifact| (index, artifact)))
                     .flatten()
             });
@@ -76,6 +87,7 @@ impl Material {
         source: &Arc<n::Source>,
         graphics: Option<&Arc<GraphicsInterface>>,
         readonly_constant_banks: u32,
+        qualified_constant_domain: bool,
         caps: &nvn::GpuCaps,
         artifact: &Arc<n::Artifact>,
         link: &Arc<StageLink>,
@@ -85,10 +97,16 @@ impl Material {
         let caps = startup::ShaderCaps::from(caps);
         let mut entries = self.executables.0.lock().map_err(fault)?;
         let capacity = entries.capacity();
-        if let Some(index) = entries
-            .iter()
-            .position(|entry| entry.matches(source, graphics, stage, readonly_constant_banks, caps))
-        {
+        if let Some(index) = entries.iter().position(|entry| {
+            entry.matches(
+                source,
+                graphics,
+                stage,
+                readonly_constant_banks,
+                qualified_constant_domain,
+                caps,
+            )
+        }) {
             entries.remove(index);
         }
         // Evict before insertion so the bounded index cannot grow a ninth
@@ -101,6 +119,7 @@ impl Material {
             graphics: graphics.cloned(),
             caps,
             readonly_constant_banks,
+            qualified_constant_domain,
             artifact: Arc::downgrade(artifact),
             artifact_use,
             link: link.clone(),
@@ -117,17 +136,24 @@ impl Material {
         source: &Arc<n::Source>,
         graphics: Option<&Arc<GraphicsInterface>>,
         readonly_constant_banks: u32,
+        qualified_constant_domain: bool,
         caps: &nvn::GpuCaps,
     ) -> Result<(Arc<n::Artifact>, Arc<StageLink>), BootFault> {
-        if let Some(result) =
-            self.cached_executable(compilation, source, graphics, readonly_constant_banks, caps)?
-        {
+        if let Some(result) = self.cached_executable(
+            compilation,
+            source,
+            graphics,
+            readonly_constant_banks,
+            qualified_constant_domain,
+            caps,
+        )? {
             compilation.material_link_hits += 1;
             return Ok(result);
         }
         let stage = source.info().map_err(fault)?.stage;
         let mut specialization = n::Specialization {
             readonly_constant_banks,
+            qualified_constant_domain,
             ..Default::default()
         };
         if let Some(graphics) = graphics {
@@ -142,6 +168,7 @@ impl Material {
             source,
             graphics,
             readonly_constant_banks,
+            qualified_constant_domain,
             caps,
             &artifact,
             &link,

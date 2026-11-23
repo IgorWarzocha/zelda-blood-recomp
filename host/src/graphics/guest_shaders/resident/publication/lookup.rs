@@ -11,6 +11,9 @@ pub(super) struct Lookup {
     proof: MappingProof,
 }
 impl Lookup {
+    pub fn mappings_current(&mut self, device: &Device) -> bool {
+        self.proof.current(device, &self.uses, &self.checks, &[])
+    }
     pub fn bind(
         &mut self,
         input: &PacketInputs<'_>,
@@ -19,7 +22,7 @@ impl Lookup {
     ) -> Result<((u64, u32), &[PhysicalUse], &Arc<[nvn::NullCheck]>), BootFault> {
         if self.owner.as_ptr() != Arc::as_ptr(input.material)
             || self.runtime != input.runtime_directory
-            || !self.proof.current(device)
+            || !self.mappings_current(device)
         {
             self.uses.clear();
             let mut checks = Vec::new();
@@ -30,7 +33,7 @@ impl Lookup {
                 &mut self.uses,
                 &mut checks,
             )?;
-            self.proof = MappingProof::capture(device, &self.uses, &checks, &[]);
+            self.proof = MappingProof::capture(device);
             self.checks = checks.into();
             self.owner = Arc::downgrade(input.material);
             self.runtime = input.runtime_directory;

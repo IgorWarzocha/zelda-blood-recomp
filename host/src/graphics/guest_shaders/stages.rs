@@ -205,12 +205,14 @@ impl Cache {
         )?;
         let cache_key = selected.cache_key.clone();
         let material = selected.material.clone();
-        let readonly_constant_banks = banks.readonly_constant_banks(input.launch, &analysis);
+        let (readonly_constant_banks, qualified_constant_domain) =
+            banks.native_constant_policy(input.launch, &analysis, device.caps());
         let (artifact, link) = material.executable(
             compilation,
             input.source,
             input.graphics,
             readonly_constant_banks,
+            qualified_constant_domain,
             device.caps(),
         )?;
         let pointer_witness = roots::indexed::append(

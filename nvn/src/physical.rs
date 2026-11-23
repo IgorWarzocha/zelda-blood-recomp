@@ -42,6 +42,14 @@ impl PhysicalSlice {
             .map(|mapping| crate::MapWitness(Arc::clone(mapping)))
     }
 
+    /// Check the original mapping incarnations without copying their owners.
+    /// This grants no current-byte, alias, device or vacant-range authority.
+    pub fn mappings_current(&self) -> bool {
+        self.origin
+            .as_ref()
+            .is_none_or(|origin| origin.owners.rows().iter().all(|mapping| mapping.current()))
+    }
+
     pub(crate) fn referred_by(&self, query: &impl crate::ResourceQuery) -> bool {
         query.physical(self.address(), self.size())
             || self.origin.as_ref().is_some_and(|origin| {

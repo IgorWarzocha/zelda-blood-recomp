@@ -5,6 +5,7 @@ use shader::compute_requests as compute;
 pub(super) struct Recipe {
     pub identity: [u8; 32],
     spec: n::Specialization,
+    payload: Vec<u8>,
     file: PathBuf,
 }
 
@@ -14,7 +15,7 @@ impl Recipe {
     }
 
     pub(super) fn payload(&self) -> Result<Vec<u8>, Error> {
-        compute::encode(self.identity, &self.spec).map_err(str::to_owned)
+        Ok(self.payload.clone())
     }
 
     pub(super) fn inputs(
@@ -57,8 +58,11 @@ pub(super) fn load(root: &Path, selected: Option<&[PathBuf]>) -> Result<Vec<Reci
             if file.parent() != Some(Path::new("native-direct")) {
                 return Err("invalid retained compute request directory".into());
             }
-            let compute::Recipe { identity, spec } = compute::load(&root.join(&file))?;
-            let payload = compute::encode(identity, &spec)?;
+            let compute::Recipe {
+                identity,
+                spec,
+                payload,
+            } = compute::load(&root.join(&file))?;
             let name = format!("{:016x}.compute", compute::fingerprint(&payload));
             if file.file_name().is_none_or(|part| part != name.as_str()) {
                 return Err(format!(
@@ -69,6 +73,7 @@ pub(super) fn load(root: &Path, selected: Option<&[PathBuf]>) -> Result<Vec<Reci
             Ok(Recipe {
                 identity,
                 spec,
+                payload,
                 file,
             })
         })

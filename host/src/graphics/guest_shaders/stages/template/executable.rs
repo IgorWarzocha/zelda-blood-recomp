@@ -10,6 +10,7 @@ struct Signature {
     images: Vec<n::ImageBinding>,
     samplers: Vec<n::SamplerBinding>,
     readonly_constant_banks: u32,
+    qualified_constant_domain: bool,
 }
 struct Variant {
     signature: Signature,
@@ -32,6 +33,7 @@ impl StageTemplate {
         material: &resident::Material,
         compilation: &mut Compilation,
         readonly_constant_banks: u32,
+        qualified_constant_domain: bool,
         caps: &nvn::GpuCaps,
     ) -> Result<Executable, BootFault> {
         if let Some((artifact, link)) = material.cached_executable(
@@ -39,6 +41,7 @@ impl StageTemplate {
             &self.source,
             self.graphics.as_ref(),
             readonly_constant_banks,
+            qualified_constant_domain,
             caps,
         )? {
             compilation.material_link_hits += 1;
@@ -53,12 +56,14 @@ impl StageTemplate {
             material,
             compilation,
             readonly_constant_banks,
+            qualified_constant_domain,
             caps,
         )?;
         material.remember_executable(
             &self.source,
             self.graphics.as_ref(),
             readonly_constant_banks,
+            qualified_constant_domain,
             caps,
             &result.artifact,
             &result.link,
@@ -75,6 +80,7 @@ impl Executables {
         material: &resident::Material,
         compilation: &mut Compilation,
         readonly_constant_banks: u32,
+        qualified_constant_domain: bool,
         caps: &nvn::GpuCaps,
     ) -> Result<(Executable, Option<n::ArtifactUse>), BootFault> {
         let device = startup::ShaderCaps::from(caps);
@@ -85,7 +91,11 @@ impl Executables {
             template.counts.executable_type_checks.fetch_add(1, Relaxed);
             entry
                 .signature
-                .matches(&material.descriptors, readonly_constant_banks)
+                .matches(
+                    &material.descriptors,
+                    readonly_constant_banks,
+                    qualified_constant_domain,
+                )
                 .then(|| entry.artifact.upgrade().map(|artifact| (i, artifact)))
                 .flatten()
         });
@@ -103,6 +113,7 @@ impl Executables {
         }
         let mut spec = n::Specialization {
             readonly_constant_banks,
+            qualified_constant_domain,
             ..Default::default()
         };
         if let Some(graphics) = &template.graphics {
@@ -113,6 +124,7 @@ impl Executables {
             images: spec.images.clone(),
             samplers: spec.samplers.clone(),
             readonly_constant_banks,
+            qualified_constant_domain,
         };
         let spec = device.specialize(&template.source, spec)?;
         let (artifact, link, artifact_use) = compilation.compile(&template.source, &spec, caps)?;
@@ -152,8 +164,10 @@ impl Signature {
         &self,
         descriptors: &Descriptors<CheckedView>,
         readonly_constant_banks: u32,
+        qualified_constant_domain: bool,
     ) -> bool {
         self.readonly_constant_banks == readonly_constant_banks
+            && self.qualified_constant_domain == qualified_constant_domain
             && self.images.len() == descriptors.images.len()
             && self
                 .images

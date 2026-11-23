@@ -105,36 +105,30 @@ pub(super) fn same_bank(a: &Bank, b: &Bank) -> bool {
     }
 }
 
+/// Currentness of the component's original retained slices and vacancies.
+/// The slices already own every full mapping incarnation, even for read prefixes.
 #[derive(Default)]
 pub(super) struct MappingProof {
     revision: u64,
-    owners: Box<[nvn::MapWitness]>,
-    holes: Box<[nvn::MapVacancy]>,
 }
 impl MappingProof {
-    pub fn capture(
+    pub fn capture(device: &Device) -> Self {
+        Self {
+            revision: device.mapping_revision(),
+        }
+    }
+    pub fn current(
+        &mut self,
         device: &Device,
         uses: &[PhysicalUse],
         checks: &[nvn::NullCheck],
         holes: &[nvn::MapVacancy],
-    ) -> Self {
-        let mut owners: Vec<_> = uses
-            .iter()
-            .flat_map(|u| u.range.mapping_witnesses())
-            .chain(checks.iter().flat_map(nvn::NullCheck::mapping_witnesses))
-            .collect();
-        owners.sort_unstable_by_key(nvn::MapWitness::identity);
-        owners.dedup_by_key(|owner| owner.identity());
-        Self {
-            revision: device.mapping_revision(),
-            owners: owners.into_boxed_slice(),
-            holes: holes.into(),
-        }
-    }
-    pub fn current(&mut self, device: &Device) -> bool {
+    ) -> bool {
         let revision = device.mapping_revision();
-        if (self.revision == revision || self.owners.iter().all(nvn::MapWitness::current))
-            && self.holes.iter().all(nvn::MapVacancy::current)
+        if (self.revision == revision
+            || (uses.iter().all(|usage| usage.range.mappings_current())
+                && checks.iter().all(nvn::NullCheck::mappings_current)))
+            && holes.iter().all(nvn::MapVacancy::current)
         {
             self.revision = revision;
             true

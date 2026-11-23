@@ -1,6 +1,5 @@
 //! Mapping products and private constant versions have independent invalidators.
 use super::*;
-use crate::graphics::guest_shaders::banks::Payload;
 
 /// Original artifact proof; unknown/indexed reads retain the whole bank.
 pub(super) fn read_prefixes(uses: &[n::ConstantUse]) -> [usize; n::CBUF_COUNT] {
@@ -18,37 +17,52 @@ pub(super) fn read_prefixes(uses: &[n::ConstantUse]) -> [usize; n::CBUF_COUNT] {
 }
 
 #[derive(Default)]
-pub(super) struct Binding {
-    mapped: Option<Mapped>,
-    payload: Option<Payload>,
-    data: nvn::DataPublication,
+pub(super) enum Binding {
+    #[default]
+    Empty,
+    Mapped(Mapped),
+    Private(nvn::DataPublication),
 }
-struct Mapped {
+pub(super) struct Mapped {
     input: Bank,
     usage: Option<PhysicalUse>,
     constant: n::ConstantBank,
     holes: Vec<nvn::MapVacancy>,
     proof: MappingProof,
 }
-pub(super) struct Bound {
+pub(super) struct Bound<'a> {
     pub constant: n::ConstantBank,
     pub usage: Option<PhysicalUse>,
-    pub holes: Vec<nvn::MapVacancy>,
+    pub holes: &'a [nvn::MapVacancy],
     pub indirect: Option<PhysicalSlice>,
 }
-impl Default for Bound {
+impl Default for Bound<'_> {
     fn default() -> Self {
         Self {
             constant: n::ConstantBank::default(),
             usage: None,
-            holes: Vec::new(),
+            holes: &[],
             indirect: None,
         }
     }
 }
 impl Binding {
     pub fn retained(&self) -> bool {
-        self.payload.is_none() || self.data.retained()
+        match self {
+            Self::Private(data) => data.retained(),
+            _ => true,
+        }
+    }
+
+    pub fn mappings_current(&mut self, device: &Device) -> bool {
+        match self {
+            Self::Mapped(mapped) => {
+                mapped
+                    .proof
+                    .current(device, mapped.usage.as_slice(), &[], &mapped.holes)
+            }
+            _ => true,
+        }
     }
 
     pub fn bind(
@@ -59,26 +73,21 @@ impl Binding {
         device: &mut Device,
         extra_consumer: bool,
         native_prefix: usize,
-    ) -> Result<Bound, BootFault> {
+    ) -> Result<Bound<'_>, BootFault> {
         let bank = &input.banks.banks[slot];
         if !extra_consumer && native_prefix == 0 && matches!(bank, Bank::Bytes(_)) {
-            self.mapped = None;
-            self.payload = None;
-            self.data = Default::default();
+            *self = Self::Empty;
             return Ok(Bound::default());
         }
         if let Bank::Bytes(bytes) = bank {
-            self.mapped = None;
             if bytes.len() == 0 {
-                self.payload = None;
-                self.data = Default::default();
+                *self = Self::Empty;
                 return Ok(Bound::default());
             }
             if slot == 0
                 && let Some((offset, size)) = input.physical_driver_patch()
             {
-                self.payload = None;
-                self.data = Default::default();
+                *self = Self::Empty;
                 let slice = device.private_data(&bytes.dense()).map_err(fault)?;
                 let indirect = Some(slice.slice(offset, size).map_err(fault)?);
                 // Compute's argument copy publishes this private bank before
@@ -107,22 +116,15 @@ impl Binding {
             };
             let ignored =
                 (slot == 0 && !extra_consumer && input.omits_first_instance()).then_some(0x644);
-            let prior = self
-                .payload
-                .as_ref()
-                .is_some_and(|prior| prior.same_prefix(bytes, prefix, ignored));
-            let slice = if prior {
-                self.data.lend(device).map_err(fault)?
-            } else {
-                None
+            if !matches!(self, Self::Private(_)) {
+                *self = Self::Private(Default::default());
+            }
+            let Self::Private(data) = self else {
+                unreachable!()
             };
-            let slice = match slice {
-                Some(slice) => slice,
-                None => bytes
-                    .publish(&mut self.data, device, prefix, ignored)
-                    .map_err(fault)?,
-            };
-            self.payload = Some(bytes.clone());
+            let slice = bytes
+                .publish(data, device, prefix, ignored)
+                .map_err(fault)?;
             return Ok(Bound {
                 constant: immutable_constant(slice.address(), slice.size())?,
                 usage: Some(PhysicalUse {
@@ -132,12 +134,17 @@ impl Binding {
                 ..Bound::default()
             });
         }
-        self.payload = None;
-        self.data = Default::default();
-        if self.mapped.as_mut().is_none_or(|mapped| {
-            !identity::same_bank(&mapped.input, bank) || !mapped.proof.current(device)
-        }) {
-            self.mapped = None;
+        let current = match self {
+            Self::Mapped(mapped) => {
+                identity::same_bank(&mapped.input, bank)
+                    && mapped
+                        .proof
+                        .current(device, mapped.usage.as_slice(), &[], &mapped.holes)
+            }
+            _ => false,
+        };
+        if !current {
+            *self = Self::Empty;
             let mut holes = Vec::new();
             let slice = match bank {
                 Bank::Empty => None,
@@ -175,8 +182,8 @@ impl Binding {
             } else {
                 (n::ConstantBank::default(), None)
             };
-            let proof = MappingProof::capture(device, usage.as_slice(), &[], &holes);
-            self.mapped = Some(Mapped {
+            let proof = MappingProof::capture(device);
+            *self = Self::Mapped(Mapped {
                 input: bank.clone(),
                 usage,
                 constant,
@@ -184,7 +191,9 @@ impl Binding {
                 proof,
             });
         }
-        let mapped = self.mapped.as_ref().unwrap();
+        let Self::Mapped(mapped) = self else {
+            unreachable!()
+        };
         if let Some(usage) = &mapped.usage
             && !device.owns_physical(&usage.range)
         {
@@ -194,7 +203,7 @@ impl Binding {
         Ok(Bound {
             constant: mapped.constant,
             usage: mapped.usage.clone(),
-            holes: mapped.holes.clone(),
+            holes: &mapped.holes,
             indirect: None,
         })
     }

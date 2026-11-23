@@ -115,7 +115,7 @@ pub(crate) struct Store {
 }
 
 impl Store {
-    // Native bytes, two bounded sparse-word blocks, and slot metadata.
+    // Native bytes, bounded original bank words or dense shadow, and slot metadata.
     const LIMIT: u64 = 256 << 20;
 
     pub(super) fn nominate(&self, owner: &Arc<dyn super::DormantInputs>) -> bool {

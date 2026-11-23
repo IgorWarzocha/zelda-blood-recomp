@@ -20,6 +20,12 @@ impl Windows {
             .as_ref()
             .is_some_and(|current| current.memory.1 == 0 || self.data.retained())
     }
+    pub fn mappings_current(&mut self, device: &Device) -> bool {
+        self.current.as_ref().is_some_and(|current| {
+            self.proof
+                .current(device, &current.uses, &[], &current.holes)
+        })
+    }
     pub fn bind(
         &mut self,
         input: &[roots::Window],
@@ -27,7 +33,9 @@ impl Windows {
     ) -> Result<Arc<Resolved>, BootFault> {
         if let Some(current) = &self.current
             && current.input == input
-            && self.proof.current(device)
+            && self
+                .proof
+                .current(device, &current.uses, &[], &current.holes)
         {
             return Ok(current.clone());
         }
@@ -72,7 +80,7 @@ impl Windows {
             });
             memory
         };
-        self.proof = MappingProof::capture(device, &uses, &[], &holes);
+        self.proof = MappingProof::capture(device);
         let published = root_data::Spans::default();
         let _ = published.set(spans);
         let current = Arc::new(Resolved {
