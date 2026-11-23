@@ -1,7 +1,7 @@
 //! Exact observed first main-view depth source, not a resolution heuristic.
 use crate::graphics::guest_shaders::StagePacket;
 use nvn::{
-    Device, Draw, PhysicalSlice, Program, Surface, WeakSurface,
+    Device, Draw, PhysicalSlice, Program, Surface, WeakSurface, abi as vk,
     scene::{SceneOrigin, WORLD_DEPTH_C3_BYTES, WorldDepthRead},
 };
 use std::sync::Arc;
@@ -41,8 +41,8 @@ impl Candidate {
         }
         let hdr = draw.colors.first()?.as_ref()?;
         let depth = draw.depth.as_ref()?;
-        if hdr.info().format != ash::vk::Format::B10G11R11_UFLOAT_PACK32
-            || depth.info().format != ash::vk::Format::D32_SFLOAT
+        if hdr.info().format != vk::Format::B10G11R11_UFLOAT_PACK32
+            || depth.info().format != vk::Format::D32_SFLOAT
             || nvn::scene::whole_2d_extent(hdr).ok()? != [1280, 720]
             || nvn::scene::whole_2d_extent(depth).ok()? != [1280, 720]
         {
