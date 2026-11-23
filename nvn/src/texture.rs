@@ -1,12 +1,11 @@
-use crate::{
-    Device, Error, Preparation, Surface, allocation::Buffer, commands::Op, surface::Image,
-};
+use crate::{Device, Error, Preparation, Surface, surface::Image};
 use ash::vk;
 use std::{
     ops::Range,
     sync::{Arc, OnceLock},
 };
 mod effects;
+pub(crate) mod initial;
 mod retained;
 mod views;
 pub use effects::TextureEffects;
@@ -73,19 +72,6 @@ pub struct TextureUpload<'a> {
     pub bytes: &'a [u8],
 }
 
-/// A complete private initial upload. Its image cannot escape until the
-/// ordered graphics owner has accepted the layout transition and copy.
-pub struct InitialTextureUpload {
-    surface: Surface,
-    work: Option<crate::Program>,
-}
-
-impl InitialTextureUpload {
-    pub fn allocation_bytes(&self) -> u64 {
-        self.surface.allocation_bytes()
-    }
-}
-
 pub(crate) fn aspects(f: vk::Format) -> vk::ImageAspectFlags {
     use vk::Format as F;
     match f {
@@ -121,155 +107,6 @@ impl Preparation {
         info: TextureViewInfo,
     ) -> Result<TextureView, Error> {
         views::prepare(self, surface, info)
-    }
-}
-
-impl Device {
-    pub fn accept_initial_texture(
-        &mut self,
-        upload: &mut InitialTextureUpload,
-    ) -> Result<Surface, Error> {
-        let work = upload
-            .work
-            .as_ref()
-            .ok_or(Error::Invalid("initial texture already accepted"))?;
-        self.submit(std::slice::from_ref(work))?;
-        upload.work = None;
-        Ok(upload.surface.clone())
-    }
-}
-
-impl Preparation {
-    pub fn prepare_initial_texture(
-        &self,
-        info: TextureInfo,
-        uploads: &[TextureUpload<'_>],
-    ) -> Result<InitialTextureUpload, Error> {
-        let surface = Image::allocate(self.context(), info)?;
-        let work = self.initial_texture_program(&surface, uploads)?;
-        Ok(InitialTextureUpload {
-            surface,
-            work: Some(work),
-        })
-    }
-
-    fn initial_texture_program(
-        &self,
-        target: &Surface,
-        uploads: &[TextureUpload<'_>],
-    ) -> Result<crate::Program, Error> {
-        let image = &target.0;
-        if image.astc.is_some() {
-            let regions = uploads
-                .iter()
-                .map(|u| crate::TextureRegionUpload {
-                    region: crate::TextureRegion {
-                        level: u.level,
-                        layer: u.layer,
-                        aspects: u.aspects,
-                        offset: [0; 3],
-                        extent: u.extent,
-                    },
-                    bytes: u.bytes,
-                })
-                .collect::<Vec<_>>();
-            return self.compile(|r| {
-                r.ops.push(Op::InitializeImage(target.clone()));
-                r.decode_initial_astc_upload(target, &regions)
-            });
-        }
-        if uploads.is_empty()
-            || image.info.samples != 1
-            || !image.info.usage.contains(vk::ImageUsageFlags::TRANSFER_DST)
-        {
-            return Err(Error::Invalid("texture upload usage"));
-        }
-        let mut regions = Vec::with_capacity(uploads.len());
-        let mut chunks = Vec::with_capacity(uploads.len());
-        let mut seen = std::collections::HashSet::new();
-        let mut bytes = 0u64;
-        for u in uploads {
-            if u.level >= image.info.levels
-                || u.layer >= image.info.layers
-                || u.aspects.as_raw().count_ones() != 1
-                || !aspects(image.format).contains(u.aspects)
-                || !seen.insert((u.level, u.layer, u.aspects))
-            {
-                return Err(Error::Invalid("texture upload subresource"));
-            }
-            let extent = image.info.extent.map(|n| (n >> u.level).max(1));
-            if u.extent != extent {
-                return Err(Error::Invalid("upload requires one complete subresource"));
-            }
-            let needed = payload_size(image.format, u.aspects, extent)?;
-            if needed != u.bytes.len() as u64 {
-                return Err(Error::Invalid("texture payload length"));
-            }
-            let offset = bytes
-                .checked_add(15)
-                .ok_or(Error::Invalid("upload overflow"))?
-                & !15;
-            bytes = offset
-                .checked_add(needed)
-                .ok_or(Error::Invalid("upload overflow"))?;
-            regions.push(
-                vk::BufferImageCopy::default()
-                    .buffer_offset(offset)
-                    .image_extent(vk::Extent3D {
-                        width: extent[0],
-                        height: extent[1],
-                        depth: extent[2],
-                    })
-                    .image_subresource(
-                        vk::ImageSubresourceLayers::default()
-                            .aspect_mask(u.aspects)
-                            .mip_level(u.level)
-                            .base_array_layer(u.layer)
-                            .layer_count(1),
-                    ),
-            );
-            chunks.push((offset, u.bytes));
-        }
-        let buffer = Buffer::upload_chunks(self.context(), bytes, &chunks)?;
-        self.compile(|r| {
-            r.ops.push(Op::InitializeImage(target.clone()));
-            r.ops.push(Op::UploadImage(Upload {
-                target: target.clone(),
-                source: crate::allocation::Span {
-                    buffer,
-                    offset: 0,
-                    len: bytes,
-                },
-                regions,
-            }));
-            Ok(())
-        })
-    }
-}
-
-pub(crate) struct Upload {
-    pub target: Surface,
-    pub source: crate::allocation::Span,
-    pub regions: Vec<vk::BufferImageCopy>,
-}
-impl Upload {
-    pub fn record(&self, cmd: vk::CommandBuffer) {
-        let image = &self.target.0;
-        image.barrier(
-            cmd,
-            false,
-            vk::PipelineStageFlags2::COPY,
-            vk::AccessFlags2::TRANSFER_WRITE,
-        );
-        unsafe {
-            image.ctx.vk.cmd_copy_buffer_to_image(
-                cmd,
-                self.source.buffer.handle,
-                image.handle,
-                vk::ImageLayout::GENERAL,
-                &self.regions,
-            )
-        }
     }
 }
 

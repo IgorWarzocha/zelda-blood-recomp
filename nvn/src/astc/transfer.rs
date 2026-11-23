@@ -71,10 +71,12 @@ impl Recorder<'_> {
         let upload = plan.capture(dst, format, origin.span)?;
         Ok(Decode {
             image: dst.clone(),
-            workspace: self.astc.workspace(dst)?,
-            format,
-            uploads: vec![upload],
-            layers: Vec::new(),
+            payload: super::Payload {
+                workspace: self.astc.workspace(dst)?,
+                format,
+                uploads: vec![upload],
+                layers: Vec::new(),
+            },
         })
     }
 }

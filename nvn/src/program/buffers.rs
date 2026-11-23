@@ -101,7 +101,6 @@ pub(crate) fn visit(op: &Op, mut add: impl FnMut(&Span, Scope)) {
                 read
             },
         ),
-        Op::UploadImage(upload) => add(&upload.source, read),
         // Image-only work and private helper scratch own their internal dependencies.
         Op::Clear(_)
         | Op::ClearTexture(_)

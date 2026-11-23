@@ -55,17 +55,17 @@ struct Ready {
     free: Vec<vk::CommandBuffer>,
 }
 
-pub(super) struct Slot {
+pub(crate) struct Slot {
     page: Arc<Page>,
     buffer: vk::CommandBuffer,
 }
 
 impl Slot {
-    pub(super) fn command(&self) -> vk::CommandBuffer {
+    pub(crate) fn command(&self) -> vk::CommandBuffer {
         self.buffer
     }
 
-    pub(super) fn record<T>(
+    pub(crate) fn record<T>(
         &self,
         record: impl FnOnce(vk::CommandBuffer) -> Result<T, Error>,
     ) -> Result<T, Error> {
@@ -78,7 +78,7 @@ impl Slot {
 }
 
 impl Context {
-    pub(super) fn program_storage(&self) -> Result<Slot, Error> {
+    pub(crate) fn program_storage(&self) -> Result<Slot, Error> {
         self.preflight_memory(0)?;
         let index = LANE.with(|lane| *lane);
         let mut lane = self.programs.0[index].lock().unwrap();
@@ -160,7 +160,7 @@ impl Context {
         Ok(Slot { page, buffer })
     }
 
-    pub(super) fn retire_program_storage(&self, slot: Slot) {
+    pub(crate) fn retire_program_storage(&self, slot: Slot) {
         let Slot { page, buffer } = slot;
         let reset = {
             let _recording = page.recording.lock().unwrap();

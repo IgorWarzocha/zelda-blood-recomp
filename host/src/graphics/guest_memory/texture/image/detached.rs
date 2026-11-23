@@ -81,30 +81,29 @@ impl TextureBinding {
         if !self.owner.pool.is_live() {
             return Err(fault("NVN texture backing has retired"));
         }
-        let needs_upload_accept = {
+        {
             let mut image = self.owner.image.lock().map_err(fault)?;
             if let Some(surface) = self.retained_surface(device, &mut image)? {
                 return Ok(surface);
             }
             if let Some(seed) = &image.captured {
-                if let Some(surface) = seed.prepare_detached(self, device)? {
-                    image.captured = None;
-                    image.surface = Some(surface.clone());
-                    return Ok(surface);
-                }
-                true
-            } else {
-                false
+                let surface = seed.realize(self, device)?;
+                image.captured = None;
+                image.surface = Some(surface.clone());
+                return Ok(surface);
             }
-        };
-        // Never acquire Device while retaining an image or seed lock: ordered
-        // issue may already hold Device while visiting the same incarnation.
-        let role = if needs_upload_accept {
-            "image_seed_upload"
-        } else {
-            "image_surface"
-        };
-        device.cold_image(role, |native| self.surface(native))
+            if let Some(bytes) = &image.initial {
+                let (native, info) = self.native_texture()?;
+                let surface = self.prepare_initial_surface(device, native, bytes, info)?;
+                self.install_surface(&surface, false)?;
+                image.initial = None;
+                image.surface = Some(surface.clone());
+                return Ok(surface);
+            }
+        }
+        // Never take Device while retaining an image or seed lock. A guarded
+        // import or a GPU-only virgin image still requests ordered materialization.
+        device.cold_image("image_surface", |native| self.surface(native))
     }
 
     fn retained_surface(

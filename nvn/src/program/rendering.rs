@@ -42,7 +42,6 @@ impl Command {
             | Op::CopyImage(_)
             | Op::Regions(_)
             | Op::ReadBlocks(_)
-            | Op::UploadImage(_)
             | Op::Astc(_) => Self::ImageTransfer,
             Op::EventSignal(_) | Op::HostRaw(_) | Op::HostRead(_) | Op::Scene(_) => {
                 Self::Observation

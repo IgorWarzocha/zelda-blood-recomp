@@ -143,10 +143,6 @@ impl Trace {
                         r.writes.push(Image::new(&x.image));
                         r.detail.push_str("copy_from_buffer/raw_boundary");
                     }
-                    Op::UploadImage(u) => {
-                        r.writes.push(Image::new(&u.target));
-                        r.detail.push_str("upload/raw_boundary");
-                    }
                     Op::Image(c) if c.transfer != crate::surface::Transfer::Read => {
                         r.writes.push(Image::new(&c.surface));
                         r.detail.push_str("image_upload/raw_boundary");

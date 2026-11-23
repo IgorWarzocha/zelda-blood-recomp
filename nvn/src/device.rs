@@ -376,7 +376,13 @@ impl Device {
         Ok(completed)
     }
     fn release(&mut self, value: u64) -> Result<(), Error> {
-        self.texture_consumers.retire(value);
+        let initials = self.texture_consumers.retire(value);
+        if !initials.is_empty() {
+            self.retirement
+                .release("image-initial", initials.len(), initials, || {
+                    self.ctx.renderer.device_memory_budget()
+                });
+        }
         self.timeline.track(self.preparation.0.seeds.retire())?;
         self.probe.retire(value);
         if let Some(clock) = &mut self.timestamps {

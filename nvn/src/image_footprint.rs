@@ -160,7 +160,6 @@ impl ImageFootprint {
             Op::Clear(c) => c.footprint(self),
             Op::ClearTexture(c) => c.footprint(self),
             Op::Regions(r) => self.copies(&r.image, &r.regions, !r.read),
-            Op::UploadImage(u) => self.copies(&u.target, &u.regions, true),
             Op::Image(c) => {
                 let write = c.transfer != Transfer::Read;
                 self.add(

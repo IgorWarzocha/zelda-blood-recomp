@@ -132,10 +132,6 @@ pub(super) fn record_op<'a>(
             );
             images.write(surface.0.handle);
         }
-        Op::UploadImage(up) => {
-            up.record(cmd);
-            images.write(up.target.0.handle);
-        }
         Op::Image(copy) => {
             copy.record(cmd, images.copied(copy.surface.0.handle));
             if copy.transfer == Transfer::Read {

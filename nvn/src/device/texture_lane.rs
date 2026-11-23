@@ -1,17 +1,22 @@
 //! Graphics-side first use of privately initialized images.
 use super::{Device, aux_commands::Commands};
-use crate::{
-    Error, Surface, TextureInfo,
-    guest_layout::{Layout, TexDesc},
-    tiling::seed,
-};
+use crate::{Error, Surface, surface::PendingSeed, texture::initial::Initial, tiling::seed};
 use ash::vk::{self, AccessFlags2 as A, PipelineStageFlags2 as P};
 use std::{collections::VecDeque, sync::atomic::Ordering};
 
 pub(super) struct Acquire {
     surfaces: Vec<Surface>,
-    pub command: vk::CommandBuffer,
-    pub wait: vk::SemaphoreSubmitInfo<'static>,
+    initial: Vec<Surface>,
+    command: Option<vk::CommandBuffer>,
+    wait: Option<vk::SemaphoreSubmitInfo<'static>>,
+}
+
+impl Acquire {
+    fn commands(&self) -> impl Iterator<Item = vk::CommandBuffer> + '_ {
+        self.command
+            .into_iter()
+            .chain(self.initial.iter().map(Surface::initial_command))
+    }
 }
 
 #[derive(Default)]
@@ -21,18 +26,20 @@ pub(super) struct Consumers {
 }
 
 impl Consumers {
-    pub(super) fn retire(&mut self, graphics: u64) {
+    pub(super) fn retire(&mut self, graphics: u64) -> Vec<(Initial, Surface)> {
+        let mut retired = Vec::new();
         while self
             .graphics
             .front()
             .is_some_and(|(value, _)| *value <= graphics)
         {
             let (_, acquire) = self.graphics.pop_front().unwrap();
-            self.graphics_commands
-                .as_mut()
-                .unwrap()
-                .recycle(acquire.command);
+            if let Some(cmd) = acquire.command {
+                self.graphics_commands.as_mut().unwrap().recycle(cmd);
+            }
+            retired.extend(acquire.initial.into_iter().map(|s| (s.take_initial(), s)));
         }
+        retired
     }
 
     /// Only accepted native consumers of these exact Surface incarnations
@@ -44,28 +51,37 @@ impl Consumers {
         seen: &mut std::collections::HashSet<u64>,
     ) -> Result<Option<Acquire>, Error> {
         let mut wait = 0;
-        let surfaces: Vec<_> = surfaces
-            .filter(|s| {
-                if let Some(value) = s.pending_seed()
-                    && seen.insert(s.identity())
-                {
+        let mut initial = Vec::new();
+        let mut transfers = Vec::new();
+        for surface in surfaces {
+            let Some(value) = surface.pending_seed() else {
+                continue;
+            };
+            if !seen.insert(surface.identity()) {
+                continue;
+            }
+            match value {
+                PendingSeed::Initial => initial.push(surface.clone()),
+                PendingSeed::Transfer(value) => {
                     wait = wait.max(value);
-                    true
-                } else {
-                    false
+                    transfers.push(surface.clone());
                 }
-            })
-            .cloned()
-            .collect();
-        if surfaces.is_empty() {
-            return Ok(None);
+            }
+        }
+        if transfers.is_empty() {
+            return Ok((!initial.is_empty()).then_some(Acquire {
+                surfaces: transfers,
+                initial,
+                command: None,
+                wait: None,
+            }));
         }
         let ctx = &seeds.timeline.ctx;
         debug_assert_ne!(seeds.family, ctx.family);
         if self.graphics_commands.is_none() {
             self.graphics_commands = Some(Commands::new(ctx, ctx.family)?);
         }
-        let barriers = surfaces
+        let barriers = transfers
             .iter()
             .map(|s| {
                 seed::handoff(s, seeds.family)
@@ -89,20 +105,33 @@ impl Consumers {
             .value(wait)
             .stage_mask(P::ALL_COMMANDS);
         Ok(Some(Acquire {
-            surfaces,
-            command,
-            wait,
+            surfaces: transfers,
+            initial,
+            command: Some(command),
+            wait: Some(wait),
         }))
     }
 
     pub(super) fn accept(&mut self, acquire: Acquire, graphics_value: u64) {
         for surface in &acquire.surfaces {
+            let Some(PendingSeed::Transfer(producer)) = surface.pending_seed() else {
+                unreachable!("accepted original texture transfer");
+            };
             platform::frame_trace::event(
                 "nvn_texture_lane_consumer",
                 format_args!(
-                    "producer={} image={:x} graphics_batch={graphics_value}",
-                    surface.pending_seed().unwrap(),
+                    "producer={producer} image={:x} graphics_batch={graphics_value}",
                     surface.identity(),
+                ),
+            );
+            surface.0.seed.store(u64::MAX, Ordering::Release);
+        }
+        for surface in &acquire.initial {
+            platform::frame_trace::event(
+                "nvn_texture_initial_consumer",
+                format_args!(
+                    "image={:x} graphics_batch={graphics_value}",
+                    surface.identity()
                 ),
             );
             surface.0.seed.store(u64::MAX, Ordering::Release);
@@ -113,11 +142,8 @@ impl Consumers {
     pub(super) fn cancel(&mut self, acquire: Acquire, lost: bool) {
         if lost {
             self.graphics.push_back((u64::MAX, acquire));
-        } else {
-            self.graphics_commands
-                .as_mut()
-                .unwrap()
-                .recycle(acquire.command);
+        } else if let Some(cmd) = acquire.command {
+            self.graphics_commands.as_mut().unwrap().recycle(cmd);
         }
     }
 }
@@ -129,9 +155,6 @@ impl Device {
     ) -> Result<Vec<(usize, Acquire)>, Error> {
         let lane = &mut self.texture_consumers;
         let seeds = &self.preparation.0.seeds;
-        if !seeds.has_transfers() {
-            return Ok(Vec::new());
-        }
         let mut result = Vec::new();
         let mut seen = std::collections::HashSet::new();
         for (before, images) in groups {
@@ -170,15 +193,25 @@ impl Device {
                 diagnostics,
             );
         }
-        let mut commands = Vec::with_capacity(buffers.len() + acquires.len());
+        let commands_added = acquires
+            .iter()
+            .map(|(_, acquire)| acquire.initial.len() + usize::from(acquire.command.is_some()))
+            .sum::<usize>();
+        let mut commands = Vec::with_capacity(buffers.len() + commands_added);
         let mut waits = Vec::with_capacity(acquires.len() + usize::from(prior.is_some()));
         waits.extend(prior.map(|wait| (0, wait)));
         let mut previous = 0;
         let mut src = buffers.into_iter();
         for (before, acquire) in &acquires {
             commands.extend(src.by_ref().take(*before - previous));
-            waits.push((commands.len(), acquire.wait));
-            commands.push(vk::CommandBufferSubmitInfo::default().command_buffer(acquire.command));
+            if let Some(wait) = acquire.wait {
+                waits.push((commands.len(), wait));
+            }
+            commands.extend(
+                acquire
+                    .commands()
+                    .map(|cmd| vk::CommandBufferSubmitInfo::default().command_buffer(cmd)),
+            );
             previous = *before;
         }
         commands.extend(src);
@@ -203,7 +236,8 @@ impl Device {
     }
 
     /// Present is recorded by the retained renderer outside NVN Programs.
-    /// Order this exact cross-family acquire before its same-queue snapshot.
+    /// Order this image's initializer or cross-family acquire before its
+    /// same-queue snapshot, just as a native Program would.
     pub(crate) fn acquire_present_seed(&mut self, surface: &Surface) -> Result<(), Error> {
         if surface.pending_seed().is_some()
             && let Some(acquire) = self.texture_consumers.acquire(
@@ -222,16 +256,5 @@ impl Device {
             )?;
         }
         Ok(())
-    }
-
-    pub fn create_tiled_seed(
-        &mut self,
-        info: TextureInfo,
-        desc: &TexDesc,
-        geom: &Layout,
-        bytes: &[u8],
-    ) -> Result<Option<Surface>, Error> {
-        self.faults.status()?;
-        self.preparation.create_tiled_seed(info, desc, geom, bytes)
     }
 }

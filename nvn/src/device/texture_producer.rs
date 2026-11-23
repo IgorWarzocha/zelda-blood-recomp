@@ -14,10 +14,7 @@ use crate::{
 use ash::vk::{self, PipelineStageFlags2 as P};
 use std::{
     collections::VecDeque,
-    sync::{
-        Arc, Mutex, TryLockError,
-        atomic::{AtomicBool, Ordering},
-    },
+    sync::{Arc, Mutex, TryLockError, atomic::Ordering},
 };
 
 const SLOTS: usize = 16;
@@ -46,7 +43,6 @@ pub(crate) struct Seeds {
     pub(super) timeline: Arc<Timeline>,
     graphics: Arc<Timeline>,
     lane: Mutex<State>,
-    transfers: AtomicBool,
 }
 
 #[derive(Default)]
@@ -71,12 +67,7 @@ impl Seeds {
             timeline: Timeline::new(ctx)?,
             graphics,
             lane: Default::default(),
-            transfers: Default::default(),
         })
-    }
-
-    pub(super) fn has_transfers(&self) -> bool {
-        self.transfers.load(Ordering::Acquire)
     }
 
     pub(super) fn retire(&self) -> Result<(), Error> {
@@ -184,7 +175,7 @@ impl Lane {
         let value = self
             .submitted
             .checked_add(1)
-            .filter(|v| *v < u64::MAX)
+            .filter(|v| *v < crate::surface::INLINE_SEED)
             .ok_or(Error::Invalid("texture producer timeline exhausted"))?;
         let image = Image::allocate(ctx, info)?;
         let raw = self.captures.fill(
@@ -306,18 +297,14 @@ impl Preparation {
             state.active = Some(Lane::new(&self.0.ctx, seeds.family)?);
         }
         let lane = state.active.as_mut().unwrap();
-        let surface = seeds.graphics.track(lane.produce(
+        seeds.graphics.track(lane.produce(
             info,
             plan,
             bytes,
             &self.0.tiling,
             &seeds.timeline,
             seeds.family,
-        ))?;
-        if seeds.family != self.0.ctx.family && surface.is_some() {
-            seeds.transfers.store(true, Ordering::Release);
-        }
-        Ok(surface)
+        ))
     }
 }
 

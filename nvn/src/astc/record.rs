@@ -1,5 +1,6 @@
 //! Record bounded decoder chunks with explicit source, scratch and image dependencies.
-use super::Decode;
+use super::{Decode, Payload};
+use crate::Surface;
 use ash::vk;
 use vk::{AccessFlags2 as A, PipelineStageFlags2 as P};
 
@@ -14,11 +15,17 @@ fn buffer_range(buffer: vk::Buffer, offset: u64, size: u64) -> vk::BufferMemoryB
 
 impl Decode {
     pub fn record(&self, command: vk::CommandBuffer) {
+        self.payload.record(&self.image, command)
+    }
+}
+
+impl Payload {
+    pub(crate) fn record(&self, surface: &Surface, command: vk::CommandBuffer) {
         if !self.layers.is_empty() {
-            self.record_layers(command);
+            self.record_layers(surface, command);
             return;
         }
-        let image = &self.image.0;
+        let image = &surface.0;
         let d = &image.ctx.vk;
         let w = &self.workspace;
         let pixels = w.pixels.handle;
@@ -64,14 +71,32 @@ impl Decode {
                         self.format,
                         [1, 0],
                     );
-                    self.copy_pixels(command, c.decoded, &c.copy);
+                    self.copy_pixels(surface, command, c.decoded, &c.copy);
                 }
             }
         }
     }
 
-    fn record_layers(&self, command: vk::CommandBuffer) {
-        let image = &self.image.0;
+    pub(crate) fn release_seed_blocks(&self, surface: &Surface, command: vk::CommandBuffer) {
+        if self.uploads.iter().any(|upload| upload.capture.is_some())
+            && let Some(plane) = surface.0.encoded.get()
+        {
+            let barrier = buffer_range(plane.handle(), 0, vk::WHOLE_SIZE)
+                .src_stage_mask(P::COPY)
+                .src_access_mask(A::TRANSFER_WRITE)
+                .dst_stage_mask(P::ALL_COMMANDS)
+                .dst_access_mask(A::MEMORY_READ | A::MEMORY_WRITE);
+            unsafe {
+                surface.0.ctx.vk.cmd_pipeline_barrier2(
+                    command,
+                    &vk::DependencyInfo::default().buffer_memory_barriers(&[barrier]),
+                );
+            }
+        }
+    }
+
+    fn record_layers(&self, surface: &Surface, command: vk::CommandBuffer) {
+        let image = &surface.0;
         let d = &image.ctx.vk;
         let w = &self.workspace;
         let mut chunks = 0u64;
@@ -112,7 +137,7 @@ impl Decode {
                     self.format,
                     [region.layer_count, batch.stride],
                 );
-                self.copy_pixels(command, batch.pixels, &batch.copy);
+                self.copy_pixels(surface, command, batch.pixels, &batch.copy);
             }
             chunks += u64::from(region.layer_count);
             pixels += batch.pixels;
@@ -131,11 +156,12 @@ impl Decode {
 
     unsafe fn copy_pixels(
         &self,
+        surface: &Surface,
         command: vk::CommandBuffer,
         size: u64,
         copy: &vk::BufferImageCopy,
     ) {
-        let image = &self.image.0;
+        let image = &surface.0;
         let d = &image.ctx.vk;
         let pixels = self.workspace.pixels.handle;
         let after = [buffer_range(pixels, 0, size)

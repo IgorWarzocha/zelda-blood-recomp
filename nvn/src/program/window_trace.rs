@@ -117,7 +117,6 @@ impl Writes {
             Op::CopyImage(c) => push(&c.dst, "copy_image", true, Data::Source(c.src.identity())),
             Op::TileTransfer(t) if t.to_image() => push(t.image(), "detile", true, Data::None),
             Op::Regions(r) if !r.read => push(&r.image, "copy_buffer_to_image", true, Data::None),
-            Op::UploadImage(up) => push(&up.target, "upload_image", true, Data::None),
             Op::Image(copy) if copy.transfer != crate::surface::Transfer::Read => {
                 push(&copy.surface, "image_upload", true, Data::None)
             }

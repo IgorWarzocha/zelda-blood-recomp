@@ -104,12 +104,6 @@ impl Summary {
                         .entry(image.0.handle)
                         .or_insert_with(|| image.clone());
                 }
-                Op::UploadImage(up) => {
-                    seed_images.add(&up.target);
-                    writes
-                        .entry(up.target.0.handle)
-                        .or_insert_with(|| up.target.clone());
-                }
                 Op::Image(copy) => {
                     seed_images.add(&copy.surface);
                     if copy.transfer != Transfer::Read {

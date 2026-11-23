@@ -470,7 +470,6 @@ pub(super) fn kind(op: &Op) -> &'static str {
         Op::Fill { .. } => "fill",
         Op::Image(_) => "image",
         Op::InitializeImage(_) => "init",
-        Op::UploadImage(_) => "upload_image",
         Op::Barrier(_) => "barrier",
         Op::HostRead(_) => "host_read",
         Op::HostRaw(_) => "host_raw",

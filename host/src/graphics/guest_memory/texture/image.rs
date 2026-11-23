@@ -38,8 +38,6 @@ pub(in crate::graphics::guest_memory) struct TextureResidency {
     pub surfaces: std::collections::HashSet<u64>,
     pub packed_seeds: usize,
     pub packed_cpu_bytes: u64,
-    pub prepared_images: usize,
-    pub prepared_image_bytes: u64,
 }
 
 impl Textures {
@@ -60,10 +58,6 @@ impl Textures {
                     initial::SeedResidency::Packed(bytes) => {
                         census.packed_seeds += 1;
                         census.packed_cpu_bytes += bytes;
-                    }
-                    initial::SeedResidency::Upload(bytes) => {
-                        census.prepared_images += 1;
-                        census.prepared_image_bytes += bytes;
                     }
                     initial::SeedResidency::Image(id) => {
                         census.surfaces.insert(id);
@@ -319,40 +313,19 @@ impl TextureBinding {
             state.surface = Some(hit.clone());
             return Ok(hit);
         }
-        let mut create = |initial: Option<initial::SeedInput<'_>>| {
-            let surface = match initial {
-                Some(initial::SeedInput::Upload(upload)) => {
-                    device.accept_initial_texture(upload).map_err(fault)?
-                }
-                Some(initial::SeedInput::Packed(bytes)) => {
-                    match device
-                        .create_tiled_seed(native, &self.desc, &self.layout, bytes)
-                        .map_err(fault)?
-                    {
-                        Some(surface) => surface,
-                        None => {
-                            let mut upload =
-                                self.prepare_upload(&device.preparation(), native, bytes, info)?;
-                            device.accept_initial_texture(&mut upload).map_err(fault)?
-                        }
-                    }
-                }
-                None => device.create_texture(native).map_err(fault)?,
-            };
-            self.install_surface(&surface, guarded)?;
-            Ok(surface)
-        };
         let surface = if let Some(captured) = &state.captured {
             // A later SDK overwrite still follows earlier sampled users of
-            // this checked image. Install their original CPU contents first.
-            captured.realize(self, |seed| create(Some(seed)))?
+            // this checked image. Keep their original CPU contents first.
+            captured.realize(self, &device.preparation())?
         } else {
-            create(
-                (!complete_overwrite)
-                    .then_some(state.initial.as_deref())
-                    .flatten()
-                    .map(initial::SeedInput::Packed),
-            )?
+            let surface = match state.initial.as_deref() {
+                Some(bytes) if !complete_overwrite => {
+                    self.prepare_initial_surface(&device.preparation(), native, bytes, info)?
+                }
+                _ => device.create_texture(native).map_err(fault)?,
+            };
+            self.install_surface(&surface, guarded)?;
+            surface
         };
         if let Some(key) = key {
             self.owner

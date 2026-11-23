@@ -4,7 +4,16 @@ use crate::{
     context::Context,
 };
 use ash::vk;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, atomic::Ordering};
+
+use crate::texture::initial::Initial;
+
+pub(crate) const INLINE_SEED: u64 = u64::MAX - 1;
+
+pub(crate) enum PendingSeed {
+    Initial,
+    Transfer(u64),
+}
 
 #[derive(Clone, Copy, Debug)]
 pub enum ColourFormat {
@@ -54,16 +63,35 @@ impl Surface {
             .map(|v| v.get())
     }
 
-    /// Private initialization has its own lane receipt. It does not claim a
-    /// graphics writer value or publish guest raw bytes.
+    /// The image has an accepted writer or a real private initializer. An
+    /// inline initializer must execute before the first physical consumer.
+    /// Neither its presence nor a writer value is a completion receipt.
     pub fn has_contents(&self) -> bool {
-        self.0.seed.load(std::sync::atomic::Ordering::Acquire) != 0
-            || self.last_write_value().is_some()
+        self.0.seed.load(Ordering::Acquire) != 0 || self.last_write_value().is_some()
     }
 
-    pub(crate) fn pending_seed(&self) -> Option<u64> {
-        let value = self.0.seed.load(std::sync::atomic::Ordering::Acquire);
-        (value != 0 && value != u64::MAX).then_some(value)
+    pub(crate) fn pending_seed(&self) -> Option<PendingSeed> {
+        match self.0.seed.load(Ordering::Acquire) {
+            0 | u64::MAX => None,
+            INLINE_SEED => Some(PendingSeed::Initial),
+            value => Some(PendingSeed::Transfer(value)),
+        }
+    }
+
+    pub(crate) fn arm_initial(&self, initial: Initial) {
+        debug_assert_eq!(self.0.seed.load(Ordering::Relaxed), 0);
+        let mut slot = self.0.initial.lock().unwrap();
+        debug_assert!(slot.is_none());
+        *slot = Some(initial);
+        self.0.seed.store(INLINE_SEED, Ordering::Release);
+    }
+
+    pub(crate) fn initial_command(&self) -> vk::CommandBuffer {
+        self.0.initial.lock().unwrap().as_ref().unwrap().command()
+    }
+
+    pub(crate) fn take_initial(&self) -> Initial {
+        self.0.initial.lock().unwrap().take().unwrap()
     }
 }
 pub(crate) struct Image {
@@ -81,6 +109,7 @@ pub(crate) struct Image {
     pub info: crate::TextureInfo,
     pub writer: std::sync::atomic::AtomicU64,
     pub seed: std::sync::atomic::AtomicU64,
+    initial: Mutex<Option<Initial>>,
 }
 
 impl Image {
@@ -250,6 +279,7 @@ impl Image {
             info: desc,
             writer: 0.into(),
             seed: 0.into(),
+            initial: Default::default(),
             bytes: if desc.samples == 1
                 && desc.layers == 1
                 && desc.levels == 1
@@ -266,6 +296,9 @@ impl Image {
 }
 impl Drop for Image {
     fn drop(&mut self) {
+        // An image with no selected consumer can still retain an unsubmitted
+        // initializer. Give its command slot back before destroying the image.
+        self.initial.get_mut().unwrap().take();
         unsafe {
             self.ctx.vk.destroy_image(self.handle, None);
         }

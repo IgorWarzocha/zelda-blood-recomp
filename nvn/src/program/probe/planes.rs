@@ -58,7 +58,6 @@ impl Planes {
                 self.scanned += 1;
                 let (image, raw, regions) = match cmd {
                     Op::Regions(r) if !r.read => (&r.image, &r.buffer, r.regions.as_slice()),
-                    Op::UploadImage(u) => (&u.target, &u.source, u.regions.as_slice()),
                     Op::TileTransfer(t) if t.to_image() => {
                         self.forget(t.image());
                         continue;

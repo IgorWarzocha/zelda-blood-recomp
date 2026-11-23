@@ -24,6 +24,10 @@ pub(crate) struct Blocks {
 }
 
 impl Plane {
+    pub(super) fn handle(&self) -> vk::Buffer {
+        self.buffer.handle
+    }
+
     pub(super) fn new(image: &Surface, format: Format) -> Result<Self, Error> {
         let i = image.0.info;
         let mut size = 0u64;

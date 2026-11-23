@@ -12,18 +12,11 @@ pub(in crate::graphics::guest_memory::texture) struct CpuSeed {
 
 enum SeedState {
     Packed(Vec<u8>),
-    Upload(nvn::InitialTextureUpload),
     Image(nvn::Surface),
-}
-
-pub(super) enum SeedInput<'a> {
-    Packed(&'a [u8]),
-    Upload(&'a mut nvn::InitialTextureUpload),
 }
 
 pub(super) enum SeedResidency {
     Packed(u64),
-    Upload(u64),
     Image(u64),
 }
 
@@ -31,7 +24,6 @@ impl CpuSeed {
     pub(super) fn residency(&self) -> Result<SeedResidency, BootFault> {
         Ok(match &*self.state.lock().map_err(fault)? {
             SeedState::Packed(bytes) => SeedResidency::Packed(bytes.len() as u64),
-            SeedState::Upload(upload) => SeedResidency::Upload(upload.allocation_bytes()),
             SeedState::Image(surface) => SeedResidency::Image(surface.identity()),
         })
     }
@@ -39,52 +31,24 @@ impl CpuSeed {
     pub(super) fn realize(
         self: &Arc<Self>,
         owner: &TextureBinding,
-        create: impl FnOnce(SeedInput<'_>) -> Result<nvn::Surface, BootFault>,
-    ) -> Result<nvn::Surface, BootFault> {
-        let mut state = self.state.lock().map_err(fault)?;
-        let input = match &mut *state {
-            SeedState::Packed(bytes) => SeedInput::Packed(bytes),
-            SeedState::Upload(upload) => SeedInput::Upload(upload),
-            SeedState::Image(surface) => return Ok(surface.clone()),
-        };
-        let surface = create(input)?;
-        *state = SeedState::Image(surface.clone());
-        drop(state);
-        self.publish(owner, &surface)?;
-        Ok(surface)
-    }
-
-    pub(super) fn prepare_detached(
-        self: &Arc<Self>,
-        owner: &TextureBinding,
         device: &nvn::Preparation,
-    ) -> Result<Option<nvn::Surface>, BootFault> {
+    ) -> Result<nvn::Surface, BootFault> {
         let mut state = self.state.lock().map_err(fault)?;
         let bytes = match &*state {
             SeedState::Packed(bytes) => bytes,
-            SeedState::Upload(_) => return Ok(None),
-            SeedState::Image(surface) => return Ok(Some(surface.clone())),
+            SeedState::Image(surface) => return Ok(surface.clone()),
         };
         let _span = platform::frame_trace::Span::begin(
             "nvn_prepare_image_seed_producer",
             format_args!("packed_bytes={}", bytes.len()),
         );
         let (native, info) = owner.native_texture()?;
-        let surface = device
-            .create_tiled_seed(native, &owner.desc, &owner.layout, bytes)
-            .map_err(fault)?;
-        let Some(surface) = surface else {
-            // Detile, conversion, staging and command encoding are private
-            // work. Only acceptance of the finished graphics upload is ordered.
-            let upload = owner.prepare_upload(device, native, bytes, info)?;
-            *state = SeedState::Upload(upload);
-            return Ok(None);
-        };
+        let surface = owner.prepare_initial_surface(device, native, bytes, info)?;
         owner.install_surface(&surface, false)?;
         *state = SeedState::Image(surface.clone());
         drop(state);
         self.publish(owner, &surface)?;
-        Ok(Some(surface))
+        Ok(surface)
     }
 
     fn publish(
@@ -175,13 +139,19 @@ impl TextureBinding {
 }
 
 impl TextureBinding {
-    pub(super) fn prepare_upload(
+    pub(super) fn prepare_initial_surface(
         &self,
         device: &nvn::Preparation,
         native: nvn::TextureInfo,
         packed: &[u8],
         info: layout::FormatInfo,
-    ) -> Result<nvn::InitialTextureUpload, BootFault> {
+    ) -> Result<nvn::Surface, BootFault> {
+        if let Some(surface) = device
+            .create_tiled_seed(native, &self.desc, &self.layout, packed)
+            .map_err(fault)?
+        {
+            return Ok(surface);
+        }
         let desc = &self.desc;
         if desc.samples > 1 {
             return Err(unsupported("nvnTexture", "multisample CPU upload"));

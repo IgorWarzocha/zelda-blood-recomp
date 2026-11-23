@@ -66,7 +66,6 @@ pub(crate) enum Op {
     },
     Image(ImageCopy),
     InitializeImage(Surface),
-    UploadImage(crate::texture::Upload),
     Barrier(crate::Barrier),
     HostRead(crate::readback::Release),
     HostRaw(Vec<Span>),
