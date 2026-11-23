@@ -233,9 +233,9 @@ impl Lane {
 
     /// Only accepted native consumers of these exact Surface incarnations
     /// participate. No CPU observation of producer completion.
-    pub(super) fn acquire(
+    pub(super) fn acquire<'a>(
         &mut self,
-        surfaces: impl Iterator<Item = Surface>,
+        surfaces: impl Iterator<Item = &'a Surface>,
         seen: &mut std::collections::HashSet<u64>,
     ) -> Result<Option<Acquire>, Error> {
         let mut wait = 0;
@@ -250,6 +250,7 @@ impl Lane {
                     false
                 }
             })
+            .cloned()
             .collect();
         if surfaces.is_empty() {
             return Ok(None);
@@ -317,32 +318,26 @@ impl Lane {
 }
 
 impl Device {
-    pub(super) fn seed_acquires(
+    pub(super) fn seed_acquires<'a>(
         &mut self,
-        programs: &[crate::Program],
-        stamped: bool,
+        groups: impl Iterator<Item = (usize, &'a [Surface])>,
     ) -> Result<Vec<(usize, Acquire)>, Error> {
         let Some(lane) = self.texture_lane.as_mut() else {
             return Ok(Vec::new());
         };
         let mut result = Vec::new();
         let mut seen = std::collections::HashSet::new();
-        let mut before = 0;
-        for program in programs {
-            let encoding = program.0.encoding().expect("prepared physical program");
-            if !encoding.seed_images.is_empty() {
-                match lane.acquire(encoding.seed_images.iter().cloned(), &mut seen) {
-                    Ok(Some(acquire)) => result.push((before, acquire)),
-                    Ok(None) => {}
-                    Err(error) => {
-                        for (_, acquire) in result {
-                            lane.cancel(acquire, false);
-                        }
-                        return Err(error);
+        for (before, images) in groups {
+            match lane.acquire(images.iter(), &mut seen) {
+                Ok(Some(acquire)) => result.push((before, acquire)),
+                Ok(None) => {}
+                Err(error) => {
+                    for (_, acquire) in result {
+                        lane.cancel(acquire, false);
                     }
+                    return Err(error);
                 }
             }
-            before += encoding.command_count() + usize::from(stamped);
         }
         Ok(result)
     }
@@ -404,7 +399,7 @@ impl Device {
                 .as_mut()
                 .expect("original texture producer");
             if let Some(acquire) =
-                lane.acquire(std::iter::once(surface.clone()), &mut Default::default())?
+                lane.acquire(std::iter::once(surface), &mut Default::default())?
             {
                 self.enqueue_seed_consumer(
                     Vec::new(),

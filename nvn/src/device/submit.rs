@@ -109,11 +109,14 @@ impl Device {
             .samples
             .prepare(self, init.iter().chain(ordered.iter()))?;
         let mut buffers = Vec::with_capacity(samples.programs.len());
-        for program in &samples.programs {
+        let mut seed_groups = Vec::new();
+        for (index, program) in samples.programs.iter().enumerate() {
+            let encoding = program.0.encoding()?;
+            if !encoding.seed_images.is_empty() {
+                seed_groups.push((index, buffers.len(), encoding.seed_images.as_slice()));
+            }
             buffers.extend(
-                program
-                    .0
-                    .encoding()?
+                encoding
                     .commands()
                     .map(|command| vk::CommandBufferSubmitInfo::default().command_buffer(command)),
             );
@@ -144,7 +147,10 @@ impl Device {
                 program.predicate_diagnostics(&mut diagnostics);
             }
         }
-        let seed_acquire = self.seed_acquires(&samples.programs, probe.is_some())?;
+        let seed_acquire =
+            self.seed_acquires(seed_groups.into_iter().map(|(index, offset, images)| {
+                (offset + if probe.is_some() { index } else { 0 }, images)
+            }))?;
         let receipt = match self.enqueue_seed_consumer(
             buffers,
             seed_acquire,
