@@ -2,8 +2,7 @@
 //! Admission and targets stay with the current material. Published tables only
 //! retain descriptor bytes and the device allocations consumed by commands.
 use super::{
-    GraphicsHeapArray, HeapDescriptor, RetainedDevice, array::Publication, resident::ResidentHeap,
-    stats::Work,
+    GraphicsHeapArray, HeapDescriptor, RetainedDevice, resident::ResidentHeap, stats::Work,
 };
 use crate::Error;
 use ash::vk;
@@ -133,15 +132,17 @@ impl GraphicsHeapBindingArray {
             super::stats::array_generation_lent();
             return Ok(Some(array.clone()));
         }
-        let Some(array) = GraphicsHeapArray::new(device, heap.clone(), self.count(), true)? else {
+        let Some((array, shared)) = GraphicsHeapArray::complete(device, heap, &self.0.rows, work)?
+        else {
             return Ok(None);
         };
-        let rows: Vec<_> = self.fallback_rows().collect();
-        if !matches!(array.publish(&rows, work)?, Publication::Ready) {
-            return Ok(None);
-        }
-        if self.0.singleton {
+        if self.0.singleton && shared {
+            work.singleton_lends += 1;
+        } else if self.0.singleton {
             work.singleton_builds += 1;
+        } else if shared {
+            work.binding_array_lends += 1;
+            work.binding_array_rows_lent += u64::from(self.count());
         } else {
             work.binding_array_builds += 1;
             work.binding_array_rows_built += u64::from(self.count());

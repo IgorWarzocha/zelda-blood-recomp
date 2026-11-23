@@ -27,6 +27,7 @@ impl Draws {
         let (publication, _) = actions.publish(
             |i, row| input.pack(i, row),
             |i| input.launch(i).immutable_stage_roots(),
+            |_| &[],
             None,
             &mut root_work,
         )?;

@@ -33,6 +33,12 @@ impl Launch {
         &self.packet.immutable_roots
     }
 
+    pub(crate) fn ordinal_classes(&self) -> &[native_vk::graphics::OrdinalClass] {
+        self.generated_heap()
+            .and_then(GraphicsHeapSnapshot::resident_table_classes)
+            .unwrap_or_default()
+    }
+
     fn generated_qualification(&self) -> &Result<Shape, &'static str> {
         self.generated.get_or_init(|| {
             let draw = self.draw().ok_or("unsupported_args")?;

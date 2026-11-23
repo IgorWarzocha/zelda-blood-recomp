@@ -9,6 +9,7 @@ use super::{
 };
 use crate::{Error, ImmutableRoot, Pipeline, context::Context};
 use ash::vk;
+use native_vk::graphics::OrdinalClass;
 use std::{collections::HashMap, ops::Range, sync::Arc};
 
 struct Fixed {
@@ -180,6 +181,7 @@ impl TapeActions {
         &mut self,
         mut pack: impl FnMut(usize, &mut Vec<u8>) -> Result<(), Error>,
         immutable_roots: impl Fn(usize) -> &'a [(u8, ImmutableRoot)],
+        ordinal_classes: impl Fn(usize) -> &'a [OrdinalClass],
         mut changes: Option<&mut Changes>,
         root_work: &mut [u64; 3],
     ) -> Result<([u64; 2], bool), Error> {
@@ -214,6 +216,7 @@ impl TapeActions {
                         &layout.shape,
                         layout.explicit,
                         changed.then_some((old, new)),
+                        || ordinal_classes(index),
                     );
                 }
             },

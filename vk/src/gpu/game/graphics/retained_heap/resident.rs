@@ -36,6 +36,7 @@ pub(super) struct Cell {
     pub(super) offset: u32,
     kind: vk::DescriptorType,
     bytes: Arc<Bytes>,
+    pub(super) complete: super::array::CompleteTables,
 }
 impl Cell {
     pub(super) fn matches(&self, descriptor: &HeapDescriptor) -> bool {
@@ -260,6 +261,7 @@ impl ResidentHeap {
             offset,
             kind: descriptor.kind,
             bytes: descriptor.bytes.clone(),
+            complete: Default::default(),
         });
         if self.shared {
             // Concurrent first use may publish another cell. Only the winner

@@ -16,6 +16,7 @@ pub(super) struct Address {
     pub binding: u32,
     pub kind: vk::DescriptorType,
     pub address: u64,
+    pub class: super::OrdinalClass,
 }
 impl GraphicsHeapBindingProduct {
     pub fn allocation_bytes(&self) -> u64 {

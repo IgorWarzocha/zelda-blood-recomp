@@ -32,6 +32,7 @@ static SINGLETON_BUILDS: AtomicU64 = AtomicU64::new(0);
 static SINGLETON_LENDS: AtomicU64 = AtomicU64::new(0);
 static GENERIC_ARRAYS: AtomicU64 = AtomicU64::new(0);
 static GENERIC_ROWS: AtomicU64 = AtomicU64::new(0);
+static COMPLETE_TABLE_CANONICAL_LENDS: AtomicU64 = AtomicU64::new(0);
 #[derive(Default)]
 pub(super) struct Work {
     pub shared: u64,
@@ -49,6 +50,7 @@ pub(super) struct Work {
     pub singleton_lends: u64,
     pub generic_arrays: u64,
     pub generic_rows: u64,
+    pub complete_table_canonical_lends: u64,
 }
 pub(super) fn array_generation() {
     GENERATIONS.fetch_add(1, Ordering::Relaxed);
@@ -122,7 +124,7 @@ pub(super) fn snapshot(work: Option<&Work>) {
     platform::frame_trace::event(
         "nvn_resident_heap",
         format_args!(
-            "requests={requests} indexed={} shared_arrays={} private_arrays={} ordinal_publications={} ordinal_lends={} ordinal_conflicts={} private_heaps={} cell_publications={} live_cells={} array_bytes={} array_peak_bytes={} heap_binds={} heap_bind_lends={} array_metadata_bytes={} heap_storage_bytes={} resident_heap_storage_bytes={} array_budget_refusals={} cell_capacity_refusals={} resident_cell_publications={} array_generations={} array_generation_lends={} array_generation_forks={} ordinal_write_batches={} binding_array_builds={} binding_array_lends={} binding_array_rows_built={} binding_array_rows_lent={} singleton_builds={} singleton_lends={} generic_arrays={} generic_rows={}",
+            "requests={requests} indexed={} shared_arrays={} private_arrays={} ordinal_publications={} ordinal_lends={} ordinal_conflicts={} private_heaps={} cell_publications={} live_cells={} array_bytes={} array_peak_bytes={} heap_binds={} heap_bind_lends={} array_metadata_bytes={} heap_storage_bytes={} resident_heap_storage_bytes={} array_budget_refusals={} cell_capacity_refusals={} resident_cell_publications={} array_generations={} array_generation_lends={} array_generation_forks={} ordinal_write_batches={} binding_array_builds={} binding_array_lends={} binding_array_rows_built={} binding_array_rows_lent={} singleton_builds={} singleton_lends={} generic_arrays={} generic_rows={} complete_table_canonical_lends={}",
             load(&INDEXED),
             load(&SHARED_ARRAYS),
             load(&PRIVATE_ARRAYS),
@@ -153,7 +155,8 @@ pub(super) fn snapshot(work: Option<&Work>) {
             load(&SINGLETON_BUILDS),
             load(&SINGLETON_LENDS),
             load(&GENERIC_ARRAYS),
-            load(&GENERIC_ROWS)
+            load(&GENERIC_ROWS),
+            load(&COMPLETE_TABLE_CANONICAL_LENDS)
         ),
     );
 }
@@ -168,6 +171,7 @@ pub(super) fn product(w: &Work) {
     SINGLETON_LENDS.fetch_add(w.singleton_lends, Ordering::Relaxed);
     GENERIC_ARRAYS.fetch_add(w.generic_arrays, Ordering::Relaxed);
     GENERIC_ROWS.fetch_add(w.generic_rows, Ordering::Relaxed);
+    COMPLETE_TABLE_CANONICAL_LENDS.fetch_add(w.complete_table_canonical_lends, Ordering::Relaxed);
 
     SHARED_ARRAYS.fetch_add(w.shared, Ordering::Relaxed);
     PRIVATE_ARRAYS.fetch_add(w.private, Ordering::Relaxed);

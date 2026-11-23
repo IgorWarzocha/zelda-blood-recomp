@@ -16,8 +16,10 @@ use std::sync::{
 
 mod cells;
 mod owner;
+mod reuse;
 use cells::Cells;
 pub use owner::GraphicsHeapArrayOwner;
+pub(super) use reuse::CompleteTables;
 
 pub(super) enum Publication {
     Ready,
@@ -142,6 +144,17 @@ impl GraphicsHeapArray {
                 }
             }
         }
+        self.commit(&mut cells, missing, work)?;
+        work.lent += lent;
+        Ok(Publication::Ready)
+    }
+
+    fn commit(
+        &self,
+        cells: &mut Cells,
+        missing: Vec<(u32, Arc<super::resident::Cell>)>,
+        work: &mut Work,
+    ) -> Result<(), Error> {
         // Indexed admission supplies sorted unique rows. Batch only adjacent
         // unpublished words, never an old word or an untouched sparse hole.
         let buffer = self.0.buffer.as_ref().unwrap();
@@ -172,8 +185,7 @@ impl GraphicsHeapArray {
             self.0.metadata.fetch_add(added as u64, Ordering::Relaxed);
             super::stats::array_metadata(added as u64, true);
         }
-        work.lent += lent;
-        Ok(Publication::Ready)
+        Ok(())
     }
 }
 impl Drop for Array {

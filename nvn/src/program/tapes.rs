@@ -210,6 +210,7 @@ impl Cache {
             let (counts, explicit_changed) = template.actions.publish(
                 |i, row| input.pack(i, row),
                 |i| input.launch(i).immutable_stage_roots(),
+                |i| input.launch(i).ordinal_classes(),
                 changes.as_deref_mut(),
                 (&mut work[ROOT_WORK]).try_into().unwrap(),
             )?;
