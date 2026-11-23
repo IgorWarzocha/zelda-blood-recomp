@@ -27,6 +27,24 @@ impl Pending {
         })
     }
 
+    /// Failure-only classification of the same current operands as `refers_to`.
+    pub(in crate::graphics::guest_commands) fn resource_match(
+        &self,
+        query: &impl nvn::ResourceQuery,
+    ) -> Result<Option<nvn::ResourceMatch>, BootFault> {
+        let state = self
+            .0
+            .lock()
+            .map_err(|_| fault("poisoned pending NVN program"))?;
+        Ok(match &*state {
+            State::Recording(recording, _) => recording.as_ref().unwrap().resource_match(query),
+            State::Encoding(program, _) | State::Finished(Ok(program)) => {
+                program.resource_match(query)
+            }
+            State::Finished(Err(_)) => None,
+        })
+    }
+
     pub(super) fn new(recording: nvn::Recording) -> Self {
         Self(Mutex::new(State::Recording(Some(recording), None)))
     }

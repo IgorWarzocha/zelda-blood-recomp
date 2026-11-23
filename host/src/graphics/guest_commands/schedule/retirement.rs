@@ -81,6 +81,50 @@ fn last_use(
     Ok(last_program)
 }
 
+/// Inspect only after the original admission query has already rejected this
+/// list. Keep the last-consumer order and print typed positions, never addresses.
+fn failure_context(list: &Native, query: &PoolUse<'_>) -> String {
+    let program = list.programs.iter().rposition(|p| p.refers_to(query));
+    let program_cut =
+        program.map(|position| list.points.partition_point(|(at, _)| *at <= position));
+    for (index, (_, operation)) in list.points.iter().enumerate().rev() {
+        if program_cut.is_some_and(|cut| cut >= index + 1) {
+            break;
+        }
+        match operation.pool_use(query) {
+            Ok(false) => continue,
+            Err(_) => return format!("point={index} dependency_query_failed"),
+            Ok(true) => {}
+        }
+        return match operation {
+            Point::Pipeline(pending) => match pending.resource_match(query) {
+                Ok(dependency) => format!("point={index} pipeline={dependency:?}"),
+                Err(_) => format!("point={index} pipeline_dependency_query_failed"),
+            },
+            Point::Event(_) => format!("point={index} kind=event"),
+            Point::Conditional { .. } => format!("point={index} kind=predicate"),
+            Point::Scene(marker) => {
+                let kind = match &**marker {
+                    native_scene::Marker::Origin(_) => "scene_origin",
+                    native_scene::Marker::Composite { .. } => "scene_composite",
+                    native_scene::Marker::Compute { .. } => "scene_compute",
+                };
+                format!("point={index} kind={kind}")
+            }
+            _ => format!("point={index} kind=other"),
+        };
+    }
+    program.map_or_else(
+        || "dependency_unavailable".to_owned(),
+        |index| {
+            format!(
+                "program={index} dependency={:?}",
+                list.programs[index].resource_match(query)
+            )
+        },
+    )
+}
+
 impl Batch {
     pub(in crate::graphics::guest_commands) fn cut(
         &mut self,
@@ -104,11 +148,12 @@ impl Batch {
         resources: &Resources,
     ) -> Result<(), BootFault> {
         resources.for_closing(|query| {
-            for list in lists {
-                if last_use(list, 0, 0, query)?.is_some() {
+            for (index, list) in lists.iter().enumerate() {
+                if let Some(cut) = last_use(list, 0, 0, query)? {
                     return Err(fault((
                         "NVN submission uses pool already closing",
                         query.serial(),
+                        format!("list={index} cut={cut} {}", failure_context(list, query)),
                     )));
                 }
             }
