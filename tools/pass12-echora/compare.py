@@ -99,9 +99,16 @@ def read_native(capture, source_root, log):
         binding["slice_offset"]:binding["slice_offset"] + binding["size"]] for binding in bindings}
     after = {int(slot): b"".join((capture / row[-1]).read_bytes() for row in pieces)
              for slot, pieces in outputs.items()}
-    relations = aliases((b["slot"], 0, ("native", int(b["allocation"], 16),
+    # The receipt exposes the device address and VkBuffer-local offset.
+    # Block ID is allocation lifetime, not the buffer's bind offset.
+    bases = {row["slot"]: (row["allocation"], int(row["bda"], 16) -
+                           int(row["physical_offset"], 16)) for row in bindings}
+    relations = aliases((b["slot"], 0, ("native-buffer", bases[b["slot"]],
                                        int(b["physical_offset"], 16)), b["size"]) for b in bindings)
-    return grid, mesh, before, after, relations
+    unknown = [(a, b) for a, (block, base) in bases.items()
+               for b, (other, second) in bases.items()
+               if a < b and block == other and base != second]
+    return grid, mesh, before, after, relations, unknown
 
 
 def read_device(directory):
@@ -201,8 +208,9 @@ def main():
     parser.add_argument("reference", type=Path, nargs="?", help="Echora selected directory")
     args = parser.parse_args()
     try:
-        grid, mesh, before, after, relations = read_native(args.capture, args.source_root, args.game_log)
-        result = {"native": {"grid": grid, "mesh": mesh, "named_input_aliases": relations},
+        grid, mesh, before, after, relations, unknown = read_native(args.capture, args.source_root, args.game_log)
+        result = {"native": {"grid": grid, "mesh": mesh, "named_input_aliases": relations,
+                             "same_block_cross_buffer_bind_offsets_unknown": unknown},
                   "membership": {}}
         reference = None
         if args.reference:
@@ -217,7 +225,7 @@ def main():
                                  "equal-selected-prefix" if len(other) < len(native) and native.startswith(other)
                                  else "different")
             result["compared_named_input_bytes"] = checks
-            result["named_input_aliases_equal"] = relations == reference["named_input_aliases"]
+            result["named_input_aliases_equal"] = None if unknown else relations == reference["named_input_aliases"]
             result["guest_grid_changed"] = tuple(grid) != reference["grid"]["guest"]
             result["driver_grid_changed"] = tuple(grid) != reference["grid"]["driver"]
             result["reference_grid_limited"] = reference["grid"]["guest"] != reference["grid"]["driver"]
