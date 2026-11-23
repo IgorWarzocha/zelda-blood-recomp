@@ -21,7 +21,9 @@ symbols local in the DSO version script and reject unresolved symbols.
 - Native shims use `cg_native_entry` for ordinary entries and
   `cg_native_cont_entry` for entries that own setjmp sites. The exact register
   contract is in `src/continuation.s`. Both use `rt_dispatch(Cpu*)` with a
-  published register file. `rt_guest_longjmp(Cpu*)` consumes the SDK-restored
+  published register file for external branches. A setjmp BL names an exact
+  compiled callee and invokes it directly after linking the continuation.
+  `rt_guest_longjmp(Cpu*)` consumes the SDK-restored
   guest PC and SP, and `cg_guest_fpcr_sync(Cpu*)` consumes the updated FPCR.
 
 Host callbacks return stop, fault and reserved fibre targets as replies. Rust

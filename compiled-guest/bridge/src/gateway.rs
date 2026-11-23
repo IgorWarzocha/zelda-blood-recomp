@@ -178,6 +178,7 @@ global_asm!(
     include_str!("continuation.s"),
     cpu_jumps = const offset_of!(Cpu, guest_jumps),
     cpu_lr = const offset_of!(Cpu, x) + 30 * size_of::<u64>(),
+    cpu_pc = const offset_of!(Cpu, pc),
     site_bytes = const jump::SITE_BYTES,
     options(att_syntax),
 );

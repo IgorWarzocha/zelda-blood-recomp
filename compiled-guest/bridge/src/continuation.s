@@ -100,8 +100,14 @@ cg_native_cont_entry:
     call __wrap__setjmp
     testl %eax, %eax
     jnz .Lrun_core
+    # This BL names a proven compiled target. Another ordinary dispatch
+    # here could redirect Cpu.pc before the real SDK setjmp saves registers.
+    movq {cpu_pc}(%r12), %rdi
+    call cg_lookup
+    testq %rax, %rax
+    jz .Lbad
     movq %r12, %rdi
-    call rt_dispatch
+    call *%rax
     jmp .Lrun_core
 .Lcont_tail:
     movq %r12, %rdi
