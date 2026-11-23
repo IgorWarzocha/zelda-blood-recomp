@@ -19,7 +19,7 @@ mod present;
 mod retirement;
 pub(in crate::graphics) use retirement::PoolIssue;
 mod work;
-pub(super) use work::{Prepared, Work};
+pub(super) use work::{ReservedWork, Work};
 
 /// Runnable retains an owned queue cursor and requires an immediate resweep.
 /// Only Blocked denotes a dependency that can park the progress worker.

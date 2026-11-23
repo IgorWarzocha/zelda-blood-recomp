@@ -16,7 +16,7 @@ pub(in crate::graphics::guest_commands) enum Work {
         job: Option<Box<PresentJob>>,
         end: Issue,
     },
-    Preparing(Prepared),
+    Preparing(ReservedWork),
 }
 
 impl Work {
@@ -28,12 +28,12 @@ impl Work {
     }
 }
 
-pub(in crate::graphics::guest_commands) struct Prepared {
+pub(in crate::graphics::guest_commands) struct ReservedWork {
     reservation: Arc<Reservation>,
     active: Option<Prefix>,
 }
 
-impl Prepared {
+impl ReservedWork {
     pub fn new(reservation: Arc<Reservation>) -> Self {
         Self {
             reservation,

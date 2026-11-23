@@ -2,7 +2,7 @@
 //! suffix is prepared without the shared GuestDevice owner or a virtual core.
 use super::super::{
     list::{Native, Publisher, Realization, yield_owner},
-    schedule::{Prefix, Prepared},
+    schedule::{Prefix, ReservedWork},
     sync::SyncPlan,
 };
 use super::*;
@@ -118,7 +118,7 @@ pub(super) fn admit(
     queue.control_bytes = control;
     queue
         .work
-        .push_back(Work::Preparing(Prepared::new(reservation.clone())));
+        .push_back(Work::Preparing(ReservedWork::new(reservation.clone())));
     // External waits can now retain this accepted producer's exact Issues.
     // Their physical receipts remain unset until the original fence points.
     syncs.accept();
