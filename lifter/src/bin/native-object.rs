@@ -23,22 +23,24 @@ fn number(s: &str) -> Result<u64, String> {
 
 fn run() -> Result<(), String> {
     let mut args: Vec<_> = env::args().collect();
-    let thunk_sites = if let Some(path) = args
-        .last()
-        .and_then(|s| s.strip_prefix("--indirect-thunks="))
-    {
-        let path = path.to_owned();
-        args.pop();
-        if path.is_empty() {
-            return Err("empty indirect-thunk receipt path".into());
+    let mut thunk_sites = None;
+    let mut function_sections = false;
+    while let Some(option) = args.last().filter(|s| s.starts_with("--")) {
+        if option == "--function-sections" && !function_sections {
+            function_sections = true;
+        } else if let Some(path) = option
+            .strip_prefix("--indirect-thunks=")
+            .filter(|path| !path.is_empty() && thunk_sites.is_none())
+        {
+            thunk_sites = Some(path.to_owned());
+        } else {
+            return Err(format!("invalid native-object option: {option}"));
         }
-        Some(path)
-    } else {
-        None
-    };
+        args.pop();
+    }
     if !matches!(args.len(), 8 | 11) {
         return Err(
-            "usage: native-object IMAGE BASE_HEX SPANS OBJECT ENTRIES REPORT MAX_FUNCTIONS [PROFILE_SPANS PROFILE_ENTRIES PROFILE_EXTRA] [--indirect-thunks=SITES]".into(),
+            "usage: native-object IMAGE BASE_HEX SPANS OBJECT ENTRIES REPORT MAX_FUNCTIONS [PROFILE_SPANS PROFILE_ENTRIES PROFILE_EXTRA] [--indirect-thunks=SITES] [--function-sections]".into(),
         );
     }
     let image = fs::read(&args[1]).map_err(|e| e.to_string())?;
@@ -52,7 +54,8 @@ fn run() -> Result<(), String> {
     } else {
         String::new()
     };
-    let mut compiler = NativeCompiler::new("zelda-native-regions")?;
+    let mut compiler =
+        NativeCompiler::with_function_sections("zelda-native-regions", function_sections)?;
     let mut entries = String::new();
     let mut profile_entries = String::new();
     let mut selected = Vec::new();

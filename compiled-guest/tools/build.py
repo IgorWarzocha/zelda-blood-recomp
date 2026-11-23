@@ -82,7 +82,7 @@ def main():
     parser.add_argument('--native-compiler', type=Path,
                         help='experimental Rust native-object compiler; no C intermediate for selected entries')
     parser.add_argument('--native-functions', type=int, default=4096,
-                        help='native compilation budget per module (default: 4096)')
+                        help='native compilation budget per module (default: 4096; layout uses its retained inventory)')
     parser.add_argument('--native-retain-entries', type=Path,
                         help='prior native-*.entries inventory to retain within the native budget')
     parser.add_argument('--native-profile', type=Path,
@@ -93,6 +93,10 @@ def main():
                         help='fuse selected native import thunks across guarded static calls')
     parser.add_argument('--fp-lane-div-census', action='store_true',
                         help='diagnostic guest build counting successful FDIV .2S as well as FP vector retries')
+    parser.add_argument('--layout-profile', type=Path,
+                        help='private bounded run directory for an experimental guest text order')
+    parser.add_argument('--layout-profile-dso', type=Path,
+                        help='exact unstripped guest DSO that was loaded in --layout-profile')
     parser.add_argument('--jobs', type=int,
                         help='desktop Clang workers (default and ceiling: 75%% of available CPUs)')
     parser.add_argument('--compile-server', default='server',
@@ -116,6 +120,18 @@ def main():
         parser.error('native entry retention requires --native-compiler')
     if args.native_indirect_thunks and not args.native_compiler:
         parser.error('indirect thunk fusion requires --native-compiler')
+    if bool(args.layout_profile) != bool(args.layout_profile_dso):
+        parser.error('layout requires both --layout-profile and --layout-profile-dso')
+    text_profile = None
+    if args.layout_profile:
+        if (not args.native_compiler or not args.native_retain_entries or args.native_profile
+                or args.objects or args.reuse_execution_objects):
+            parser.error('layout requires fresh sectioned objects and exact --native-retain-entries')
+        out = args.out.resolve()
+        control = out.with_name(out.stem + '-unordered.so')
+        if (out.suffix != '.so' or args.out.is_symlink() or out == args.layout_profile_dso.resolve()
+                or out.exists() or control.is_symlink() or control.exists()):
+            parser.error('layout requires new ordered (--out) and paired *-unordered.so outputs')
     if (args.native_profile_extra < 0 or bool(args.native_profile) != (args.native_profile_extra > 0)
             or (args.native_profile and not args.native_compiler)):
         parser.error('profile selection requires --native-compiler, --native-profile and positive --native-profile-extra')
@@ -130,6 +146,10 @@ def main():
     status = enter_budget()
     if status is not None:
         return status
+    if args.layout_profile:
+        from text_layout import (ALIGN_LINK, capture_profile, order_file,
+                                 verify_native_objects, verify_order)
+        text_profile = capture_profile(args.layout_profile, args.layout_profile_dso)
     root = Path(__file__).resolve().parents[1]
     generated = args.generated.resolve()
     layout = json.loads((generated / 'layout.json').read_text())
@@ -144,7 +164,7 @@ def main():
     out = args.out.resolve()
     out.parent.mkdir(parents=True, exist_ok=True)
     work = out.parent / (out.stem + '-objects')
-    work.mkdir(exist_ok=True)
+    work.mkdir(exist_ok=text_profile is None)
     objects, manifests, compilations = [], [], []
     flags = ['-O1', '-fPIC', '-fno-strict-aliasing', '-march=x86-64-v3',
              '-fvisibility=hidden', '-Wno-unused-label', '-Wno-return-type',
@@ -172,7 +192,10 @@ def main():
                               layout, work, args.native_functions,
                               args.native_retain_entries, args.native_profile,
                               args.native_profile_extra,
-                              indirect_thunks=args.native_indirect_thunks)
+                              indirect_thunks=args.native_indirect_thunks,
+                              function_sections=text_profile is not None)
+        if text_profile:
+            verify_native_objects(native.objects)
     if args.reuse_execution_objects:
         objects = reuse(args.reuse_execution_objects.resolve(), args.execution_revision,
                         root, table_source, work)
@@ -189,7 +212,9 @@ def main():
             routed = native and source_path in native.definitions
             if not args.objects or routed:
                 obj = work / Path(source).with_suffix('.o')
-                routing = ['-include', native.header, '-ffunction-sections'] if routed else []
+                routing = ['-include', native.header] if routed else []
+                if routed or text_profile:
+                    routing.append('-ffunction-sections')
                 if native and source_path in native.profile_definitions:
                     routing += ['-include', native.profile_header]
                 compilations.append([args.clang, *flags, *routing, '-c', source_path, '-o', obj])
@@ -221,10 +246,21 @@ def main():
         print('backend=baseline-c', flush=True)
     # Reject unresolved helper symbols. No C runtime/host objects are inputs.
     temporary = out.with_suffix(out.suffix + '.tmp')
-    run([args.clang, '-fuse-ld=lld', '-shared', '-Wl,-Bsymbolic', '-Wl,-z,defs',
-         '-Wl,--wrap=_setjmp', '-Wl,--wrap=longjmp',
-         '-Wl,-z,noexecstack', '-Wl,--gc-sections', '-Wl,--version-script=' + str(exports),
-         '@' + str(response), '-lm', '-o', temporary])
+    linker = [args.clang, '-fuse-ld=lld', '-shared', '-Wl,-Bsymbolic', '-Wl,-z,defs',
+              '-Wl,--wrap=_setjmp', '-Wl,--wrap=longjmp', '-Wl,-z,noexecstack',
+              '-Wl,--gc-sections', '-Wl,--version-script=' + str(exports),
+              '@' + str(response), '-lm']
+    if text_profile:
+        control_temp = control.with_suffix('.so.tmp')
+        run([*linker, *ALIGN_LINK, '-o', control_temp])
+        planned = order_file(work, text_profile, control_temp)
+        run([*linker, *ALIGN_LINK, '-Xlinker', '--symbol-ordering-file=' + str(planned[0]),
+             '-o', temporary])
+        verify_order(work, planned, temporary, control_temp)
+        control_temp.replace(control)
+        print(control)
+    else:
+        run([*linker, '-o', temporary])
     temporary.replace(out)
     print(out)
 

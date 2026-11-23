@@ -50,6 +50,10 @@ impl NativeCompiler {
     /// ISA configuration and object ownership adapted from Kirikae clif.rs
     /// (MIT, Copyright (c) 2026 The Kirikae authors; see LICENSE-Kirikae).
     pub fn new(name: &str) -> Result<Self, String> {
+        Self::with_function_sections(name, false)
+    }
+
+    pub fn with_function_sections(name: &str, function_sections: bool) -> Result<Self, String> {
         if std::env::consts::ARCH != "x86_64" || std::env::consts::OS != "linux" {
             return Err("native GuestFn shim requires Linux x86-64 SysV".into());
         }
@@ -68,8 +72,9 @@ impl NativeCompiler {
             .map_err(|e| e.to_string())?
             .finish(settings::Flags::new(flags))
             .map_err(|e| e.to_string())?;
-        let object = ObjectBuilder::new(isa, name, cranelift_module::default_libcall_names())
+        let mut object = ObjectBuilder::new(isa, name, cranelift_module::default_libcall_names())
             .map_err(|e| e.to_string())?;
+        object.per_function_section(function_sections);
         let mut module = ObjectModule::new(object);
         let mut sig = module.make_signature();
         sig.params.push(AbiParam::new(types::I64));

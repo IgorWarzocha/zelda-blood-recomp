@@ -70,7 +70,8 @@ def instruction_image(path, text_end):
 
 
 def build_native(compiler, generated, exefs, layout, work, cap, retain_directory=None,
-                 profile=None, profile_extra=0, indirect_thunks=False):
+                 profile=None, profile_extra=0, indirect_thunks=False,
+                 function_sections=False):
     """Return strong native entries and baseline definitions to recompile.
 
     Only declaration attributes are emitted for the baseline C boundary.
@@ -89,9 +90,12 @@ def build_native(compiler, generated, exefs, layout, work, cap, retain_directory
         if retain_directory is not None:
             retained = set((retain_directory / ('native-' + name + '.entries'))
                            .read_text().splitlines())
-            if len(retained) > cap or any(not re.fullmatch(r'f_[0-9a-f]+', entry)
-                                          for entry in retained):
+            if (not function_sections and len(retained) > cap
+                    or any(not re.fullmatch(r'f_[0-9a-f]+', entry) for entry in retained)):
                 raise ValueError('invalid retained native entry inventory or budget')
+        if function_sections and (not retained or profile is not None):
+            raise ValueError('layout requires an exact, nonempty retained native inventory per module')
+        module_cap = len(retained) if function_sections else cap
         manifest = json.loads((generated / name / 'manifest.json').read_text())
         base = int(manifest['base'], 0)
         text_end = int(manifest['text'][1], 0)
@@ -119,7 +123,7 @@ def build_native(compiler, generated, exefs, layout, work, cap, retain_directory
         # Bound compilation work, not guest execution. Every unselected entry
         # remains the real baseline function in the existing dispatch table.
         for chunk in manifest['chunks']:
-            scan_normal = len(spans) < cap * 4
+            scan_normal = not function_sections and len(spans) < module_cap * 4
             if not scan_normal and not pending:
                 break
             source = (generated / name / chunk).read_text()
@@ -156,25 +160,30 @@ def build_native(compiler, generated, exefs, layout, work, cap, retain_directory
         report = prefix.with_suffix('.report')
         image_path.write_bytes(image)
         span_path.write_text(''.join(spans))
-        command = [compiler, image_path, f'{base:x}', span_path, obj, entries_path, report, str(cap)]
+        command = [compiler, image_path, f'{base:x}', span_path, obj, entries_path, report,
+                   str(module_cap)]
         thunk_sites = prefix.with_suffix('.thunk-sites')
         thunk_sites.unlink(missing_ok=True)
-        thunk_options = [f'--indirect-thunks={thunk_sites}'] if indirect_thunks else []
+        options = [f'--indirect-thunks={thunk_sites}'] if indirect_thunks else []
+        if function_sections:
+            options.append('--function-sections')
         profile_selected = set()
         if profile_spans:
             profile_path = prefix.with_suffix('.profile-spans')
             profile_entries = prefix.with_suffix('.profile-entries')
             profile_path.write_text(''.join(record for _, _, record in sorted(profile_spans)))
             subprocess.run([*command, profile_path, profile_entries, str(profile_extra),
-                            *thunk_options], check=True)
+                            *options], check=True)
             profile_selected = set(profile_entries.read_text().splitlines())
         else:
-            subprocess.run([*command, *thunk_options], check=True)
+            subprocess.run([*command, *options], check=True)
         selected = set(entries_path.read_text().splitlines())
         if not selected or any(not re.fullmatch(r'f_[0-9a-f]+', symbol) for symbol in selected):
             raise ValueError('invalid native entry inventory')
         if not retained <= selected:
             raise ValueError('retained native entries rejected by current compiler')
+        if function_sections and selected != retained:
+            raise ValueError('layout changed the retained native entry set')
         if not profile_selected <= (selected & module_profile) - retained or len(profile_selected) > profile_extra:
             raise ValueError('invalid profile native entry inventory')
         available = set().union(*chunks.values())
