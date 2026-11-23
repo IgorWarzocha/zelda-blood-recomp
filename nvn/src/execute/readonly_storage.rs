@@ -77,6 +77,9 @@ impl Launch {
         let plan = self.plan.as_ref().and_then(plan::WeakPlan::upgrade);
         let mut recording = device.begin_recording();
         device.record(&mut recording, |r| {
+            // The alternate binding removes the physical read, not the
+            // original mapping's liveness requirement at queue acceptance.
+            r.admit_physical(original, false, false, false, crate::InputRole::Other)?;
             r.launch(
                 &self.pipeline,
                 &packet,
