@@ -187,8 +187,9 @@ impl<'a> Rendering<'a> {
         self.count_cut(Cut::Command(Command::IslandBody));
     }
 
-    pub(super) fn compare_preamble(&mut self, rows: u64, emitted: bool) {
-        self.cuts[PREAMBLE + usize::from(!emitted)] += rows;
+    pub(super) fn compare_preamble(&mut self, rows: u64) {
+        self.cuts[PREAMBLE] += rows;
+        self.cuts[PREAMBLE + 1] += 1;
     }
 
     fn count_cut(&mut self, cut: Cut) {

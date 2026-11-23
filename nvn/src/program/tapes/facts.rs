@@ -53,6 +53,7 @@ impl Facts {
             query_work: self.query,
             report_work: self.reports,
             reports: Vec::new(),
+            compare_tables: Vec::new(),
             dependency_work: self.dependencies,
             copy_work: self.copies,
             detile_work: [0; 2],

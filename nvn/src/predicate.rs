@@ -31,6 +31,7 @@ pub struct PredicateDraw(pub(crate) Program);
 pub(crate) struct Engine {
     ctx: Arc<Context>,
     values: Mutex<values::Arena>,
+    batches: crate::upload_arena::Uploads,
     pipeline: vk::Pipeline,
     layout: vk::PipelineLayout,
     api: ash::ext::conditional_rendering::Device,
@@ -183,6 +184,7 @@ impl Engine {
         let mut engine = Self {
             ctx: ctx.clone(),
             values: Default::default(),
+            batches: crate::upload_arena::Uploads::shader_data(),
             layout,
             pipeline: vk::Pipeline::null(),
             api: ash::ext::conditional_rendering::Device::new(&ctx.instance, &ctx.vk),
@@ -206,6 +208,56 @@ impl Engine {
         }?;
         Ok(engine)
     }
+
+    pub(crate) fn batch_data(
+        &self,
+        rows: impl ExactSizeIterator<Item = [u64; 8]>,
+    ) -> Result<Span, Error> {
+        self.batches.fill(
+            &self.ctx,
+            rows.len() * 64,
+            |e| e,
+            |out| {
+                let mut words = rows.flatten();
+                for slot in out.chunks_exact_mut(8) {
+                    let word = words
+                        .next()
+                        .ok_or(Error::Invalid("short predicate batch"))?;
+                    slot.write_copy_of_slice(&word.to_ne_bytes());
+                }
+                if words.next().is_some() {
+                    return Err(Error::Invalid("oversize predicate batch"));
+                }
+                // Each fixed-width row wrote eight whole words.
+                Ok(unsafe { out.assume_init_ref() })
+            },
+        )
+    }
+
+    pub(crate) fn record_batch(&self, cmd: vk::CommandBuffer, table: u64, count: u32) {
+        self.dispatch(cmd, [table, u64::from(count), 0], 8, count.div_ceil(32));
+    }
+
+    fn dispatch(&self, cmd: vk::CommandBuffer, words: [u64; 3], mask: u32, groups: u32) {
+        let mut bytes = [0; 28];
+        for (slot, word) in bytes[..24].chunks_exact_mut(8).zip(words) {
+            slot.copy_from_slice(&word.to_ne_bytes());
+        }
+        bytes[24..].copy_from_slice(&mask.to_ne_bytes());
+        unsafe {
+            self.ctx
+                .vk
+                .cmd_bind_pipeline(cmd, vk::PipelineBindPoint::COMPUTE, self.pipeline);
+            self.ctx.vk.cmd_push_constants(
+                cmd,
+                self.layout,
+                vk::ShaderStageFlags::COMPUTE,
+                0,
+                &bytes,
+            );
+            self.ctx.vk.cmd_dispatch(cmd, groups, 1, 1);
+        }
+    }
 }
 
 impl Comparison {
@@ -213,12 +265,29 @@ impl Comparison {
         Arc::as_ptr(&self.gate) as usize
     }
 
+    pub(crate) fn engine(&self) -> &Arc<Engine> {
+        &self.gate.engine
+    }
+
+    pub(crate) fn batchable(&self) -> bool {
+        self.diagnostic.is_none()
+    }
+
+    pub(crate) fn gate_read(&self) -> &Use {
+        self.gate.read()
+    }
+
     pub(crate) fn tape_words(&self, mirror: u64) -> Option<[u64; 8]> {
-        if self.diagnostic.is_some() {
+        if !self.batchable() {
             return None;
         }
-        let mut mask = u64::from(self.not_equal) << 2;
-        let operands = std::array::from_fn::<_, 2, _>(|i| match &self.operands[i] {
+        let ([first, second, dst], mask) = self.words();
+        Some([4, u64::from(mask), first, second, dst, mirror, 0, 0])
+    }
+
+    fn words(&self) -> ([u64; 3], u32) {
+        let mut mask = u32::from(self.not_equal) << 2;
+        let [first, second] = std::array::from_fn(|i| match &self.operands[i] {
             PredicateOperand::Immediate(value) => *value,
             PredicateOperand::Device(slice) => {
                 mask |= 1 << i;
@@ -226,16 +295,7 @@ impl Comparison {
             }
         });
         let dst = self.result();
-        Some([
-            4,
-            mask,
-            operands[0],
-            operands[1],
-            dst.buffer.address + dst.offset,
-            mirror,
-            0,
-            0,
-        ])
+        ([first, second, dst.buffer.address + dst.offset], mask)
     }
 
     pub(crate) fn result(&self) -> &Span {
@@ -261,30 +321,13 @@ impl Comparison {
         let engine = &self.gate.engine;
         let vk = &engine.ctx.vk;
         let result = self.result();
-        let mut mask = u32::from(self.not_equal) << 2;
-        let mut bytes = [0u8; 28];
-        for (i, operand) in self.operands.iter().enumerate() {
-            let word = match operand {
-                PredicateOperand::Immediate(word) => *word,
-                PredicateOperand::Device(slice) => {
-                    mask |= 1 << i;
-                    slice.address()
-                }
-            };
-            bytes[i * 8..i * 8 + 8].copy_from_slice(&word.to_ne_bytes());
-        }
-        bytes[16..24].copy_from_slice(&(result.buffer.address + result.offset).to_ne_bytes());
-        bytes[24..].copy_from_slice(&mask.to_ne_bytes());
+        let (words, mask) = self.words();
         if let Some(snapshot) = &self.diagnostic {
             snapshot.inputs(cmd, &self.operands);
         }
         // Normal range hazards own result production, conditional consumption
         // and genuine replay. Distinct words introduce no scratch reuse edge.
-        unsafe {
-            vk.cmd_bind_pipeline(cmd, vk::PipelineBindPoint::COMPUTE, engine.pipeline);
-            vk.cmd_push_constants(cmd, engine.layout, vk::ShaderStageFlags::COMPUTE, 0, &bytes);
-            vk.cmd_dispatch(cmd, 1, 1, 1);
-        }
+        engine.dispatch(cmd, words, mask, 1);
         if let Some(snapshot) = &self.diagnostic {
             let dependency = [barrier(
                 result.buffer.handle,

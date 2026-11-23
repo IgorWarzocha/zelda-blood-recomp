@@ -150,6 +150,7 @@ impl Compiled {
                 query_work: recorded.query_work,
                 report_work: recorded.report_work,
                 _reports: recorded.reports,
+                _compare_tables: recorded.compare_tables,
                 dependency_work: recorded.dependency_work,
                 copy_work: recorded.copy_work,
                 detile_work: recorded.detile_work,

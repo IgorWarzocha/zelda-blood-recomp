@@ -137,7 +137,7 @@ impl LinkedBatch<'_> {
                 platform::frame_trace::event(
                     "nvn_render_command_cut",
                     format_args!(
-                        "batch={} compare={} gate_copy={} dispatch={} buffer_transfer={} image_transfer={} barrier={} island_entry={} island_body={} observation={} other={} preamble_rows={} preamble_blocked={}",
+                        "batch={} compare={} gate_copy={} dispatch={} buffer_transfer={} image_transfer={} barrier={} island_entry={} island_body={} observation={} other={} preamble_rows={} preamble_dispatches={}",
                         receipt.value(),
                         cuts[7],
                         cuts[8],

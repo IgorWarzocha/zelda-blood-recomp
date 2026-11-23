@@ -1,6 +1,7 @@
 mod accesses;
 pub use accesses::PhysicalAccesses;
 mod buffers;
+mod compare_batch;
 pub(crate) use buffers::visit as visit_scene_buffer_uses;
 mod build;
 mod dependencies;
@@ -332,6 +333,7 @@ pub(crate) struct Encoding {
     pub(crate) query_work: outputs::Work,
     pub(crate) report_work: [u64; 11],
     _reports: Vec<outputs::ReportBatch>,
+    _compare_tables: Vec<crate::allocation::Span>,
     pub(crate) dependency_work: [u64; 12],
     pub(crate) copy_work: [u64; 5],
     pub(crate) detile_work: [u64; 2],

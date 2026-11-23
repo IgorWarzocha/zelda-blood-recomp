@@ -46,6 +46,7 @@ struct Template {
     tables: Vec<Table>,
     _predicate: Storage,
     _engine: Arc<Engine>,
+    _compare_engine: Option<Arc<crate::predicate::Engine>>,
     hash: u64,
     bytes: u64,
     last_use: u64,

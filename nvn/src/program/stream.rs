@@ -1,6 +1,6 @@
 //! The sealed command encoder is shared by ordinary and sampled commands.
 use super::{
-    Source, buffers, dependencies,
+    Source, buffers, compare_batch, dependencies,
     encode::record_op,
     images::Images,
     ordered, outputs,
@@ -44,6 +44,7 @@ pub(super) struct Recorded {
     pub query_work: outputs::Work,
     pub report_work: outputs::ReportWork,
     pub reports: Vec<outputs::ReportBatch>,
+    pub compare_tables: Vec<crate::allocation::Span>,
     pub dependency_work: [u64; 12],
     pub copy_work: [u64; 5],
     pub detile_work: [u64; 2],
@@ -184,6 +185,14 @@ fn record_prepared<'a>(
     let mut seen = Hazards::default();
     let mut images = Images::default();
     let mut rendering = Rendering::ordinary(rate_reopens);
+    let batches = if marks.is_none() {
+        compare_batch::Batch::plan(&entries)
+    } else {
+        Vec::new()
+    };
+    let mut batches = batches.iter().peekable();
+    let mut emitted = None;
+    let mut compare_tables = Vec::new();
     let mut entry_index = 0;
     let mut first_segment = true;
     let mut native_work = [0; 10];
@@ -239,7 +248,27 @@ fn record_prepared<'a>(
                     entry_index += region.len();
                     return Ok(Some(index));
                 }
+                if let Some(batch) = batches.next_if(|batch| batch.head == entry_index) {
+                    dependencies.before(op, ctx, cmd, &mut rendering);
+                    rendering.end(ctx, cmd, Cut::Command(Command::Compare));
+                    compare_tables.push(batch.record(
+                        ctx,
+                        cmd,
+                        &entries,
+                        &mut seen,
+                        &mut summary.buffer_work,
+                    )?);
+                    rendering.compare_preamble(batch.rows.len() as u64);
+                    emitted = Some(batch.rows.iter().copied().peekable());
+                }
+                let moved = emitted
+                    .as_mut()
+                    .is_some_and(|rows| rows.next_if_eq(&entry_index).is_some());
                 entry_index += 1;
+                if moved {
+                    dependencies.record(op);
+                    continue;
+                }
                 let mut ops = entries[entry_index..]
                     .iter()
                     .take_while(|next| next.source == entry.source)
@@ -396,6 +425,7 @@ fn record_prepared<'a>(
         query_work: outputs.work,
         report_work: outputs.report_work,
         reports: outputs.reports,
+        compare_tables,
         dependency_work: dependencies.work,
         copy_work: summary.copy_work,
         detile_work: summary.detile_work,

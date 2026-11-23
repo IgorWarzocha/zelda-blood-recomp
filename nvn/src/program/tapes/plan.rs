@@ -90,7 +90,7 @@ pub(super) struct Input<'a> {
     pub replicas: u64,
     pub sources: Vec<u32>,
     pub predicates: u32,
-    pub precompares: Vec<(usize, Vec<usize>)>,
+    pub precompares: Vec<super::super::compare_batch::Batch>,
     pub entry: [u64; 4],
     pub hash: u64,
     pub published_reads: u64,

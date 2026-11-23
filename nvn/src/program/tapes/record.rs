@@ -52,7 +52,7 @@ pub(super) fn record(
     let mut fixed_dispatch_reads = 0;
     let mut helper_wrote = false;
     let mut precompares = input.precompares.iter().peekable();
-    let mut emitted = None;
+    let mut compare_engine = None;
     unsafe {
         ctx.vk
             .begin_command_buffer(cmd, &vk::CommandBufferBeginInfo::default())?;
@@ -194,23 +194,6 @@ pub(super) fn record(
                 if let Err(cut) = continuation {
                     rendering.end(ctx, cmd, cut);
                 }
-                if let Some((head, entries)) = precompares.next_if(|(head, _)| *head == at) {
-                    let ready = !continued && !dependencies.has_order();
-                    rendering.compare_preamble(entries.len() as u64, ready);
-                    if ready {
-                        tables.push(compares::record(
-                            ctx,
-                            &engine,
-                            cmd,
-                            input,
-                            entries,
-                            predicate.address,
-                            buffer_stages,
-                        )?);
-                        buffers[1] += 2;
-                        emitted = Some(*head);
-                    }
-                }
                 let [_, scoped, removed] = images.launch(cmd, launch.image_uses(), continued);
                 rendering.work[2] += scoped;
                 rendering.work[3] += removed;
@@ -258,8 +241,23 @@ pub(super) fn record(
                 flush,
                 anchor,
             } => {
-                if anchor.is_some() && *anchor == emitted {
-                    // Device execution is already ordered in the preamble.
+                if let Some(batch) = precompares.next_if(|batch| batch.head == at) {
+                    dependencies.before(op, ctx, cmd, &mut rendering);
+                    rendering.end(ctx, cmd, Cut::Command(CommandCut::Compare));
+                    let (table, owner) = compares::record(
+                        ctx,
+                        cmd,
+                        input,
+                        &batch.rows,
+                        predicate.address,
+                        buffer_stages,
+                    )?;
+                    tables.push(table);
+                    compare_engine.get_or_insert(owner);
+                    rendering.compare_preamble(batch.rows.len() as u64);
+                    buffers[1] += 2;
+                }
+                if anchor.is_some() {
                     // Keep the original guest dependency bookkeeping position.
                     dependencies.record(op);
                     continue;
@@ -450,6 +448,7 @@ pub(super) fn record(
         tables,
         _predicate: predicate,
         _engine: engine,
+        _compare_engine: compare_engine,
         hash: input.hash,
         bytes,
         last_use: 0,
