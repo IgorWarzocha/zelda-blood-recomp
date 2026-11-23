@@ -111,7 +111,6 @@ impl Resources {
             .unwrap_or_else(|| self.aliases.prefix());
         let programs = std::mem::take(&mut preparation.programs);
         let inputs = std::mem::take(&mut preparation.inputs);
-        let waits = std::mem::take(&mut preparation.event_waits);
         let aliases = {
             let _issue = platform::frame_trace::Span::begin(
                 "nvn_issue",
@@ -121,7 +120,7 @@ impl Resources {
                 "nvn_issue_aliases",
                 format_args!("link_programs={}", programs.len()),
             );
-            prefix.finish(&self.aliases, device, &programs, workers, &waits)?
+            prefix.finish(&self.aliases, device, &programs, workers)?
         };
         self.submit_captured_on(device, space, inputs, aliases, producer)
     }

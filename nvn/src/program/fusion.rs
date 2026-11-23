@@ -52,7 +52,6 @@ pub struct OrderedBatch<'a> {
     first_key: Option<Vec<usize>>,
     pending_ops: usize,
     cut: Option<(usize, u64)>,
-    waits: Vec<(usize, Submission)>,
     failed: bool,
     stats: Stats,
 }
@@ -113,7 +112,6 @@ impl<'a> OrderedBatch<'a> {
             first_key: None,
             pending_ops: 0,
             cut: None,
-            waits: Vec::new(),
             failed: false,
             stats: Stats::sources(original),
         })
@@ -154,35 +152,6 @@ impl<'a> OrderedBatch<'a> {
         Ok(())
     }
 
-    /// Close only the encoding group. Host alias/guard preparation and queue
-    /// acceptance remain one transaction around this physical wait position.
-    pub fn wait_before(
-        &mut self,
-        device: &Device,
-        index: usize,
-        producer: Submission,
-    ) -> Result<(), Error> {
-        self.check_cut(device)?;
-        if index < self.next || index > self.original.len() {
-            return Err(Error::Invalid("ordered wait position"));
-        }
-        self.advance_unlinked(device, index)?;
-        self.flush(device, false)?;
-        self.waits.push((self.recording.len(), producer));
-        Ok(())
-    }
-
-    fn advance_unlinked(&mut self, device: &Device, end: usize) -> Result<(), Error> {
-        if self.next != end {
-            self.flush(device, false)?;
-            for program in &self.original[self.next..end] {
-                self.recording.lend(program.clone());
-            }
-            self.next = end;
-        }
-        Ok(())
-    }
-
     fn link_next(
         &mut self,
         device: &Device,
@@ -199,7 +168,12 @@ impl<'a> OrderedBatch<'a> {
         let preencoded = matches!(original.0.product, Product::Ready(_));
         let linked = device.link_ordered(original, transfers, launches)?;
         self.cut.get_or_insert((index, device.maps.revision()));
-        self.advance_unlinked(device, index)?;
+        if self.next != index {
+            self.flush(device, false)?;
+            for program in &self.original[self.next..index] {
+                self.recording.lend(program.clone());
+            }
+        }
         self.next = index + 1;
         self.stats.linked += 1;
         self.stats.linked_preencoded += usize::from(preencoded);
@@ -295,7 +269,6 @@ impl<'a> OrderedBatch<'a> {
         self.stats.recording = self.recording.work;
         Ok(LinkedBatch {
             programs,
-            waits: self.waits,
             logical: self.original.len(),
             stats: self.stats,
         })
@@ -305,7 +278,6 @@ impl<'a> OrderedBatch<'a> {
 /// The linked product cannot escape as a guest-addressable logical program.
 pub struct LinkedBatch<'a> {
     programs: Cow<'a, [Program]>,
-    waits: Vec<(usize, Submission)>,
     logical: usize,
     stats: Stats,
 }
@@ -329,7 +301,7 @@ impl LinkedBatch<'_> {
         producer: Option<&Submission>,
         raw: &[crate::PhysicalSlice],
     ) -> Result<Submission, Error> {
-        let receipt = device.submit_after_releasing(&self.programs, producer, &self.waits, raw)?;
+        let receipt = device.submit_after_releasing(&self.programs, producer, raw)?;
         self.accepted(&receipt);
         Ok(receipt)
     }
@@ -339,9 +311,6 @@ impl LinkedBatch<'_> {
         device: &mut Device,
         seed: Option<Program>,
     ) -> Result<Submission, Error> {
-        if !self.waits.is_empty() {
-            return Err(Error::Invalid("seeded submission has ordered waits"));
-        }
         let receipt = if let Some(seed) = seed {
             let mut seeded = Vec::with_capacity(self.programs.len() + 1);
             seeded.push(seed);
