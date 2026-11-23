@@ -5,7 +5,9 @@ use super::*;
 pub(super) fn read_prefixes(uses: &[n::ConstantUse]) -> [usize; n::CBUF_COUNT] {
     let mut prefixes = [0; n::CBUF_COUNT];
     for used in uses {
-        let prefix = &mut prefixes[usize::from(used.bank)];
+        let Some(prefix) = prefixes.get_mut(usize::from(used.bank)) else {
+            continue;
+        };
         *prefix = (*prefix).max(if used.indexed || used.minimum_bytes == 0 {
             usize::MAX
         } else {
@@ -24,7 +26,8 @@ pub(super) enum Binding {
 }
 pub(super) struct Mapped {
     input: Bank,
-    usage: Option<PhysicalUse>,
+    slice: Option<PhysicalSlice>,
+    counted_prefix: Option<u64>,
     constant: n::ConstantBank,
     holes: Vec<nvn::MapVacancy>,
     proof: MappingProof,
@@ -125,9 +128,12 @@ impl Binding {
         let current = match self {
             Self::Mapped(mapped) => {
                 mapped.input.same_owner(bank)
-                    && mapped
-                        .proof
-                        .current(device, mapped.usage.as_slice(), &[], &mapped.holes)
+                    && mapped.proof.current_with(device, &mapped.holes, || {
+                        mapped
+                            .slice
+                            .as_ref()
+                            .is_none_or(PhysicalSlice::mappings_current)
+                    })
             }
             _ => false,
         };
@@ -144,35 +150,19 @@ impl Binding {
                 }
                 Bank::Bytes(_) => unreachable!(),
             };
-            let (constant, usage) = if let Some(slice) = slice {
-                let bytes = if matches!(bank, Bank::Guest(_)) {
-                    let bytes = if extra_consumer || native_prefix == 0 {
-                        slice.size()
-                    } else {
-                        slice.size().min(native_prefix as u64)
-                    };
-                    cache.constant_reads.record(slice.size(), bytes);
-                    bytes
+            let constant = if let Some(slice) = &slice {
+                if matches!(bank, Bank::Source { .. }) {
+                    immutable_constant(slice.address(), slice.size())?
                 } else {
-                    slice.size()
-                };
-                (
-                    if matches!(bank, Bank::Source { .. }) {
-                        immutable_constant(slice.address(), slice.size())?
-                    } else {
-                        constant(slice.address(), slice.size())?
-                    },
-                    Some(PhysicalUse {
-                        range: slice.slice(0, bytes).map_err(fault)?,
-                        write: false,
-                    }),
-                )
+                    constant(slice.address(), slice.size())?
+                }
             } else {
-                (n::ConstantBank::default(), None)
+                n::ConstantBank::default()
             };
             *self = Self::Mapped(Mapped {
                 input: bank.clone(),
-                usage,
+                slice,
+                counted_prefix: None,
                 constant,
                 holes,
                 proof,
@@ -181,15 +171,42 @@ impl Binding {
         let Self::Mapped(mapped) = self else {
             unreachable!()
         };
-        if let Some(usage) = &mapped.usage
-            && !device.owns_physical(&usage.range)
-        {
-            return Err(fault(nvn::Error::WrongDevice));
-        }
+        // Only the read footprint changes with executable or diagnostics.
+        // Declared bounds and the full original mapping remain with the bank.
+        let usage = if let Some(slice) = &mapped.slice {
+            if !device.owns_physical(slice) {
+                return Err(fault(nvn::Error::WrongDevice));
+            }
+            let bytes = if matches!(bank, Bank::Guest(_)) {
+                let bytes = if extra_consumer || native_prefix == 0 {
+                    slice.size()
+                } else {
+                    slice.size().min(native_prefix as u64)
+                };
+                if mapped.counted_prefix != Some(bytes) {
+                    cache.constant_reads.record(slice.size(), bytes);
+                    mapped.counted_prefix = Some(bytes);
+                }
+                bytes
+            } else {
+                slice.size()
+            };
+            let range = if bytes == slice.size() {
+                slice.clone()
+            } else {
+                slice.slice(0, bytes).map_err(fault)?
+            };
+            Some(PhysicalUse {
+                range,
+                write: false,
+            })
+        } else {
+            None
+        };
 
         Ok(Bound {
             constant: mapped.constant,
-            usage: mapped.usage.clone(),
+            usage,
             holes: &mapped.holes,
             indirect: None,
         })

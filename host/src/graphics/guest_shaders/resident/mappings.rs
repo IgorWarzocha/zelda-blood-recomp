@@ -2,47 +2,52 @@
 use super::*;
 
 pub(super) struct WindowMapping {
-    pub uses: Vec<PhysicalUse>,
+    pieces: Pieces,
     pub holes: Vec<nvn::MapVacancy>,
-    guests: Vec<u64>,
+}
+
+enum Pieces {
+    Dense((u64, PhysicalSlice)),
+    Sparse(Vec<(u64, PhysicalSlice)>),
 }
 
 impl WindowMapping {
     pub fn resolve(device: &Device, range: Range) -> Result<Self, BootFault> {
         let mut holes = Vec::new();
-        let (guests, uses) = match device.binding(range.address, range.size) {
-            Ok(slice) => (vec![range.address], vec![read(slice)]),
-            Err(nvn::Error::Address(_) | nvn::Error::DiscontiguousBinding) => device
-                .binding_parts(range.address, range.size, &mut holes)
-                .map_err(fault)?
-                .into_iter()
-                .map(|(guest, slice)| (guest, read(slice)))
-                .unzip(),
+        let pieces = match device.binding(range.address, range.size) {
+            Ok(slice) => Pieces::Dense((range.address, slice)),
+            Err(nvn::Error::Address(_) | nvn::Error::DiscontiguousBinding) => Pieces::Sparse(
+                device
+                    .binding_parts(range.address, range.size, &mut holes)
+                    .map_err(fault)?,
+            ),
             Err(error) => return Err(fault(error)),
         };
-        Ok(Self {
-            uses,
-            holes,
-            guests,
-        })
+        Ok(Self { pieces, holes })
     }
 
     pub fn pieces(&self) -> impl Iterator<Item = (Range, &PhysicalSlice)> {
-        self.guests.iter().zip(&self.uses).map(|(&address, usage)| {
+        self.slices().iter().map(|(address, slice)| {
             (
                 Range {
-                    address,
-                    size: usage.range.size(),
+                    address: *address,
+                    size: slice.size(),
                 },
-                &usage.range,
+                slice,
             )
         })
     }
-}
 
-fn read(range: PhysicalSlice) -> PhysicalUse {
-    PhysicalUse {
-        range,
-        write: false,
+    pub fn mappings_current(&self) -> bool {
+        self.slices()
+            .iter()
+            .all(|(_, slice)| slice.mappings_current())
+    }
+
+    fn slices(&self) -> &[(u64, PhysicalSlice)] {
+        match &self.pieces {
+            Pieces::Dense(slice) => std::slice::from_ref(slice),
+            Pieces::Sparse(slices) => slices,
+        }
     }
 }

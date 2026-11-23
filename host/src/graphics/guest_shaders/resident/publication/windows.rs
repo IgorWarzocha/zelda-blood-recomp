@@ -41,6 +41,16 @@ impl Windows {
         self.current = None;
         let proof = MappingProof::capture(device);
         let mut prior = std::mem::take(&mut self.ranges);
+        // Canonical source windows are already disjoint, and splitting a
+        // requested interval around holes preserves that order. Indexed
+        // refinements that overlap still use the original precedence sweep.
+        let disjoint = input.windows(2).all(|pair| {
+            let first = pair[0].range;
+            first
+                .address
+                .checked_add(first.size)
+                .is_some_and(|end| end <= pair[1].range.address)
+        });
         let mut uses = Vec::<PhysicalUse>::new();
         let mut holes = Vec::new();
         let mut by_range = HashMap::new();
@@ -51,10 +61,9 @@ impl Windows {
                 Entry::Occupied(entry) => entry.into_mut(),
                 Entry::Vacant(entry) => {
                     let admission = if let Some(mut old) = prior.remove(&window.range)
-                        && old
-                            .proof
-                            .current(device, &old.mapped.uses, &[], &old.mapped.holes)
-                    {
+                        && old.proof.current_with(device, &old.mapped.holes, || {
+                            old.mapped.mappings_current()
+                        }) {
                         old
                     } else {
                         Admission {
@@ -68,28 +77,32 @@ impl Windows {
             };
             let write = window.access & n::ACCESS_WRITE != 0;
             for (range, slice) in mapping.mapped.pieces() {
-                let index = *by_range.entry(range).or_insert_with(|| {
-                    let index = uses.len();
+                let physical = if disjoint {
                     uses.push(PhysicalUse {
                         range: slice.clone(),
                         write,
                     });
-                    index
-                });
-                uses[index].write |= write;
+                    slice.address()
+                } else {
+                    let index = *by_range.entry(range).or_insert_with(|| {
+                        let index = uses.len();
+                        uses.push(PhysicalUse {
+                            range: slice.clone(),
+                            write,
+                        });
+                        index
+                    });
+                    uses[index].write |= write;
+                    uses[index].range.address()
+                };
                 resolved.push(ResolvedWindow {
                     range,
-                    physical: uses[index].range.address(),
+                    physical,
                     access: window.access,
                 });
             }
         }
-        // The source normally supplies canonical, disjoint windows. Indexed
-        // refinements can overlap; retain original ordinal tie order there.
-        let spans: Arc<[n::MemorySpan]> = if resolved.windows(2).all(|pair| {
-            let first = pair[0].range;
-            first.address + first.size <= pair[1].range.address
-        }) {
+        let spans: Arc<[n::MemorySpan]> = if disjoint {
             resolved
                 .into_iter()
                 .map(|row| n::MemorySpan {
@@ -128,6 +141,8 @@ impl Windows {
         });
         if memory.1 == 0 || self.data.retained() {
             self.current = Some(current.clone());
+        } else {
+            self.ranges.clear();
         }
         Ok(current)
     }

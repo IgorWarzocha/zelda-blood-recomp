@@ -48,14 +48,6 @@ impl<T, const N: usize> std::ops::Deref for Table<T, N> {
     }
 }
 
-impl<T, const N: usize> Table<T, N> {
-    /// The scalar recorder route may mutate only an already exclusive table.
-    /// A shared table stays on the ordinary COW path with host FP installed.
-    pub(crate) fn try_mut(&mut self) -> Option<&mut [T; N]> {
-        Arc::get_mut(&mut self.0)
-    }
-}
-
 impl<T: Clone, const N: usize> std::ops::DerefMut for Table<T, N> {
     fn deref_mut(&mut self) -> &mut Self::Target {
         Arc::make_mut(&mut self.0)

@@ -149,7 +149,14 @@ impl Publication {
         self.current = None;
         let proof = MappingProof::capture(device);
         if !same_code {
-            self.banks = std::array::from_fn(|_| banks::Binding::default());
+            if self
+                .facts
+                .as_ref()
+                .is_some_and(|facts| !Arc::ptr_eq(&facts.source, input.source))
+            {
+                // A C1 extent proves no identity across different sources.
+                self.banks = std::array::from_fn(|_| banks::Binding::default());
+            }
             let (fault_address, tagged) =
                 device.fault_lane(&input.source.identity()).map_err(fault)?;
             self.facts = Some(Facts {
