@@ -17,7 +17,7 @@
 - Resident sampled-image directory owns disjoint versioned prefix + per-binding pointer/count headers. Retain immutable rows and headers through physical completion. Preserve binding, live count, pointer and ordinal bounds, legacy flat maps and reached faults. Both readers reuse root admission. Physical version is separate from unchanged serialized request/artifact ABI. Rotate normal compiler identity without stranding typed requests.
 - Runtime sampler lookup returns row ordinal + policy → cache together under one invocation-local handle key. All reached consumers reuse result. Preserve root/header/binding/live-count checks, missing sentinels and original faults. Retain immutable metadata only, never guest handles or sampled texels.
 - Guest warp = 32 lanes on wave64. A proved in-segment XOR uses the ordinary shuffle execution scope. QuadSwap can add fragment helpers. Predicated R2UR elects an enabled lane and writes all participating lanes.
-- Cooperative HMMA preserves each K8 half-round and scratch reuse order. Materialise live fragments before raw reads and selected fault capture.
+- Cooperative HMMA preserves each K8 half-round and scratch reuse order. A/B operands lend prior batch SSA only inside the same legal-entry region under exact depth and unchanged register footprints, including ordered B columns. Any possible GPR write invalidates an overlapping fragment, including deferred D. Materialise live C/D before raw reads and selected fault capture.
 
 ### Control recovery
 

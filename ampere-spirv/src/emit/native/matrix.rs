@@ -4,6 +4,7 @@
 use super::*;
 use crate::instruction::Word;
 mod effects;
+mod operands;
 mod pair;
 mod region;
 mod tiles;
@@ -170,7 +171,8 @@ impl Gen {
     }
     pub(super) fn native_cooperative_hmma(&mut self, word: Word, depth: u8) -> Result<(), Error> {
         let layout = self.native_matrix_layout(1, 0);
-        let values = self.native_matrix_batch(&[word], depth, &[None], &layout);
+        let mut operands = operands::Operands::new(&[word], depth);
+        let values = self.native_matrix_batch(&[word], &[None], &layout, &mut operands);
         self.native_matrix_export(&values, &layout);
         Ok(())
     }

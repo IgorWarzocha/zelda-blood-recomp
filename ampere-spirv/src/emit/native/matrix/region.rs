@@ -1,4 +1,4 @@
-//! Retain exact C/D fragments until an architectural register consumer needs them.
+//! Retain matrix SSA within a legal-entry region and publish architectural GPRs.
 use super::*;
 
 #[derive(Clone, Copy)]
@@ -62,10 +62,14 @@ impl Gen {
         let mut cursor = 0;
         let mut scratch_reusable = true;
         let mut current = Vec::new();
+        let mut previous: Option<operands::Operands> = None;
         while cursor < count {
             if depth(words[cursor]).is_none() {
                 let site = start + cursor;
                 let effect = effects::instruction(&instructions[site]).unwrap();
+                if let Some(operands) = &mut previous {
+                    operands.invalidate(&effect.writes);
+                }
                 let capture =
                     effect.faults && self.native.as_ref().unwrap().fault_capture.is_some();
                 let mut export = Vec::new();
@@ -120,12 +124,12 @@ impl Gen {
                         .map(|value| value.value)
                 })
                 .collect();
-            let mut reads = BTreeSet::new();
-            let a = batch[0].bits(24, 8) as u8;
-            reads.extend(a..a + depth / 4);
+            let mut operands = operands::Operands::new(batch, depth);
+            if let Some(previous) = &previous {
+                operands.reuse(previous);
+            }
+            let mut reads: BTreeSet<_> = operands.registers().collect();
             for (index, word) in batch.iter().enumerate() {
-                let b = word.bits(32, 8) as u8;
-                reads.extend(b..b + depth / 8);
                 let c = word.bits(64, 8) as u8;
                 if initial[index / 2].is_none() && c != 255 {
                     reads.extend(c..c + 2);
@@ -169,7 +173,9 @@ impl Gen {
                     self.native_matrix_barrier();
                 }
             }
-            let values = self.native_matrix_batch(batch, depth, &initial, &layouts[bank]);
+            let values = self.native_matrix_batch(batch, &initial, &layouts[bank], &mut operands);
+            operands.invalidate(&writes);
+            previous = Some(operands);
             current = values.iter().map(|value| value.value).collect();
             live.extend(values);
             scratch_reusable = false;

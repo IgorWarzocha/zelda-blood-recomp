@@ -1,6 +1,7 @@
 //! Bind archived work to the same recorded compute requests as runtime startup.
 use super::*;
 use shader::compute_requests as compute;
+use std::sync::atomic::AtomicBool;
 
 pub(super) struct Recipe {
     pub identity: [u8; 32],
@@ -78,4 +79,45 @@ pub(super) fn load(root: &Path, selected: Option<&[PathBuf]>) -> Result<Vec<Reci
             })
         })
         .collect()
+}
+
+/// Prepare only named retained requests into the normal typed store. Discovery,
+/// archive coverage and live pipeline admission are not part of this operation.
+pub(super) fn prepare_selected(
+    root: &Path,
+    files: &[String],
+    target: CpuPreparationTarget,
+) -> Result<(), Error> {
+    if !root.is_absolute()
+        || root.file_name().is_none_or(|name| name != "native-source")
+        || root.canonicalize().map_err(|e| e.to_string())? != root
+    {
+        return Err("source_root must name the canonical native-source directory".into());
+    }
+    let selected: Vec<_> = files
+        .iter()
+        .map(|file| PathBuf::from(file.as_str()))
+        .collect();
+    let mut compiler = n::Compiler::default();
+    compiler.set_directory(root);
+    let mut worker = compiler.fork_worker();
+    let cancel = AtomicBool::new(false);
+    let claims = isolated::RecipeClaims::default();
+    for recipe in load(root, Some(&selected))? {
+        let artifact = isolated::recipe(root, &recipe, target, &mut worker, &cancel, &claims)?;
+        let (source, spec) = recipe.inputs(root, target)?;
+        let executable = n::compilation_identity(&source, &spec).map_err(|e| e.to_string())?;
+        let (_, record) = worker
+            .prepared_record(&source, &spec)
+            .map_err(|e| e.to_string())?;
+        println!(
+            "compute\t{}\t{}\t{}\t{}\t{}",
+            recipe.file.display(),
+            hex(&recipe.identity),
+            hex(&executable),
+            hex(&record),
+            hex(&artifact.fingerprint),
+        );
+    }
+    Ok(())
 }

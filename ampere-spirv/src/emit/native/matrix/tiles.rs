@@ -1,6 +1,6 @@
 //! Packed guest words enter and leave cooperative fragments through u32 LDS.
-use super::region::Accumulator;
 use super::*;
+use super::{operands::Operands, region::Accumulator};
 
 struct Tile {
     bbase: Vec<u32>,
@@ -95,33 +95,41 @@ impl Gen {
         }
     }
 
-    fn native_matrix_stage(&mut self, words: &[Word], k: usize, plane: usize, layout: &Layout) {
-        let a = words[0].bits(24, 8) as u8;
-        for row in 0..2u8 {
-            let packed = self.reg(a + k as u8 * 2 + row);
-            self.native_matrix_put(layout.ai[plane], u32::from(row) * 64, packed);
+    fn native_matrix_stage(
+        &mut self,
+        groups: usize,
+        k: usize,
+        plane: usize,
+        layout: &Layout,
+        operands: &Operands,
+    ) {
+        if let Some(registers) = operands.a_stage(k) {
+            for (row, reg) in registers.into_iter().enumerate() {
+                let packed = self.reg(reg);
+                self.native_matrix_put(layout.ai[plane], row as u32 * 64, packed);
+            }
         }
-        for tile in 0..words.len().div_ceil(2) * 2 {
-            let packed = if let Some(source) = words.get(tile) {
-                self.reg(source.bits(32, 8) as u8 + k as u8)
-            } else {
-                self.zero
-            };
-            // B's packed halves occupy adjacent K rows in column-major scratch.
-            self.native_matrix_put(
-                layout.tiles[tile / 2].bi[plane],
-                (tile % 2) as u32 * 64,
-                packed,
-            );
+        for group in 0..groups {
+            if let Some(registers) = operands.b_stage(group, k) {
+                for (column, reg) in registers.into_iter().enumerate() {
+                    // B's packed halves occupy adjacent K rows in column-major scratch.
+                    let packed = self.reg(reg);
+                    self.native_matrix_put(
+                        layout.tiles[group].bi[plane],
+                        column as u32 * 64,
+                        packed,
+                    );
+                }
+            }
         }
     }
 
     pub(super) fn native_matrix_batch(
         &mut self,
         words: &[Word],
-        depth: u8,
         initial: &[Option<u32>],
         layout: &Layout,
+        operands: &mut Operands,
     ) -> Vec<Accumulator> {
         let state = layout.state;
         let groups = words.len().div_ceil(2);
@@ -157,26 +165,32 @@ impl Gen {
                 }
             }
         }
-        let steps = usize::from(depth / 8);
+        let steps = usize::from(operands.depth / 8);
         let prestaged = layout.state.kplanes >= steps;
         if prestaged {
             for k in 0..steps {
-                self.native_matrix_stage(words, k, k, layout);
+                self.native_matrix_stage(groups, k, k, layout, operands);
             }
             self.native_matrix_barrier();
         }
         for k in 0..steps {
             let plane = if prestaged { k } else { 0 };
             if !prestaged {
-                self.native_matrix_stage(words, k, plane, layout);
+                self.native_matrix_stage(groups, k, plane, layout, operands);
                 self.native_matrix_barrier();
             }
-            let ap = self.native_matrix_pointer(layout.abase[plane]);
-            let a = self.cooperative_matrix_load(state.types[0], ap, self.zero, layout.stride);
+            // The publication barrier also retires scratch reads, even when
+            // every input here was retained and this batch stages no writes.
+            let a = *operands.a(k).get_or_insert_with(|| {
+                let ap = self.native_matrix_pointer(layout.abase[plane]);
+                self.cooperative_matrix_load(state.types[0], ap, self.zero, layout.stride)
+            });
             for (group, accumulator) in accumulators.iter_mut().enumerate() {
                 let tile = &layout.tiles[group];
-                let bp = self.native_matrix_pointer(tile.bbase[plane]);
-                let b = self.cooperative_matrix_load(state.types[1], bp, self.one, layout.stride);
+                let b = *operands.b(group, k).get_or_insert_with(|| {
+                    let bp = self.native_matrix_pointer(tile.bbase[plane]);
+                    self.cooperative_matrix_load(state.types[1], bp, self.one, layout.stride)
+                });
                 let c = accumulator.unwrap_or_else(|| {
                     let cp = self.native_matrix_pointer(tile.cbase);
                     self.cooperative_matrix_load(state.types[2], cp, self.zero, layout.stride)

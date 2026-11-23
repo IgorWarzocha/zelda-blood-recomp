@@ -7,15 +7,8 @@ use std::{
 };
 
 pub(super) fn run(args: &[String]) -> Result<bool, String> {
-    let [mode, request_path, romfs, cache] = args else {
-        return Err("usage: prepare-shaders --stream|--archive REQUEST_TSV ROMFS CACHE".into());
-    };
-    let streaming = match mode.as_str() {
-        "--stream" => true,
-        "--archive" => false,
-        _ => {
-            return Err("expected --stream or --archive with a captured native NVN request".into());
-        }
+    let [mode, request_path, ..] = args else {
+        return Err(USAGE.into());
     };
     let request =
         std::fs::read_to_string(request_path).map_err(|e| format!("preparation request: {e}"))?;
@@ -45,7 +38,8 @@ pub(super) fn run(args: &[String]) -> Result<bool, String> {
                 .into(),
         );
     }
-    let _source = value("source_root")?;
+    let source = value("source_root")?;
+    let scope = value("scope")?;
     if value("policy")? != "chunks" || value("chunk_size")? != "5000" {
         return Err("preparation work policy must be fixed 5000-job chunks".into());
     }
@@ -77,9 +71,24 @@ pub(super) fn run(args: &[String]) -> Result<bool, String> {
     {
         return Err("invalid native NVN target device facts".into());
     }
+    if mode == "--compute-recipes" {
+        let files = &args[2..];
+        if files.is_empty() || !matches!(scope, "known" | "archive" | "warm") {
+            return Err(USAGE.into());
+        }
+        return recipes::prepare_selected(Path::new(source), files, target).map(|()| true);
+    }
+    let [_, _, romfs, cache] = args else {
+        return Err(USAGE.into());
+    };
+    let streaming = match mode.as_str() {
+        "--stream" => true,
+        "--archive" => false,
+        _ => return Err(USAGE.into()),
+    };
     let romfs = PathBuf::from(romfs);
     let cache = PathBuf::from(cache);
-    let mut scope = match value("scope")? {
+    let mut scope = match scope {
         "archive" => NativePreparationScope::Archive,
         "known" if streaming => {
             let manifest = PathBuf::from(request_path).with_file_name("source-files.tsv");
@@ -167,6 +176,8 @@ pub(super) fn run(args: &[String]) -> Result<bool, String> {
     }
     Ok(streaming)
 }
+
+const USAGE: &str = "usage: prepare-shaders --stream|--archive REQUEST_TSV ROMFS CACHE\n       prepare-shaders --compute-recipes REQUEST_TSV native-direct/RECIPE.compute ...";
 
 /// Both fields are mandatory: a digest read from the plan itself is not a
 /// selected-input proof. Invalid explicit plans fail rather than rediscovering.
