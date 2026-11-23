@@ -238,8 +238,12 @@ impl PostprocessLineage {
                         let watch = &trace.watches[index];
                         if watch.surface.as_ref().is_some_and(|s| s.matches(&use_.surface)) {
                             let name = watch.name;
+                            let clear = match command {
+                                Op::ClearTexture(clear) => clear.window_trace(),
+                                _ => String::new(),
+                            };
                             trace.row(format_args!(
-                                "{at} {} product={name} image={id:#x} format={:?} level={} layer={} offset={:?} extent={:?} read={} write={} overwrite={}",
+                                "{at} {} product={name} image={id:#x} format={:?} level={} layer={} offset={:?} extent={:?} read={} write={} overwrite={}{clear}",
                                 kind(command), use_.surface.0.info.format, region.level, region.layer, region.offset, region.extent,
                                 use_.read, use_.write, use_.overwrite,
                             ));
@@ -292,6 +296,7 @@ fn kind(op: &Op) -> &'static str {
         Op::TileTransfer(t) if t.to_image() => "detile_alias",
         Op::TileTransfer(_) => "retile_alias",
         Op::CopyImage(_) => "copy_image",
+        Op::Clear(_) | Op::ClearTexture(_) => "clear",
         Op::Copy { .. } => "copy",
         Op::Fill { .. } => "fill",
         Op::Scene(_) => "scene",

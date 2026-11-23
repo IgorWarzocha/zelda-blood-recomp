@@ -8,7 +8,7 @@ use super::{
 };
 use crate::graphics::guest_shaders::{SceneImage, ScenePatch, StagePacket};
 use nvn::{
-    DescriptorValue, Device, Pipeline, Recording, Surface, TextureInfo, TextureView,
+    DescriptorValue, Device, Pipeline, Recording, Surface, TextureInfo, TextureRegion, TextureView,
     TextureViewInfo, abi as vk,
     scene::{SceneFrame, whole_2d_extent},
 };
@@ -56,6 +56,7 @@ pub(crate) struct Compute {
     replacements: Vec<SceneImage>,
     dispatch: Dispatch,
     prelude: Prelude,
+    initialize: Option<(Surface, TextureRegion)>,
     pub canvas: Option<Surface>,
 }
 
@@ -202,6 +203,8 @@ impl Lineage {
         }
         let writer_key = image_key(writable)?
             .ok_or_else(|| fault("FSR original writer lacks a backing receipt"))?;
+        let clear = matches!(stage, TileClassify | TileResolve);
+        let mut initialize = None;
         let canvas = if stage == Neural {
             Some(writable.surface().clone())
         } else {
@@ -209,9 +212,27 @@ impl Lineage {
             let private = match cached {
                 Some(private) => private.clone(),
                 slot => slot
-                    .insert(Arc::new(Private::new(device, format, alias, output)?))
+                    .insert(Arc::new(Private::new(
+                        device, format, alias, output, clear,
+                    )?))
                     .clone(),
             };
+            if clear {
+                // Original main+14e3660 clears both full domains with four
+                // zero words and all channels enabled. Resolve reduces into
+                // that value; the classifier map has no full-store proof.
+                // Renew the contents even when borrowing a retired slot.
+                initialize = Some((
+                    private.surface.clone(),
+                    TextureRegion {
+                        level: 0,
+                        layer: 0,
+                        aspects: vk::ImageAspectFlags::COLOR,
+                        offset: [0; 3],
+                        extent: [output[0], output[1], 1],
+                    },
+                ));
+            }
             replacements.push(SceneImage {
                 binding: item.binding,
                 element: item.element,
@@ -247,6 +268,7 @@ impl Lineage {
             replacements,
             dispatch,
             prelude,
+            initialize,
             canvas,
         })
     }
@@ -308,6 +330,15 @@ impl Compute {
         )?;
         device
             .record(recording, |r| {
+                if let Some((surface, region)) = &self.initialize {
+                    r.clear_texture(
+                        surface,
+                        *region,
+                        vk::ClearValue {
+                            color: vk::ClearColorValue { uint32: [0; 4] },
+                        },
+                    )?;
+                }
                 self.prelude.encode(r)?;
                 match &self.dispatch {
                     Dispatch::Direct(groups) => r.dispatch(pipeline, &fork, *groups),
@@ -324,12 +355,17 @@ impl Private {
         format: vk::Format,
         alias: Option<vk::Format>,
         [width, height]: [u32; 2],
+        clear: bool,
     ) -> Result<Self, BootFault> {
         let flags = if alias.is_some() {
             vk::ImageCreateFlags::MUTABLE_FORMAT | vk::ImageCreateFlags::EXTENDED_USAGE
         } else {
             vk::ImageCreateFlags::empty()
         };
+        let mut usage = vk::ImageUsageFlags::SAMPLED | vk::ImageUsageFlags::STORAGE;
+        if clear {
+            usage |= vk::ImageUsageFlags::TRANSFER_DST;
+        }
         let surface = device
             .create_texture(TextureInfo {
                 format,
@@ -339,7 +375,7 @@ impl Private {
                 layers: 1,
                 samples: 1,
                 flags,
-                usage: vk::ImageUsageFlags::SAMPLED | vk::ImageUsageFlags::STORAGE,
+                usage,
             })
             .map_err(fault)?;
         Ok(Self {
