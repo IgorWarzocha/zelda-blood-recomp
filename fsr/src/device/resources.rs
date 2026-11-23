@@ -14,9 +14,10 @@ impl Gpu {
         loaded: Loaded,
         width: u32,
         height: u32,
+        observer: Option<&dyn super::ComputeObserver>,
     ) -> Result<Built, Error> {
         let sampler = linear_sampler(self.device())?;
-        let mut passes = match crate::temporal::pipeline(self.device(), sampler) {
+        let mut passes = match crate::temporal::pipeline(self.device(), sampler, observer) {
             Ok(pass) => vec![pass],
             Err(err) => {
                 unsafe { self.device().destroy_sampler(sampler, None) };
@@ -30,6 +31,7 @@ impl Gpu {
                 &pass.words,
                 &pass.reflection,
                 sampler,
+                observer,
             ) {
                 Ok(pipeline) => passes.push(pipeline),
                 Err(err) => {

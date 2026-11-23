@@ -20,6 +20,11 @@ const MAX_BYTES: usize = 16 * 1024 * 1024;
 
 pub(super) struct Mapping(Mutex<Output>);
 
+pub(super) struct Compute<'a> {
+    pub source: &'a str,
+    pub shader: &'a crate::gpu::game::graphics::DeviceShaderStage<'a>,
+}
+
 struct Output {
     file: File,
     pipelines: usize,
@@ -42,7 +47,7 @@ impl Mapping {
             .mode(0o600)
             .open(&path)
             .map_err(|_| Error::Memory)?;
-        file.write_all(b"pid\tpipeline\ttrace_id\tdriver_hash\trecipe\tartifacts\n")
+        file.write_all(b"pid\tpipeline\ttrace_id\tdriver_hash\trecipe\tartifacts\tkind\tsource\tspirv_words\tspirv_fnv1a64\tspecialization\tsubgroup32\tfull_subgroups\n")
             .map_err(|_| Error::Memory)?;
         eprintln!(
             "vk.rgp_pipeline_map path={} max_pipelines={MAX_PIPELINES} max_bytes={MAX_BYTES}; hashes belong to this diagnostic run's final installed pipelines",
@@ -61,13 +66,54 @@ impl Mapping {
         extension: &ash::khr::pipeline_executable_properties::Device,
         pipeline: vk::Pipeline,
         trace_id: Option<usize>,
-        recipe: &[u8; 32],
+        recipe: Option<&[u8; 32]>,
         artifacts: &[(vk::ShaderStageFlags, [u8; 32])],
+        compute: Option<Compute<'_>>,
     ) -> Result<(), Error> {
         let mut output = self.0.lock().unwrap_or_else(|e| e.into_inner());
         if output.truncated {
             return Ok(());
         }
+        if output.pipelines == MAX_PIPELINES {
+            output.truncated = true;
+            eprintln!("vk.rgp_pipeline_map truncated=true; diagnostic bound reached");
+            return Ok(());
+        }
+        let details = match compute {
+            Some(compute) => {
+                let shader = compute.shader;
+                if shader.specialization.len() > 256
+                    || compute.source.len() > 128
+                    || compute.source.contains(['\t', '\n', '\r'])
+                {
+                    return Err(Error::Unsupported);
+                }
+                let constants = shader
+                    .specialization
+                    .iter()
+                    .map(|(id, value)| format!("{id}:{value}"))
+                    .collect::<Vec<_>>()
+                    .join(",");
+                // Diagnostic content aid only. This is neither an artifact
+                // fingerprint nor a runtime reuse or correctness identity.
+                let digest = shader
+                    .spirv
+                    .iter()
+                    .flat_map(|word| word.to_le_bytes())
+                    .fold(0xcbf29ce484222325u64, |hash, byte| {
+                        (hash ^ u64::from(byte)).wrapping_mul(0x100000001b3)
+                    });
+                format!(
+                    "compute\t{}\t{}\t0x{digest:016x}\t{}\t{}\t{}",
+                    compute.source,
+                    shader.spirv.len(),
+                    constants,
+                    shader.subgroup32,
+                    shader.full_subgroups
+                )
+            }
+            None => "graphics\tnvn.native_graphics\t-\t-\t-\t-\t-".into(),
+        };
         let info = vk::PipelineInfoKHR::default().pipeline(pipeline);
         let mut count = 0;
         unsafe {
@@ -114,13 +160,14 @@ impl Mapping {
         for hash in hashes {
             let _ = writeln!(
                 rows,
-                "{}\t0x{:x}\t{}\t0x{:016x}\t{}\t{}",
+                "{}\t0x{:x}\t{}\t0x{:016x}\t{}\t{}\t{}",
                 std::process::id(),
                 pipeline.as_raw(),
                 trace_id,
                 hash,
-                hex(recipe),
-                stages,
+                recipe.map_or_else(|| "-".into(), hex),
+                if stages.is_empty() { "-" } else { &stages },
+                details,
             );
         }
         if output.pipelines == MAX_PIPELINES || rows.len() > MAX_BYTES - output.bytes {

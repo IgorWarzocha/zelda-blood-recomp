@@ -1,6 +1,6 @@
 use crate::{Error, context::Context};
 use ash::vk;
-use native_vk::graphics::{DeviceShaderStage, create_device_compute};
+use native_vk::graphics::DeviceShaderStage;
 use std::sync::Arc;
 pub(crate) struct Kernel {
     pub(crate) ctx: Arc<Context>,
@@ -9,7 +9,12 @@ pub(crate) struct Kernel {
 }
 
 impl Kernel {
-    pub(crate) fn new(ctx: &Arc<Context>, spirv: &[u8], size: u32) -> Result<Self, Error> {
+    pub(crate) fn new(
+        ctx: &Arc<Context>,
+        spirv: &[u8],
+        size: u32,
+        source: &'static str,
+    ) -> Result<Self, Error> {
         let mut p = Kernel {
             ctx: ctx.clone(),
             layout: vk::PipelineLayout::null(),
@@ -28,8 +33,7 @@ impl Kernel {
         let words = ash::util::read_spv(&mut std::io::Cursor::new(spirv))
             .map_err(|_| Error::Invalid("invalid native utility shader"))?;
         p.handle = unsafe {
-            create_device_compute(
-                d,
+            ctx.renderer.create_compute_pipeline(
                 p.layout,
                 &DeviceShaderStage {
                     stage: vk::ShaderStageFlags::COMPUTE,
@@ -38,6 +42,7 @@ impl Kernel {
                     subgroup32: false,
                     full_subgroups: false,
                 },
+                source,
             )
         }?;
         Ok(p)

@@ -24,6 +24,7 @@ pub(crate) fn pass_pipeline(
     words: &[u32],
     reflection: &crate::reflect::Reflection,
     sampler: vk::Sampler,
+    observer: Option<&dyn super::ComputeObserver>,
 ) -> Result<PassGpu, Error> {
     let mut layouts = Vec::new();
     for binding in &reflection.bindings {
@@ -69,6 +70,11 @@ pub(crate) fn pass_pipeline(
         .module(module)
         .name(entry.as_c_str());
     let pipe = vk::ComputePipelineCreateInfo::default()
+        .flags(if observer.is_some() {
+            vk::PipelineCreateFlags::CAPTURE_STATISTICS_KHR
+        } else {
+            vk::PipelineCreateFlags::empty()
+        })
         .stage(stage)
         .layout(layout);
     let result =
@@ -86,6 +92,9 @@ pub(crate) fn pass_pipeline(
     };
     if pipeline == vk::Pipeline::null() {
         return Err(Error::Vulkan("vkCreateComputePipelines", -1));
+    }
+    if let Some(observer) = observer {
+        observer.installed(name, pipeline, words);
     }
     Ok(PassGpu {
         name,

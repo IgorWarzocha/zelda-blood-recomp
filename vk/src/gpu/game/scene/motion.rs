@@ -68,6 +68,7 @@ impl Motion {
         width: u32,
         height: u32,
         uniform_alignment: u64,
+        capture: Option<super::super::graphics::DeviceComputeCapture<'_>>,
     ) -> Result<Self, Error> {
         if width == 0 || height == 0 || width > 16384 || height > 16384 || uniform_alignment > 65536
         {
@@ -77,6 +78,7 @@ impl Motion {
         let storage = vk::DescriptorType::STORAGE_IMAGE;
         let prepare = Pass::new(
             &device,
+            capture.map(|c| c.with_source("vk.scene_prepare")),
             include_bytes!(concat!(env!("OUT_DIR"), "/scene-prepare.comp.spv")),
             &[
                 sampled,
@@ -90,6 +92,7 @@ impl Motion {
         )?;
         let reduce = Pass::new(
             &device,
+            capture.map(|c| c.with_source("vk.scene_pyramid")),
             include_bytes!(concat!(env!("OUT_DIR"), "/scene-pyramid.comp.spv")),
             &[sampled, storage],
             0,
@@ -97,6 +100,7 @@ impl Motion {
         )?;
         let estimate = Pass::new(
             &device,
+            capture.map(|c| c.with_source("vk.scene_motion")),
             include_bytes!(concat!(env!("OUT_DIR"), "/scene-motion.comp.spv")),
             &[
                 sampled,

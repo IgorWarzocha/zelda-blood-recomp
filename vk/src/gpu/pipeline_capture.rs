@@ -125,11 +125,39 @@ impl Capture {
         artifacts: &[(vk::ShaderStageFlags, [u8; 32])],
     ) {
         if let Some(mapping) = &self.mapping {
-            if let Err(error) =
-                mapping.record(&self.extension, pipeline, trace_id, recipe, artifacts)
-            {
+            if let Err(error) = mapping.record(
+                &self.extension,
+                pipeline,
+                trace_id,
+                Some(recipe),
+                artifacts,
+                None,
+            ) {
                 eprintln!("vk.rgp_pipeline_map failed={error:?}; installed executable retained");
             }
+        }
+    }
+
+    pub(super) fn map_compute(
+        &self,
+        pipeline: vk::Pipeline,
+        source: &str,
+        artifact: Option<&[u8; 32]>,
+        shader: &crate::gpu::game::graphics::DeviceShaderStage<'_>,
+    ) {
+        let Some(mapping) = &self.mapping else { return };
+        let artifacts = artifact.map(|key| (vk::ShaderStageFlags::COMPUTE, *key));
+        if let Err(error) = mapping.record(
+            &self.extension,
+            pipeline,
+            None,
+            None,
+            artifacts.as_slice(),
+            Some(mapping::Compute { source, shader }),
+        ) {
+            eprintln!(
+                "vk.rgp_pipeline_map source={source} failed={error:?}; installed executable retained"
+            );
         }
     }
 

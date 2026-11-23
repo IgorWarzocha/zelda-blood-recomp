@@ -155,8 +155,10 @@ impl Engine {
             subgroup32: false,
             full_subgroups: false,
         };
-        result.pipeline =
-            unsafe { native_vk::graphics::create_device_compute(&ctx.vk, layout, &shader) }?;
+        result.pipeline = unsafe {
+            ctx.renderer
+                .create_compute_pipeline(layout, &shader, "nvn.timestamp_report")
+        }?;
         Ok(result)
     }
 }

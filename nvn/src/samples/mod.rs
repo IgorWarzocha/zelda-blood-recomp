@@ -64,7 +64,9 @@ impl Device {
                 subgroup32: false,
                 full_subgroups: false,
             };
-            inner.sum = native_vk::graphics::create_device_compute(&ctx.vk, inner.layout, &stage)?;
+            inner.sum =
+                ctx.renderer
+                    .create_compute_pipeline(inner.layout, &stage, "nvn.sample_sum")?;
         }
         let init = self.compile(|r| r.clear_physical(&inner.words, 0))?;
         self.submit(&[init])?;

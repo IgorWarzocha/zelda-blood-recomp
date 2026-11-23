@@ -38,7 +38,7 @@ impl Workspace {
     pub(super) fn new(ctx: &Arc<Context>) -> Result<Self, Error> {
         Ok(Self {
             scratch: Buffer::new(ctx, SCRATCH, false)?,
-            pipeline: Kernel::new(ctx, TILED_ALIAS_SPIRV, 96)?,
+            pipeline: Kernel::new(ctx, TILED_ALIAS_SPIRV, 96, "nvn.tiled_alias")?,
         })
     }
     pub(super) fn bind(&self, cmd: vk::CommandBuffer, addresses: &[u64; 3], strides: [u32; 2]) {

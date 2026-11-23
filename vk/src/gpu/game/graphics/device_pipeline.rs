@@ -262,14 +262,14 @@ pub unsafe fn create_device_compute(
     layout: vk::PipelineLayout,
     shader: &DeviceShaderStage<'_>,
 ) -> Result<vk::Pipeline, vk::Result> {
-    unsafe { create_device_compute_artifact(device, layout, shader, None, false) }
+    unsafe { create_device_compute_artifact(device, layout, shader, None, false, None) }
 }
 
 /// Create a compute pipeline using its device-qualified driver data when available.
 ///
 /// # Safety
 /// Same device, shader and layout requirements as `create_device_compute`.
-/// The optional artifact directory must belong to this physical device.
+/// The optional artifact directory and capture must belong to this device.
 /// Cache-only creation requires the enabled pipelineCreationCacheControl feature.
 pub unsafe fn create_device_compute_artifact(
     device: &ash::Device,
@@ -277,6 +277,7 @@ pub unsafe fn create_device_compute_artifact(
     shader: &DeviceShaderStage<'_>,
     artifact: Option<(&super::DeviceArtifacts, &[u8; 32])>,
     cache_only: bool,
+    capture: Option<super::DeviceComputeCapture<'_>>,
 ) -> Result<vk::Pipeline, vk::Result> {
     let shard = artifact.map(|(a, k)| a.job(device, k)).transpose()?;
     let mut s = Stage::new(device, shader)?;
@@ -290,15 +291,15 @@ pub unsafe fn create_device_compute_artifact(
     if shader.full_subgroups {
         stage.flags |= vk::PipelineShaderStageCreateFlags::REQUIRE_FULL_SUBGROUPS;
     }
+    let mut flags = capture.map_or(vk::PipelineCreateFlags::empty(), |c| c.flags());
+    if cache_only {
+        flags |= vk::PipelineCreateFlags::FAIL_ON_PIPELINE_COMPILE_REQUIRED;
+    }
     let info = vk::ComputePipelineCreateInfo::default()
-        .flags(if cache_only {
-            vk::PipelineCreateFlags::FAIL_ON_PIPELINE_COMPILE_REQUIRED
-        } else {
-            vk::PipelineCreateFlags::empty()
-        })
+        .flags(flags)
         .stage(stage)
         .layout(layout);
-    pipeline_result(
+    let pipeline = pipeline_result(
         device,
         match &shard {
             Some(job) => job.cache().create_compute(device, &[info]),
@@ -306,5 +307,9 @@ pub unsafe fn create_device_compute_artifact(
                 device.create_compute_pipelines(vk::PipelineCache::null(), &[info], None)
             },
         },
-    )
+    )?;
+    if let Some(capture) = capture {
+        capture.complete(pipeline, shader);
+    }
+    Ok(pipeline)
 }

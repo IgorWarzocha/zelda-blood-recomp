@@ -24,7 +24,11 @@ impl RateKernel {
             return Err(Error::Unsupported);
         }
         let mut converter = Converter::default();
-        converter.prepare(device.device(), device.pipeline_cache())?;
+        converter.prepare(
+            device.device(),
+            device.pipeline_cache(),
+            device.compute_capture(None, "vk.shading_rate"),
+        )?;
         Ok(Arc::new(Self {
             device: device.clone(),
             converter,

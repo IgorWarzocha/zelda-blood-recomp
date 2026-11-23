@@ -205,9 +205,15 @@ impl GameRenderer {
             None
         };
         let device = self.logical.device.clone();
-        self.graphics
-            .astc
-            .prepare(&device, &self.logical.pipeline_cache)?;
+        self.graphics.astc.prepare(
+            &device,
+            &self.logical.pipeline_cache,
+            super::super::DeviceComputeCapture::new(
+                self.logical.pipeline_capture.as_ref(),
+                None,
+                "vk.astc_decode",
+            ),
+        )?;
         let cached = if resident.is_some() {
             self.graphics.astc.workspace.take()
         } else {

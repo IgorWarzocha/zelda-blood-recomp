@@ -7,6 +7,7 @@ impl Detiler {
         &mut self,
         device: &ash::Device,
         cache: &crate::gpu::pipeline_cache::PipelineCache,
+        capture: Option<super::super::DeviceComputeCapture<'_>>,
     ) -> Result<(), Error> {
         if self.pipeline != vk::Pipeline::null() {
             return Ok(());
@@ -49,6 +50,7 @@ impl Detiler {
             }
             .map_err(|_| Error::Shader)?;
             let info = vk::ComputePipelineCreateInfo::default()
+                .flags(capture.map_or(vk::PipelineCreateFlags::empty(), |c| c.flags()))
                 .layout(self.layout)
                 .stage(
                     vk::PipelineShaderStageCreateInfo::default()
@@ -67,6 +69,18 @@ impl Detiler {
                     return Err(Error::Pipeline);
                 }
             };
+            if let Some(capture) = capture {
+                capture.complete(
+                    self.pipeline,
+                    &super::super::DeviceShaderStage {
+                        stage: vk::ShaderStageFlags::COMPUTE,
+                        spirv: &words,
+                        specialization: &[],
+                        subgroup32: false,
+                        full_subgroups: false,
+                    },
+                );
+            }
             Ok(())
         })();
         if result.is_err() {

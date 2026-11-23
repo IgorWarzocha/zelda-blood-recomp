@@ -66,7 +66,11 @@ impl Preparation {
                 stage.stage,
                 None,
                 |layout| unsafe {
-                    native_vk::graphics::create_device_compute(&self.context().vk, layout, &stage)
+                    self.context().renderer.create_compute_pipeline(
+                        layout,
+                        &stage,
+                        "nvn.null_check",
+                    )
                 },
             )?;
             *cached = Some(p.clone());

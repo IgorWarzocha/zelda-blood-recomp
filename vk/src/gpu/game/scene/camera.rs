@@ -19,6 +19,7 @@ impl Camera {
         device: ash::Device,
         memory: &vk::PhysicalDeviceMemoryProperties,
         alignment: u64,
+        capture: Option<super::super::graphics::DeviceComputeCapture<'_>>,
     ) -> Result<Self, Error> {
         let stride = 176u64.div_ceil(alignment) * alignment;
         let constants = 336u64.div_ceil(alignment) * alignment;
@@ -90,6 +91,7 @@ impl Camera {
             result.device.create_compute_pipelines(
                 vk::PipelineCache::null(),
                 &[vk::ComputePipelineCreateInfo::default()
+                    .flags(capture.map_or(vk::PipelineCreateFlags::empty(), |c| c.flags()))
                     .layout(result.layout)
                     .stage(
                         vk::PipelineShaderStageCreateInfo::default()
@@ -110,6 +112,18 @@ impl Camera {
                 return Err(Error::Pipeline);
             }
         };
+        if let Some(capture) = capture {
+            capture.complete(
+                result.pipeline,
+                &super::super::graphics::DeviceShaderStage {
+                    stage: vk::ShaderStageFlags::COMPUTE,
+                    spirv: &words,
+                    specialization: &[],
+                    subgroup32: false,
+                    full_subgroups: false,
+                },
+            );
+        }
         Ok(result)
     }
 

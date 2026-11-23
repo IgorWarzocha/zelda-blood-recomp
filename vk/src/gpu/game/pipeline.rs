@@ -177,9 +177,21 @@ impl Program {
         if heap.is_some() {
             stage = stage.push_next(&mut mapping_info);
         }
+        let capture = super::graphics::DeviceComputeCapture::new(
+            logical.pipeline_capture.as_ref(),
+            None,
+            if native.is_some() {
+                "vk.native_compute"
+            } else {
+                "vk.program_compute"
+            },
+        );
         let mut info = vk::ComputePipelineCreateInfo::default()
             .stage(stage)
             .layout(layout);
+        if let Some(capture) = capture {
+            info.flags |= capture.flags();
+        }
         if native.as_ref().is_some_and(|options| options.cache_only) {
             info.flags |= vk::PipelineCreateFlags::FAIL_ON_PIPELINE_COMPILE_REQUIRED;
         }
@@ -193,14 +205,37 @@ impl Program {
         }
         let result = cache.create_compute(device, &[info]);
         match result {
-            Ok(pipelines) => Ok(Self {
-                pipeline: pipelines[0],
-                layout,
-                set_layout,
-                bindings: sorted,
-                native,
-                heap: heap_plan,
-            }),
+            Ok(pipelines) => {
+                if let Some(capture) = capture {
+                    let constants = native
+                        .as_ref()
+                        .and_then(|options| {
+                            options
+                                .specialization
+                                .iter()
+                                .find(|stage| stage.stage == vk::ShaderStageFlags::COMPUTE)
+                        })
+                        .map_or(&[][..], |stage| stage.constants.as_ref());
+                    capture.complete(
+                        pipelines[0],
+                        &super::graphics::DeviceShaderStage {
+                            stage: vk::ShaderStageFlags::COMPUTE,
+                            spirv: words,
+                            specialization: constants,
+                            subgroup32: pin_subgroup32,
+                            full_subgroups: cooperative_matrix,
+                        },
+                    );
+                }
+                Ok(Self {
+                    pipeline: pipelines[0],
+                    layout,
+                    set_layout,
+                    bindings: sorted,
+                    native,
+                    heap: heap_plan,
+                })
+            }
             Err((pipelines, error)) => {
                 unsafe {
                     for pipeline in pipelines {

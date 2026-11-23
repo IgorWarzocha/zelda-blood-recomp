@@ -137,6 +137,7 @@ impl Scene {
                     limits: &context.caps.limits,
                     enabled,
                     owner: context.clone(),
+                    compute_capture: context.renderer.compute_capture(None, "vk.scene"),
                 },
                 settings,
                 input,

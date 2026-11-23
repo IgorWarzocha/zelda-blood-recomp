@@ -94,8 +94,10 @@ impl Engine {
             subgroup32: false,
             full_subgroups: false,
         };
-        engine.pipeline =
-            unsafe { native_vk::graphics::create_device_compute(&ctx.vk, layout, &shader) }?;
+        engine.pipeline = unsafe {
+            ctx.renderer
+                .create_compute_pipeline(layout, &shader, "nvn.event")
+        }?;
         Ok(engine)
     }
 }

@@ -194,9 +194,15 @@ impl GameRenderer {
         }
         let handles = [src.buffer, dst.buffer];
         let device = self.logical.device.clone();
-        self.graphics
-            .detiler
-            .prepare(&device, &self.logical.pipeline_cache)?;
+        self.graphics.detiler.prepare(
+            &device,
+            &self.logical.pipeline_cache,
+            super::DeviceComputeCapture::new(
+                self.logical.pipeline_capture.as_ref(),
+                None,
+                "vk.detile",
+            ),
+        )?;
         let detiler = &self.graphics.detiler;
         let (pipeline, layout, descriptors) =
             (detiler.pipeline, detiler.layout, detiler.descriptors);

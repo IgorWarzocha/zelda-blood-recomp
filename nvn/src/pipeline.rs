@@ -250,6 +250,8 @@ impl PipelineCompiler {
                     shader,
                     ctx.artifacts.get().map(|a| (a, fingerprint)),
                     cache_only,
+                    ctx.renderer
+                        .compute_capture(Some(fingerprint), "nvn.native_compute"),
                 )
             },
         )?;

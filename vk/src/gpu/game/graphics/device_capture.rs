@@ -133,3 +133,94 @@ fn hex(bytes: &[u8; 32]) -> String {
     }
     value
 }
+
+/// Mapping-only metadata borrowed from the original compute pipeline owner.
+/// The artifact is the prepared native fingerprint, never a digest of utility words.
+#[derive(Clone, Copy)]
+pub struct DeviceComputeCapture<'a> {
+    capture: &'a Capture,
+    artifact: Option<&'a [u8; 32]>,
+    source: &'static str,
+}
+
+impl RetainedDevice {
+    pub fn compute_capture<'a>(
+        &'a self,
+        artifact: Option<&'a [u8; 32]>,
+        source: &'static str,
+    ) -> Option<DeviceComputeCapture<'a>> {
+        DeviceComputeCapture::new(
+            self.owner.logical.pipeline_capture.as_ref(),
+            artifact,
+            source,
+        )
+    }
+
+    /// Create a utility compute pipeline with source-owned optional diagnostics.
+    ///
+    /// # Safety
+    /// The layout and shader must satisfy create_device_compute's requirements
+    /// on this device. The caller owns the pipeline and every consuming use.
+    pub unsafe fn create_compute_pipeline(
+        &self,
+        layout: vk::PipelineLayout,
+        shader: &DeviceShaderStage<'_>,
+        source: &'static str,
+    ) -> Result<vk::Pipeline, vk::Result> {
+        unsafe {
+            super::create_device_compute_artifact(
+                self.device(),
+                layout,
+                shader,
+                None,
+                false,
+                self.compute_capture(None, source),
+            )
+        }
+    }
+}
+
+impl<'a> DeviceComputeCapture<'a> {
+    pub(in crate::gpu) fn new(
+        capture: Option<&'a Capture>,
+        artifact: Option<&'a [u8; 32]>,
+        source: &'static str,
+    ) -> Option<Self> {
+        let capture = capture.filter(|capture| capture.mapping_enabled())?;
+        Some(Self {
+            capture,
+            artifact,
+            source,
+        })
+    }
+
+    pub(in crate::gpu) fn with_source(self, source: &'static str) -> Self {
+        Self { source, ..self }
+    }
+
+    pub(in crate::gpu) fn flags(self) -> vk::PipelineCreateFlags {
+        vk::PipelineCreateFlags::CAPTURE_STATISTICS_KHR
+    }
+
+    pub(in crate::gpu) fn complete(self, pipeline: vk::Pipeline, shader: &DeviceShaderStage<'_>) {
+        self.capture
+            .map_compute(pipeline, self.source, self.artifact, shader);
+    }
+}
+
+impl fsr::ComputeObserver for DeviceComputeCapture<'_> {
+    fn installed(&self, name: &'static str, pipeline: vk::Pipeline, words: &[u32]) {
+        self.capture.map_compute(
+            pipeline,
+            &format!("fsr.{name}"),
+            None,
+            &DeviceShaderStage {
+                stage: vk::ShaderStageFlags::COMPUTE,
+                spirv: words,
+                specialization: &[],
+                subgroup32: false,
+                full_subgroups: false,
+            },
+        );
+    }
+}

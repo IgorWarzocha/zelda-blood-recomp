@@ -14,7 +14,7 @@ pub(super) struct Workspace {
 impl Workspace {
     pub fn new(ctx: &Arc<Context>) -> Result<Self, Error> {
         Ok(Self {
-            pipeline: Kernel::new(ctx, ASTC_BLOCK_PLANE_SPIRV, 64)?,
+            pipeline: Kernel::new(ctx, ASTC_BLOCK_PLANE_SPIRV, 64, "nvn.astc_blocks")?,
             pixels: Buffer::new(ctx, PIXEL_BYTES, false)?,
             tables: Buffer::upload(ctx, &ASTC_TABLES)?,
         })

@@ -23,6 +23,12 @@ pub(crate) type PushFn = unsafe extern "system" fn(
     *const vk::WriteDescriptorSet,
 );
 
+/// A borrowed diagnostic observer of actual successfully installed compute pipelines.
+/// It must not retain these borrowed words, submit work or wait for GPU completion.
+pub trait ComputeObserver {
+    fn installed(&self, name: &'static str, pipeline: vk::Pipeline, words: &[u32]);
+}
+
 pub struct Upscaler {
     pub(crate) built: Option<Built>,
     pub(crate) gpu: Gpu,
@@ -134,6 +140,28 @@ impl Upscaler {
 
     /// The caller must retire all prior recorded FSR work before rebuilding.
     pub fn build(&mut self, request: &Request) -> Result<(), Error> {
+        self.build_inner(request, None)
+    }
+
+    /// Build the same passes with executable-statistics capture and an observer.
+    ///
+    /// # Safety
+    /// The actual logical device must have pipelineExecutableInfo enabled.
+    /// The observer must query only this device and must not destroy the pipeline.
+    /// All prior consumers must be retired, as for build().
+    pub unsafe fn build_captured(
+        &mut self,
+        request: &Request,
+        observer: &dyn ComputeObserver,
+    ) -> Result<(), Error> {
+        self.build_inner(request, Some(observer))
+    }
+
+    fn build_inner(
+        &mut self,
+        request: &Request,
+        observer: Option<&dyn ComputeObserver>,
+    ) -> Result<(), Error> {
         if request.output_width == 0
             || request.output_height == 0
             || request.output_width > 3840
@@ -154,6 +182,7 @@ impl Upscaler {
             loaded,
             request.output_width,
             request.output_height,
+            observer,
         )?);
         Ok(())
     }

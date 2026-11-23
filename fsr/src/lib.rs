@@ -20,7 +20,7 @@ mod scene;
 mod temporal;
 
 pub use assets::{asset_set, load};
-pub use device::Upscaler;
+pub use device::{ComputeObserver, Upscaler};
 pub use error::Error;
 pub use facts::{Facts, REQUIRED, missing};
 pub use passes::PASSES;

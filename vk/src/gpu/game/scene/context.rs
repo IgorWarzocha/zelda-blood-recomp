@@ -46,6 +46,11 @@ impl Context {
                     limits: &logical.limits,
                     enabled,
                     owner: renderer.lifetime.clone(),
+                    compute_capture: super::super::graphics::DeviceComputeCapture::new(
+                        logical.pipeline_capture.as_ref(),
+                        None,
+                        "vk.scene",
+                    ),
                 },
                 settings,
                 [width, height],

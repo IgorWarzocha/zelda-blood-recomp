@@ -24,6 +24,7 @@ pub struct SceneDevice<'a> {
     pub limits: &'a vk::PhysicalDeviceLimits,
     pub enabled: FsrFacts,
     pub owner: Arc<dyn Send + Sync>,
+    pub compute_capture: Option<super::super::graphics::DeviceComputeCapture<'a>>,
 }
 
 pub struct SceneGpu {
@@ -127,26 +128,38 @@ impl SceneGpu {
             )
         }
         .map_err(failure)?;
-        fsr.build(&fsr::Request {
+        let request = fsr::Request {
             assets: settings.assets.clone(),
             ultra_performance: false,
             output_width: settings.output_width,
             output_height: settings.output_height,
-        })
-        .map_err(failure)?;
+        };
+        if let Some(capture) = gpu.compute_capture {
+            // The capture is borrowed from this renderer's enabled diagnostics.
+            unsafe { fsr.build_captured(&request, &capture) }.map_err(failure)?;
+        } else {
+            fsr.build(&request).map_err(failure)?;
+        }
         let alignment = gpu
             .limits
             .min_uniform_buffer_offset_alignment
             .max(gpu.limits.min_storage_buffer_offset_alignment)
             .max(16);
         Ok(Self {
-            camera: Camera::new(gpu.device.clone(), gpu.memory, alignment)?,
+            camera: Camera::new(
+                gpu.device.clone(),
+                gpu.memory,
+                alignment,
+                gpu.compute_capture
+                    .map(|c| c.with_source("vk.scene_camera")),
+            )?,
             motion: Motion::new(
                 gpu.device.clone(),
                 *gpu.memory,
                 input[0],
                 input[1],
                 alignment,
+                gpu.compute_capture,
             )?,
             push: ash::khr::push_descriptor::Device::new(gpu.instance, gpu.device),
             fsr,

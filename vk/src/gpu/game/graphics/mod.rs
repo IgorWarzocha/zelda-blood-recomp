@@ -25,7 +25,7 @@ mod device_capture;
 mod device_pipeline;
 pub use crate::gpu::cooperative::compatible_device as supports_cooperative_f16;
 pub use crate::gpu::pipeline_cache::DeviceArtifacts;
-pub use device_capture::DeviceGraphicsCapture;
+pub use device_capture::{DeviceComputeCapture, DeviceGraphicsCapture};
 pub use device_pipeline::{
     DeviceGraphicsOptions, DeviceShaderStage, create_device_compute,
     create_device_compute_artifact, create_device_graphics,

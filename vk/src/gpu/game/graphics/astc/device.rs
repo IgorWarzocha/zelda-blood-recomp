@@ -14,6 +14,7 @@ pub struct AstcPipeline {
 impl AstcPipeline {
     pub(super) fn create(
         device: &ash::Device,
+        capture: Option<super::super::DeviceComputeCapture<'_>>,
         create_compute: impl FnOnce(vk::ComputePipelineCreateInfo<'_>) -> Created,
     ) -> Result<Self, vk::Result> {
         // Keep partial ownership local so each failed create destroys only
@@ -55,6 +56,7 @@ impl AstcPipeline {
             .collect();
         let mut module = crate::gpu::shader_module::ShaderModule::new(device, &words, false)?;
         let info = vk::ComputePipelineCreateInfo::default()
+            .flags(capture.map_or(vk::PipelineCreateFlags::empty(), |c| c.flags()))
             .layout(p.layout)
             .stage(module.stage(vk::ShaderStageFlags::COMPUTE));
         p.pipeline = match create_compute(info) {
@@ -66,6 +68,18 @@ impl AstcPipeline {
                 return Err(error);
             }
         };
+        if let Some(capture) = capture {
+            capture.complete(
+                p.pipeline,
+                &super::super::DeviceShaderStage {
+                    stage: vk::ShaderStageFlags::COMPUTE,
+                    spirv: &words,
+                    specialization: &[],
+                    subgroup32: false,
+                    full_subgroups: false,
+                },
+            );
+        }
         Ok(p)
     }
 

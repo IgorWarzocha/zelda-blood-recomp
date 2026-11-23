@@ -15,6 +15,7 @@ pub(super) struct Pass {
 impl Pass {
     pub fn new(
         device: &ash::Device,
+        capture: Option<super::super::super::graphics::DeviceComputeCapture<'_>>,
         bytes: &[u8],
         types: &[vk::DescriptorType],
         push_bytes: u32,
@@ -72,6 +73,7 @@ impl Pass {
             match device.create_compute_pipelines(
                 vk::PipelineCache::null(),
                 &[vk::ComputePipelineCreateInfo::default()
+                    .flags(capture.map_or(vk::PipelineCreateFlags::empty(), |c| c.flags()))
                     .stage(stage)
                     .layout(result.layout)],
                 None,
@@ -85,6 +87,18 @@ impl Pass {
                         result: error.as_raw(),
                     });
                 }
+            }
+            if let Some(capture) = capture {
+                capture.complete(
+                    result.pipeline,
+                    &super::super::super::graphics::DeviceShaderStage {
+                        stage: vk::ShaderStageFlags::COMPUTE,
+                        spirv: &words,
+                        specialization: &[],
+                        subgroup32: false,
+                        full_subgroups: false,
+                    },
+                );
             }
             device.destroy_shader_module(result.shader, None);
             result.shader = vk::ShaderModule::null();

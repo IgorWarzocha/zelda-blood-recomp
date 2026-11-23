@@ -17,7 +17,11 @@ pub struct GpuTemporal {
     pub offset: u64,
 }
 
-pub(crate) fn pipeline(device: &ash::Device, sampler: vk::Sampler) -> Result<PassGpu, Error> {
+pub(crate) fn pipeline(
+    device: &ash::Device,
+    sampler: vk::Sampler,
+    observer: Option<&dyn crate::ComputeObserver>,
+) -> Result<PassGpu, Error> {
     let bytes = include_bytes!(concat!(env!("OUT_DIR"), "/temporal.comp.spv"));
     let words: Vec<_> = bytes
         .chunks_exact(4)
@@ -40,7 +44,14 @@ pub(crate) fn pipeline(device: &ash::Device, sampler: vk::Sampler) -> Result<Pas
         bindings,
         matrices: false,
     };
-    crate::device::pipeline::pass_pipeline(device, "temporal", &words, &reflection, sampler)
+    crate::device::pipeline::pass_pipeline(
+        device,
+        "temporal",
+        &words,
+        &reflection,
+        sampler,
+        observer,
+    )
 }
 
 pub(crate) fn record(

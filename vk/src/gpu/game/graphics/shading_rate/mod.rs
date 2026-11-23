@@ -168,9 +168,15 @@ impl GameRenderer {
             return Ok(Some(bound));
         }
         let device = self.logical.device.clone();
-        self.graphics
-            .shading_rate
-            .prepare(&device, &self.logical.pipeline_cache)?;
+        self.graphics.shading_rate.prepare(
+            &device,
+            &self.logical.pipeline_cache,
+            super::DeviceComputeCapture::new(
+                self.logical.pipeline_capture.as_ref(),
+                None,
+                "vk.shading_rate",
+            ),
+        )?;
         let converter = &self.graphics.shading_rate;
         let kernel = converter.kernel();
         let attachment = Allocation::create(&device, &self.adapter.memory, extent, texel)?;
