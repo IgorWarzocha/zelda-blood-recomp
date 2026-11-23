@@ -5,7 +5,6 @@ mod banks;
 mod cold_startup;
 mod compilation;
 mod descriptors;
-mod footprint;
 mod graphics;
 mod packets;
 mod pools;

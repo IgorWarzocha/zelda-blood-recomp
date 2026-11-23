@@ -34,14 +34,6 @@ impl GraphicsHeapBindingProduct {
                 .map(|words| std::mem::size_of_val(&**words) + 2 * std::mem::size_of::<usize>())
                 .sum::<usize>()
     }
-    pub fn visit_metadata(&self, visit: &mut dyn FnMut(usize, usize, usize) -> bool) {
-        if !visit(Arc::as_ptr(&self.0) as usize, self.metadata_bytes(), 0) {
-            return;
-        }
-        for array in &self.0.arrays {
-            array.visit_metadata(visit);
-        }
-    }
 }
 impl RetainedDevice {
     /// Admit one immutable material's supplied rows. A capacity miss returns

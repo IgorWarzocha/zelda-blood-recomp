@@ -75,8 +75,8 @@ When an assembled batch fails, identify the exact failing operation and establis
 ## Find the actual cost
 
 - Keep capture-only census and reporting costs separate from the normal runtime.
-  In particular, material-footprint census under `nvn_stage_preparation` tracing
-  is probe overhead, not evidence of normal-game frame cost.
+  Read allocation budgets from the maintained owner ledger, not a recursive
+  census on the realization actor. Budget ownership is not total residency.
 - Use official `perf` CPU samples before attributing high process CPU to native
   guest execution. Attribute each thread by its actual role and direct instruction
   owner. Numeric guest-N threads, guest-page-mate publication workers and

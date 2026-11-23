@@ -27,23 +27,3 @@ impl HeapPlan {
         Ok(slot.get())
     }
 }
-pub(crate) fn visit_singletons(
-    descriptors: &[Descriptor],
-    visit: &mut dyn FnMut(usize, usize, usize) -> bool,
-) {
-    for descriptor in descriptors {
-        match &descriptor.value {
-            DescriptorValue::Texture(view) | DescriptorValue::OrderedSampled(view) => {
-                for array in view.0.heap_singletons.iter().filter_map(OnceLock::get) {
-                    array.visit_metadata(visit);
-                }
-            }
-            DescriptorValue::Sampler(sampler) => {
-                if let Some(array) = sampler.0.heap_singleton.get() {
-                    array.visit_metadata(visit);
-                }
-            }
-            _ => {}
-        }
-    }
-}

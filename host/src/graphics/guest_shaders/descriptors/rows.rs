@@ -1,7 +1,6 @@
 //! One versioned catalogue supplies a read-only group to multiple materials.
 use super::*;
 mod charge;
-mod footprint;
 mod packed;
 mod pages;
 pub(in crate::graphics::guest_shaders) use packed::PackedRows;

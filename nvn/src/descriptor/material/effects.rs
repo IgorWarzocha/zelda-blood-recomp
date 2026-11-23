@@ -168,19 +168,6 @@ impl Effects {
                 .map(|s| s.retained_metadata_bytes())
                 .sum::<usize>()
     }
-    pub fn visit_metadata(&self, visit: &mut (impl FnMut(usize, usize, usize) -> bool + ?Sized)) {
-        for segment in &self.segments {
-            let value = &segment.effects;
-            visit(
-                Arc::as_ptr(value) as usize,
-                value.retained_metadata_bytes(),
-                0,
-            );
-        }
-    }
-    pub fn segment_bytes(&self) -> usize {
-        size_of_val(self.segments.as_ref())
-    }
 }
 
 #[derive(Clone)]

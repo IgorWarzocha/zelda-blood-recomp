@@ -152,26 +152,6 @@ impl DescriptorMaterial {
         Ok(Some(native))
     }
 }
-impl Products {
-    pub(super) fn visit_metadata(&self, visit: &mut impl FnMut(usize, usize, usize) -> bool) {
-        // Census borrows the published owner, then leaves publication unlocked.
-        let entry = self
-            .0
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .as_ref()
-            .map(|current| current.entry.clone());
-        if let Some(entry) = entry
-            && visit(
-                Arc::as_ptr(&entry) as usize,
-                size_of::<Entry>() + 2 * size_of::<usize>() + size_of_val(entry.bindings.as_ref()),
-                0,
-            )
-        {
-            entry.native.visit_metadata(visit);
-        }
-    }
-}
 pub(in crate::descriptor) fn composed() {
     COMPOSED.fetch_add(1, Relaxed);
 }

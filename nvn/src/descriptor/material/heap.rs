@@ -21,15 +21,6 @@ impl SampledArrayOwner {
             Arc::new(GraphicsHeapArrayOwner::new(count))
         }
     }
-    pub fn visit_metadata(&self, visit: &mut dyn FnMut(usize, usize, usize) -> bool) {
-        if let Some(owner) = self.owner.get() {
-            visit(
-                Arc::as_ptr(owner) as usize,
-                owner.metadata_bytes() + 2 * std::mem::size_of::<usize>(),
-                0,
-            );
-        }
-    }
 }
 pub(super) type Arrays = Arc<Owners>;
 #[derive(Default)]
@@ -84,24 +75,5 @@ impl DescriptorMaterial {
             }
         };
         owner.lend(device, plan).map_err(super::super::heap::error)
-    }
-}
-pub(super) fn visit(arrays: &Arrays, visit: &mut impl FnMut(usize, usize, usize) -> bool) {
-    let bindings = arrays.bindings.lock().unwrap_or_else(|p| p.into_inner());
-    if !visit(
-        Arc::as_ptr(arrays) as usize,
-        std::mem::size_of::<Owners>()
-            + 2 * std::mem::size_of::<usize>()
-            + bindings.capacity() * std::mem::size_of::<(u32, Arc<GraphicsHeapArrayOwner>)>(),
-        0,
-    ) {
-        return;
-    }
-    for (_, owner) in bindings.iter() {
-        visit(
-            Arc::as_ptr(owner) as usize,
-            owner.metadata_bytes() + 2 * std::mem::size_of::<usize>(),
-            0,
-        );
     }
 }

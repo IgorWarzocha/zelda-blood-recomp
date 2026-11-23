@@ -3,31 +3,36 @@ use super::*;
 use std::mem::size_of;
 
 impl Selections {
+    pub(super) fn place(&mut self, key: Arc<Key>) -> u64 {
+        let position = self.next_position;
+        self.next_position = position.checked_add(1).expect("material clock exhausted");
+        self.order.insert(position, key);
+        position
+    }
+
     // Descriptor revocation drops the cache-owned Selected independently of
-    // in-flight packet clones. Retire only that exact product's charge, leaving
-    // its small key/cell shell in the original clock order.
+    // in-flight packet clones. Remove the dead entry from both indexes.
     pub(super) fn release_retired(&mut self) {
         self.retirements.drain_into(&mut self.retired);
         for retired in self.retired.drain(..) {
             let Some(key) = retired.key.upgrade() else {
                 continue;
             };
-            let Some(entry) = self.entries.get_mut(&key) else {
+            let std::collections::hash_map::Entry::Occupied(entry) = self.entries.entry(key) else {
                 continue;
             };
-            if entry.charge.owner.as_ptr() != retired.material.as_ptr() {
+            if entry.get().charge.owner.as_ptr() != retired.material.as_ptr() {
                 continue;
             }
-            let metadata = self.retained.byte_parts().into_iter().sum::<usize>();
+            let entry = entry.remove();
+            self.order.remove(&entry.position);
+            let [private, shared] = self.retained.byte_parts();
             let storage = self.retained.storage_bytes();
-            let charge = Charge::retired(&key, entry.material.retained_metadata_bytes());
-            self.retained.retain(&charge);
             self.retained.release(&entry.charge);
-            entry.charge = charge;
             self.retention_totals.released_products += 1;
-            self.retention_totals.released_metadata_bytes += metadata
-                .saturating_sub(self.retained.byte_parts().into_iter().sum::<usize>())
-                as u64;
+            let [after_private, after_shared] = self.retained.byte_parts();
+            self.retention_totals.released_metadata_bytes +=
+                (private + shared - after_private - after_shared) as u64;
             self.retention_totals.released_storage_bytes +=
                 storage.saturating_sub(self.retained.storage_bytes());
         }
@@ -74,7 +79,7 @@ impl Selections {
     pub(super) fn byte_totals(&self) -> [usize; 3] {
         let index =
             2 * self.entries.capacity() * (size_of::<(Arc<Key>, Entry)>() + size_of::<usize>())
-                + self.order.capacity() * size_of::<Arc<Key>>()
+                + nvn::metadata::tree::<u64, Arc<Key>>(self.order.len())
                 + self.retained.index_bytes()
                 + self.retirements.retained_bytes()
                 + self.retired.capacity() * size_of::<retired::Product>();
@@ -90,10 +95,9 @@ impl Selections {
     pub(super) fn trim(&mut self, scope: &DescriptorScope) {
         self.release_retired();
         while self.over_budget() {
-            let Some(key) = self.order.pop_front() else {
+            let Some((_, key)) = self.order.pop_first() else {
                 // Empty indexes must not preserve a former peak allocation.
                 self.entries.shrink_to_fit();
-                self.order.shrink_to_fit();
                 self.retained.shrink_empty();
                 break;
             };
@@ -108,7 +112,10 @@ impl Selections {
             self.retained
                 .refresh_cached(&mut entry.charge, entry.material.retained_metadata_bytes());
             if keep {
-                self.order.push_back(key);
+                let position = self.next_position;
+                self.next_position = position.checked_add(1).expect("material clock exhausted");
+                entry.position = position;
+                self.order.insert(position, key);
             } else {
                 let entry = self.entries.remove(&key).unwrap();
                 drop(entry.material);

@@ -1,7 +1,6 @@
 //! Retained heap schema and immutable, operation-local material snapshots.
 use super::*;
 mod original;
-pub(crate) use original::visit_singletons;
 mod snapshot;
 use crate::BindingLayout;
 use native_vk::graphics::{GraphicsHeapPlan, GraphicsHeapSnapshot, HeapDescriptor};

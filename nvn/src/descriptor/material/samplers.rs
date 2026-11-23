@@ -58,24 +58,6 @@ impl SamplerArray {
                 .as_ref()
                 .map_or(0, GraphicsHeapBindingArray::metadata_bytes)
     }
-    pub fn visit_metadata(&self, visit: &mut dyn FnMut(usize, usize, usize) -> bool) {
-        let arc = 2 * std::mem::size_of::<usize>();
-        if !visit(
-            Arc::as_ptr(&self.0) as usize,
-            std::mem::size_of::<Array>() + arc,
-            0,
-        ) {
-            return;
-        }
-        visit(
-            self.0.values.as_ptr() as usize,
-            std::mem::size_of_val(self.0.values.as_ref()) + arc,
-            0,
-        );
-        if let Some(heap) = &self.0.heap {
-            heap.visit_metadata(visit);
-        }
-    }
     pub(crate) fn heap(&self, ctx: &Context) -> Result<&GraphicsHeapBindingArray, Error> {
         if !std::ptr::eq(ctx, self.0.values[0].0.ctx.as_ref()) {
             return Err(Error::WrongDevice);
@@ -136,8 +118,5 @@ impl SamplerGroup {
     }
     pub(super) fn launch_key(&self) -> (u32, usize, usize) {
         (self.binding, self.first, Arc::as_ptr(&self.rows.0) as usize)
-    }
-    pub(super) fn visit_metadata(&self, visit: &mut dyn FnMut(usize, usize, usize) -> bool) {
-        self.rows.visit_metadata(visit);
     }
 }

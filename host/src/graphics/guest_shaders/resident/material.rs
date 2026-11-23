@@ -5,7 +5,6 @@ use std::sync::{Mutex, OnceLock};
 mod charge;
 mod complete_sampled;
 mod executable;
-mod footprint;
 mod shared_sampled;
 
 pub(in crate::graphics::guest_shaders) struct Material {

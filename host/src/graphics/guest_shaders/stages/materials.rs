@@ -1,10 +1,9 @@
 //! Exact material selections outlive the per-draw packet and its mutable roots.
 use super::*;
-use std::collections::VecDeque;
+use std::collections::BTreeMap;
 
 mod budget;
 mod diagnostics;
-mod footprint;
 mod history;
 mod keys;
 mod retention;
@@ -27,6 +26,7 @@ struct Entry {
     charge: Charge,
     referenced: bool,
     exact: bool,
+    position: u64,
 }
 
 pub(super) struct Selected {
@@ -90,14 +90,11 @@ impl Clone for Selected {
 #[derive(Default)]
 pub(super) struct Selections {
     entries: HashMap<Arc<Key>, Entry>,
-    order: VecDeque<Arc<Key>>,
+    order: BTreeMap<u64, Arc<Key>>,
+    next_position: u64,
     retained: Retention,
     retirements: retired::Inbox,
     retired: Vec<retired::Product>,
-    last_footprint: Option<(
-        std::time::Instant,
-        crate::graphics::guest_shaders::footprint::Reading,
-    )>,
     hits: u64,
     builds: u64,
     built_rows: u64,
@@ -179,9 +176,9 @@ impl Selections {
         } else {
             self.directory_receipts += witnesses.len() as u64;
         }
-        let key = match self.entries.get_key_value(&key) {
-            Some((key, _)) => key.clone(),
-            None => Arc::new(key),
+        let (key, position) = match self.entries.get_key_value(&key) {
+            Some((key, entry)) => (key.clone(), Some(entry.position)),
+            None => (Arc::new(key), None),
         };
         self.key_reasons.built(&key, key_missing);
         let material = Arc::new(material);
@@ -228,15 +225,14 @@ impl Selections {
             charge,
             referenced: true,
             exact,
+            position: position.unwrap_or_else(|| self.place(key.clone())),
         };
         self.retained.retain(&entry.charge);
-        if let Some(revoked) = self.entries.insert(key.clone(), entry) {
+        if let Some(revoked) = self.entries.insert(key, entry) {
             // Release product ownership before observing whether backing
             // storage remains live in another cache, allocator or pending job.
             drop(revoked.material);
             self.retained.release(&revoked.charge);
-        } else {
-            self.order.push_back(key);
         }
         self.trim(scope);
         Ok(selected)
@@ -246,8 +242,7 @@ impl Selections {
         self.release_retired();
     }
 
-    pub fn retention_totals(&mut self) -> diagnostics::Snapshot<'_> {
-        let footprint = self.measure();
+    pub fn retention_totals(&self) -> diagnostics::Snapshot<'_> {
         diagnostics::Snapshot {
             totals: &self.retention_totals,
             entries: self.entries.len(),
@@ -258,7 +253,6 @@ impl Selections {
             evicted_storage_live_bytes: self.retained.evicted_storage_live_bytes(),
             history: &self.history,
             key_reasons: &self.key_reasons,
-            footprint,
         }
     }
 

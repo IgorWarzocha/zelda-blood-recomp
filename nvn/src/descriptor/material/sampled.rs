@@ -22,7 +22,7 @@ impl SampledRow {
 
 pub struct SampledRows {
     // The original scalar lookup identity lives exactly as long as its product.
-    lookup: Arc<dyn crate::metadata::ScalarOwner>,
+    _lookup: Arc<dyn crate::metadata::ScalarOwner>,
     rows: Box<[SampledRow]>,
     heap: Arc<native_vk::graphics::GraphicsHeapArrayOwner>,
     pub(super) surfaces: Arc<[Surface]>,
@@ -57,7 +57,7 @@ impl SampledRows {
         let (surfaces, surface_rows): (Vec<_>, Vec<_>) =
             surfaces.into_iter().map(|(_, entry)| entry).unzip();
         Self {
-            lookup,
+            _lookup: lookup,
             heap: arrays.lend(rows.len() as u32),
             rows: rows.into_boxed_slice(),
             surfaces: surfaces.into(),
@@ -219,53 +219,8 @@ impl SampledGroup {
 }
 
 impl SampledRows {
-    /// Metadata capacities only; sampled image storage remains separately owned.
-    pub fn visit_metadata(&self, visit: &mut impl FnMut(usize, usize, usize) -> bool) {
-        use std::mem::{size_of, size_of_val};
-        let arc = 2 * size_of::<usize>();
-        if !visit(
-            self as *const Self as usize,
-            size_of::<Self>() + arc + size_of_val(self.rows.as_ref()),
-            0,
-        ) {
-            return;
-        }
-        visit(
-            self.surfaces.as_ptr() as usize,
-            size_of_val(self.surfaces.as_ref()) + arc,
-            0,
-        );
-        visit(
-            self.surface_rows.as_ptr() as usize,
-            size_of_val(self.surface_rows.as_ref()),
-            0,
-        );
-        self.lookup.visit_metadata(visit);
-    }
-}
-impl SampledGroup {
-    pub(super) fn visit_metadata(&self, visit: &mut impl FnMut(usize, usize, usize) -> bool) {
-        if !self.exceptions.is_empty() {
-            visit(
-                self.exceptions.as_ptr() as usize,
-                std::mem::size_of_val(self.exceptions.as_ref()),
-                0,
-            );
-        }
-        self.rows.visit_metadata(visit);
-        if !Arc::ptr_eq(&self.surfaces, &self.rows.surfaces) {
-            visit(
-                self.surfaces.as_ptr() as usize,
-                std::mem::size_of_val(self.surfaces.as_ref()) + 2 * std::mem::size_of::<usize>(),
-                0,
-            );
-        }
-    }
-}
-
-impl SampledRows {
     /// Array-local charge. The logical catalogue charges the shared scalar
-    /// owner separately; visit_metadata also reaches it after that host retires.
+    /// owner separately.
     pub fn retained_metadata_bytes(&self) -> usize {
         std::mem::size_of::<Self>()
             + 2 * std::mem::size_of::<usize>()

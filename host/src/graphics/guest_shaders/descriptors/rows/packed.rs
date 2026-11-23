@@ -13,6 +13,8 @@ pub(in crate::graphics::guest_shaders) struct PackedRows {
     pub(in crate::graphics::guest_shaders) arrays: nvn::SampledArrayOwner,
 }
 
+impl nvn::metadata::ScalarOwner for PackedRows {}
+
 #[derive(Default)]
 struct Intern {
     rows: HashMap<u64, Weak<PackedRows>>,

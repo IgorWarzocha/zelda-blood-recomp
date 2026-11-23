@@ -73,26 +73,6 @@ impl GraphicsHeapBindingArray {
                 .as_ref()
                 .map_or(0, GraphicsHeapArray::metadata_bytes)
     }
-    pub fn visit_metadata(&self, visit: &mut dyn FnMut(usize, usize, usize) -> bool) {
-        if !visit(
-            Arc::as_ptr(&self.0) as usize,
-            std::mem::size_of::<BindingArray>()
-                + 2 * std::mem::size_of::<usize>()
-                + std::mem::size_of_val(self.0.rows.as_ref()),
-            0,
-        ) {
-            return;
-        }
-        if let Some(array) = self
-            .0
-            .complete
-            .lock()
-            .unwrap_or_else(|p| p.into_inner())
-            .as_ref()
-        {
-            array.visit_metadata(visit);
-        }
-    }
     pub(super) fn qualifies(
         &self,
         device: &RetainedDevice,

@@ -3,7 +3,6 @@ use super::*;
 use nvn::{TextureInput, TextureInputOrigin};
 use std::collections::{BTreeMap, BTreeSet};
 mod charge;
-mod footprint;
 mod program;
 pub(in crate::graphics::guest_shaders) use program::Program;
 

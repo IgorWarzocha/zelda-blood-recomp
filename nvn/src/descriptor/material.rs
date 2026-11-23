@@ -11,7 +11,6 @@ use std::{
 mod arrays;
 mod charge;
 mod effects;
-mod footprint;
 mod heap;
 mod inputs;
 mod linked;

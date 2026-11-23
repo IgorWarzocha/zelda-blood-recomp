@@ -5,10 +5,7 @@ use std::sync::Arc;
 /// Resource-free scalar inputs retained by an immutable native product.
 /// Implementations own no guest target, descriptor authority or completion.
 /// They may retain immutable native metadata backing independently of targets.
-/// Report original allocation identities so shared inputs are counted once.
-pub trait ScalarOwner: Send + Sync {
-    fn visit_metadata(&self, visit: &mut dyn FnMut(usize, usize, usize) -> bool);
-}
+pub trait ScalarOwner: Send + Sync {}
 
 pub fn arc<T: ?Sized>(value: &Arc<T>) -> usize {
     2 * size_of::<usize>() + size_of_val(value.as_ref())

@@ -30,13 +30,6 @@ impl SampledPage {
     pub fn reserved_metadata_bytes(rows: usize) -> usize {
         size_of::<Self>() + 2 * size_of::<usize>() + rows * size_of::<TextureView>()
     }
-    pub fn visit_metadata(&self, visit: &mut dyn FnMut(usize, usize, usize) -> bool) {
-        visit(
-            self as *const Self as usize,
-            Self::reserved_metadata_bytes(self.views.len()),
-            0,
-        );
-    }
 }
 
 pub struct SampledArray {
@@ -137,30 +130,6 @@ impl SampledArray {
         // heap budgets. Immutable host capacities are measured only at admission.
         self.bytes
     }
-    pub fn visit_metadata(&self, visit: &mut dyn FnMut(usize, usize, usize) -> bool) {
-        if !visit(
-            self as *const Self as usize,
-            size_of::<Self>()
-                + 2 * size_of::<usize>()
-                + size_of_val(self.pages.as_ref())
-                + self.effects.segment_bytes(),
-            0,
-        ) {
-            return;
-        }
-        for (_, page) in &self.pages {
-            page.visit_metadata(visit);
-        }
-        visit(
-            self.surfaces.as_ptr() as usize,
-            crate::metadata::arc(&self.surfaces),
-            0,
-        );
-        self.effects.visit_metadata(visit);
-        if let Some(heap) = &self.heap {
-            heap.visit_metadata(visit);
-        }
-    }
 }
 
 #[derive(Clone)]
@@ -233,9 +202,6 @@ impl SampledBinding {
     }
     pub(super) fn launch_key(&self) -> (u32, usize, usize) {
         (self.binding, self.first, Arc::as_ptr(&self.rows) as usize)
-    }
-    pub(super) fn visit_metadata(&self, visit: &mut dyn FnMut(usize, usize, usize) -> bool) {
-        self.rows.visit_metadata(visit);
     }
 }
 
