@@ -74,15 +74,24 @@ hardware-counter or gameplay improvements.
 
 ## Backing the admitted prefix
 
-The ordered image receives a `.so.hot-rx` companion only when the existing
-admission proves a smaller sampled prefix of one to eight 2 MiB pages, below
-the complete RX size. The unordered member never receives one. The companion
-binds the exact ordered ELF hash, build ID and segment geometry.
+The ordered image receives a `.so.hot-rx` companion when admission proves a
+smaller sampled prefix of one to sixteen 2 MiB pages, below the complete RX
+size. The unordered member never receives one. The companion binds the exact
+ordered ELF hash, build ID and segment geometry.
 
-The existing loader checks the retained file and actual live mapping before
-requesting huge-page backing. It preserves the installed bytes and entry
-addresses. Unsupported ownership or backing conditions keep ordinary RX;
-the run must report actual backing before a huge-page claim is valid.
+The earlier eight-page limit bounded optional startup work and anonymous
+retention. It was not a kernel limit. The current cap retains at most
+32 MiB of private RX per image. Before staging, the loader checks fresh
+host and cgroup headroom for twice the prefix size. It checks again before
+collapse for the replacement pages. These are conservative admission checks,
+not reservations. The original file cache need not be released for either
+check to pass.
+
+The loader checks the retained file and live mapping before requesting
+huge-page backing. It preserves the installed bytes and entry addresses.
+Insufficient headroom, unsupported mapping conditions or unsuccessful
+collapse leave ordinary RX. The run must report actual backing before a
+huge-page claim is valid.
 
 Keep order and backing comparisons separate:
 
@@ -138,8 +147,8 @@ The stricter admission reproduced both ELFs byte for byte. The same
 unordered link with the original-call observer bridge was rejected at
 ELF inspection even without the observer export.
 
-Hot-RX admission declined the 12-page prefix because the existing bound is
-eight pages. Neither product has a companion. The bound was not widened.
+The original pair did not receive a companion because its twelve-page
+prefix exceeded the former eight-page cap.
 
 ### Ordinary-RX Forest comparison
 
@@ -169,6 +178,49 @@ after the final inspected screenshot. The counters show no practical
 improvement in this pair. Retain the ordering route and its exact proof,
 without replacing the installed ELF on the strength of placement alone.
 
+### Same-ELF backing comparison
+
+Desktop runs `20261124T103330.286061Z-performance` (ordinary RX) and
+`20261124T103713.455948Z-performance` (huge RX) both used the ordered
+ELF above and the same fresh Rust 1.100.0 host. Only the ordinary leg set
+`ZELDA_GUEST_ORDINARY_RX=1`. Both used the same warm profile, native
+shader compiler, headless display and FSR Quality. They installed the
+same 248 cached compute products and prepared 913 graphics driver
+products each. Both reached the same
+stationary Kokiri Forest scene, verified by stills outside the PMU
+intervals, and exited cleanly.
+
+| Measure | Ordinary RX | Huge RX |
+| --- | ---: | ---: |
+| Verified anonymous huge RX at each endpoint | 0 MiB | 24 MiB |
+| Unprobed Forest FPS | 2.352 | 2.309 |
+| Forest FPS during the matched part of the PMU windows | 2.230 | 2.230 |
+| L2 instruction-TLB misses in the 20 s PMU window | 24.54 million | 23.08 million |
+| L2 instruction-TLB misses per million instructions | 426.6 | 384.4 |
+| Empty-decode-queue fetch stalls per million instructions | 3,932 | 3,330 |
+
+Both matched PMU intervals contained 36 completed guest presents in
+16.14 seconds. The short unprobed intervals contained 14 and 16 presents.
+The full PMU counts cover the same 83 numeric guest workers in each
+20-second window, including their host and callback code. L2
+instruction-TLB misses fell 9.9% per instruction and 6.0% in total.
+Normalized fetch stalls fell 15.3%. This isolates reduced frontend work
+with huge backing, without establishing a frame-rate gain.
+
+Both file RX mappings used ordinary pages, including the huge leg's
+untouched suffix. The huge leg had 19.41 GiB of available headroom before
+staging and 19.39 GiB before collapse. The run slice charged 10.67 and
+11.15 GiB at the two PMU endpoints against its 21.10 GiB high limit.
+Neither leg swapped or recorded a memory-limit event. Those slice totals
+include more than guest RX. Retained anonymous backing is established by
+the exact 24 MiB VMA, not by subtracting the slice totals.
+
+First guest present took 19.7 seconds on ordinary RX and 22.9 seconds on
+huge RX from game launch. That difference includes the startup path that
+qualifies and stages the prefix. The capture did not time its individual
+steps. Keep the verified backing route for eligible images. The paired
+result does not qualify physical scanout or whole-game acceptance.
+
 The earlier ordered-ELF pair
 `20261123T151256.519349Z-performance` and
 `20261123T151621.037874Z-performance` found 45.6% fewer L2 instruction-TLB
@@ -176,7 +228,5 @@ misses per million instructions with flat Forest FPS. That experiment changed
 backing of an earlier ELF. It does not establish a current Rust-native layout
 or gameplay gain.
 
-The [Echora checklist](echora-transfer-checklist.md) stays open. The
-ordinary pair qualifies placement and boot through Forest for this
-image. A useful frontend saving would need a better order or a qualified
-hot-RX prefix, followed by a matched original-game comparison.
+The [Echora checklist](echora-transfer-checklist.md) stays open for wider
+scene coverage, better placement and the one-time startup cost.

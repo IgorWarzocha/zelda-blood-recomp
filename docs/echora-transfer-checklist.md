@@ -72,7 +72,7 @@ The title/menu trace joined 36 of 36 explicit waits to their actual present writ
 
 ### Guest text and execution evidence
 
-- [ ] **Hot text layout.** The strict Rust-native pair preserves all 297,415 entries and the original full input inventory. Its prefix containing complete functions for 90% of matched samples shrank from 510 MiB to 24 MiB. That 12-page prefix exceeds the eight-page hot-RX limit. The [matched ordinary-RX Forest comparison](rust-native-text-layout.md#ordinary-rx-forest-comparison) reached the same scene on both products without establishing a frontend or displayed-rate gain. The earlier backing-only experiment found 45.6% fewer L2 instruction-TLB misses per million instructions on a different image. Keep layout refinement and current-image backing open. References: `bc4cf7e`, `de3bcb9`.
+- [ ] **Hot text layout.** The strict Rust-native pair preserves all 297,415 entries. Its sampled 90% prefix shrank from 510 MiB to 24 MiB, with no demonstrated frontend gain on ordinary RX. The [same-ELF backing pair](rust-native-text-layout.md#same-elf-backing-comparison) proved 24 MiB of huge RX at both endpoints under live host and cgroup admission. L2 instruction-TLB misses fell 9.9% per instruction and fetch stalls 15.3%, with flat displayed throughput in the matched Forest interval. Keep wider scene coverage, placement and startup cost open. References: `bc4cf7e`, `de3bcb9`.
 - **Ongoing: Measured executed paths.** Compare actual installed shader and guest-code identities, execution or samples, and completed work. Static code size, supported capability and synthetic results do not establish a game improvement.
 
 ## Parallel work: GPU supply

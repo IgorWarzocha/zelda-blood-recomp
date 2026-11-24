@@ -14,6 +14,8 @@ import signal
 import subprocess
 import time
 
+from run_memory import CGROUP_ROOT, cgroup_directory, snapshot
+
 EVENTS = ('cycles:u', 'instructions:u', 'bp_l1_tlb_miss_l2_tlb_hit:u',
           'l2_itlb_misses:u', 'ic_fetch_stall.ic_stall_dq_empty:u')
 
@@ -101,6 +103,21 @@ def ordinary_pages(smaps):
             and fields.get("AnonHugePages") == "0")
 
 
+def memory_endpoint(proc, expected_ticks, slice_name):
+    begin = time.monotonic_ns()
+    ticks = int((proc / 'stat').read_text().rsplit(') ', 1)[1].split()[19])
+    if ticks != expected_ticks:
+        raise ValueError('host process changed since the run receipt')
+    group, = [line[3:] for line in (proc / 'cgroup').read_text().splitlines()
+              if line.startswith('0::')]
+    directory = cgroup_directory(group)
+    owned, = [parent for parent in (directory, *directory.parents)
+              if parent.name == slice_name]
+    return dict(start_ticks=ticks, memory=snapshot('/' + str(owned.relative_to(CGROUP_ROOT))),
+                process=(proc / 'smaps_rollup').read_text(),
+                monotonic_ns_bounds=[begin, time.monotonic_ns()])
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('run', type=Path)
@@ -113,6 +130,9 @@ def main():
     if not 5 <= seconds <= 60:
         raise ValueError('sample for 5–60 s')
     manifest = json.loads((run / 'run.json').read_text())
+    process = json.loads((run / 'host-process.json').read_text())
+    if process['pid'] != args.pid:
+        raise ValueError('process ID does not match the owned run')
     if str((proc / 'exe').resolve(strict=True)) != manifest['executable']['path']:
         raise ValueError('process exe does not match run manifest')
     inputs = [json.loads(line) for line in (run / 'input.log').read_text().splitlines()]
@@ -128,6 +148,10 @@ def main():
                    executable=manifest['executable'], threads=before,
                    hot_rx=hot, rx_before=mapping(proc, dso, hot),
                    scope='user-mode numeric guest workers; includes their host/callback code')
+    def memory():
+        return memory_endpoint(proc, process['start_ticks'], manifest['cpu_budget']['slice'])
+
+    receipt['memory_before'] = memory()
     os.umask(0o077)
     ctl_read, ctl_write = os.pipe()
     ack_read, ack_write = os.pipe()
@@ -169,6 +193,7 @@ def main():
             try:
                 receipt['stable_workers'] = before == workers(proc)
                 receipt['rx_after'] = mapping(proc, dso, hot)
+                receipt['memory_after'] = memory()
             finally:
                 with (run / 'guest-front-end-pmu-window.private.json').open('x') as file:
                     json.dump(receipt, file, indent=2)
