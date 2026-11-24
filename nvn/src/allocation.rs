@@ -109,8 +109,12 @@ impl Buffer {
     }
 
     #[track_caller]
-    pub(crate) fn packed_capture(ctx: &Arc<Context>, size: u64) -> Result<Arc<Self>, Error> {
-        Self::create(ctx, size, Placement::PackedCapture)
+    pub(crate) fn packed_capture(
+        ctx: &Arc<Context>,
+        size: u64,
+        admit: &mut dyn FnMut(u64) -> bool,
+    ) -> Result<Option<Arc<Self>>, Error> {
+        Self::create_admitted(ctx, size, Placement::PackedCapture, Some(admit))
     }
 
     #[track_caller]
@@ -133,6 +137,16 @@ impl Buffer {
 
     #[track_caller]
     fn create(ctx: &Arc<Context>, size: u64, placement: Placement) -> Result<Arc<Self>, Error> {
+        Ok(Self::create_admitted(ctx, size, placement, None)?.expect("required buffer"))
+    }
+
+    #[track_caller]
+    fn create_admitted(
+        ctx: &Arc<Context>,
+        size: u64,
+        placement: Placement,
+        admit_capture: Option<&mut dyn FnMut(u64) -> bool>,
+    ) -> Result<Option<Arc<Self>>, Error> {
         if size == 0 {
             return Err(Error::Invalid("empty allocation"));
         }
@@ -201,8 +215,22 @@ impl Buffer {
                     .ok_or(Error::NoDevice(
                     "no cached system heap for packed texture capture",
                 ))?;
+                if !admit_capture.expect("capture budget")(r.size) {
+                    return Ok(None);
+                }
                 host = true;
-                allocate_type(ctx, request, index, site)?
+                // This buffer already suballocates its own range. Bind one
+                // exact physical backing so the bank can account for its
+                // reservation and retirement without allocator idle pages.
+                allocate_type(
+                    ctx,
+                    Request {
+                        dedicated: true,
+                        ..request
+                    },
+                    index,
+                    site,
+                )?
             } else if placement == Placement::AstcBlocks {
                 // Compressed archival blocks are separate from the frequently
                 // sampled decoded image and remain an upload source.
@@ -273,10 +301,10 @@ impl Buffer {
             } else {
                 None
             };
-            Ok((mem, host, raw_host))
+            Ok(Some((mem, host, raw_host)))
         };
         match allocate() {
-            Ok((memory, host, raw_host)) => Ok(Arc::new(Self {
+            Ok(Some((memory, host, raw_host))) => Ok(Some(Arc::new(Self {
                 plans: Default::default(),
                 guest_origin: Default::default(),
                 ctx: ctx.clone(),
@@ -293,7 +321,11 @@ impl Buffer {
                 raw_host,
                 arena: Default::default(),
                 publication: Default::default(),
-            })),
+            }))),
+            Ok(None) => {
+                unsafe { ctx.vk.destroy_buffer(handle, None) };
+                Ok(None)
+            }
             Err(e) => {
                 unsafe { ctx.vk.destroy_buffer(handle, None) };
                 Err(e)
