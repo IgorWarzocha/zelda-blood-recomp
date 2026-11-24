@@ -2,9 +2,9 @@
 use super::*;
 
 pub(crate) const IN_FLIGHT: usize = 3;
-/// Bound for a video timeline wait. The worker blocks in [`Av1Decoder::wait`]
-/// before `Drop` runs, so teardown uses the same bound there. A GPU that never
-/// signals stays within this (echora e1b9f7b9a961).
+/// One video-timeline wait. The worker blocks here before `Drop`. A `TIMEOUT`
+/// is recorded and `Drop` reuses it instead of waiting again, so one stuck
+/// timeline costs this bound once (echora e1b9f7b9a961).
 pub(super) const TIMELINE_WAIT_NS: u64 = 5_000_000_000;
 // Guest slots retain released pictures; worker output and GPU admission each
 // retain three more, plus the current publication. Clones exert real pressure.
@@ -48,9 +48,17 @@ impl Av1Decoder {
             .values(&values);
         // SAFETY: the session owns this timeline and every waited value was
         // submitted. A device-loss result also ends the lifetime of GPU work.
-        unsafe { self.video.device.wait_semaphores(&info, timeout) }?;
-        self.completed.set(value);
-        Ok(())
+        match unsafe { self.video.device.wait_semaphores(&info, timeout) } {
+            Ok(()) => {
+                self.completed.set(value);
+                Ok(())
+            }
+            Err(vk::Result::TIMEOUT) => {
+                self.timed_out.set(true);
+                Err(vk::Result::TIMEOUT)
+            }
+            Err(error) => Err(error),
+        }
     }
 
     pub(super) fn submit(

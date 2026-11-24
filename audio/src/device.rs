@@ -398,10 +398,11 @@ fn lock(ring: &Mutex<Ring>) -> std::sync::MutexGuard<'_, Ring> {
 /// A period with a remainder against the renderer block clicks at each block
 /// edge: PipeWire's 1024-frame period against a 240-frame block, and a Windows
 /// laptop period of 1024 against a block that divides 480. Reopen asking for
-/// one block per period. `SDL_AUDIO_DEVICE_SAMPLE_FRAMES`, including the
-/// environment variable, is left as set. The driver may keep its period. If
-/// the reopen does not open, clear the hint just set and open again so the
-/// original period still plays.
+/// one block per period. A preset `SDL_AUDIO_DEVICE_SAMPLE_FRAMES`, including
+/// the environment variable, is left as set. The hint this reopen sets is
+/// cleared after that open returns, so a later renderer does not see it as
+/// preset. The driver may keep its period. If the reopen does not open, the
+/// hint is already clear and the original period is opened again.
 fn align_period(
     stream: *mut SDL_AudioStream,
     spec: &SDL_AudioSpec,
@@ -434,6 +435,9 @@ fn align_period(
             Some(callback),
             user.cast_mut().cast(),
         );
+        // The open has read the hint. Clear only the value this function set
+        // (`hinted` was false) before returning or opening the fallback.
+        SDL_ResetHint(SDL_HINT_AUDIO_DEVICE_SAMPLE_FRAMES);
         if !reopened.is_null() {
             eprintln!(
                 "audio: the device opened with a {period}-frame period, with a remainder against {frame}: reopened asking for {frame} (ok)"
@@ -441,9 +445,6 @@ fn align_period(
             return reopened;
         }
         let failed = sdl_error();
-        // The hint was unset on entry. Drop it and open the device that just
-        // worked, instead of leaving the mixer with no stream.
-        SDL_ResetHint(SDL_HINT_AUDIO_DEVICE_SAMPLE_FRAMES);
         let restored = SDL_OpenAudioDeviceStream(
             SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK,
             spec,

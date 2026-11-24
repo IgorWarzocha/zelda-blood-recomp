@@ -45,6 +45,7 @@ impl Av1Decoder {
             semaphore: vk::Semaphore::null(),
             submitted: 0,
             completed: Cell::new(0),
+            timed_out: Cell::new(false),
             fresh: true,
             decoded: [None; SLOTS as usize],
             video,

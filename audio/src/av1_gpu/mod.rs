@@ -63,6 +63,8 @@ pub struct Av1Decoder {
     semaphore: vk::Semaphore,
     submitted: u64,
     completed: Cell<u64>,
+    /// A timeline wait already returned `TIMEOUT`. Teardown must not wait again.
+    timed_out: Cell<bool>,
     /// No picture was decoded yet: the DPB layers are uninitialized and the
     /// session needs a reset.
     fresh: bool,
@@ -104,10 +106,16 @@ impl Drop for Av1Decoder {
         let functions = video.video.fp();
         // Lifecycle is a real consumer boundary: flush/drop must retire every
         // admitted command before freeing DPB, parameters or mapped buffers.
-        // A GPU that never signals gets 5 s (echora e1b9f7b9a961). The session
-        // and device stay allocated: destroying them while a submission may
-        // still use them is not allowed. Device loss retires the work.
-        match self.wait_for(self.submitted, admission::TIMELINE_WAIT_NS) {
+        // One stuck timeline costs `TIMELINE_WAIT_NS` once. A worker wait that
+        // already timed out is that wait; Drop does not spend it again. The
+        // session and device stay allocated while a submission may still use
+        // them. Device loss retires the work.
+        let waited = if self.timed_out.get() {
+            Err(vk::Result::TIMEOUT)
+        } else {
+            self.wait_for(self.submitted, admission::TIMELINE_WAIT_NS)
+        };
+        match waited {
             Ok(()) | Err(vk::Result::ERROR_DEVICE_LOST) => {}
             Err(_) => {
                 std::mem::forget(self.video.clone());
