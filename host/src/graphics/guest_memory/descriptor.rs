@@ -5,6 +5,7 @@ mod book;
 mod cache;
 mod pages;
 mod receipt;
+mod retirement;
 mod texture;
 pub(in crate::graphics) use cache::{Cached, Scope};
 pub(super) use cache::{Generation, Stamp as GenerationStamp};
@@ -54,6 +55,7 @@ pub(super) struct Descriptors {
     objects: BTreeMap<u64, DescriptorPool>,
     book: Arc<Book>,
     physical: BTreeMap<u64, Generation>,
+    retiring: retirement::Index,
     virtual_slots: Generation,
     next_pool: u64,
 }
@@ -65,6 +67,7 @@ impl Default for Descriptors {
             objects: BTreeMap::new(),
             book: Arc::new(Book::new(virtual_slots.stamp())),
             physical: BTreeMap::new(),
+            retiring: Default::default(),
             virtual_slots,
             next_pool: 0,
         }
@@ -84,39 +87,6 @@ impl Descriptors {
         self.physical.insert(serial, generation);
     }
 
-    pub fn retire(&mut self, serial: u64) -> Result<(), BootFault> {
-        self.physical.remove(&serial);
-        let next = add(self.virtual_slots.number(), 1)?;
-        let mut external = 0;
-        let removed: Vec<_> = self.book.slots.iter().filter_map(|(&slot, entry)| {
-            if slot.0 == serial {
-                entry.generation.revoke_shared();
-                Some(slot)
-            } else if matches!(&entry.value, Registered::Texture(t) if t.backing_serial() == serial) {
-                self.physical.get_mut(&slot.0).unwrap().advance(next);
-                entry.generation.revoke_shared();
-                external += 1;
-                Some(slot)
-            } else { None }
-        }).collect();
-        if !removed.is_empty() {
-            self.virtual_slots.advance(next);
-        }
-        let book = Arc::make_mut(&mut self.book);
-        book.physical.remove(&serial);
-        book.virtual_slots = self.virtual_slots.stamp();
-        for slot in removed {
-            book.slots.remove(slot);
-            if let Some(generation) = self.physical.get(&slot.0) {
-                book.physical.insert(slot.0, generation.stamp());
-            }
-        }
-        if external != 0 {
-            eprintln!("nvn: memory pool retirement invalidated {external} external texture slots");
-        }
-        Ok(())
-    }
-
     fn register(&mut self, slot: Slot, value: Registered) -> Result<(), BootFault> {
         if self
             .book
@@ -131,7 +101,9 @@ impl Descriptors {
         self.virtual_slots.advance(next);
         if let Some(entry) = self.book.slots.get(&slot) {
             entry.generation.revoke_shared();
+            self.retiring.remove(slot, &entry.value);
         }
+        self.retiring.insert(slot, &value);
         let mut generation = Generation::default();
         generation.advance(next);
         let book = Arc::make_mut(&mut self.book);

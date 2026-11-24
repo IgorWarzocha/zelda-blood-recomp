@@ -21,6 +21,7 @@ mod census;
 mod initial;
 mod intervals;
 pub(super) use intervals::Intervals;
+mod owners;
 mod packing;
 mod storage_identity;
 pub(super) use aliases::{AliasBatch, AliasPoint, AliasPrefix, Aliases, Choices, LinkImages};
@@ -34,6 +35,7 @@ pub(super) struct Registry(Arc<Mutex<Entries>>, Arc<initial::Pending>, Arc<Atomi
 pub(super) struct Entries {
     materials: aliases::MaterialPlans,
     pub(super) owners: HashMap<u64, Owner>,
+    owner_index: owners::Index,
     installs: u64,
 }
 
@@ -129,9 +131,9 @@ impl Registry {
         let mut set = self.0.lock().map_err(fault)?;
         set.installs = set.installs.wrapping_add(1);
         if set.installs % 64 == 0 {
-            set.owners.retain(|_, owner| owner.life.strong_count() != 0);
+            set.prune_owners();
         }
-        set.owners.insert(
+        set.insert_owner(
             id,
             Owner {
                 surface: surface.downgrade(),

@@ -104,13 +104,22 @@ impl Resources {
     pub(super) fn retire_launch_plans(&mut self, pool: &Pool) -> Result<(), BootFault> {
         let (surfaces, affected) = {
             let mut query = self.pool_use(pool)?;
-            let surfaces = query
+            let candidates = query
                 .images
-                .owners
-                .values()
+                .retirement_candidates(pool.serial, self.pools.backing_ranges(pool.serial));
+            let nominated = candidates.len();
+            let surfaces = candidates
+                .into_iter()
+                .filter_map(|id| query.images.owners.get(&id))
                 .filter(|owner| query.same_backing(&owner.pool, owner.storage, owner.layout.size))
                 .filter_map(|owner| owner.surface.upgrade())
                 .collect::<Vec<_>>();
+            eprintln!(
+                "nvn.pool_retire_index kind=images pool={} candidates={nominated} registered={} live={}",
+                pool.serial,
+                query.images.owners.len(),
+                surfaces.len(),
+            );
             let affected = surfaces.iter().map(nvn::Surface::identity).collect();
             query.images.retire_alias_effects(&affected);
             (surfaces, affected)
