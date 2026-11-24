@@ -97,6 +97,12 @@ impl<'a, 'b> Pending<'a, 'b> {
         if self.items.is_empty() {
             return None;
         }
+        if gate
+            .and_then(|gate| gate.read_for(op))
+            .is_some_and(|read| self.writes.overlaps(&read.span))
+        {
+            return Some(Cause::Gate);
+        }
         match op {
             Op::Launch(launch) if launch.draw().is_some() => self.before_launch(launch, gate),
             Op::Launch(_) => self.writes.touches(op).then_some(Cause::Dispatch),
@@ -110,11 +116,7 @@ impl<'a, 'b> Pending<'a, 'b> {
             | Op::TileTransfer(_)
             | Op::ReadBlocks(_)
             | Op::Astc(_) => self.writes.touches(op).then_some(Cause::AliasOrOpaque),
-            Op::Clear(_) => gate
-                .and_then(|gate| gate.read_for(op))
-                .is_some_and(|read| self.writes.overlaps(&read.span))
-                .then_some(Cause::Gate),
-            Op::ClearTexture(_) | Op::CopyImage(_) | Op::InitializeImage(_) => None,
+            Op::Clear(_) | Op::ClearTexture(_) | Op::CopyImage(_) | Op::InitializeImage(_) => None,
             // Standalone sample reductions and opaque helpers keep the cut.
             Op::SampleReduce(_) | Op::Scene(_) => Some(Cause::AliasOrOpaque),
             Op::Timestamp(_) | Op::SampleReport(..) | Op::SampleBoundary(..) => {
@@ -179,7 +181,7 @@ impl<'a, 'b> Pending<'a, 'b> {
             // Counter-only streams do not require a calibrated timestamp engine.
             // The normal report path above always has its original engine.
             for item in self.items.drain(..) {
-                let uses = buffers::uses(item.op);
+                let uses = buffers::uses(item.op, None);
                 let dependencies = seen.dependencies(&uses);
                 synchronize_buffers(ctx, cmd, &dependencies, buffer_work);
                 if let Some(reduction) = &item.reduction {

@@ -135,18 +135,28 @@ impl Gen {
                     element,
                     image.binding.count,
                 );
+                let sampler_element = if sampler.numeric == SamplerNumeric::Mixed {
+                    let two = self.uconst(2);
+                    let base = self
+                        .module
+                        .with_id(132, self.uint_ty, &[sampler_element, two]);
+                    let kind = self.uconst(u32::from(image.binding.component != Scalar::Float));
+                    self.module.with_id(128, self.uint_ty, &[base, kind])
+                } else {
+                    sampler_element
+                };
                 let sampler_id = self.native_descriptor(
                     sampler.variable,
                     sampler.pointer,
                     sampler.ty,
                     sampler_element,
-                    sampler.descriptor_count,
+                    sampler.physical_count,
                 );
                 let sampled_type = self.module.type_sampled_image(image.image);
                 let sampled = self
                     .module
                     .with_id(86, sampled_type, &[image_id, sampler_id]);
-                if image.binding.count != 1 || sampler.descriptor_count != 1 {
+                if image.binding.count != 1 || sampler.physical_count != 1 {
                     self.module.decorate(sampled, 5300, &[]);
                 }
                 match word.opcode() {

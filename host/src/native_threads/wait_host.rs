@@ -5,7 +5,7 @@ use std::time::Instant;
 
 use platform::sync::Notifications;
 
-use super::{Wake, Workers};
+use super::{Wake, Workers, owner_scope::Away};
 use crate::{active, fault::BootFault};
 
 enum Progress<'a> {
@@ -94,7 +94,7 @@ impl Workers {
         if away {
             self.checkpoint(cpu)?;
         }
-        // Nested host waits leave core restoration to the outer caller.
+        // Nested waits and owner loans leave restoration to their outer scope.
         Ok(message)
     }
 
@@ -124,11 +124,7 @@ impl Workers {
             }
             Progress::Inline => (None, None),
         };
-        let away = active::with_kernel(|kernel| {
-            kernel
-                .core_away(thread)
-                .map_err(|detail| BootFault::Kernel { pc, detail })
-        })?;
+        let away = Away::begin(pc)?;
         let result = (|| {
             // Successful StartThread admits its worker before returning from
             // svc::execute. A host wait cannot create an unadmitted child.
@@ -154,17 +150,8 @@ impl Workers {
             }
         })();
         drop(subscription);
-        let restored = if away {
-            active::with_kernel(|kernel| {
-                kernel
-                    .core_back(thread)
-                    .map_err(|detail| BootFault::Kernel { pc, detail })
-            })
-        } else {
-            Ok(())
-        };
+        let restored = away.finish();
         let message = result?;
-        restored?;
-        Ok((message, away))
+        Ok((message, restored?))
     }
 }

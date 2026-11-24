@@ -93,6 +93,7 @@ pub(super) fn v12(
 ) -> vk::PhysicalDeviceVulkan12Features<'static> {
     vk::PhysicalDeviceVulkan12Features::default()
         .host_query_reset(supported12.host_query_reset != 0)
+        .sampler_filter_minmax(supported12.sampler_filter_minmax != 0)
         .sampler_mirror_clamp_to_edge(supported12.sampler_mirror_clamp_to_edge != 0)
         .runtime_descriptor_array(native_bindless)
         .descriptor_binding_partially_bound(

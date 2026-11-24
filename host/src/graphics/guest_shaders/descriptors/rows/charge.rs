@@ -32,13 +32,16 @@ impl SamplerRows {
             + self.modes.capacity() * size_of::<[u8; 3]>()
             + self
                 .native
-                .get()
-                .map_or(0, nvn::SamplerArray::retained_metadata_bytes)
+                .iter()
+                .filter_map(std::sync::OnceLock::get)
+                .map(nvn::SamplerArray::retained_metadata_bytes)
+                .sum::<usize>()
     }
 }
 impl Descriptors<CheckedView> {
     pub(in crate::graphics::guest_shaders) fn private_bytes(&self) -> usize {
-        self.images.capacity() * size_of::<Group<CheckedView>>()
+        self.sampler_uses.capacity() * size_of::<super::super::sampler_uses::Requirement>()
+            + self.images.capacity() * size_of::<Group<CheckedView>>()
             + self
                 .images
                 .iter()

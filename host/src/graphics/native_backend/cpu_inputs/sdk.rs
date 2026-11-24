@@ -227,7 +227,9 @@ fn objects(cpu: &mut cpu::Cpu, name: &str) -> Result<(), BootFault> {
         nw = 1;
     }
     match name {
-        "nvnSamplerBuilderSetBorderColor" => {
+        "nvnSamplerBuilderSetBorderColor"
+        | "nvnSamplerBuilderSetBorderColori"
+        | "nvnSamplerBuilderSetBorderColorui" => {
             reads[nr] = (x[1], 16);
             nr += 1;
         }
@@ -305,13 +307,13 @@ fn sampler_queries(cpu: &mut cpu::Cpu, name: &str) -> Result<(), BootFault> {
     let nw = match field {
         "MinMagFilter" | "Compare" | "LodClamp" => 2,
         "WrapMode" => 3,
-        "BorderColor" => {
+        "BorderColor" | "BorderColori" | "BorderColorui" => {
             writes[0] = (x[1], 16);
             1
         }
         _ => 0,
     };
-    if field != "BorderColor" {
+    if !matches!(field, "BorderColor" | "BorderColori" | "BorderColorui") {
         for i in 0..nw {
             writes[i] = (x[i + 1], 4);
         }

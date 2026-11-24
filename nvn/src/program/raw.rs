@@ -35,7 +35,14 @@ impl Program {
             let lo = span.buffer.address + span.offset;
             lo..lo + span.len
         };
-        match self.0.source.ops.get(index)? {
+        let op = self.0.source.ops.get(index)?;
+        if self.0.gate.is_some() && crate::predicate::transfer::is_action(op) {
+            // A skipped write preserves its old bytes. Publication must
+            // invalidate known values, never claim the prospective copy/fill
+            // result without observing the original device condition.
+            return None;
+        }
+        match op {
             Op::EventSignal(signal) => Some(RawProducer::Event {
                 dst: range(&signal.destination),
                 add: signal.add,

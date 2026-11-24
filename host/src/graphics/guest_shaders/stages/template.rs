@@ -110,6 +110,12 @@ impl State {
             input.site.remember(&selected, scope);
             selected
         };
+        super::super::input_lineage::capture(
+            source,
+            input.bindings,
+            program.windows.owner_mask(),
+            &selected.material,
+        );
         timing.mark("material");
         let constant_policy = program.banks.policy.project(input.launch, device.caps());
         let executable = template.executable(

@@ -28,11 +28,12 @@ impl Summary {
             let use_ = gate.read();
             buffer_uses.add(&use_.span, use_.scope);
         }
-        for (seq, op) in stream.ops().enumerate() {
+        for (seq, (op, gate)) in stream.gated_ops().enumerate() {
             if let Some(extent) = source.window_extent {
                 self.window_writes.record(extent, seq, op);
             }
-            buffers::visit(op, |span, scope| buffer_uses.add(span, scope));
+            buffers::visit_execution(op, gate, |span, scope| buffer_uses.add(span, scope));
+            self.has_shaders |= gate.is_some() && crate::predicate::transfer::is_action(op);
             match op {
                 Op::Timestamp(_) | Op::SampleReport(..) => {}
                 Op::Scene(scene) => {

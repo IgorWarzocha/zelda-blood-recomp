@@ -79,7 +79,8 @@ pub(super) fn invoke(
 
 impl Call<'_> {
     /// Nested SDK owners keep the original continuation and retry state.
-    /// A real contention still releases and restores the original vCPU grant.
+    /// Contention releases the original vCPU grant; the outermost owner loan
+    /// restores it only after every enclosing SDK guard has dropped.
     pub(in crate::graphics) fn with_owner<T, S>(
         &mut self,
         owner: &Mutex<S>,

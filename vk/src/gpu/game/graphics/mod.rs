@@ -4,6 +4,9 @@
 //! ownership and physical-completion boundaries. Uploads/readbacks are tightly
 //! packed; NVN owns guest tiling and descriptor-backed resource lifetimes.
 mod retained_device;
+mod samplers;
+pub use crate::gpu::logical::samplers::SamplerCapabilities;
+pub use samplers::{QualifiedSampler, RetainedSampler, SamplerOptions};
 pub(in crate::gpu::game) mod retained_heap;
 mod retained_present;
 pub use crate::gpu::logical::dma_buf::GraphicsStorageImport;

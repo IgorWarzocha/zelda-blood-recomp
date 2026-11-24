@@ -9,3 +9,4 @@
 - Process(0) → success. Return retained callback error before decoding host stop flag. Keep broker progress and page subscriptions alive through drain/join → accepted work finishes or reports failure.
 - Attribute CPU by executed code and owned role. Worker CPU includes callbacks, SDK and wait admission, not a serial guest budget. Inspect affinity and dependency edges before changing policy. Separate sampled USER CPU, kernel work and off-CPU waits using loaded artifact symbols.
 - Gate expensive trace arguments with `frame_trace::event_enabled(kind)`. Whole-mode omits fine checkpoints. Their absence doesn't rule out waits or transitions.
+- Nested host-owner loans retain the first actual core-away obligation through every enclosing guard, including a fast outer acquisition. Restore and checkpoint only after the outer loan drops and ABI results return; faults retain precedence, unwind restores without parking. An already-away caller keeps its own restoration.

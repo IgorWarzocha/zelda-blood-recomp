@@ -16,7 +16,7 @@ pub use material::{
     MaterialBinding, SampledArray, SampledArrayOwner, SampledBinding, SampledGroup, SampledImage,
     SampledPage, SampledRow, SampledRows, SamplerArray, SamplerGroup,
 };
-pub use sampler::Sampler;
+pub use sampler::{Sampler, SamplerOptions};
 
 #[derive(Clone)]
 pub enum DescriptorValue {

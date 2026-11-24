@@ -13,6 +13,7 @@
 - Keep original SharedSpace capture loan through seed creation and exact single-point or gated selection. Seed enters physical/word sequence once. Drop guard before descriptor/native work. Multi-point ordered body keeps only original immutable fragments; select again only because prior writers can change the producer. No reads/selectors → no guard.
 - Missing selection may lend only an established complete binding. No catalogue scan/realization. Distinguish cold selected provider from missing selector proof. Both keep original CPU condition/failure.
 - Pre-body selector proof fails if any body raw/image writer can overwrite it. Only existing successful complete-material alternative may lend. Skipped body grants no writes.
+- Conditional raw overwrite still acquires current image-to-raw representation before the action. Those alias bridges remain ungated. Exact writes invalidate word facts; an unresolved condition cannot publish an unconditional copy/fill value receipt.
 - Seeds enter both sequences at original op. Final submit uses captured fragments, never newer canonical bytes. Guarded import accepts earlier chunk first → resume suffix without reselection.
 
 - Bulk updates touch intersections + equal-owner boundary neighbours only. Preserve fragments and untouched holes. Envelope nominates, never authorizes gaps.
@@ -24,3 +25,4 @@
 - Small successful CPU sample → one actual value per original exact host release. Lend on complete live coverage + permission, guard, original backing and successful verdict. Overlapping writes, seeds, publication or retirement revoke before reuse. Fragment boundaries/unrelated writes don't. No address-only history.
 - Seal transfer footprint once/op. Keep raw-to-image group order, holes and original source images. Bulk same-owner publish can't reorder producers/writes.
 - Map revision → relevant receipt check, not geometry/executable rebuild. No bounding rectangles, authority from owner equality or hiding real dependencies. Geometry index can't pin obsolete generations or delay physical retirement.
+- Image install/replacement and the existing weak prune maintain pool membership plus size-bounded virtual logical intervals. Pool retirement joins current mapped-page ranges to those intervals, then qualifies the original backing. Index identities own no surfaces, leases or completion authority. Retained image and descriptor products still outlive logical revocation through their actual consumers.
