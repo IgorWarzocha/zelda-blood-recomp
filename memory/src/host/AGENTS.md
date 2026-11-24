@@ -8,3 +8,4 @@
 - Synchronous write-minor fault: preserve COW → mark dirty → resume writable. Re-arm via owned capture/harvest. Resuming WP repeats the fault. Promote to synchronous COW before GPU use and retain GPU-owned page registration.
 - Punch holes for shared decommit. Check `MADV_DONTDUMP` on guest reservations and canonical aliases. Dumps can populate sparse memfds.
 - Raw fork/clone resuming process-VM I/O → invalidate or bypass cached PID. Libc child hook covers libc fork only.
+- Project guard gaps and synchronous spans under the original history loan. Borrow unchanged registration intervals; materialise only when their owner changes during traversal or the result must survive the loan. Preserve exact holes, original generations and synchronous dirty harvesting. A projection supplies no CPU byte authority or extended freshness.
