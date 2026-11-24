@@ -1,5 +1,5 @@
 //! Independent launch capture uses only the original recorder and SDK operands.
-use super::{BootFault, Buffer, Call, Launch, Part, fault};
+use super::{BootFault, Buffer, Call, Launch, Part, Recorder, fault};
 use crate::graphics::guest_commands::{clear::Clear, compute::Dispatch, draw_args::Draw};
 use std::sync::Arc;
 
@@ -32,6 +32,19 @@ pub(super) fn record(
     buffer.charge(bytes)?;
     buffer.launch(operation)?;
     Ok(Some(kind))
+}
+
+impl Recorder {
+    /// These are the original checks before ClearColor consumes its CPU words.
+    /// A closed recording still reaches the operand read before command charge.
+    pub(in crate::graphics) fn clear_color_operand(
+        &mut self,
+        cpu: &cpu::Cpu,
+    ) -> Result<u64, BootFault> {
+        self.buffer(cpu.x[0])?;
+        Clear::color_slot(cpu.x[1])?;
+        Ok(cpu.x[2])
+    }
 }
 
 impl Buffer {

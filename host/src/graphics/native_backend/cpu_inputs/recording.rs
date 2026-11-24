@@ -1,4 +1,5 @@
 //! CPU arguments consumed by recorder calls, before taking their state owner.
+//! ClearColor first validates its recorder and slot in recording::invoke.
 use super::*;
 
 pub(super) fn prepare(cpu: &mut cpu::Cpu, name: &str) -> Result<(), BootFault> {
@@ -73,12 +74,6 @@ pub(super) fn prepare(cpu: &mut cpu::Cpu, name: &str) -> Result<(), BootFault> {
         }
         "nvnCommandBufferSetBlendColor" => {
             reads[0] = (x[1], 16);
-            (1, 0)
-        }
-        "nvnCommandBufferClearColor"
-        | "nvnCommandBufferClearColori"
-        | "nvnCommandBufferClearColorui" => {
-            reads[0] = (x[2], 16);
             (1, 0)
         }
         "nvnCommandBufferClearTexture"
