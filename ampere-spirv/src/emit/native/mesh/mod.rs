@@ -83,6 +83,7 @@ impl State {
                         let vec4 = module.type_vector(scalar, 4);
                         let variable = array(module, vec4, info.vertices, 3, uint);
                         module.decorate(variable, 11, &[0]);
+                        module.decorate(variable, 18, &[]); // Invariant Position
                         position = Some(variable);
                         variable
                     }

@@ -54,11 +54,6 @@ impl Gen {
             Operation::Multiply => self.module.with_id(133, pair, &operands),
             Operation::Fma => self.module.ext(pair, self.glsl, 50, &operands),
         };
-        if matches!(operation, Operation::Add | Operation::Multiply) {
-            // Adjacent guest HMUL2/HADD2 instructions each round to half.
-            // Removing their register bitcasts must not fuse that boundary.
-            self.module.decorate(value, 42, &[]); // NoContraction
-        }
         Some(self.bitcast(self.uint_ty, value))
     }
 

@@ -263,9 +263,7 @@ impl Module {
     }
 
     pub(crate) fn fmul(&mut self, ty: u32, left: u32, right: u32) -> u32 {
-        let id = self.id();
-        put(&mut self.code, 133, &[ty, id, left, right]);
-        id
+        self.with_id(133, ty, &[left, right])
     }
 
     pub(crate) fn fneg(&mut self, ty: u32, value: u32) -> u32 {
@@ -279,6 +277,11 @@ impl Module {
         let mut operands = vec![ty, id, set, operation];
         operands.extend_from_slice(args);
         put(&mut self.code, 12, &operands);
+        if operation == 50 {
+            // GLSL Fma without NoContraction may become separate multiply/add.
+            // The original FFMA/HFMA instruction has one rounding boundary.
+            self.decorate(id, 42, &[]);
+        }
         id
     }
 
@@ -291,6 +294,11 @@ impl Module {
         let mut operands = vec![ty, id];
         operands.extend_from_slice(rest);
         put(&mut self.code, opcode, &operands);
+        if matches!(opcode, 129 | 131 | 133 | 136 | 140..=148) {
+            // Guest floating operations expose each rounding boundary. Keep
+            // scalar and vector arithmetic from being fused or reassociated.
+            self.decorate(id, 42, &[]); // NoContraction
+        }
         id
     }
 

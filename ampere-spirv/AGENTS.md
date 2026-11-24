@@ -12,6 +12,11 @@
 - Read-only loads need current physical-bank ownership. Original stage may retain proof in `Specialization.readonly_constant_banks` before executable selection. Qualify both executable keys and complete request codec. Default and explicitly decoded legacy masks are zero. Literal bank → choose form at emission. Dynamic bank → original bank guard, then mask. Preserve reached bounds, alignment, faults, vector/scalar fallback and alias-visible loads.
 - Outlined constant helpers keep separate read-only/mutable identities. Pass descriptor/fault args, never entry-function SSA. No unused runtime bank flags or cached guest values. Earlier ordered private compute-argument copies do not invalidate the consuming module promise. Other graphics/mesh patch targets stay conservative.
 
+### Floating-point and position contracts
+
+- The SPIR-V arithmetic owner preserves explicit rounding boundaries with NoContraction for scalar/vector arithmetic and GLSL Fma. Keep guest FMUL/FADD separate and guest FFMA/HFMA fused. Register bitcasts are not a precision contract. Packed-half arithmetic uses the same owner; denorm, saturation and conversion qualification remain separate.
+- All native Position outputs, including mesh arrays and ordinary output blocks, are Invariant. Equal expression/input contracts may then agree across depth and colour passes. Decoration alone does not prove equal inputs, expressions, depth storage or visibility.
+
 ### Images and lanes
 
 - Share image eligibility via `ImageUse::accepts_binding`. Implicit TEX requires derivative-group control, immutable uniform handle and lookup, and unmodified hardware coordinates. Otherwise keep gradients outside descriptor selection. Runtime arrays need the header-directory route and live bounds.
