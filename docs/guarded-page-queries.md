@@ -64,5 +64,9 @@ partial-failure handling.
 
 The implementation retains no cache, new generation shortcut or negative
 admission result. It changes neither CPU source stamps nor publication receipts.
-Source review and Rust 1.100 formatting are complete. An isolated crate build and
-the integrator's shared original-game gate remain pending. No FPS gain is claimed.
+Root source review, Rust 1.100 formatting and the isolated `memory` check passed.
+The check compiled both `memory` and `range_watch` from this worktree into a new
+private target in 0.596 seconds, with unchanged source and both artifacts marked
+`fresh: false`. The owned resource slice was inactive and empty afterward.
+See the [bounded qualification](../build/diagnostics/20261124-guard-harvest/qualification.json).
+The integrator's shared original-game gate remains pending. No FPS gain is claimed.
