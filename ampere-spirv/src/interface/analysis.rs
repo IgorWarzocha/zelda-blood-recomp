@@ -11,6 +11,7 @@ pub struct Analysis {
     pub qualified_constant_bytes: Option<u32>,
     pub first_instance_constant: bool,
     pub compute_group_reads: u8, // May-read mask for compute C0 words at bytes 4, 8, 12.
+    pub mesh_group_reads: u8, // May-read mask for graphics C0 words at 0x8e0, 0x8e4, 0x8e8, 0x8f0.
     /// Source-owned union of all fixed logical reads. None means unknown/indexed.
     pub constant_read_ranges: [Option<Vec<std::ops::Range<u32>>>; CBUF_COUNT],
     pub images: Vec<ImageUse>,

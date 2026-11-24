@@ -77,7 +77,7 @@ impl Dispatch {
                     Self::Indirect(_) => {
                         let arguments = indirect.as_ref().expect("qualified indirect buffer");
                         if let Some(driver) = &prepared.indirect_driver {
-                            let words = prepared.compute_driver_words;
+                            let words = prepared.driver_copy_words;
                             // One contiguous transfer for the needed words;
                             // keep X..Z together rather than add a second copy
                             // command for the uncommon disjoint X/Z mask.

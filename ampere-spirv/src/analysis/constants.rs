@@ -14,6 +14,7 @@ pub(super) struct Banks {
     native: BTreeMap<u8, ConstantUse>,
     first_instance_constant: bool,
     compute_group_reads: u8,
+    mesh_group_reads: u8,
     ranges: [Option<Vec<Range<u32>>>; CBUF_COUNT],
 }
 
@@ -25,6 +26,7 @@ impl Banks {
             native: BTreeMap::new(),
             first_instance_constant: false,
             compute_group_reads: 0,
+            mesh_group_reads: 0,
             ranges: std::array::from_fn(|_| Some(Vec::new())),
         }
     }
@@ -42,18 +44,13 @@ impl Banks {
         }
         record(&mut self.logical, bank as u8, byte, bytes, indexed);
         add_range(&mut self.ranges[bank as usize], byte, bytes, indexed);
-        // C0[4..16] mirrors the original dispatch dimensions. Indexed and
-        // unbounded accesses cannot exclude any of these three words.
-        if self.stage == Stage::Compute && bank == 0 {
-            if indexed || bytes == 0 {
-                self.compute_group_reads = 0b111;
+        // GPU-produced driver words in the original constant-bank layout.
+        // Unknown/indexed reads cannot exclude any of these words.
+        if bank == 0 {
+            if self.stage == Stage::Compute {
+                self.compute_group_reads |= word_mask(&[4, 8, 12], byte, bytes, indexed);
             } else {
-                for axis in 0..3 {
-                    let start = 4 + axis * 4;
-                    if byte < start + 4 && byte.saturating_add(bytes) > start {
-                        self.compute_group_reads |= 1 << axis;
-                    }
-                }
+                self.mesh_group_reads |= word_mask(&[0x8e0, 0x8e4, 0x8e8, 0x8f0], byte, bytes, indexed);
             }
         }
         // Only exact scalar vertex loads are supplied by Vulkan BaseInstance.
@@ -80,6 +77,7 @@ impl Banks {
         Vec<ConstantUse>,
         bool,
         u8,
+        u8,
         [Option<Vec<Range<u32>>>; CBUF_COUNT],
     ) {
         (
@@ -87,9 +85,19 @@ impl Banks {
             self.native.into_values().collect(),
             self.first_instance_constant,
             self.compute_group_reads,
+            self.mesh_group_reads,
             self.ranges,
         )
     }
+}
+
+fn word_mask(words: &[u32], byte: u32, bytes: u32, indexed: bool) -> u8 {
+    if indexed || bytes == 0 {
+        return (1 << words.len()) - 1;
+    }
+    words.iter().enumerate().fold(0, |mask, (i, &start)| {
+        mask | (u8::from(byte < start + 4 && byte.saturating_add(bytes) > start) << i)
+    })
 }
 
 fn record(banks: &mut BTreeMap<u8, ConstantUse>, bank: u8, byte: u32, bytes: u32, indexed: bool) {
