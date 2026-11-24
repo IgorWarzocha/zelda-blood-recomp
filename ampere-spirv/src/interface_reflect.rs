@@ -3,8 +3,20 @@ use std::collections::BTreeMap;
 
 use crate::{
     Error,
-    interface::{Io, Scalar},
+    interface::{FmaFeatures, FmaTypes, Io, MeshOutput, Scalar},
 };
+
+pub(crate) struct Reflected {
+    pub inputs: Vec<Io>,
+    pub outputs: Vec<Io>,
+    pub writes_shading_rate: bool,
+    pub cooperative_matrix: bool,
+    pub vulkan_memory_model: bool,
+    pub preserved_float16: bool,
+    pub denorm_flush_32: bool,
+    pub shader_fma: FmaFeatures,
+    pub mesh_output: Option<MeshOutput>,
+}
 
 #[derive(Clone, Copy)]
 enum Type {
@@ -22,13 +34,20 @@ struct Decorations {
     per_primitive: bool,
 }
 
-pub(crate) fn reflect(words: &[u32]) -> Result<(Vec<Io>, Vec<Io>, bool), Error> {
+pub(crate) fn reflect(words: &[u32]) -> Result<Reflected, Error> {
     if words.len() < 5 {
         return Err(Error::Code);
     }
     let mut types = BTreeMap::new();
     let mut variables = Vec::new();
     let mut decorations: BTreeMap<u32, Decorations> = BTreeMap::new();
+    let mut fma_types = FmaTypes::default();
+    let mut shader_fma = FmaFeatures::default();
+    let mut cooperative_matrix = false;
+    let mut vulkan_memory_model = false;
+    let mut preserved_float16 = false;
+    let mut denorm_flush_32 = false;
+    let mut mesh_output = None;
     let mut at = 5;
     while at < words.len() {
         let count = (words[at] >> 16) as usize;
@@ -36,7 +55,8 @@ pub(crate) fn reflect(words: &[u32]) -> Result<(Vec<Io>, Vec<Io>, bool), Error> 
             return Err(Error::Code);
         }
         let args = &words[at + 1..at + count];
-        match words[at] & 0xffff {
+        let opcode = words[at] & 0xffff;
+        match opcode {
             21 if args.len() >= 3 => {
                 types.insert(
                     args[0],
@@ -74,6 +94,29 @@ pub(crate) fn reflect(words: &[u32]) -> Result<(Vec<Io>, Vec<Io>, bool), Error> 
                 }
             }
             _ => {}
+        }
+        shader_fma = shader_fma.union(
+            fma_types
+                .instruction(&words[at..at + count])
+                .map_err(|_| Error::Code)?,
+        );
+        if opcode == 17 {
+            match args.first().copied() {
+                Some(6022) => cooperative_matrix = true,
+                Some(5345) => vulkan_memory_model = true,
+                Some(4464) => preserved_float16 = true,
+                Some(4465) => denorm_flush_32 = true,
+                _ => {}
+            }
+        }
+        // OpExecutionMode. The same three modes the mesh emitter writes.
+        if mesh_output.is_none() && opcode == 16 {
+            mesh_output = match args.get(1) {
+                Some(27) => Some(MeshOutput::Points),
+                Some(5269) => Some(MeshOutput::Lines),
+                Some(5298) => Some(MeshOutput::Triangles),
+                _ => None,
+            };
         }
         at += count;
     }
@@ -116,5 +159,15 @@ pub(crate) fn reflect(words: &[u32]) -> Result<(Vec<Io>, Vec<Io>, bool), Error> 
     }
     inputs.sort_unstable_by_key(|io| (io.location, io.component));
     outputs.sort_unstable_by_key(|io| (io.location, io.component));
-    Ok((inputs, outputs, shading_rate))
+    Ok(Reflected {
+        inputs,
+        outputs,
+        writes_shading_rate: shading_rate,
+        cooperative_matrix,
+        vulkan_memory_model,
+        preserved_float16,
+        denorm_flush_32,
+        shader_fma,
+        mesh_output,
+    })
 }

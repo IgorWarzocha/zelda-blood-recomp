@@ -91,46 +91,8 @@ fn compile_using(
         .chunks_exact(4)
         .map(|word| u32::from_le_bytes(word.try_into().unwrap()))
         .collect();
-    let (inputs, outputs, writes_shading_rate) = interface_reflect::reflect(&spirv)?;
-    let mut cooperative_matrix = false;
-    let mut vulkan_memory_model = false;
-    let mut preserved_float16 = false;
-    let mut denorm_flush_32 = false;
-    let mut fma_types = FmaTypes::default();
-    let mut shader_fma = FmaFeatures::default();
-    let mut mesh_output = None;
-    let mut at = 5;
-    while at < spirv.len() {
-        let count = (spirv[at] >> 16) as usize;
-        if count == 0 || at + count > spirv.len() {
-            return Err(Error::Code);
-        }
-        shader_fma = shader_fma.union(
-            fma_types
-                .instruction(&spirv[at..at + count])
-                .map_err(|_| Error::Code)?,
-        );
-        cooperative_matrix |= spirv[at] & 0xffff == 17 && spirv.get(at + 1) == Some(&6022);
-        vulkan_memory_model |= spirv[at] & 0xffff == 17 && spirv.get(at + 1) == Some(&5345);
-        preserved_float16 |= spirv[at] & 0xffff == 17 && spirv.get(at + 1) == Some(&4464);
-        denorm_flush_32 |= spirv[at] & 0xffff == 17 && spirv.get(at + 1) == Some(&4465);
-        // OpExecutionMode. The same three modes the mesh emitter writes.
-        if mesh_output.is_none() && spirv[at] & 0xffff == 16 && count >= 3 {
-            mesh_output = match spirv[at + 2] {
-                27 => Some(interface::MeshOutput::Points),
-                5269 => Some(interface::MeshOutput::Lines),
-                5298 => Some(interface::MeshOutput::Triangles),
-                _ => None,
-            };
-        }
-        at += count;
-    }
-    let warps = guest.words.iter().any(|word| {
-        matches!(
-            word.opcode(),
-            0x23c | 0x83b | 0x23a | 0x806 | 0x886 | 0x589 | 0x989 | 0xf89 | 0x3a1 | 0x3c4 | 0x3c2
-        ) || (matches!(word.opcode(), 0x919 | 0x9c3) && matches!(word.bits(72, 8), 0 | 56..=60))
-    });
+    let reflected = interface_reflect::reflect(&spirv)?;
+    let (warps, buffer_int64_atomics) = guest_requirements(&guest.words);
     Ok(Artifact {
         fingerprint,
         abi_version: ABI_VERSION,
@@ -145,26 +107,23 @@ fn compile_using(
             images: specialization.images.clone(),
             samplers: specialization.samplers.clone(),
             image_uses: analysis.images.clone(),
-            inputs,
-            outputs,
+            inputs: reflected.inputs,
+            outputs: reflected.outputs,
             global_access: analysis.global_access,
             local_bytes: guest.info.local_bytes,
             shared_bytes: guest.info.shared_bytes,
             required_subgroup: warps.then_some(32),
-            writes_shading_rate,
+            writes_shading_rate: reflected.writes_shading_rate,
             required_features: RequiredFeatures {
-                cooperative_matrix,
-                vulkan_memory_model,
-                preserved_float16,
-                shader_fma,
-                denorm_flush_32,
+                cooperative_matrix: reflected.cooperative_matrix,
+                vulkan_memory_model: reflected.vulkan_memory_model,
+                preserved_float16: reflected.preserved_float16,
+                shader_fma: reflected.shader_fma,
+                denorm_flush_32: reflected.denorm_flush_32,
                 runtime_descriptor_array: specialization.runtime_image_directory(),
                 storage8: true,
                 storage16: true,
-                buffer_int64_atomics: guest.words.iter().any(|word| {
-                    matches!(word.opcode(), 0x98e | 0x9a8 | 0x3a8 | 0x3a9)
-                        && matches!(word.bits(73, 3), 2 | 5)
-                }),
+                buffer_int64_atomics,
                 storage_image_read_without_format: specialization
                     .images
                     .iter()
@@ -176,8 +135,44 @@ fn compile_using(
                 ..Default::default()
             },
         },
-        mesh_output,
+        mesh_output: reflected.mesh_output,
     })
+}
+
+fn guest_requirements(words: &[crate::instruction::Word]) -> (bool, bool) {
+    let mut warps = false;
+    let mut buffer_int64_atomics = false;
+    for word in words {
+        let opcode = word.opcode();
+        if !warps
+            && (matches!(
+                opcode,
+                0x23c
+                    | 0x83b
+                    | 0x23a
+                    | 0x806
+                    | 0x886
+                    | 0x589
+                    | 0x989
+                    | 0xf89
+                    | 0x3a1
+                    | 0x3c4
+                    | 0x3c2
+            ) || (matches!(opcode, 0x919 | 0x9c3) && matches!(word.bits(72, 8), 0 | 56..=60)))
+        {
+            warps = true;
+        }
+        if !buffer_int64_atomics
+            && matches!(opcode, 0x98e | 0x9a8 | 0x3a8 | 0x3a9)
+            && matches!(word.bits(73, 3), 2 | 5)
+        {
+            buffer_int64_atomics = true;
+        }
+        if warps && buffer_int64_atomics {
+            break;
+        }
+    }
+    (warps, buffer_int64_atomics)
 }
 
 /// Native ABI SPIR-V without resource or stage specialization. Useful for
