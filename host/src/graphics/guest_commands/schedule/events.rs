@@ -17,9 +17,12 @@ pub(super) struct Edge {
     origin: Origin,
     word: u64,
     backing: u64,
+    physical: u64,
     value: u32,
     operation: &'static str,
     producer: Option<u64>,
+    observed: Option<u32>,
+    wrap: Option<bool>,
 }
 
 impl Edge {
@@ -30,8 +33,9 @@ impl Edge {
             point,
         } = self.origin;
         prefix_trace::event(format_args!(
-            "edge={edge} queue_identity={queue} reservation={reservation} fragment={fragment} point={point} operation={} word={} backing={} value={} producer={:?} batch={batch:?} status={status}",
+            "edge={edge} queue_identity={queue} reservation={reservation} fragment={fragment} point={point} operation={} word={} backing={} value={} producer={:?} batch={batch:?} status={status} physical={} observed={:?} wrap={:?}",
             self.operation, self.word, self.backing, self.value, self.producer,
+            self.physical, self.observed, self.wrap,
         ));
     }
 }
@@ -43,14 +47,19 @@ impl Origin {
         value: u32,
         operation: &'static str,
         producer: Option<u64>,
+        observed: Option<u32>,
+        wrap: Option<bool>,
     ) -> Edge {
         Edge {
             origin: self,
             word: word.address(),
             backing: word.backing_serial(),
+            physical: word.physical_address(),
             value,
             operation,
             producer,
+            observed,
+            wrap,
         }
     }
 }
@@ -146,17 +155,34 @@ pub(super) fn advance(
                 }
             };
             native.push(program);
+            // Only prepare an ADD early if another queue actually needs this
+            // word. Borrow the result of the original ordered atomic from the
+            // pending alias overlay; never read or apply ADD on the CPU here.
+            let nominated = gpu.event_demands.needs_signal(
+                queue.identity,
+                word,
+                if *add { None } else { Some(*value) },
+            );
+            let result = if !*add {
+                Some(*value)
+            } else if nominated && native.prepare(gpu)? {
+                native.preparation.pending_event_value(word.physical_address())
+            } else {
+                None
+            };
             if prefix_trace::issue(queue.identity) {
                 native.event_edges.push(origin.edge(
                     word,
                     *value,
                     if *add { "add" } else { "set" },
                     None,
+                    result,
+                    None,
                 ));
             }
-            if !*add && gpu.event_demands.needs_set(queue.identity, word, *value) {
-                // The signal already follows every earlier guest operation.
-                // Submit that exact prefix before linking its unrelated suffix.
+            if nominated && (!*add || gpu.event_demands.needs_signal(queue.identity, word, result)) {
+                // Unknown ADD is a potential release, not a decision. Submit
+                // through the actual atomic and let the blocked queue recheck.
                 flush(queue, gpu, native, "event-consumer-demand")?;
             } else if native.full() {
                 flush(queue, gpu, native, "ready-limit")?;
@@ -172,6 +198,22 @@ pub(super) fn advance(
             Ok(None)
         }
         Action::Wait { word, wrap, value } => {
+            if native.wait_only()
+                && let Ok(EventValue::Device(current, producer)) =
+                    gpu.resources.observe_event(gpu.space, word, true)
+                && matches_wait(current, *value, *wrap)
+                && native.join_wait(&producer)
+            {
+                // Both original operands were qualified independently under
+                // the SDK owner. With no intervening native work, one leading
+                // dependency covers them without an empty physical submission.
+                device_wait(
+                    queue, native, origin, word, *value, *wrap, current, &producer, true, false,
+                    true,
+                );
+                queue.event_wait.clear();
+                return Ok(None);
+            }
             if !native.programs.is_empty()
                 && gpu
                     .resources
@@ -187,6 +229,7 @@ pub(super) fn advance(
                 // commands after this original position acquire the receipt.
                 device_wait(
                     queue, native, origin, word, *value, *wrap, current, &producer, true, true,
+                    false,
                 );
                 queue.event_wait.clear();
                 native.preparation.wait_before_suffix(producer);
@@ -201,7 +244,7 @@ pub(super) fn advance(
                     let ready = matches_wait(current, *value, *wrap);
                     device_wait(
                         queue, native, origin, word, *value, *wrap, current, &producer, ready,
-                        false,
+                        false, false,
                     );
                     if ready {
                         queue.event_wait.clear();
@@ -248,12 +291,9 @@ pub(super) fn advance(
                     Some((_, false)) => "canonical-blocked",
                     None => "canonical-publication",
                 };
-                origin.edge(word, *value, "wait", None).report(
-                    "event-check",
-                    queue.identity,
-                    None,
-                    status,
-                );
+                origin
+                    .edge(word, *value, "wait", None, observed.map(|(v, _)| v), Some(*wrap))
+                    .report("event-check", queue.identity, None, status);
             }
             match observed {
                 Some((_, true)) => {
@@ -295,18 +335,26 @@ fn device_wait(
     producer: &nvn::Submission,
     ready: bool,
     interior: bool,
+    joined: bool,
 ) {
     platform::frame_trace::event(
         "nvn_event_device_wait",
         format_args!(
-            "word={} queue_identity={} producer={} current={current} value={value} wrap={wrap} ready={ready} interior={interior}",
+            "word={} queue_identity={} producer={} current={current} value={value} wrap={wrap} ready={ready} interior={interior} joined={joined}",
             word.address(),
             queue.identity,
             producer.value(),
         ),
     );
     if prefix_trace::issue(queue.identity) {
-        let edge = origin.edge(word, value, "wait", Some(producer.value()));
+        let edge = origin.edge(
+            word,
+            value,
+            "wait",
+            Some(producer.value()),
+            Some(current),
+            Some(wrap),
+        );
         edge.report(
             "event-check",
             queue.identity,

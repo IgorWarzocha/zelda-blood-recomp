@@ -42,15 +42,25 @@ impl Words {
             Some(*value)
         }
     }
-    pub fn event_producer(&self, address: u64) -> Option<(u32, nvn::Submission)> {
+    fn event_at(&self, address: u64) -> Option<&EventProof> {
         let end = address.checked_add(4)?;
         let (range, view) = self.0.overlaps(address..end).next()?;
         if range != (address..end) {
             return None;
         }
-        let event = view.as_ref()?.event.as_ref()?;
-        (event.address == address)
-            .then(|| (event.value, event.receipt.get().cloned()))
-            .and_then(|(value, receipt)| receipt.map(|receipt| (value, receipt)))
+        let event = view.as_ref()?.event.as_deref()?;
+        (event.address == address).then_some(event)
+    }
+
+    /// Nomination from the unsubmitted overlay only. A pending value is not
+    /// a queue-wait receipt and grants neither visibility nor completion.
+    pub fn pending_event_value(&self, address: u64) -> Option<u32> {
+        let event = self.event_at(address)?;
+        event.receipt.get().is_none().then_some(event.value)
+    }
+
+    pub fn event_producer(&self, address: u64) -> Option<(u32, nvn::Submission)> {
+        let event = self.event_at(address)?;
+        Some((event.value, event.receipt.get()?.clone()))
     }
 }

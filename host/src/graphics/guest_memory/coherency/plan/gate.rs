@@ -42,6 +42,10 @@ impl IssuePreparation {
             .is_some_and(|prefix| prefix.changes_event(address))
     }
 
+    pub(in crate::graphics) fn pending_event_value(&self, address: u64) -> Option<u32> {
+        self.aliases.as_ref()?.pending_event_value(address)
+    }
+
     pub(in crate::graphics) fn wait_before_suffix(&mut self, producer: nvn::Submission) {
         debug_assert!(!self.is_empty());
         self.aliases.as_mut().unwrap().wait_before_suffix(producer);

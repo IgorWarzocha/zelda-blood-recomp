@@ -46,6 +46,26 @@ impl Ready {
         self.producer = Some(receipt);
     }
 
+    pub fn wait_only(&self) -> bool {
+        self.producer.is_some() && self.programs.is_empty() && self.preparation.is_empty()
+    }
+
+    /// Two qualified waits with no intervening work share one memory edge.
+    /// Compare values only on the same original timeline.
+    pub fn join_wait(&mut self, producer: &nvn::Submission) -> bool {
+        if !self.wait_only() {
+            return false;
+        }
+        let prior = self.producer.as_mut().unwrap();
+        if !prior.same_timeline(producer) {
+            return false;
+        }
+        if producer.value() > prior.value() {
+            *prior = producer.clone();
+        }
+        true
+    }
+
     pub fn prepare(&mut self, gpu: &mut Gpu<'_>) -> Result<bool, BootFault> {
         gpu.resources.prepare_issue_prefix(
             gpu.device,
@@ -219,7 +239,10 @@ pub(super) fn idle(
         && batch.preparation.is_empty()
         && let Some(producer) = batch.producer.take()
     {
-        let receipt = gpu.device.defer_graphics_wait(&producer).map_err(fault)?;
+        let receipt = gpu
+            .device
+            .defer_graphics_wait(&producer, queue.tail.as_ref())
+            .map_err(fault)?;
         trace_event_receipts(queue, batch, receipt.value(), "deferred");
         platform::frame_trace::event(
             "nvn_issue_idle_wait",

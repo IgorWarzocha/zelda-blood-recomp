@@ -74,6 +74,10 @@ impl AliasPrefix {
         self.state.pending.words.changes_event(address)
     }
 
+    pub(in crate::graphics::guest_memory) fn pending_event_value(&self, address: u64) -> Option<u32> {
+        self.state.pending.words.pending_event_value(address)
+    }
+
     fn begin(&mut self, accepted: &mut Aliases) {
         if !self.initialized {
             self.state.pending.replicas = std::mem::take(&mut accepted.replicas);
