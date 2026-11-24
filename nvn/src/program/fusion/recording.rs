@@ -137,7 +137,7 @@ impl Ordered {
             group.owned_input_bytes()
                 + publication
                     .as_ref()
-                    .map_or(0, |(_, key)| key.capacity() * size_of::<usize>())
+                    .map_or(0, |(_, key)| key.owned_bytes())
         } else {
             0
         };
