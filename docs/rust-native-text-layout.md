@@ -230,6 +230,25 @@ qualifies and stages the prefix. The capture did not time its individual
 steps. Keep the verified backing route for eligible images. The paired
 result does not qualify physical scanout or whole-game acceptance.
 
+### Default selection and startup cost
+
+The normal linker reproduced the ordered ELF and companion byte for byte
+from the nominated capture. A nomination from a real run without a bounded
+profile produced the byte-identical ordinary baseline and a named fallback
+in the execution receipt. The verified candidate was selected through the
+worktree's default guest symlink without replacing the installed baseline.
+
+The default-route launches `20261124T104933.730353Z-performance` and
+`20261124T105230.606202Z-performance` both reached the same Forest trail
+and ended cleanly with 24 MiB of huge RX at both PMU endpoints. The loader
+timed the uncached 690,296,072-byte ELF verification at 3.969 seconds.
+Staging and moving the backed prefix took 9.3 ms. With the same host,
+ELF and profile on the next launch, the retained inode proof avoided
+hashing those bytes. Verification took 44 µs and staging 8.8 ms. First
+guest present from launch was 24.1 seconds cold and 19.3 seconds with
+the retained proof. These startup observations do not isolate
+run-to-run differences outside the measured loader stages.
+
 The earlier ordered-ELF pair
 `20261123T151256.519349Z-performance` and
 `20261123T151621.037874Z-performance` found 45.6% fewer L2 instruction-TLB
