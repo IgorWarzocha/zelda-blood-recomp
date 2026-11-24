@@ -11,8 +11,11 @@ qualify this game's current native image.
 
 ## Admission and ownership
 
-Use `compiled-guest/tools/link_guest.py` with both `--layout-profile RUN`
-and `--layout-profile-dso EXACT_SO`. The run must retain its original
+The normal strict link uses the run nominated by
+`build/compiled-guest/layout-profile`. It derives the exact sampled ELF
+path from that run. Without an eligible nomination it links ordinary RX
+and records why. Explicit `--layout-profile RUN --layout-profile-dso EXACT_SO`
+requires paired qualification and stops on admission failure. The run must retain its original
 `cpu-profile-private/perf.data`, synchronization receipt, exact executable
 maps, run manifest and native execution product. Keep the unstripped original
 ELF and its complete emitted object directory.
@@ -82,16 +85,22 @@ ordered ELF hash, build ID and segment geometry.
 The earlier eight-page limit bounded optional startup work and anonymous
 retention. It was not a kernel limit. The current cap retains at most
 32 MiB of private RX per image. Before staging, the loader checks fresh
-host and cgroup headroom for twice the prefix size. It checks again before
-collapse for the replacement pages. These are conservative admission checks,
-not reservations. The original file cache need not be released for either
-check to pass.
+host and cgroup headroom for the possibly cold file prefix, populated base
+pages and their replacement. It checks again before collapse for the
+replacement pages. These are conservative admission checks, not
+reservations. Neither check counts on reclaiming the file cache.
 
 The loader checks the retained file and live mapping before requesting
 huge-page backing. It preserves the installed bytes and entry addresses.
 Insufficient headroom, unsupported mapping conditions or unsuccessful
 collapse leave ordinary RX. The run must report actual backing before a
 huge-page claim is valid.
+
+The host hashes a new pinned ELF before remapping it. An owner-only
+profile can retain that successful verification by kernel boot ID,
+device, inode, extent and nanosecond change times. A matching immutable
+incarnation can skip the repeated full-file hash. The live mapping and
+prefix-byte checks still run on every installation.
 
 Keep order and backing comparisons separate:
 

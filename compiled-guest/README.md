@@ -70,6 +70,7 @@ When a completed original profile is available, nominate its run directory
 once per checkout:
 
 ```sh
+mkdir -p build/compiled-guest
 ln -s /absolute/path/to/completed-run build/compiled-guest/layout-profile
 ```
 
