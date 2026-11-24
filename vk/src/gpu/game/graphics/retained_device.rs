@@ -39,6 +39,7 @@ pub struct GpuCaps {
     pub preserved_float16: bool,
     pub denorm_flush_32: bool,
     pub mirror_clamp: bool,
+    pub samplers: super::SamplerCapabilities,
     pub dynamic_texture_offsets: bool,
     pub pipeline_cache_control: bool,
     /// The retained graphics ABI can use descriptor heaps instead of sets.
@@ -112,6 +113,7 @@ impl GameRenderer {
                 preserved_float16: l.preserved_float16,
                 denorm_flush_32: l.denorm_flush_32,
                 mirror_clamp: l.sampler_mirror_clamp_to_edge,
+                samplers: l.samplers.caps,
                 dynamic_texture_offsets: l.dynamic_texture_offsets,
                 pipeline_cache_control: l.pipeline_cache_control,
                 graphics_descriptor_heap: graphics_heap(l).is_some(),
