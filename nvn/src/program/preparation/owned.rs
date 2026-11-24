@@ -1,6 +1,6 @@
 //! Execute already captured independent metadata on the existing native workers.
 //! Results retain input order; this boundary grants no guest-memory authority.
-use super::{Error, MAX_WORK_JOBS, RecordingPool, Work};
+use super::{Error, RecordingPool, Work};
 use std::{
     cell::Cell,
     sync::{
@@ -37,14 +37,6 @@ impl Drop for MetadataScope {
 struct Active<'a>(&'a AtomicUsize);
 
 impl Drop for Active<'_> {
-    fn drop(&mut self) {
-        self.0.fetch_sub(1, Ordering::Release);
-    }
-}
-
-struct Credit(Arc<AtomicUsize>);
-
-impl Drop for Credit {
     fn drop(&mut self) {
         self.0.fetch_sub(1, Ordering::Release);
     }
@@ -105,14 +97,7 @@ impl RecordingPool {
                 break;
             }
             let credit = (lane + 1 < lanes)
-                .then(|| {
-                    self.credits
-                        .try_update(Ordering::AcqRel, Ordering::Acquire, |count| {
-                            (count < MAX_WORK_JOBS).then_some(count + 1)
-                        })
-                        .ok()
-                        .map(|_| Credit(self.credits.clone()))
-                })
+                .then(|| self.budget.acquire(0))
                 .flatten();
             let asynchronous = credit.is_some();
             let prepare = prepare.clone();
@@ -143,7 +128,7 @@ impl RecordingPool {
                     .send
                     .as_ref()
                     .expect("live retained recording pool")
-                    .send(Work::Metadata(job))
+                    .send_required(Work::Metadata(job))
                 {
                     Ok(()) => queued += 1,
                     Err(mpsc::SendError(Work::Metadata(job))) => {

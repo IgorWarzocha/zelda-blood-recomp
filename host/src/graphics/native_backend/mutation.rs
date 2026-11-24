@@ -2,13 +2,13 @@
 use super::*;
 
 pub(super) fn required(owner: Owner, name: &str) -> bool {
-    // Pool mappings and retirement, device identity/modes and sync/event objects must
-    // also survive the detached preparation cut. Queue accounting is committed
-    // at that cut, so a reset cannot race it. Queue admission already publishes
-    // each embedded fence's exact pending Issue. Sync observations retain that
-    // Issue without waiting for unrelated preparation; physical receipt binding
+    // Pool mapping/retirement and device identity/modes still need the
+    // detached preparation cut. Queue accounting is committed under GuestDevice
+    // at admission. Each accepted sync action owns its original Issue, and
+    // recorded events own their original backing word. Public sync/event
+    // finalization and queue-counter reset therefore need only the original
+    // SDK owner, not a device-wide preparation drain. Physical receipt binding
     // and deferred completion waits remain at their original queue points.
-    // Queue fence/finish and queue, event and coherency progress stay free.
     // Mapped visibility operates under GuestDevice and its exact CPU/GPU
     // ownership ledger. It changes no mapping or registered descriptor. A
     // preparation lease must not delay the producer of a queued guest event.
@@ -41,6 +41,19 @@ pub(super) fn required(owner: Owner, name: &str) -> bool {
     // incarnation. Removing its SDK lookup changes neither those bindings nor
     // physical pool lifetime. Initialization separately qualifies its package.
     let texture_wrapper = name == "nvnTextureFinalize";
+    // Descriptor-pool wrappers are directory entries over an existing pool.
+    // Accepted bindings retain the original Arc<Directory>; wrapper removal
+    // does not alter its backing, book or any registered physical slot.
+    let descriptor_wrapper = matches!(
+        name,
+        "nvnTexturePoolInitialize"
+            | "nvnTexturePoolFinalize"
+            | "nvnSamplerPoolInitialize"
+            | "nvnSamplerPoolFinalize"
+    );
+    // New device identity and callback metadata cannot mutate an admitted
+    // device's captured modes. Finalize and mode mutation remain guarded.
+    let device_wrapper = matches!(name, "nvnDeviceInitialize" | "nvnDeviceInstallDebugCallback");
     // Each accepted submission owns its descriptor book. Registration revokes
     // the exact live slot before publishing a replacement; old admitted values
     // survive independently and cannot resurrect a revoked cache product.
@@ -60,18 +73,16 @@ pub(super) fn required(owner: Owner, name: &str) -> bool {
             | "nvnTexturePoolSetDebugLabel"
             | "nvnSamplerPoolSetDebugLabel"
     );
-    (matches!(owner, Owner::Resource | Owner::DeviceObject)
+    matches!(owner, Owner::Resource | Owner::DeviceObject)
         && !visibility
         && !observation
         && !buffer_wrapper
         && !new_pool
         && !texture_wrapper
+        && !descriptor_wrapper
+        && !device_wrapper
         && !descriptor_registration
-        && !label)
-        || matches!(
-            name,
-            "nvnSyncFinalize" | "nvnEventFinalize" | "nvnQueueResetMemoryUsageCounts"
-        )
+        && !label
 }
 
 pub(super) fn invoke(

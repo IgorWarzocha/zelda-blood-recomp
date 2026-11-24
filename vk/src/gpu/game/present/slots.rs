@@ -37,10 +37,17 @@ impl GameRenderer {
             );
             return Ok(index);
         }
-        // The bounded overlap budget is exhausted. Reuse only after actual
-        // physical completion; WSI queue acceptance does not release staging.
-        let index = present.next_slot;
-        let ticket = present.slots[index].submitted.ok_or(Error::Phase)?;
+        // Every slot is busy. Wait for the earliest actual ticket, not the
+        // cyclic cursor (reuse can change that order). All tickets belong to
+        // this presentation timeline; no unrelated later frontier is needed.
+        let (index, ticket) = present.slots.iter().enumerate()
+            .filter_map(|(index, slot)| slot.submitted.map(|ticket| (index, ticket)))
+            .min_by_key(|(_, ticket)| ticket.value())
+            .ok_or(Error::Phase)?;
+        let _wait = platform::frame_trace::Span::begin(
+            "present_slot_wait",
+            format_args!("slots={} slot={index} ticket={ticket:?}", present.slots.len()),
+        );
         self.wait_submitted(ticket)?;
         self.graphics.present.as_mut().ok_or(Error::Surface)?.slots[index].submitted = None;
         Ok(index)

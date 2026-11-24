@@ -28,6 +28,9 @@ pub(crate) struct Storage([Mutex<Lane>; LANES]);
 struct Lane {
     ready: BTreeMap<u64, Ready>,
     serial: u64,
+    created_pages: u64,
+    borrowed_pages: u64,
+    lent_pages: u64,
     idle_pages: usize,
     requests: u64,
     reset_buffers: u64,
@@ -77,9 +80,41 @@ impl Slot {
     }
 }
 
+impl Storage {
+    /// Move a wholly idle pool, not individual pending command buffers.
+    /// The old lane's free list and sole ownership certify that no recording
+    /// or submission can still reference this pool.
+    fn borrow_idle(&self, index: usize, serial: u64) -> Option<Ready> {
+        for offset in 1..LANES {
+            let lane_index = (index + offset) % LANES;
+            let Ok(mut lane) = self.0[lane_index].try_lock() else {
+                continue;
+            };
+            if lane.idle_pages == 0 {
+                continue;
+            }
+            let candidate = lane.ready.iter().find_map(|(&id, entry)| {
+                (entry.free.len() == entry.page.capacity.load(Ordering::Relaxed)
+                    && Arc::strong_count(&entry.page) == 1
+                    && Arc::weak_count(&entry.page) == 0)
+                    .then_some(id)
+            });
+            if let Some(id) = candidate {
+                let mut entry = lane.ready.remove(&id).unwrap();
+                let page = Arc::get_mut(&mut entry.page).expect("exclusive idle command pool");
+                page.lane = index;
+                page.serial = serial;
+                lane.idle_pages -= 1;
+                lane.lent_pages += 1;
+                return Some(entry);
+            }
+        }
+        None
+    }
+}
+
 impl Context {
     pub(crate) fn program_storage(&self) -> Result<Slot, Error> {
-        self.preflight_memory(0)?;
         let index = LANE.with(|lane| *lane);
         let mut lane = self.programs.0[index].lock().unwrap();
         lane.requests += 1;
@@ -87,13 +122,15 @@ impl Context {
             platform::frame_trace::event(
                 "nvn_program_storage",
                 format_args!(
-                    "lane={index} previous_requests={} pages_allocated={} reset_buffers={} idle_pages={} pages_retired={} idle_page_limit={}",
+                    "lane={index} previous_requests={} pages_allocated={} reset_buffers={} idle_pages={} pages_retired={} idle_page_limit={} borrowed_pages={} lent_pages={}",
                     lane.requests - 1,
-                    lane.serial,
+                    lane.created_pages,
                     lane.reset_buffers,
                     lane.idle_pages,
                     lane.retired_pages,
                     IDLE_PAGES_PER_LANE,
+                    lane.borrowed_pages,
+                    lane.lent_pages,
                 ),
             );
         }
@@ -118,6 +155,19 @@ impl Context {
         let serial = lane.serial;
         drop(lane);
 
+        if let Some(mut ready) = self.programs.borrow_idle(index, serial) {
+            let buffer = ready.free.pop().expect("idle command pool");
+            let page = ready.page.clone();
+            let mut lane = self.programs.0[index].lock().unwrap();
+            lane.borrowed_pages += 1;
+            if !ready.free.is_empty() {
+                lane.ready.insert(serial, ready);
+            }
+            return Ok(Slot { page, buffer });
+        }
+        // A recycled command slot consumes no new pool capacity. Check the
+        // optional desktop guard only when allocating another driver pool.
+        self.preflight_memory(0)?;
         let pool = unsafe {
             self.vk.create_command_pool(
                 &vk::CommandPoolCreateInfo::default()
@@ -150,7 +200,9 @@ impl Context {
             format_args!("lane={index} page={serial} slots={PAGE_SLOTS}"),
         );
         let buffer = free.pop().expect("allocated command pool tranche");
-        self.programs.0[index].lock().unwrap().ready.insert(
+        let mut lane = self.programs.0[index].lock().unwrap();
+        lane.created_pages += 1;
+        lane.ready.insert(
             serial,
             Ready {
                 page: page.clone(),

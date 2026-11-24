@@ -5,13 +5,16 @@ use crate::{Device, Error, Preparation, Recording, footprint::Footprint, timesta
 use std::{
     sync::{
         Arc, Mutex, Weak,
-        atomic::{AtomicBool, Ordering},
-        mpsc,
+        atomic::Ordering,
     },
     thread::{self, JoinHandle},
 };
 
+pub(super) mod budget;
 mod owned;
+pub(super) mod work_queue;
+use budget::{Budget, Credit};
+use work_queue::WorkQueue;
 
 // Shared admission for independent metadata and immutable upload jobs.
 // Exhaustion retains the original deferred-inline path, never a false receipt.
@@ -28,6 +31,7 @@ struct Progress {
     ready: Option<Result<Program, Error>>,
     waiting: bool,
     first_wait_ns: Option<u64>,
+    pending: Option<PendingJob>,
 }
 
 impl Completion {
@@ -45,6 +49,7 @@ impl Completion {
                 ),
             );
         }
+        progress.pending = None;
         progress.ready = Some(result);
         progress.waiting
     }
@@ -55,9 +60,44 @@ struct Job {
     footprint: Footprint,
     clock: Option<Arc<Engine>>,
     revision: u64,
+    _credit: Option<Credit>,
+}
+
+enum PendingJob {
+    Queued(Weak<WorkQueue>, u64),
+    Deferred(Weak<WorkQueue>, Job),
+}
+
+impl PendingJob {
+    fn require(self) -> Result<(), Error> {
+        match self {
+            Self::Queued(queue, ticket) => {
+                queue.upgrade()
+                    .ok_or(Error::Invalid("retained recording pool has stopped"))?
+                    .promote(ticket);
+                Ok(())
+            }
+            Self::Deferred(queue, job) => queue
+                .upgrade()
+                .ok_or(Error::Invalid("retained recording pool has stopped"))?
+                .send_required(Work::Program(job))
+                .map_err(|_| Error::Invalid("retained recording pool has stopped")),
+        }
+    }
 }
 
 impl Job {
+    fn cancel(self) {
+        if let Some(retained) = self.retained.upgrade()
+            && let Product::Recording(result) = &retained.product
+        {
+            result.publish(
+                Arc::as_ptr(&retained) as usize,
+                Err(Error::Invalid("retained recording cancelled")),
+            );
+        }
+    }
+
     fn run(self) -> bool {
         let Some(retained) = self.retained.upgrade() else {
             return false;
@@ -86,10 +126,10 @@ impl Job {
 /// only sources requiring standalone encoding are recorded here. Every accepted
 /// list keeps its logical queue positions until ordered linking.
 pub struct RecordingPool {
-    send: Option<mpsc::Sender<Work>>,
+    send: Option<Arc<WorkQueue>>,
     workers: Vec<JoinHandle<()>>,
-    stop: Arc<AtomicBool>,
-    credits: Arc<std::sync::atomic::AtomicUsize>,
+    notify: Notify,
+    budget: Arc<Budget>,
 }
 
 enum Work {
@@ -99,33 +139,28 @@ enum Work {
 }
 
 impl RecordingPool {
-    pub fn start(notify: impl Fn() + Send + Sync + 'static) -> Result<Self, Error> {
+    pub fn start(
+        preparation: &Preparation,
+        notify: impl Fn() + Send + Sync + 'static,
+    ) -> Result<Self, Error> {
         let count = thread::available_parallelism().map_or(1, usize::from);
         eprintln!("nvn: retained recording workers={count}");
-        let (send, recv) = mpsc::channel::<Work>();
-        let recv = Arc::new(Mutex::new(recv));
-        let mut pool = Self {
-            send: Some(send),
-            workers: Vec::new(),
-            stop: Default::default(),
-            credits: Default::default(),
-        };
+        let queue = Arc::<WorkQueue>::default();
         let notify: Notify = Arc::new(notify);
+        let mut pool = Self {
+            send: Some(queue.clone()),
+            workers: Vec::new(),
+            notify: notify.clone(),
+            budget: Arc::new(Budget::new(preparation.context().renderer.clone(), count)),
+        };
         for lane in 0..count {
-            let recv = recv.clone();
-            let stop = pool.stop.clone();
+            let recv = queue.clone();
             let notify = notify.clone();
             pool.workers.push(
                 thread::Builder::new()
                     .name(format!("nvn-record-{lane}"))
                     .spawn(move || {
-                        loop {
-                            let Ok(job) = recv.lock().unwrap().recv() else {
-                                break;
-                            };
-                            if stop.load(Ordering::Acquire) {
-                                break;
-                            }
+                        while let Some(job) = recv.recv() {
                             let wake = match job {
                                 Work::Program(job) => job.run(),
                                 Work::Data(job) => job.run(),
@@ -150,29 +185,31 @@ impl RecordingPool {
         span: crate::allocation::Span,
         produce: impl FnOnce(u64, &mut [u8]) -> Result<(), Error> + Send + 'static,
     ) -> Result<Option<Arc<shader_data::Receipt>>, Error> {
-        let Ok(_) = self
-            .credits
-            .try_update(Ordering::AcqRel, Ordering::Acquire, |count| {
-                (count < MAX_WORK_JOBS).then_some(count + 1)
-            })
-        else {
+        let Some(credit) = self.budget.acquire(span.len) else {
             shader_data::initialize(&span, produce)?;
             return Ok(None);
         };
-        let (job, receipt) = shader_data::Job::new(span, produce, self.credits.clone());
-        self.send
-            .as_ref()
-            .expect("live retained recording pool")
-            .send(Work::Data(job))
+        let (job, receipt) = shader_data::Job::new(span, produce, credit);
+        let queue = self.send.as_ref().expect("live retained recording pool");
+        let ticket = queue
+            .enqueue(Work::Data(job), false)
             .map_err(|_| Error::Invalid("retained NVN stage worker has stopped"))?;
+        receipt.queued(queue, ticket);
         Ok(Some(receipt))
     }
 }
 
 impl Drop for RecordingPool {
     fn drop(&mut self) {
-        self.stop.store(true, Ordering::Release);
-        drop(self.send.take());
+        if let Some(queue) = self.send.take() {
+            for work in queue.close() {
+                if let Work::Program(job) = work {
+                    job.cancel();
+                }
+                // Other work drops its original producer/cancellation owner.
+            }
+            (self.notify)();
+        }
         for worker in self.workers.drain(..) {
             if worker.join().is_err() {
                 eprintln!("nvn: retained recording worker join failed");
@@ -211,16 +248,31 @@ impl Preparation {
             revision,
             Product::Recording(Completion::default()),
         );
-        pool.send
-            .as_ref()
-            .expect("live retained recording pool")
-            .send(Work::Program(Job {
-                retained: Arc::downgrade(&program.0),
-                footprint,
-                clock: self.0.clock.get().cloned(),
-                revision,
-            }))
-            .map_err(|_| Error::Invalid("retained recording pool has stopped"))?;
+        let queue = pool.send.as_ref().expect("live retained recording pool");
+        let credit = pool.budget.acquire(0);
+        let speculative = credit.is_some();
+        let job = Job {
+            retained: Arc::downgrade(&program.0),
+            footprint,
+            clock: self.0.clock.get().cloned(),
+            revision,
+            _credit: credit,
+        };
+        let Product::Recording(completion) = &program.0.product else {
+            unreachable!("original retained recording");
+        };
+        let mut progress = completion.0.lock().unwrap();
+        progress.pending = Some(if speculative {
+            let ticket = queue
+                .enqueue(Work::Program(job), false)
+                .map_err(|_| Error::Invalid("retained recording pool has stopped"))?;
+            PendingJob::Queued(Arc::downgrade(queue), ticket)
+        } else {
+            // Keep original inputs in their receipt. The ordered consumer
+            // can admit this job without competing with speculative backlog.
+            PendingJob::Deferred(Arc::downgrade(queue), job)
+        });
+        drop(progress);
         ctx.work.ops.fetch_add(ops, Ordering::Relaxed);
         Ok(program)
     }
@@ -244,6 +296,24 @@ impl Program {
                 Ok(_) => Ok(None),
                 Err(error) => Err(error.clone()),
             };
+        }
+        if let Some(job) = progress.pending.take() {
+            let ticket = match &job {
+                PendingJob::Queued(_, ticket) => Some(*ticket),
+                PendingJob::Deferred(..) => None,
+            };
+            platform::frame_trace::event(
+                "nvn_recording_required",
+                format_args!(
+                    "program={} ticket={ticket:?} deferred={}",
+                    Arc::as_ptr(&self.0) as usize,
+                    ticket.is_none()
+                ),
+            );
+            if let Err(error) = job.require() {
+                progress.ready = Some(Err(error.clone()));
+                return Err(error);
+            }
         }
         if !progress.waiting && platform::frame_trace::event_enabled("nvn_recording_ready") {
             progress.first_wait_ns = Some(platform::frame_trace::now_ns());

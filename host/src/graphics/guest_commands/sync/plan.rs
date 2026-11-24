@@ -19,7 +19,8 @@ struct Entry {
 }
 
 enum Action {
-    Fence(Reservation),
+    FenceReserved(Reservation),
+    Fence(Issue),
     Wait(Option<Issue>),
 }
 
@@ -28,7 +29,11 @@ impl Entry {
         if self.kind != kind || self.point.identity() != point.identity() {
             return Err(fault("NVN sync plan operation order mismatch"));
         }
-        self.action.as_ref().map_err(Clone::clone)
+        let action = self.action.as_ref().map_err(Clone::clone)?;
+        if matches!(action, Action::FenceReserved(_)) {
+            return Err(fault("NVN sync plan consumed before acceptance"));
+        }
+        Ok(action)
     }
 }
 
@@ -42,7 +47,7 @@ impl SyncPlan {
                 let action = match kind {
                     Kind::Fence => point.reserve().map(|reservation| {
                         latest.insert(point.identity(), reservation.issue());
-                        Action::Fence(reservation)
+                        Action::FenceReserved(reservation)
                     }),
                     Kind::Wait => {
                         let issue = match latest.get(&point.identity()) {
@@ -70,21 +75,24 @@ impl SyncPlan {
     /// exposes the exact pending Issue, never a physical completion receipt.
     pub fn accept(&mut self) {
         for entry in &mut self.pending {
-            let error = match &entry.action {
-                Ok(Action::Fence(reservation)) => reservation.publish().err(),
+            let accepted = match &entry.action {
+                Ok(Action::FenceReserved(reservation)) => {
+                    Some(reservation.publish().map(Action::Fence))
+                }
                 _ => None,
             };
-            // Keep a failed occurrence at its original point. Its accepted
-            // producer reports through the shared preparation failure owner.
-            if let Some(error) = error {
-                entry.action = Err(error);
+            // The accepted Issue is the sole authority from this cut on.
+            // Keep failure at its original occurrence; never revisit the
+            // public sync object after its logical action was accepted.
+            if let Some(accepted) = accepted {
+                entry.action = accepted;
             }
         }
     }
 
-    /// Qualify the entire native fragment before consuming sync occurrences.
-    /// The metadata lease keeps finalization out of this admitted producer;
-    /// pending logical Issues do not imply any physical work has completed.
+    /// Qualify the entire native fragment against its accepted occurrences.
+    /// Public sync retirement/replacement does not revoke an accepted Issue.
+    /// Pending logical Issues do not imply any physical work has completed.
     pub fn check<'a>(&self, points: impl Iterator<Item = &'a Point>) -> Result<(), BootFault> {
         let mut pending = self.pending.iter();
         for point in points {
@@ -96,21 +104,19 @@ impl SyncPlan {
             let entry = pending
                 .next()
                 .ok_or_else(|| fault("NVN sync plan has no remaining operation"))?;
-            match entry.action(point, kind)? {
-                Action::Fence(reservation) => reservation.check()?,
-                Action::Wait(_) => point.check_live()?,
-            }
+            entry.action(point, kind)?;
         }
         Ok(())
     }
 
-    /// Consume only after the owning native prefix passes admission. Its
-    /// idempotent publication cannot overwrite a later external fence order.
+    /// Consume only the admitted Issue after the native prefix qualifies.
+    /// Acceptance already published the logical fence. Do not write it again
+    /// or observe the current public sync at a later preparation boundary.
     pub fn fence(&mut self, point: &SyncPoint) -> Result<Issue, BootFault> {
-        let Action::Fence(reservation) = self.next(point, Kind::Fence)? else {
+        let Action::Fence(issue) = self.next(point, Kind::Fence)? else {
             unreachable!()
         };
-        let issue = reservation.publish()?;
+        let issue = issue.clone();
         self.pending.pop_front();
         Ok(issue)
     }
@@ -121,7 +127,6 @@ impl SyncPlan {
         let Action::Wait(issue) = self.next(point, Kind::Wait)? else {
             unreachable!()
         };
-        point.check_live()?;
         let issue = issue.clone();
         self.pending.pop_front();
         Ok(issue)

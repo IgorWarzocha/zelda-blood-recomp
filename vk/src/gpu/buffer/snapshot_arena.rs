@@ -211,6 +211,17 @@ impl Arena {
         Ok(lease)
     }
 
+    /// Drop only the allocator's wholly idle warm slab. Live lease pages
+    /// remain indexed, even under memory pressure.
+    pub(in crate::gpu) fn trim_idle(&mut self) -> bool {
+        let idle = self.warm.as_ref().is_some_and(|page| Arc::strong_count(page) == 1);
+        if idle {
+            self.warm = None;
+        }
+        self.pages.retain(|page| page.strong_count() != 0);
+        idle
+    }
+
     pub(in crate::gpu) fn clear(&mut self) {
         self.warm = None;
         self.pages.clear();
