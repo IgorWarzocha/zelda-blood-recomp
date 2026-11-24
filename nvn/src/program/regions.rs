@@ -26,6 +26,7 @@ pub(super) struct Entry<'a> {
     pub source: usize,
     pub op: &'a Op,
     pub gate: Option<&'a crate::predicate::Gate>,
+    pub report_cut: bool,
 }
 
 pub(super) struct Region<'a> {

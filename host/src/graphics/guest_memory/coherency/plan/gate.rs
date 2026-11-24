@@ -232,7 +232,7 @@ impl Resources {
             .get_or_insert_with(|| self.aliases.prefix(preparation.workers.clone()));
         let _trace =
             platform::frame_trace::Span::begin("nvn_issue_aliases", format_args!("programs=1"));
-        let (points, image_trace) = input.alias_input();
+        let (points, report_demands, image_trace) = input.alias_input();
         aliases.append(
             &mut self.aliases,
             device,
@@ -241,6 +241,7 @@ impl Resources {
             &mut LinkImages::new(&self.images, &self.pools),
             &mut loan,
             chosen,
+            report_demands,
             image_trace,
         )?;
         preparation

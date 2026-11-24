@@ -16,6 +16,7 @@ struct Step {
     bridges: Vec<Bridge>,
     launches: Vec<nvn::LaunchMaterials>,
     selection: Stats,
+    report_demands: Vec<nvn::PhysicalSlice>,
 }
 
 pub(in crate::graphics::guest_memory) struct Choices {
@@ -208,6 +209,7 @@ impl AliasPrefix {
         images: &mut LinkImages<'_>,
         loan: &mut WordLoan<'_>,
         chosen: Option<Choices>,
+        report_demands: Vec<nvn::PhysicalSlice>,
         mut image_trace: Option<&mut crate::graphics::guest_memory::lineage::MaterialImages>,
     ) -> Result<(), BootFault> {
         if chosen
@@ -363,6 +365,7 @@ impl AliasPrefix {
                 bridges,
                 launches,
                 selection,
+                report_demands,
             })
         })();
         self.state = cut.detach();

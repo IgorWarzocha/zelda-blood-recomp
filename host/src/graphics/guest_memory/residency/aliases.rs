@@ -11,7 +11,7 @@ use planes::Planes;
 mod observation;
 mod preflight;
 mod publication;
-use observation::HostVisible;
+pub(in crate::graphics::guest_memory) use observation::HostVisible;
 mod rows;
 pub(super) use material::MaterialPlans;
 mod prefix;
@@ -298,6 +298,7 @@ impl Aliases {
                 &mut images,
                 &mut loan,
                 None,
+                Vec::new(),
                 None,
             )?;
             loan.finish_operation();

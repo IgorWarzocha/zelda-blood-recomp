@@ -51,7 +51,7 @@ fn encode(
 }
 
 type Encoding = PreparedMetadata<(Result<Program, Error>, u64)>;
-type Publication = Option<(Program, Vec<usize>)>;
+type Publication = Option<(Program, super::super::ordered::Key)>;
 
 enum Output {
     Ready(Program),

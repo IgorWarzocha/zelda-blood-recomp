@@ -1,0 +1,141 @@
+//! Join original CPU demand with retained admitted physical effects once.
+//! Query reductions have already been placed in this exact physical sequence.
+use super::*;
+use crate::{PhysicalSlice, host_observation::Point};
+use std::collections::BTreeMap;
+
+impl Device {
+    /// Scheduling permission only. The accepted physical sequence and current
+    /// CPU publication still have to establish their own exact proofs.
+    pub fn can_nominate_report_points(&self) -> bool {
+        self.host_points.supported
+            && self.new_images.is_empty()
+            && self.probe.generation.is_none()
+            && !self.window_trace.active()
+            && self.world_trace.is_none()
+            && self.postprocess_lineage.is_none()
+            && !self.preparation.0.fault.tracing()
+            && !crate::argument_probe_enabled()
+    }
+
+    pub(super) fn prepare_host_points(
+        &self,
+        lists: &[Program],
+        raw: &[PhysicalSlice],
+        interior: &[(usize, Submission)],
+    ) -> Result<Vec<Arc<Point>>, Error> {
+        // Keep one original VkSubmitInfo2 and its original whole-tail owners.
+        // Unsupported companions never acquire an inferred observation position.
+        if !self.can_nominate_report_points()
+            || raw.is_empty()
+            || lists.is_empty()
+            || !interior.is_empty()
+        {
+            return Ok(Vec::new());
+        }
+        let mut ordinary = lists.len() >= 2;
+        let mut reports = true;
+        for program in lists {
+            let encoding = program.0.encoding()?;
+            let effect = program.observation_effects();
+            if encoding.has_scene()
+                || encoding.generated_use().is_some()
+                || !encoding.seed_images.is_empty()
+            {
+                return Ok(Vec::new());
+            }
+            ordinary &= !encoding.has_timestamps() && effect.supported;
+            reports &= effect.reports_supported;
+        }
+        if !ordinary && !reports {
+            return Ok(Vec::new());
+        }
+        let effects = lists
+            .iter()
+            .map(Program::observation_effects)
+            .collect::<Vec<_>>();
+        let mut written = crate::hazards::Ranges::default();
+        for effect in &effects {
+            for range in effect.writes.ranges() {
+                written.insert(range.start, range.end);
+            }
+        }
+        // Both ordinals refer to the retained actual physical sequence, after
+        // leading counter reductions and before the final host-release companion.
+        let mut groups = BTreeMap::<(usize, usize), (bool, Vec<PhysicalSlice>)>::new();
+        for slice in raw {
+            let (start, end) = (slice.address(), slice.address() + slice.size());
+            let mut gap = false;
+            written.gaps(start, end, |_, _| gap = true);
+            if gap {
+                continue;
+            }
+            let writer = effects
+                .iter()
+                .rposition(|effect| effect.writes.overlaps(start, end));
+            let touched = effects
+                .iter()
+                .rposition(|effect| effect.touches.overlaps(start, end));
+            let Some(writer) = writer.filter(|writer| Some(*writer) == touched) else {
+                continue;
+            };
+            let after = writer + 1;
+            let encoding = lists[writer].0.encoding()?;
+            let report = encoding
+                .report_cuts
+                .iter()
+                .find(|cut| reports && cut.covers(slice));
+            let (command, report) = if let Some(cut) = report {
+                // A report cut already proves all later operands within this
+                // encoding. It must still leave genuine original commands after it.
+                if cut.after_command >= encoding.command_count() {
+                    continue;
+                }
+                (cut.after_command, true)
+            } else if ordinary && after < lists.len() {
+                (encoding.command_count(), false)
+            } else {
+                continue;
+            };
+            groups
+                .entry((after, command))
+                .or_insert_with(|| (report, Vec::new()))
+                .1
+                .push(slice.clone());
+        }
+        let value = self
+            .submitted
+            .checked_add(1)
+            .ok_or(Error::Invalid("timeline exhausted"))?;
+        groups
+            .into_iter()
+            .map(|((after, command), (report, spans))| {
+                let suffix = lists[after - 1..]
+                    .iter()
+                    .map(|program| {
+                        program
+                            .0
+                            .encoding()
+                            .map(|encoding| encoding.command_count())
+                    })
+                    .try_fold(0usize, |sum, count| Ok::<_, Error>(sum + count?))?
+                    - command;
+                let report_bytes = if report {
+                    spans.iter().map(PhysicalSlice::size).sum()
+                } else {
+                    0
+                };
+                Point::prepare(
+                    &self.timeline,
+                    &self.preparation.0.fault,
+                    value,
+                    after,
+                    command,
+                    suffix,
+                    report_bytes,
+                    spans,
+                )
+            })
+            .collect()
+    }
+}
