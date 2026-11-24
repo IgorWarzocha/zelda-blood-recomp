@@ -110,8 +110,20 @@ with that owner, while in-flight material/native owners retain their lifetimes.
 ## Original-input qualification and counters
 
 The source review compares this change with accepted main `f23d8264`.
-Rust formatting and whitespace checks pass. Scoped host compilation and the
-assembled original Forest gate are pending. No displayed-rate or GPU
+Independent source review found no concrete regression in projection equivalence,
+exact pair admission, parameter faults or ownership charging. Rust formatting
+and whitespace checks pass. All touched handwritten Rust sources are below
+500 lines, with a maximum of 391.
+
+An isolated release host check passed with installed Rust/Cargo 1.100.0. Cargo
+reported fresh:false artifacts for this worktree's host, nvn and vk sources at
+functional commit 5bf80803. Removing the extraction's unused import was then
+qualified by a second scoped host check at
+9599c28c1340e4cf634baed35aac1173c6ac0cf7. Source hashes stayed unchanged through
+each check. Private receipts retain the exact toolchain paths, verbose versions,
+commands and artifact source paths. Both run-owned CPU slices are retired.
+
+The assembled original Forest gate remains pending. No displayed-rate or GPU
 throughput improvement is claimed.
 
 The existing `nvn_view_effects` trace record now includes these cumulative
