@@ -174,7 +174,16 @@ Use these findings to choose the next decisive check. Recheck the current source
 and latest accepted capture before implementing. Remove or rephrase an item
 when its mechanism is resolved. Keep run numbers and raw receipts with captures.
 
-- **Historical pipeline preparation.** Compare original recipe count with canonical stage requests and actual created PSOs before attributing startup growth. Follow only bounded identities referenced by the selected capture when the historical request directory is large. Core raster parameter words now belong to current Draw operands, while native keys retain enables and write roles. Check the actual created count and all command-state invalidation paths. The synchronous historical drain remains open until needed products become ready without holding first useful guest work behind unrelated history. A smaller grouping count alone does not establish startup time or displayed progress.
+- **First-needed pipeline ownership.** Keep historical compute/graphics inventory
+  under the explicit offline profile owner. Ordinary bootstrap binds current
+  targets and live owners without inventory discovery. Qualify the actual warm
+  demand and a cold required compute path in a separately owned cache namespace.
+  Join the original artifact flight, exact layout, cache-only miss, shared driver
+  admission, pending Pipeline and ordered consumer. Preserve the user's caches,
+  worker teardown and first faults. Count actual issued products and displayed
+  progress before claiming a startup gain. Follow only bounded original record
+  references when the historical request directory is large. Stage libraries and
+  later frame-path waits remain separate work.
 
 - **Work before packet jobs.** Count draw-site revisits across rebuilt command
   lists, not sealed-list address matches. Separate repeated executable shape

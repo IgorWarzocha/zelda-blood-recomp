@@ -57,7 +57,8 @@ mod upload_arena;
 pub use map::{MapVacancy, MapWitness};
 pub use physical::{AllocationWitness, PhysicalReadRole, PhysicalSlice, PhysicalUse};
 pub use pipeline::{
-    BindingLayout, GraphicsIdentity, GraphicsJob, GraphicsStage, Pipeline, PipelineCompiler,
+    BindingLayout, ComputeJob, GraphicsIdentity, GraphicsJob, GraphicsStage, Pipeline,
+    PipelineCompiler,
 };
 pub mod graphics {
     pub use native_vk::graphics::{

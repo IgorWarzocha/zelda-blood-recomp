@@ -1,27 +1,21 @@
 //! Drive exact first-use graphics creates without borrowing guest/device state.
 use super::*;
-use crate::native_threads::Wake;
-use nvn::{GraphicsJob, GraphicsStage};
-mod admission;
-pub(in crate::graphics::guest_commands) use admission::Demand;
-use admission::Pool;
+pub(in crate::graphics::guest_commands) use crate::graphics::pipeline_work::Demand;
+use crate::graphics::pipeline_work::{DriverWork, Job, Words};
+use nvn::GraphicsStage;
 
 #[derive(Default)]
 pub(super) struct Compiler {
-    wake: Option<Arc<Wake>>,
-    pool: Option<Pool>,
-    demand: Demand,
-    restored: usize,
-    queued: usize,
+    work: DriverWork,
 }
 
 impl Compiler {
-    pub fn bind_wake(&mut self, wake: Arc<Wake>) {
-        self.wake = Some(wake);
+    pub fn bind_work(&mut self, work: DriverWork) {
+        self.work = work;
     }
 
     pub fn demand(&self) -> Demand {
-        self.demand.clone()
+        self.work.demand()
     }
 
     pub fn start(
@@ -31,7 +25,7 @@ impl Compiler {
         executable: Executable<'_>,
         remember: impl FnOnce() -> Result<Option<startup::record::Observation>, BootFault>,
     ) -> Result<Installed, BootFault> {
-        let ((pipeline, mut job), effects) = key
+        let ((pipeline, job), effects) = key
             .prepare(device.caps(), executable, |recipe, shaders| {
                 let stages = executable
                     .artifacts
@@ -70,37 +64,8 @@ impl Compiler {
                 ),
             );
         }
-        let probe = job.try_cached();
-        platform::frame_trace::event(
-            "nvn_graphics_pso",
-            format_args!(
-                "phase=cache_probe pso={pso} supported={} result={probe:?}",
-                device.caps().pipeline_cache_control,
-            ),
-        );
-        match probe {
-            Ok(true) => {
-                self.restored += 1;
-                if self.restored.is_power_of_two() {
-                    eprintln!("nvn: live graphics cache-only installs={}", self.restored);
-                }
-            }
-            Err(error) => job.reject(error),
-            Ok(false) => {
-                if self.pool.is_none() {
-                    let wake = self
-                        .wake
-                        .as_ref()
-                        .ok_or_else(|| fault("missing graphics compiler wake"))?;
-                    self.pool = Some(Pool::start(wake, &self.demand)?);
-                }
-                self.pool.as_ref().unwrap().enqueue(job)?;
-                self.queued += 1;
-                if self.queued.is_power_of_two() {
-                    eprintln!("nvn: live graphics cold requests queued={}", self.queued);
-                }
-            }
-        }
+        self.work
+            .start(Job::Graphics(job), device.caps().pipeline_cache_control)?;
         Ok(Installed {
             pipeline,
             effects,
@@ -108,11 +73,3 @@ impl Compiler {
         })
     }
 }
-
-struct Words(Arc<n::Artifact>);
-impl AsRef<[u32]> for Words {
-    fn as_ref(&self) -> &[u32] {
-        &self.0.spirv
-    }
-}
-type Work = GraphicsJob<Words>;

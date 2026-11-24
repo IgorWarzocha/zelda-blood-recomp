@@ -1,4 +1,4 @@
-//! Drive native graphics preparation without parking the window owner.
+//! Offline native graphics preparation retains the ordinary checked producers.
 mod dispatch;
 pub(super) mod record;
 mod residency;
@@ -20,15 +20,24 @@ use std::{
 const RETAINED_STAGES: usize = 64;
 
 impl State {
+    pub(in crate::graphics) fn initialize_pipelines(
+        &mut self,
+        shaders: &mut guest_shaders::State,
+        root: &Path,
+    ) {
+        let work = crate::graphics::pipeline_work::DriverWork::new(self.wake.clone());
+        self.render.pipelines.root = Some(root.to_path_buf());
+        self.render.pipelines.live.bind_work(work.clone());
+        shaders.bind_pipeline_work(work);
+    }
+
     pub(crate) fn prepare_graphics_startup(
         &mut self,
         shaders: &mut guest_shaders::State,
         device: &mut Device,
         root: &Path,
         mut progress: impl FnMut(&mut Device, usize, usize) -> Result<(), BootFault>,
-    ) -> Result<(), BootFault> {
-        self.render.pipelines.root = Some(root.to_path_buf());
-        self.render.pipelines.live.bind_wake(self.wake.clone());
+    ) -> Result<bool, BootFault> {
         let mut paths = Vec::new();
         // Install native observations first; their exact PSO state is known to
         // this producer. Older records remain usable compatibility candidates.
@@ -56,7 +65,7 @@ impl State {
         paths.sort_unstable();
         let total = paths.len();
         if total == 0 {
-            return Ok(());
+            return Ok(true);
         }
         let started = Instant::now();
         let workers = guest_shaders::startup_workers(total).max(1);
@@ -161,7 +170,7 @@ impl State {
             measurements.driver.peak.load(Ordering::Relaxed),
             started.elapsed().as_millis(),
         );
-        Ok(())
+        Ok(missing == 0 && errors == 0 && pressure == 0)
     }
 }
 

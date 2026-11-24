@@ -317,6 +317,7 @@ fn event(kind: &str, narrow: bool) -> bool {
             | "nvn_cpu_readback"
             | "nvn_cpu_direct_raw"
             | "nvn_graphics_pso"
+            | "nvn_compute_pso"
             | "native_dependencies"
             | "native_enqueue_result"
             | "gpu_clock"
