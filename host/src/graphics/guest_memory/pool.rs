@@ -2,6 +2,7 @@ mod buffers;
 mod call;
 mod event;
 mod objects;
+mod ownership;
 mod read;
 mod storage;
 use buffers::Buffer;
@@ -119,6 +120,7 @@ pub(super) struct Pools {
     entries: objects::Entries,
     pub(super) closing: BTreeMap<u64, super::retirement::Closing>,
     buffers: buffers::Shared,
+    mapped_pages: BTreeMap<u64, BTreeSet<u64>>,
     index: Arc<Index>,
     next_va: u64,
     pub(super) descriptor_map: super::descriptor::Generation,
@@ -312,19 +314,10 @@ impl Pools {
         call.write(object, &bytes)?;
         pool.live.store(false, Ordering::Release);
         descriptors.retire(pool.serial)?;
-        let aliases = self
-            .pages
-            .iter()
-            .filter(|&(&va, (p, _))| {
-                p.serial == pool.serial || (va >= pool.address && va < pool.address + pool.size)
-            })
-            .map(|(&va, _)| va)
-            .collect::<Vec<_>>();
-        for va in aliases {
+        for va in self.retirement_pages(&pool) {
             let next = add(self.descriptor_map.number(), 1)?;
             device.unmap(va).map_err(fault)?;
-            self.pages.remove(&va);
-            self.cpu_pages.remove(&va);
+            self.remove_page(va);
             self.descriptor_map.advance(next);
         }
         if pool.directly_mapped {
@@ -394,8 +387,7 @@ impl Pools {
                         continue;
                     }
                     device.unmap(va).map_err(fault)?;
-                    self.pages.remove(&va);
-                    self.cpu_pages.remove(&va);
+                    self.remove_page(va);
                     // A failed replacement still removed the old page.
                     self.descriptor_map.advance(next);
                 }
@@ -403,10 +395,7 @@ impl Pools {
                     device
                         .map(va, p.native.as_ref().unwrap(), at, PAGE)
                         .map_err(fault)?;
-                    self.pages.insert(va, (p.clone(), at));
-                    if p.source.is_some() {
-                        self.cpu_pages.insert(va);
-                    }
+                    self.insert_page(va, p.clone(), at);
                 }
                 self.descriptor_map.advance(next);
             }
