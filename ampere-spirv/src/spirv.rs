@@ -278,8 +278,8 @@ impl Module {
         operands.extend_from_slice(args);
         put(&mut self.code, 12, &operands);
         if operation == 50 {
-            // GLSL Fma without NoContraction may become separate multiply/add.
-            // The original FFMA/HFMA instruction has one rounding boundary.
+            // GLSL Fma needs one consistent precision choice across shaders.
+            // NoContraction alone does not guarantee IEEE-fused target results.
             self.decorate(id, 42, &[]);
         }
         id

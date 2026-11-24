@@ -14,7 +14,7 @@
 
 ### Floating-point and position contracts
 
-- The SPIR-V arithmetic owner preserves explicit rounding boundaries with NoContraction for scalar/vector arithmetic and GLSL Fma. Keep guest FMUL/FADD separate and guest FFMA/HFMA fused. Register bitcasts are not a precision contract. Packed-half arithmetic uses the same owner; denorm, saturation and conversion qualification remain separate.
+- The SPIR-V arithmetic owner uses NoContraction for scalar/vector arithmetic and GLSL Fma. Separate guest FMUL/FADD retain their rounding boundaries. Decorated GLSL Fma has a consistent single-operation precision contract; this alone does not guarantee IEEE-fused results on every target. Guest FFMA/HFMA still require fused results. Register bitcasts are not a precision contract. Packed-half operations use the same owner; denorm, saturation, conversion and target FMA qualification remain separate.
 - All native Position outputs, including mesh arrays and ordinary output blocks, are Invariant. Equal expression/input contracts may then agree across depth and colour passes. Decoration alone does not prove equal inputs, expressions, depth storage or visibility.
 
 ### Images and lanes
