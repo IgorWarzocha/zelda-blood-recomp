@@ -85,3 +85,21 @@ impl Enabled {
         .collect()
     }
 }
+
+pub(super) struct Available(Vec<ash::vk::ExtensionProperties>);
+impl Available {
+    pub fn query(
+        instance: &ash::Instance,
+        physical: ash::vk::PhysicalDevice,
+    ) -> Result<Self, crate::Error> {
+        unsafe { instance.enumerate_device_extension_properties(physical) }
+            .map(Self)
+            .map_err(super::open_err)
+    }
+
+    pub fn has(&self, name: &std::ffi::CStr) -> bool {
+        self.0.iter().any(|extension| unsafe {
+            std::ffi::CStr::from_ptr(extension.extension_name.as_ptr()) == name
+        })
+    }
+}

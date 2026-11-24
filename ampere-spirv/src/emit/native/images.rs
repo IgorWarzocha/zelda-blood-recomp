@@ -21,6 +21,8 @@ pub(super) struct Sampler {
     /// Runtime headers already bound each element by the real live count.
     /// MAX only rejects the absent sentinel and retains nonuniform indexing.
     pub descriptor_count: u32,
+    pub physical_count: u32,
+    pub numeric: SamplerNumeric,
     pub variable: u32,
     pub ty: u32,
     pub pointer: u32,
@@ -121,6 +123,7 @@ pub(super) fn declare(
     }
     let mut samplers = Vec::new();
     let directory = spec.runtime_image_directory();
+    let numeric = SamplerNumeric::for_images(&spec.images);
     for binding in &spec.samplers {
         module.capability_raw(5307);
         let ty = module.type_sampler();
@@ -129,7 +132,7 @@ pub(super) fn declare(
             module.capability_raw(5302); // RuntimeDescriptorArray
             module.type_runtime_array(ty)
         } else {
-            let count = module.constant(uint, binding.count);
+            let count = module.constant(uint, numeric.physical_count(binding.count));
             module.type_array(ty, count)
         };
         let array_pointer = module.type_pointer(0, array);
@@ -140,6 +143,12 @@ pub(super) fn declare(
         samplers.push(Sampler {
             binding: binding.clone(),
             descriptor_count: if runtime { u32::MAX } else { binding.count },
+            physical_count: if runtime {
+                u32::MAX
+            } else {
+                numeric.physical_count(binding.count)
+            },
+            numeric,
             variable,
             ty,
             pointer,

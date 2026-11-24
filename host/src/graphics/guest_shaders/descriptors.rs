@@ -5,6 +5,7 @@ use crate::graphics::guest_memory::DescriptorWitness;
 use std::collections::{BTreeMap, BTreeSet};
 mod directory_map;
 mod rows;
+mod sampler_uses;
 pub(super) use directory_map::Directories;
 use directory_map::{Block, DirectoryMap};
 use rows::Rows;
@@ -78,6 +79,7 @@ pub(super) struct Group<V> {
 pub(super) struct Descriptors<V> {
     pub images: Vec<Group<V>>,
     pub samplers: Option<(u32, Arc<SamplerRows>)>,
+    sampler_uses: Vec<sampler_uses::Requirement>,
 }
 
 impl<V: Clone> Descriptors<V> {
@@ -138,6 +140,7 @@ impl Descriptors<CheckedView> {
         let mut result = Self {
             images: Vec::new(),
             samplers: None,
+            sampler_uses: Vec::new(),
         };
         let mut sampler_ids = BTreeSet::new();
         let mut opaque_samplers = false;
@@ -249,6 +252,7 @@ impl Descriptors<CheckedView> {
                     rows,
                 )
             });
+        result.capture_sampler_uses(analysis, words)?;
         Ok(result)
     }
 }
