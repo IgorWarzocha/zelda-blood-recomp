@@ -1,7 +1,7 @@
 # Original Zstd call capture
 
-Status: bounded diagnostic implementation, awaiting the integrator's build and
-original game capture. No host decoder or dispatch replacement is enabled. The
+Status: bounded diagnostic implementation with a passed scoped host check and
+observer bridge build; diagnostic relink and original game capture are pending. No host decoder or dispatch replacement is enabled. The
 conditional host-Zstd checkbox in
 [fritchii-transfer-checklist.md](fritchii-transfer-checklist.md) remains open.
 
@@ -246,6 +246,36 @@ Acceptance still needs one reached original capture with the relinked bridge,
 a recognizable actual scene and ordinary clean exit, no observer callback
 panic, original return/owner checks, and a review of any incomplete or
 register-only records. A capture is not a decoder speedup measurement.
+
+## Scoped build acceptance
+
+The [public build receipt](../build/zstd-observer-check-20261124T061807Z/public-receipt.json)
+binds both scoped attempts to their clean source commits, exact commands,
+Rust/Cargo 1.100.0 identities, private target directories and kernel limits.
+
+| Source | Release host check | Observer bridge archive |
+| --- | --- | --- |
+| `3becb30fa180c41a8fa6a718e787722a81439c65` | Failed with three unsafe-code lint errors, 13.885 s | Passed, 2.310 s |
+| `22fc7bc0e405b3de66fa127ff133f2b815144c0d` | Passed, 14.244 s | Passed, 2.325 s |
+
+The narrow correction adds the same module-boundary unsafe allowance used by
+the other host ABI modules. It also creates reader output with
+`O_CREAT | O_EXCL` and explicit mode 0600, including a supplied `--out` path.
+The initial failure is retained in the receipt.
+
+Both attempts used 12 Cargo jobs under the shared 75% aggregate CPU ceiling,
+a private 75% memory ceiling and zero swap. The corrected attempt's kernel
+memory peak was 1,762,082,816 bytes, with no memory-high, maximum or OOM events.
+Its owned slice retired at 06:18:24 UTC on 2026-11-24; the cgroup disappeared
+and its unit was inactive/dead. The primary target and default `f7c573ad`
+native library were not modified.
+
+The built observer archive is 8,770,002 bytes with SHA-256
+`e13e16b273af43258c4f0c07fc26fa17b1568367f0ba2ba7311d86704bd631f1`.
+This compiles the optional bridge assembly. It does not qualify a relinked
+native image, an original runtime capture or a host decoder. Diagnostic
+relink and actual game capture remain pending the integrator's grant.
+No test or synthetic input was run.
 
 ## Host substitution remains a later decision
 
