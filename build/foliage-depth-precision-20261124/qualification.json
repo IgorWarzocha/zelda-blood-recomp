@@ -1,0 +1,159 @@
+{
+  "source_sha256": "39eca1969886de02d6851382e9b42fec463b9e0a630224a582fc663dab9db3d0",
+  "source_head": "6eb9c294d095705fd1f17b0461b253cdff6373d3",
+  "toolchain": {
+    "/home/igorw/.cargo/bin/cargo": "cargo 1.100.0 (3acc79c0c 2026-11-05)",
+    "/home/igorw/.rustup/toolchains/stable-x86_64-unknown-linux-gnu/bin/rustc": "rustc 1.100.0 (0ef1bc386 2026-11-09)"
+  },
+  "build_seconds": 4.966241721005645,
+  "baseline_emitter_sha256": "301be91273d5a45797a0766121ac0bad036dc4cfc26585f351aeadfbceb6fe76",
+  "candidate_emitter_sha256": "70e064739ba459fd59659981925661141509121243bb25add094e603f26f5f1a",
+  "scope": "Authenticated real original inputs. Raw emitted semantics only. Resource specialization absent, so not a live binding or game acceptance claim.",
+  "results": [
+    {
+      "source": "31df17d9682dab53f5a5bb5ae851f0606343f6e8ce53b74444e30dd8e81ad940",
+      "original": "49a3bbb2c582e8467b8aaf3493888b5a8d9322da1aaa0d5381bfb6c9b8080ad3",
+      "task": null,
+      "stage": 7,
+      "start": 128,
+      "code_bytes": 7296,
+      "before": {
+        "sha256": "00e427456d865bed08f1b1fa02cf257556c0a529b8b5cf2dcde47a7ec431398a",
+        "words": 41780,
+        "float_arithmetic": 75,
+        "fma": 107,
+        "unqualified_arithmetic": 75,
+        "unqualified_fma": 107,
+        "position_outputs": 1,
+        "variant_positions": 1
+      },
+      "after": {
+        "sha256": "e45d30cfeda1a9b60443ebe47ae64758ea668a5da18e5b2bab421845838ca6b1",
+        "words": 42329,
+        "float_arithmetic": 75,
+        "fma": 107,
+        "unqualified_arithmetic": 0,
+        "unqualified_fma": 0,
+        "position_outputs": 1,
+        "variant_positions": 0
+      },
+      "same_except_precision_decorations": true
+    },
+    {
+      "source": "f3268ef1949e9f8fdda1cbb8e95c506fe28ccdf74f2dc7490d3e23f78c3630a6",
+      "original": "a84f71ebafe468b3ddae4bdc8e2e9a28408541493a69bd55cc0f228481fe76a6",
+      "task": null,
+      "stage": 7,
+      "start": 128,
+      "code_bytes": 36096,
+      "before": {
+        "sha256": "a45767b7ccf8cdfd2ae5faa9b9fcb869a72dba44e3fa093f31cdb836a401b72e",
+        "words": 240170,
+        "float_arithmetic": 500,
+        "fma": 680,
+        "unqualified_arithmetic": 500,
+        "unqualified_fma": 680,
+        "position_outputs": 1,
+        "variant_positions": 1
+      },
+      "after": {
+        "sha256": "304cd56bf75a35a5794ba19c21a8a0b4353a1a747c0c526b8de6f0ae8769b062",
+        "words": 243713,
+        "float_arithmetic": 500,
+        "fma": 680,
+        "unqualified_arithmetic": 0,
+        "unqualified_fma": 0,
+        "position_outputs": 1,
+        "variant_positions": 0
+      },
+      "same_except_precision_decorations": true
+    },
+    {
+      "source": "573e0e947bba60d314479dd492829c688a17b9a5b2dcfa323f99826c2f86a81d",
+      "original": "7d4492ca1493c371f6ca58bd74da07877bbe1a6007e3f2d476c45f53ed4f991c",
+      "task": null,
+      "stage": 7,
+      "start": 128,
+      "code_bytes": 7296,
+      "before": {
+        "sha256": "d5dd093c7bf1f46a8323117b143c7107f3c756b725b4e496b5366d0ed4643416",
+        "words": 41518,
+        "float_arithmetic": 97,
+        "fma": 100,
+        "unqualified_arithmetic": 97,
+        "unqualified_fma": 100,
+        "position_outputs": 1,
+        "variant_positions": 1
+      },
+      "after": {
+        "sha256": "e9289a1aae2f473f5d7472317abe53c800da292c62fecdd47826c7954da0e7ca",
+        "words": 42112,
+        "float_arithmetic": 97,
+        "fma": 100,
+        "unqualified_arithmetic": 0,
+        "unqualified_fma": 0,
+        "position_outputs": 1,
+        "variant_positions": 0
+      },
+      "same_except_precision_decorations": true
+    },
+    {
+      "source": "f5d4fa711fc53ee2b9d7c0e76b07fd140f9925e4218b20f3e7ef8240607e5dff",
+      "original": "182d7ff170e9742f4fa0b3e555a51b043ce78b3f00a1e33d7b9b6c4c98f42e04",
+      "task": null,
+      "stage": 7,
+      "start": 128,
+      "code_bytes": 36224,
+      "before": {
+        "sha256": "39a363880ab45f45c464072b05cedbfda07f08fb42f38c3e12dbba2d005dec6a",
+        "words": 240481,
+        "float_arithmetic": 524,
+        "fma": 673,
+        "unqualified_arithmetic": 524,
+        "unqualified_fma": 673,
+        "position_outputs": 1,
+        "variant_positions": 1
+      },
+      "after": {
+        "sha256": "1d8fda2c9f562a66badc75e2360c518a8d7c9fe902fd7c879643935f1902c5b3",
+        "words": 244075,
+        "float_arithmetic": 524,
+        "fma": 673,
+        "unqualified_arithmetic": 0,
+        "unqualified_fma": 0,
+        "position_outputs": 1,
+        "variant_positions": 0
+      },
+      "same_except_precision_decorations": true
+    },
+    {
+      "source": "794d84822ef590f292a3af494644287fafa63c2533adcf3179ef7d6b645fdeb3",
+      "original": "4365dc2374fd9edf1d8c668e0545d0e428399f051da09a3bcd37982f44ce82fe",
+      "task": null,
+      "stage": 0,
+      "start": 128,
+      "code_bytes": 2176,
+      "before": {
+        "sha256": "5c434c90f8149897a27c670b7131920173f25d6d66e9786f6f6815e20f75276a",
+        "words": 15857,
+        "float_arithmetic": 41,
+        "fma": 44,
+        "unqualified_arithmetic": 41,
+        "unqualified_fma": 44,
+        "position_outputs": 1,
+        "variant_positions": 1
+      },
+      "after": {
+        "sha256": "a4ab233aed67ec06e6c2f06b501cab26e2a7c9f4c5f58c9cb1b4d57152171ff5",
+        "words": 16115,
+        "float_arithmetic": 41,
+        "fma": 44,
+        "unqualified_arithmetic": 0,
+        "unqualified_fma": 0,
+        "position_outputs": 1,
+        "variant_positions": 0
+      },
+      "same_except_precision_decorations": true
+    }
+  ]
+}
