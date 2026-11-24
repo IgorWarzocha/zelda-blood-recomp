@@ -297,11 +297,23 @@ impl Program {
                 Err(error) => Err(error.clone()),
             };
         }
-        if let Some(job) = progress.pending.take()
-            && let Err(error) = job.require()
-        {
-            progress.ready = Some(Err(error.clone()));
-            return Err(error);
+        if let Some(job) = progress.pending.take() {
+            let ticket = match &job {
+                PendingJob::Queued(_, ticket) => Some(*ticket),
+                PendingJob::Deferred(..) => None,
+            };
+            platform::frame_trace::event(
+                "nvn_recording_required",
+                format_args!(
+                    "program={} ticket={ticket:?} deferred={}",
+                    Arc::as_ptr(&self.0) as usize,
+                    ticket.is_none()
+                ),
+            );
+            if let Err(error) = job.require() {
+                progress.ready = Some(Err(error.clone()));
+                return Err(error);
+            }
         }
         if !progress.waiting && platform::frame_trace::event_enabled("nvn_recording_ready") {
             progress.first_wait_ns = Some(platform::frame_trace::now_ns());

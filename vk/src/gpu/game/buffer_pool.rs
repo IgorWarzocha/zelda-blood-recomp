@@ -280,7 +280,11 @@ impl GameRenderer {
             let device = &self.logical.device;
             let props = &self.adapter.memory;
             self.lifetime.buffer_pool.lock().unwrap_or_else(|p| p.into_inner())
-                .reclaim_before_growth(device, capacity, || self.device_memory_budget());
+                .reclaim_before_growth(device, capacity, || {
+                    self.logical.memory_budget
+                        .then(|| super::memory_budget::local(self.loaded.instance(), self.adapter.physical))
+                        .filter(|sample| sample[1] != 0)
+                });
             match kind {
                 Kind::Device => {
                     Buffer::device_local(device, props, capacity, self.native_buffer_usage())?

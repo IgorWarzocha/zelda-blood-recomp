@@ -37,6 +37,19 @@ impl State {
             })
     }
 
+    fn trace(&self, edge: &str, queue: u32, ticket: Option<u64>) {
+        platform::frame_trace::event(
+            "nvn_submit_credit",
+            format_args!(
+                "edge={edge} queue_identity={queue} ticket={ticket:?} queue_jobs={} heads={} shared_jobs={} shared_limit={MAX_SHARED_JOBS} waiters={}",
+                self.jobs.get(&queue).copied().unwrap_or(0),
+                self.jobs.len(),
+                self.shared,
+                self.waiters.len()
+            ),
+        );
+    }
+
     fn grant(&mut self, queue: u32) {
         let count = self.jobs.entry(queue).or_default();
         if *count != 0 {
@@ -84,7 +97,13 @@ impl Credits {
                 state.waiters.retain(|&(id, _)| Some(id) != ticket);
                 waiter.ticket = None;
             }
+            let edge = if state.jobs.contains_key(&queue) {
+                "shared-grant"
+            } else {
+                "head-grant"
+            };
             state.grant(queue);
+            state.trace(edge, queue, ticket);
             let notify = !state.waiters.is_empty();
             drop(state);
             if notify {
@@ -103,6 +122,7 @@ impl Credits {
             .checked_add(1)
             .ok_or_else(|| fault("native NVN preparation credit tickets exhausted"))?;
         state.waiters.push_back((ticket, queue));
+        state.trace("park", queue, Some(ticket));
         Ok(Err(Waiter {
             owner: self.clone(),
             queue,
@@ -171,6 +191,7 @@ impl Drop for Credit {
     fn drop(&mut self) {
         let mut state = self.owner.state.lock().unwrap_or_else(|e| e.into_inner());
         state.release(self.queue);
+        state.trace("release", self.queue, None);
         let notify = !state.waiters.is_empty();
         drop(state);
         if notify {

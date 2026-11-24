@@ -136,7 +136,7 @@ impl Pages {
         let blocks = ctx.allocations.trim_idle();
         if pages != 0 || blocks {
             platform::frame_trace::event(
-                "nvn_upload_arena",
+                "nvn_upload_pressure",
                 format_args!(
                     "edge=pressure-reclaim request={request} local={local:?} host_available={host:?} idle_pages_released={pages} idle_buffer_bytes={bytes} allocator_blocks_trimmed={blocks}"
                 ),

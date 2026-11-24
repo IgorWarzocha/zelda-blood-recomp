@@ -33,6 +33,15 @@ impl WorkQueue {
         } else {
             state.speculative.insert(ticket, work);
         }
+        if required || ticket.is_multiple_of(256) {
+            platform::frame_trace::event(
+                "nvn_recording_queue_capacity",
+                format_args!(
+                    "edge=enqueue ticket={ticket} required={required} required_pending={} speculative_pending={}",
+                    state.required.len(), state.speculative.len()
+                ),
+            );
+        }
         drop(state);
         self.changed.notify_one();
         Ok(ticket)
@@ -46,6 +55,13 @@ impl WorkQueue {
         let mut state = self.state.lock().unwrap();
         if let Some(work) = state.speculative.remove(&ticket) {
             state.required.insert(ticket, work);
+            platform::frame_trace::event(
+                "nvn_recording_queue_capacity",
+                format_args!(
+                    "edge=promote ticket={ticket} required_pending={} speculative_pending={}",
+                    state.required.len(), state.speculative.len()
+                ),
+            );
             drop(state);
             self.changed.notify_one();
         }
