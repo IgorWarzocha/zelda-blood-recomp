@@ -204,21 +204,16 @@ impl Recorder<'_> {
         } else {
             vk::ImageUsageFlags::TRANSFER_DST
         };
-        let usage = if !reverse && masked {
-            required | vk::ImageUsageFlags::TRANSFER_SRC
-        } else {
-            required
-        };
         let info = image.0.info;
         let b = region.geometry.block;
         let expected = (u64::from(b.bytes), b.width, b.height);
         if info.format != region.format.format
             || info.samples != 1
-            || !info.usage.contains(usage)
+            || !info.usage.contains(required)
             || block_geometry(info.format, region.aspect())? != expected
         {
             eprintln!(
-                "nvn: alias transfer rejected direction={} logical={:?} native={:?} layout={:?} block={expected:?} samples={} usage={:?} required={usage:?} region={:?} masked={masked} spans={} bytes={}",
+                "nvn: alias transfer rejected direction={} logical={:?} native={:?} layout={:?} block={expected:?} samples={} usage={:?} required={required:?} region={:?} masked={masked} spans={} bytes={}",
                 if reverse {
                     "image-to-raw"
                 } else {
@@ -275,7 +270,29 @@ impl Recorder<'_> {
                 "GPU alias exceeds rebased 32-bit byte window",
             ));
         }
-        let masks = if masked {
+        // Determine actual conversion rectangles before allocating a mask or
+        // requiring an old-image read. A partial subresource can still wholly
+        // overwrite one or more of its individual conversion rectangles.
+        let mut previous_bytes = 0u64;
+        let mut issued_bytes = 0u64;
+        let mut seed_bytes_avoided = 0u64;
+        let mut windows = Vec::with_capacity(region.chunks.len());
+        for chunk in &region.chunks {
+            let Some((window, partial)) = window::Window::select(region, chunk, exact, masked) else {
+                continue;
+            };
+            previous_bytes += u64::from(chunk.size);
+            issued_bytes += u64::from(window.size);
+            if masked && !partial && !reverse && image.0.astc.is_none() {
+                seed_bytes_avoided += u64::from(window.size);
+            }
+            windows.push((window, partial));
+        }
+        let any_masked = windows.iter().any(|(_, partial)| *partial);
+        if !reverse && any_masked && !info.usage.contains(vk::ImageUsageFlags::TRANSFER_SRC) {
+            return Err(Error::Invalid("masked GPU alias requires original image contents"));
+        }
+        let masks = if any_masked {
             let mut bytes = Vec::with_capacity(exact.len() * 8);
             for run in exact {
                 for at in [run.start, run.end] {
@@ -289,19 +306,7 @@ impl Recorder<'_> {
         };
         let workspace = self.tiling.get(self.ctx)?;
         let mut chunks = Vec::new();
-        let mut previous_bytes = 0u64;
-        let mut issued_bytes = 0u64;
-        for c in &region.chunks {
-            if masked && !intersects(&c.ranges, exact) {
-                continue;
-            }
-            previous_bytes += u64::from(c.size);
-            let c = if masked {
-                window::Window::narrow(region, c, exact).unwrap_or_else(|| window::Window::full(c))
-            } else {
-                window::Window::full(c)
-            };
-            issued_bytes += u64::from(c.size);
+        for (c, masked) in windows {
             let prepared = c.image.prepare(image)?;
             debug_assert_eq!(prepared.size, u64::from(c.size));
             let [x, y, z] = c.origin;
@@ -359,7 +364,7 @@ impl Recorder<'_> {
             platform::frame_trace::event(
                 "nvn_tile_alias_window",
                 format_args!(
-                    "image={:x} format={} reverse={reverse} encoded={} chunks={} previous_bytes={previous_bytes} issued_bytes={issued_bytes} ranges={}",
+                    "image={:x} format={} reverse={reverse} encoded={} chunks={} previous_bytes={previous_bytes} issued_bytes={issued_bytes} seed_bytes_avoided={seed_bytes_avoided} ranges={}",
                     image.identity(),
                     info.format.as_raw(),
                     image.0.astc.is_some(),
@@ -397,7 +402,7 @@ impl Recorder<'_> {
         };
         if footprint == FootprintOwner::OrderedAliasPlan
             && !reverse
-            && !masked
+            && !any_masked
             && image.0.astc.is_none()
             && transfer.chunks.len() == 1
         {
