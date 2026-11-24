@@ -76,16 +76,6 @@ impl Run {
             recorded: AtomicBool::new(false),
         })))
     }
-    pub fn retained_bytes(&self) -> u64 {
-        self.slot.as_ref().unwrap().bytes()
-    }
-
-    /// Stable across sequential leases of this physical storage. It does not
-    /// establish that any current resources or command-buffer state match.
-    pub fn slot_id(&self) -> u64 {
-        self.slot.as_ref().unwrap().stream.address
-    }
-
     /// Only a newly leased, uniquely owned invocation may replace its native
     /// template. Returned slots have no outstanding physical consumers.
     pub fn take_native<T: std::any::Any + Send + Sync>(&mut self) -> Option<Box<T>> {

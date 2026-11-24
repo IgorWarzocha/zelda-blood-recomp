@@ -210,9 +210,9 @@ impl Device {
         producer: &Submission,
         predecessor: Option<&Submission>,
     ) -> Result<Submission, Error> {
-        self.queue_wait_info(producer)?;
+        self.validate_wait_owner(producer)?;
         if let Some(prior) = predecessor {
-            self.queue_wait_info(prior)?;
+            self.validate_wait_owner(prior)?;
         }
         let exact = predecessor
             .filter(|prior| prior.value > producer.value)
@@ -252,10 +252,15 @@ impl Device {
         &self,
         s: &Submission,
     ) -> Result<vk::SemaphoreSubmitInfo<'static>, Error> {
+        self.validate_wait_owner(s)?;
+        Ok(self.graphics_wait_info(s.value))
+    }
+
+    fn validate_wait_owner(&self, s: &Submission) -> Result<(), Error> {
         if !Arc::ptr_eq(&self.timeline, &s.timeline) {
             return Err(Error::WrongDevice);
         }
-        Ok(self.graphics_wait_info(s.value))
+        Ok(())
     }
 
     fn graphics_wait_info(&self, value: u64) -> vk::SemaphoreSubmitInfo<'static> {

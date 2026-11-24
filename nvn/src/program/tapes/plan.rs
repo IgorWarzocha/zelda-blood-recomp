@@ -7,7 +7,7 @@ use crate::{
     execute::{GeneratedIdentity, Launch},
     samples::Boundary,
 };
-use ash::vk::{self, AccessFlags2 as A, Handle, PipelineStageFlags2 as P};
+use ash::vk::{AccessFlags2 as A, Handle, PipelineStageFlags2 as P};
 use std::{
     collections::{HashMap, HashSet},
     hash::{DefaultHasher, Hash, Hasher},

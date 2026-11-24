@@ -15,7 +15,6 @@ pub(super) const MAX_SNAPSHOTS: usize = 256;
 const BYTES: u64 = 24;
 const MAGIC: u32 = 0x5052_4544;
 
-#[derive(Debug)]
 enum Operand {
     Immediate(u64),
     Device {
@@ -24,6 +23,26 @@ enum Operand {
         address: u64,
         bytes: u64,
     },
+}
+
+impl std::fmt::Debug for Operand {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Immediate(value) => f.debug_tuple("Immediate").field(value).finish(),
+            Self::Device {
+                buffer,
+                offset,
+                address,
+                bytes,
+            } => f
+                .debug_struct("Device")
+                .field("buffer", buffer)
+                .field("offset", offset)
+                .field("address", address)
+                .field("bytes", bytes)
+                .finish(),
+        }
+    }
 }
 
 pub(crate) struct Snapshot {
