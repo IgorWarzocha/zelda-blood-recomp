@@ -122,11 +122,9 @@ impl<'a> Input<'a> {
         let entries = streams
             .enumerate()
             .flat_map(|(source, stream)| {
-                stream.ops().map(move |op| Entry {
-                    source,
-                    op,
-                    gate: stream.gate,
-                })
+                stream
+                    .gated_ops()
+                    .map(move |(op, gate)| Entry { source, op, gate })
             })
             .collect::<Vec<_>>();
         let mut targets = HashMap::new();
@@ -179,6 +177,11 @@ impl<'a> Input<'a> {
         let writers = shaders | P::ALL_TRANSFER;
         let readers = writers | P::VERTEX_ATTRIBUTE_INPUT | P::INDEX_INPUT | P::DRAW_INDIRECT;
         for (at, entry) in out.entries.iter().enumerate() {
+            // Fixed tape transfers are Vulkan copies/fills, which ignore a
+            // condition. The ordinary encoder executes these with a shader.
+            if entry.gate.is_some() && crate::predicate::transfer::is_action(entry.op) {
+                return Ok(Err(Decline::Operation));
+            }
             buffers::visit(entry.op, |span, scope| {
                 let extra = if span.buffer.conditional {
                     P::CONDITIONAL_RENDERING_EXT

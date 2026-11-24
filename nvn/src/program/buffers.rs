@@ -113,11 +113,34 @@ pub(crate) fn visit(op: &Op, mut add: impl FnMut(&Span, Scope)) {
     }
 }
 
-pub(super) fn uses(op: &Op) -> Cow<'_, [Use]> {
+/// Encoding and submission must name the actual conditional implementation,
+/// while source footprints keep their original exact read/write ranges.
+pub(super) fn visit_execution(
+    op: &Op,
+    gate: Option<&crate::predicate::Gate>,
+    mut add: impl FnMut(&Span, Scope),
+) {
+    if gate.is_some() && crate::predicate::transfer::is_action(op) {
+        let read = Scope::new(P::COMPUTE_SHADER, A::SHADER_STORAGE_READ, false);
+        let write = Scope::new(P::COMPUTE_SHADER, A::SHADER_STORAGE_WRITE, true);
+        match op {
+            Op::Copy { src, dst, .. } => {
+                add(src, read);
+                add(dst, write);
+            }
+            Op::Fill { dst, .. } => add(dst, write),
+            _ => unreachable!("conditional transfer class"),
+        }
+    } else {
+        visit(op, add);
+    }
+}
+
+pub(super) fn uses<'a>(op: &'a Op, gate: Option<&crate::predicate::Gate>) -> Cow<'a, [Use]> {
     if let Op::Launch(launch) = op {
         return Cow::Borrowed(launch.buffer_uses());
     }
     let mut uses = Uses::default();
-    visit(op, |span, scope| uses.add(span, scope));
+    visit_execution(op, gate, |span, scope| uses.add(span, scope));
     Cow::Owned(uses.finish())
 }

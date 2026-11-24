@@ -276,7 +276,7 @@ pub(super) fn interleaved<'a>(
     source: &'a super::Source,
     parts: &'a [(usize, Vec<Op>)],
     replacements: &'a [Op],
-) -> impl Iterator<Item = &'a Op> {
+) -> impl Iterator<Item = (&'a Op, bool)> {
     let mut parts = parts.iter().peekable();
     let mut replacements = source
         .metadata()
@@ -296,7 +296,12 @@ pub(super) fn interleaved<'a>(
             let op = replacements
                 .next_if(|(at, _)| *at == index)
                 .map_or(original, |(_, op)| op);
-            prefix.iter().chain(std::iter::once(op))
+            // Bridges preserve representations before the original action.
+            // They must run even when a guest condition skips that action.
+            prefix
+                .iter()
+                .map(|op| (op, false))
+                .chain(std::iter::once((op, true)))
         })
 }
 

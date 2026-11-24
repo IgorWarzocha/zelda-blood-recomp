@@ -267,7 +267,7 @@ impl Clear {
                     .rect(self.area)
                     .base_array_layer(0)
                     .layer_count(self.layers)];
-                gate.draw(cmd, || {
+                gate.execute(cmd, || {
                     image
                         .ctx
                         .vk
