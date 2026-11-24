@@ -91,6 +91,13 @@ impl Av1Decoder {
             .map(|(slot, _, decoded)| self.picture_resource(*slot, *decoded))
             .collect();
         let target = self.picture_resource(frame.slot, extent);
+        let destination = vk::VideoPictureResourceInfoKHR::default()
+            .coded_extent(extent)
+            .image_view_binding(if self.outputs.is_empty() {
+                target.image_view_binding
+            } else {
+                self.outputs[frame.slot as usize].view
+            });
         let mut slot_infos: Vec<_> = references
             .iter()
             .map(|(_, info, _)| {
@@ -142,7 +149,7 @@ impl Av1Decoder {
             // minBitstreamBufferOffsetAlignment without suballocation padding.
             .src_buffer_offset(0)
             .src_buffer_range(range)
-            .dst_picture_resource(target)
+            .dst_picture_resource(destination)
             .setup_reference_slot(&setup)
             .reference_slots(&slots)
             .push_next(&mut picture);
@@ -166,7 +173,7 @@ impl Av1Decoder {
                 )
                 .map_err(vk_error("vkBeginCommandBuffer (video)"))?;
             if self.fresh {
-                let barrier: Vec<_> = self
+                let mut barrier: Vec<_> = self
                     .pictures
                     .iter()
                     .map(|picture| {
@@ -184,6 +191,17 @@ impl Av1Decoder {
                             .subresource_range(color_layers(0, 1))
                     })
                     .collect();
+                barrier.extend(self.outputs.iter().map(|picture| {
+                    vk::ImageMemoryBarrier2::default()
+                        .dst_stage_mask(vk::PipelineStageFlags2::VIDEO_DECODE_KHR)
+                        .dst_access_mask(vk::AccessFlags2::VIDEO_DECODE_WRITE_KHR)
+                        .old_layout(vk::ImageLayout::UNDEFINED)
+                        .new_layout(vk::ImageLayout::VIDEO_DECODE_DST_KHR)
+                        .src_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
+                        .dst_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
+                        .image(picture.image)
+                        .subresource_range(color_layers(0, 1))
+                }));
                 device.cmd_pipeline_barrier2(
                     command,
                     &vk::DependencyInfo::default().image_memory_barriers(&barrier),

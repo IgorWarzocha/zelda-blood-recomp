@@ -19,6 +19,7 @@ pub fn fold(
     dests: &mut [SplitDest],
     filtered: &mut [f32],
     effects: &[EffectIn],
+    effect_order: &fx_run::EffectOrder,
     slots: &mut [EffectSlot],
     memory: &mut GuestMemory,
     revision: u32,
@@ -27,7 +28,17 @@ pub fn fold(
     let order = order(mixes, submix_count, splits, dests)?;
     for mix_id in order {
         fx_run::apply(
-            buf, frame, offset, mix_id, mixes, effects, slots, memory, revision, reported,
+            buf,
+            frame,
+            offset,
+            mix_id,
+            mixes,
+            effects,
+            effect_order,
+            slots,
+            memory,
+            revision,
+            reported,
         )?;
         let source = offset[mix_id as usize];
         let mix = &mixes[mix_id as usize];

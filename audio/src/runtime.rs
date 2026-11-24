@@ -233,7 +233,7 @@ fn run(shared: Arc<Shared>, mut memory: GuestMemory, signal: impl Fn()) {
                 Duration::ZERO
             }
             Ok(Pace::WaitNs(ns)) => Duration::from_nanos(ns),
-            Ok(Pace::Timer) => next.saturating_duration_since(now),
+            Ok(Pace::Timer | Pace::Even(_)) => next.saturating_duration_since(now),
             Err(error) => {
                 state.failure = Some(error);
                 break;
@@ -247,14 +247,30 @@ fn run(shared: Arc<Shared>, mut memory: GuestMemory, signal: impl Fn()) {
                 .unwrap_or_else(|e| e.into_inner())
                 .0;
             wake_late_max = wake_late_max.max(waiting.elapsed().saturating_sub(wait));
+            // The queue was well above the target, so this wait rendered nothing.
+            // The next frame is due from the end of the wait.
+            if matches!(pace, Ok(Pace::WaitNs(_))) {
+                next = Instant::now();
+            }
             continue;
         }
-        if matches!(pace, Ok(Pace::Timer)) {
-            timer_ticks += 1;
-            if now.saturating_duration_since(next) > Duration::from_millis(100) {
-                next = now;
+        match pace {
+            Ok(Pace::Timer) => {
+                timer_ticks += 1;
+                if now.saturating_duration_since(next) > Duration::from_millis(100) {
+                    next = now;
+                }
+                next += frame;
             }
-            next += frame;
+            Ok(Pace::Even(scale)) => {
+                if now.saturating_duration_since(next) > Duration::from_millis(100) {
+                    next = now;
+                }
+                let frame_ns = frame.as_nanos() as u64;
+                let scaled = (frame_ns as f64 * (f64::from(scale) / 1_000.0)) as u64;
+                next += Duration::from_nanos(scaled);
+            }
+            _ => {}
         }
         while memory.observes_cpu() && state.renderer.phase() == RendererPhase::Started {
             if state.operands.is_none() {

@@ -17,6 +17,10 @@ use sdl3_sys::audio::{
     SDL_GetAudioStreamDevice, SDL_OpenAudioDeviceStream, SDL_PutAudioStreamData,
     SDL_ResumeAudioStreamDevice,
 };
+use sdl3_sys::hints::{
+    SDL_GetHint, SDL_HINT_AUDIO_DEVICE_SAMPLE_FRAMES, SDL_HINT_DEFAULT, SDL_ResetHint,
+    SDL_SetHintWithPriority,
+};
 
 use crate::Host;
 use crate::host::sdl_error;
@@ -84,6 +88,7 @@ unsafe impl Sync for Playback {}
 pub struct Opened {
     pub playback: std::sync::Arc<Playback>,
     pub target: i32,
+    pub period: i32,
     pub stall_ns: u64,
 }
 
@@ -138,6 +143,11 @@ pub fn open(rate: i32, frame: i32, prefill: i32, playing: bool) -> Option<Opened
         drop(unsafe { std::sync::Arc::from_raw(user) });
         return None;
     }
+    let stream = align_period(stream, &spec, user, frame);
+    if stream.is_null() {
+        drop(unsafe { std::sync::Arc::from_raw(user) });
+        return None;
+    }
     let playback = Playback {
         stream,
         shared,
@@ -163,6 +173,7 @@ pub fn open(rate: i32, frame: i32, prefill: i32, playing: bool) -> Option<Opened
     Some(Opened {
         playback: std::sync::Arc::new(playback),
         target,
+        period,
         stall_ns,
     })
 }
@@ -382,6 +393,74 @@ fn pull(shared: &Shared, out: &mut [f32]) {
 
 fn lock(ring: &Mutex<Ring>) -> std::sync::MutexGuard<'_, Ring> {
     ring.lock().unwrap_or_else(|poison| poison.into_inner())
+}
+
+/// A period with a remainder against the renderer block clicks at each block
+/// edge: PipeWire's 1024-frame period against a 240-frame block, and a Windows
+/// laptop period of 1024 against a block that divides 480. Reopen asking for
+/// one block per period. A preset `SDL_AUDIO_DEVICE_SAMPLE_FRAMES`, including
+/// the environment variable, is left as set. The hint this reopen sets is
+/// cleared after that open returns, so a later renderer does not see it as
+/// preset. The driver may keep its period. If the reopen does not open, the
+/// hint is already clear and the original period is opened again.
+fn align_period(
+    stream: *mut SDL_AudioStream,
+    spec: &SDL_AudioSpec,
+    user: *const Shared,
+    frame: i32,
+) -> *mut SDL_AudioStream {
+    let mut opened = SDL_AudioSpec::default();
+    let mut period = 0;
+    // Safety: the stream is open and still paused. The hint name is SDL's
+    // static string. SDL copies the sample-frame text before returning.
+    let device = unsafe { SDL_GetAudioStreamDevice(stream) };
+    let opened_ok = unsafe { SDL_GetAudioDeviceFormat(device, &mut opened, &mut period) };
+    let hinted = unsafe { !SDL_GetHint(SDL_HINT_AUDIO_DEVICE_SAMPLE_FRAMES).is_null() };
+    if frame <= 0 || !opened_ok || period <= 0 || period % frame == 0 || hinted {
+        return stream;
+    }
+    let Ok(frames) = std::ffi::CString::new(frame.to_string()) else {
+        return stream;
+    };
+    unsafe {
+        SDL_SetHintWithPriority(
+            SDL_HINT_AUDIO_DEVICE_SAMPLE_FRAMES,
+            frames.as_ptr(),
+            SDL_HINT_DEFAULT,
+        );
+        SDL_DestroyAudioStream(stream);
+        let reopened = SDL_OpenAudioDeviceStream(
+            SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK,
+            spec,
+            Some(callback),
+            user.cast_mut().cast(),
+        );
+        // The open has read the hint. Clear only the value this function set
+        // (`hinted` was false) before returning or opening the fallback.
+        SDL_ResetHint(SDL_HINT_AUDIO_DEVICE_SAMPLE_FRAMES);
+        if !reopened.is_null() {
+            eprintln!(
+                "audio: the device opened with a {period}-frame period, with a remainder against {frame}: reopened asking for {frame} (ok)"
+            );
+            return reopened;
+        }
+        let failed = sdl_error();
+        let restored = SDL_OpenAudioDeviceStream(
+            SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK,
+            spec,
+            Some(callback),
+            user.cast_mut().cast(),
+        );
+        let status = if restored.is_null() {
+            format!("restore failed: {}", sdl_error())
+        } else {
+            String::from("kept the original period")
+        };
+        eprintln!(
+            "audio: the device opened with a {period}-frame period, with a remainder against {frame}: reopen asking for {frame} failed ({failed}); {status}"
+        );
+        restored
+    }
 }
 
 fn disabled() -> bool {

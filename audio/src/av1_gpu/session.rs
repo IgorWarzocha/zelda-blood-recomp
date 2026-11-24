@@ -6,9 +6,6 @@ impl Av1Decoder {
     /// A session for pictures up to `width` x `height`.
     pub fn new(video: Arc<VideoDevice>, width: u32, height: u32) -> Result<Self, String> {
         let capabilities = av1_capabilities(&video)?;
-        if !capabilities.coincide {
-            return Err("the device cannot decode into its DPB (DPB_AND_OUTPUT_COINCIDE)".into());
-        }
         if capabilities.max_dpb_slots < SLOTS || capabilities.max_active_references < 7 {
             return Err(format!(
                 "the device keeps {} DPB slots and {} references; AV1 needs {SLOTS} and 7",
@@ -31,22 +28,14 @@ impl Av1Decoder {
                 max.width, max.height
             ));
         }
-        let usage = vk::ImageUsageFlags::VIDEO_DECODE_DPB_KHR
-            | vk::ImageUsageFlags::VIDEO_DECODE_DST_KHR
-            | vk::ImageUsageFlags::TRANSFER_SRC;
-        let format = *picture_formats(&video, usage)?
-            .iter()
-            .find(|format| {
-                format.format == vk::Format::G8_B8R8_2PLANE_420_UNORM
-                    && format.usage.contains(usage)
-            })
-            .ok_or("no NV12 picture format decodes AV1 into a readable DPB")?;
+        let plan = picture_plan(&video, &capabilities)?;
         let mut decoder = Self {
             extent,
             session: vk::VideoSessionKHR::null(),
             session_memory: Vec::new(),
             parameters: vk::VideoSessionParametersKHR::null(),
             pictures: Vec::new(),
+            outputs: Vec::new(),
             decode_work: Vec::new(),
             decode_next: 0,
             size_alignment: capabilities.bitstream_size_alignment.max(1),
@@ -56,21 +45,18 @@ impl Av1Decoder {
             semaphore: vk::Semaphore::null(),
             submitted: 0,
             completed: Cell::new(0),
+            timed_out: Cell::new(false),
             fresh: true,
             decoded: [None; SLOTS as usize],
             video,
         };
-        decoder.create(format, &capabilities)?;
+        decoder.create(&plan, &capabilities)?;
         Ok(decoder)
     }
 
     /// Creates the session and its resources (`Drop` releases whatever was
     /// made if this fails part way).
-    fn create(
-        &mut self,
-        format: PictureFormat,
-        capabilities: &Av1Capabilities,
-    ) -> Result<(), String> {
+    fn create(&mut self, plan: &PicturePlan, capabilities: &Av1Capabilities) -> Result<(), String> {
         let video = self.video.clone();
         let device = &video.device;
         let functions = video.video.fp();
@@ -78,9 +64,14 @@ impl Av1Decoder {
             let info = vk::VideoSessionCreateInfoKHR::default()
                 .queue_family_index(video.decode_family)
                 .video_profile(profile)
-                .picture_format(format.format)
+                .picture_format(
+                    plan.output
+                        .as_ref()
+                        .map(|output| output.format.format)
+                        .unwrap_or(plan.reference.format.format),
+                )
                 .max_coded_extent(self.extent)
-                .reference_picture_format(format.format)
+                .reference_picture_format(plan.reference.format.format)
                 .max_dpb_slots(SLOTS)
                 .max_active_reference_pictures(7)
                 .std_header_version(&capabilities.std_header_version);
@@ -146,34 +137,53 @@ impl Av1Decoder {
         .result()
         .map_err(vk_error("vkBindVideoSessionMemoryKHR"))?;
 
-        // The DPB: an image per slot (separate reference images), also read
-        // back by the copy queue. One array image would do on paper, but
-        // RADV reads and writes a picture's chroma plane in array layers
-        // past the first at the wrong place.
+        // One image per slot. An array image would do on paper, but RADV
+        // reads and writes a picture's chroma plane in array layers past the
+        // first at the wrong place. A coincident DPB is also the transfer
+        // source; a distinct output image is, and the references stay on the
+        // decode queue.
         if !capabilities.separate_images {
             return Err("the device keeps DPB pictures only in one image".into());
         }
+        self.append_pictures(plan.reference, false)?;
+        if let Some(output) = plan.output {
+            self.append_pictures(output, true)?;
+        }
+
+        self.create_work()?;
+        Ok(())
+    }
+
+    /// Nine images of `set`. Each image is stored before the next fallible
+    /// call so `Drop` releases a partial slot.
+    fn append_pictures(&mut self, set: PictureSet, output: bool) -> Result<(), String> {
+        let video = self.video.clone();
+        let extent = self.extent;
+        let device = video.device.clone();
         let families = [video.decode_family, video.transfer_family];
-        let concurrent = families[0] != families[1];
+        let concurrent =
+            families[0] != families[1] && set.usage.contains(vk::ImageUsageFlags::TRANSFER_SRC);
+        let view_usage_flags = set.usage
+            & (vk::ImageUsageFlags::VIDEO_DECODE_DPB_KHR
+                | vk::ImageUsageFlags::VIDEO_DECODE_DST_KHR);
         for _ in 0..SLOTS {
-            let mut picture = DpbPicture::NONE;
             let created = with_profile(|profile| {
                 let profiles = [*profile];
                 let mut list = vk::VideoProfileListInfoKHR::default().profiles(&profiles);
                 let mut info = vk::ImageCreateInfo::default()
-                    .flags(format.create_flags)
+                    .flags(set.format.create_flags)
                     .image_type(vk::ImageType::TYPE_2D)
-                    .format(format.format)
+                    .format(set.format.format)
                     .extent(vk::Extent3D {
-                        width: self.extent.width,
-                        height: self.extent.height,
+                        width: extent.width,
+                        height: extent.height,
                         depth: 1,
                     })
                     .mip_levels(1)
                     .array_layers(1)
                     .samples(vk::SampleCountFlags::TYPE_1)
-                    .tiling(format.tiling)
-                    .usage(format.usage)
+                    .tiling(set.format.tiling)
+                    .usage(set.usage)
                     .initial_layout(vk::ImageLayout::UNDEFINED)
                     .push_next(&mut list);
                 if concurrent {
@@ -184,33 +194,34 @@ impl Av1Decoder {
                 // SAFETY: valid create info; destroyed in Drop.
                 unsafe { device.create_image(&info, None) }
             });
-            // Kept before anything can fail, so Drop releases it.
-            let image = created.map_err(vk_error("vkCreateImage (DPB)"))?;
-            picture.image = image;
-            self.pictures.push(picture);
-            let picture = self.pictures.last_mut().ok_or("no DPB picture")?;
+            let image = created.map_err(vk_error("vkCreateImage (video picture)"))?;
+            let pictures = if output {
+                &mut self.outputs
+            } else {
+                &mut self.pictures
+            };
+            pictures.push(DpbPicture {
+                image,
+                ..DpbPicture::NONE
+            });
+            let picture = pictures.last_mut().ok_or("no video picture")?;
             // SAFETY: a live image.
             let requirements = unsafe { device.get_image_memory_requirements(image) };
             picture.memory = video.allocate_local(requirements)?;
             // SAFETY: fresh memory of the size the image asks for.
             unsafe { device.bind_image_memory(image, picture.memory, 0) }
-                .map_err(vk_error("vkBindImageMemory (DPB)"))?;
-            let mut view_usage = vk::ImageViewUsageCreateInfo::default().usage(
-                vk::ImageUsageFlags::VIDEO_DECODE_DPB_KHR
-                    | vk::ImageUsageFlags::VIDEO_DECODE_DST_KHR,
-            );
+                .map_err(vk_error("vkBindImageMemory (video picture)"))?;
+            let mut view_usage = vk::ImageViewUsageCreateInfo::default().usage(view_usage_flags);
             let info = vk::ImageViewCreateInfo::default()
                 .image(image)
                 .view_type(vk::ImageViewType::TYPE_2D)
-                .format(format.format)
+                .format(set.format.format)
                 .subresource_range(color_layers(0, 1))
                 .push_next(&mut view_usage);
             // SAFETY: valid create info; destroyed in Drop.
             picture.view = unsafe { device.create_image_view(&info, None) }
-                .map_err(vk_error("vkCreateImageView (DPB)"))?;
+                .map_err(vk_error("vkCreateImageView (video picture)"))?;
         }
-
-        self.create_work()?;
         Ok(())
     }
 

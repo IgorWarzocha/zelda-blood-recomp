@@ -96,11 +96,10 @@ pub fn av1_capabilities(video: &VideoDevice) -> Result<Av1Capabilities, String> 
     })
 }
 
-/// The formats the driver offers for pictures used as `usage`, best first.
-pub fn picture_formats(
+fn query_picture_formats(
     video: &VideoDevice,
     usage: vk::ImageUsageFlags,
-) -> Result<Vec<PictureFormat>, String> {
+) -> Result<Vec<PictureFormat>, vk::Result> {
     with_profile(|profile| {
         let profiles = [*profile];
         let mut list = vk::VideoProfileListInfoKHR::default().profiles(&profiles);
@@ -113,14 +112,10 @@ pub fn picture_formats(
             .get_physical_device_video_format_properties_khr;
         let mut count = 0;
         // SAFETY: a count query with a valid info chain.
-        unsafe { query(video.physical, &info, &mut count, std::ptr::null_mut()) }
-            .result()
-            .map_err(vk_error("AV1 picture formats"))?;
+        unsafe { query(video.physical, &info, &mut count, std::ptr::null_mut()) }.result()?;
         let mut properties = vec![vk::VideoFormatPropertiesKHR::default(); count as usize];
         // SAFETY: `properties` holds `count` entries.
-        unsafe { query(video.physical, &info, &mut count, properties.as_mut_ptr()) }
-            .result()
-            .map_err(vk_error("AV1 picture formats"))?;
+        unsafe { query(video.physical, &info, &mut count, properties.as_mut_ptr()) }.result()?;
         properties.truncate(count as usize);
         Ok(properties
             .iter()
@@ -132,6 +127,14 @@ pub fn picture_formats(
             })
             .collect())
     })
+}
+
+/// The formats the driver offers for pictures used as `usage`, best first.
+pub fn picture_formats(
+    video: &VideoDevice,
+    usage: vk::ImageUsageFlags,
+) -> Result<Vec<PictureFormat>, String> {
+    query_picture_formats(video, usage).map_err(vk_error("AV1 picture formats"))
 }
 
 /// One frame to decode, as the parser describes it.
@@ -167,4 +170,91 @@ pub const SLOTS: u32 = 9;
 /// interleaved UV rows, both `pitch` bytes apart.
 pub fn nv12_size(height: u32, pitch: u32) -> usize {
     pitch as usize * (height as usize + height.div_ceil(2) as usize)
+}
+
+/// Images of one role in the session: references, or a distinct decode output.
+#[derive(Clone, Copy)]
+pub(super) struct PictureSet {
+    pub format: PictureFormat,
+    /// Usage the images are created with. For a coincident DPB this is the
+    /// driver's reported set, which includes decode and transfer.
+    pub usage: vk::ImageUsageFlags,
+}
+
+/// Coincident DPB when that image is readable NV12; otherwise a distinct
+/// output image per slot (echora `0a555d792594`).
+pub(super) struct PicturePlan {
+    pub reference: PictureSet,
+    pub output: Option<PictureSet>,
+}
+
+const NV12: vk::Format = vk::Format::G8_B8R8_2PLANE_420_UNORM;
+
+fn pick_format(
+    video: &VideoDevice,
+    usage: vk::ImageUsageFlags,
+    nv12: bool,
+) -> Result<Option<PictureFormat>, String> {
+    Ok(picture_formats(video, usage)?.into_iter().find(|format| {
+        let ordinary = matches!(
+            format.tiling,
+            vk::ImageTiling::OPTIMAL | vk::ImageTiling::LINEAR
+        );
+        ordinary
+            && format.usage.contains(usage)
+            && (!nv12
+                || (format.format == NV12
+                    && format.usage.contains(vk::ImageUsageFlags::TRANSFER_SRC)))
+    }))
+}
+
+pub(super) fn picture_plan(
+    video: &VideoDevice,
+    capabilities: &Av1Capabilities,
+) -> Result<PicturePlan, String> {
+    let dpb = vk::ImageUsageFlags::VIDEO_DECODE_DPB_KHR;
+    let dst = vk::ImageUsageFlags::VIDEO_DECODE_DST_KHR;
+    let copy = vk::ImageUsageFlags::TRANSFER_SRC;
+    if capabilities.coincide {
+        let combined = dpb | dst | copy;
+        // Unsupported combined usage is a decline of the coincident plan.
+        // A distinct readable NV12 output can still exist. Other Vulkan
+        // errors are not that decline.
+        match query_picture_formats(video, combined) {
+            Ok(formats) => {
+                if let Some(format) = formats
+                    .into_iter()
+                    .find(|format| format.format == NV12 && format.usage.contains(combined))
+                {
+                    return Ok(PicturePlan {
+                        reference: PictureSet {
+                            usage: format.usage,
+                            format,
+                        },
+                        output: None,
+                    });
+                }
+            }
+            Err(vk::Result::ERROR_IMAGE_USAGE_NOT_SUPPORTED_KHR) => {}
+            Err(error) => return Err(vk_error("AV1 picture formats")(error)),
+        }
+    }
+    if capabilities.distinct
+        && let (Some(reference), Some(output)) = (
+            pick_format(video, dpb, false)?,
+            pick_format(video, dst, true)?,
+        )
+    {
+        return Ok(PicturePlan {
+            reference: PictureSet {
+                usage: dpb,
+                format: reference,
+            },
+            output: Some(PictureSet {
+                usage: dst | copy,
+                format: output,
+            }),
+        });
+    }
+    Err("no readable NV12 AV1 output in the DPB or as a separate image".into())
 }

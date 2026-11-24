@@ -2,6 +2,10 @@
 use super::*;
 
 pub(crate) const IN_FLIGHT: usize = 3;
+/// One video-timeline wait. The worker blocks here before `Drop`. A `TIMEOUT`
+/// is recorded and `Drop` reuses it instead of waiting again, so one stuck
+/// timeline costs this bound once (echora e1b9f7b9a961).
+pub(super) const TIMELINE_WAIT_NS: u64 = 5_000_000_000;
 // Guest slots retain released pictures; worker output and GPU admission each
 // retain three more, plus the current publication. Clones exert real pressure.
 const READBACKS: usize = crate::codec::SLOTS + 2 * IN_FLIGHT + 2;
@@ -27,6 +31,13 @@ pub(crate) struct ReadbackTicket {
 
 impl Av1Decoder {
     pub(super) fn wait(&self, value: u64) -> Result<(), String> {
+        self.wait_for(value, TIMELINE_WAIT_NS)
+            .map_err(vk_error("vkWaitSemaphores (video consumer)"))
+    }
+
+    /// `timeout` is nanoseconds, as `vkWaitSemaphores`. `TIMEOUT` means the
+    /// submission may still be using the session.
+    pub(super) fn wait_for(&self, value: u64, timeout: u64) -> Result<(), vk::Result> {
         if value <= self.completed.get() {
             return Ok(());
         }
@@ -37,10 +48,17 @@ impl Av1Decoder {
             .values(&values);
         // SAFETY: the session owns this timeline and every waited value was
         // submitted. A device-loss result also ends the lifetime of GPU work.
-        unsafe { self.video.device.wait_semaphores(&info, u64::MAX) }
-            .map_err(vk_error("vkWaitSemaphores (video consumer)"))?;
-        self.completed.set(value);
-        Ok(())
+        match unsafe { self.video.device.wait_semaphores(&info, timeout) } {
+            Ok(()) => {
+                self.completed.set(value);
+                Ok(())
+            }
+            Err(vk::Result::TIMEOUT) => {
+                self.timed_out.set(true);
+                Err(vk::Result::TIMEOUT)
+            }
+            Err(error) => Err(error),
+        }
     }
 
     pub(super) fn submit(
@@ -105,8 +123,13 @@ impl Av1Decoder {
         // SAFETY: the session owns this timeline through actual completion.
         self.semaphore = unsafe { video.device.create_semaphore(&info, None) }
             .map_err(vk_error("vkCreateSemaphore (video timeline)"))?;
+        let dependency = if self.outputs.is_empty() {
+            "coincident-DPB-layout-order"
+        } else {
+            "distinct-output-layout-order"
+        };
         eprintln!(
-            "codec.av1 video_admission=timeline decode_ring={IN_FLIGHT} readback_ring={READBACKS} host_wait=byte-consumer-or-resource-reuse GPU_dependency=coincident-DPB-layout-order picture_storage=completed-mapped-lease"
+            "codec.av1 video_admission=timeline decode_ring={IN_FLIGHT} readback_ring={READBACKS} host_wait=byte-consumer-or-resource-reuse GPU_dependency={dependency} picture_storage=completed-mapped-lease"
         );
         Ok(())
     }

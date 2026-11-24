@@ -30,22 +30,16 @@ fn vk_error(context: &str) -> impl Fn(vk::Result) -> String + '_ {
 }
 pub(crate) fn check_capabilities(video: &VideoDevice) -> Result<(), String> {
     let capabilities = av1_capabilities(video)?;
-    if !capabilities.coincide
-        || !capabilities.separate_images
+    if !capabilities.separate_images
         || capabilities.max_dpb_slots < SLOTS
         || capabilities.max_active_references < 7
     {
-        return Err("AV1 device requires coincident output, separate DPB images, nine slots and seven active references".into());
+        return Err(
+            "AV1 device requires separate DPB images, nine slots and seven active references"
+                .into(),
+        );
     }
-    let usage = vk::ImageUsageFlags::VIDEO_DECODE_DPB_KHR
-        | vk::ImageUsageFlags::VIDEO_DECODE_DST_KHR
-        | vk::ImageUsageFlags::TRANSFER_SRC;
-    if !picture_formats(video, usage)?
-        .iter()
-        .any(|f| f.format == vk::Format::G8_B8R8_2PLANE_420_UNORM && f.usage.contains(usage))
-    {
-        return Err("AV1 device has no NV12 decode/DPB format".into());
-    }
+    picture_plan(video, &capabilities)?;
     Ok(())
 }
 /// AV1 session with bounded, timeline-owned decode and readback admission.
@@ -57,6 +51,9 @@ pub struct Av1Decoder {
     parameters: vk::VideoSessionParametersKHR,
     /// The DPB, one image per slot.
     pictures: Vec<DpbPicture>,
+    /// A separate decode output per slot when the DPB itself is not a
+    /// readable NV12 image. Empty when output and references coincide.
+    outputs: Vec<DpbPicture>,
     decode_work: Vec<DecodeWork>,
     decode_next: usize,
     size_alignment: u64,
@@ -66,6 +63,8 @@ pub struct Av1Decoder {
     semaphore: vk::Semaphore,
     submitted: u64,
     completed: Cell<u64>,
+    /// A timeline wait already returned `TIMEOUT`. Teardown must not wait again.
+    timed_out: Cell<bool>,
     /// No picture was decoded yet: the DPB layers are uninitialized and the
     /// session needs a reset.
     fresh: bool,
@@ -107,7 +106,27 @@ impl Drop for Av1Decoder {
         let functions = video.video.fp();
         // Lifecycle is a real consumer boundary: flush/drop must retire every
         // admitted command before freeing DPB, parameters or mapped buffers.
-        let _ = self.wait(self.submitted);
+        // One stuck timeline costs `TIMELINE_WAIT_NS` once. A worker wait that
+        // already timed out is that wait; Drop does not spend it again. The
+        // session and device stay allocated while a submission may still use
+        // them. Device loss retires the work.
+        let waited = if self.timed_out.get() {
+            Err(vk::Result::TIMEOUT)
+        } else {
+            self.wait_for(self.submitted, admission::TIMELINE_WAIT_NS)
+        };
+        match waited {
+            Ok(()) | Err(vk::Result::ERROR_DEVICE_LOST) => {}
+            Err(_) => {
+                std::mem::forget(self.video.clone());
+                for work in &mut self.readbacks {
+                    if let Some(buffer) = work.buffer.take() {
+                        std::mem::forget(buffer);
+                    }
+                }
+                return;
+            }
+        }
         for work in &mut self.decode_work {
             work.bitstream.destroy(&video);
         }
@@ -124,7 +143,7 @@ impl Drop for Av1Decoder {
                     device.destroy_command_pool(pool, None);
                 }
             }
-            for picture in self.pictures.drain(..) {
+            for picture in self.pictures.drain(..).chain(self.outputs.drain(..)) {
                 if picture.view != vk::ImageView::null() {
                     device.destroy_image_view(picture.view, None);
                 }

@@ -28,9 +28,16 @@ pub enum MixerPhase {
 /// What the render thread should do at `now_ns`.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Hash)]
 pub enum Pace {
+    /// Render one frame now. The frame clock restarts after this frame.
     Now,
+    /// The queue is well above the target. Wait, then decide again.
+    /// The render thread restarts the frame clock after the wait.
     WaitNs(u64),
+    /// No device clock. Render on the host timer.
     Timer,
+    /// The device is pacing and the queue is near its target. One frame on
+    /// the host clock, stretched by this many thousandths (950..=1050).
+    Even(u16),
 }
 
 /// Playback owner for one [`crate::Renderer`].
@@ -50,6 +57,8 @@ pub struct Mixer {
     playing: bool,
     device_ok: bool,
     target: i32,
+    /// Device period in frames. Zero until a playback stream reports one.
+    period: i32,
     stall_ns: u64,
     pulled_ns: u64,
     flush_until: u64,
@@ -80,6 +89,7 @@ impl Mixer {
             playing: false,
             device_ok: false,
             target: 0,
+            period: 0,
             stall_ns: 0,
             pulled_ns: 0,
             flush_until: 0,
@@ -162,6 +172,7 @@ impl Mixer {
             playing,
             device_ok: false,
             target: frame * prefill,
+            period: 0,
             stall_ns: 50_000_000,
             pulled_ns: 0,
             flush_until: 0,
@@ -175,6 +186,7 @@ impl Mixer {
         };
         if let Some(opened) = crate::device::open(self.rate, self.frame, self.prefill, playing) {
             self.target = opened.target;
+            self.period = opened.period;
             self.stall_ns = opened.stall_ns;
             self.device_ok = true;
             self.playback = Some(opened.playback);
@@ -277,6 +289,8 @@ impl Mixer {
                 self.stall_ns,
                 playback.queued(),
                 self.target,
+                self.period,
+                self.frame,
                 self.rate,
                 now_ns,
             ));
@@ -288,6 +302,8 @@ impl Mixer {
             self.stall_ns,
             self.wr,
             self.target,
+            self.period,
+            self.frame,
             self.rate,
             now_ns,
         ))

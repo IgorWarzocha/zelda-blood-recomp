@@ -1,4 +1,6 @@
-//! One mix's effects, in `order`. Inline kinds follow `mix_effects` in `audio_mixer.c`.
+//! One mix's effects, in processing order. [`EffectOrder`] is built once per
+//! frame; each mix walks its slice. Inline kinds follow `mix_effects` in
+//! `audio_mixer.c`.
 
 use crate::Error;
 use crate::audren::{EffectIn, MIX_BUSES, MixIn};
@@ -7,6 +9,36 @@ use crate::fx_state::EffectSlot;
 use crate::guest::GuestMemory;
 use crate::wire_read::f32_at;
 
+/// Live effects for one frame, in mix, processing order, then slot.
+///
+/// `kind == 0` and indexes past the slot table are left out. The frame that
+/// builds this owns the effect list until every mix has run.
+pub struct EffectOrder {
+    entries: Vec<(i32, i32, usize)>,
+}
+
+impl EffectOrder {
+    pub fn build(effects: &[EffectIn], slot_count: usize) -> Self {
+        let mut entries = Vec::new();
+        for (index, effect) in effects.iter().enumerate() {
+            if effect.kind == 0 || index >= slot_count {
+                continue;
+            }
+            entries.push((effect.mix_id, effect.order, index));
+        }
+        entries.sort_unstable();
+        Self { entries }
+    }
+
+    fn for_mix(&self, mix_id: i32) -> impl Iterator<Item = usize> + '_ {
+        let first = self.entries.partition_point(|&(mix, _, _)| mix < mix_id);
+        self.entries[first..]
+            .iter()
+            .take_while(move |&&(mix, _, _)| mix == mix_id)
+            .map(|&(_, _, index)| index)
+    }
+}
+
 pub fn apply(
     buf: &mut [f32],
     frame: usize,
@@ -14,23 +46,13 @@ pub fn apply(
     mix_id: i32,
     mixes: &[MixIn],
     effects: &[EffectIn],
+    order: &EffectOrder,
     slots: &mut [EffectSlot],
     memory: &mut GuestMemory,
     revision: u32,
     reported: &mut u32,
 ) -> Result<(), Error> {
-    let mut order: Vec<usize> = Vec::new();
-    for (index, effect) in effects.iter().enumerate() {
-        if effect.kind == 0 || effect.mix_id != mix_id || index >= slots.len() {
-            continue;
-        }
-        let mut at = order.len();
-        while at > 0 && effects[order[at - 1]].order > effect.order {
-            at -= 1;
-        }
-        order.insert(at, index);
-    }
-    for index in order {
+    for index in order.for_mix(mix_id) {
         dispatch(
             buf,
             frame,
