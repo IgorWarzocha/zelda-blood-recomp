@@ -2,7 +2,7 @@
 //! Only demand fills a Source OnceLock; unused speculation must be evictable.
 use super::*;
 use std::{
-    collections::{HashMap, VecDeque},
+    collections::{BTreeMap, HashMap, VecDeque},
     sync::{
         Condvar, Mutex, OnceLock, Weak,
         atomic::{AtomicU64, Ordering},
@@ -12,14 +12,16 @@ use std::{
 mod demand;
 mod flight;
 mod known;
+mod progress;
 use demand::Demand;
 pub use demand::{PacketSourceObserver, PacketSourceSample};
 pub use flight::SourceAnalysisFailure;
 pub(super) use flight::inherit_failure;
 pub use known::KnownComputeSources;
 
-const BACKLOG: usize = 64;
+const BACKLOG: usize = 256;
 const INPUT_BYTES: usize = 8 * 1024 * 1024;
+const MAX_WORKERS: usize = 64;
 // Weak observation metadata, not another owner/cache of decoded programs.
 const READY_RECEIPTS: usize = 128;
 const DETAIL: u64 = 64;
@@ -53,89 +55,58 @@ struct Queue {
     known: known::Known,
     demand: Option<Arc<Demand>>,
     running: Vec<[u8; 32]>,
+    optional_running: usize,
+    peak_queued: usize,
+    peak_input_bytes: usize,
     bytes: usize,
     entries: HashMap<[u8; 32], Entry>,
+    ready_receipts: BTreeMap<u64, [u8; 32]>,
     submitted: u64,
     completed: u64,
+    flight_completed: u64,
     coalesced: u64,
     superseded: u64,
+    promoted_binds: u64,
     retired_unused: u64,
     pressure: u64,
     expired: u64,
     failures: u64,
     requests: u64,
+    pending_joins: u64,
+    join_us: u64,
+    max_join_us: u64,
     observed: u64,
     reused: u64,
-    evicted_before_use: u64,
+    receipt_mismatch: u64,
     pending_requests: u64,
 }
 
 impl Queue {
+    fn remove_entry(&mut self, identity: &[u8; 32]) -> Option<Entry> {
+        let entry = self.entries.remove(identity)?;
+        if entry.finished {
+            self.ready_receipts.remove(&entry.timing.sequence);
+        }
+        Some(entry)
+    }
+
     fn forget_job(&mut self, job: &Job) {
         if self
             .entries
             .get(&job.identity)
             .is_some_and(|entry| Arc::ptr_eq(&entry.timing, &job.timing))
         {
-            self.entries.remove(&job.identity);
+            self.remove_entry(&job.identity);
         }
     }
 
     fn retire_ready(&mut self) {
-        while self.entries.values().filter(|entry| entry.finished).count() > READY_RECEIPTS {
-            let oldest = self
-                .entries
-                .iter()
-                .filter(|(_, entry)| entry.finished)
-                .min_by_key(|(_, entry)| entry.timing.sequence)
-                .map(|(key, _)| *key)
-                .unwrap();
+        while self.ready_receipts.len() > READY_RECEIPTS {
+            let (_, oldest) = self.ready_receipts.pop_first().unwrap();
             self.entries.remove(&oldest);
             self.retired_unused += 1;
         }
     }
-
-    fn progress(&self) -> Progress {
-        Progress {
-            submitted: self.submitted,
-            completed: self.completed,
-            queued: self.jobs.len(),
-            input_bytes: self.bytes,
-            active: self.running.len(),
-            ready: self.entries.values().filter(|entry| entry.finished).count(),
-            coalesced: self.coalesced,
-            superseded: self.superseded,
-            retired_unused: self.retired_unused,
-            pressure: self.pressure,
-            expired: self.expired,
-            failures: self.failures,
-            requests: self.requests,
-            observed: self.observed,
-            reused: self.reused,
-            evicted_before_use: self.evicted_before_use,
-            pending_requests: self.pending_requests,
-        }
-    }
-}
-
-struct Progress {
-    submitted: u64,
-    completed: u64,
-    queued: usize,
-    input_bytes: usize,
-    active: usize,
-    ready: usize,
-    coalesced: u64,
-    superseded: u64,
-    retired_unused: u64,
-    pressure: u64,
-    expired: u64,
-    failures: u64,
-    requests: u64,
-    observed: u64,
-    reused: u64,
-    evicted_before_use: u64,
-    pending_requests: u64,
 }
 
 struct Pool {
@@ -171,7 +142,7 @@ impl Pool {
             usize::from,
         );
         let mut workers = 0;
-        for index in 0..cpu_slots.min(BACKLOG) {
+        for index in 0..cpu_slots.min(MAX_WORKERS) {
             let owner = Arc::clone(&pool);
             match std::thread::Builder::new()
                 .name(format!("source-analysis-{index}"))
@@ -191,50 +162,32 @@ impl Pool {
         self.epoch.elapsed().as_micros() as u64 + 1
     }
 
-    fn report(&self, p: &Progress) {
-        eprintln!(
-            "native.source_analysis_progress submitted={} completed={} queued={} input_bytes={} active={} ready_receipts={} coalesced={} superseded={} retired_unused_receipts={} pressure={} expired={} failures={} requests={} observed={} shared_analysis={} evicted_before_use={} pending_requests={} enqueue_skipped={} workers={}; speculative recorded-bind jobs only, after exact packet demand",
-            p.submitted,
-            p.completed,
-            p.queued,
-            p.input_bytes,
-            p.active,
-            p.ready,
-            p.coalesced,
-            p.superseded,
-            p.retired_unused,
-            p.pressure,
-            p.expired,
-            p.failures,
-            p.requests,
-            p.observed,
-            p.reused,
-            p.evicted_before_use,
-            p.pending_requests,
-            self.enqueue_skipped.load(Ordering::Relaxed),
-            self.workers.load(Ordering::Acquire),
-        );
-    }
-
     fn run(&self) {
         loop {
             let job = {
                 let mut queue = self.queue.lock().expect("source analysis queue poisoned");
                 loop {
-                    if let Some(flight) = queue.flights.next() {
-                        break Work::Flight(flight, false);
+                    let optional_limit = (self.workers.load(Ordering::Acquire) as usize)
+                        .saturating_sub(2)
+                        .max(1);
+                    let optional = queue.optional_running < optional_limit;
+                    if let Some((flight, prediction)) = queue.flights.next(optional) {
+                        queue.optional_running += usize::from(prediction);
+                        break Work::Flight(flight, false, prediction);
                     }
                     if let Some(demand) = &queue.demand {
                         if demand.admit_helper() {
                             break Work::Demand(demand.clone());
                         }
-                    } else {
+                    } else if optional {
                         if let Some(source) = queue.known.next() {
-                            break Work::Flight(queue.flights.open(&source), true);
+                            queue.optional_running += 1;
+                            break Work::Flight(queue.flights.open(&source), true, true);
                         }
                         if let Some(job) = queue.jobs.pop_back() {
                             queue.bytes -= job.bytes;
                             queue.running.push(job.identity);
+                            queue.optional_running += 1;
                             break Work::Speculation(job);
                         }
                     }
@@ -250,8 +203,8 @@ impl Pool {
                     demand.help();
                     continue;
                 }
-                Work::Flight(flight, known) => {
-                    flight.run(self, known);
+                Work::Flight(flight, known, optional) => {
+                    flight.run(self, known, optional);
                     continue;
                 }
             };
@@ -280,6 +233,7 @@ impl Pool {
                     .position(|id| *id == job.identity)
                     .unwrap();
                 queue.running.swap_remove(position);
+                queue.optional_running -= 1;
                 queue.completed += 1;
                 queue.expired += u64::from(expired);
                 queue.pressure += u64::from(!expired && !admitted);
@@ -297,6 +251,9 @@ impl Pool {
                         .as_ref()
                         .and_then(|r| r.as_ref().ok())
                         .map(Arc::downgrade);
+                    queue
+                        .ready_receipts
+                        .insert(job.timing.sequence, job.identity);
                 }
                 queue.retire_ready();
                 queue.progress()
@@ -325,7 +282,7 @@ impl Pool {
 }
 
 enum Work {
-    Flight(Arc<flight::Flight>, bool),
+    Flight(Arc<flight::Flight>, bool, bool),
     Demand(Arc<Demand>),
     Speculation(Job),
 }
@@ -355,16 +312,14 @@ impl Source {
         if self.analysis_result_ready() || queue.known.contains(self) {
             return;
         }
-        queue
-            .entries
-            .retain(|_, entry| entry.source.strong_count() != 0);
         if queue.entries.get(&identity).is_some_and(|entry| {
-            !entry.finished
-                || entry.failed
-                || entry
-                    .analysis
-                    .as_ref()
-                    .is_some_and(|a| a.strong_count() != 0)
+            entry.source.strong_count() != 0
+                && (!entry.finished
+                    || entry.failed
+                    || entry
+                        .analysis
+                        .as_ref()
+                        .is_some_and(|a| a.strong_count() != 0))
         }) {
             queue.coalesced += 1;
             return;
@@ -389,6 +344,7 @@ impl Source {
             ready: AtomicU64::new(0),
         });
         let source = Arc::downgrade(self);
+        queue.remove_entry(&identity);
         queue.entries.insert(
             identity,
             Entry {
@@ -406,24 +362,31 @@ impl Source {
             timing,
         });
         queue.bytes += bytes;
+        queue.peak_queued = queue.peak_queued.max(queue.jobs.len());
+        queue.peak_input_bytes = queue.peak_input_bytes.max(queue.bytes);
         drop(queue);
         pool.wake.notify_one();
     }
 
     /// New actual live-product request, not a warm per-draw path. Comparing the
     /// analysis Arc proves reuse even though the ordinary cache can evict IR.
-    pub fn observe_analysis_use(&self) {
+    fn observe_analysis_use(&self, wait_us: Option<u64>) {
         let Some(pool) = POOL.get() else { return };
         let identity = self.identity();
         let (entry, progress) = {
             let mut queue = pool.queue.lock().expect("source analysis queue poisoned");
             queue.requests += 1;
+            if let Some(wait_us) = wait_us {
+                queue.pending_joins += 1;
+                queue.join_us += wait_us;
+                queue.max_join_us = queue.max_join_us.max(wait_us);
+            }
             let entry = if queue
                 .entries
                 .get(&identity)
                 .is_some_and(|e| std::ptr::eq(e.source.as_ptr(), self))
             {
-                queue.entries.remove(&identity)
+                queue.remove_entry(&identity)
             } else {
                 None
             };
@@ -439,7 +402,7 @@ impl Source {
                 });
             queue.observed += u64::from(entry.is_some());
             queue.reused += u64::from(reused);
-            queue.evicted_before_use += u64::from(
+            queue.receipt_mismatch += u64::from(
                 entry
                     .as_ref()
                     .is_some_and(|entry| entry.finished && !entry.failed && !reused),

@@ -66,7 +66,7 @@ pub(super) async fn join(
         return Ok(());
     }
     for source in sources.into_iter().flatten() {
-        source.nominate_analysis();
+        source.nominate_ordered_analysis();
     }
     // Source work has started. Let earlier original captures finish and
     // publish their actual prefix before an unresolved source parks this head.

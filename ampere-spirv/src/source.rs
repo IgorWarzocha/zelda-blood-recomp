@@ -9,7 +9,7 @@ use crate::{Error, analysis, decode, interface::Analysis, program, sha256};
 mod owner;
 pub use owner::DecodedSource;
 
-const MAX_RECENT_SOURCES: usize = 128;
+const MAX_RECENT_SOURCES: usize = 256;
 const MAX_RECENT_BYTES: usize = 256 * 1024 * 1024;
 type Key = ([u8; 32], [u8; 32]);
 type Result = std::result::Result<Arc<Prepared>, Error>;
@@ -153,6 +153,14 @@ struct Cache {
     entries: HashMap<Key, Weak<Entry>>,
     recent: VecDeque<Arc<Entry>>,
     retained_bytes: usize,
+    peak_bytes: usize,
+    capacity_evictions: u64,
+    byte_evictions: u64,
+    oversized: u64,
+    decodes: u64,
+    joins: u64,
+    ready_hits: u64,
+    next_weak_prune: usize,
 }
 
 impl Cache {
@@ -162,8 +170,11 @@ impl Cache {
         }
         // The weak index must not grow with every source visited in an archive.
         // Running callers keep their entry alive even when it is not retained.
-        if self.entries.len() >= MAX_RECENT_SOURCES * 2 {
+        if self.entries.len() >= self.next_weak_prune {
             self.entries.retain(|_, entry| entry.strong_count() != 0);
+            // Live Source owners can outnumber the recent cache. Do not
+            // rescan them at every new decode once that happens.
+            self.next_weak_prune = self.entries.len() + MAX_RECENT_SOURCES * 2;
         }
         let entry = Arc::new(Entry::default());
         self.entries.insert(key, Arc::downgrade(&entry));
@@ -181,12 +192,20 @@ impl Cache {
         if bytes <= MAX_RECENT_BYTES {
             self.retained_bytes += bytes;
             self.recent.push_back(Arc::clone(entry));
+        } else {
+            self.oversized += 1;
         }
         while self.recent.len() > MAX_RECENT_SOURCES || self.retained_bytes > MAX_RECENT_BYTES {
+            if self.retained_bytes > MAX_RECENT_BYTES {
+                self.byte_evictions += 1;
+            } else {
+                self.capacity_evictions += 1;
+            }
             let old = self.recent.pop_front().unwrap();
             self.retained_bytes -= old.retained_bytes();
             retired.push(old);
         }
+        self.peak_bytes = self.peak_bytes.max(self.retained_bytes);
         retired
     }
 }
@@ -204,13 +223,24 @@ fn acquire(control: &[u8], code: &[u8]) -> std::result::Result<Arc<Entry>, Error
     let entry = CACHE.lock().unwrap().entry(key);
     // Only callers for the same source wait here. Decoding, scalar/CFG work,
     // memory accounting and later emission never hold the process-wide lock.
+    let ready = entry.prepared.get().is_some();
+    let mut decoded = false;
     let result = entry
         .prepared
-        .get_or_init(|| Prepared::decode(control, code).map(Arc::new))
+        .get_or_init(|| {
+            decoded = true;
+            Prepared::decode(control, code).map(Arc::new)
+        })
         .as_ref()
         .map(|_| ())
         .map_err(|error| *error);
-    let retired = CACHE.lock().unwrap().remember(&entry);
+    let retired = {
+        let mut cache = CACHE.lock().unwrap();
+        cache.decodes += u64::from(decoded);
+        cache.ready_hits += u64::from(ready);
+        cache.joins += u64::from(!decoded && !ready);
+        cache.remember(&entry)
+    };
     // Releasing a large scalar DAG can be expensive too.
     drop(retired);
     result?;

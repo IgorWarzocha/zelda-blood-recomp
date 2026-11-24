@@ -20,6 +20,24 @@ impl std::fmt::Debug for DecodedSource {
 }
 
 impl DecodedSource {
+    /// Cache ownership only. Active Source borrowers can keep a decoded
+    /// product alive beyond the recent cache's eviction.
+    pub fn recent_cache_progress() -> impl std::fmt::Display {
+        let cache = CACHE.lock().unwrap();
+        format!(
+            "decoded_recent={} decoded_bytes={} decoded_peak_bytes={} decoded_slots_limit={MAX_RECENT_SOURCES} decoded_bytes_limit={MAX_RECENT_BYTES} decoded_slot_evictions={} decoded_byte_evictions={} decoded_oversized={} decoded_cold={} decoded_inflight={} decoded_ready_hits={}",
+            cache.recent.len(),
+            cache.retained_bytes,
+            cache.peak_bytes,
+            cache.capacity_evictions,
+            cache.byte_evictions,
+            cache.oversized,
+            cache.decodes,
+            cache.joins,
+            cache.ready_hits,
+        )
+    }
+
     /// The complete immutable byte pair owns one decoded program and analysis.
     /// Runtime resource values and paired task decoration never enter it.
     pub fn new(control: Arc<[u8]>, code: Arc<[u8]>) -> std::result::Result<Self, Error> {

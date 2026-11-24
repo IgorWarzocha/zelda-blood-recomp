@@ -236,6 +236,7 @@ fn run(
         network: Arc::new(network_calls::State::with_symbols(&symbols).map_err(Error::Boot)?),
     };
     let result = boot::run(&loaded, &symbols, process, &mut progress, parameters);
+    shader::native::Source::report_analysis_progress();
     report::write(&mut io::stdout(), exefs, &loaded, &progress)?;
     result
 }

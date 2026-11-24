@@ -91,13 +91,19 @@ impl Flights {
         flight
     }
 
-    pub(super) fn next(&mut self) -> Option<Arc<Flight>> {
-        self.heads.pop_front().or_else(|| self.jobs.pop_front())
+    pub(super) fn next(&mut self, optional: bool) -> Option<(Arc<Flight>, bool)> {
+        if let Some(head) = self.heads.pop_front() {
+            return Some((head, false));
+        }
+        if !optional {
+            return None;
+        }
+        self.jobs.pop_front().map(|flight| (flight, true))
     }
 }
 
 impl Flight {
-    pub(super) fn run(&self, pool: &Pool, known: bool) {
+    pub(super) fn run(&self, pool: &Pool, known: bool, optional: bool) {
         const EVENT: &str = "nvn_source_analysis_flight";
         let trace = platform::frame_trace::event_enabled(EVENT).then(platform::frame_trace::now_ns);
         let panicked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
@@ -113,6 +119,8 @@ impl Flight {
             }
             queue.known.finish(&self.source, known);
             queue.flights.active.remove(&key(&self.source));
+            queue.optional_running -= usize::from(optional);
+            queue.flight_completed += 1;
         }
         let waiters = {
             let mut state = self.state.lock().unwrap();
@@ -126,7 +134,7 @@ impl Flight {
             platform::frame_trace::event(
                 EVENT,
                 format_args!(
-                    "begin_ns={begin_ns} end_ns={} source={:02x?} startup={known}",
+                    "phase=complete begin_ns={begin_ns} end_ns={} source={:02x?} startup={known} optional={optional} panicked={panicked}",
                     platform::frame_trace::now_ns(),
                     self.source.identity(),
                 ),
@@ -157,6 +165,36 @@ pub(in crate::native::preparation) fn inherit_failure(source: &Source, pair: &Ar
 }
 
 impl Source {
+    fn schedule_analysis(self: &Arc<Self>, head: bool) -> Option<Arc<Flight>> {
+        let pool = pool();
+        if pool.workers.load(Ordering::Acquire) == 0 {
+            return None;
+        }
+        let mut queue = pool.queue.lock().unwrap();
+        if self.analysis_result_ready() || queue.flights.failed(self) {
+            return None;
+        }
+        let flight = queue.flights.request(self, head)?;
+        queue.known.promote(self);
+        if head {
+            // Only displace the exact unstarted weak nomination. A running
+            // decode stays available through Ampere's original shared entry.
+            if let Some(index) = queue
+                .jobs
+                .iter()
+                .position(|job| job.source.as_ptr() == Arc::as_ptr(self))
+            {
+                let job = queue.jobs.remove(index).unwrap();
+                queue.bytes -= job.bytes;
+                queue.forget_job(&job);
+                queue.promoted_binds += 1;
+            }
+        }
+        drop(queue);
+        pool.wake.notify_one();
+        Some(flight)
+    }
+
     /// Consume the original result at the actual ordered stage. An analysis
     /// worker failure cannot turn an unseen or skipped operation into a fault.
     pub fn prepared_analysis(&self) -> Result<Arc<Analysis>, SourceAnalysisFailure> {
@@ -175,18 +213,13 @@ impl Source {
         if self.analysis_result_ready() {
             return;
         }
-        let pool = pool();
-        if pool.workers.load(Ordering::Acquire) == 0 {
-            return;
-        }
-        let mut queue = pool.queue.lock().unwrap();
-        if !self.analysis_result_ready()
-            && !queue.flights.failed(self)
-            && queue.flights.request(self, false).is_some()
-        {
-            queue.known.promote(self);
-            drop(queue);
-            pool.wake.notify_one();
+        self.schedule_analysis(false);
+    }
+
+    /// Start all actual launch inputs before sealing the earlier prefix.
+    pub fn nominate_ordered_analysis(self: &Arc<Self>) {
+        if !self.analysis_result_ready() {
+            self.schedule_analysis(true);
         }
     }
 
@@ -201,16 +234,31 @@ impl Source {
             let _ = self.analysis();
             return;
         }
-        let flight = {
-            let mut queue = pool.queue.lock().unwrap();
-            if self.analysis_result_ready() || queue.flights.failed(self) {
-                return;
-            }
-            let flight = queue.flights.request(self, true).unwrap();
-            queue.known.promote(self);
-            flight
-        };
-        pool.wake.notify_one();
-        std::future::poll_fn(|cx| flight.poll(cx)).await;
+        const EVENT: &str = "nvn_source_analysis_flight";
+        let trace = platform::frame_trace::event_enabled(EVENT).then(platform::frame_trace::now_ns);
+        let mut pending = None;
+        if let Some(flight) = self.schedule_analysis(true) {
+            std::future::poll_fn(|cx| {
+                let result = flight.poll(cx);
+                if result.is_pending() {
+                    pending.get_or_insert_with(Instant::now);
+                }
+                result
+            })
+            .await;
+        }
+        self.observe_analysis_use(pending.map(|at| at.elapsed().as_micros() as u64));
+        if let Some(begin_ns) = trace {
+            platform::frame_trace::event(
+                EVENT,
+                format_args!(
+                    "phase=ordered_join begin_ns={begin_ns} end_ns={} source={:02x?} ready={} suspended={}",
+                    platform::frame_trace::now_ns(),
+                    self.identity(),
+                    self.analysis_result_ready(),
+                    pending.is_some(),
+                ),
+            );
+        }
     }
 }

@@ -11,8 +11,21 @@ const LOWERING_MODULE: &str = "src/native/lowering.rs";
 // publication arm. The old optimized arm and source analysis are unchanged.
 // Preserve their namespaces for these bytes only, not for future source edits.
 fn native_source_digest(path: &std::path::Path, digest: [u8; 32]) -> [u8; 32] {
+    if path == std::path::Path::new("../ampere-spirv/src/source.rs") {
+        // Only recent retention policy and cache accounting changed.
+        return equivalent_digest(
+            digest,
+            "dadaa3e170e9be5bc74775713a28bfaea4a52a895e0159ef02e853f4ba312756",
+            "daf0d49158fee6c816390e584755cd634f8a0e780948db0ee36a623465a1efaf",
+        );
+    }
     if path == std::path::Path::new("../ampere-spirv/src/source/owner.rs") {
-        // The added method only exposes existing accounting to startup.
+        // Both revisions only expose decoded-owner or cache accounting.
+        let digest = equivalent_digest(
+            digest,
+            "8fb13b6d0082a57950a72e434b1edb32898ae1e48f7308c15d19d640924e97b4",
+            "3897e8127c185cae14ea4246b43cf0375273ab4940301f3810bda1ae8b9b8965",
+        );
         return equivalent_digest(
             digest,
             "3897e8127c185cae14ea4246b43cf0375273ab4940301f3810bda1ae8b9b8965",
