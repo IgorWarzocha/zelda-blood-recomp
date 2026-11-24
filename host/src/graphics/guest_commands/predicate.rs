@@ -155,14 +155,16 @@ impl Cursor {
                     ),
                 );
             }
-            Err(Block::Physical(receipt, origin))
-                if self.last_block.replace(receipt.value()) != Some(receipt.value()) =>
-            {
+            Err(block) => {
+                let Some((value, origin)) = block.wait_trace() else { return; };
+                if self.last_block.replace(value) == Some(value) {
+                    return;
+                }
                 platform::frame_trace::event(
                     "nvn_predicate_consumer",
                     format_args!(
                         "queue={queue} test={test:?} wait={} origin={origin} programs={programs} trailing_points={points} native_ops={} buffer_writers={} texture_writers={} late_selection={}",
-                        receipt.value(),
+                        value,
                         bodies
                             .iter()
                             .map(nvn::Program::native_commands)
@@ -185,7 +187,6 @@ impl Cursor {
                     ),
                 );
             }
-            _ => {}
         }
     }
 
@@ -226,7 +227,7 @@ impl Cursor {
                     }
                     Operand::Publish(at) => return Ok(Err(Block::Publish(at))),
                     Operand::Wait(receipt) => {
-                        return Ok(Err(Block::Physical(receipt, "predicate-producer")));
+                        return Ok(Err(Block::Observation(receipt, "predicate-producer")));
                     }
                     Operand::Device(read) => {
                         self.read = Some(read);

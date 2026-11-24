@@ -25,6 +25,7 @@ pub(in crate::graphics) struct PagePublication {
     readback: Option<nvn::Readback>,
     scope: Vec<Range<u64>>,
     codecs: Vec<(Range<usize>, Packing)>,
+    blocked_read: Vec<fault_release::BlockedRead>,
 }
 
 struct PageBytes {
@@ -70,12 +71,21 @@ impl PagePublication {
     }
 
     fn finish_timeout(self, ns: u64) -> Result<ReadyPage, BootFault> {
+        // The SDK finish path may not have visited the native worker's poll.
+        // Record only actual waits, not merely prepared publication work.
+        if !self.blocked_read.is_empty() {
+            let _ = self.pending_native_receipt()?;
+        }
+        for receipt in self.direct_observations() {
+            if !receipt.wait_timeout(ns).map_err(fault)? {
+                return Err(fault("NVN exact host observation did not complete"));
+            }
+        }
         let native = self
             .readback
             .map(|readback| readback.publish_timeout(ns))
             .transpose()
             .map_err(fault)?;
-        readiness::verify_ready(self.pages.iter().flat_map(PendingPage::direct_receipts), ns)?;
         let mut decoded = Vec::new();
         let split = self
             .codecs
@@ -182,8 +192,8 @@ impl Coherence {
                 || state.versions.at(address) != Some(&page.work.submission)
                 || page.work.direct.iter().any(|patch| {
                     aliases
-                        .host_release(patch.range())
-                        .is_none_or(|current| current.value() != patch.release.value())
+                        .host_observation(patch.range())
+                        .is_none_or(|current| current != patch.release)
                 })
             {
                 complete = false;
@@ -211,6 +221,25 @@ impl Coherence {
                 return Err(fault(("NVN CPU guard changed before publication", address)));
             }
             state.published_range(aliases, address..address + PAGE_SIZE)?;
+            if platform::frame_trace::event_enabled("nvn_native_point_publish") {
+                for patch in &page.work.direct {
+                    if let Some(point) = &patch.point {
+                        platform::frame_trace::event(
+                            "nvn_native_point_publish",
+                            format_args!(
+                                "page={address} generation={generation} batch={} after_program={} after_command={} report_bytes={} publication_start={} publication_bytes={} physical_complete={}",
+                                point.value(),
+                                point.producer_position().unwrap(),
+                                point.producer_command().unwrap(),
+                                point.report_bytes(),
+                                address + patch.at as u64,
+                                patch.span.size(),
+                                point.physical_completed().map_err(fault)?
+                            ),
+                        );
+                    }
+                }
+            }
             if !page.work.direct.is_empty()
                 && platform::frame_trace::event_enabled("nvn_cpu_direct_raw")
             {

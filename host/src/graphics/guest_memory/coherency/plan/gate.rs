@@ -42,6 +42,10 @@ impl IssuePreparation {
             .is_some_and(|prefix| prefix.changes_event(address))
     }
 
+    pub(in crate::graphics) fn pending_event_value(&self, address: u64) -> Option<u32> {
+        self.aliases.as_ref()?.pending_event_value(address)
+    }
+
     pub(in crate::graphics) fn wait_before_suffix(&mut self, producer: nvn::Submission) {
         debug_assert!(!self.is_empty());
         self.aliases.as_mut().unwrap().wait_before_suffix(producer);
@@ -228,7 +232,7 @@ impl Resources {
             .get_or_insert_with(|| self.aliases.prefix(preparation.workers.clone()));
         let _trace =
             platform::frame_trace::Span::begin("nvn_issue_aliases", format_args!("programs=1"));
-        let (points, image_trace) = input.alias_input();
+        let (points, report_demands, image_trace) = input.alias_input();
         aliases.append(
             &mut self.aliases,
             device,
@@ -237,6 +241,7 @@ impl Resources {
             &mut LinkImages::new(&self.images, &self.pools),
             &mut loan,
             chosen,
+            report_demands,
             image_trace,
         )?;
         preparation

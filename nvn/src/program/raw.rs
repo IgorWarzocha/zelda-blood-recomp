@@ -30,6 +30,18 @@ impl RawProducer {
 }
 
 impl Program {
+    /// Event signals originate in a dedicated one-op source. Its linked
+    /// aliases precede the signal; unrelated sources cannot fuse into it.
+    pub(crate) fn event_signal_address(&self) -> Option<u64> {
+        if self.0.source.ops.len() != 1 || !self.0.tail.is_empty() || self.0.gate.is_some() {
+            return None;
+        }
+        let Op::EventSignal(signal) = self.0.source.ops.first()? else {
+            return None;
+        };
+        Some(signal.destination.buffer.address + signal.destination.offset)
+    }
+
     pub fn raw_producer(&self, index: usize) -> Option<RawProducer> {
         let range = |span: &Span| {
             let lo = span.buffer.address + span.offset;

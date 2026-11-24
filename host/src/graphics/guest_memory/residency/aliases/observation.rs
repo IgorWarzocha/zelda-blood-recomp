@@ -57,6 +57,23 @@ impl HostVisible {
         &self.0.receipt
     }
 
+    /// Only the actual native read admission can select an early observation.
+    /// The owner retains the accepted release and exact physical slice; equality
+    /// of tail values alone does not make another alias interval current.
+    pub(in crate::graphics::guest_memory) fn native_observation(
+        &self,
+        span: &nvn::PhysicalSlice,
+        writer: &nvn::Submission,
+    ) -> Option<nvn::HostObservation> {
+        let receipt = self.receipt();
+        // The exact retained alias interval is revoked by every overlapping
+        // writer. A later write elsewhere on the page may advance its version
+        // without changing this fragment's original release.
+        (receipt.same_timeline(writer) && receipt.value() <= writer.value())
+            .then(|| receipt.host_observation(span))
+            .flatten()
+    }
+
     pub(in crate::graphics::guest_memory) fn observed<const N: usize>(
         &self,
         physical: u64,

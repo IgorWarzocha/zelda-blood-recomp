@@ -227,7 +227,7 @@ impl Resources {
         );
         let scopes = publication::scopes([(address, bytes)])?;
         Ok((
-            self.begin_observation(device, scopes, Some(address))?,
+            self.begin_observation(device, scopes, Some(address), !page.write)?,
             bytes,
         ))
     }

@@ -294,15 +294,17 @@ impl Device {
             entries: acquires,
             counts,
         }: AcquirePlan,
+        mut event_cuts: super::submit::event_points::Cuts,
         graphics_waits: Vec<(usize, vk::SemaphoreSubmitInfo<'static>)>,
         shaders: bool,
         timestamps: bool,
         diagnostics: Vec<crate::predicate::diagnostic::Item>,
     ) -> Result<crate::Submission, Error> {
         if acquires.is_empty() {
-            return self.enqueue(
+            return self.enqueue_with_points(
                 std::borrow::Cow::Owned(buffers),
                 &graphics_waits,
+                event_cuts,
                 shaders,
                 timestamps,
                 diagnostics,
@@ -317,9 +319,13 @@ impl Device {
         let mut graphics = graphics_waits.into_iter().peekable();
         let mut inserted = 0;
         let mut previous = 0;
+        let mut point_cursor = 0;
         let mut src = buffers.into_iter();
         for (before, acquire) in &acquires {
             commands.extend(src.by_ref().take(*before - previous));
+            // A point after the preceding command is before the initializer
+            // for the next program at this very same boundary.
+            event_cuts.shift_through(&mut point_cursor, *before, inserted);
             // If both dependencies start here, the graphics wait also guards
             // the exact image acquire/initializer before the consuming body.
             while let Some((at, wait)) = graphics.next_if(|(at, _)| at <= before) {
@@ -338,9 +344,11 @@ impl Device {
         }
         commands.extend(src);
         waits.extend(graphics.map(|(at, wait)| (at + inserted, wait)));
-        let result = self.enqueue(
+        event_cuts.shift_through(&mut point_cursor, usize::MAX, inserted);
+        let result = self.enqueue_with_points(
             std::borrow::Cow::Owned(commands),
             &waits,
+            event_cuts,
             shaders,
             timestamps,
             diagnostics,
@@ -388,6 +396,7 @@ impl Device {
                     entries: vec![(0, acquire)],
                     counts: None,
                 },
+                Default::default(),
                 Vec::new(),
                 false,
                 false,

@@ -10,6 +10,7 @@ pub(in crate::graphics::guest_commands) struct EventDemands {
 
 struct Wait {
     address: u64,
+    physical: u64,
     backing: u64,
     expected: u32,
     wrap: bool,
@@ -23,6 +24,7 @@ impl EventDemands {
             queue,
             Wait {
                 address: word.address(),
+                physical: word.physical_address(),
                 backing: word.backing_serial(),
                 expected,
                 wrap,
@@ -36,14 +38,16 @@ impl EventDemands {
         }
     }
 
-    pub fn needs_set(&self, producer: u32, word: &EventWord, value: u32) -> bool {
-        // This only cuts after the original validated native SET. The consumer
-        // must still observe its own live word and the accepted producer receipt.
+    /// None means an ADD result is unknown, not that its wait is satisfied.
+    /// Publish a potentially releasing producer rather than hold it behind a
+    /// suffix. Only the consumer's live observation can decide the wait.
+    pub fn needs_signal(&self, producer: u32, word: &EventWord, result: Option<u32>) -> bool {
         self.blocked.iter().any(|(&queue, demand)| {
             queue != producer
                 && demand.address == word.address()
+                && demand.physical == word.physical_address()
                 && demand.backing == word.backing_serial()
-                && matches_wait(value, demand.expected, demand.wrap)
+                && result.is_none_or(|value| matches_wait(value, demand.expected, demand.wrap))
         })
     }
 }

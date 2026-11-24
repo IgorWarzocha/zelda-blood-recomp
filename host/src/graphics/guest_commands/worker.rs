@@ -97,7 +97,8 @@ fn drive(
         if stop.load(Ordering::Acquire) {
             break;
         }
-        let mut physical: Option<nvn::Submission> = None;
+        let mut physical: Option<nvn::HostObservation> = None;
+        let mut host_point_pending = false;
         let mut guest_word = false;
         let mut runnable = false;
         addresses.clear();
@@ -136,12 +137,12 @@ fn drive(
                 Advance::Blocked(Block::Publish(word)) => {
                     publish.get_or_insert((index, word));
                 }
-                Advance::Blocked(Block::Physical(receipt, _))
-                    if physical
-                        .as_ref()
-                        .is_none_or(|prior| receipt.value() < prior.value()) =>
-                {
-                    physical = Some(receipt);
+                Advance::Blocked(Block::Physical(receipt, _)) => {
+                    nominate(&mut physical, receipt.into());
+                }
+                Advance::Blocked(Block::Observation(receipt, _)) => {
+                    host_point_pending |= receipt.producer_position().is_some();
+                    nominate(&mut physical, receipt);
                 }
                 Advance::Blocked(Block::GuestWord(_)) => guest_word = true,
                 _ => {}
@@ -190,13 +191,9 @@ fn drive(
             }
         }
         if let Some(pending) = publication.as_ref() {
-            if let Some(receipt) = pending.pending_receipt()? {
-                if physical
-                    .as_ref()
-                    .is_none_or(|prior| receipt.value() < prior.value())
-                {
-                    physical = Some(receipt);
-                }
+            if let Some(receipt) = pending.pending_native_receipt()? {
+                host_point_pending |= receipt.producer_position().is_some();
+                nominate(&mut physical, receipt);
             } else {
                 // Every receipt is already complete. Never enter the blocking
                 // finish_scopes retry loop while another queue is Runnable.
@@ -225,10 +222,11 @@ fn drive(
                 format_args!("value={} word={guest_word}", receipt.value()),
             );
             physical_waits += 1;
-            gate.wait(
+            let ns = timeout.map_or(u64::MAX, |t| t.as_nanos() as u64);
+            gate.wait_observation(
                 &receipt,
                 || wake.snapshot() != observed,
-                timeout.map_or(u64::MAX, |t| t.as_nanos() as u64),
+                if host_point_pending { ns.min(1_000_000) } else { ns },
             )
             .map_err(fault)?;
         } else {
@@ -245,6 +243,12 @@ fn drive(
     Ok(())
 }
 
+fn nominate(current: &mut Option<nvn::HostObservation>, receipt: nvn::HostObservation) {
+    if current.as_ref().is_none_or(|prior| receipt.same_timeline(prior) && receipt.precedes(prior)) {
+        *current = Some(receipt);
+    }
+}
+
 fn trace_advance(queue: u64, advance: &Advance) {
     let (kind, dependency, origin) = match advance {
         Advance::Complete => return,
@@ -253,6 +257,7 @@ fn trace_advance(queue: u64, advance: &Advance) {
             Block::Issue(kind, dependency) => (*kind, *dependency, "issue"),
             Block::GuestWord(word) => ("guest-word", *word, "guest-word"),
             Block::Physical(receipt, origin) => ("physical", receipt.value(), *origin),
+            Block::Observation(receipt, origin) => ("physical", receipt.value(), *origin),
             Block::Publish(word) => ("cpu-publication", *word, "cpu-publication"),
         },
     };

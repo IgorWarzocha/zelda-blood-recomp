@@ -1,60 +1,63 @@
-//! Physical readiness is owned by the publication captured at the original cut.
-use super::{BootFault, PagePublication, PendingPage, fault};
-
-impl PendingPage {
-    pub(super) fn direct_receipts(&self) -> impl Iterator<Item = &nvn::Submission> {
-        self.direct
-            .iter()
-            .map(|patch| &patch.release)
-            .chain((!self.direct.is_empty()).then_some(&self.submission.0))
-    }
-}
+//! Readiness belongs to each captured publication fragment, not a page-wide
+//! physical frontier. The page receipt remains the immutable commit witness.
+use super::DirectPatch;
+use super::{BootFault, PagePublication, fault};
 
 impl PagePublication {
-    /// A submitted receipt that still prevents this exact publication. Once all
-    /// receipts complete, finish only reads and decodes bytes and verifies verdicts;
-    /// the native timeline remembers completion monotonically.
-    pub(in crate::graphics) fn pending_receipt(
+    pub(super) fn direct_observations(&self) -> impl Iterator<Item = nvn::HostObservation> + '_ {
+        self.pages
+            .iter()
+            .flat_map(|page| direct_observations(&page.direct, &page.submission.0))
+    }
+
+    pub(in crate::graphics) fn pending_native_receipt(
         &self,
-    ) -> Result<Option<nvn::Submission>, BootFault> {
+    ) -> Result<Option<nvn::HostObservation>, BootFault> {
         let receipts = self
             .readback
             .iter()
-            .map(nvn::Readback::receipt)
-            .chain(self.pages.iter().flat_map(PendingPage::direct_receipts));
-        first_pending(receipts)
+            .map(|readback| readback.receipt().clone().into())
+            .chain(self.direct_observations());
+        let earliest = first_pending(receipts)?;
+        if earliest.is_some() {
+            for blocked in &self.blocked_read {
+                blocked.record();
+            }
+        }
+        Ok(earliest)
     }
 }
 
-pub(super) fn first_pending<'a>(
-    receipts: impl Iterator<Item = &'a nvn::Submission>,
-) -> Result<Option<nvn::Submission>, BootFault> {
-    let mut observed = None;
-    for receipt in receipts {
-        if observed == Some(receipt.value()) {
-            continue;
-        }
-        if !receipt.completed().map_err(fault)? {
-            return Ok(Some(receipt.clone()));
-        }
-        observed = Some(receipt.value());
-    }
-    Ok(None)
+pub(super) fn direct_observations<'a>(
+    patches: &'a [DirectPatch],
+    writer: &'a nvn::Submission,
+) -> impl Iterator<Item = nvn::HostObservation> + 'a {
+    // Every dirty fragment has its own exact release. A point in the writer's
+    // submission replaces its tail only when that submission owns a fragment
+    // here. Otherwise the original page-wide writer still has to complete.
+    let covers_writer = patches.iter().any(|patch| {
+        let release = patch.release.receipt();
+        release.same_timeline(writer) && release.value() == writer.value()
+    });
+    let page_writer = (!patches.is_empty() && !covers_writer).then(|| writer.clone().into());
+    patches
+        .iter()
+        .map(DirectPatch::observation)
+        .chain(page_writer)
 }
 
-pub(super) fn verify_ready<'a>(
-    receipts: impl Iterator<Item = &'a nvn::Submission>,
-    ns: u64,
-) -> Result<(), BootFault> {
-    let mut waited = None;
+pub(super) fn first_pending(
+    receipts: impl Iterator<Item = nvn::HostObservation>,
+) -> Result<Option<nvn::HostObservation>, BootFault> {
+    let mut earliest: Option<nvn::HostObservation> = None;
     for receipt in receipts {
-        if waited == Some(receipt.value()) {
-            continue;
+        if !receipt.completed().map_err(fault)?
+            && earliest
+                .as_ref()
+                .is_none_or(|prior| receipt.same_timeline(prior) && receipt.precedes(prior))
+        {
+            earliest = Some(receipt);
         }
-        if !receipt.wait_timeout(ns).map_err(fault)? {
-            return Err(fault("NVN raw publication producer did not complete"));
-        }
-        waited = Some(receipt.value());
     }
-    Ok(())
+    Ok(earliest)
 }

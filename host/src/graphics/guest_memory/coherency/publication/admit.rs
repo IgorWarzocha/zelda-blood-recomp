@@ -17,7 +17,7 @@ impl Resources {
         device: &mut nvn::Device,
         scopes: Vec<Range<u64>>,
     ) -> Result<Option<PagePublication>, BootFault> {
-        self.begin_observation(device, scopes, None)
+        self.begin_observation(device, scopes, None, false)
     }
 
     pub(in crate::graphics::guest_memory::coherency) fn begin_observation(
@@ -25,13 +25,14 @@ impl Resources {
         device: &mut nvn::Device,
         scopes: Vec<Range<u64>>,
         fault_page: Option<u64>,
+        native_read: bool,
     ) -> Result<Option<PagePublication>, BootFault> {
         let authority = self.coherence.authority.clone();
         let state = authority.lock()?;
         let mut pages = Vec::new();
         let mut direct = true;
         let mut direct_sources = Vec::new();
-        let mut observed = Vec::new();
+        let mut observed = BTreeMap::<u64, Vec<(u64, Range<u64>)>>::new();
         let single_page = matches!(scopes.as_slice(), [r] if r.end - r.start == PAGE_SIZE);
         for (address, generation) in scopes
             .iter()
@@ -56,8 +57,8 @@ impl Resources {
                     }
                     let span = owner.0.cpu_slice(range.start, range.end - range.start)?;
                     mapped.push(((range.start - address) as usize, span));
-                    if fault_page == Some(address) {
-                        observed.push((owner.0.serial, range.clone()));
+                    if native_read || fault_page.is_none() || fault_page == Some(address) {
+                        observed.entry(address).or_default().push((owner.0.serial, range.clone()));
                     }
                 }
                 direct &= !mapped.is_empty();
@@ -109,9 +110,13 @@ impl Resources {
                     return Err(fault("CPU read has no accepted host release"));
                 }
             }
-            if let Some(address) = fault_page {
-                self.coherence.fault_releases.remember(address, &observed);
-            }
+            // A complete direct publication can depend on multiple distinct
+            // writers. Remember every original raw fragment separately.
+            let blocked_read = observed.iter().flat_map(|(&address, ranges)| {
+                self.coherence.fault_releases.remember(
+                    address, ranges, native_read || fault_page.is_none(),
+                )
+            }).collect();
             if let Some(address) = fault_page
                 && let Some(page) = pages.iter().find(|page| page.address == address)
                 && !page.direct.is_empty()
@@ -120,7 +125,7 @@ impl Resources {
                 let writer_ranges = page
                     .direct
                     .iter()
-                    .filter(|patch| patch.release.value() == page.submission.0.value())
+                    .filter(|patch| patch.release.receipt().value() == page.submission.0.value())
                     .count();
                 platform::frame_trace::event(
                     "nvn_fault_release_loan",
@@ -131,11 +136,36 @@ impl Resources {
                     ),
                 );
             }
+            // Every current direct fragment carries its own producer point.
+            // A real CPU publication (native or SDK) may use those retained
+            // releases; writes still recheck all dirty bytes before unguarding.
+            if retained {
+                for page in &mut pages {
+                    for patch in &mut page.direct {
+                        patch.point = patch.release.native_observation(
+                            &patch.span, &page.submission.0,
+                        );
+                        if let Some(point) = &patch.point {
+                            platform::frame_trace::event(
+                                "nvn_native_point_loan",
+                                format_args!(
+                                    "page={} generation={} batch={} after_program={} after_command={} report_bytes={} publication_start={} bytes={}",
+                                    page.address, page.generation, point.value(),
+                                    point.producer_position().unwrap(),
+                                    point.producer_command().unwrap(), point.report_bytes(),
+                                    page.address + patch.at as u64, patch.span.size(),
+                                ),
+                            );
+                        }
+                    }
+                }
+            }
             return Ok(Some(PagePublication {
                 pages,
                 readback: None,
                 scope: scopes,
                 codecs: Vec::new(),
+                blocked_read,
             }));
         }
         // A direct publication owns exact slices and receipts, not a staging
@@ -181,8 +211,8 @@ impl Resources {
             {
                 let newest = newest.value();
                 drop(state);
-                direct::lend_packed_raw(&mut pages, &spans, &release)?;
                 self.aliases.record_observed_host_raw(&spans, &release);
+                direct::lend_packed_raw(&mut pages, &spans, &self.aliases)?;
                 platform::frame_trace::event(
                     "nvn_fault_bulk_release_loan",
                     format_args!(
@@ -198,6 +228,7 @@ impl Resources {
                     readback: None,
                     scope: scopes,
                     codecs: Vec::new(),
+                    blocked_read: Vec::new(),
                 }));
             }
         }
@@ -270,6 +301,7 @@ impl Resources {
             readback,
             scope: scopes,
             codecs,
+            blocked_read: Vec::new(),
         }))
     }
 }

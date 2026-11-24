@@ -8,7 +8,7 @@ pub(super) const FAULT_LOAN_SPANS: usize = 64;
 pub(super) fn lend_packed_raw(
     pages: &mut [PendingPage],
     spans: &[nvn::PhysicalSlice],
-    release: &nvn::Submission,
+    aliases: &residency::Aliases,
 ) -> Result<(), BootFault> {
     let mut spans = spans.iter().peekable();
     let mut base = 0;
@@ -26,12 +26,17 @@ pub(super) fn lend_packed_raw(
                 .peek()
                 .ok_or_else(|| fault("raw publication patch has no source span"))?;
             let offset = patch.start - base;
+            let span = span
+                .slice(offset as u64, patch.len() as u64)
+                .map_err(fault)?;
+            let release = aliases
+                .host_observation(span.address()..span.address() + span.size())
+                .ok_or_else(|| fault("raw loan lost its original release owner"))?;
             page.direct.push(DirectPatch {
                 at,
-                span: span
-                    .slice(offset as u64, patch.len() as u64)
-                    .map_err(fault)?,
-                release: release.clone(),
+                span,
+                release,
+                point: None,
             });
         }
     }
@@ -60,11 +65,8 @@ impl residency::Aliases {
                 );
             }
             let offset = part.start - start;
-            patches.push(DirectPatch {
-                at: at + offset as usize,
-                span: span.slice(offset, part.end - part.start).map_err(fault)?,
-                release: visible.receipt().clone(),
-            });
+            let retained = span.slice(offset, part.end - part.start).map_err(fault)?;
+            DirectPatch::append(patches, at + offset as usize, retained, visible, None)?;
             cursor = part.end;
         }
         if cursor < end {
@@ -77,10 +79,52 @@ impl residency::Aliases {
 pub(super) struct DirectPatch {
     pub(super) at: usize,
     pub(super) span: nvn::PhysicalSlice,
-    pub(super) release: nvn::Submission,
+    pub(super) release: residency::HostVisible,
+    pub(super) point: Option<nvn::HostObservation>,
 }
 
 impl DirectPatch {
+    pub(super) fn append(
+        patches: &mut Vec<Self>,
+        at: usize,
+        span: nvn::PhysicalSlice,
+        release: &residency::HostVisible,
+        writer: Option<&nvn::Submission>,
+    ) -> Result<(), BootFault> {
+        // One coalesced alias release may cover several exact earlier points.
+        // Retain point boundaries instead of widening their readiness to the tail.
+        let offsets = release.receipt().host_observation_boundaries(&span);
+        if offsets.is_empty() {
+            let point = writer.and_then(|writer| release.native_observation(&span, writer));
+            patches.push(Self {
+                at,
+                span,
+                release: release.clone(),
+                point,
+            });
+            return Ok(());
+        }
+        let mut lo = 0;
+        for hi in offsets.into_iter().chain(std::iter::once(span.size())) {
+            let part = span.slice(lo, hi - lo).map_err(fault)?;
+            let point = writer.and_then(|writer| release.native_observation(&part, writer));
+            patches.push(Self {
+                at: at + lo as usize,
+                span: part,
+                release: release.clone(),
+                point,
+            });
+            lo = hi;
+        }
+        Ok(())
+    }
+
+    pub(super) fn observation(&self) -> nvn::HostObservation {
+        self.point
+            .clone()
+            .unwrap_or_else(|| self.release.receipt().clone().into())
+    }
+
     pub(super) fn range(&self) -> Range<u64> {
         self.span.address()..self.span.address() + self.span.size()
     }
@@ -93,6 +137,15 @@ pub(super) fn publish_direct(
 ) -> Result<(), BootFault> {
     // The caller checked completed releases and excludes intersecting writers
     // via the SDK owner or the live release ledger throughout this copy.
+    // A point's acquire must run on the CPU that reads its mapped bytes,
+    // including when readiness and the copy use different broker lanes.
+    for patch in patches {
+        if let Some(point) = &patch.point
+            && !point.completed().map_err(fault)?
+        {
+            return Err(fault("accepted native host point became incomplete"));
+        }
+    }
     let mut bytes = [0u8; PAGE_SIZE as usize];
     if let [patch] = patches {
         let out = &mut bytes[..patch.span.size() as usize];

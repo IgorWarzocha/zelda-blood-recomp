@@ -44,12 +44,14 @@ impl Compiled {
             source,
             _bridges: Vec::new(),
             _launches: Vec::new(),
+            _report_cuts: Box::default(),
             gate: None,
             gate_original: None,
             tail: Box::default(),
             product,
             ctx,
             checked: AtomicU64::new(revision),
+            observation: Default::default(),
         }))
     }
 
@@ -68,6 +70,7 @@ impl Compiled {
                 bridges,
                 launches: replacements,
                 gate: None,
+                report_cuts: Box::default(),
             },
             Box::default(),
             revision,
@@ -89,12 +92,14 @@ impl Compiled {
             bridges,
             launches: replacements,
             gate,
+            report_cuts,
         } = first;
         let stream = Stream {
             source: &source,
             bridges: &bridges,
             launches: &replacements,
             gate: gate.as_deref(),
+            report_cuts: &report_cuts,
         };
         let streams = std::iter::once(stream).chain(tail.iter().map(|f| f.stream()));
         let mut tape_work = [0; tapes::WORK];
@@ -137,6 +142,7 @@ impl Compiled {
             source,
             _bridges: bridges,
             _launches: replacements,
+            _report_cuts: report_cuts,
             gate,
             gate_original: None,
             tail,
@@ -155,6 +161,7 @@ impl Compiled {
                 query_work: recorded.query_work,
                 report_work: recorded.report_work,
                 _reports: recorded.reports,
+                report_cuts: recorded.report_cuts,
                 _compare_tables: recorded.compare_tables,
                 dependency_work: recorded.dependency_work,
                 copy_work: recorded.copy_work,
@@ -174,6 +181,7 @@ impl Compiled {
             }),
             ctx: ctx.clone(),
             checked: AtomicU64::new(revision),
+            observation: Default::default(),
         })))
     }
 }

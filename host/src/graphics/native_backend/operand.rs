@@ -83,10 +83,13 @@ impl Call<'_> {
                             // the original logical operand is requalified.
                             let receipt =
                                 resources.prepare_host_read(device, std::slice::from_ref(&span))?;
+                            resources.remember_sdk_read(
+                                address, N as u64, !receipt.completed().map_err(fault)?,
+                            )?;
                             if timestamp {
                                 device.observe_timestamp_storage(&span);
                             }
-                            Err(receipt)
+                            Err(receipt.into())
                         }
                         Sample::Device(_) | Sample::Unavailable => Ok(resources
                             .begin_cpu_range(device, &space, address, N as u64)?

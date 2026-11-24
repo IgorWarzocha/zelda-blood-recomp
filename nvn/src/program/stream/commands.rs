@@ -72,6 +72,10 @@ impl<'a> Chain<'a> {
         Ok(result)
     }
 
+    pub fn command_count(&self) -> usize {
+        self.handles.len()
+    }
+
     pub fn generated(&mut self, cmd: vk::CommandBuffer) {
         self.handles.push(cmd);
         self.generated.push(cmd);

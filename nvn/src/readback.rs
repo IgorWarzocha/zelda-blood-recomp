@@ -77,6 +77,12 @@ impl PhysicalSlice {
         if out.len() as u64 != self.size() {
             return Err(Error::Invalid("direct raw copy size mismatch"));
         }
+        // Exact producer completion and HOST release are caller obligations.
+        // The readiness load can be WB while the coherent mapped payload is WC.
+        std::sync::atomic::fence(std::sync::atomic::Ordering::Acquire);
+        #[cfg(target_arch = "x86_64")]
+        // SAFETY: SSE2 is baseline on x86_64.
+        unsafe { std::arch::x86_64::_mm_lfence() };
         unsafe {
             std::ptr::copy_nonoverlapping(
                 (ptr as *const u8).add(self.span.offset as usize),

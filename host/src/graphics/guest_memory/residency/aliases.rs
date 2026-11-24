@@ -86,11 +86,12 @@ impl AliasBatch {
         device: &mut nvn::Device,
         producer: Option<&nvn::Submission>,
         raw: &[nvn::PhysicalSlice],
+        blocked: usize,
     ) -> Result<nvn::Submission, BootFault> {
         aliases.revoke_writers(&self.pending);
         let receipt = self
             .programs
-            .submit_after_releasing(device, producer, raw)
+            .submit_after_releasing(device, producer, raw, blocked)
             .map_err(fault)?;
         if self.direct != 0 {
             platform::frame_trace::event(
@@ -131,7 +132,7 @@ impl Resources {
             &[],
             WordLoan::new(self.space.as_ref(), None),
         )?;
-        let receipt = batch.submit_after_releasing(&self.aliases, device, None, &[])?;
+        let receipt = batch.submit_after_releasing(&self.aliases, device, None, &[], 0)?;
         self.aliases.commit(batch, &receipt);
         Ok(())
     }
@@ -312,6 +313,7 @@ impl Aliases {
                 &mut images,
                 &mut loan,
                 None,
+                Vec::new(),
                 None,
             )?;
             loan.finish_operation();

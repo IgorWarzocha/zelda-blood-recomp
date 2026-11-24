@@ -96,7 +96,13 @@ impl Encoding {
                 })
                 .collect();
             self.count += transfers.len();
-            let reused = batch.append(device, program, &transfers, &step.launches)?;
+            let reused = batch.append_observed(
+                device,
+                program,
+                &transfers,
+                &step.launches,
+                &step.report_demands,
+            )?;
             step.selection
                 .emit_encoding(step.launches.len(), transfers.len(), reused);
             Ok(())

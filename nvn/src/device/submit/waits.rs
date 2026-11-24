@@ -46,6 +46,56 @@ pub(super) fn queue(
     unsafe { ctx.renderer.submit(&batches, vk::Fence::null(), value) }
 }
 
+
+/// Multiple completion points, one actual driver call. At each boundary the
+/// preceding group signals its own value; waits at that position belong to
+/// the following group. A semaphore is signalled at most once per SubmitInfo.
+pub(super) fn queue_points(
+    ctx: &Context,
+    buffers: &[vk::CommandBufferSubmitInfo<'_>],
+    waits: &[(usize, vk::SemaphoreSubmitInfo<'_>)],
+    epoch_before_first_wait: bool,
+    epoch: bool,
+    points: &[(usize, vk::SemaphoreSubmitInfo<'_>)],
+    signals: &[vk::SemaphoreSubmitInfo<'_>],
+    value: u64,
+) -> Result<(), vk::Result> {
+    let offset = |index| index + usize::from(epoch && (index != 0 || epoch_before_first_wait));
+    let infos: Vec<_> = waits.iter().map(|(_, info)| *info).collect();
+    let mut boundaries = std::collections::BTreeSet::from([0, buffers.len()]);
+    boundaries.extend(waits.iter().map(|(at, _)| offset(*at)));
+    boundaries.extend(points.iter().map(|(at, _)| *at));
+    let positions: Vec<_> = boundaries.into_iter().collect();
+    let mut batches = Vec::with_capacity(positions.len());
+    let mut next_wait = 0;
+    let mut next_point = 0;
+    for pair in positions.windows(2) {
+        let (start, end) = (pair[0], pair[1]);
+        let first_wait = next_wait;
+        while waits.get(next_wait).is_some_and(|(at, _)| offset(*at) == start) {
+            next_wait += 1;
+        }
+        let mut batch = vk::SubmitInfo2::default()
+            .command_buffer_infos(&buffers[start..end])
+            .wait_semaphore_infos(&infos[first_wait..next_wait]);
+        if let Some((_, signal)) = points.get(next_point).filter(|(at, _)| *at == end) {
+            batch = batch.signal_semaphore_infos(std::slice::from_ref(signal));
+            next_point += 1;
+        } else if end == buffers.len() && next_wait == waits.len() {
+            batch = batch.signal_semaphore_infos(signals);
+            batches.push(batch);
+            return unsafe { ctx.renderer.submit(&batches, vk::Fence::null(), value) };
+        }
+        batches.push(batch);
+    }
+    // A genuine terminal wait follows the last command. If a point at the
+    // end must precede it, this empty group carries that original wait only.
+    batches.push(vk::SubmitInfo2::default()
+        .wait_semaphore_infos(&infos[next_wait..])
+        .signal_semaphore_infos(signals));
+    unsafe { ctx.renderer.submit(&batches, vk::Fence::null(), value) }
+}
+
 pub(in crate::device) type Wait = (usize, vk::SemaphoreSubmitInfo<'static>);
 
 pub(super) struct Waits(Vec<Wait>);

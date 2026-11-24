@@ -1,0 +1,196 @@
+//! A signal command owns an actual timeline value even when unrelated ready
+//! commands follow in the same vkQueueSubmit2 call. The final receipt alone
+//! retires all Programs and allocation/query owners.
+use super::*;
+use std::collections::BTreeMap;
+
+#[derive(Default)]
+pub(in crate::device) struct Cuts {
+    rows: Vec<Cut>,
+    shaders: usize,
+}
+
+enum Kind {
+    Event(u64),
+    Host(Arc<crate::host_observation::Point>),
+}
+
+struct Cut {
+    kind: Kind,
+    after: usize,
+    shaders: usize,
+}
+
+impl Cuts {
+    pub(in crate::device) fn len(&self) -> usize {
+        self.rows.len()
+    }
+
+    pub(super) fn begin_program(&mut self, shaders: bool) {
+        self.shaders += usize::from(shaders);
+    }
+
+    pub(super) fn record_event(&mut self, address: u64, after: usize) {
+        self.rows.push(Cut { kind: Kind::Event(address), after, shaders: self.shaders });
+    }
+
+    pub(super) fn record_host(&mut self, point: Arc<crate::host_observation::Point>, after: usize) {
+        self.rows.push(Cut { kind: Kind::Host(point), after, shaders: self.shaders });
+    }
+
+    pub(in crate::device) fn offset(&mut self, commands: usize) {
+        for row in &mut self.rows {
+            row.after += commands;
+        }
+    }
+
+    pub(in crate::device) fn shift_through(&mut self, cursor: &mut usize, before: usize, inserted: usize) {
+        while let Some(row) = self.rows.get_mut(*cursor).filter(|row| row.after <= before) {
+            row.after += inserted;
+            *cursor += 1;
+        }
+    }
+
+    pub(super) fn tail_shaders(&self, shaders: bool) -> bool {
+        shaders && self.rows.iter().rev().find(|row| matches!(&row.kind, Kind::Event(_)))
+            .is_none_or(|last| last.shaders < self.shaders || self.shaders == 0)
+    }
+
+    pub(super) fn prepare<'a, 'b>(
+        self,
+        device: &mut Device,
+        buffers: &mut Cow<'a, [vk::CommandBufferSubmitInfo<'b>]>,
+    ) -> Result<Prepared, Error> {
+        let mut result = Prepared::default();
+        if self.rows.is_empty() {
+            return Ok(result);
+        }
+        let original = std::mem::take(buffers).into_owned();
+        let mut output = Vec::with_capacity(original.len() + self.rows.len());
+        let mut at = 0;
+        let mut shaders = 0;
+        for (index, cut) in self.rows.into_iter().enumerate() {
+            if cut.after <= at || cut.after > original.len() {
+                return Err(Error::Invalid("event signal command position"));
+            }
+            output.extend_from_slice(&original[at..cut.after]);
+            at = cut.after;
+            // The fault bank is cumulative. Lend the preceding immutable
+            // snapshot when no additional guest shader ran before this signal.
+            let is_event = matches!(&cut.kind, Kind::Event(_));
+            let snapshot = if is_event && cut.shaders > shaders {
+                let snapshot = device.faults.prepare(&device.preparation.0.fault, Vec::new())?;
+                output.push(vk::CommandBufferSubmitInfo::default().command_buffer(snapshot.command()));
+                result.insertions.push(at);
+                Some(snapshot)
+            } else {
+                None
+            };
+            if is_event {
+                shaders = cut.shaders;
+            }
+            result.points.push(Point {
+                kind: cut.kind,
+                after: output.len(),
+                value: device.submitted + index as u64 + 1,
+                snapshot,
+            });
+        }
+        output.extend_from_slice(&original[at..]);
+        *buffers = Cow::Owned(output);
+        Ok(result)
+    }
+}
+
+#[derive(Default)]
+pub(super) struct Prepared {
+    points: Vec<Point>,
+    insertions: Vec<usize>,
+}
+
+struct Point {
+    kind: Kind,
+    after: usize,
+    value: u64,
+    snapshot: Option<crate::fault::Prepared>,
+}
+
+impl Prepared {
+    pub(super) fn adjust_waits<'a, 'b>(
+        &self,
+        waits: &'a [(usize, vk::SemaphoreSubmitInfo<'b>)],
+    ) -> Cow<'a, [(usize, vk::SemaphoreSubmitInfo<'b>)]> {
+        if self.insertions.is_empty() {
+            return Cow::Borrowed(waits);
+        }
+        Cow::Owned(waits.iter().map(|&(at, wait)| {
+            (at + self.insertions.partition_point(|&inserted| inserted <= at), wait)
+        }).collect())
+    }
+
+    pub(super) fn finish_positions(&mut self, epoch: usize, end: usize, terminal_wait: bool, tail: u64) {
+        for point in &mut self.points {
+            point.after += epoch;
+        }
+        // If there is no later operation, the final signal itself is exactly
+        // the event point. Do not emit an empty second submit just for a tail.
+        if let Some(last) = self.points.last_mut().filter(|p| p.after == end && !terminal_wait) {
+            last.value = tail;
+        }
+    }
+
+    pub(super) fn signals(&self, timeline: &Timeline, tail: u64) -> Vec<(usize, vk::SemaphoreSubmitInfo<'static>)> {
+        self.points.iter().filter(|p| p.value != tail).map(|p| {
+            (p.after, vk::SemaphoreSubmitInfo::default()
+                .semaphore(timeline.semaphore)
+                .value(p.value)
+                .stage_mask(vk::PipelineStageFlags2::ALL_COMMANDS))
+        }).collect()
+    }
+
+    pub(super) fn cancel(self, faults: &mut Faults, lost: bool) {
+        for point in self.points {
+            if let Some(snapshot) = point.snapshot {
+                faults.cancel(snapshot, lost);
+            }
+        }
+    }
+
+    pub(super) fn accept(
+        self,
+        timeline: &Arc<Timeline>,
+        faults: &mut Faults,
+        tail: u64,
+    ) -> Option<Arc<BTreeMap<u64, Submission>>> {
+        if self.points.is_empty() {
+            return None;
+        }
+        let mut receipts = BTreeMap::new();
+        for point in self.points {
+            if let Some(snapshot) = point.snapshot {
+                faults.accept(point.value, snapshot);
+            }
+            let address = match point.kind {
+                Kind::Event(address) => address,
+                Kind::Host(host) => {
+                    host.accept_signal(point.value);
+                    continue;
+                }
+            };
+            let receipt = Submission {
+                timeline: timeline.clone(),
+                value: point.value,
+                verdict: faults.last.clone(),
+                released_timestamps: None,
+                event_points: None,
+                host_points: None,
+            };
+            platform::frame_trace::event(
+                "nvn_event_producer_point",
+                format_args!("batch={tail} producer={} physical={} after_command={}", point.value, address, point.after),
+            );
+            receipts.insert(address, receipt);
+        }
+        (!receipts.is_empty()).then(|| Arc::new(receipts))
+    }
+}

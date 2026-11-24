@@ -1,19 +1,20 @@
 //! Native reads whose exact mapped bytes already have live host releases.
-//! The full original submissions still govern physical and fault readiness.
+//! Exact releases and fault verdicts govern readiness, never retirement.
 use super::{super::authority::Authority, *};
-use residency::{HostReleases, HostVisible};
+use residency::HostReleases;
 
 #[derive(Clone)]
 pub(in crate::graphics) struct NativeRawPublication {
     authority: Authority,
     releases: HostReleases,
+    demand: fault_release::Demand,
 }
 
 pub(in crate::graphics) struct NativeRawPage {
     fault: memory::CpuGuardFault,
     writer: WriteReceipt,
     patches: Vec<DirectPatch>,
-    witnesses: Vec<HostVisible>,
+    waited: bool,
 }
 
 impl Resources {
@@ -21,6 +22,7 @@ impl Resources {
         NativeRawPublication {
             authority: self.coherence.authority.clone(),
             releases: self.aliases.host_visible.clone(),
+            demand: self.coherence.fault_releases.clone(),
         }
     }
 }
@@ -51,7 +53,6 @@ impl NativeRawPublication {
             .ok_or_else(|| fault("missing native raw CPU page receipt"))?;
         let releases = self.releases.lock();
         let mut patches = Vec::new();
-        let mut witnesses = Vec::new();
         for (range, owner) in state.raw.overlaps(page) {
             if !owner.0.is_live() || !owner.0.direct_publication(true) {
                 return Ok(None);
@@ -65,12 +66,13 @@ impl NativeRawPublication {
                     return Ok(None);
                 }
                 let offset = part.start - start;
-                patches.push(DirectPatch {
-                    at: (range.start - address + offset) as usize,
-                    span: span.slice(offset, part.end - part.start).map_err(fault)?,
-                    release: release.receipt().clone(),
-                });
-                witnesses.push(release.clone());
+                DirectPatch::append(
+                    &mut patches,
+                    (range.start - address + offset) as usize,
+                    span.slice(offset, part.end - part.start).map_err(fault)?,
+                    release,
+                    Some(&writer.0),
+                )?;
                 cursor = part.end;
             }
             if cursor != end {
@@ -84,12 +86,16 @@ impl NativeRawPublication {
             fault: fault_page,
             writer: writer.clone(),
             patches,
-            witnesses,
+            waited: false,
         };
         drop(releases);
         drop(state);
         if platform::frame_trace::event_enabled("nvn_fault_release_loan") {
-            let required = ready.receipts().map(nvn::Submission::value).max().unwrap();
+            let required = ready
+                .receipts()
+                .map(|receipt| receipt.value())
+                .max()
+                .unwrap();
             platform::frame_trace::event(
                 "nvn_fault_release_loan",
                 format_args!(
@@ -101,7 +107,37 @@ impl NativeRawPublication {
                 ),
             );
         }
+        ready.trace_points("nvn_native_point_loan")?;
         Ok(Some(ready))
+    }
+
+    pub(in crate::graphics) fn pending_receipt(
+        &self,
+        page: &mut NativeRawPage,
+    ) -> Result<Option<nvn::HostObservation>, BootFault> {
+        let pending = super::readiness::first_pending(page.receipts())?;
+        if pending.is_some() && !std::mem::replace(&mut page.waited, true) {
+            // Learn only from the real block. A replaced or retired pool
+            // cannot recreate demand from a delayed raw publication.
+            let address = page.fault.address;
+            let scope = address..add(address, PAGE_SIZE)?;
+            let state = self.authority.lock()?;
+            if state.guards.at(address) == Some(&page.fault.generation)
+                && state.versions.at(address) == Some(&page.writer)
+                && !state.pending_publication_overlap(scope.clone())
+            {
+                let ranges = state
+                    .raw
+                    .overlaps(scope)
+                    .filter(|(_, owner)| owner.0.is_live())
+                    .map(|(range, owner)| (owner.0.serial, range))
+                    .collect::<Vec<_>>();
+                for wait in self.demand.remember(address, &ranges, true) {
+                    wait.record();
+                }
+            }
+        }
+        Ok(pending)
     }
 
     pub(in crate::graphics) fn commit(
@@ -123,19 +159,14 @@ impl NativeRawPublication {
             return Ok(false);
         }
         let mut releases = self.releases.lock();
-        if ready
-            .patches
-            .iter()
-            .zip(&ready.witnesses)
-            .any(|(patch, witness)| {
-                let expected = patch.range();
-                !releases
-                    .ranges
-                    .overlaps(expected.clone())
-                    .next()
-                    .is_some_and(|(part, current)| part == expected && current == witness)
-            })
-        {
+        if ready.patches.iter().any(|patch| {
+            let expected = patch.range();
+            !releases
+                .ranges
+                .overlaps(expected.clone())
+                .next()
+                .is_some_and(|(part, current)| part == expected && current == &patch.release)
+        }) {
             return Ok(false);
         }
         let guard = memory
@@ -157,6 +188,7 @@ impl NativeRawPublication {
             )));
         }
         state.forget_published(page.clone());
+        ready.trace_points("nvn_native_point_publish")?;
         if let Some(trace) = lineage {
             trace.cpu_publish(&page);
         }
@@ -181,20 +213,45 @@ impl NativeRawPublication {
 }
 
 impl NativeRawPage {
-    fn receipts(&self) -> impl Iterator<Item = &nvn::Submission> {
-        self.patches
-            .iter()
-            .map(|patch| &patch.release)
-            .chain(std::iter::once(&self.writer.0))
-    }
-
-    pub(in crate::graphics) fn pending_receipt(
-        &self,
-    ) -> Result<Option<nvn::Submission>, BootFault> {
-        super::readiness::first_pending(self.receipts())
+    fn receipts(&self) -> impl Iterator<Item = nvn::HostObservation> + '_ {
+        super::readiness::direct_observations(&self.patches, &self.writer.0)
     }
 
     pub(in crate::graphics) fn finish_ready(&self) -> Result<(), BootFault> {
-        super::readiness::verify_ready(self.receipts(), 0)
+        if super::readiness::first_pending(self.receipts())?.is_some() {
+            return Err(fault("accepted raw observation became incomplete"));
+        }
+        Ok(())
+    }
+
+    fn trace_points(&self, event: &'static str) -> Result<(), BootFault> {
+        if !platform::frame_trace::event_enabled(event) {
+            return Ok(());
+        }
+        for patch in &self.patches {
+            let Some(point) = &patch.point else { continue };
+            let physical_complete = if event == "nvn_native_point_publish" {
+                Some(point.physical_completed().map_err(fault)?)
+            } else {
+                None
+            };
+            platform::frame_trace::event(
+                event,
+                format_args!(
+                    "page={} generation={} fault_tid={} batch={} after_program={} after_command={} report_bytes={} publication_start={} bytes={} physical={} physical_complete={physical_complete:?} detached=true",
+                    self.fault.address,
+                    self.fault.generation,
+                    self.fault.tid,
+                    point.value(),
+                    point.producer_position().unwrap(),
+                    point.producer_command().unwrap(),
+                    point.report_bytes(),
+                    self.fault.address + patch.at as u64,
+                    patch.span.size(),
+                    patch.span.address(),
+                ),
+            );
+        }
+        Ok(())
     }
 }

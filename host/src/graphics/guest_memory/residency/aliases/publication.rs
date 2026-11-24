@@ -179,11 +179,22 @@ impl Aliases {
         self.words.event_producer(address)
     }
 
-    pub(in crate::graphics::guest_memory) fn host_release(
+    pub(in crate::graphics::guest_memory) fn event_observation(
+        &self,
+        address: u64,
+    ) -> Option<(Option<u32>, nvn::Submission)> {
+        self.words.event_observation(address)
+    }
+
+    pub(in crate::graphics::guest_memory) fn host_observation_parts(
         &self,
         range: Range<u64>,
-    ) -> Option<nvn::Submission> {
-        self.host_observation(range)
-            .map(|visible| visible.receipt().clone())
+    ) -> Vec<(Range<u64>, HostVisible)> {
+        self.host_visible
+            .lock()
+            .ranges
+            .overlaps(range)
+            .map(|(part, visible)| (part, visible.clone()))
+            .collect()
     }
 }

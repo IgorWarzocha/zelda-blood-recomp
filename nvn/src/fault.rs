@@ -24,12 +24,21 @@ struct Slot {
 }
 
 // Only the device mutates a slot, before submission or after retirement.
-// The one observer of its mapped bytes runs after completion under OnceLock.
+// Its observer reads only after the exact host release or physical completion,
+// under OnceLock.
 unsafe impl Send for Slot {}
 unsafe impl Sync for Slot {}
 
 impl Slot {
     fn new(bank: &Arc<Bank>, size: u64) -> Result<Self, Error> {
+        Self::recorded(bank, size, |_, _| Ok(()))
+    }
+
+    fn recorded(
+        bank: &Arc<Bank>,
+        size: u64,
+        finish: impl FnOnce(&Context, vk::CommandBuffer) -> Result<(), Error>,
+    ) -> Result<Self, Error> {
         let source = &bank.buffer;
         let ctx = &source.ctx;
         let staging = Buffer::readback(ctx, size)?;
@@ -48,7 +57,13 @@ impl Slot {
                         .command_buffer_count(1),
                 )
             }?[0];
+            unsafe {
+                ctx.vk
+                    .begin_command_buffer(command, &vk::CommandBufferBeginInfo::default())?;
+            }
             record_copy(ctx, command, source.handle, staging.handle, size)?;
+            finish(ctx, command)?;
+            unsafe { ctx.vk.end_command_buffer(command)? };
             let mapped = staging.map_readback()?.cast::<u32>();
             unsafe {
                 mapped
@@ -158,8 +173,6 @@ fn record_copy(
             .dst_access_mask(vk::AccessFlags2::HOST_READ),
     ];
     unsafe {
-        ctx.vk
-            .begin_command_buffer(command, &vk::CommandBufferBeginInfo::default())?;
         ctx.vk.cmd_pipeline_barrier2(
             command,
             &vk::DependencyInfo::default().buffer_memory_barriers(&before),
@@ -178,7 +191,6 @@ fn record_copy(
             command,
             &vk::DependencyInfo::default().buffer_memory_barriers(&after),
         );
-        ctx.vk.end_command_buffer(command)?;
     }
     Ok(())
 }
@@ -219,6 +231,30 @@ pub(crate) struct Snapshot {
 }
 
 impl Snapshot {
+    /// A private copy for an interior host observation. It never enters the
+    /// tail snapshot pool, so later copies, bank writes and slot reuse cannot
+    /// alter this verdict. The submitting owner retains it to physical retirement.
+    pub(crate) fn prefix(
+        bank: &Arc<Bank>,
+        value: u64,
+        finish: impl FnOnce(&Context, vk::CommandBuffer) -> Result<(), Error>,
+    ) -> Result<Arc<Self>, Error> {
+        let (lanes, size) = bank.snapshot_shape()?;
+        let slot = Arc::new(Slot::recorded(bank, size, finish)?);
+        slot.arm();
+        Ok(Arc::new(Self {
+            value,
+            slot,
+            lanes,
+            verdict: OnceLock::new(),
+            diagnostic: None,
+        }))
+    }
+
+    pub(crate) fn command(&self) -> vk::CommandBuffer {
+        self.slot.command
+    }
+
     fn published(&self) -> Verdict {
         *self.verdict.get_or_init(|| {
             let verdict = self.slot.read(self.lanes, self.value);
@@ -229,7 +265,7 @@ impl Snapshot {
         })
     }
 
-    /// Called only after the exact producer physically completed.
+    /// Called only after this copy's exact host release or physical completion.
     pub fn verify(&self) -> Result<(), Error> {
         self.published().check()
     }
@@ -257,7 +293,7 @@ pub(crate) struct Faults {
     size_class: u64,
     pending: VecDeque<Arc<Snapshot>>,
     pub last: Option<Arc<Snapshot>>,
-    failed_submit: Option<Prepared>,
+    failed_submit: Vec<Prepared>,
     failure: Option<(u64, Verdict)>,
 }
 
@@ -300,7 +336,7 @@ impl Faults {
     pub fn cancel(&mut self, prepared: Prepared, lost: bool) {
         if lost {
             // On device loss do not assume the command was never queued.
-            self.failed_submit = Some(prepared);
+            self.failed_submit.push(prepared);
         } else {
             self.recycle(prepared.slot);
         }

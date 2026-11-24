@@ -46,6 +46,47 @@ impl Ready {
         self.producer = Some(receipt);
     }
 
+    pub fn wait_only(&self) -> bool {
+        self.producer.is_some() && self.programs.is_empty() && self.preparation.is_empty()
+    }
+
+    /// Two qualified waits with no intervening work share one memory edge.
+    /// Compare values only on the same original timeline.
+    pub fn join_wait(&mut self, producer: &nvn::Submission) -> bool {
+        if !self.wait_only() {
+            return false;
+        }
+        let prior = self.producer.as_mut().unwrap();
+        if !prior.same_timeline(producer) {
+            return false;
+        }
+        if producer.value() > prior.value() {
+            *prior = producer.clone();
+        }
+        true
+    }
+
+    /// Lend an accepted sync/event dependency to the original next command.
+    /// An unready guarded image import requires the normal earlier cut.
+    pub fn retain_wait(
+        &mut self,
+        gpu: &mut Gpu<'_>,
+        receipt: &nvn::Submission,
+    ) -> Result<bool, BootFault> {
+        if self.is_empty() {
+            self.wait_after(receipt.clone());
+            return Ok(true);
+        }
+        if self.wait_only() {
+            return Ok(self.join_wait(receipt));
+        }
+        if !self.prepare(gpu)? || self.preparation.is_empty() {
+            return Ok(false);
+        }
+        self.preparation.wait_before_suffix(receipt.clone());
+        Ok(true)
+    }
+
     pub fn prepare(&mut self, gpu: &mut Gpu<'_>) -> Result<bool, BootFault> {
         gpu.resources.prepare_issue_prefix(
             gpu.device,
@@ -88,15 +129,17 @@ impl Ready {
         Ok(())
     }
 
+    /// A dead superseded sync occurrence has no external observer. Its
+    /// receipt may retire with the ready prefix. Live fences and queue ends
+    /// still publish at their exact original command boundary.
     pub fn reservation_end(
         &mut self,
         end: &Issue,
         queue: &mut Queue,
         gpu: &mut Gpu<'_>,
     ) -> Result<(), BootFault> {
-        // This is the original queue end, not an embedded fence. Holding the SDK
-        // owner excludes new observers; existing ones keep the original cut.
-        // Queue FIFO and the ready-limit still bound the coalesced work.
+        // Holding the SDK owner excludes new observers; existing ones keep
+        // their original cut. Queue FIFO and ready-limit bound coalesced work.
         if end.has_observers() {
             flush(queue, gpu, self, "reservation-observer")?;
             return gpu.publish(end, queue.tail.clone());
@@ -104,6 +147,9 @@ impl Ready {
         if self.is_empty() {
             return gpu.publish(end, queue.tail.clone());
         }
+        // No observer can acquire this particular Issue after its owning
+        // reservation/sync occurrence is released. The original effect is
+        // already admitted; only unobserved bookkeeping shares the tail.
         self.ends.push(end.clone());
         if self.owners.len() + self.ends.len() >= MAX_PREFIXES {
             flush(queue, gpu, self, "ready-limit")?;
@@ -129,16 +175,25 @@ pub(super) fn ready_prefix(
     batch: &mut Ready,
     queue: &mut Queue,
     gpu: &mut Gpu<'_>,
-) -> Result<Option<Block>, BootFault> {
+) -> Result<Option<Advance>, BootFault> {
     while *program < end {
+        if batch.full() {
+            flush(queue, gpu, batch, "ready-limit")?;
+            return Ok(Some(Advance::Runnable));
+        }
         let start = *program;
-        *program += list.programs[start..end]
+        let limit = end.min(start + MAX_PROGRAMS - batch.programs.len());
+        *program += list.programs[start..limit]
             .iter()
             .take_while(|p| !p.has_retained_preparation())
             .count();
         batch
             .programs
             .extend_from_slice(&list.programs[start..*program]);
+        if batch.full() {
+            flush(queue, gpu, batch, "ready-limit")?;
+            return Ok(Some(Advance::Runnable));
+        }
         if *program == end {
             break;
         }
@@ -149,10 +204,10 @@ pub(super) fn ready_prefix(
             }
             Ok(None) => {
                 flush(queue, gpu, batch, "recording-pending")?;
-                return Ok(Some(Block::Issue(
+                return Ok(Some(Advance::Blocked(Block::Issue(
                     "retained-recording",
                     list.programs[*program].lifetime_key().0,
-                )));
+                ))));
             }
             Err(error) => {
                 flush(queue, gpu, batch, "recording-error")?;
@@ -173,26 +228,19 @@ pub(super) fn flush(
         batch.retire_owners(gpu);
         return Ok(());
     }
+    if batch.wait_only() {
+        return defer_wait(queue, gpu, batch, cause);
+    }
     let producer = batch.producer.take();
-    let receipt = if batch.programs.is_empty() && batch.preparation.is_empty() {
-        gpu.device
-            .queue_wait(
-                producer
-                    .as_ref()
-                    .expect("non-empty issue has work or a wait"),
-            )
-            .map_err(fault)?
-    } else {
-        gpu.resources.submit_issue_on(
-            gpu.device,
-            gpu.space,
-            &batch.programs,
-            batch.preparation.take(),
-            producer.as_ref(),
-        )?
-    };
+    let receipt = gpu.resources.submit_issue_on(
+        gpu.device,
+        gpu.space,
+        &batch.programs,
+        batch.preparation.take(),
+        producer.as_ref(),
+    )?;
     gpu.accepted_submission = true;
-    trace_event_receipts(queue, batch, receipt.value(), "submitted");
+    trace_event_receipts(queue, batch, &receipt, "submitted");
     platform::frame_trace::event(
         "nvn_issue_cut",
         format_args!(
@@ -215,31 +263,55 @@ pub(super) fn idle(
     gpu: &mut Gpu<'_>,
     batch: &mut Ready,
 ) -> Result<(), BootFault> {
-    if batch.programs.is_empty()
-        && batch.preparation.is_empty()
-        && let Some(producer) = batch.producer.take()
-    {
-        let receipt = gpu.device.defer_graphics_wait(&producer).map_err(fault)?;
-        trace_event_receipts(queue, batch, receipt.value(), "deferred");
-        platform::frame_trace::event(
-            "nvn_issue_idle_wait",
-            format_args!(
-                "queue_identity={} producer={} receipt={} reservation_ends={}",
-                queue.identity,
-                producer.value(),
-                receipt.value(),
-                batch.ends.len(),
-            ),
-        );
-        queue.tail = Some(receipt);
-        return finish(queue, gpu, batch);
-    }
     flush(queue, gpu, batch, "queue-idle")
 }
 
-fn trace_event_receipts(queue: &Queue, ready: &mut Ready, receipt: u64, status: &str) {
-    for edge in ready.event_edges.drain(..) {
-        edge.report("event-receipt", queue.identity, Some(receipt), status);
+fn defer_wait(
+    queue: &mut Queue,
+    gpu: &mut Gpu<'_>,
+    batch: &mut Ready,
+    cause: &'static str,
+) -> Result<(), BootFault> {
+    let producer = batch.producer.take().expect("wait-only prefix");
+    let receipt = gpu
+        .device
+        .defer_graphics_wait(&producer, queue.tail.as_ref())
+        .map_err(fault)?;
+    trace_event_receipts(queue, batch, &receipt, "deferred");
+    platform::frame_trace::event(
+        "nvn_issue_idle_wait",
+        format_args!(
+            "queue_identity={} producer={} receipt={} reservation_ends={} cause={cause}",
+            queue.identity,
+            producer.value(),
+            receipt.value(),
+            batch.ends.len(),
+        ),
+    );
+    queue.tail = Some(receipt);
+    finish(queue, gpu, batch)
+}
+
+fn trace_event_receipts(queue: &Queue, ready: &mut Ready, receipt: &nvn::Submission, status: &str) {
+    // Only the last signal of a word can inherit the latest-word table entry.
+    // Keep superseded occurrences in order without lending a later receipt.
+    let mut last = std::collections::BTreeMap::new();
+    for (index, edge) in ready.event_edges.iter().enumerate() {
+        if let Some(address) = edge.signal_address() {
+            last.insert(address, index);
+        }
+    }
+    for (index, mut edge) in ready.event_edges.drain(..).enumerate() {
+        let superseded = edge.signal_address().is_some_and(|address| last[&address] != index);
+        if !superseded {
+            edge.accepted(receipt);
+        }
+        edge.report(
+            "event-receipt",
+            queue.identity,
+            Some(receipt.value()),
+            if superseded { "superseded" } else { status },
+        );
     }
 }
 

@@ -64,7 +64,7 @@ enum Phase {
 
 impl CpuGuardOwner for Publisher {
     type Attempt = Publication;
-    type Receipt = nvn::Submission;
+    type Receipt = nvn::HostObservation;
     const INDEPENDENT_PUBLICATION: bool = true;
 
     fn begin(&self, page: CpuGuardFault) -> Result<Publication, String> {
@@ -82,32 +82,32 @@ impl CpuGuardOwner for Publisher {
     fn advance(
         &self,
         publication: &mut Publication,
-    ) -> Result<CpuGuardProgress<nvn::Submission>, String> {
+    ) -> Result<CpuGuardProgress<nvn::HostObservation>, String> {
         self.advance_page(publication)
             .map_err(|error| error.to_string())
     }
 
     fn earlier(
         &self,
-        candidate: &nvn::Submission,
-        current: &nvn::Submission,
+        candidate: &nvn::HostObservation,
+        current: &nvn::HostObservation,
     ) -> Result<bool, String> {
         if !candidate.same_timeline(current) {
             return Err(
                 "native page publications disagree on the original graphics timeline".into(),
             );
         }
-        Ok(candidate.value() < current.value())
+        Ok(candidate.precedes(current))
     }
 
     fn wait(
         &self,
-        receipt: &nvn::Submission,
+        receipt: &nvn::HostObservation,
         changed: &dyn Fn() -> bool,
         timeout: Duration,
     ) -> Result<(), String> {
         self.wait
-            .wait(receipt, changed, timeout.as_nanos() as u64)
+            .wait_observation(receipt, changed, timeout.as_nanos() as u64)
             .map_err(|error| error.to_string())
     }
 
@@ -120,7 +120,7 @@ impl Publisher {
     fn advance_page(
         &self,
         publication: &mut Publication,
-    ) -> Result<CpuGuardProgress<nvn::Submission>, BootFault> {
+    ) -> Result<CpuGuardProgress<nvn::HostObservation>, BootFault> {
         let page = publication.fault;
         if matches!(publication.phase, Phase::Unadmitted) {
             let device = self.device.clone();
@@ -142,9 +142,9 @@ impl Publisher {
                 .ok_or_else(|| fault("native guard admission did not return its result"))?;
             publication.phase = Phase::Ordinary(work, bytes);
         }
-        let receipt = match &publication.phase {
-            Phase::Ordinary(Some(work), _) => work.pending_receipt()?,
-            Phase::Raw(Some(work)) => work.pending_receipt()?,
+        let receipt = match &mut publication.phase {
+            Phase::Ordinary(Some(work), _) => work.pending_native_receipt()?,
+            Phase::Raw(Some(work)) => self.raw.pending_receipt(work)?,
             _ => return Ok(CpuGuardProgress::Ready),
         };
         if let Some(receipt) = receipt {

@@ -17,12 +17,17 @@ impl Words {
         match receipt {
             RawProducer::Event { .. } => {
                 // The operation has already invalidated every actual write.
-                // Unknown ADD keeps that None shadow and cannot retain an old proof.
+                // A whole unknown ADD retains its own completion identity,
+                // but cannot lend any predicted byte value or old proof.
                 if let Some(word) = event_value {
                     let mut view = View::new(Source::Repeat(word.to_le_bytes()), original.start);
                     if span == *original {
-                        view.event = Some(Arc::new(EventProof::new(original.start, word)));
+                        view.event = Some(Arc::new(EventProof::new(original.start, Some(word))));
                     }
+                    self.0.set(span, Some(view));
+                } else if span == *original {
+                    let mut view = View::new(Source::UnknownEvent, original.start);
+                    view.event = Some(Arc::new(EventProof::new(original.start, None)));
                     self.0.set(span, Some(view));
                 }
             }

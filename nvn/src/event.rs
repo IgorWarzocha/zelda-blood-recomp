@@ -134,6 +134,25 @@ impl Signal {
                 &bytes,
             );
             vk.cmd_dispatch(cmd, 1, 1, 1);
+            // A mapped ADD whose result cannot be derived from qualified
+            // inputs can be observed at this atomic's own completion point.
+            // SET never needs that readback. Do not release unrelated bytes.
+            if self.add && self.destination.buffer.raw_host.is_some() {
+                let host = [vk::BufferMemoryBarrier2::default()
+                    .src_stage_mask(vk::PipelineStageFlags2::COMPUTE_SHADER)
+                    .src_access_mask(vk::AccessFlags2::SHADER_STORAGE_WRITE)
+                    .dst_stage_mask(vk::PipelineStageFlags2::HOST)
+                    .dst_access_mask(vk::AccessFlags2::HOST_READ)
+                    .src_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
+                    .dst_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
+                    .buffer(self.destination.buffer.handle)
+                    .offset(self.destination.offset)
+                    .size(4)];
+                vk.cmd_pipeline_barrier2(
+                    cmd,
+                    &vk::DependencyInfo::default().buffer_memory_barriers(&host),
+                );
+            }
         }
     }
 }

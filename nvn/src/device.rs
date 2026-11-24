@@ -32,6 +32,7 @@ pub struct Device {
     pub(crate) maps: Maps,
     pub(crate) readbacks: crate::readback::Arena,
     faults: Faults,
+    host_points: crate::host_observation::Points,
     pub(crate) predicates: Option<Arc<crate::predicate::Engine>>,
     pub(crate) events: Option<Arc<crate::event::Engine>>,
     probe: crate::program::probe::Probe,
@@ -88,6 +89,7 @@ impl Device {
             preparation,
             timestamps: None,
             faults: Default::default(),
+            host_points: crate::host_observation::Points::new(&ctx),
             predicates: None,
             events: None,
             probe: Default::default(),
@@ -200,22 +202,42 @@ impl Device {
         self.enqueue(Cow::Borrowed(&[]), &[(0, wait)], false, false, Vec::new())
     }
 
-    /// A wait at the end of an idle prefix has no commands to execute. Its
-    /// completion is covered by the existing all-commands graphics tail,
-    /// but its memory dependency must still reach the next physical consumer.
-    pub fn defer_graphics_wait(&mut self, producer: &Submission) -> Result<Submission, Error> {
+    /// An idle wait has no new native commands. Keep its original producer
+    /// and logical queue predecessor, not a later unrelated graphics tail.
+    /// Its memory dependency still reaches the next physical consumer.
+    pub fn defer_graphics_wait(
+        &mut self,
+        producer: &Submission,
+        predecessor: Option<&Submission>,
+    ) -> Result<Submission, Error> {
         self.queue_wait_info(producer)?;
+        if let Some(prior) = predecessor {
+            self.queue_wait_info(prior)?;
+        }
+        let exact = predecessor
+            .filter(|prior| prior.value > producer.value)
+            .unwrap_or(producer);
+        if exact.value > self.submitted {
+            return Err(Error::Invalid("idle graphics wait producer not accepted"));
+        }
+        // A pending mapped CPU flush still needs its original transfer and
+        // completion. Keep the established wider receipt for that real work.
+        let uploads = !self.mapped_uploads.is_empty();
         self.drain_mapped_uploads()?;
-        debug_assert!(producer.value <= self.submitted);
         self.timeline.check_alive()?;
         self.faults.status()?;
         let wait = self.deferred_graphics_wait.get_or_insert(0);
         *wait = (*wait).max(producer.value);
+        if !uploads {
+            return Ok(exact.clone());
+        }
         Ok(Submission {
             timeline: self.timeline.clone(),
             value: self.submitted,
             verdict: self.faults.last.clone(),
             released_timestamps: None,
+            event_points: None,
+            host_points: None,
         })
     }
 
@@ -256,6 +278,8 @@ impl Device {
             value: last.value,
             verdict: Some(last.clone()),
             released_timestamps: None,
+            event_points: None,
+            host_points: None,
         })
     }
     pub(crate) fn context(&self) -> &Arc<Context> {
@@ -310,6 +334,7 @@ impl Device {
                 self.ctx.renderer.device_memory_budget()
             });
         }
+        self.host_points.retire(value);
         self.timeline.track(self.faults.retire(value))
     }
 

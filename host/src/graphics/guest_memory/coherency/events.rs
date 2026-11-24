@@ -1,11 +1,13 @@
 //! Queue waits can consume a still-current device event producer without
-//! observing its word on the CPU. Canonical raw authority independently qualifies
+//! observing its word on the CPU. SDK reads additionally verify its exact
+//! physical completion and fault verdict before returning the proved scalar. Canonical raw authority independently qualifies
 //! that exact word; publication and external stores revoke this eligibility.
 use super::*;
 
 pub(in crate::graphics) enum EventValue {
     Cpu(u32),
     Device(u32, nvn::Submission),
+    Pending(nvn::Submission),
     Publish,
 }
 
@@ -95,9 +97,25 @@ impl Resources {
                             .all(|part| part.cpu.start >= address + 4 || part.cpu.end <= address)
                     })
                 })
-            && let Some((value, receipt)) = self.aliases.event_producer(word.physical_address())
+            && let Some((value, receipt)) = self.aliases.event_observation(word.physical_address())
+            && state.versions.at(address).is_some_and(|writer| {
+                writer.0.same_timeline(&receipt) && writer.0.value() >= receipt.value()
+            })
         {
-            return Ok(EventValue::Device(value, receipt));
+            if let Some(value) = value {
+                return Ok(EventValue::Device(value, receipt));
+            }
+            if let Some(mapping) = word.raw_mapping() {
+                if !receipt.completed().map_err(fault)? {
+                    return Ok(EventValue::Pending(receipt));
+                }
+                // The original ADD recorded a four-byte host release.
+                // The live guard, mapping and exact alias owner are still
+                // held; later overlapping writes revoked this proof.
+                let mut bytes = [0; 4];
+                unsafe { mapping.copy_host_raw(&mut bytes) }.map_err(fault)?;
+                return Ok(EventValue::Device(u32::from_le_bytes(bytes), receipt));
+            }
         }
         if state.canonical_operand(address, 4) {
             // Same loan from authority through the canonical alias load; the

@@ -10,6 +10,7 @@ mod dependencies;
 mod encode;
 mod fusion;
 mod images;
+mod observation;
 mod ordered;
 mod outputs;
 mod predicate;
@@ -308,12 +309,14 @@ pub(crate) struct Compiled {
     source: Arc<Source>,
     _bridges: Vec<(usize, Vec<Op>)>,
     _launches: Vec<Op>,
+    _report_cuts: Box<[observation::ReportSelection]>,
     gate: Option<Arc<crate::predicate::Gate>>,
     gate_original: Option<Program>,
     tail: Box<[fusion::Fragment]>,
     product: Product,
     pub ctx: Arc<Context>,
     checked: AtomicU64,
+    observation: std::sync::OnceLock<observation::Effects>,
 }
 
 enum Product {
@@ -337,6 +340,7 @@ pub(crate) struct Encoding {
     pub(crate) query_work: outputs::Work,
     pub(crate) report_work: [u64; 11],
     _reports: Vec<outputs::ReportBatch>,
+    pub(crate) report_cuts: Vec<observation::ReportCut>,
     _compare_tables: Vec<crate::allocation::Span>,
     pub(crate) dependency_work: [u64; 12],
     pub(crate) copy_work: [u64; 5],
@@ -458,6 +462,7 @@ impl Compiled {
             bridges: &self._bridges,
             launches: &self._launches,
             gate: self.gate.as_deref(),
+            report_cuts: &self._report_cuts,
         })
         .chain(self.tail.iter().map(|fragment| fragment.stream()))
     }

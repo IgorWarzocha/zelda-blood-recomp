@@ -8,7 +8,7 @@ pub(in crate::graphics) enum Operand {
     Ready(u64),
     Sampled { value: u64, retained: bool },
     Publish(u64),
-    Wait(nvn::Submission),
+    Wait(nvn::HostObservation),
     Device(nvn::Readback),
 }
 
@@ -18,7 +18,7 @@ enum CpuOperand {
     Ready(u64),
     Sampled { value: u64, retained: bool },
     Publish(u64),
-    Wait(nvn::Submission),
+    Wait(nvn::HostObservation),
     Device(nvn::PhysicalSlice),
 }
 
@@ -349,7 +349,9 @@ impl Resources {
                 CpuOperand::Wait(receipt) => Operand::Wait(receipt),
                 CpuOperand::Device(span) => {
                     if span.has_raw_host_mapping() {
-                        Operand::Wait(self.prepare_host_read(device, std::slice::from_ref(&span))?)
+                        let receipt = self.prepare_host_read(device, std::slice::from_ref(&span))?;
+                        self.remember_sdk_read(at, 8, !receipt.completed().map_err(fault)?)?;
+                        Operand::Wait(receipt.into())
                     } else {
                         let sources = [nvn::ReadResource::Buffer(span.clone())];
                         Operand::Device(self.with_texel_read(
