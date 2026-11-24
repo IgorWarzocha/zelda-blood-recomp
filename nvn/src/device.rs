@@ -234,6 +234,7 @@ impl Device {
             value: self.submitted,
             verdict: self.faults.last.clone(),
             released_timestamps: None,
+            event_points: None,
         })
     }
 
@@ -274,6 +275,7 @@ impl Device {
             value: last.value,
             verdict: Some(last.clone()),
             released_timestamps: None,
+            event_points: None,
         })
     }
     pub(crate) fn context(&self) -> &Arc<Context> {

@@ -81,10 +81,19 @@ pub struct Submission {
     pub(crate) value: u64,
     pub(crate) verdict: Option<Arc<Snapshot>>,
     pub(crate) released_timestamps: Option<Arc<[u64]>>,
+    // Latest original event signal for each exact physical word. The
+    // individual receipts have no nested event map or whole-tail ownership.
+    pub(crate) event_points: Option<Arc<std::collections::BTreeMap<u64, Submission>>>,
 }
 impl Submission {
     pub fn value(&self) -> u64 {
         self.value
+    }
+
+    /// The original accepted event command's completion, not the batch tail.
+    /// The alias owner still qualifies current bytes and backing incarnation.
+    pub fn event_receipt(&self, address: u64) -> Option<&Self> {
+        self.event_points.as_ref()?.get(&address)
     }
 
     /// Timeline values only order receipts from their original queue.

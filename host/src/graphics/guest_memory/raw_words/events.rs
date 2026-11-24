@@ -17,7 +17,11 @@ impl EventProof {
         }
     }
     pub fn accepted(&self, receipt: &nvn::Submission) {
-        self.receipt.get_or_init(|| receipt.clone());
+        // A batch can contain unrelated work after the atomic. A missing
+        // physical event point is not authority to lend its whole-tail value.
+        if let Some(exact) = receipt.event_receipt(self.address) {
+            self.receipt.get_or_init(|| exact.clone());
+        }
     }
 }
 impl Words {

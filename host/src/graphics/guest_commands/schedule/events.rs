@@ -26,6 +26,16 @@ pub(super) struct Edge {
 }
 
 impl Edge {
+    pub fn signal_address(&self) -> Option<u64> {
+        (self.operation != "wait").then_some(self.physical)
+    }
+
+    pub fn accepted(&mut self, receipt: &nvn::Submission) {
+        if let Some(address) = self.signal_address() {
+            self.producer = receipt.event_receipt(address).map(nvn::Submission::value);
+        }
+    }
+
     pub fn report(&self, edge: &str, queue: u32, batch: Option<u64>, status: &str) {
         let Origin {
             reservation,

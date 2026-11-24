@@ -240,7 +240,7 @@ pub(super) fn flush(
         producer.as_ref(),
     )?;
     gpu.accepted_submission = true;
-    trace_event_receipts(queue, batch, receipt.value(), "submitted");
+    trace_event_receipts(queue, batch, &receipt, "submitted");
     platform::frame_trace::event(
         "nvn_issue_cut",
         format_args!(
@@ -277,7 +277,7 @@ fn defer_wait(
         .device
         .defer_graphics_wait(&producer, queue.tail.as_ref())
         .map_err(fault)?;
-    trace_event_receipts(queue, batch, receipt.value(), "deferred");
+    trace_event_receipts(queue, batch, &receipt, "deferred");
     platform::frame_trace::event(
         "nvn_issue_idle_wait",
         format_args!(
@@ -292,9 +292,26 @@ fn defer_wait(
     finish(queue, gpu, batch)
 }
 
-fn trace_event_receipts(queue: &Queue, ready: &mut Ready, receipt: u64, status: &str) {
-    for edge in ready.event_edges.drain(..) {
-        edge.report("event-receipt", queue.identity, Some(receipt), status);
+fn trace_event_receipts(queue: &Queue, ready: &mut Ready, receipt: &nvn::Submission, status: &str) {
+    // Only the last signal of a word can inherit the latest-word table entry.
+    // Keep superseded occurrences in order without lending a later receipt.
+    let mut last = std::collections::BTreeMap::new();
+    for (index, edge) in ready.event_edges.iter().enumerate() {
+        if let Some(address) = edge.signal_address() {
+            last.insert(address, index);
+        }
+    }
+    for (index, mut edge) in ready.event_edges.drain(..).enumerate() {
+        let superseded = edge.signal_address().is_some_and(|address| last[&address] != index);
+        if !superseded {
+            edge.accepted(receipt);
+        }
+        edge.report(
+            "event-receipt",
+            queue.identity,
+            Some(receipt.value()),
+            if superseded { "superseded" } else { status },
+        );
     }
 }
 

@@ -257,7 +257,7 @@ pub(crate) struct Faults {
     size_class: u64,
     pending: VecDeque<Arc<Snapshot>>,
     pub last: Option<Arc<Snapshot>>,
-    failed_submit: Option<Prepared>,
+    failed_submit: Vec<Prepared>,
     failure: Option<(u64, Verdict)>,
 }
 
@@ -300,7 +300,7 @@ impl Faults {
     pub fn cancel(&mut self, prepared: Prepared, lost: bool) {
         if lost {
             // On device loss do not assume the command was never queued.
-            self.failed_submit = Some(prepared);
+            self.failed_submit.push(prepared);
         } else {
             self.recycle(prepared.slot);
         }
