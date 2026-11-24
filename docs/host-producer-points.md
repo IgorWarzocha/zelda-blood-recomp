@@ -1,5 +1,9 @@
 # Host observations inside an accepted physical batch
 
+This document describes the original #331 prototype. Its own game captures
+did not show early release. [PR #337's integrated report path](exact-event-dependencies.md)
+is the current implementation and carries the positive original-game evidence.
+
 > Integration update: PR #337 incorporates this implementation and #333's complete report fragments. It extends the qualified native marker path with portable timeline completion points, carries observations through actual SDK/predicate reads and multi-fragment page publications, and splits coalesced release intervals at original producer boundaries. The historical qualification notes below apply to the earlier implementation, not a build or performance result for the combined branch. See [exact event dependencies](exact-event-dependencies.md).
 
 A native CPU read can use an owned producer point before an unrelated physical
