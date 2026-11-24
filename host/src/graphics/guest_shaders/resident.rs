@@ -47,7 +47,7 @@ pub(crate) struct PhysicalPacket {
     pub rate_selector: nvn::graphics::rate_palette::Selector,
     pub root: u64,
     pub immutable_root: Option<nvn::ImmutableRoot>,
-    pub uses: Arc<[PhysicalUse]>,
+    pub uses: nvn::PhysicalInputs,
     pub layout: nvn::DescriptorLayout,
     pub materials: Arc<[DescriptorMaterial]>,
     pub qualifiers: Arc<[Arc<dyn nvn::TextureQualifier>]>,
@@ -97,7 +97,7 @@ impl StagePacket {
             null_checks: self.null_checks.clone(),
             roots,
             immutable_roots: Default::default(),
-            uses: Arc::clone(&self.uses),
+            uses: self.uses.clone(),
             materials: Arc::clone(&self.materials),
             qualifiers: Arc::clone(&self.qualifiers),
         }

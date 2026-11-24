@@ -18,7 +18,7 @@ struct Admission {
 }
 pub(super) struct Resolved {
     input: Arc<[roots::Window]>,
-    pub uses: Vec<PhysicalUse>,
+    pub uses: nvn::PhysicalInputs,
     pub holes: Vec<nvn::MapVacancy>,
     pub spans: root_data::Spans,
     pub memory: (u64, u32),
@@ -67,7 +67,7 @@ impl Windows {
             && Arc::ptr_eq(&current.input, input)
             && self
                 .proof
-                .current(device, &current.uses, &[], &current.holes)
+                .current(device, current.uses.iter(), &[], &current.holes)
         {
             work.product_lends = 1;
             return Ok(current.clone());
@@ -198,7 +198,7 @@ impl Windows {
         let _ = published.set(spans);
         let current = Arc::new(Resolved {
             input: input.clone(),
-            uses,
+            uses: uses.into(),
             holes,
             spans: published,
             memory,

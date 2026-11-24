@@ -1,4 +1,4 @@
-use crate::{Error, PhysicalSlice, PhysicalUse, Pipeline, TextureView, context::Context};
+use crate::{Error, PhysicalSlice, Pipeline, TextureView, context::Context};
 use ash::vk;
 use std::{
     collections::{HashMap, HashSet},
@@ -42,7 +42,7 @@ pub struct ShaderPacket {
     pub null_checks: Arc<[crate::NullCheck]>,
     pub roots: [u64; 8],
     pub immutable_roots: Arc<[(u8, crate::ImmutableRoot)]>,
-    pub uses: Arc<[PhysicalUse]>,
+    pub uses: crate::PhysicalInputs,
     pub materials: Arc<[DescriptorMaterial]>,
     pub qualifiers: Arc<[Arc<dyn TextureQualifier>]>,
 }

@@ -132,6 +132,49 @@ Global read analysis retains the original pointer candidates. A complete address
 
 The shader still loads selectors at their original instructions and checks each reached address and width. Mutable pointer hops, unknown origins, arithmetic overflow and unproved writes retain conservative admission.
 
+## Retained physical input groups
+
+Resident window directories, image lookup publications and descriptor materials
+retain their original `PhysicalInputs` groups. A publication joins bank, window,
+hint, image and root groups by ownership. Graphics stage assembly joins the same
+groups again. Neither composition clones every physical row. Contiguous rows
+are produced lazily only when an explicit scene transformation needs indexing.
+
+Each immutable group with multiple operands builds one admission plan at its
+first native consumer. It retains original mapping incarnations and upload
+receipts once, canonical logical read/write intervals, and canonical physical
+buffer effects. Later launches admit those distinct owners and effects without
+rechecking each row's device and writable capability, rebuilding the mapping
+list, or sorting all original fragments again. Singleton inputs keep the direct
+path. Material metadata budgets reserve the lazy plan's bounded storage.
+
+The plan cannot lend mutable authority. The recorder still checks each original
+mapping against its own admitted set and live incarnation. Prepared upload
+receipts remain required. Exact logical effects enter that recorder's existing
+ordered footprint, including earlier full overwrites. Physical effects take
+the actual pipeline's stage scope before the existing hazard owner joins them
+with other stage and draw inputs. No new full overwrite or completion proof is
+introduced. Dynamic vertex, index and indirect ranges keep their original path.
+
+The direct and grouped paths share `admit_mapping` and `admit_upload`, so a new
+caller cannot substitute a second interpretation of map or upload ownership.
+Static invalid groups retain ordered per-row admission and the original first
+fault. Input-authority diagnostics also use the per-row path to preserve roles.
+Mapping replacement, CPU writes, GPU writers, image aliases, fault verdicts and
+physical retirement keep their existing independent boundaries.
+
+This implements additional progress on Echora's **Retain mapping and effects**
+and Fritchii's **Demand-scoped sampled inputs**. It removes repeated metadata
+work across the full publication-to-recorder chain. It does not establish
+measured GPU supply or full-lifetime catalogue savings. Sparse and multi-row
+window coverage and the real game's completed work remain separate checks.
+
+Sources: [input group owner](../nvn/src/physical/inputs.rs),
+[admission plan](../nvn/src/physical/inputs/plan.rs),
+[native consumer](../nvn/src/execute/buffers.rs),
+[resident publication](../host/src/graphics/guest_shaders/resident/publication.rs),
+[stage assembly](../host/src/graphics/guest_commands/render/assembly.rs).
+
 ## Diagnostics
 
 `nvn_input_plan` reports actual plan requests, complete loans, builds, native

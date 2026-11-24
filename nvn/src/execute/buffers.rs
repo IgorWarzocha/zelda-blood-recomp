@@ -70,30 +70,54 @@ impl Capture {
         pipeline: &Pipeline,
         graphics: bool,
     ) -> Result<(), Error> {
+        self.inputs(recorder, &packet.uses, pipeline, graphics)?;
+        for material in packet.materials.iter() {
+            self.inputs(recorder, material.buffers(), pipeline, graphics)?;
+        }
+        Ok(())
+    }
+
+    fn inputs(
+        &mut self,
+        recorder: &mut Recorder<'_>,
+        inputs: &crate::PhysicalInputs,
+        pipeline: &Pipeline,
+        graphics: bool,
+    ) -> Result<(), Error> {
         let stages = shader_stages(pipeline.0.stages);
         let trace_roles = crate::input_authority_diagnostics();
-        for use_ in packet
-            .uses
-            .iter()
-            .chain(packet.materials.iter().flat_map(|m| m.buffers()))
-        {
-            let access = A::SHADER_READ
-                | A::UNIFORM_READ
-                | if use_.write {
-                    A::SHADER_WRITE
-                } else {
-                    A::empty()
-                };
-            self.add(
-                recorder,
-                &use_.range,
-                Scope::new(stages, access, use_.write),
-                if trace_roles {
-                    role(use_.read_role, pipeline, graphics, use_.write)
-                } else {
-                    InputRole::Other
-                },
-            )?;
+        for (rows, plan) in inputs.groups() {
+            if !trace_roles && let Some(plan) = plan {
+                plan.admit(recorder)?;
+                self.operands += plan.operands;
+                self.shader_writes |= plan.shader_writes;
+                for usage in &plan.uses {
+                    self.uses.add(
+                        &usage.span,
+                        Scope::new(stages, usage.scope.access, usage.scope.write),
+                    );
+                }
+                continue;
+            }
+            for use_ in rows {
+                let access = A::SHADER_READ
+                    | A::UNIFORM_READ
+                    | if use_.write {
+                        A::SHADER_WRITE
+                    } else {
+                        A::empty()
+                    };
+                self.add(
+                    recorder,
+                    &use_.range,
+                    Scope::new(stages, access, use_.write),
+                    if trace_roles {
+                        role(use_.read_role, pipeline, graphics, use_.write)
+                    } else {
+                        InputRole::Other
+                    },
+                )?;
+            }
         }
         Ok(())
     }
@@ -107,7 +131,8 @@ impl Capture {
         let narrow = draw.diagnostics.is_none();
         for (binding, vertex) in draw.vertices.iter() {
             let window = if narrow && dynamic_vertex_input {
-                draw.vertex_input.as_ref()
+                draw.vertex_input
+                    .as_ref()
                     .and_then(|input| input.fetch_window(*binding, &draw.args))
                     .and_then(|r| vertex.slice(r.start, r.end - r.start).ok())
             } else {
@@ -134,14 +159,21 @@ impl Capture {
             )?;
         }
         match &draw.args {
-            DrawArgs::Indirect { source, indexed, count, stride }
-                if narrow && *count != 0 => {
+            DrawArgs::Indirect {
+                source,
+                indexed,
+                count,
+                stride,
+            } if narrow && *count != 0 => {
                 let size = if *indexed { 20u64 } else { 16 };
                 if *count == 1 || u64::from(*stride) == size {
                     self.indirect(recorder, &source.slice(0, u64::from(*count) * size)?)?;
                 } else if *count <= 64 {
                     for i in 0..*count {
-                        self.indirect(recorder, &source.slice(u64::from(i) * u64::from(*stride), size)?)?;
+                        self.indirect(
+                            recorder,
+                            &source.slice(u64::from(i) * u64::from(*stride), size)?,
+                        )?;
                     }
                 } else {
                     // Bound CPU planning even for very large padded multi-draws.
@@ -178,8 +210,18 @@ impl Capture {
     }
 }
 
-fn index_window(index: &PhysicalSlice, ty: vk::IndexType, args: &DrawArgs) -> Option<PhysicalSlice> {
-    let DrawArgs::Indexed { count, instances, first, .. } = args else {
+fn index_window(
+    index: &PhysicalSlice,
+    ty: vk::IndexType,
+    args: &DrawArgs,
+) -> Option<PhysicalSlice> {
+    let DrawArgs::Indexed {
+        count,
+        instances,
+        first,
+        ..
+    } = args
+    else {
         return None;
     };
     if *count == 0 || *instances == 0 || first.checked_add(*count - 1).is_none() {
@@ -191,7 +233,9 @@ fn index_window(index: &PhysicalSlice, ty: vk::IndexType, args: &DrawArgs) -> Op
         vk::IndexType::UINT32 => 4,
         _ => return None,
     };
-    index.slice(u64::from(*first) * width, u64::from(*count) * width).ok()
+    index
+        .slice(u64::from(*first) * width, u64::from(*count) * width)
+        .ok()
 }
 
 fn role(owner: PhysicalReadRole, pipeline: &Pipeline, graphics: bool, write: bool) -> InputRole {

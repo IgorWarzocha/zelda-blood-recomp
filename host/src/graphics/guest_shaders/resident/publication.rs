@@ -124,7 +124,7 @@ impl Publication {
                 current.changed(input).or_else(|| {
                     (!current.proof.current(
                         device,
-                        &current.packet.uses,
+                        current.packet.uses.iter(),
                         &current.packet.null_checks,
                         &current.packet.holes,
                     ))
@@ -254,14 +254,19 @@ impl Publication {
         )?;
         windows.trace_admission(input.source);
         let window_start = uses.len();
-        uses.extend_from_slice(&windows.uses);
+        let banks: nvn::PhysicalInputs = std::mem::take(&mut uses).into();
         holes.extend_from_slice(&windows.holes);
         let (hint_address, hint_count, hint_use) =
             self.hints.bind(&windows, &input.operands.hints, device)?;
         uses.extend(hint_use);
-        let scene_windows = window_start..uses.len();
+        let scene_windows = window_start..window_start + windows.uses.len() + uses.len();
         let (image, lookup_uses, null_checks) = self.lookup.bind(input, cache, device)?;
-        uses.extend_from_slice(lookup_uses);
+        let uses = nvn::PhysicalInputs::join([
+            banks,
+            windows.uses.clone(),
+            uses.into(),
+            lookup_uses.clone(),
+        ]);
         let null_checks = null_checks.clone();
         let mut state = roots::state(constants, windows.memory, image, facts.fault, input.words);
         state.hint_address = hint_address;
@@ -292,7 +297,7 @@ impl Publication {
             )
         };
         if fade_vertex {
-            fade_operand = fade::vertex(input, windows.spans.get().unwrap(), &uses);
+            fade_operand = fade::vertex(input, windows.spans.get().unwrap(), uses.as_slice());
         }
         if facts.tagged {
             let ranges: Vec<_> = windows
@@ -315,11 +320,12 @@ impl Publication {
             .transpose()
             .map_err(fault)?;
         let address = root.address();
-        uses.push(PhysicalUse {
+        let root_input = PhysicalUse {
             range: root,
             write: false,
             read_role: nvn::PhysicalReadRole::Private,
-        });
+        };
+        let uses = nvn::PhysicalInputs::join([uses, vec![root_input].into()]);
         let defer = input.runtime_directory
             && device.caps().partial_descriptors
             && !facts.origin_reader
@@ -353,7 +359,7 @@ impl Publication {
             rate_selector: input.rate_selector,
             root: address,
             immutable_root,
-            uses: uses.into(),
+            uses,
             layout: input.layout.clone(),
             materials,
             qualifiers,

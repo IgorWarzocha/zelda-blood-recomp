@@ -189,7 +189,7 @@ fn charge(material: &Material) -> usize {
         + size_of_val(material.heap_arrays.as_ref())
         + material.textures.retained_bytes()
         + size_of_val(material.surfaces.as_ref())
-        + material.buffers.capacity() * size_of::<PhysicalUse>()
+        + material.buffers.metadata_bytes()
         + material.sparse.len() * 64
         + material
             .ordinals

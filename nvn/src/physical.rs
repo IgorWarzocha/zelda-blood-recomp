@@ -6,7 +6,9 @@ use crate::{
 };
 use std::sync::Arc;
 mod allocation;
+mod inputs;
 pub use allocation::AllocationWitness;
+pub use inputs::PhysicalInputs;
 #[derive(Clone)]
 enum Origin {
     Anonymous,
@@ -244,6 +246,31 @@ pub enum PhysicalReadRole {
     DescriptorBuffer(u32),
 }
 impl Recorder<'_> {
+    pub(crate) fn admit_upload(&mut self, upload: &Arc<crate::program::shader_data::Receipt>) {
+        if !self
+            .prepared_uploads
+            .iter()
+            .any(|prior| Arc::ptr_eq(prior, upload))
+        {
+            self.prepared_uploads.push(upload.clone());
+        }
+    }
+
+    pub(crate) fn admit_mapping(&mut self, mapping: &Arc<Mapping>) -> Result<(), Error> {
+        use std::collections::btree_map::Entry;
+        match self.used.entry(mapping.start) {
+            Entry::Occupied(entry) if Arc::ptr_eq(entry.get(), mapping) => {}
+            Entry::Vacant(entry) if mapping.current() => {
+                entry.insert(mapping.clone());
+                if let Some(journal) = &mut self.detached {
+                    journal.new_mappings.push(mapping.start);
+                }
+            }
+            _ => return Err(Error::StaleMapping),
+        }
+        Ok(())
+    }
+
     pub fn clear_physical(&mut self, s: &PhysicalSlice, word: u32) -> Result<(), Error> {
         if s.span.offset % 4 != 0 || s.size() % 4 != 0 {
             return Err(Error::Invalid("unaligned physical fill"));
@@ -309,28 +336,12 @@ impl Recorder<'_> {
         if write && !s.writable {
             return Err(Error::Invalid("write to immutable GPU data"));
         }
-        if let Origin::Prepared(prepared) = &s.origin
-            && !self
-                .prepared_uploads
-                .iter()
-                .any(|prior| Arc::ptr_eq(prior, prepared))
-        {
-            self.prepared_uploads.push(prepared.clone());
+        if let Origin::Prepared(prepared) = &s.origin {
+            self.admit_upload(prepared);
         }
         if let [first, ..] = s.origin.mappings() {
             for m in s.origin.mappings() {
-                use std::collections::btree_map::Entry;
-                match self.used.entry(m.start) {
-                    // The recorder qualified its retained set at entry.
-                    Entry::Occupied(entry) if Arc::ptr_eq(entry.get(), m) => {}
-                    Entry::Vacant(entry) if m.current() => {
-                        entry.insert(m.clone());
-                        if let Some(journal) = &mut self.detached {
-                            journal.new_mappings.push(m.start);
-                        }
-                    }
-                    _ => return Err(Error::StaleMapping),
-                }
+                self.admit_mapping(m)?;
             }
             let va = first
                 .guest_at(s.span.offset)

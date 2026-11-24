@@ -39,7 +39,7 @@ fn private(m: &Arc<Material>) -> usize {
         + size_of_val(m.heap_arrays.as_ref())
         + m.textures.private_bytes()
         + arc(&m.surfaces)
-        + m.buffers.capacity() * size_of::<PhysicalUse>()
+        + m.buffers.metadata_bytes()
         + tree::<u32, ()>(m.sparse.len())
         + m.ordinals.as_ref().map_or(0, |a| size_of_val(a.as_ref()));
     if let Some(o) = &m.ordered {

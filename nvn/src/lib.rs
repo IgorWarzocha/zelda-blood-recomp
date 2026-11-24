@@ -61,7 +61,9 @@ pub use preparation::{BindingCoverage, Preparation, Sealing};
 pub use publication::{DataPublication, DormantInputs, ImmutableRoot, SparseData};
 mod upload_arena;
 pub use map::{BindingRow, MapVacancy, MapWitness};
-pub use physical::{AllocationWitness, PhysicalReadRole, PhysicalSlice, PhysicalUse};
+pub use physical::{
+    AllocationWitness, PhysicalInputs, PhysicalReadRole, PhysicalSlice, PhysicalUse,
+};
 pub use pipeline::{
     BindingLayout, ComputeJob, GraphicsIdentity, GraphicsJob, GraphicsStage, Pipeline,
     PipelineCompiler,
