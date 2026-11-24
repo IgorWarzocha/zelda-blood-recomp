@@ -26,6 +26,7 @@ pub(super) struct DeviceLifetime {
     pub owner: u64,
     pub idle_proven: AtomicBool,
     pub(super) buffer_pool: Mutex<super::buffer_pool::BufferPool>,
+    pub(super) capacity_samples: Arc<super::memory_budget::CapacitySamples>,
     pub(super) image_pool: Arc<Mutex<super::graphics::texture::pool::Pool>>,
     pub(super) sparse: Mutex<Option<super::sparse::Queue>>,
     pub(super) resident_descriptors:
@@ -65,6 +66,7 @@ impl DeviceLifetime {
             owner: NEXT_OWNER.fetch_add(1, Ordering::Relaxed),
             idle_proven: AtomicBool::new(false),
             buffer_pool: Mutex::new(Default::default()),
+            capacity_samples: Arc::default(),
             image_pool: Arc::new(Mutex::new(Default::default())),
             sparse: Mutex::new(None),
             resident_descriptors: Mutex::new(std::sync::Weak::new()),
@@ -84,6 +86,7 @@ impl DeviceLifetime {
         );
         peer.faulted = parent.faulted.clone();
         peer.image_pool = parent.image_pool.clone();
+        peer.capacity_samples = parent.capacity_samples.clone();
         peer.parent = Some(parent);
         peer
     }

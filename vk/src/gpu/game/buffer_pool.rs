@@ -4,7 +4,6 @@ use super::{GameRenderer, submission::DeviceLifetime};
 use crate::Error;
 use ash::vk;
 use std::collections::{BTreeMap, HashMap, VecDeque};
-use std::time::{Duration, Instant};
 
 const MAX_BYTES: u64 = 512 * 1024 * 1024;
 const MAX_BUFFERS: usize = 4096;
@@ -49,7 +48,6 @@ pub(super) struct BufferPool {
     count: usize,
     requests: u64,
     hits: u64,
-    pressure: Option<(Instant, Option<[u64; 2]>, Option<u64>)>,
 }
 
 impl BufferPool {
@@ -113,52 +111,24 @@ impl BufferPool {
         self.bins.entry(key).or_default().push_back((age, buffer));
     }
 
-    /// Called on a cache miss, before allocating a new physical buffer.
-    /// Retain ordinary burst capacity; only real headroom pressure reclaims
-    /// completed idle buffers and unleased slabs. No timeline wait.
-    fn reclaim_before_growth(
-        &mut self,
-        device: &ash::Device,
-        request: u64,
-        budget: impl FnOnce() -> Option<[u64; 2]>,
-    ) {
-        let (at, local, host) = self.pressure.filter(|(at, _, _)| {
-            at.elapsed() < Duration::from_millis(250)
-        }).unwrap_or_else(|| (
-            Instant::now(),
-            budget(),
-            platform::memory::memory_headroom().map(|p| p.available_bytes),
-        ));
-        self.pressure = Some((at, local, host));
-        let pressured = local.is_some_and(|[used, limit]| {
-            limit.saturating_sub(used).saturating_sub(request) <= limit / 5
-        }) || host.is_some_and(|available| available <= request.saturating_add(MAX_BYTES));
-        if !pressured {
-            return;
-        }
-        let bytes = self.bytes;
-        let count = self.count;
-        for (_, bin) in self.bins.drain() {
-            for (_, buffer) in bin {
-                buffer.destroy(device);
-            }
-        }
-        self.bytes = 0;
-        self.count = 0;
+    // Detach completed bins under the allocator lock; their Vulkan
+    // destruction does not need to hold that lock.
+    fn take_idle(&mut self) -> (HashMap<(Kind, u64), VecDeque<(u64, Buffer)>>, u64, usize) {
         self.idle_order.clear();
-        self.snapshot_arena.trim_idle();
-        self.upload_arena.trim_idle();
-        self.cached_copy_arena.trim_idle();
-        self.readback_arena.trim_idle();
-        self.descriptor_heap_arena.trim_idle();
-        if count != 0 {
-            platform::frame_trace::event(
-                "vk_buffer_pool_pressure",
-                format_args!(
-                    "request={request} local={local:?} host_available={host:?} idle_buffers_released={count} idle_allocation_bytes={bytes}"
-                ),
-            );
-        }
+        (
+            std::mem::take(&mut self.bins),
+            std::mem::take(&mut self.bytes),
+            std::mem::take(&mut self.count),
+        )
+    }
+
+    fn trim_slabs(&mut self) -> bool {
+        let mut released = self.snapshot_arena.trim_idle();
+        released |= self.upload_arena.trim_idle();
+        released |= self.cached_copy_arena.trim_idle();
+        released |= self.readback_arena.trim_idle();
+        released |= self.descriptor_heap_arena.trim_idle();
+        released
     }
 
     pub(super) fn destroy(&mut self, device: &ash::Device) {
@@ -179,6 +149,43 @@ impl BufferPool {
 }
 
 impl DeviceLifetime {
+    pub(super) fn reclaim_idle_buffers(&self) -> bool {
+        let (bins, bytes, count) = match self.buffer_pool.try_lock() {
+            Ok(mut pool) => pool.take_idle(),
+            Err(_) => return false,
+        };
+        for (_, bin) in bins {
+            for (_, buffer) in bin {
+                buffer.destroy(&self.logical.device);
+            }
+        }
+        // Dropping completed buffers can return the final slab lease.
+        // Keep live slabs indexed, and never wait behind another allocator.
+        let slabs = self.buffer_pool.try_lock().ok().is_some_and(|mut pool| pool.trim_slabs());
+        if count != 0 || slabs {
+            platform::frame_trace::event(
+                "vk_buffer_pool_pressure",
+                format_args!(
+                    "edge=reclaim idle_buffers_released={count} idle_allocation_bytes={bytes} idle_slabs_released={slabs}"
+                ),
+            );
+        }
+        count != 0 || slabs
+    }
+
+    fn reclaim_before_growth(&self, physical: vk::PhysicalDevice, request: u64) {
+        let (local, host) = self.runtime_memory_headroom(physical);
+        let pressured = local.is_some_and(|[used, limit]| {
+            limit.saturating_sub(used).saturating_sub(request) <= limit / 5
+        }) || host.is_some_and(|available| available <= request.saturating_add(MAX_BYTES));
+        if pressured && self.reclaim_idle_buffers() {
+            platform::frame_trace::event(
+                "vk_buffer_pool_pressure",
+                format_args!("edge=growth request={request} local={local:?} host_available={host:?}"),
+            );
+        }
+    }
+
     pub(super) fn descriptor_heap_buffer(
         &self,
         props: &vk::PhysicalDeviceMemoryProperties,
@@ -187,15 +194,17 @@ impl DeviceLifetime {
     ) -> Result<Buffer, Error> {
         let device = &self.logical.device;
         let capacity = capacity(size);
-        let mut pool = self.buffer_pool.lock().unwrap_or_else(|p| p.into_inner());
-        let buffer = match pool.acquire(Kind::DescriptorHeap, capacity) {
+        let cached = self.buffer_pool.lock().unwrap_or_else(|p| p.into_inner())
+            .acquire(Kind::DescriptorHeap, capacity);
+        let buffer = match cached {
             Some(buffer) => buffer,
             None => {
-                pool.reclaim_before_growth(device, capacity, || {
-                    self.logical.memory_budget
-                        .then(|| super::memory_budget::local(self.loaded.instance(), physical))
-                        .filter(|sample| sample[1] != 0)
-                });
+                self.reclaim_before_growth(physical, capacity);
+                let mut pool = self.buffer_pool.lock().unwrap_or_else(|p| p.into_inner());
+                if let Some(buffer) = pool.take(Kind::DescriptorHeap, capacity, false) {
+                    pool.hits += 1;
+                    return Ok(activate(buffer, size));
+                }
                 Buffer::descriptor_heap_in(
                     &mut pool.descriptor_heap_arena,
                     device,
@@ -279,12 +288,7 @@ impl GameRenderer {
         } else {
             let device = &self.logical.device;
             let props = &self.adapter.memory;
-            self.lifetime.buffer_pool.lock().unwrap_or_else(|p| p.into_inner())
-                .reclaim_before_growth(device, capacity, || {
-                    self.logical.memory_budget
-                        .then(|| super::memory_budget::local(self.loaded.instance(), self.adapter.physical))
-                        .filter(|sample| sample[1] != 0)
-                });
+            self.lifetime.reclaim_before_growth(self.adapter.physical, capacity);
             match kind {
                 Kind::Device => {
                     Buffer::device_local(device, props, capacity, self.native_buffer_usage())?

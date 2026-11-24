@@ -1,5 +1,5 @@
 //! Driver heap pressure shared by residency and presentation, independent of WSI.
-use super::GameRenderer;
+use super::{GameRenderer, submission::DeviceLifetime};
 use ash::vk;
 use std::{
     sync::Mutex,
@@ -8,6 +8,31 @@ use std::{
 
 #[derive(Default)]
 pub(super) struct Samples(Mutex<Option<(Instant, [u64; 3])>>);
+
+type Headroom = (Option<[u64; 2]>, Option<u64>);
+
+/// Advisory headroom shared by all growth paths on the logical device,
+/// including the presentation peer. Never used as a physical memory grant.
+#[derive(Default)]
+pub(super) struct CapacitySamples(Mutex<Option<(Instant, Headroom)>>);
+
+impl DeviceLifetime {
+    pub(super) fn runtime_memory_headroom(&self, physical: vk::PhysicalDevice) -> Headroom {
+        let mut sample = self.capacity_samples.0.lock().unwrap_or_else(|p| p.into_inner());
+        if let Some((at, value)) = *sample
+            && at.elapsed() < Duration::from_millis(250)
+        {
+            return value;
+        }
+        let device = self.logical.memory_budget
+            .then(|| local(self.loaded.instance(), physical))
+            .filter(|value| value[1] != 0);
+        let host = platform::memory::memory_headroom().map(|p| p.available_bytes);
+        let value = (device, host);
+        *sample = Some((Instant::now(), value));
+        value
+    }
+}
 
 impl GameRenderer {
     /// Estimated device-local usage and process budget from the driver. This

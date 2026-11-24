@@ -179,6 +179,23 @@ impl RetainedDevice {
             .then(|| super::super::memory_budget::local(self.instance(), self.physical))
             .filter(|sample| sample[1] != 0)
     }
+    /// One advisory sample for the upload, descriptor and recording owners.
+    /// The first value is driver local usage/budget, the second host/cgroup
+    /// available bytes. Missing sources stay unknown, not zero or unlimited.
+    pub fn runtime_memory_headroom(&self) -> (Option<[u64; 2]>, Option<u64>) {
+        self.owner.runtime_memory_headroom(self.physical)
+    }
+
+    /// Reclaim completed idle backing without waiting on a live allocator
+    /// or physical submission. On a real required-allocation failure also
+    /// release the completed image pool. Call outside destructor locks.
+    pub fn reclaim_idle_storage(&self, images: bool) -> bool {
+        let buffers = self.owner.reclaim_idle_buffers();
+        let image_storage = images && self.owner.image_pool.try_lock().ok()
+            .is_some_and(|mut pool| pool.reclaim_idle(self.device()));
+        buffers || image_storage
+    }
+
     pub(super) fn pipeline_cache(&self) -> &crate::gpu::pipeline_cache::PipelineCache {
         &self.owner.logical.pipeline_cache
     }

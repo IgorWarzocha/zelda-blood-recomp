@@ -7,9 +7,11 @@ use std::mem::MaybeUninit;
 use std::{
     collections::VecDeque,
     ptr::NonNull,
-    sync::{Arc, Mutex, RwLock, Weak},
-    time::{Duration, Instant},
+    sync::{Arc, Mutex, OnceLock, RwLock, Weak},
 };
+
+mod pressure;
+pub(crate) use pressure::Registry;
 
 #[derive(Clone, Copy)]
 enum Lifetime {
@@ -62,7 +64,6 @@ struct Pages {
     recycled_pages: u64,
     current_resets: u64,
     retired_evictions: u64,
-    pressure: Option<(Instant, Option<[u64; 2]>, Option<u64>)>,
 }
 
 impl Pages {
@@ -90,58 +91,6 @@ impl Pages {
         page.reset();
         self.recycled_pages += 1;
         Some(page)
-    }
-
-    fn reclaim_before_growth(&mut self, ctx: &Context, request: u64, idle_limit: u64) {
-        // Sample only on a growth miss. Cached headroom is a reclaim hint,
-        // never an allocation grant or evidence that a lease has retired.
-        let (at, local, host) = self.pressure.filter(|(at, _, _)| {
-            at.elapsed() < Duration::from_millis(250)
-        }).unwrap_or_else(|| (
-            Instant::now(),
-            ctx.renderer.device_memory_budget(),
-            platform::memory::memory_headroom().map(|p| p.available_bytes),
-        ));
-        self.pressure = Some((at, local, host));
-        let pressured = local.is_some_and(|[used, budget]| {
-            budget.saturating_sub(used).saturating_sub(request) <= budget / 5
-        }) || host.is_some_and(|available| available <= request.saturating_add(idle_limit));
-        if !pressured {
-            return;
-        }
-        let mut pages = 0usize;
-        let mut bytes = 0u64;
-        for current in &mut self.current {
-            if current.as_ref().is_some_and(|p| Arc::strong_count(&p.buffer) == 1) {
-                let page = current.take().unwrap();
-                pages += 1;
-                bytes += page.buffer.size;
-            }
-        }
-        let mut retired_bytes = 0u64;
-        self.retired.retain(|buffer| {
-            if Arc::strong_count(buffer) == 1 {
-                pages += 1;
-                retired_bytes += buffer.size;
-                false
-            } else {
-                true
-            }
-        });
-        self.retired_bytes -= retired_bytes;
-        bytes += retired_bytes;
-        // The underlying allocator can still retain now-idle memory blocks.
-        // Reclaim those before requesting new backing. Never wait for a live
-        // upload or revoke a consumer's original span.
-        let blocks = ctx.allocations.trim_idle();
-        if pages != 0 || blocks {
-            platform::frame_trace::event(
-                "nvn_upload_pressure",
-                format_args!(
-                    "edge=pressure-reclaim request={request} local={local:?} host_available={host:?} idle_pages_released={pages} idle_buffer_bytes={bytes} allocator_blocks_trimmed={blocks}"
-                ),
-            );
-        }
     }
 
     fn install(&mut self, current: usize, page: Page, idle_limit: u64) {
@@ -304,7 +253,8 @@ impl Mapped {
 }
 
 pub(crate) struct Uploads {
-    pages: Mutex<Pages>,
+    pages: Arc<Mutex<Pages>>,
+    registered: OnceLock<()>,
     shader_data: bool,
     idle_limit: u64,
 }
@@ -316,7 +266,8 @@ impl Default for Uploads {
 impl Uploads {
     pub(crate) fn with_idle_limit(idle_limit: u64) -> Self {
         Self {
-            pages: Mutex::default(),
+            pages: Arc::default(),
+            registered: OnceLock::new(),
             shader_data: false,
             idle_limit,
         }
@@ -383,39 +334,67 @@ impl Uploads {
             .max(ctx.caps.limits.min_uniform_buffer_offset_alignment);
         let (current, page_size) = lifetime.page(n, align);
         let exact = matches!(lifetime, Lifetime::Retained).then_some(page_size);
+        self.registered.get_or_init(|| ctx.upload_arenas.register(&self.pages));
         let mut slot = self
             .pages
             .lock()
             .map_err(|_| Error::Invalid("native upload allocator poisoned"))?;
         slot.requests += 1;
         slot.requested_bytes += n;
-        if let Some(p) = slot.current[current].as_mut()
-            && Arc::strong_count(&p.buffer) == 1
-        {
-            p.reset();
-            slot.current_resets += 1;
-        }
-        let offset = slot.current[current]
-            .as_ref()
-            .and_then(|p| p.used.checked_next_multiple_of(align))
-            .unwrap_or(0);
-        let offset = if slot.current[current].as_ref().is_some_and(|p| {
-            exact.is_none_or(|size| p.buffer.size == size)
-                && offset <= p.buffer.size
-                && n <= p.buffer.size - offset
-        }) {
-            offset
-        } else if let Some(page) = slot.take(exact.unwrap_or(n), exact) {
-            slot.install(current, page, self.idle_limit);
-            0
-        } else {
+        let mut reclaimed = false;
+        let offset = loop {
+            if let Some(p) = slot.current[current].as_mut()
+                && Arc::strong_count(&p.buffer) == 1
+            {
+                p.reset();
+                slot.current_resets += 1;
+            }
+            let offset = slot.current[current]
+                .as_ref()
+                .and_then(|p| p.used.checked_next_multiple_of(align))
+                .unwrap_or(0);
+            if slot.current[current].as_ref().is_some_and(|p| {
+                exact.is_none_or(|size| p.buffer.size == size)
+                    && offset <= p.buffer.size
+                    && n <= p.buffer.size - offset
+            }) {
+                break offset;
+            }
+            if let Some(page) = slot.take(exact.unwrap_or(n), exact) {
+                slot.install(current, page, self.idle_limit);
+                break 0;
+            }
             let size = page_size;
-            slot.reclaim_before_growth(ctx, size, self.idle_limit);
-            let buffer = if self.shader_data {
+            if !reclaimed {
+                let (local, host) = ctx.renderer.runtime_memory_headroom();
+                let pressured = local.is_some_and(|[used, budget]| {
+                    budget.saturating_sub(used).saturating_sub(size) <= budget / 5
+                }) || host.is_some_and(|available| available <= size.saturating_add(self.idle_limit));
+                if pressured {
+                    // No allocator lock spans cross-owner destruction. Recheck
+                    // the original size class in case another producer filled it.
+                    drop(slot);
+                    ctx.reclaim_idle_capacity("upload-growth", false);
+                    slot = self.pages.lock().map_err(|_| Error::Invalid("native upload allocator poisoned"))?;
+                    reclaimed = true;
+                    continue;
+                }
+            }
+            let result = if self.shader_data {
                 Buffer::shader_data(ctx, size)
             } else {
                 Buffer::new(ctx, size, true)
-            }?;
+            };
+            let buffer = match result {
+                Err(Error::Vulkan(ash::vk::Result::ERROR_OUT_OF_DEVICE_MEMORY)) if !reclaimed => {
+                    drop(slot);
+                    ctx.reclaim_idle_capacity("upload-allocation", true);
+                    slot = self.pages.lock().map_err(|_| Error::Invalid("native upload allocator poisoned"))?;
+                    reclaimed = true;
+                    continue;
+                }
+                result => result?,
+            };
             let dest = buffer.memory.mapped()?;
             assert!(
                 buffer
@@ -429,7 +408,7 @@ impl Uploads {
             );
             slot.created_pages += 1;
             slot.install(current, Page { buffer, used: 0 }, self.idle_limit);
-            0
+            break 0;
         };
         let p = slot.current[current].as_mut().unwrap();
         p.used = offset + n;

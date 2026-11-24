@@ -6,6 +6,25 @@ use ash::vk;
 use std::sync::Weak;
 
 impl Context {
+    /// A reclaim hint is not a memory reservation. Drop arena-owned idle
+    /// backing across the device before retrying the actual allocator.
+    pub(crate) fn reclaim_idle_capacity(&self, role: &'static str, images: bool) -> bool {
+        let (pages, bytes) = self.upload_arenas.reclaim_idle();
+        let renderer = self.renderer.reclaim_idle_storage(images);
+        let blocks = self.allocations.trim_idle();
+        if pages != 0 || renderer || blocks {
+            platform::frame_trace::event(
+                "nvn_upload_pressure",
+                format_args!(
+                    "edge=shared-reclaim role={role} idle_pages_released={pages} idle_buffer_bytes={bytes} renderer_reclaimed={renderer} allocator_blocks_trimmed={blocks}"
+                ),
+            );
+            true
+        } else {
+            false
+        }
+    }
+
     /// The operation owns only fresh, unsubmitted products. On failure it
     /// must unwind every lock that a tape destructor can need before retry.
     pub(crate) fn allocate_required<T>(
@@ -17,8 +36,11 @@ impl Context {
         if !oom(&result) {
             return result;
         }
-        if self.allocations.trim_idle() {
+        if self.reclaim_idle_capacity(role, true) {
             result = allocate();
+        }
+        if !oom(&result) {
+            return result;
         }
         let Some(cache) = self.tape_retirement.get().and_then(Weak::upgrade) else {
             return result;
@@ -38,7 +60,7 @@ impl Context {
             while oom(&result) && cache.wait_reclaim_step(&mut ticket)? {
                 retries += 1;
                 result = allocate();
-                if oom(&result) && self.allocations.trim_idle() {
+                if oom(&result) && self.reclaim_idle_capacity(role, true) {
                     result = allocate();
                 }
             }
