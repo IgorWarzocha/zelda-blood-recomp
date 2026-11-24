@@ -102,9 +102,13 @@ impl<'a> Staging<'a> {
         let size = length(range.end - range.start)?;
         let at = GuestAddr::new(range.start);
         if size >= 64 * 1024 {
-            let src = self
-                .device
-                .capture_upload(size, fault, |out| source.capture(at, out))?;
+            let src = self.device.capture_upload(size, fault, |out| {
+                let bytes = source.capture(at, out)?;
+                self.trace_rows
+                    .lineage
+                    .payload(pool.serial, range.start, bytes);
+                Ok(bytes)
+            })?;
             self.direct_bytes += src.size();
             self.runs.push(Run {
                 pool: pool.clone(),
@@ -127,6 +131,9 @@ impl<'a> Staging<'a> {
             && *start + bytes.len() as u64 == range.start
         {
             source.append(at, size, bytes)?;
+            self.trace_rows
+                .lineage
+                .payload(pool.serial, range.start, &bytes[bytes.len() - size..]);
             if let Some(stamp) = proof {
                 if let Some((previous, original)) = proofs.last_mut()
                     && previous.end == range.start
@@ -141,6 +148,9 @@ impl<'a> Staging<'a> {
         }
         let mut bytes = Vec::new();
         source.append(at, size, &mut bytes)?;
+        self.trace_rows
+            .lineage
+            .payload(pool.serial, range.start, &bytes);
         self.runs.push(Run {
             pool: pool.clone(),
             start: range.start,

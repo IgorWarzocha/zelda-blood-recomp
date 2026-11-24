@@ -243,7 +243,9 @@ impl Program {
         }
     }
 
-    pub(crate) fn diagnostic_sources(&self) -> Vec<[u8; 32]> {
+    /// Opted-in original shader identities retained by these sealed launches.
+    /// An empty result is unavailable attribution, not an empty guest program.
+    pub fn diagnostic_sources(&self) -> Vec<[u8; 32]> {
         let mut keys = Vec::new();
         for op in &self.0.source.ops {
             if let Op::Launch(launch) = op {
