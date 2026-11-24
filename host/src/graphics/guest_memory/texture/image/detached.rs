@@ -9,6 +9,7 @@ impl PreparedTextureView {
     pub(in crate::graphics) fn admit_preparation(
         &self,
         device: &Preparation,
+        optional: bool,
     ) -> Result<Option<u64>, BootFault> {
         let owner = &self.binding.owner;
         if !owner.pool.is_live() {
@@ -27,6 +28,13 @@ impl PreparedTextureView {
                 "nvn_prepare_image_capture",
                 format_args!("role=image_seed"),
             );
+            if optional
+                && self.usage == TextureUsage::Sampled
+                && self.binding.capture_sampled_history(device, &mut image)?
+            {
+                // The row used admission time but did not copy pixels.
+                return Ok(Some(0));
+            }
             self.binding.capture_cpu(device, &mut image)?
         };
         if !captured {
@@ -53,10 +61,7 @@ impl PreparedTextureView {
             .clone())
     }
 
-    pub(in crate::graphics) fn prepare_ordered_detached(
-        &self,
-        device: &Preparation,
-    ) -> Result<bool, BootFault> {
+    pub(in crate::graphics) fn detached_admitted(&self) -> Result<bool, BootFault> {
         let owner = &self.binding.owner;
         if !owner.pool.is_live() {
             return Err(fault("NVN sampled image backing has retired"));
@@ -64,18 +69,14 @@ impl PreparedTextureView {
         if self.usage != TextureUsage::Sampled || self.realized.get().is_some() {
             return Ok(false);
         }
-        let mut image = owner.image.lock().map_err(fault)?;
+        let image = owner.image.lock().map_err(fault)?;
         if image.surface.is_some() || image.initial.is_some() {
             return Ok(false);
         }
         if image.captured.is_some() || owner.pool.source.is_none() {
             return Ok(true);
         }
-        let _span = platform::frame_trace::Span::begin(
-            "nvn_prepare_image_capture",
-            format_args!("role=image_sampled"),
-        );
-        Ok(self.binding.capture_cpu(device, &mut image)? && image.surface.is_none())
+        Err(fault("NVN sampled image has no ordered input admission"))
     }
 }
 

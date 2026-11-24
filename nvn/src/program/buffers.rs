@@ -67,14 +67,17 @@ pub(crate) fn visit(op: &Op, mut add: impl FnMut(&Span, Scope)) {
         ),
         Op::Scene(scene) => scene.spans(|span| add(span, read)),
         Op::TileTransfer(transfer) => {
-            let (span, write) = transfer.raw_access();
+            let write = !transfer.to_image();
             let access = A::SHADER_STORAGE_READ
                 | if write {
                     A::SHADER_STORAGE_WRITE
                 } else {
                     A::empty()
                 };
-            add(&span, Scope::new(P::COMPUTE_SHADER, access, write));
+            let scope = Scope::new(P::COMPUTE_SHADER, access, write);
+            for span in transfer.raw_spans() {
+                add(&span, scope);
+            }
         }
         Op::ReadBlocks(blocks) => add(&blocks.target, write),
         Op::Astc(decode) => decode.spans(|span| {
@@ -87,7 +90,10 @@ pub(crate) fn visit(op: &Op, mut add: impl FnMut(&Span, Scope)) {
                 ),
             )
         }),
-        Op::Regions(regions) => add(&regions.buffer, if regions.read { write } else { read }),
+        Op::Regions(regions) => {
+            let scope = if regions.read { write } else { read };
+            regions.buffer_spans(|span| add(span, scope));
+        }
         Op::Copy { src, dst, .. } => {
             add(src, read);
             add(dst, write);

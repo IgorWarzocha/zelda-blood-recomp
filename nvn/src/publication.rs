@@ -79,18 +79,19 @@ impl DataPublication {
         device: &Preparation,
         data: &SparseData,
         prefix: usize,
-        ignored: Option<u32>,
+        fixed: Option<&Arc<[std::ops::Range<u32>]>>,
+        ignored: [u32; 3],
     ) -> Result<PhysicalSlice, Error> {
         if self.current.as_ref().is_some_and(|slot| {
             slot.shadow
                 .bank()
-                .is_some_and(|bank| bank.is_sparse(data, prefix, ignored))
+                .is_some_and(|bank| bank.is_sparse(data, prefix, fixed, ignored))
         }) {
             return self
                 .lend(device)?
                 .ok_or(Error::Invalid("missing bank publication"));
         }
-        let input = bank::Bank::sparse(data, prefix, ignored)?;
+        let input = bank::Bank::sparse(data, prefix, fixed, ignored)?;
         self.publish_input(device, input.len(), input)
     }
 
@@ -101,18 +102,19 @@ impl DataPublication {
         device: &Preparation,
         data: &Arc<[u8]>,
         prefix: usize,
-        ignored: Option<u32>,
+        fixed: Option<&Arc<[std::ops::Range<u32>]>>,
+        ignored: [u32; 3],
     ) -> Result<PhysicalSlice, Error> {
         if self.current.as_ref().is_some_and(|slot| {
             slot.shadow
                 .bank()
-                .is_some_and(|bank| bank.is_dense(data, prefix, ignored))
+                .is_some_and(|bank| bank.is_dense(data, prefix, fixed, ignored))
         }) {
             return self
                 .lend(device)?
                 .ok_or(Error::Invalid("missing bank publication"));
         }
-        let input = bank::Bank::dense(data, prefix, ignored)?;
+        let input = bank::Bank::dense(data, prefix, fixed, ignored)?;
         self.publish_input(device, input.len(), input)
     }
 

@@ -109,6 +109,7 @@ pub(super) fn patch_indirect(
                 if let Some(bank) = stages[2]
                     .as_ref()
                     .or(stages[3].as_ref())
+                    .filter(|initial| initial.driver_copy_words & 8 != 0)
                     .and_then(|initial| initial.indirect_driver.as_ref())
                 {
                     record.patch_draw_operand(&first, &bank.slice(16, 4)?, 4)?;
@@ -120,7 +121,23 @@ pub(super) fn patch_indirect(
     };
     for stage in stages.iter().flatten() {
         if let Some(input) = &stage.indirect_driver {
-            record.patch_draw_operand(&source, input, len)?;
+            if len == 12 {
+                // In the mesh ABI only three dimension words are adjacent.
+                // The optional first group at +16 was handled separately.
+                let words = stage.driver_copy_words & 7;
+                if words != 0 {
+                    let first = u64::from(words.trailing_zeros());
+                    let last = u64::from(u8::BITS - words.leading_zeros());
+                    let bytes = (last - first) * 4;
+                    record.patch_draw_operand(
+                        &source.slice(first * 4, bytes)?,
+                        &input.slice(first * 4, bytes)?,
+                        bytes,
+                    )?;
+                }
+            } else {
+                record.patch_draw_operand(&source, input, len)?;
+            }
         }
     }
     Ok(())

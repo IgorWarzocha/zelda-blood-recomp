@@ -1,6 +1,7 @@
 //! GPU-only transfers between a proven image region and its raw NVN alias.
 pub(crate) mod capture;
 mod detile_run;
+mod linear;
 mod packed;
 mod record;
 mod region;
@@ -29,6 +30,7 @@ pub(crate) struct Transfer {
     image: Surface,
     raw: Arc<Buffer>,
     hazard: Range<u64>,
+    raw_runs: Vec<Range<u64>>,
     copy_alignment: u64,
     packed_end: u64,
     _mask: Option<Span>,
@@ -61,15 +63,33 @@ enum FootprintOwner {
 }
 
 impl Transfer {
-    pub(crate) fn raw_access(&self) -> (Span, bool) {
-        (
-            Span {
-                buffer: self.raw.clone(),
-                offset: self.hazard.start,
-                len: self.hazard.end - self.hazard.start,
-            },
-            self.reverse,
-        )
+    fn hazard_ranges(&self) -> &[Range<u64>] {
+        if self.raw_runs.is_empty() {
+            std::slice::from_ref(&self.hazard)
+        } else {
+            &self.raw_runs
+        }
+    }
+
+    pub(crate) fn raw_spans(&self) -> impl Iterator<Item = Span> + '_ {
+        self.hazard_ranges().iter().map(|range| Span {
+            buffer: self.raw.clone(),
+            offset: range.start,
+            len: range.end - range.start,
+        })
+    }
+
+    fn append_raw_hazards(&mut self, next: &Self) {
+        let mut ranges = self.hazard_ranges().to_vec();
+        ranges.extend_from_slice(next.hazard_ranges());
+        let ranges = merge(ranges);
+        self.hazard.start = self.hazard.start.min(next.hazard.start);
+        self.hazard.end = self.hazard.end.max(next.hazard.end);
+        self.raw_runs = if (2..=MAX_RAW_HAZARDS).contains(&ranges.len()) {
+            ranges
+        } else {
+            Vec::new()
+        };
     }
 
     pub fn image(&self) -> &Surface {
@@ -203,21 +223,16 @@ impl Recorder<'_> {
         } else {
             vk::ImageUsageFlags::TRANSFER_DST
         };
-        let usage = if !reverse && masked {
-            required | vk::ImageUsageFlags::TRANSFER_SRC
-        } else {
-            required
-        };
         let info = image.0.info;
         let b = region.geometry.block;
         let expected = (u64::from(b.bytes), b.width, b.height);
         if info.format != region.format.format
             || info.samples != 1
-            || !info.usage.contains(usage)
+            || !info.usage.contains(required)
             || block_geometry(info.format, region.aspect())? != expected
         {
             eprintln!(
-                "nvn: alias transfer rejected direction={} logical={:?} native={:?} layout={:?} block={expected:?} samples={} usage={:?} required={usage:?} region={:?} masked={masked} spans={} bytes={}",
+                "nvn: alias transfer rejected direction={} logical={:?} native={:?} layout={:?} block={expected:?} samples={} usage={:?} required={required:?} region={:?} masked={masked} spans={} bytes={}",
                 if reverse {
                     "image-to-raw"
                 } else {
@@ -245,6 +260,22 @@ impl Recorder<'_> {
         if last > raw.size() {
             return Err(Error::Invalid("GPU alias exceeds retained physical slice"));
         }
+        // Byte-identical pitched images can be copied directly. There is no
+        // reason to dispatch a tiling kernel or seed conversion scratch.
+        if let Some(copy) = linear::qualify(image, raw, region, exact, reverse) {
+            if footprint == FootprintOwner::Recording {
+                for r in exact {
+                    self.attach(
+                        &raw.slice(r.start, r.end - r.start)?,
+                        !reverse,
+                        reverse,
+                        reverse,
+                    )?;
+                }
+            }
+            self.ops.push(Op::Regions(copy));
+            return Ok(());
+        }
         let g = region.geometry;
         let buffer = &raw.span.buffer;
         let base = raw.span.offset + g.base;
@@ -258,7 +289,29 @@ impl Recorder<'_> {
                 "GPU alias exceeds rebased 32-bit byte window",
             ));
         }
-        let masks = if masked {
+        // Determine actual conversion rectangles before allocating a mask or
+        // requiring an old-image read. A partial subresource can still wholly
+        // overwrite one or more of its individual conversion rectangles.
+        let mut previous_bytes = 0u64;
+        let mut issued_bytes = 0u64;
+        let mut seed_bytes_avoided = 0u64;
+        let mut windows = Vec::with_capacity(region.chunks.len());
+        for chunk in &region.chunks {
+            let Some((window, partial)) = window::Window::select(region, chunk, exact, masked) else {
+                continue;
+            };
+            previous_bytes += u64::from(chunk.size);
+            issued_bytes += u64::from(window.size);
+            if masked && !partial && !reverse && image.0.astc.is_none() {
+                seed_bytes_avoided += u64::from(window.size);
+            }
+            windows.push((window, partial));
+        }
+        let any_masked = windows.iter().any(|(_, partial)| *partial);
+        if !reverse && any_masked && !info.usage.contains(vk::ImageUsageFlags::TRANSFER_SRC) {
+            return Err(Error::Invalid("masked GPU alias requires original image contents"));
+        }
+        let masks = if any_masked {
             let mut bytes = Vec::with_capacity(exact.len() * 8);
             for run in exact {
                 for at in [run.start, run.end] {
@@ -272,19 +325,7 @@ impl Recorder<'_> {
         };
         let workspace = self.tiling.get(self.ctx)?;
         let mut chunks = Vec::new();
-        let mut previous_bytes = 0u64;
-        let mut issued_bytes = 0u64;
-        for c in &region.chunks {
-            if masked && !intersects(&c.ranges, exact) {
-                continue;
-            }
-            previous_bytes += u64::from(c.size);
-            let c = if masked {
-                window::Window::narrow(region, c, exact).unwrap_or_else(|| window::Window::full(c))
-            } else {
-                window::Window::full(c)
-            };
-            issued_bytes += u64::from(c.size);
+        for (c, masked) in windows {
             let prepared = c.image.prepare(image)?;
             debug_assert_eq!(prepared.size, u64::from(c.size));
             let [x, y, z] = c.origin;
@@ -342,7 +383,7 @@ impl Recorder<'_> {
             platform::frame_trace::event(
                 "nvn_tile_alias_window",
                 format_args!(
-                    "image={:x} format={} reverse={reverse} encoded={} chunks={} previous_bytes={previous_bytes} issued_bytes={issued_bytes} ranges={}",
+                    "image={:x} format={} reverse={reverse} encoded={} chunks={} previous_bytes={previous_bytes} issued_bytes={issued_bytes} seed_bytes_avoided={seed_bytes_avoided} ranges={}",
                     image.identity(),
                     info.format.as_raw(),
                     image.0.astc.is_some(),
@@ -372,6 +413,7 @@ impl Recorder<'_> {
             image: image.clone(),
             raw: buffer.clone(),
             hazard: aligned..end,
+            raw_runs: word_runs(exact, raw.span.offset),
             copy_alignment: u64::from(b.bytes) * 4,
             packed_end: 0,
             _mask: masks,
@@ -380,7 +422,7 @@ impl Recorder<'_> {
         };
         if footprint == FootprintOwner::OrderedAliasPlan
             && !reverse
-            && !masked
+            && !any_masked
             && image.0.astc.is_none()
             && transfer.chunks.len() == 1
         {
@@ -403,4 +445,28 @@ fn intersects(a: &[Range<u64>], b: &[Range<u64>]) -> bool {
             .first()
             .is_some_and(|v| v.start < r.end)
     })
+}
+
+// Alias shader reads and reverse atomics touch containing 32-bit words. Keep
+// word-aligned holes out of the dependency ledger unless a very fragmented
+// mask would explode the native barrier plan. Byte ownership is still exact.
+const MAX_RAW_HAZARDS: usize = 128;
+
+fn word_runs(exact: &[Range<u64>], base: u64) -> Vec<Range<u64>> {
+    let mut rows: Vec<Range<u64>> = Vec::new();
+    for range in exact {
+        let start = (base + range.start) & !3;
+        let end = (base + range.end).next_multiple_of(4);
+        if let Some(last) = rows.last_mut()
+            && start <= last.end
+        {
+            last.end = last.end.max(end);
+            continue;
+        }
+        if rows.len() == MAX_RAW_HAZARDS {
+            return Vec::new();
+        }
+        rows.push(start..end);
+    }
+    if rows.len() == 1 { Vec::new() } else { rows }
 }

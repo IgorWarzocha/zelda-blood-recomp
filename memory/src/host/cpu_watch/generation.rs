@@ -5,6 +5,7 @@ use crate::host::cpu_io::READ_BATCH_LIMIT;
 use std::{
     collections::BTreeMap,
     io,
+    mem::MaybeUninit,
     sync::{
         Arc, Mutex,
         atomic::{AtomicUsize, Ordering},
@@ -69,6 +70,12 @@ impl ReadGeneration {
 
     pub(crate) fn retained_len(&self) -> usize {
         self.retained.load(Ordering::Relaxed)
+    }
+
+    pub(crate) fn saved_bytes(&self) -> usize {
+        self.saved
+            .lock()
+            .map_or(0, |saved| saved.pages.len() * PAGE_SIZE as usize)
     }
 
     pub(crate) fn covered_ranges(&self, start: u64, end: u64) -> Vec<(u64, u64)> {
@@ -138,7 +145,11 @@ impl ReadGeneration {
 
     /// Retained pages are immutable and own their bytes. Snapshot their owners
     /// under this capture's lock, then copy without the global history lock.
-    pub(in crate::host) fn read_saved(&self, addr: u64, out: &mut [u8]) -> io::Result<bool> {
+    pub(in crate::host) fn read_saved(
+        &self,
+        addr: u64,
+        out: &mut [MaybeUninit<u8>],
+    ) -> io::Result<bool> {
         let end = addr
             .checked_add(out.len() as u64)
             .ok_or_else(|| io::Error::other("generation read overflow"))?;
@@ -161,7 +172,7 @@ impl ReadGeneration {
         for bytes in pages {
             let count = rest.len().min(PAGE_SIZE as usize - offset);
             let (part, tail) = rest.split_at_mut(count);
-            part.copy_from_slice(&bytes[offset..offset + count]);
+            part.write_copy_of_slice(&bytes[offset..offset + count]);
             rest = tail;
             offset = 0;
         }
@@ -170,7 +181,11 @@ impl ReadGeneration {
 
     /// The caller holds the history lock through all canonical reads. Retained
     /// pages and still-protected original pages belong to this one generation.
-    pub(in crate::host) fn read_into(&self, addr: u64, out: &mut [u8]) -> io::Result<bool> {
+    pub(in crate::host) fn read_into(
+        &self,
+        addr: u64,
+        out: &mut [MaybeUninit<u8>],
+    ) -> io::Result<bool> {
         let saved = self
             .saved
             .lock()
@@ -181,21 +196,31 @@ impl ReadGeneration {
         while !rest.is_empty() {
             let page = at & !(PAGE_SIZE - 1);
             let offset = (at - page) as usize;
-            let count = rest.len().min(PAGE_SIZE as usize - offset);
-            let (part, tail) = rest.split_at_mut(count);
-            rest = tail;
-            if let Some(bytes) = saved.pages.get(&page) {
-                part.copy_from_slice(&bytes[offset..offset + count]);
+            let count = if let Some(bytes) = saved.pages.get(&page) {
+                let count = rest.len().min(PAGE_SIZE as usize - offset);
+                let (part, tail) = rest.split_at_mut(count);
+                part.write_copy_of_slice(&bytes[offset..offset + count]);
+                rest = tail;
+                count
             } else {
-                let Some(source) = self.page_source(page) else {
+                let Some((mapping, limit)) = self.exact_range(at) else {
                     return Ok(false);
                 };
-                copies.push((source + offset as u64, part));
+                let next_saved = saved
+                    .pages
+                    .range(page..)
+                    .next()
+                    .map_or(limit, |(&next, _)| next);
+                let count = rest.len().min((limit.min(next_saved) - at) as usize);
+                let (part, tail) = rest.split_at_mut(count);
+                copies.push((mapping.canonical + at - mapping.base, part));
+                rest = tail;
                 if copies.len() == READ_BATCH_LIMIT {
                     HostMap::read_many(&mut copies)?;
                     copies.clear();
                 }
-            }
+                count
+            };
             at += count as u64;
         }
         HostMap::read_many(&mut copies)?;
@@ -204,6 +229,59 @@ impl ReadGeneration {
 }
 
 impl HostMap {
+    pub(crate) fn capture_cpu_owned_generation(
+        &mut self,
+        addr: u64,
+        len: u64,
+        promotion_limit: u64,
+    ) -> Result<Option<Arc<ReadGeneration>>, Fail> {
+        if len == 0 {
+            return Ok(None);
+        }
+        let end = addr.checked_add(len).ok_or(Fail { addr, size: len })?;
+        let (start, page_bytes) = checkpoint::pages(addr, end)?;
+        let Ok((index, first, count)) = self.find_span(start, page_bytes) else {
+            return Ok(None);
+        };
+        let mapping = &self.maps[index];
+        let Some(shared) = mapping.shared.as_ref() else {
+            return Ok(None);
+        };
+        if !mapping.native
+            || mapping.watch_failed
+            || !mapping.state.allow(first, count, false)
+            || self.pinned_overlap(start, page_bytes)
+        {
+            return Ok(None);
+        }
+        let Some(guard) = self.cpu_guard() else {
+            return Ok(None);
+        };
+        let mapping = GenerationMapping {
+            identity: mapping.identity.clone(),
+            base: mapping.addr,
+            canonical: shared.address(0),
+            ranges: vec![(addr, end)],
+        };
+        let captured = guard
+            .capture_cpu_owned_generation(mapping, start, start + page_bytes, promotion_limit)
+            .map_err(|error| {
+                eprintln!("memory: CPU-owned read generation capture failed: {error}");
+                Fail { addr, size: len }
+            })?;
+        if let Some((generation, promoted)) = captured {
+            if !promoted.is_empty() {
+                for (lo, hi) in promoted {
+                    self.mark_cpu_dirty(lo, hi - lo);
+                }
+                self.maps[index].change_cpu_topology();
+            }
+            Ok(Some(generation))
+        } else {
+            Ok(None)
+        }
+    }
+
     pub(crate) fn prepare_read_generations(&mut self, ranges: &[(u64, u64)]) -> Result<(), Fail> {
         let grouped = self.checkpoint_ranges(ranges)?;
         let mut pages = Vec::new();

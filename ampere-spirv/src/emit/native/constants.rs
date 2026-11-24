@@ -32,6 +32,18 @@ impl Gen {
                 .module
                 .load(self.uint_ty, self.inputs[&Slot::BaseInstance]);
         }
+        // Only a literal aligned 32-bit read of the original compute header
+        // can use the dispatch builtin. Keep vector and dynamic memory paths.
+        if self.stage == Stage::Compute
+            && bytes == 4
+            && self.uint_literal(bank) == Some(0)
+            && let Some(axis) = self.uint_literal(byte)
+                .and_then(crate::analysis::constants::compute_group_axis)
+            && let Some(&groups) = self.builtins.get(&24)
+        {
+            let values = self.module.load(self.vec3u, groups);
+            return self.module.with_id(81, self.uint_ty, &[values, axis]);
+        }
         if let Some(value) = self.native_qualified_cbuf(bank, byte, bytes) {
             return value;
         }

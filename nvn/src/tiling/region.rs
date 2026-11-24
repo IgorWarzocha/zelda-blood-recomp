@@ -179,7 +179,7 @@ impl Region {
     }
 }
 
-fn coverage(
+pub(super) fn coverage(
     g: LevelGeometry,
     stride: u32,
     [x, y, z]: [u32; 3],

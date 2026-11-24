@@ -77,15 +77,14 @@ impl<'a> DetileRun<'a> {
         let mut raw = Vec::with_capacity(self.len() + 1);
         let mut images = Vec::with_capacity(self.len());
         for transfer in self.transfers() {
-            raw.push(
-                transfer
-                    .raw_barrier()
+            raw.extend(transfer.raw_barriers().map(|barrier| {
+                barrier
                     .src_stage_mask(ALL)
                     .src_access_mask(GENERAL)
                     .dst_stage_mask(COMPUTE)
                     // The buffer ledger remembers stage-wide read visibility.
-                    .dst_access_mask(A::MEMORY_READ),
-            );
+                    .dst_access_mask(A::MEMORY_READ)
+            }));
             images.push(
                 transfer
                     .image_barrier()

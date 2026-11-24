@@ -86,6 +86,7 @@ struct Facts {
     fault: u64,
     tagged: bool,
     prefixes: [usize; n::CBUF_COUNT],
+    read_ranges: Option<Arc<n::Analysis>>,
 }
 impl Facts {
     fn same_code(&self, input: &PacketInputs<'_>, diagnostic: bool) -> bool {
@@ -113,7 +114,9 @@ impl Publication {
             .facts
             .as_ref()
             .is_some_and(|facts| facts.same_code(input, diagnostic));
-        let mutable = input.physical_driver_patch().is_some() || input.patch_first_group;
+        let driver_copy_words = input.driver_copy_words(diagnostic);
+        let physical_driver_patch = input.physical_driver_patch(driver_copy_words);
+        let mutable = physical_driver_patch.is_some() || input.patch_first_group;
         let reason = if mutable {
             Some(PacketBuild::Mutable)
         } else if let Some(current) = &mut self.current {
@@ -170,9 +173,17 @@ impl Publication {
                 fault: fault_address,
                 tagged,
                 prefixes: banks::read_prefixes(&input.artifact.interface.constants),
+                read_ranges: if input.source.analysis_result_ready() {
+                    input.source.analysis().ok().filter(|analysis| {
+                        analysis.native_constants == input.artifact.interface.constants
+                    })
+                } else {
+                    None
+                },
             });
         }
         let facts = self.facts.as_ref().unwrap();
+        let snapshot = input.artifact.stage == n::Stage::Compute && input.dispatch_snapshot_configured();
         let diagnostic_source = diagnostic.then(|| input.source.identity());
         let fade_vertex = diagnostic_source == Some(nvn::scene::FADE_VERTEX);
         let fade_fragment = diagnostic_source == Some(nvn::scene::FADE_FRAGMENT);
@@ -195,6 +206,18 @@ impl Publication {
                 device,
                 facts.scene.is_some() || fade_vertex || (fade_fragment && slot == 7),
                 facts.prefixes[slot],
+                if facts.diagnostic || facts.tagged || facts.origin_reader || snapshot {
+                    None
+                } else {
+                    facts.read_ranges.as_ref()
+                        .and_then(|analysis| analysis.constant_read_ranges[slot].as_ref())
+                },
+                if facts.diagnostic || facts.tagged || snapshot {
+                    None
+                } else {
+                    facts.read_ranges.as_ref().map(|a| a.compute_group_reads)
+                },
+                physical_driver_patch,
             )?;
             constants[slot] = bank.constant;
             if let Some(usage) = bank.usage {
@@ -217,6 +240,7 @@ impl Publication {
                 }
                 uses.push(usage);
             }
+            uses.extend_from_slice(bank.additional);
             holes.extend_from_slice(bank.holes);
             indirect_driver = indirect_driver.or(bank.indirect);
         }
@@ -331,6 +355,7 @@ impl Publication {
             materials,
             qualifiers,
             indirect_driver,
+            driver_copy_words,
             indirect_first_group,
             subgroup32: device.caps().subgroup32_stages.contains(facts.stage),
             scene,

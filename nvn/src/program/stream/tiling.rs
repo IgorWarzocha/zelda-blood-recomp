@@ -48,9 +48,10 @@ pub(super) fn record(
         false,
     );
     for transfer in run.transfers() {
-        let (span, write) = transfer.raw_access();
-        debug_assert!(!write);
-        seen.record(&[Use { span, scope }]);
+        debug_assert!(transfer.to_image());
+        for span in transfer.raw_spans() {
+            seen.record(&[Use { span, scope }]);
+        }
         images.write(transfer.image().0.handle);
     }
 }

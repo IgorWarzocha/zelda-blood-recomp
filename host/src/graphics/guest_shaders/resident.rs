@@ -53,6 +53,7 @@ pub(crate) struct PhysicalPacket {
     pub materials: Arc<[DescriptorMaterial]>,
     pub qualifiers: Arc<[Arc<dyn nvn::TextureQualifier>]>,
     pub indirect_driver: Option<PhysicalSlice>,
+    pub driver_copy_words: u8,
     pub indirect_first_group: Option<PhysicalSlice>,
     pub subgroup32: bool,
     pub holes: Vec<nvn::MapVacancy>,

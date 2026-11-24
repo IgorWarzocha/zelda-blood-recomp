@@ -1,6 +1,6 @@
 //! Invert the original GOB tile order to bound partial native copy windows.
 //! The original byte mask still qualifies every store/read, including holes.
-use super::region::{Chunk, Region};
+use super::region::{Chunk, Region, coverage};
 use crate::TextureRegion;
 use std::ops::Range;
 
@@ -23,15 +23,51 @@ impl Window {
         }
     }
 
-    pub(super) fn narrow(region: &Region, chunk: &Chunk, mask: &[Range<u64>]) -> Option<Self> {
-        // Record no extra dispatch/copy per chunk and bound inverse planning.
-        if chunk.size < 64 << 10 {
+    /// Return no window when no byte belongs to the chunk. A full rectangle
+    /// needs no ownership mask or old-image seed. For a narrowed candidate,
+    /// certify both complete coverage and equal cardinality to the original
+    /// chunk's selected bytes before dropping its mask.
+    pub(super) fn select(
+        region: &Region,
+        chunk: &Chunk,
+        mask: &[Range<u64>],
+        masked: bool,
+    ) -> Option<(Self, bool)> {
+        if !masked {
+            return Some((Self::full(chunk), false));
+        }
+        let selected = covered_bytes(&chunk.ranges, mask);
+        if selected == 0 {
             return None;
         }
+        if selected == u64::from(chunk.size) {
+            return Some((Self::full(chunk), false));
+        }
+        let Some(window) = Self::narrow(region, chunk, mask) else {
+            return Some((Self::full(chunk), true));
+        };
+        // Geometry coverage is computed only for a candidate that can be a
+        // complete overwrite. Never infer authority from an enclosing box.
+        let full = selected == u64::from(window.size)
+            && coverage(
+                region.geometry,
+                region.stride,
+                window.origin,
+                [window.row, window.rows, window.image.extent[2]],
+            ).is_ok_and(|runs| covered_bytes(&runs, mask) == selected);
+        Some((window, !full))
+    }
+
+    fn narrow(region: &Region, chunk: &Chunk, mask: &[Range<u64>]) -> Option<Self> {
+        // No extra dispatch/copy per chunk. Only try small partial windows
+        // when the inverse can be evaluated without a fragmented mask walk.
         let min = chunk.ranges.first()?.start;
         let max = chunk.ranges.last()?.end;
         let mask =
             &mask[mask.partition_point(|r| r.end <= min)..mask.partition_point(|r| r.start < max)];
+        if chunk.size < 64 << 10 && mask.len() > 8 {
+            return None;
+        }
         let envelope = mask.first()?.start..mask.last()?.end;
         // For heavily fragmented masks a single conservative GOB envelope
         // keeps CPU planning bounded. The shader still receives every hole.
@@ -127,4 +163,21 @@ fn digit(first: u64, last: u64, stride: u64, radix: u64) -> [u64; 2] {
     } else {
         [0, radix - 1]
     }
+}
+
+// Both sets are sorted and disjoint. Count only their intersection, without
+// allocating another authority list or mistaking pitch/GOB padding for texels.
+fn covered_bytes(ranges: &[Range<u64>], mask: &[Range<u64>]) -> u64 {
+    let mut bytes = 0;
+    let mut cursor = 0;
+    for range in ranges {
+        cursor += mask[cursor..].partition_point(|r| r.end <= range.start);
+        for owned in &mask[cursor..] {
+            if owned.start >= range.end {
+                break;
+            }
+            bytes += range.end.min(owned.end) - range.start.max(owned.start);
+        }
+    }
+    bytes
 }

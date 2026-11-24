@@ -145,15 +145,15 @@ impl Device {
                         {
                             r.ops.push(Op::Regions(image_group.take().unwrap()))
                         }
-                        image_group
-                            .get_or_insert_with(|| TransferRegions {
-                                image: (*image).clone(),
-                                buffer: target.clone(),
-                                read: true,
-                                regions: vec![],
-                            })
-                            .regions
-                            .push(region.buffer_offset(target.offset + *offset));
+                        let group = image_group.get_or_insert_with(|| TransferRegions {
+                            image: (*image).clone(),
+                            buffer: target.clone(),
+                            ranges: Vec::new(),
+                            read: true,
+                            regions: vec![],
+                        });
+                        TransferRegions::push_run(&mut group.ranges, *offset, *offset + *n);
+                        group.regions.push(region.buffer_offset(target.offset + *offset));
                     }
                 }
             }

@@ -103,16 +103,50 @@ impl PacketInputs<'_> {
         self.artifact.stage != n::Stage::Compute && !self.artifact.interface.first_instance_constant
     }
 
-    /// Logical GPU-produced C0 words still constrain late CPU selection.
-    /// Native builtin lowering removes only their physical patch target.
-    pub(super) fn physical_driver_patch(&self) -> Option<(u64, u64)> {
-        self.driver_patch.filter(|&patch| match patch {
-            (0x644, 4) => self.artifact.interface.first_instance_constant,
-            (4, 12) => !matches!(
-                self.source.scene_postprocess_stage(),
-                Ok(Some(stage)) if !scene::uses_indirect_driver_header(stage)
-            ),
-            _ => true,
+    /// Physical mirrors may omit source-proved unused or builtin-supplied words.
+    /// The logical driver patch still excludes GPU-produced values from CPU selectors.
+    pub(super) fn driver_copy_words(&self, diagnostic: bool) -> u8 {
+        let Some((offset, size)) = self.driver_patch else { return 0 };
+        let full = match (offset, size) {
+            (4, 12) if self.artifact.stage == n::Stage::Compute => {
+                match self.source.scene_postprocess_stage() {
+                    Ok(Some(stage)) if !scene::uses_indirect_driver_header(stage) => return 0,
+                    Ok(Some(_)) | Err(_) => return 0b111,
+                    Ok(None) => {}
+                }
+                // A capture trigger can appear after packet publication.
+                if self.dispatch_snapshot_configured() {
+                    return 0b111;
+                }
+                0b111
+            }
+            (0x8e0, 12) => 0b111,
+            (0x8e0, 20) => 0b1111,
+            (0x644, 4) => return u8::from(self.artifact.interface.first_instance_constant),
+            _ => return u8::MAX,
+        };
+        if diagnostic || !self.source.analysis_result_ready() {
+            return full;
+        }
+        // Never start or join decoding under physical publication ownership.
+        self.source.analysis().map_or(full, |analysis| {
+            if analysis.native_constants != self.artifact.interface.constants {
+                return full;
+            }
+            let words = if offset == 4 { analysis.compute_group_reads } else { analysis.mesh_group_reads };
+            words & full
         })
+    }
+
+    pub(super) fn dispatch_snapshot_configured(&self) -> bool {
+        static CONFIGURED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+        *CONFIGURED.get_or_init(|| {
+            std::env::var_os("ZELDA_NVN_PASS12_TRIGGER").is_some()
+                || std::env::var_os("ZELDA_NVN_PASS13_TRIGGER").is_some()
+        })
+    }
+
+    pub(super) fn physical_driver_patch(&self, words: u8) -> Option<(u64, u64)> {
+        self.driver_patch.filter(|_| words != 0)
     }
 }
