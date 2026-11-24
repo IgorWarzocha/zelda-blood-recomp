@@ -5,7 +5,7 @@ impl GraphicsCompiler {
         spec: &GraphicsPipeline<'_>,
         native: Option<&super::super::super::native::NativePipelineOptions>,
         draw_parameters: bool,
-    ) -> Result<(bool, bool, Vec<DescriptorBinding>), Error> {
+    ) -> Result<(bool, bool, Vec<DescriptorBinding>, Vec<Result<u64, Error>>), Error> {
         if self.is_faulted() {
             return Err(Error::Device);
         }
@@ -97,17 +97,26 @@ impl GraphicsCompiler {
             Error::Unsupported,
             "finite raster depth bias"
         );
+        let mut binding_index = false;
+        let mut binding_stride = false;
+        let mut duplicate_binding = false;
+        let mut seen_bindings = Vec::with_capacity(spec.vertex_bindings.len());
+        for binding in spec.vertex_bindings {
+            binding_index |= binding.binding >= limits.max_vertex_input_bindings;
+            binding_stride |= binding.stride > limits.max_vertex_input_binding_stride;
+            if seen_bindings.contains(&binding.binding) {
+                duplicate_binding = true;
+            } else {
+                seen_bindings.push(binding.binding);
+            }
+        }
         reject!(
-            spec.vertex_bindings
-                .iter()
-                .any(|b| { b.binding >= limits.max_vertex_input_bindings }),
+            binding_index,
             Error::Pipeline,
             "vertex binding index < max_vertex_input_bindings"
         );
         reject!(
-            spec.vertex_bindings
-                .iter()
-                .any(|b| b.stride > limits.max_vertex_input_binding_stride),
+            binding_stride,
             Error::Pipeline,
             "vertex binding stride <= max_vertex_input_binding_stride"
         );
@@ -126,11 +135,7 @@ impl GraphicsCompiler {
             "vertex attribute offset <= max_vertex_input_attribute_offset"
         );
         reject!(
-            spec.vertex_bindings.iter().enumerate().any(|(i, b)| {
-                spec.vertex_bindings[..i]
-                    .iter()
-                    .any(|a| a.binding == b.binding)
-            }),
+            duplicate_binding,
             Error::Pipeline,
             "unique vertex binding indices"
         );
@@ -143,12 +148,10 @@ impl GraphicsCompiler {
             Error::Pipeline,
             "unique vertex attribute locations"
         );
+        let mut attribute_sizes = Vec::with_capacity(spec.vertex_attributes.len());
         for attribute in spec.vertex_attributes {
             reject!(
-                !spec
-                    .vertex_bindings
-                    .iter()
-                    .any(|b| b.binding == attribute.binding),
+                !seen_bindings.contains(&attribute.binding),
                 Error::Pipeline,
                 "vertex attribute references a declared binding"
             );
@@ -167,6 +170,9 @@ impl GraphicsCompiler {
                     "vk.pipeline_failure attribute={attribute:?} available_buffer_features={features:?}"
                 );
             }
+            // Native vertex support and the recorder's range arithmetic are
+            // different contracts. Keep an unknown width as a draw verdict.
+            attribute_sizes.push(super::super::vertex::format_size(attribute.format));
         }
         let mut stages_seen = vk::ShaderStageFlags::empty();
         for stage in spec.stages {
@@ -261,36 +267,45 @@ impl GraphicsCompiler {
         );
         let mut bindings = spec.bindings.to_vec();
         bindings.sort_by_key(|b| b.binding);
+        let runtime_arrays =
+            native.is_some() && super::super::descriptors::runtime::enabled(&self.logical);
+        let mut duplicate_bindings = false;
+        let mut bad_count = false;
+        let mut empty_stages = false;
+        let mut foreign_stages = false;
+        let mut bad_kind = false;
+        let mut previous = None;
+        for binding in &bindings {
+            duplicate_bindings |= previous == Some(binding.binding);
+            previous = Some(binding.binding);
+            bad_count |= binding.count == 0
+                && !(runtime_arrays
+                    && super::super::descriptors::runtime::supported_kind(binding.kind));
+            empty_stages |= binding.stages.is_empty();
+            foreign_stages |= !stages_seen.contains(binding.stages);
+            bad_kind |= !super::supported_descriptor(binding.kind);
+        }
         reject!(
-            bindings.windows(2).any(|b| b[0].binding == b[1].binding),
+            duplicate_bindings,
             Error::Unsupported,
             "unique descriptor bindings"
         );
-        let runtime_arrays =
-            native.is_some() && super::super::descriptors::runtime::enabled(&self.logical);
         reject!(
-            bindings.iter().any(|b| b.count == 0
-                && !(runtime_arrays && super::super::descriptors::runtime::supported_kind(b.kind))),
+            bad_count,
             Error::Unsupported,
             "exact descriptor counts or enabled native heap sampled/sampler runtime arrays"
         );
         reject!(
-            bindings.iter().any(|b| b.stages.is_empty()),
+            empty_stages,
             Error::Unsupported,
             "nonempty descriptor stage masks"
         );
         reject!(
-            bindings.iter().any(|b| !stages_seen.contains(b.stages)),
+            foreign_stages,
             Error::Unsupported,
             "descriptor stage masks subset of actual stages"
         );
-        reject!(
-            bindings
-                .iter()
-                .any(|b| !super::supported_descriptor(b.kind)),
-            Error::Unsupported,
-            "supported descriptor kinds"
-        );
+        reject!(bad_kind, Error::Unsupported, "supported descriptor kinds");
         if let Some(error) = first_error {
             pipeline_failure(spec, "validate_graphics", &failures);
             eprintln!(
@@ -302,7 +317,7 @@ impl GraphicsCompiler {
             );
             return Err(error);
         }
-        Ok((mesh, task, bindings))
+        Ok((mesh, task, bindings, attribute_sizes))
     }
 }
 

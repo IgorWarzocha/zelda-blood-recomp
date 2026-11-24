@@ -26,6 +26,18 @@ impl Validation {
             .first()
             .map_or(Ok(()), |(error, _)| Err(*error))
     }
+
+    pub(in super::super) fn checkpoint(&self) -> usize {
+        self.reasons.len()
+    }
+
+    pub(in super::super) fn restore(&mut self, checkpoint: usize) {
+        self.reasons.truncate(checkpoint);
+    }
+
+    fn insert_fault(&mut self, checkpoint: usize, error: Error, reason: fmt::Arguments<'_>) {
+        self.reasons.insert(checkpoint, (error, reason.to_string()));
+    }
 }
 
 pub(super) struct ResolvedDraw {
@@ -127,6 +139,8 @@ impl GameRenderer {
             stencil,
             written,
             identity,
+            color_targets,
+            depth_target,
         } = self.preflight_attachments(packet, pipeline, &mut validation);
 
         let limits = self.adapter.limits;
@@ -151,8 +165,13 @@ impl GameRenderer {
         let mut resolved = None;
         if let Some(pipeline) = pipeline {
             if !disjoint {
-                feedback = self.feedback_images(packet);
-                self.validate_attachment_aliases(packet, pipeline, &feedback, &mut validation);
+                feedback = self.qualify_attachment_feedback(
+                    packet,
+                    pipeline,
+                    &color_targets,
+                    depth_target.as_ref(),
+                    &mut validation,
+                );
             }
             if retained.is_none() {
                 resolved = Some(self.validate_descriptors(

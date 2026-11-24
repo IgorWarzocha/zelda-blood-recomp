@@ -43,13 +43,21 @@ pub(in crate::gpu) fn accepts_required_size(
     if !stage.intersects(WORKGROUP) {
         return true;
     }
-    let Some(invocations) = local_invocations(words) else {
-        return false;
-    };
-    invocations <= 32u64.saturating_mul(u64::from(max_compute_workgroup_subgroups))
+    accepts_local_size(stage, local_size(words), max_compute_workgroup_subgroups)
 }
 
-fn local_invocations(words: &[u32]) -> Option<u64> {
+pub(super) fn accepts_local_size(
+    stage: vk::ShaderStageFlags,
+    local_size: Option<[u32; 3]>,
+    max_compute_workgroup_subgroups: u32,
+) -> bool {
+    !stage.intersects(WORKGROUP)
+        || local_size.is_some_and(|size| {
+            invocations(size) <= 32u64.saturating_mul(u64::from(max_compute_workgroup_subgroups))
+        })
+}
+
+fn local_size(words: &[u32]) -> Option<[u32; 3]> {
     if words.first() != Some(&0x0723_0203) {
         return None;
     }
@@ -62,11 +70,7 @@ fn local_invocations(words: &[u32]) -> Option<u64> {
         }
         // OpExecutionMode LocalSize
         if opcode == 16 && count >= 6 && words[index + 2] == 17 {
-            return Some(invocations([
-                words[index + 3],
-                words[index + 4],
-                words[index + 5],
-            ]));
+            return Some([words[index + 3], words[index + 4], words[index + 5]]);
         }
         index += count;
     }

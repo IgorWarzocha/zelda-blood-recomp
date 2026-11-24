@@ -1,11 +1,37 @@
 use super::*;
 
+/// Attachment geometry already proved while resolving the draw targets.
+/// Feedback and alias checks borrow it instead of looking those views up again.
+pub(super) struct TargetSpan {
+    pub image: u64,
+    pub base_level: u32,
+    pub levels: u32,
+    pub base_layer: u32,
+    pub layers: u32,
+    pub depth_slice: bool,
+    pub usage: vk::ImageUsageFlags,
+}
+
+impl TargetSpan {
+    pub(super) fn new(view: &View) -> Self {
+        Self {
+            image: view.image,
+            base_level: view.base_level,
+            levels: view.levels,
+            base_layer: view.base_layer,
+            layers: view.layers,
+            depth_slice: view.depth_slice,
+            usage: view.usage,
+        }
+    }
+}
+
 impl GameRenderer {
     pub(super) fn native_feedback_allowed(
         &self,
         kind: Option<vk::DescriptorType>,
         view: &View,
-        target: &View,
+        target: &TargetSpan,
     ) -> bool {
         self.logical.attachment_feedback
             && matches!(
@@ -20,45 +46,6 @@ impl GameRenderer {
             && target.usage.contains(
                 vk::ImageUsageFlags::ATTACHMENT_FEEDBACK_LOOP_EXT | vk::ImageUsageFlags::SAMPLED,
             )
-    }
-
-    // Transition the whole image: a sampled view can span the attachment mip
-    // and other mips, and every subresource of a descriptor must match its layout.
-    pub(super) fn feedback_images(&self, packet: &DrawPacket<'_>) -> Vec<u64> {
-        if !self.logical.attachment_feedback {
-            return Vec::new();
-        }
-        let Some(pipeline) = self.graphics.pipelines.get(&packet.pipeline) else {
-            return Vec::new();
-        };
-        let mut images = Vec::new();
-        for bound in packet.images {
-            if !pipeline.bindings.iter().any(|b| {
-                b.binding == bound.binding
-                    && matches!(
-                        b.kind,
-                        vk::DescriptorType::SAMPLED_IMAGE
-                            | vk::DescriptorType::COMBINED_IMAGE_SAMPLER
-                    )
-            }) {
-                continue;
-            }
-            let Some(view) = bound.view.and_then(|id| self.graphics.views.get(&id)) else {
-                continue;
-            };
-            if packet
-                .colors
-                .iter()
-                .filter_map(|c| c.view)
-                .chain(packet.depth.iter().map(|d| d.view))
-                .filter_map(|id| self.graphics.views.get(&id))
-                .any(|target| overlaps(target, view))
-                && !images.contains(&view.image)
-            {
-                images.push(view.image);
-            }
-        }
-        images
     }
 
     pub(super) fn transition_feedback(
@@ -87,13 +74,15 @@ impl GameRenderer {
     }
 }
 
-pub(super) fn overlaps(a: &View, b: &View) -> bool {
+pub(super) fn overlaps(view: &View, target: &TargetSpan) -> bool {
     // Depth/stencil writes may touch the other aspect without maintenance7's
     // separateDepthStencilAttachmentAccess guarantee. Do not split those here.
-    a.image == b.image
-        && a.base_level < b.base_level + b.levels
-        && b.base_level < a.base_level + a.levels
-        // A 3D view spans Z slices, not array layers; keep that case conservative.
-        && (a.depth_slice || b.depth_slice
-            || (a.base_layer < b.base_layer + b.layers && b.base_layer < a.base_layer + a.layers))
+    // A 3D view spans Z slices, not array layers; keep that case conservative.
+    view.image == target.image
+        && view.base_level < target.base_level + target.levels
+        && target.base_level < view.base_level + view.levels
+        && (view.depth_slice
+            || target.depth_slice
+            || (view.base_layer < target.base_layer + target.layers
+                && target.base_layer < view.base_layer + view.layers))
 }

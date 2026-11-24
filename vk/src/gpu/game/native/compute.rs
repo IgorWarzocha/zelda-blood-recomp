@@ -1,6 +1,7 @@
 //! Direct compute uses the same queue, resource ledger and physical retirement.
 use super::*;
 use crate::gpu::game::pipeline::Program;
+use crate::gpu::game::shader_admission::{admit_module, valid_header};
 
 pub(super) fn create_program(
     logical: &crate::gpu::logical::Logical,
@@ -12,7 +13,22 @@ pub(super) fn create_program(
     if options.cache_only && !logical.pipeline_cache_control {
         return Err(Error::PipelineCompileRequired);
     }
-    validate_hardware(words, vk::ShaderStageFlags::COMPUTE, &options, logical)?;
+    let native = logical
+        .native_graphics
+        .as_ref()
+        .filter(|n| !bindings.is_empty() && n.heap.properties.max_push_data >= NATIVE_HEAP_END);
+    let module = admit_module(
+        words,
+        native.is_some(),
+        Some(ShaderAdmission::new(
+            valid_header(words),
+            vk::ShaderStageFlags::COMPUTE,
+            &options,
+            logical,
+        )),
+    );
+    let gate = module.native.as_ref().expect("native shader admission");
+    gate.hardware()?;
     if !logical.buffer_device_address
         || logical.limits.max_push_constants_size < NATIVE_ROOT_BYTES
         || options.patch_control_points != 0
@@ -30,15 +46,11 @@ pub(super) fn create_program(
     {
         return Err(Error::Pipeline);
     }
-    let native = logical
-        .native_graphics
-        .as_ref()
-        .filter(|n| !bindings.is_empty() && n.heap.properties.max_push_data >= NATIVE_HEAP_END);
     let stage = native
         .map(|_| {
             graphics::heap::native_stage(
                 vk::ShaderStageFlags::COMPUTE,
-                words,
+                &module,
                 bindings.iter().map(|b| (b.binding, b.kind)),
             )
         })
@@ -56,6 +68,8 @@ pub(super) fn create_program(
         words,
         bindings,
         options,
+        gate.entry,
+        module.local_size,
         stage.as_ref(),
         native.map(|n| &n.heap.properties),
     )

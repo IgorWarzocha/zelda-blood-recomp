@@ -40,45 +40,82 @@ impl VertexInput {
         attributes: &[vk::VertexInputAttributeDescription],
     ) -> Result<Self, Error> {
         let limits = &caps.limits;
-        if !bindings.iter().enumerate().all(|(i, b)| {
-            b.binding < limits.max_vertex_input_bindings
-                && b.stride <= limits.max_vertex_input_binding_stride
-                && bindings[..i].iter().all(|old| old.binding != b.binding)
-                && matches!(
-                    b.input_rate,
+        let mut declared =
+            Vec::<vk::VertexInputBindingDescription2EXT<'static>>::with_capacity(bindings.len());
+        let mut fetch = Vec::with_capacity(bindings.len());
+        for binding in bindings {
+            if binding.binding >= limits.max_vertex_input_bindings
+                || binding.stride > limits.max_vertex_input_binding_stride
+                || declared.iter().any(|row| row.binding == binding.binding)
+                || !matches!(
+                    binding.input_rate,
                     vk::VertexInputRate::VERTEX | vk::VertexInputRate::INSTANCE
                 )
-        }) || !attributes.iter().enumerate().all(|(i, a)| {
-            a.location < limits.max_vertex_input_attributes
-                && a.offset <= limits.max_vertex_input_attribute_offset
-                && a.format != vk::Format::UNDEFINED
-                && bindings.iter().any(|b| b.binding == a.binding)
-                && attributes[..i].iter().all(|old| old.location != a.location)
-        }) {
-            return Err(Error::Invalid("invalid dynamic vertex input"));
+            {
+                return Err(Error::Invalid("invalid dynamic vertex input"));
+            }
+            declared.push(
+                vk::VertexInputBindingDescription2EXT::default()
+                    .binding(binding.binding)
+                    .stride(binding.stride)
+                    .input_rate(binding.input_rate)
+                    .divisor(1),
+            );
+            fetch.push(Some(Fetch {
+                binding: binding.binding,
+                stride: u64::from(binding.stride),
+                instance: binding.input_rate == vk::VertexInputRate::INSTANCE,
+                start: u64::MAX,
+                end: 0,
+            }));
+        }
+        let mut declared_attributes =
+            Vec::<vk::VertexInputAttributeDescription2EXT<'static>>::with_capacity(
+                attributes.len(),
+            );
+        for attribute in attributes {
+            let Some(index) = declared
+                .iter()
+                .position(|row| row.binding == attribute.binding)
+            else {
+                return Err(Error::Invalid("invalid dynamic vertex input"));
+            };
+            if attribute.location >= limits.max_vertex_input_attributes
+                || attribute.offset > limits.max_vertex_input_attribute_offset
+                || attribute.format == vk::Format::UNDEFINED
+                || declared_attributes
+                    .iter()
+                    .any(|row| row.location == attribute.location)
+            {
+                return Err(Error::Invalid("invalid dynamic vertex input"));
+            }
+            declared_attributes.push(
+                vk::VertexInputAttributeDescription2EXT::default()
+                    .location(attribute.location)
+                    .binding(attribute.binding)
+                    .format(attribute.format)
+                    .offset(attribute.offset),
+            );
+            let Some(width) = format_bytes(attribute.format) else {
+                // Unknown extension formats keep the whole binding. A missing
+                // width drops the narrowed window for that binding.
+                fetch[index] = None;
+                continue;
+            };
+            if let Some(row) = &mut fetch[index] {
+                let offset = u64::from(attribute.offset);
+                row.start = row.start.min(offset);
+                row.end = row.end.max(offset + width);
+            }
         }
         Ok(Self {
-            fetch: bindings.iter().filter_map(|b| Fetch::new(b, attributes)).collect(),
-            bindings: bindings
-                .iter()
-                .map(|b| {
-                    vk::VertexInputBindingDescription2EXT::default()
-                        .binding(b.binding)
-                        .stride(b.stride)
-                        .input_rate(b.input_rate)
-                        .divisor(1)
-                })
+            fetch: fetch
+                .into_iter()
+                .flatten()
+                .filter(|row| row.start < row.end)
                 .collect(),
-            attributes: attributes
-                .iter()
-                .map(|a| {
-                    vk::VertexInputAttributeDescription2EXT::default()
-                        .location(a.location)
-                        .binding(a.binding)
-                        .format(a.format)
-                        .offset(a.offset)
-                })
-                .collect(),
+            bindings: declared.into(),
+            attributes: declared_attributes.into(),
         })
     }
 
@@ -133,7 +170,10 @@ impl VertexInput {
         binding: u32,
         args: &crate::DrawArgs,
     ) -> Option<std::ops::Range<u64>> {
-        self.fetch.iter().find(|f| f.binding == binding)?.window(args)
+        self.fetch
+            .iter()
+            .find(|f| f.binding == binding)?
+            .window(args)
     }
 
     pub(super) fn generated_binding(&self, binding: u32) -> bool {
@@ -160,39 +200,42 @@ struct Fetch {
 }
 
 impl Fetch {
-    fn new(
-        binding: &vk::VertexInputBindingDescription,
-        attributes: &[vk::VertexInputAttributeDescription],
-    ) -> Option<Self> {
-        let mut start = u64::MAX;
-        let mut end = 0;
-        for a in attributes.iter().filter(|a| a.binding == binding.binding) {
-            let offset = u64::from(a.offset);
-            start = start.min(offset);
-            end = end.max(offset + format_bytes(a.format)?);
-        }
-        (start < end).then_some(Self {
-            binding: binding.binding,
-            stride: u64::from(binding.stride),
-            instance: binding.input_rate == vk::VertexInputRate::INSTANCE,
-            start,
-            end,
-        })
-    }
-
     fn window(&self, args: &crate::DrawArgs) -> Option<std::ops::Range<u64>> {
         use crate::DrawArgs::*;
         let (first, count) = match (self.instance, args) {
-            (false, Direct { first, count, instances, .. }) if *instances != 0 => (*first, *count),
-            (true, Direct { first_instance, instances, count, .. }
-                | Indexed { first_instance, instances, count, .. }) if *count != 0 => {
-                (*first_instance, *instances)
-            }
+            (
+                false,
+                Direct {
+                    first,
+                    count,
+                    instances,
+                    ..
+                },
+            ) if *instances != 0 => (*first, *count),
+            (
+                true,
+                Direct {
+                    first_instance,
+                    instances,
+                    count,
+                    ..
+                }
+                | Indexed {
+                    first_instance,
+                    instances,
+                    count,
+                    ..
+                },
+            ) if *count != 0 => (*first_instance, *instances),
             _ => return None,
         };
         let last = first.checked_add(count.checked_sub(1)?)?;
-        let start = u64::from(first).checked_mul(self.stride)?.checked_add(self.start)?;
-        let end = u64::from(last).checked_mul(self.stride)?.checked_add(self.end)?;
+        let start = u64::from(first)
+            .checked_mul(self.stride)?
+            .checked_add(self.start)?;
+        let end = u64::from(last)
+            .checked_mul(self.stride)?
+            .checked_add(self.end)?;
         Some(start..end)
     }
 }

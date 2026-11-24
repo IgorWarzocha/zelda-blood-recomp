@@ -150,17 +150,9 @@ impl GameRenderer {
             }
         }
         let Some(pipeline) = pipeline else { return };
-        for (i, binding) in pipeline.vertex_bindings.iter().enumerate() {
-            validation.require(
-                !pipeline.vertex_bindings[..i]
-                    .iter()
-                    .any(|b| b.binding == binding.binding),
-                Error::Pipeline,
-                format_args!(
-                    "pipeline vertex_binding[{i}] duplicate_binding={}",
-                    binding.binding
-                ),
-            );
+        // Binding uniqueness, attribute linkage and format width were admitted
+        // with the executable. This draw only checks the buffers it supplies.
+        for binding in &pipeline.vertex_bindings {
             let bounds = packet
                 .vertices
                 .iter()
@@ -188,12 +180,12 @@ impl GameRenderer {
                     None
                 }
             };
-            for attribute in pipeline
+            for (attribute, &size) in pipeline
                 .attributes
                 .iter()
-                .filter(|a| a.binding == binding.binding)
+                .zip(&pipeline.attribute_sizes)
+                .filter(|(attribute, _)| attribute.binding == binding.binding)
             {
-                let size = format_size(attribute.format);
                 validation.require(
                     size.is_ok(),
                     Error::Unsupported,
@@ -202,9 +194,10 @@ impl GameRenderer {
                         attribute.location, attribute.binding, attribute.format
                     ),
                 );
+                let Ok(size) = size else { continue };
                 for bound in bounds.clone() {
-                    if let (Some(element), Ok(size), Some(buffer)) =
-                        (element.or(Some(0)), size, self.buffers.get(&bound.buffer))
+                    if let (Some(element), Some(buffer)) =
+                        (element.or(Some(0)), self.buffers.get(&bound.buffer))
                     {
                         let end = element
                             .checked_mul(u64::from(binding.stride))
@@ -214,30 +207,6 @@ impl GameRenderer {
                         validation.require(end.is_some_and(|n| n <= buffer.size && bound.offset.checked_add(bound.size).is_some_and(|limit| n <= limit)), Error::Memory, format_args!("vertex location={} binding={} range end={end:?} buffer_size={} published_size={} element={element} stride={} attribute_offset={} format_size={size}", attribute.location, binding.binding, buffer.size, bound.size, binding.stride, attribute.offset));
                     }
                 }
-            }
-        }
-        for attribute in &pipeline.attributes {
-            let declared = pipeline
-                .vertex_bindings
-                .iter()
-                .any(|b| b.binding == attribute.binding);
-            validation.require(
-                declared,
-                Error::Pipeline,
-                format_args!(
-                    "vertex location={} undeclared_binding={}",
-                    attribute.location, attribute.binding
-                ),
-            );
-            if !declared {
-                validation.require(
-                    format_size(attribute.format).is_ok(),
-                    Error::Unsupported,
-                    format_args!(
-                        "vertex location={} unsupported_format={:?}",
-                        attribute.location, attribute.format
-                    ),
-                );
             }
         }
         for bound in packet.vertices {

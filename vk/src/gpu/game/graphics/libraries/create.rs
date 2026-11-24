@@ -17,9 +17,7 @@ impl GraphicsCompiler {
         let mut modules = Vec::new();
         let result = (|| {
             for stage in &key.stages {
-                if !self.logical.shader_draw_parameters
-                    && super::super::pipeline::uses_draw_parameters(&stage.words)
-                {
+                if !self.logical.shader_draw_parameters && stage.draw_parameters {
                     eprintln!(
                         "vk.shader_part_failure: DrawParameters requires enabled shaderDrawParameters"
                     );
@@ -91,9 +89,9 @@ impl GraphicsCompiler {
                         .specialization_info(specialization)
                         .push_next(mapping);
                     if key.state.subgroup32.intersects(s.stage)
-                        && crate::gpu::game::subgroup_pin::accepts_required_size(
+                        && crate::gpu::game::subgroup_pin::accepts_local_size(
                             s.stage,
-                            &s.words,
+                            s.local_size,
                             self.logical.max_compute_subgroups,
                         )
                     {

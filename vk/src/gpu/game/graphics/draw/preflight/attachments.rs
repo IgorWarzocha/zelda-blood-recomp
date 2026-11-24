@@ -1,5 +1,7 @@
 use super::super::super::descriptors::recipe::AttachmentKey;
 use super::super::super::pipeline::Pipeline;
+use super::super::feedback::TargetSpan;
+use super::bindings::AdmittedTarget;
 use super::*;
 
 pub(super) struct Attachments {
@@ -8,6 +10,29 @@ pub(super) struct Attachments {
     pub stencil: Option<vk::RenderingAttachmentInfo<'static>>,
     pub written: Vec<(u64, u32, u32, vk::ImageAspectFlags)>,
     pub identity: Option<AttachmentKey>,
+    pub color_targets: ColorTargets,
+    pub depth_target: Option<AdmittedTarget>,
+}
+
+#[derive(Default)]
+pub(super) struct ColorTargets {
+    slots: [Option<AdmittedTarget>; 8],
+    // Preserve diagnostics for every target in malformed oversized packets.
+    extra: Vec<AdmittedTarget>,
+}
+
+impl ColorTargets {
+    fn push(&mut self, target: AdmittedTarget) {
+        if let Some(slot) = self.slots.get_mut(target.slot) {
+            *slot = Some(target);
+        } else {
+            self.extra.push(target);
+        }
+    }
+
+    pub(super) fn iter(&self) -> impl Iterator<Item = &AdmittedTarget> {
+        self.slots.iter().flatten().chain(&self.extra)
+    }
 }
 
 impl GameRenderer {
@@ -19,6 +44,7 @@ impl GameRenderer {
     ) -> Attachments {
         let mut colors = Vec::new();
         let mut written = Vec::new();
+        let mut color_targets = ColorTargets::default();
         let mut identity = (packet.colors.len() <= 8).then(AttachmentKey::default);
         for (slot, target) in packet.colors.iter().enumerate() {
             let format = pipeline.and_then(|p| p.colors.get(slot)).copied();
@@ -48,6 +74,11 @@ impl GameRenderer {
                 target.clear.is_some(),
                 validation,
             ) {
+                color_targets.push(AdmittedTarget {
+                    slot,
+                    view_id,
+                    span: TargetSpan::new(view),
+                });
                 if let Some(key) = &mut identity {
                     key.colors[slot] = Some(view.identity);
                 }
@@ -97,6 +128,7 @@ impl GameRenderer {
         }
         let mut depth = None;
         let mut stencil = None;
+        let mut depth_target = None;
         if let Some(target) = &packet.depth {
             let mut aspects = vk::ImageAspectFlags::empty();
             if let Some(pipeline) = pipeline {
@@ -127,6 +159,11 @@ impl GameRenderer {
                 target.clear.is_some(),
                 validation,
             ) {
+                depth_target = Some(AdmittedTarget {
+                    slot: 0,
+                    view_id: target.view,
+                    span: TargetSpan::new(view),
+                });
                 if let Some(key) = &mut identity {
                     key.depth = Some(view.identity);
                 }
@@ -196,6 +233,8 @@ impl GameRenderer {
             stencil,
             written,
             identity,
+            color_targets,
+            depth_target,
         }
     }
 }

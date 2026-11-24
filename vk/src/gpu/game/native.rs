@@ -5,8 +5,10 @@ use ash::vk;
 
 mod accesses;
 mod address;
+mod admit;
 mod compute;
-mod fma;
+pub(in crate::gpu::game::native) mod fma;
+pub(in crate::gpu::game) use admit::{ShaderAdmission, ShaderGate};
 mod mesh_arguments;
 mod preparation;
 mod specialization;
@@ -121,119 +123,6 @@ pub(super) fn sample_count(samples: u32) -> Result<vk::SampleCountFlags, Error> 
         n @ (1 | 2 | 4 | 8 | 16 | 32 | 64) => Ok(vk::SampleCountFlags::from_raw(n)),
         _ => Err(Error::Unsupported),
     }
-}
-
-pub(super) fn validate_entry(words: &[u32], stage: vk::ShaderStageFlags) -> Result<(), Error> {
-    let model = match stage {
-        vk::ShaderStageFlags::VERTEX => 0,
-        vk::ShaderStageFlags::TESSELLATION_CONTROL => 1,
-        vk::ShaderStageFlags::TESSELLATION_EVALUATION => 2,
-        vk::ShaderStageFlags::GEOMETRY => 3,
-        vk::ShaderStageFlags::FRAGMENT => 4,
-        vk::ShaderStageFlags::COMPUTE => 5,
-        vk::ShaderStageFlags::TASK_EXT => 5364,
-        vk::ShaderStageFlags::MESH_EXT => 5365,
-        _ => return Err(Error::Unsupported),
-    };
-    if words.len() < 5 || words[0] != 0x07230203 {
-        return Err(Error::Shader);
-    }
-    let mut at = 5;
-    let mut found = false;
-    while at < words.len() {
-        let count = (words[at] >> 16) as usize;
-        if count == 0 || count > words.len() - at {
-            return Err(Error::Shader);
-        }
-        if words[at] & 0xffff == 15
-            && count >= 5
-            && words[at + 3] == 0x6e69616d
-            && words[at + 4] == 0
-        {
-            if words[at + 1] != model {
-                return Err(Error::Shader);
-            }
-            found = true;
-        }
-        at += count;
-    }
-    if found { Ok(()) } else { Err(Error::Shader) }
-}
-
-pub(super) fn validate_hardware(
-    words: &[u32],
-    stage: vk::ShaderStageFlags,
-    options: &NativePipelineOptions,
-    logical: &crate::gpu::logical::Logical,
-) -> Result<(), Error> {
-    let mut fma_types = fma::Types::default();
-    let mut at = 5;
-    while at < words.len() {
-        let count = (words[at] >> 16) as usize;
-        if count == 0 || count > words.len() - at {
-            return Err(Error::Shader);
-        }
-        fma_types.validate(
-            &words[at..at + count],
-            logical.shader_fma_float16,
-            logical.shader_fma_float32,
-        )?;
-        if words[at] & 0xffff == 16
-            && count == 4
-            && words[at + 3] == 16
-            && matches!(words[at + 2], 4459 | 4462)
-            && !logical.preserved_float16
-        {
-            eprintln!(
-                "vk.native_shader: preserved F16 execution modes require the enabled independent ALU contract; recompile with preserved_float16 disabled"
-            );
-            return Err(Error::Unsupported);
-        }
-        if words[at] & 0xffff == 16
-            && count == 4
-            && words[at + 2] == 4460
-            && words[at + 3] == 32
-            && !logical.denorm_flush_32
-        {
-            eprintln!(
-                "vk.native_shader: DenormFlushToZero 32 requires the device's independent 32-bit flush; recompile with denorm_flush_32 disabled"
-            );
-            return Err(Error::Unsupported);
-        }
-        if words[at] & 0xffff == 17
-            && count == 2
-            && words[at + 1] == 4465
-            && !logical.denorm_flush_32
-        {
-            eprintln!(
-                "vk.native_shader: DenormFlushToZero requires shaderDenormFlushToZeroFloat32; recompile with denorm_flush_32 disabled"
-            );
-            return Err(Error::Unsupported);
-        }
-        if words[at] & 0xffff == 17
-            && count == 2
-            && matches!(words[at + 1], 5345 | 5346)
-            && !logical.vulkan_memory_model
-        {
-            eprintln!("vk.native_shader: Vulkan memory model with device scope is not enabled");
-            return Err(Error::Unsupported);
-        }
-        if words[at] & 0xffff == 17 && count == 2 && words[at + 1] == 6022 {
-            // The enabled matrix configuration is the qualified compute F16
-            // wave32 tile, not blanket support for arbitrary stages/shapes.
-            if !logical.cooperative_matrix
-                || stage != vk::ShaderStageFlags::COMPUTE
-                || !options.subgroup32.contains(stage)
-            {
-                eprintln!(
-                    "vk.native_shader: CooperativeMatrixKHR requires qualified compute wave32 hardware; recompile with cooperative_matrix disabled"
-                );
-                return Err(Error::Unsupported);
-            }
-        }
-        at += count;
-    }
-    Ok(())
 }
 
 impl GameRenderer {

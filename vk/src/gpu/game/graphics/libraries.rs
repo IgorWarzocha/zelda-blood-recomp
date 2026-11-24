@@ -18,6 +18,8 @@ struct StageKey {
     push_offset: u32,
     words: Arc<[u32]>,
     bindings: Vec<(u32, vk::DescriptorType)>,
+    draw_parameters: bool,
+    local_size: Option<[u32; 3]>,
 }
 #[derive(Clone, Eq, PartialEq, Hash)]
 struct Key {
@@ -120,17 +122,23 @@ impl GraphicsCompiler {
         mut state: State,
         cache_only: bool,
     ) -> Result<Arc<Library>, Error> {
+        let mut rate_specs = 0;
         let mut stages: Vec<_> = stages
             .iter()
             .filter(|s| {
                 (s.stage == vk::ShaderStageFlags::FRAGMENT)
                     == (part == GraphicsShaderPart::Fragment)
             })
-            .map(|s| StageKey {
-                stage: s.stage,
-                push_offset: s.push_offset,
-                words: s.words.clone(),
-                bindings: s.bindings.iter().map(|b| (b.local, b.kind)).collect(),
+            .map(|s| {
+                rate_specs |= s.rate_specs;
+                StageKey {
+                    stage: s.stage,
+                    push_offset: s.push_offset,
+                    words: s.words.clone(),
+                    bindings: s.bindings.iter().map(|b| (b.local, b.kind)).collect(),
+                    draw_parameters: s.draw_parameters,
+                    local_size: s.local_size,
+                }
             })
             .collect();
         stages.sort_by_key(|s| s.stage.as_raw());
@@ -169,26 +177,13 @@ impl GraphicsCompiler {
             state.depth = vk::Format::UNDEFINED;
             state.stencil = vk::Format::UNDEFINED;
         }
-        // An unrelated palette must not miss a native part whose SPIR-V has
-        // no corresponding specialization constant. Keep only actual SpecIds.
+        // Palette spec ids were recorded when the module was admitted.
+        // An unrelated palette must not miss a part that never named that id.
         let mut used_rates = [0; 16];
         if part == GraphicsShaderPart::PreRaster {
-            for stage in &stages {
-                let mut at = 5;
-                while at < stage.words.len() {
-                    let n = (stage.words[at] >> 16) as usize;
-                    if n == 0 || at + n > stage.words.len() {
-                        return Err(Error::Shader);
-                    }
-                    if stage.words[at] & 0xffff == 71 && n == 4 && stage.words[at + 2] == 1 {
-                        if let Some(index) = stage.words[at + 3]
-                            .checked_sub(0x5652_0000)
-                            .filter(|&i| i < 16)
-                        {
-                            used_rates[index as usize] = rates[index as usize];
-                        }
-                    }
-                    at += n;
+            for index in 0..16 {
+                if rate_specs & (1 << index) != 0 {
+                    used_rates[index] = rates[index];
                 }
             }
         }

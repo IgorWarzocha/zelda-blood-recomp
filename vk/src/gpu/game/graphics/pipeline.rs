@@ -1,13 +1,12 @@
 mod create;
-mod features;
 mod installation;
 mod libraries;
 mod validate;
+use super::super::native::{self, ShaderAdmission};
+use super::super::shader_admission::{AdmittedModule, admit_module, valid_header};
 use super::{super::GameRenderer, DescriptorBinding, GraphicsPipeline};
 use crate::Error;
 use ash::vk;
-use features::stage_facts;
-pub(super) use features::uses_draw_parameters;
 
 pub(super) struct Pipeline {
     pub identity: crate::gpu::resource_identity::Identity,
@@ -21,6 +20,8 @@ pub(super) struct Pipeline {
     pub stencil: vk::Format,
     pub vertex_bindings: Vec<vk::VertexInputBindingDescription>,
     pub attributes: Vec<vk::VertexInputAttributeDescription>,
+    /// Byte width of each attribute, admitted with the executable.
+    pub attribute_sizes: Vec<Result<u64, Error>>,
     pub restart: bool,
     pub mesh: bool,
     pub task: bool,
@@ -128,27 +129,51 @@ impl GraphicsCompiler {
             native.as_ref().map_or(1, |n| n.rasterization_samples),
         )?;
         let dynamic_native = native.is_some() && self.logical.native_graphics.is_some();
+        let heap_enabled = (spec.native_shader_parts || native.is_some())
+            && (native.is_none()
+                || !spec.bindings.is_empty()
+                || self
+                    .logical
+                    .native_graphics
+                    .as_ref()
+                    .is_some_and(|n| n.diagnostic_native_gpl))
+            && self.logical.native_graphics.as_ref().is_some_and(|device| {
+                !device.diagnostic_sets
+                    && (native.is_none()
+                        || device.heap.properties.max_push_data >= native::NATIVE_HEAP_END)
+            });
         let admitted: Vec<_> = spec
             .stages
             .iter()
-            .map(|stage| stage_facts(stage.spirv))
+            .map(|stage| {
+                admit_module(
+                    stage.spirv,
+                    heap_enabled,
+                    native.as_ref().map(|options| {
+                        ShaderAdmission::new(
+                            valid_header(stage.spirv),
+                            stage.stage,
+                            options,
+                            &self.logical,
+                        )
+                    }),
+                )
+            })
             .collect();
         let sample_shading = samples != vk::SampleCountFlags::TYPE_1
-            && spec.stages.iter().zip(&admitted).any(|(stage, facts)| {
-                stage.stage == vk::ShaderStageFlags::FRAGMENT && facts.sample_shading
+            && spec.stages.iter().zip(&admitted).any(|(stage, module)| {
+                stage.stage == vk::ShaderStageFlags::FRAGMENT && module.facts.sample_shading
             });
         if sample_shading && self.logical.core_features.sample_rate_shading == 0 {
             return Err(Error::Unsupported);
         }
         if let Some(options) = native.as_ref() {
-            for stage in spec.stages {
-                super::super::native::validate_entry(stage.spirv, stage.stage)?;
-                super::super::native::validate_hardware(
-                    stage.spirv,
-                    stage.stage,
-                    options,
-                    &self.logical,
-                )?;
+            for module in &admitted {
+                module
+                    .native
+                    .as_ref()
+                    .expect("native shader admission")
+                    .entry_first()?;
             }
             if !self.logical.buffer_device_address
                 || self.logical.limits.max_push_constants_size
@@ -167,8 +192,8 @@ impl GraphicsCompiler {
                 return Err(Error::Unsupported);
             }
         }
-        let draw_parameters = admitted.iter().any(|facts| facts.draw_parameters);
-        let (mesh, task, bindings) =
+        let draw_parameters = admitted.iter().any(|module| module.facts.draw_parameters);
+        let (mesh, task, bindings, attribute_sizes) =
             self.validate_graphics(spec, native.as_ref(), draw_parameters)?;
         if !matches!(
             spec.shading_rate.combiner,
@@ -182,7 +207,7 @@ impl GraphicsCompiler {
         }
         // The admission walk already saw BuiltIn PrimitiveShadingRateKHR.
         // A fragment input and a primitive output share that feature gate.
-        let native_rates = admitted.iter().any(|facts| facts.primitive_rate);
+        let native_rates = admitted.iter().any(|module| module.facts.primitive_rate);
         if native_rates
             && !self
                 .logical
@@ -214,8 +239,8 @@ impl GraphicsCompiler {
             );
             return Err(Error::Unsupported);
         }
-        let writes_sample_mask = spec.stages.iter().zip(&admitted).any(|(stage, facts)| {
-            stage.stage == vk::ShaderStageFlags::FRAGMENT && facts.sample_mask
+        let writes_sample_mask = spec.stages.iter().zip(&admitted).any(|(stage, module)| {
+            stage.stage == vk::ShaderStageFlags::FRAGMENT && module.facts.sample_mask
         });
         let mut shading_rate = spec.shading_rate;
         if let Some(caps) = &self.logical.shading_rate {
@@ -227,27 +252,15 @@ impl GraphicsCompiler {
                 )?;
             }
         }
-        let heap_stages = if (spec.native_shader_parts || native.is_some())
-            && (native.is_none()
-                || !bindings.is_empty()
-                || self
-                    .logical
-                    .native_graphics
-                    .as_ref()
-                    .is_some_and(|n| n.diagnostic_native_gpl))
-            && self.logical.native_graphics.as_ref().is_some_and(|device| {
-                !device.diagnostic_sets
-                    && (native.is_none()
-                        || device.heap.properties.max_push_data
-                            >= super::super::native::NATIVE_HEAP_END)
-            }) {
+        let heap_stages = if heap_enabled {
             Some(if native.is_some() {
                 spec.stages
                     .iter()
-                    .map(|s| {
+                    .zip(&admitted)
+                    .map(|(s, module)| {
                         super::heap::native_stage(
                             s.stage,
-                            s.spirv,
+                            module,
                             bindings
                                 .iter()
                                 .filter(|b| b.stages.intersects(s.stage))
@@ -256,7 +269,7 @@ impl GraphicsCompiler {
                     })
                     .collect::<Result<Vec<_>, Error>>()?
             } else {
-                super::heap::stages(spec)?
+                super::heap::stages(spec, &admitted)?
             })
         } else {
             None
@@ -342,6 +355,7 @@ impl GraphicsCompiler {
         let result = self.create_handle(
             spec,
             cache,
+            &admitted,
             heap_stages.as_deref(),
             pre_raster.as_ref(),
             fragment.as_ref(),
@@ -390,6 +404,7 @@ impl GraphicsCompiler {
             stencil: spec.stencil_format,
             vertex_bindings: spec.vertex_bindings.to_vec(),
             attributes: spec.vertex_attributes.to_vec(),
+            attribute_sizes,
             restart: spec.primitive_restart,
             mesh,
             task,

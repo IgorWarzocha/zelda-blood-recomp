@@ -13,21 +13,102 @@ impl GameRenderer {
     ) -> ResolvedDescriptors {
         let declared = runtime::counts(self, declared, bound_images, limits, validation);
         let declared = declared.as_ref();
-        // Native callers already emit complete arrays in declaration order.
-        // Prove that shape without allocating element maps. Current resource
-        // validity still belongs to the ordinary validators below.
-        let mut buffer_index = Elements::new(declared, bound_buffers, true, |bound| {
-            (bound.binding, bound.element)
-        });
-        let mut image_index = Elements::new(declared, bound_images, false, |bound| {
-            (bound.binding, bound.element)
-        });
+        // Pipeline/Program admission already proved declarations unique.
+        // Validate complete arrays while matching their order; refine to an
+        // indexed match only when the supplied slots differ.
         let mut buffers = Vec::with_capacity(bound_buffers.len());
         let mut images = Vec::with_capacity(bound_images.len());
+        let checkpoint = validation.checkpoint();
+        let ordered_hit = {
+            let mut buffer_index =
+                Elements::ordered(bound_buffers, |bound| (bound.binding, bound.element));
+            let mut image_index =
+                Elements::ordered(bound_images, |bound| (bound.binding, bound.element));
+            let matched = self.match_descriptors(
+                declared,
+                &mut buffer_index,
+                &mut image_index,
+                &mut buffers,
+                &mut images,
+                bound_buffers,
+                bound_images,
+                limits,
+                heap,
+                validation,
+                false,
+            );
+            matched && buffer_index.accepted() && image_index.accepted()
+        };
+        if !ordered_hit {
+            validation.restore(checkpoint);
+            buffers.clear();
+            images.clear();
+            let mut buffer_index =
+                Elements::indexed(bound_buffers, |bound| (bound.binding, bound.element));
+            let mut image_index =
+                Elements::indexed(bound_images, |bound| (bound.binding, bound.element));
+            self.match_descriptors(
+                declared,
+                &mut buffer_index,
+                &mut image_index,
+                &mut buffers,
+                &mut images,
+                bound_buffers,
+                bound_images,
+                limits,
+                heap,
+                validation,
+                true,
+            );
+        }
+        let mut sizes: Vec<vk::DescriptorPoolSize> = Vec::new();
+        for b in declared {
+            if let Some(size) = sizes.iter_mut().find(|s| s.ty == b.kind) {
+                if let Some(count) = size.descriptor_count.checked_add(b.count) {
+                    size.descriptor_count = count;
+                } else {
+                    validation.require(
+                        false,
+                        Error::Memory,
+                        format_args!("descriptor pool kind={:?} count_overflow", b.kind),
+                    );
+                }
+            } else {
+                sizes.push(
+                    vk::DescriptorPoolSize::default()
+                        .ty(b.kind)
+                        .descriptor_count(b.count),
+                );
+            }
+        }
+        ResolvedDescriptors {
+            buffers: buffers.into(),
+            images: images.into(),
+            sizes: sizes.into(),
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn match_descriptors(
+        &self,
+        declared: &[DescriptorBinding],
+        buffer_index: &mut Elements<BufferBinding>,
+        image_index: &mut Elements<ImageBinding>,
+        buffers: &mut Vec<ResolvedBuffer>,
+        images: &mut Vec<ResolvedImage>,
+        bound_buffers: &[BufferBinding],
+        bound_images: &[ImageBinding],
+        limits: &vk::PhysicalDeviceLimits,
+        heap: bool,
+        validation: &mut Validation,
+        report_extras: bool,
+    ) -> bool {
         for binding in declared {
             for element in 0..binding.count {
                 if is_buffer(binding.kind) {
-                    let matches = buffer_index.next(binding.binding, element);
+                    let Ok(matches) = buffer_index.next(binding.binding, element) else {
+                        return false;
+                    };
                     let count = matches.map_or(0, |v| v.1);
                     validation.require(
                         count != 0,
@@ -62,7 +143,9 @@ impl GameRenderer {
                         }
                     }
                 } else {
-                    let matches = image_index.next(binding.binding, element);
+                    let Ok(matches) = image_index.next(binding.binding, element) else {
+                        return false;
+                    };
                     let count = matches.map_or(0, |v| v.1);
                     validation.require(
                         count != 0,
@@ -82,12 +165,10 @@ impl GameRenderer {
                 }
             }
         }
-        let unchecked_buffers = if buffer_index.ordered() {
-            &[][..]
-        } else {
-            bound_buffers
-        };
-        for bound in unchecked_buffers {
+        if !report_extras {
+            return true;
+        }
+        for bound in bound_buffers {
             let declaration = declared
                 .iter()
                 .find(|b| b.binding == bound.binding && is_buffer(b.kind));
@@ -109,12 +190,7 @@ impl GameRenderer {
                 );
             }
         }
-        let unchecked_images = if image_index.ordered() {
-            &[][..]
-        } else {
-            bound_images
-        };
-        for bound in unchecked_images {
+        for bound in bound_images {
             let declaration = declared
                 .iter()
                 .find(|b| b.binding == bound.binding && !is_buffer(b.kind));
@@ -135,30 +211,6 @@ impl GameRenderer {
                 }
             }
         }
-        let mut sizes: Vec<vk::DescriptorPoolSize> = Vec::new();
-        for b in declared {
-            if let Some(size) = sizes.iter_mut().find(|s| s.ty == b.kind) {
-                if let Some(count) = size.descriptor_count.checked_add(b.count) {
-                    size.descriptor_count = count;
-                } else {
-                    validation.require(
-                        false,
-                        Error::Memory,
-                        format_args!("descriptor pool kind={:?} count_overflow", b.kind),
-                    );
-                }
-            } else {
-                sizes.push(
-                    vk::DescriptorPoolSize::default()
-                        .ty(b.kind)
-                        .descriptor_count(b.count),
-                );
-            }
-        }
-        ResolvedDescriptors {
-            buffers: buffers.into(),
-            images: images.into(),
-            sizes: sizes.into(),
-        }
+        true
     }
 }

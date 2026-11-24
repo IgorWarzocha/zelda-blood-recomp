@@ -26,7 +26,12 @@ impl Program {
             cache,
             words,
             bindings,
-            pin_subgroup32,
+            pin_subgroup32
+                && super::subgroup_pin::accepts_required_size(
+                    vk::ShaderStageFlags::COMPUTE,
+                    words,
+                    logical.max_compute_subgroups,
+                ),
             cooperative_matrix,
             None,
             None,
@@ -40,16 +45,23 @@ impl Program {
         words: &[u32],
         bindings: &[DescriptorBinding],
         options: super::native::NativePipelineOptions,
+        entry: Result<(), Error>,
+        local_size: Option<[u32; 3]>,
         heap: Option<&super::graphics::heap::Stage>,
         properties: Option<&super::super::descriptor_heap::Properties>,
     ) -> Result<Self, Error> {
-        super::native::validate_entry(words, vk::ShaderStageFlags::COMPUTE)?;
+        entry?;
         Self::create_options(
             logical,
             cache,
             words,
             bindings,
-            options.subgroup32.contains(vk::ShaderStageFlags::COMPUTE),
+            options.subgroup32.contains(vk::ShaderStageFlags::COMPUTE)
+                && super::subgroup_pin::accepts_local_size(
+                    vk::ShaderStageFlags::COMPUTE,
+                    local_size,
+                    logical.max_compute_subgroups,
+                ),
             false,
             Some(options),
             heap,
@@ -167,13 +179,7 @@ impl Program {
         let mut stage = module
             .stage(vk::ShaderStageFlags::COMPUTE)
             .specialization_info(&specialization_info);
-        if pin_subgroup32
-            && super::subgroup_pin::accepts_required_size(
-                vk::ShaderStageFlags::COMPUTE,
-                words,
-                logical.max_compute_subgroups,
-            )
-        {
+        if pin_subgroup32 {
             stage = stage.push_next(&mut subgroup);
         }
         if cooperative_matrix {

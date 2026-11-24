@@ -6,6 +6,7 @@ mod recipe;
 mod snapshot;
 pub(super) mod view;
 mod write;
+use super::super::shader_admission::{AdmittedModule, admit_module, valid_header};
 use super::GraphicsPipeline;
 use crate::{Error, gpu::descriptor_heap};
 use ash::vk;
@@ -27,6 +28,11 @@ pub(in crate::gpu::game) struct Stage {
     pub words: Arc<[u32]>,
     pub(super) bindings: Vec<Binding>,
     pub push_offset: u32,
+    /// Palette spec ids seen by the module walk that admitted this stage.
+    pub(super) rate_specs: u16,
+    /// DrawParameters capability from that same walk.
+    pub(super) draw_parameters: bool,
+    pub(super) local_size: Option<[u32; 3]>,
 }
 #[derive(Clone, Debug, Eq, PartialEq, Hash)]
 pub(super) struct StagePlan {
@@ -151,13 +157,17 @@ impl Plan {
     }
 }
 
-pub(super) fn stages(spec: &GraphicsPipeline<'_>) -> Result<Vec<Stage>, Error> {
+pub(super) fn stages(
+    spec: &GraphicsPipeline<'_>,
+    admitted: &[AdmittedModule<'_>],
+) -> Result<Vec<Stage>, Error> {
     spec.stages
         .iter()
-        .map(|stage| {
-            canonical(
+        .zip(admitted)
+        .map(|(stage, module)| {
+            lower(
                 stage.stage,
-                stage.spirv,
+                module,
                 spec.bindings
                     .iter()
                     .filter(|b| b.stages.intersects(stage.stage))
@@ -169,10 +179,10 @@ pub(super) fn stages(spec: &GraphicsPipeline<'_>) -> Result<Vec<Stage>, Error> {
 
 pub(in crate::gpu::game) fn native_stage(
     stage: vk::ShaderStageFlags,
-    source: &[u32],
+    module: &AdmittedModule<'_>,
     declared: impl Iterator<Item = (u32, vk::DescriptorType)>,
 ) -> Result<Stage, Error> {
-    let mut lowered = canonical(stage, source, declared)?;
+    let mut lowered = lower(stage, module, declared)?;
     lowered.push_offset = super::super::native::NATIVE_HEAP_BASE
         + super::super::native::stage_index(stage)? as u32 * 8;
     Ok(lowered)
@@ -183,7 +193,15 @@ pub(super) fn canonical(
     source: &[u32],
     declared: impl Iterator<Item = (u32, vk::DescriptorType)>,
 ) -> Result<Stage, Error> {
-    if source.len() < 5 || source[0] != 0x0723_0203 {
+    lower(stage, &admit_module(source, true, None), declared)
+}
+
+fn lower(
+    stage: vk::ShaderStageFlags,
+    module: &AdmittedModule<'_>,
+    declared: impl Iterator<Item = (u32, vk::DescriptorType)>,
+) -> Result<Stage, Error> {
+    if !valid_header(module.words) {
         return Err(Error::Shader);
     }
     let mut bindings = BTreeMap::new();
@@ -192,39 +210,25 @@ pub(super) fn canonical(
             return Err(Error::Pipeline);
         }
     }
+    let proof = &module.bindings;
+    proof.result?;
     let mut all = bindings
         .keys()
         .copied()
         .collect::<std::collections::BTreeSet<_>>();
-    let mut binding_words = Vec::new();
-    let mut at = 5;
-    while at < source.len() {
-        let n = (source[at] >> 16) as usize;
-        if n == 0 || at + n > source.len() {
-            return Err(Error::Shader);
-        }
-        if source[at] & 0xffff == 71 && n == 4 {
-            match source[at + 2] {
-                34 if source[at + 3] != 0 => return Err(Error::Unsupported),
-                33 => {
-                    all.insert(source[at + 3]);
-                    binding_words.push(at + 3);
-                }
-                _ => {}
-            }
-        }
-        at += n;
+    for &(_, id) in &proof.patches {
+        all.insert(id);
     }
     let local: BTreeMap<_, _> = all
         .into_iter()
         .enumerate()
         .map(|(i, global)| (global, i as u32))
         .collect();
-    let mut words = source.to_vec();
-    for at in binding_words {
+    let mut words = module.words.to_vec();
+    for &(at, id) in &proof.patches {
         // Optimizers may leave unused descriptor declarations in SPIR-V.
         // All live ones must have a reflected mapping.
-        words[at] = *local.get(&words[at]).ok_or(Error::Missing)?;
+        words[at] = *local.get(&id).ok_or(Error::Missing)?;
     }
     Ok(Stage {
         stage,
@@ -244,5 +248,8 @@ pub(super) fn canonical(
                 kind,
             })
             .collect(),
+        rate_specs: proof.rate_specs,
+        draw_parameters: module.facts.draw_parameters,
+        local_size: module.local_size,
     })
 }

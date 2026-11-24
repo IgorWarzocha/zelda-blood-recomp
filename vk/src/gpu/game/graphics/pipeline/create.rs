@@ -8,6 +8,7 @@ impl GraphicsCompiler {
         &self,
         spec: &GraphicsPipeline<'_>,
         cache: &crate::gpu::pipeline_cache::PipelineCache,
+        admitted: &[AdmittedModule<'_>],
         heap_stages: Option<&[super::super::heap::Stage]>,
         pre_raster: Option<&std::sync::Arc<super::super::libraries::Library>>,
         fragment: Option<&std::sync::Arc<super::super::libraries::Library>>,
@@ -108,13 +109,10 @@ impl GraphicsCompiler {
                             .expect("unlinked shader stage")
                             .stage(s.stage)
                             .specialization_info(specialization);
-                        let code = heap_stages
-                            .as_ref()
-                            .map_or(s.spirv, |stages| stages[index].words.as_ref());
                         if native.is_some_and(|n| n.subgroup32.intersects(s.stage))
-                            && crate::gpu::game::subgroup_pin::accepts_required_size(
+                            && crate::gpu::game::subgroup_pin::accepts_local_size(
                                 s.stage,
-                                code,
+                                admitted[index].local_size,
                                 self.logical.max_compute_subgroups,
                             )
                         {

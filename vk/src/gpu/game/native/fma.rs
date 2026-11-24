@@ -3,10 +3,15 @@ use crate::Error;
 use std::collections::HashMap;
 
 #[derive(Default)]
-pub(super) struct Types(HashMap<u32, u32>);
+pub(in crate::gpu::game::native) struct Types(HashMap<u32, u32>);
 
 impl Types {
-    pub(super) fn validate(&mut self, words: &[u32], half: bool, float: bool) -> Result<(), Error> {
+    pub(in crate::gpu::game::native) fn validate(
+        &mut self,
+        words: &[u32],
+        half: bool,
+        float: bool,
+    ) -> Result<(), Error> {
         match (words[0] & 0xffff, words.len()) {
             (22, 3) => {
                 self.0.insert(words[1], words[2]);
@@ -24,20 +29,13 @@ impl Types {
                     None => return Err(Error::Shader),
                 };
                 if !supported {
-                    return Err(unavailable());
+                    return Err(Error::Unsupported);
                 }
             }
             (4427, _) => return Err(Error::Shader),
-            (17, 2) if words[1] == 6030 && !half && !float => return Err(unavailable()),
+            (17, 2) if words[1] == 6030 && !half && !float => return Err(Error::Unsupported),
             _ => {}
         }
         Ok(())
     }
-}
-
-fn unavailable() -> Error {
-    eprintln!(
-        "vk.native_shader: exact FMA requires enabled width-specific VK_KHR_shader_fma features"
-    );
-    Error::Unsupported
 }
