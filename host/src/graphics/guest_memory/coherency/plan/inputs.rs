@@ -287,7 +287,7 @@ impl Resources {
         let seed = self.coherence.seed(device, space, staged)?;
         let report_demands = if device.can_nominate_report_points()
             && program.needs_linking()
-            && program.has_report_destinations()
+            && program.has_observation_writes()
         {
             self.coherence
                 .fault_releases

@@ -9,7 +9,7 @@ use retention::Retention;
 use std::{
     collections::{HashSet, VecDeque},
     ops::Range,
-    sync::{Arc, Mutex},
+    sync::{Arc, Mutex, OnceLock},
 };
 
 /// Exact mapped bytes consumed by a native operation. Their actual device
@@ -340,7 +340,7 @@ pub(super) fn interleaved_positions<'a>(
 pub(super) struct Publication {
     pub raw_writers: crate::hazards::Ranges,
     pub timestamps: Vec<usize>,
-    pub report_outputs: super::observation::ReportOutputs,
+    pub report_outputs: OnceLock<super::observation::ReportOutputs>,
     pub local: Vec<Surface>,
     pub materials: Vec<Arc<[Surface]>>,
     pub import_materials: Vec<Arc<[Surface]>>,
@@ -367,9 +367,6 @@ pub(super) fn collect(
         has_scene |= matches!(op, Op::Scene(_));
         if matches!(op, Op::Timestamp(_)) {
             publication.timestamps.push(index);
-        }
-        if matches!(op, Op::Timestamp(_) | Op::SampleReport(..)) {
-            publication.report_outputs.record(index, op);
         }
         let images = if let Op::Launch(launch) = op {
             let product = launch.local_accesses();

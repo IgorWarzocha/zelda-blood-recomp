@@ -118,6 +118,18 @@ impl<'a> Input<'a> {
         if streams.clone().any(|s| s.source.window_extent.is_some()) {
             return Ok(Err(Decline::Window));
         }
+        if streams.clone().any(|s| !s.report_cuts.is_empty()) {
+            let (mut entries, mut cuts) =
+                super::super::observation::report_entries(streams.clone());
+            super::super::observation::qualify_report_cuts(&mut entries, &mut cuts, true);
+            if !cuts.is_empty() {
+                // A whole tape cannot expose an interior host observation.
+                // Ordinary recording can reuse independent draw regions around
+                // that boundary. A terminal or disqualified demand keeps tape
+                // eligibility and the original full-programme boundary.
+                return Ok(Err(Decline::Operation));
+            }
+        }
         let mut sources = Vec::new();
         let mut entries = Vec::new();
         let mut targets = HashMap::new();

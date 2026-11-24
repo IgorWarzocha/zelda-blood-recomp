@@ -32,11 +32,13 @@ Use the read-only `/home/igorw/Server/Frameworks/zelda-references/echora` checko
 
 ## Reports, events and CPU observations
 
+Source coverage and the remaining workload checks are mapped in [raw producer observations](raw-producer-observations.md). Exact cuts now include copies, fills, shader buffer writes and final readers. Conditional shape is retained with its source. These rows remain open for original-game qualification.
+
 - [ ] **Resident report operands.** Follow each real report to its condition consumer. Keep GPU operands resident where qualified. References: `64a2e6a`, `faea6dc`, `918bc93`, `1466d11`.
 - [ ] **Conditional bodies.** Inspect reached declines, including image, report, event and nested actions. Split only preparation independent of the gate. Preserve skipped writes, original operands and alias ownership. References: `918bc93`, `1466d11`.
 - [ ] **Retained outcome and proof.** Compare Echora's queue-owned result to native condition and producer receipts. Invalidate on the original setter, writer, owner or backing change. Reference: `dca222c`.
 - [ ] **Small CPU reads.** Join exact bytes to the original writer and observer. Reuse accepted visibility only within its current byte authority. References: `af6ca5a`, `5d797df`, `5a32be2`.
-- [ ] **In-batch observations.** Check remaining producer classes beyond qualified [report cuts](exact-event-dependencies.md). Keep visibility and prefix faults independent of full physical retirement. Reference: `af6ca5a`.
+- [ ] **In-batch observations.** Qualify the new [raw producer cuts](raw-producer-observations.md) through actual copy, fill, shader and report consumers. Keep visibility and prefix faults independent of full physical retirement. Reference: `af6ca5a`.
 - [ ] **Exact completion point.** Extend coverage to the actual fence, event and CPU-observer variants, including faults. Later work cannot widen the original receipt. References: `bd33f63`, `a548381`.
 - [ ] **Invalidation and owner release.** Separate invalidation from actual CPU observation. Extend waits outside broad SDK and memory ownership while retaining required producer authority. References: `ef4935b`, `9ce2e37`.
 - [x] **Report batching.** Resolve at the actual consumer or completion cut. Parallelise disjoint reset phases and keep ordered handling for live SUM and aliases. Pack timestamp slots without changing their source indices. References: `8bcc4e0`, `3004edc`.
