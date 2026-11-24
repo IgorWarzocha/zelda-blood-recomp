@@ -4,7 +4,8 @@ use super::fault;
 use crate::fault::BootFault;
 use std::{
     collections::{BTreeMap, VecDeque},
-    sync::{Arc, Condvar, Mutex},
+    sync::{Arc, Condvar, Mutex, atomic::{AtomicUsize, Ordering}},
+    time::Duration,
 };
 
 // Retain the previous common capacity for successors. The total is bounded by
@@ -15,6 +16,7 @@ const MAX_SHARED_JOBS: usize = 256;
 struct State {
     jobs: BTreeMap<u32, usize>,
     shared: usize,
+    shared_limit: usize,
     next_ticket: u64,
     waiters: VecDeque<(u64, u32)>,
     closed: bool,
@@ -23,7 +25,7 @@ struct State {
 impl State {
     fn eligible(&self, queue: u32, ticket: Option<u64>) -> bool {
         let head = !self.jobs.contains_key(&queue);
-        if !head && self.shared >= MAX_SHARED_JOBS {
+        if !head && self.shared >= self.shared_limit {
             return false;
         }
         // A free head competes only with earlier requests for the same
@@ -41,10 +43,11 @@ impl State {
         platform::frame_trace::event(
             "nvn_submit_credit",
             format_args!(
-                "edge={edge} queue_identity={queue} ticket={ticket:?} queue_jobs={} heads={} shared_jobs={} shared_limit={MAX_SHARED_JOBS} waiters={}",
+                "edge={edge} queue_identity={queue} ticket={ticket:?} queue_jobs={} heads={} shared_jobs={} shared_limit={} waiters={}",
                 self.jobs.get(&queue).copied().unwrap_or(0),
                 self.jobs.len(),
                 self.shared,
+                self.shared_limit,
                 self.waiters.len()
             ),
         );
@@ -71,13 +74,54 @@ impl State {
     }
 }
 
-#[derive(Default)]
 pub(super) struct Credits {
     state: Mutex<State>,
     changed: Condvar,
+    renderer: vk::graphics::RetainedDevice,
+    pressure_limit: usize,
+    attempts: AtomicUsize,
 }
 
 impl Credits {
+    pub(super) fn new(renderer: vk::graphics::RetainedDevice) -> Self {
+        Self {
+            state: Mutex::new(State { shared_limit: MAX_SHARED_JOBS, ..State::default() }),
+            changed: Condvar::new(),
+            renderer,
+            pressure_limit: std::thread::available_parallelism()
+                .map_or(1, usize::from).min(MAX_SHARED_JOBS),
+            attempts: AtomicUsize::new(0),
+        }
+    }
+
+    /// Sample outside GuestDevice, metadata and the credit state lock.
+    /// A tight reserve reduces speculative successors, never a queue head.
+    pub(super) fn refresh_if_due(&self) -> Result<(), BootFault> {
+        if self.attempts.fetch_add(1, Ordering::Relaxed).is_multiple_of(16) {
+            self.refresh()?;
+        }
+        Ok(())
+    }
+
+    fn refresh(&self) -> Result<(), BootFault> {
+        let spare = self.renderer.runtime_speculation_headroom();
+        let limit = if spare == Some(0) { self.pressure_limit } else { MAX_SHARED_JOBS };
+        let mut state = self.state.lock().map_err(fault)?;
+        if state.shared_limit != limit {
+            state.shared_limit = limit;
+            platform::frame_trace::event(
+                "nvn_submit_credit",
+                format_args!(
+                    "edge=limit shared_limit={limit} shared_jobs={} heads={} reserve_spare={spare:?}",
+                    state.shared, state.jobs.len()
+                ),
+            );
+            drop(state);
+            self.changed.notify_all();
+        }
+        Ok(())
+    }
+
     /// Never block here: the caller still owns the ordered admission boundary.
     pub(super) fn request(
         self: &Arc<Self>,
@@ -162,7 +206,20 @@ impl Waiter {
             )
         });
         while !state.closed && !state.eligible(self.queue, Some(ticket)) {
-            state = owner.changed.wait(state).map_err(fault)?;
+            if state.shared_limit < MAX_SHARED_JOBS {
+                // Actual external memory pressure may recede without a job
+                // retiring. Only this pressure-limited case needs a recheck.
+                let (next, timeout) = owner.changed.wait_timeout(state, Duration::from_millis(250))
+                    .map_err(fault)?;
+                state = next;
+                if timeout.timed_out() {
+                    drop(state);
+                    owner.refresh()?;
+                    state = owner.state.lock().map_err(fault)?;
+                }
+            } else {
+                state = owner.changed.wait(state).map_err(fault)?;
+            }
         }
         if state.closed {
             return Err(fault("native NVN preparation admission closed"));

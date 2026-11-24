@@ -1,10 +1,10 @@
 //! Independent initialization of a private shader-data lease. Encoding may
 //! name it early; GPU issue and CPU reads require successful publication.
-use super::preparation::work_queue::WorkQueue;
+use super::preparation::{budget::Credit, work_queue::WorkQueue};
 use crate::{Error, allocation::Span, upload_arena::Mapped};
 use std::sync::{
     Arc, Mutex, Weak,
-    atomic::{AtomicBool, AtomicUsize, Ordering},
+    atomic::{AtomicBool, Ordering},
 };
 
 #[derive(Default)]
@@ -74,14 +74,14 @@ pub(super) struct Job {
     span: Span,
     produce: Option<Producer>,
     receipt: Arc<Receipt>,
-    credits: Arc<AtomicUsize>,
+    _credit: Credit,
 }
 
 impl Job {
     pub fn new(
         span: Span,
         produce: impl FnOnce(u64, &mut [u8]) -> Result<(), Error> + Send + 'static,
-        credits: Arc<AtomicUsize>,
+        credit: Credit,
     ) -> (Self, Arc<Receipt>) {
         let receipt = Arc::<Receipt>::default();
         (
@@ -89,7 +89,7 @@ impl Job {
                 span,
                 produce: Some(Box::new(produce)),
                 receipt: receipt.clone(),
-                credits,
+                _credit: credit,
             },
             receipt,
         )
@@ -134,6 +134,5 @@ impl Drop for Job {
             state.queued = None;
             state.result = Some(Err(Error::Invalid("native shader data cancelled")));
         }
-        self.credits.fetch_sub(1, Ordering::Release);
     }
 }

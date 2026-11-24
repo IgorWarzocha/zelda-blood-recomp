@@ -341,7 +341,8 @@ impl Uploads {
             .map_err(|_| Error::Invalid("native upload allocator poisoned"))?;
         slot.requests += 1;
         slot.requested_bytes += n;
-        let mut reclaimed = false;
+        let mut pressure_reclaimed = false;
+        let mut oom_reclaimed = false;
         let offset = loop {
             if let Some(p) = slot.current[current].as_mut()
                 && Arc::strong_count(&p.buffer) == 1
@@ -365,7 +366,7 @@ impl Uploads {
                 break 0;
             }
             let size = page_size;
-            if !reclaimed {
+            if !pressure_reclaimed && !oom_reclaimed {
                 let (local, host) = ctx.renderer.runtime_memory_headroom();
                 let pressured = local.is_some_and(|[used, budget]| {
                     budget.saturating_sub(used).saturating_sub(size) <= budget / 5
@@ -376,7 +377,7 @@ impl Uploads {
                     drop(slot);
                     ctx.reclaim_idle_capacity("upload-growth", false);
                     slot = self.pages.lock().map_err(|_| Error::Invalid("native upload allocator poisoned"))?;
-                    reclaimed = true;
+                    pressure_reclaimed = true;
                     continue;
                 }
             }
@@ -386,11 +387,11 @@ impl Uploads {
                 Buffer::new(ctx, size, true)
             };
             let buffer = match result {
-                Err(Error::Vulkan(ash::vk::Result::ERROR_OUT_OF_DEVICE_MEMORY)) if !reclaimed => {
+                Err(Error::Vulkan(ash::vk::Result::ERROR_OUT_OF_DEVICE_MEMORY)) if !oom_reclaimed => {
                     drop(slot);
                     ctx.reclaim_idle_capacity("upload-allocation", true);
                     slot = self.pages.lock().map_err(|_| Error::Invalid("native upload allocator poisoned"))?;
-                    reclaimed = true;
+                    oom_reclaimed = true;
                     continue;
                 }
                 result => result?,

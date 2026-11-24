@@ -80,7 +80,8 @@ impl Worker {
             == Ok("1"))
         .then(Arc::<AtomicU64>::default);
         let owner_arrival = priority_arrival.clone();
-        let credits = Arc::<Credits>::default();
+        let renderer = lock_device(&device)?.renderer.retained_device();
+        let credits = Arc::new(Credits::new(renderer));
         let thread_credits = credits.clone();
         let failure = workers.failure.clone();
         let thread_failure = failure.clone();
@@ -161,6 +162,7 @@ pub(super) fn accept(
         let mut prepared = prepared;
         let mut request = None;
         loop {
+            inbox.credits.refresh_if_due()?;
             let waiter = {
                 let metadata = device.metadata.read()?;
                 // Queue reservations and the worker inbox share one authoritative

@@ -10,8 +10,10 @@ use std::{
     thread::{self, JoinHandle},
 };
 
+pub(super) mod budget;
 mod owned;
 pub(super) mod work_queue;
+use budget::{Budget, Credit};
 use work_queue::WorkQueue;
 
 // Shared admission for independent metadata and immutable upload jobs.
@@ -58,7 +60,7 @@ struct Job {
     footprint: Footprint,
     clock: Option<Arc<Engine>>,
     revision: u64,
-    _credit: Option<owned::Credit>,
+    _credit: Option<Credit>,
 }
 
 enum PendingJob {
@@ -127,7 +129,7 @@ pub struct RecordingPool {
     send: Option<Arc<WorkQueue>>,
     workers: Vec<JoinHandle<()>>,
     notify: Notify,
-    credits: Arc<std::sync::atomic::AtomicUsize>,
+    budget: Arc<Budget>,
 }
 
 enum Work {
@@ -137,7 +139,10 @@ enum Work {
 }
 
 impl RecordingPool {
-    pub fn start(notify: impl Fn() + Send + Sync + 'static) -> Result<Self, Error> {
+    pub fn start(
+        preparation: &Preparation,
+        notify: impl Fn() + Send + Sync + 'static,
+    ) -> Result<Self, Error> {
         let count = thread::available_parallelism().map_or(1, usize::from);
         eprintln!("nvn: retained recording workers={count}");
         let queue = Arc::<WorkQueue>::default();
@@ -146,7 +151,7 @@ impl RecordingPool {
             send: Some(queue.clone()),
             workers: Vec::new(),
             notify: notify.clone(),
-            credits: Default::default(),
+            budget: Arc::new(Budget::new(preparation.context().renderer.clone(), count)),
         };
         for lane in 0..count {
             let recv = queue.clone();
@@ -180,16 +185,11 @@ impl RecordingPool {
         span: crate::allocation::Span,
         produce: impl FnOnce(u64, &mut [u8]) -> Result<(), Error> + Send + 'static,
     ) -> Result<Option<Arc<shader_data::Receipt>>, Error> {
-        let Ok(_) = self
-            .credits
-            .try_update(Ordering::AcqRel, Ordering::Acquire, |count| {
-                (count < MAX_WORK_JOBS).then_some(count + 1)
-            })
-        else {
+        let Some(credit) = self.budget.acquire(span.len) else {
             shader_data::initialize(&span, produce)?;
             return Ok(None);
         };
-        let (job, receipt) = shader_data::Job::new(span, produce, self.credits.clone());
+        let (job, receipt) = shader_data::Job::new(span, produce, credit);
         let queue = self.send.as_ref().expect("live retained recording pool");
         let ticket = queue
             .enqueue(Work::Data(job), false)
@@ -249,7 +249,7 @@ impl Preparation {
             Product::Recording(Completion::default()),
         );
         let queue = pool.send.as_ref().expect("live retained recording pool");
-        let credit = owned::Credit::acquire(&pool.credits);
+        let credit = pool.budget.acquire(0);
         let speculative = credit.is_some();
         let job = Job {
             retained: Arc::downgrade(&program.0),

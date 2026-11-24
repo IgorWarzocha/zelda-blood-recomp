@@ -186,6 +186,21 @@ impl RetainedDevice {
         self.owner.runtime_memory_headroom(self.physical)
     }
 
+    /// Spare bytes after the existing desktop GPU reserve and host capture
+    /// reserve. This governs speculation only, never required work or
+    /// physical allocation success.
+    pub fn runtime_speculation_headroom(&self) -> Option<u64> {
+        let (local, host) = self.runtime_memory_headroom();
+        let local = local.map(|[used, budget]| {
+            budget.saturating_sub(budget / 5).saturating_sub(used)
+        });
+        let host = host.map(|available| available.saturating_sub(2 << 30));
+        match (local, host) {
+            (Some(local), Some(host)) => Some(local.min(host)),
+            (local, host) => local.or(host),
+        }
+    }
+
     /// Reclaim completed idle backing without waiting on a live allocator
     /// or physical submission. On a real required-allocation failure also
     /// release the completed image pool. Call outside destructor locks.

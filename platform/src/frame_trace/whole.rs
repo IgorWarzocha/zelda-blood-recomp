@@ -298,6 +298,7 @@ fn event(kind: &str, narrow: bool) -> bool {
             | "nvn_upload_pressure"
             | "nvn_submit_credit"
             | "nvn_recording_queue_capacity"
+            | "nvn_recording_credit_budget"
             | "nvn_recording_required"
             | "nvn_data_publication"
             | "nvn_ordered_retention"

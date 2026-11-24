@@ -1,6 +1,6 @@
 //! A captured operation lends one typed result slot to its worker and issuer.
 use super::super::{Error, RecordingPool, Work, work_queue::WorkQueue};
-use super::{Credit, IN_METADATA, MetadataScope, SERIAL};
+use super::{IN_METADATA, MetadataScope, SERIAL};
 use std::{
     sync::{
         Arc, Condvar, Mutex, Weak,
@@ -197,15 +197,8 @@ impl RecordingPool {
         prepare: impl FnOnce() -> T + Send + 'static,
     ) -> PreparedMetadata<T> {
         let serial = SERIAL.fetch_add(1, Ordering::Relaxed);
-        let credit = if !IN_METADATA.get()
-            && self
-                .credits
-                .try_update(Ordering::AcqRel, Ordering::Acquire, |count| {
-                    (count < super::super::MAX_WORK_JOBS).then_some(count + 1)
-                })
-                .is_ok()
-        {
-            Some(Credit(self.credits.clone()))
+        let credit = if !IN_METADATA.get() {
+            self.budget.acquire(0)
         } else {
             None
         };

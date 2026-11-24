@@ -24,11 +24,12 @@ impl PreparationActor {
     ) -> Result<Self, BootFault> {
         let mut guest = lock_preparation_device(owner, "prepare_start")?;
         let scene_enabled = guest.scene.is_some();
+        let preparation = guest.device.preparation();
         let state = &mut guest.commands;
         if state.recording_pool.is_none() {
             let wake = state.wake.clone();
             state.recording_pool = Some(Arc::new(
-                nvn::RecordingPool::start(move || wake.notify()).map_err(fault)?,
+                nvn::RecordingPool::start(&preparation, move || wake.notify()).map_err(fault)?,
             ));
         }
         let records = state.recording_pool.as_ref().unwrap().clone();
