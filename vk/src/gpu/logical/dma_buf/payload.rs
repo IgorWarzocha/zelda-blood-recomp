@@ -27,26 +27,26 @@ pub struct SealedStorage {
     bytes: u64,
 }
 
+/// The one process-owned exporter, admitted before creating a Vulkan object.
+pub struct StorageExporter(&'static File);
+
 impl SealedStorage {
     pub fn padded_len(len: u64) -> Option<u64> {
-        let page = unsafe { libc::sysconf(libc::_SC_PAGESIZE) };
-        if page <= 0 || len == 0 {
+        static PAGE: OnceLock<Option<u64>> = OnceLock::new();
+        let page = *PAGE.get_or_init(|| {
+            let page = unsafe { libc::sysconf(libc::_SC_PAGESIZE) };
+            (page > 0).then_some(page as u64)
+        });
+        let page = page?;
+        if len == 0 {
             return None;
         }
-        let page = page as u64;
         len.checked_add(page - 1)
             .map(|size| size / page * page)
             .filter(|&bytes| bytes <= isize::MAX as u64)
     }
 
-    /// Fill the original pages once. The callback sees zero-initialized bytes;
-    /// the private writable mapping is gone before the exporter pins them.
-    pub fn create<E>(
-        allocation_bytes: u64,
-        len: usize,
-        io_error: impl Fn(&'static str, io::Error) -> E,
-        fill: impl FnOnce(&mut [u8]) -> Result<(), E>,
-    ) -> Result<Self, E> {
+    pub fn exporter() -> io::Result<StorageExporter> {
         static EXPORTER: OnceLock<Result<File, i32>> = OnceLock::new();
         let exporter = EXPORTER
             .get_or_init(|| {
@@ -57,8 +57,26 @@ impl SealedStorage {
                     .map_err(|error| error.raw_os_error().unwrap_or(libc::EIO))
             })
             .as_ref()
-            .map_err(|&os| io_error("open_udmabuf", io::Error::from_raw_os_error(os)))?;
-        let bytes = Self::padded_len(allocation_bytes)
+            .map_err(|&os| io::Error::from_raw_os_error(os))?;
+        Ok(StorageExporter(exporter))
+    }
+
+    pub fn into_parts(self) -> (OwnedFd, u64) {
+        (self.fd, self.bytes)
+    }
+}
+
+impl StorageExporter {
+    /// Fill the original pages once. The callback sees zero-initialized bytes;
+    /// the private writable mapping is gone before the exporter pins them.
+    pub fn create<E>(
+        self,
+        allocation_bytes: u64,
+        len: usize,
+        io_error: impl Fn(&'static str, io::Error) -> E,
+        fill: impl FnOnce(&mut [u8]) -> Result<(), E>,
+    ) -> Result<SealedStorage, E> {
+        let bytes = SealedStorage::padded_len(allocation_bytes)
             .filter(|&bytes| len != 0 && len as u64 <= bytes)
             .ok_or_else(|| io_error("page_extent", io::Error::from_raw_os_error(libc::EINVAL)))?;
         let raw = unsafe {
@@ -83,17 +101,13 @@ impl SealedStorage {
             offset: 0,
             size: bytes,
         };
-        let raw = unsafe { libc::ioctl(exporter.as_raw_fd(), CREATE, &request) };
+        let raw = unsafe { libc::ioctl(self.0.as_raw_fd(), CREATE, &request) };
         let fd = owned(raw).map_err(|error| io_error("udmabuf_create", error))?;
         // Linux refuses write/future-write seals at export time. We retain
         // neither a writable view nor the private memfd after this cut.
         seal(&mem, libc::F_SEAL_FUTURE_WRITE | libc::F_SEAL_SEAL)
             .map_err(|error| io_error("seal_finished_payload", error))?;
-        Ok(Self { fd, bytes })
-    }
-
-    pub fn into_parts(self) -> (OwnedFd, u64) {
-        (self.fd, self.bytes)
+        Ok(SealedStorage { fd, bytes })
     }
 }
 

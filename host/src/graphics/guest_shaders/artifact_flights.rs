@@ -1,6 +1,5 @@
 //! One compiler flight per canonical executable, independent of live layouts.
 use super::*;
-use platform::memory::CompilationPermit;
 use std::{
     sync::{
         Condvar, Mutex, OnceLock, Weak,
@@ -9,6 +8,10 @@ use std::{
     task::{Context, Poll, Waker},
     thread::JoinHandle,
 };
+
+mod queue;
+pub(super) use queue::{Demand, Predictions};
+use queue::{Inbox, Job};
 
 type Key = [u8; 32];
 const BASE_LANES: usize = 2;
@@ -34,7 +37,13 @@ impl Compiled {
 type Result = std::result::Result<Compiled, BootFault>;
 
 #[derive(Default)]
-pub(super) struct Flights(Mutex<HashMap<Key, Weak<Flight>>>);
+pub(super) struct Flights(Mutex<FlightIndex>);
+
+#[derive(Default)]
+struct FlightIndex {
+    entries: HashMap<Key, Weak<Flight>>,
+    insertions: usize,
+}
 
 impl Flights {
     pub fn claim(&self, request: &n::ExecutableRequest) -> (Arc<Flight>, Option<Producer>) {
@@ -55,19 +64,25 @@ impl Flights {
     ) -> (Arc<Flight>, Option<Producer>) {
         let mut flights = self.0.lock().unwrap();
         let key = request.identity();
-        if let Some(flight) = flights.get(&key).and_then(Weak::upgrade) {
+        if let Some(flight) = flights.entries.get(&key).and_then(Weak::upgrade) {
             return (flight, None);
         }
         // Only live demand or an admitted worker holds a strong flight. This
         // index cannot retain compiler products or cancelled request inputs.
-        if flights.len() >= 128 {
-            flights.retain(|_, flight| flight.strong_count() != 0);
+        // Amortise reclamation across new producers. A large active frontier
+        // must not rescan every live flight on every subsequent nomination.
+        flights.insertions += 1;
+        if flights.insertions == 128 {
+            flights
+                .entries
+                .retain(|_, flight| flight.strong_count() != 0);
+            flights.insertions = 0;
         }
         let flight = Arc::new(Flight {
             predicted,
             ..Flight::default()
         });
-        flights.insert(key, Arc::downgrade(&flight));
+        flights.entries.insert(key, Arc::downgrade(&flight));
         (flight.clone(), Some(Producer(Some(flight))))
     }
 }
@@ -135,27 +150,6 @@ impl Flight {
     }
 }
 
-#[derive(Clone)]
-pub(super) struct Demand(Weak<Inbox>);
-
-impl Demand {
-    pub fn promote(&self, key: Key) {
-        let Some(inbox) = self.0.upgrade() else {
-            return;
-        };
-        let mut queue = inbox.queue.lock().unwrap();
-        if let Some(at) = queue
-            .jobs
-            .iter()
-            .position(|(request, _)| request.identity() == key)
-        {
-            let job = queue.jobs.remove(at).unwrap();
-            queue.required.push_back(job);
-            inbox.ready.notify_one();
-        }
-    }
-}
-
 pub(super) struct Producer(Option<Arc<Flight>>);
 impl Producer {
     pub fn publish(mut self, result: Result) {
@@ -170,108 +164,6 @@ impl Drop for Producer {
     }
 }
 
-type Job = (Arc<n::ExecutableRequest>, Producer);
-
-#[derive(Default)]
-struct Queue {
-    required: std::collections::VecDeque<Job>,
-    jobs: std::collections::VecDeque<Job>,
-    closed: bool,
-}
-
-struct Inbox {
-    queue: Mutex<Queue>,
-    ready: Condvar,
-    cancelled: Arc<n::OptimizerCancellation>,
-}
-
-impl Inbox {
-    fn next(&self, extra: bool) -> Option<(Job, Option<CompilationPermit>)> {
-        static NOT_CANCELLED: AtomicBool = AtomicBool::new(false);
-        let mut queue = self.queue.lock().unwrap_or_else(|e| e.into_inner());
-        loop {
-            if queue.closed || self.cancelled.stopped() {
-                return None;
-            }
-            let front = queue.front();
-            if let Some((request, _)) = front.front() {
-                if !extra {
-                    return front.pop_front().map(|job| (job, None));
-                }
-                // Allow surplus lanes only under the shared CPU/driver memory
-                // envelope. The ordinary lanes keep progress under pressure.
-                // Do not take a required job until its surplus credit exists.
-                let estimate = CompilationPermit::cold_initial_estimate(n::cold_source_bytes(
-                    request.source(),
-                ));
-                let key = request.identity();
-                drop(queue);
-                let permit = CompilationPermit::try_acquire_isolated(estimate, &NOT_CANCELLED)
-                    .ok()
-                    .filter(|permit| permit.bytes() >= estimate);
-                queue = self.queue.lock().unwrap_or_else(|e| e.into_inner());
-                if queue.closed || self.cancelled.stopped() {
-                    drop(queue);
-                    return None;
-                }
-                if queue
-                    .front()
-                    .front()
-                    .is_none_or(|(request, _)| request.identity() != key)
-                {
-                    drop(queue);
-                    drop(permit);
-                    queue = self.queue.lock().unwrap_or_else(|e| e.into_inner());
-                    continue;
-                }
-                if let Some(permit) = permit {
-                    return queue.front().pop_front().map(|job| (job, Some(permit)));
-                }
-                queue = self
-                    .ready
-                    .wait_timeout(queue, std::time::Duration::from_millis(100))
-                    .unwrap_or_else(|e| e.into_inner())
-                    .0;
-            } else {
-                queue = self.ready.wait(queue).unwrap_or_else(|e| e.into_inner());
-            }
-        }
-    }
-
-    fn cancel(&self) {
-        let queued = {
-            let mut queue = self.queue.lock().unwrap_or_else(|e| e.into_inner());
-            if queue.closed {
-                return;
-            }
-            queue.closed = true;
-            (
-                std::mem::take(&mut queue.required),
-                std::mem::take(&mut queue.jobs),
-            )
-        };
-        self.ready.notify_all();
-        self.cancelled.stop();
-        eprintln!(
-            "native.artifact_cancel queued={}; active producers retain cleanup",
-            queued.0.len() + queued.1.len()
-        );
-        // Producer destruction publishes the original flight's terminal result.
-        // Wakers may reenter scheduling, so no queue lock spans this release.
-        drop(queued);
-    }
-}
-
-impl Queue {
-    fn front(&mut self) -> &mut std::collections::VecDeque<Job> {
-        if self.required.is_empty() {
-            &mut self.jobs
-        } else {
-            &mut self.required
-        }
-    }
-}
-
 struct Lane(Arc<Inbox>);
 
 impl Drop for Lane {
@@ -282,8 +174,8 @@ impl Drop for Lane {
     }
 }
 
-/// Live work is admitted by bounded ordered consumers, never by speculative
-/// inventory. Closing this owner withdraws queued jobs instead of draining them.
+/// Live work and bounded exact previews share one compiler cohort. Closing this
+/// owner withdraws queued jobs instead of draining them.
 pub(super) struct Workers {
     inbox: Arc<Inbox>,
     lanes: Vec<JoinHandle<()>>,
@@ -294,75 +186,93 @@ impl Workers {
         compiler: &n::Compiler,
         cancelled: Arc<n::OptimizerCancellation>,
     ) -> std::result::Result<Self, BootFault> {
-        let mut workers = Self {
-            inbox: Arc::new(Inbox {
-                queue: Mutex::default(),
-                ready: Condvar::new(),
-                cancelled,
-            }),
-            lanes: Vec::new(),
-        };
+        let inbox = Arc::new(Inbox {
+            queue: Mutex::default(),
+            ready: Condvar::new(),
+            cancelled,
+        });
+        let mut workers = Vec::new();
         let cpus = std::thread::available_parallelism().map_or(1, usize::from);
         let lanes = cpus.min(BASE_LANES.max(cpus / 2)).min(MAX_LANES);
         for index in 0..lanes {
-            let inbox = workers.inbox.clone();
+            let inbox = inbox.clone();
             let mut compiler = compiler.fork_worker();
-            workers.lanes.push(
-                std::thread::Builder::new()
-                    .name(format!("native-stage-live-{index}"))
-                    .spawn(move || {
-                        let _lane = Lane(inbox.clone());
-                        let mut completed = 0;
-                        while let Some(((request, producer), permit)) =
-                            inbox.next(index >= BASE_LANES)
+            let worker = std::thread::Builder::new()
+                .name(format!("native-stage-live-{index}"))
+                .spawn(move || {
+                    let _lane = Lane(inbox.clone());
+                    let mut completed = 0;
+                    while let Some((job, permit)) = inbox.next(index >= BASE_LANES, index != 0) {
+                        let Job {
+                            request,
+                            producer,
+                            prediction,
+                        } = job;
+                        // A taken request may race the permanent stop. The
+                        // compiler checks the same owner before cold work.
+                        let result = compiler
+                            .compile_executable_with_cancel(&request, &inbox.cancelled)
+                            .map(|(receipt, artifact)| Compiled::new(receipt, artifact))
+                            .map_err(|error| {
+                                fault(format!(
+                                    "native Ampere source={:02x?}: {error}",
+                                    request.source().identity()
+                                ))
+                            });
+                        if let Some(origin) = prediction
+                            && result.is_ok()
                         {
-                            // A taken request may race the permanent stop. The
-                            // compiler checks the same owner before cold work.
-                            let result = compiler
-                                .compile_executable_with_cancel(&request, &inbox.cancelled)
-                                .map(|(receipt, artifact)| Compiled::new(receipt, artifact))
-                                .map_err(|error| {
-                                    fault(format!(
-                                        "native Ampere source={:02x?}: {error}",
-                                        request.source().identity()
-                                    ))
-                                });
-                            producer.publish(result);
-                            drop(permit);
-                            completed += 1;
+                            eprintln!(
+                                "native.shader_lead ready origin={origin} key={} cache=built",
+                                startup::hex(request.identity()),
+                            );
                         }
-                        if completed != 0 {
-                            eprintln!("native.stage_lane index={index} completed={completed}");
-                        }
-                    })
-                    .map_err(fault)?,
-            );
+                        producer.publish(result);
+                        drop(permit);
+                        inbox.capacity_changed();
+                        completed += 1;
+                    }
+                    if completed != 0 {
+                        eprintln!("native.stage_lane index={index} completed={completed}");
+                    }
+                });
+            match worker {
+                Ok(worker) => workers.push(worker),
+                // An optional lead failing before ownership exists must not
+                // cancel the shared required-work owner. A partial cohort can
+                // still make progress without rejecting admitted requests.
+                Err(error) if workers.is_empty() => return Err(fault(error)),
+                Err(error) => {
+                    eprintln!("native.stage_lanes reduced: {error}");
+                    break;
+                }
+            }
         }
+        let lanes = workers.len();
         eprintln!(
             "native.stage_lanes lanes={lanes} base={} cpu_budget={cpus}",
             lanes.min(BASE_LANES)
         );
-        Ok(workers)
+        Ok(Self {
+            inbox,
+            lanes: workers,
+        })
     }
 
     pub fn demand(&self) -> Demand {
-        Demand(Arc::downgrade(&self.inbox))
+        Demand::new(&self.inbox)
     }
 
     pub fn cancel(&self) {
         self.inbox.cancel();
     }
 
+    pub fn predictions(&self) -> Option<Predictions> {
+        (self.lanes.len() > 1).then(|| Predictions::new(&self.inbox))
+    }
+
     pub fn submit(&self, request: Arc<n::ExecutableRequest>, producer: Producer) {
-        let job = (request, producer);
-        let mut queue = self.inbox.queue.lock().unwrap_or_else(|e| e.into_inner());
-        if queue.closed || self.inbox.cancelled.stopped() {
-            drop(queue);
-            drop(job);
-            return;
-        }
-        queue.jobs.push_back(job);
-        self.inbox.ready.notify_all();
+        self.inbox.submit(request, producer);
     }
 }
 

@@ -1,31 +1,35 @@
-//! A retained, device-independent vertex fetch declaration, separate from PSOs
-//! and the live buffer owner for each binding.
-use crate::{Error, GpuCaps, context::Context};
+//! A retained scalar vertex declaration, admitted once on its native device.
+//! Live vertex buffers and draw arguments remain invocation operands.
+use crate::{Error, Preparation, context::Context};
 use ash::vk;
+use std::sync::Arc;
 
 pub struct VertexInput {
     bindings: Box<[vk::VertexInputBindingDescription2EXT<'static>]>,
     attributes: Box<[vk::VertexInputAttributeDescription2EXT<'static>]>,
     fetch: Box<[Fetch]>,
+    owner: u64,
+    needs_zero_first_instance: bool,
 }
 
-/// Scalar declaration copied into recorded command state. It owns no device
+/// Original scalar declaration lent to recorded command state. It owns no device
 /// resources and can qualify an equal declaration from a different host owner.
 pub(crate) struct VertexDeclaration {
-    bindings: Box<[(u32, u32, vk::VertexInputRate, u32)]>,
-    attributes: Box<[(u32, u32, vk::Format, u32)]>,
+    input: Arc<VertexInput>,
 }
 
 impl VertexDeclaration {
     pub(crate) fn matches(&self, input: &VertexInput) -> bool {
-        self.bindings.iter().copied().eq(input
-            .bindings
-            .iter()
-            .map(|b| (b.binding, b.stride, b.input_rate, b.divisor)))
-            && self.attributes.iter().copied().eq(input
-                .attributes
-                .iter()
-                .map(|a| (a.location, a.binding, a.format, a.offset)))
+        self.input.same_declaration(input)
+    }
+
+    pub(crate) fn charge(&self) -> (usize, u64) {
+        let bytes = std::mem::size_of::<VertexInput>()
+            + 2 * std::mem::size_of::<usize>()
+            + std::mem::size_of_val(self.input.bindings.as_ref())
+            + std::mem::size_of_val(self.input.attributes.as_ref())
+            + std::mem::size_of_val(self.input.fetch.as_ref());
+        (Arc::as_ptr(&self.input) as usize, bytes as u64)
     }
 }
 
@@ -35,15 +39,35 @@ unsafe impl Sync for VertexInput {}
 
 impl VertexInput {
     pub fn new(
-        caps: &GpuCaps,
+        device: &Preparation,
         bindings: &[vk::VertexInputBindingDescription],
         attributes: &[vk::VertexInputAttributeDescription],
     ) -> Result<Self, Error> {
+        Self::with_divisors(device, bindings, attributes, &[])
+    }
+
+    /// Divisors follow the original binding order. An empty slice means one.
+    pub fn with_divisors(
+        device: &Preparation,
+        bindings: &[vk::VertexInputBindingDescription],
+        attributes: &[vk::VertexInputAttributeDescription],
+        divisors: &[u32],
+    ) -> Result<Self, Error> {
+        let caps = device.caps();
         let limits = &caps.limits;
+        if !caps.dynamic_vertex_input
+            || bindings.len() > limits.max_vertex_input_bindings as usize
+            || attributes.len() > limits.max_vertex_input_attributes as usize
+            || !divisors.is_empty() && divisors.len() != bindings.len()
+        {
+            return Err(Error::Invalid("invalid dynamic vertex input declaration"));
+        }
         let mut declared =
             Vec::<vk::VertexInputBindingDescription2EXT<'static>>::with_capacity(bindings.len());
         let mut fetch = Vec::with_capacity(bindings.len());
-        for binding in bindings {
+        let mut needs_zero_first_instance = false;
+        for (index, binding) in bindings.iter().enumerate() {
+            let divisor = divisors.get(index).copied().unwrap_or(1);
             if binding.binding >= limits.max_vertex_input_bindings
                 || binding.stride > limits.max_vertex_input_binding_stride
                 || declared.iter().any(|row| row.binding == binding.binding)
@@ -51,6 +75,9 @@ impl VertexInput {
                     binding.input_rate,
                     vk::VertexInputRate::VERTEX | vk::VertexInputRate::INSTANCE
                 )
+                || divisor == 0
+                || divisor > caps.vertex_divisors.max_divisor
+                || divisor != 1 && binding.input_rate != vk::VertexInputRate::INSTANCE
             {
                 return Err(Error::Invalid("invalid dynamic vertex input"));
             }
@@ -59,12 +86,15 @@ impl VertexInput {
                     .binding(binding.binding)
                     .stride(binding.stride)
                     .input_rate(binding.input_rate)
-                    .divisor(1),
+                    .divisor(divisor),
             );
+            needs_zero_first_instance |=
+                divisor != 1 && !caps.vertex_divisors.nonzero_first_instance;
             fetch.push(Some(Fetch {
                 binding: binding.binding,
                 stride: u64::from(binding.stride),
                 instance: binding.input_rate == vk::VertexInputRate::INSTANCE,
+                divisor,
                 start: u64::MAX,
                 end: 0,
             }));
@@ -89,6 +119,13 @@ impl VertexInput {
             {
                 return Err(Error::Invalid("invalid dynamic vertex input"));
             }
+            if !device
+                .context()
+                .renderer
+                .vertex_format_supported(attribute.format)
+            {
+                return Err(Error::Invalid("unsupported dynamic vertex format"));
+            }
             declared_attributes.push(
                 vk::VertexInputAttributeDescription2EXT::default()
                     .location(attribute.location)
@@ -99,7 +136,7 @@ impl VertexInput {
             let Some(row) = &mut fetch[index] else {
                 continue;
             };
-            let Some(width) = format_bytes(attribute.format) else {
+            let Some(width) = native_vk::graphics::vertex_format_bytes(attribute.format) else {
                 // Unknown extension formats keep the whole binding. A missing
                 // width drops the narrowed window for that binding.
                 fetch[index] = None;
@@ -117,22 +154,35 @@ impl VertexInput {
                 .collect(),
             bindings: declared.into(),
             attributes: declared_attributes.into(),
+            owner: device.context().renderer.trace_owner(),
+            needs_zero_first_instance,
         })
     }
 
-    pub(crate) fn declaration(&self) -> VertexDeclaration {
+    pub(crate) fn declaration(self: &Arc<Self>) -> VertexDeclaration {
         VertexDeclaration {
-            bindings: self
-                .bindings
-                .iter()
-                .map(|b| (b.binding, b.stride, b.input_rate, b.divisor))
-                .collect(),
-            attributes: self
-                .attributes
-                .iter()
-                .map(|a| (a.location, a.binding, a.format, a.offset))
-                .collect(),
+            input: self.clone(),
         }
+    }
+
+    pub(crate) fn check(&self, ctx: &Context, args: &crate::DrawArgs) -> Result<(), Error> {
+        if self.owner != ctx.renderer.trace_owner() {
+            return Err(Error::WrongDevice);
+        }
+        if self.needs_zero_first_instance {
+            let zero = match args {
+                crate::DrawArgs::Direct { first_instance, .. }
+                | crate::DrawArgs::Indexed { first_instance, .. } => *first_instance == 0,
+                crate::DrawArgs::Indirect { .. } => false,
+                _ => true,
+            };
+            if !zero {
+                return Err(Error::Invalid(
+                    "vertex divisor requires proved zero first instance",
+                ));
+            }
+        }
+        Ok(())
     }
 
     pub(super) fn same_declaration(&self, other: &Self) -> bool {
@@ -196,6 +246,7 @@ struct Fetch {
     binding: u32,
     stride: u64,
     instance: bool,
+    divisor: u32,
     start: u64,
     end: u64,
 }
@@ -230,7 +281,13 @@ impl Fetch {
             ) if *count != 0 => (*first_instance, *instances),
             _ => return None,
         };
-        let last = first.checked_add(count.checked_sub(1)?)?;
+        let step = count.checked_sub(1)?;
+        // Vulkan divides the relative instance, then adds firstInstance.
+        let last = first.checked_add(if self.instance {
+            step / self.divisor
+        } else {
+            step
+        })?;
         let start = u64::from(first)
             .checked_mul(self.stride)?
             .checked_add(self.start)?;
@@ -239,22 +296,4 @@ impl Fetch {
             .checked_add(self.end)?;
         Some(start..end)
     }
-}
-
-// Core VkFormat values with fixed vertex-element widths. Unknown extension
-// formats retain the original whole binding rather than guessing.
-fn format_bytes(format: vk::Format) -> Option<u64> {
-    Some(match format.as_raw() {
-        1 | 9..=15 => 1,
-        2..=8 | 16..=22 | 70..=76 => 2,
-        23..=36 => 3,
-        37..=69 | 77..=83 | 98..=100 | 122..=123 => 4,
-        84..=90 => 6,
-        91..=97 | 101..=103 | 110..=112 => 8,
-        104..=106 => 12,
-        107..=109 | 113..=115 => 16,
-        116..=118 => 24,
-        119..=121 => 32,
-        _ => return None,
-    })
 }

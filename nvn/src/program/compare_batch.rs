@@ -47,6 +47,7 @@ impl Batch {
         for (at, entry) in entries.iter().enumerate() {
             let op = entry.op;
             if let Some(compare) = comparison(op)
+                && !entry.report_cut
                 && !outputs.touches(op)
                 && !ordinary_result_uses.overlaps(compare.result(), false)
             {

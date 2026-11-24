@@ -75,7 +75,10 @@ impl AliasPrefix {
         self.state.pending.words.changes_event(address)
     }
 
-    pub(in crate::graphics::guest_memory) fn pending_event_value(&self, address: u64) -> Option<u32> {
+    pub(in crate::graphics::guest_memory) fn pending_event_value(
+        &self,
+        address: u64,
+    ) -> Option<u32> {
         self.state.pending.words.pending_event_value(address)
     }
 
@@ -144,7 +147,7 @@ impl AliasPrefix {
         &mut self,
         accepted: &Aliases,
         program: &nvn::Program,
-        points: &[AliasPoint],
+        points: &AliasPoints,
         images: &mut LinkImages<'_>,
         loan: &mut WordLoan<'_>,
     ) -> Result<Result<Choices, &'static str>, BootFault> {
@@ -154,11 +157,12 @@ impl AliasPrefix {
             launches: Vec::new(),
             selection: Stats::default(),
         };
-        let raw: Vec<_> = program
-            .access_points()
-            .iter()
-            .flat_map(|point| point.physical.guest_physical())
-            .collect();
+        let raw = RawWriters::new(
+            program
+                .access_points()
+                .iter()
+                .flat_map(|point| point.physical.guest_writes()),
+        );
         let cut = Cut::new(accepted, std::mem::take(&mut self.state));
         // The gate has not executed the body and denies every selector
         // overlap with its possible writers. Consume the actual choices
@@ -168,11 +172,10 @@ impl AliasPrefix {
             .map(|point| {
                 cut.select_blocked(
                     point,
-                    &raw,
                     loan,
                     &mut chosen.selection,
                     self.audit.is_some(),
-                    |at| points.iter().any(|other| other.writable_word(&[], at)),
+                    |at| raw.blocks(at) || points.image_writers().blocks(at),
                 )
             })
             .collect();

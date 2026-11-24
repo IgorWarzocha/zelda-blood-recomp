@@ -4,6 +4,7 @@ use super::super::{GameRenderer, native::NATIVE_HEAP_END, submission::DeviceLife
 use crate::gpu::{descriptor_heap::Heap, logical::Logical};
 use ash::vk;
 use std::sync::{Arc, MutexGuard};
+mod submit_trace;
 
 /// Limits retained only after EXT generated commands and descriptor heaps are enabled.
 #[derive(Clone, Copy, Debug)]
@@ -51,6 +52,7 @@ pub struct GpuCaps {
     pub graphics_descriptor_heap: bool,
     pub generated_commands: Option<GeneratedCommandsCaps>,
     pub dynamic_vertex_input: bool,
+    pub vertex_divisors: super::VertexDivisorCaps,
     pub cooperative_matrix: bool,
     pub vulkan_memory_model: bool,
     pub depth_clip_control: bool,
@@ -127,6 +129,7 @@ impl GameRenderer {
                 graphics_descriptor_heap: graphics_heap(l).is_some(),
                 generated_commands: l.generated_commands,
                 dynamic_vertex_input: l.vertex_input.is_some(),
+                vertex_divisors: l.vertex_divisors,
                 cooperative_matrix: l.cooperative_matrix,
                 vulkan_memory_model: l.vulkan_memory_model,
                 depth_clip_control: l.depth_clip_control,
@@ -174,6 +177,16 @@ impl RetainedDevice {
 
     pub fn vertex_input(&self) -> Option<&ash::ext::vertex_input_dynamic_state::Device> {
         self.owner.logical.vertex_input.as_ref()
+    }
+
+    /// An immutable format fact on this enabled device, independent of widths.
+    pub fn vertex_format_supported(&self, format: vk::Format) -> bool {
+        self.owner
+            .logical
+            .formats
+            .format(format)
+            .buffer_features
+            .contains(vk::FormatFeatureFlags::VERTEX_BUFFER)
     }
 
     pub fn device_memory_budget(&self) -> Option<[u64; 2]> {
@@ -231,23 +244,19 @@ impl RetainedDevice {
         fence: vk::Fence,
         timeline_value: u64,
     ) -> Result<(), vk::Result> {
-        use platform::frame_trace as trace;
         self.check().map_err(|_| vk::Result::ERROR_DEVICE_LOST)?;
-        let tracing = trace::event_enabled("nvn_queue_submit");
-        let begin = tracing.then(trace::now_ns);
+        let mut probe = submit_trace::Probe::begin();
         let lock = self.queue_lock();
-        let locked = tracing.then(trace::now_ns);
+        if let Some(probe) = &mut probe {
+            probe.locked();
+        }
         let result = unsafe { self.device().queue_submit2(self.queue(), infos, fence) };
-        let returned = tracing.then(trace::now_ns);
+        if let Some(probe) = &mut probe {
+            probe.returned();
+        }
         drop(lock);
-        if let (Some(begin), Some(locked), Some(returned)) = (begin, locked, returned) {
-            trace::event(
-                "nvn_queue_submit",
-                format_args!(
-                    "owner={} batch={timeline_value} before_lock_ns={begin} locked_ns={locked} returned_ns={returned} result={result:?}",
-                    self.owner.owner
-                ),
-            );
+        if let Some(probe) = probe {
+            probe.emit(self.owner.owner, timeline_value, infos, &result);
         }
         result
     }

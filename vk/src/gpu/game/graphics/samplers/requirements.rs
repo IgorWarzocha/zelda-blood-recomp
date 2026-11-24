@@ -8,6 +8,7 @@ pub struct SamplerViewRequirements {
     pub(super) custom_stencil_mismatch: bool,
     pub(super) border_swizzle: bool,
     pub(super) minmax: bool,
+    pub(super) depth_comparison: bool,
 }
 
 impl SamplerViewRequirements {
@@ -21,7 +22,15 @@ impl SamplerViewRequirements {
                     vk::BorderColor::FLOAT_OPAQUE_BLACK | vk::BorderColor::INT_OPAQUE_BLACK
                 ),
             minmax: options.reduction != vk::SamplerReductionMode::WEIGHTED_AVERAGE,
+            depth_comparison: false,
         }
+    }
+
+    /// The source operation, not the image's depth format, requests Dref.
+    /// Ordinary sampling of the same depth view keeps its original admission.
+    pub fn with_comparison(mut self, comparison: bool) -> Self {
+        self.depth_comparison |= comparison;
+        self
     }
 
     /// Each view check rejects on one of these obligations. OR therefore
@@ -33,6 +42,7 @@ impl SamplerViewRequirements {
             custom_stencil_mismatch: self.custom_stencil_mismatch || other.custom_stencil_mismatch,
             border_swizzle: self.border_swizzle || other.border_swizzle,
             minmax: self.minmax || other.minmax,
+            depth_comparison: self.depth_comparison || other.depth_comparison,
         }
     }
 

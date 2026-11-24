@@ -53,6 +53,9 @@ pub(in crate::graphics) fn record_local(
     let x = call.cpu.x;
     let address = x[0];
     let buffer = recorder.buffer(address)?;
+    if settings::record(buffer, call, name)? {
+        return Ok(());
+    }
     let result = match name {
         "nvnCommandBufferClearColor"
         | "nvnCommandBufferClearColori"

@@ -69,6 +69,9 @@ impl GeneratedIdentity {
         if let Some(rate) = &self.rate {
             rate.charges(out);
         }
+        if let Some(vertex) = &self.vertex {
+            out.push(vertex.charge());
+        }
     }
 
     pub(in crate::execute) fn capture(launch: &Launch) -> Option<Self> {

@@ -8,6 +8,7 @@ mod operation;
 mod planes;
 mod points;
 use planes::Planes;
+pub(in crate::graphics::guest_memory) use points::AliasPoints;
 mod observation;
 mod preflight;
 mod publication;
@@ -20,8 +21,10 @@ mod selection;
 mod state;
 pub(in crate::graphics::guest_memory) use prefix::{AliasPrefix, Choices};
 use state::{Cut, CutState};
+mod writer_ranges;
 mod writes;
 pub(in crate::graphics::guest_memory) use selection::{AliasPoint, LinkImages};
+use writer_ranges::{ImageWriters, RawWriters};
 
 #[derive(Clone)]
 pub(super) struct Image {

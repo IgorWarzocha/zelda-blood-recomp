@@ -20,6 +20,7 @@ pub(super) struct Program {
     hints: Box<[Option<(u8, u32, u32)>]>,
     pub descriptors: [bool; 2],
     pub scene_origin_reader: bool,
+    geometry_banks: u32,
 }
 
 impl Program {
@@ -65,6 +66,12 @@ impl Program {
         ];
         let scene_origin_reader = analysis.program.stage == n::Stage::Fragment
             && source.original_identity().map_err(fault)? == scene::ORIGIN_SOURCE;
+        let geometry_banks = analysis
+            .global_roots
+            .iter()
+            .map(|root| root.bank)
+            .chain(analysis.indexed_global_roots.iter().map(|root| root.bank))
+            .fold(scalar.constant_banks(), |mask, bank| mask | 1 << bank);
         Ok(Self {
             charge: None,
             analysis,
@@ -77,7 +84,25 @@ impl Program {
             hints,
             descriptors,
             scene_origin_reader,
+            geometry_banks,
         })
+    }
+
+    pub fn same_geometry_banks(&self, before: &Banks, current: &Banks) -> bool {
+        let mut banks = self.geometry_banks;
+        while banks != 0 {
+            let slot = banks.trailing_zeros() as usize;
+            banks &= banks - 1;
+            if !before
+                .banks
+                .get(slot)
+                .zip(current.banks.get(slot))
+                .is_some_and(|(before, current)| before.same_owner(current))
+            {
+                return false;
+            }
+        }
+        true
     }
 
     pub fn handles(&self, source: &n::Source, banks: &Banks, launch: Launch) -> Vec<Option<u32>> {

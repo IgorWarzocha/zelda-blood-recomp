@@ -140,10 +140,6 @@ impl Rows {
             .any(|segment| surfaces.contains(&segment.surface()))
     }
 
-    pub fn writers(&self) -> impl Iterator<Item = &Access> {
-        self.segments().flat_map(|s| s.writes())
-    }
-
     pub fn surface(&self, id: u64) -> impl Iterator<Item = &Arc<Segment>> {
         let first = self
             .order

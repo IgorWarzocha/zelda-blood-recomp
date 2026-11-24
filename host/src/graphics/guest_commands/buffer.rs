@@ -12,12 +12,16 @@ mod launch;
 mod lifecycle;
 mod local;
 mod owner;
+mod resources;
 mod scalar;
 mod selection;
+mod settings;
+pub(in crate::graphics) use lifecycle::initialize as initialize_native;
 pub(in crate::graphics) use local::record_local;
 pub(super) use owner::Counts;
 pub(crate) use owner::Recorder;
 pub(in crate::graphics) use owner::RecorderOwner;
+pub(in crate::graphics) use resources::Resources as RecorderResources;
 pub(crate) use scalar::Decline;
 pub(in crate::graphics) use scalar::ScalarOperation;
 pub(in crate::graphics) use selection::{cached_recorder, retain_recorder};
@@ -135,53 +139,36 @@ impl Buffer {
     }
 }
 
-pub(super) fn invoke(
-    guest: &mut GuestDevice,
-    call: &mut Call<'_>,
-    name: &str,
-) -> Result<bool, BootFault> {
-    let book = Arc::clone(&guest.commands.recorders);
-    if name == "nvnCommandBufferInitialize" {
-        return lifecycle::initialize(guest, &book, call);
+/// Event selection precedes recorder errors and keeps its original backing.
+pub(in crate::graphics) struct RecorderEvent(Option<events::Action>);
+
+impl RecorderEvent {
+    pub(in crate::graphics) fn owns(name: &str) -> bool {
+        matches!(
+            name,
+            "nvnCommandBufferWaitEvent" | "nvnCommandBufferSignalEvent"
+        )
     }
-    let event = if matches!(
-        name,
-        "nvnCommandBufferWaitEvent" | "nvnCommandBufferSignalEvent"
-    ) {
-        Some(events::Action::decode(&guest.commands, call, name)?)
-    } else {
-        None
-    };
-    let address = call.cpu.x[0];
-    let selected = cached_recorder(&book, address);
-    let hit = selected.is_some();
-    let recorder = match selected {
-        Some(recorder) => recorder,
-        None => {
-            let recorder =
-                call.with_owner(&book, "NVN recorder registry", |state, _, waited| {
-                    state.recorder(address, waited)
-                })?;
-            retain_recorder(&book, address, &recorder);
-            recorder
-        }
-    };
-    call.with_owner(
-        recorder.state(),
-        "NVN command buffer",
-        |recorder, call, waited| {
-            recorder.note_native(waited, hit);
-            invoke_owned(guest, recorder, call, name, event)
-        },
-    )
+
+    pub(in crate::graphics) fn capture(
+        guest: &GuestDevice,
+        call: &Call<'_>,
+        name: &str,
+    ) -> Result<Self, BootFault> {
+        events::Action::decode(&guest.commands, call, name).map(|event| Self(Some(event)))
+    }
+
+    pub(in crate::graphics) fn empty() -> Self {
+        Self(None)
+    }
 }
 
-fn invoke_owned(
+pub(in crate::graphics) fn record_native(
     guest: &mut GuestDevice,
     recorder: &mut Recorder,
     call: &mut Call<'_>,
     name: &str,
-    event: Option<events::Action>,
+    event: RecorderEvent,
 ) -> Result<bool, BootFault> {
     let x = call.cpu.x;
     let address = x[0];
@@ -200,87 +187,13 @@ fn invoke_owned(
             buffer.charge(bytes)?;
         }};
     }
-    if let Some(event) = event {
+    if let Some(event) = event.0 {
         charge!(24);
         buffer.seal_chunk()?;
         buffer.list()?.parts.push(Part::Point(Point::Event(event)));
         return Ok(true);
     }
     let result = match name {
-        "nvnCommandBufferSetRecordingMode" => {
-            let engine = super::count(x[1], 4)? as u8;
-            call.write(add(address, 0x18)?, &u32::from(engine).to_le_bytes())?;
-            buffer.engine = engine;
-            if buffer.open.is_some() {
-                buffer.seal_chunk()?;
-                buffer
-                    .list()?
-                    .parts
-                    .push(Part::Point(Point::Engine(engine)));
-            }
-            None
-        }
-
-        "nvnCommandBufferAddCommandMemory" => {
-            let capacity = if x[1] != 0 {
-                if !x[2].is_multiple_of(4) {
-                    return Err(fault(("unaligned NVN command memory offset", x[2])));
-                }
-                // Zelda supplies max(remaining, COMMAND_MIN) even at the
-                // end of a pool. The minimum is a logical recorder budget,
-                // not a lease on guest bytes: Vulkan owns all encoding memory.
-                let checked = if x[3] == COMMAND_MIN { 1 } else { x[3] };
-                Some(
-                    guest
-                        .resources
-                        .pool_remaining(x[1], x[2], checked)?
-                        .min(x[3]),
-                )
-            } else {
-                // Zelda also records without a pool to measure a future
-                // allocation. The nominal size cannot cap that measurement.
-                None
-            };
-            buffer.command_size = x[3];
-            buffer.command_capacity = capacity;
-            buffer.command_used = 0;
-            None
-        }
-
-        "nvnCommandBufferSetComputeOverlapMode" | "nvnCommandBufferSetComputeWorkloadPriority" => {
-            // NVN selects a hardware compute lane or its QMD scheduling group.
-            // We issue both engines on one Vulkan queue with a fixed priority;
-            // the driver may overlap independent work on that queue.
-            charge!(8);
-            None
-        }
-        "nvnCommandBufferSetConservativeRasterEnable"
-        | "nvnCommandBufferSetConservativeRasterDilate" => {
-            let ordinary = match name {
-                "nvnCommandBufferSetConservativeRasterEnable" => x[1] as u8 == 0,
-                _ => f32::from_bits(call.cpu.v[0] as u32) == 0.,
-            };
-            if !ordinary {
-                return Err(fault(
-                    "NVN conservative rasterization is not enabled on the Vulkan device",
-                ));
-            }
-            charge!(16);
-            None
-        }
-        "nvnCommandBufferSetShaderScratchMemory" => {
-            buffer.list()?;
-            if x[1] != 0 {
-                guest.resources.pool_range(x[1], x[2], x[3])?;
-            } else if x[2] != 0 || x[3] != 0 {
-                return Err(fault("NVN shader scratch range has no memory pool"));
-            }
-            // Ampere local memory lowers to invocation-private SPIR-V. Vulkan
-            // owns physical spill storage, not the guest's scratch allocation.
-            charge!(24);
-            None
-        }
-
         "nvnCommandBufferFenceSync" | "nvnCommandBufferWaitSync" => {
             let sync = guest
                 .commands
@@ -334,12 +247,7 @@ fn invoke_owned(
                             .set_rate_image(&guest.resources, call)?;
                         Ok(true)
                     } else {
-                        Arc::make_mut(&mut context.registers).record_owned(
-                            &guest.shaders,
-                            &guest.resources,
-                            call,
-                            name,
-                        )
+                        Ok(false)
                     }
                 });
             }

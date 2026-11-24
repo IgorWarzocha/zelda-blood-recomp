@@ -3,26 +3,43 @@ use crate::Error;
 use ash::vk;
 
 pub(super) fn format_size(format: vk::Format) -> Result<u64, Error> {
-    Ok(match format.as_raw() {
-        9..=15 => 1,
-        16..=22 => 2,
-        23..=36 => 3,
-        37..=69 => 4,
-        70..=76 => 2,
-        77..=83 => 4,
-        84..=90 => 6,
-        91..=97 => 8,
-        98..=100 => 4,
-        101..=103 => 8,
-        104..=106 => 12,
-        107..=109 => 16,
-        110..=112 => 8,
-        113..=115 => 16,
-        116..=118 => 24,
-        119..=121 => 32,
-        122..=123 => 4,
-        _ => return Err(Error::Unsupported),
-    })
+    super::vertex_format_bytes(format).ok_or(Error::Unsupported)
+}
+
+/// Immutable fetch geometry belongs to the admitted pipeline. The aggregate
+/// admits the usual valid draw; original rows retain ordered fault details.
+pub(super) struct Fetch {
+    pub binding: vk::VertexInputBindingDescription,
+    attributes: Box<[(vk::VertexInputAttributeDescription, Result<u64, Error>)]>,
+    end: Option<u64>,
+}
+
+impl Fetch {
+    pub(super) fn admit(
+        bindings: &[vk::VertexInputBindingDescription],
+        attributes: &[vk::VertexInputAttributeDescription],
+        sizes: &[Result<u64, Error>],
+    ) -> Vec<Self> {
+        bindings
+            .iter()
+            .map(|binding| {
+                let attributes: Box<[_]> = attributes
+                    .iter()
+                    .copied()
+                    .zip(sizes.iter().copied())
+                    .filter(|(attribute, _)| attribute.binding == binding.binding)
+                    .collect();
+                let end = attributes.iter().try_fold(0, |end, (attribute, size)| {
+                    Some(end.max(u64::from(attribute.offset) + size.ok()?))
+                });
+                Self {
+                    binding: *binding,
+                    attributes,
+                    end,
+                }
+            })
+            .collect()
+    }
 }
 impl GameRenderer {
     /// Inspect only this draw's indices, once. Missing prerequisites suppress
@@ -33,6 +50,7 @@ impl GameRenderer {
         pipeline: Option<&Pipeline>,
         validation: &mut super::draw::preflight::Validation,
     ) {
+        let empty = packet.indirect.is_none() && (packet.count == 0 || packet.instances == 0);
         let max_vertex = if let Some(index) = &packet.index {
             let stride = match index.kind {
                 vk::IndexType::UINT8_EXT if self.logical.index_type_uint8 => Some(1u64),
@@ -105,6 +123,8 @@ impl GameRenderer {
             } else {
                 None
             }
+        } else if packet.indirect.is_some() || empty {
+            None
         } else {
             let end = u64::from(packet.first)
                 .checked_add(u64::from(packet.count))
@@ -112,7 +132,7 @@ impl GameRenderer {
             validation.require(
                 end.is_some(),
                 Error::Memory,
-                format_args!("vertex draw_range_overflow_or_empty"),
+                format_args!("vertex draw_range_overflow"),
             );
             end
         };
@@ -153,7 +173,8 @@ impl GameRenderer {
         let Some(pipeline) = pipeline else { return };
         // Binding uniqueness, attribute linkage and format width were admitted
         // with the executable. This draw only checks the buffers it supplies.
-        for binding in &pipeline.vertex_bindings {
+        for fetch in &pipeline.vertex_fetch {
+            let binding = &fetch.binding;
             let mut bounds = packet
                 .vertices
                 .iter()
@@ -175,7 +196,7 @@ impl GameRenderer {
             let remainder = duplicate.into_iter().chain(bounds);
             let element = match binding.input_rate {
                 vk::VertexInputRate::VERTEX => max_vertex,
-                vk::VertexInputRate::INSTANCE if packet.indirect.is_some() => None,
+                vk::VertexInputRate::INSTANCE if packet.indirect.is_some() || empty => None,
                 vk::VertexInputRate::INSTANCE => {
                     Some(u64::from(packet.first_instance) + u64::from(packet.instances) - 1)
                 }
@@ -193,12 +214,27 @@ impl GameRenderer {
             }
             .unwrap_or(0);
             let stride_offset = element.checked_mul(u64::from(binding.stride));
-            for (attribute, &size) in pipeline
-                .attributes
-                .iter()
-                .zip(&pipeline.attribute_sizes)
-                .filter(|(attribute, _)| attribute.binding == binding.binding)
-            {
+            if let Some(end) = fetch.end {
+                // No fetch occurs for a direct zero-count draw. Binding and
+                // allocation admission above still applies, as do draw effects.
+                if empty
+                    || duplicate.is_none()
+                        && first_buffer.is_some_and(|(bound, buffer)| {
+                            stride_offset
+                                .and_then(|n| n.checked_add(end))
+                                .is_some_and(|n| {
+                                    n <= bound.size
+                                        && bound
+                                            .offset
+                                            .checked_add(n)
+                                            .is_some_and(|n| n <= buffer.size)
+                                })
+                        })
+                {
+                    continue;
+                }
+            }
+            for &(attribute, size) in &fetch.attributes {
                 validation.require(
                     size.is_ok(),
                     Error::Unsupported,
@@ -208,6 +244,9 @@ impl GameRenderer {
                     ),
                 );
                 let Ok(size) = size else { continue };
+                if empty {
+                    continue;
+                }
                 let extra_buffers = remainder.clone().filter_map(|bound| {
                     self.buffers
                         .get(&bound.buffer)

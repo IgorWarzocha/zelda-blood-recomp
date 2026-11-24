@@ -3,6 +3,9 @@ use super::{Call, Deferred, Owners, cpu_inputs, guest_commands, with_owner_marke
 use crate::fault::BootFault;
 use std::sync::Mutex;
 
+mod native;
+pub(super) use native::invoke as invoke_native;
+
 pub(super) fn invoke(
     cpu: &mut cpu::Cpu,
     owners: &Owners,
@@ -26,38 +29,32 @@ pub(super) fn invoke(
         drop(retired);
         return Ok(None);
     }
-    let address = cpu.x[0];
-    let selected = guest_commands::cached_recorder(&owners.recorders, address);
-    let hit = selected.is_some();
-    let recorder = match selected {
-        Some(recorder) => recorder,
-        None => {
-            let recorder = with_owner_marked(
-                cpu,
-                &owners.recorders,
-                "NVN recorder registry",
-                |book, cpu, waited| match book.recorder(address, waited) {
-                    Ok(recorder) => Ok(recorder),
-                    Err(error) => {
-                        if matches!(
-                            name,
-                            "nvnCommandBufferCallCommands" | "nvnCommandBufferCopyCommands"
-                        ) {
-                            let call = Call {
-                                cpu,
-                                deferred: None,
-                                can_retry,
-                            };
-                            guest_commands::validate_handles(book, &call)?;
-                        }
-                        Err(error)
-                    }
-                },
-            )?;
-            guest_commands::retain_recorder(&owners.recorders, address, &recorder);
-            recorder
-        }
-    };
+    let (recorder, hit) = select(cpu, owners, name, can_retry)?;
+    if guest_commands::RecorderResources::owns(name) {
+        // Resource lookup is immutable and short. Keep both its original owners
+        // and any failure, then release GuestDevice before waiting for this
+        // recorder. Resource errors still follow its tombstone/open checks.
+        let inputs = with_owner_marked(cpu, &owners.gpu, "native NVN device", |gpu, cpu, _| {
+            Ok(guest_commands::RecorderResources::capture(
+                gpu, &cpu.x, name,
+            ))
+        })?;
+        return with_owner_marked(
+            cpu,
+            recorder.state(),
+            "NVN command buffer",
+            |state, cpu, waited| {
+                state.note_local(waited, hit);
+                let mut call = Call {
+                    cpu,
+                    deferred: None,
+                    can_retry,
+                };
+                inputs.record(state, &mut call)?;
+                Ok(call.deferred)
+            },
+        );
+    }
     // No TLS borrow crosses a callback or owner wait. A racing Finalize remains
     // authoritative through this original owner's locked tombstone.
     let clear_color = matches!(
@@ -105,6 +102,48 @@ pub(super) fn invoke(
             }
         }
     }
+}
+
+/// Capture one original incarnation without holding the native device owner.
+fn select(
+    cpu: &mut cpu::Cpu,
+    owners: &Owners,
+    name: &str,
+    can_retry: bool,
+) -> Result<(std::sync::Arc<guest_commands::RecorderOwner>, bool), BootFault> {
+    let address = cpu.x[0];
+    let selected = guest_commands::cached_recorder(&owners.recorders, address);
+    let hit = selected.is_some();
+    let recorder = match selected {
+        Some(recorder) => recorder,
+        None => {
+            let recorder = with_owner_marked(
+                cpu,
+                &owners.recorders,
+                "NVN recorder registry",
+                |book, cpu, waited| match book.recorder(address, waited) {
+                    Ok(recorder) => Ok(recorder),
+                    Err(error) => {
+                        if matches!(
+                            name,
+                            "nvnCommandBufferCallCommands" | "nvnCommandBufferCopyCommands"
+                        ) {
+                            let call = Call {
+                                cpu,
+                                deferred: None,
+                                can_retry,
+                            };
+                            guest_commands::validate_handles(book, &call)?;
+                        }
+                        Err(error)
+                    }
+                },
+            )?;
+            guest_commands::retain_recorder(&owners.recorders, address, &recorder);
+            recorder
+        }
+    };
+    Ok((recorder, hit))
 }
 
 enum Admission {

@@ -39,7 +39,7 @@ impl Assembly {
                     .map(|root| (slot as u8, root)),
             );
             all_immutable &= stage.immutable_root.is_some();
-            uses.extend_from_slice(&stage.uses);
+            uses.push(stage.uses.clone());
             null_checks.extend_from_slice(&stage.null_checks);
             qualifiers.extend_from_slice(&stage.qualifiers);
             if let Some(sources) = &stage.diagnostic_sources {
@@ -60,7 +60,7 @@ impl Assembly {
                 } else {
                     Arc::default()
                 },
-                uses: uses.into(),
+                uses: nvn::PhysicalInputs::join(uses),
                 materials,
                 qualifiers: qualifiers.into(),
             },

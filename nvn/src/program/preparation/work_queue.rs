@@ -38,7 +38,8 @@ impl WorkQueue {
                 "nvn_recording_queue_capacity",
                 format_args!(
                     "edge=enqueue ticket={ticket} required={required} required_pending={} speculative_pending={}",
-                    state.required.len(), state.speculative.len()
+                    state.required.len(),
+                    state.speculative.len()
                 ),
             );
         }
@@ -59,12 +60,38 @@ impl WorkQueue {
                 "nvn_recording_queue_capacity",
                 format_args!(
                     "edge=promote ticket={ticket} required_pending={} speculative_pending={}",
-                    state.required.len(), state.speculative.len()
+                    state.required.len(),
+                    state.speculative.len()
                 ),
             );
             drop(state);
             self.changed.notify_one();
         }
+    }
+
+    /// The ordered consumer already owns this entry's original job. Remove
+    /// only its unstarted transport wrapper and release its queue credit after
+    /// unlocking. A worker which already took the entry remains its owner.
+    pub(super) fn discard_claimed(&self, ticket: u64) {
+        let work = {
+            let mut state = self.state.lock().unwrap();
+            let work = state
+                .required
+                .remove(&ticket)
+                .or_else(|| state.speculative.remove(&ticket));
+            if work.is_some() {
+                platform::frame_trace::event(
+                    "nvn_recording_queue_capacity",
+                    format_args!(
+                        "edge=claimed ticket={ticket} required_pending={} speculative_pending={}",
+                        state.required.len(),
+                        state.speculative.len()
+                    ),
+                );
+            }
+            work
+        };
+        drop(work);
     }
 
     pub(super) fn recv(&self) -> Option<Work> {
@@ -73,7 +100,11 @@ impl WorkQueue {
             if state.closed {
                 return None;
             }
-            if let Some((_, work)) = state.required.pop_first().or_else(|| state.speculative.pop_first()) {
+            if let Some((_, work)) = state
+                .required
+                .pop_first()
+                .or_else(|| state.speculative.pop_first())
+            {
                 return Some(work);
             }
             state = self.changed.wait(state).unwrap();
@@ -87,6 +118,9 @@ impl WorkQueue {
         let speculative = std::mem::take(&mut state.speculative);
         drop(state);
         self.changed.notify_all();
-        required.into_values().chain(speculative.into_values()).collect()
+        required
+            .into_values()
+            .chain(speculative.into_values())
+            .collect()
     }
 }

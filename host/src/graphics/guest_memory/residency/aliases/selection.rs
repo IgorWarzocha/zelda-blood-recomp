@@ -3,6 +3,7 @@
 use super::*;
 use crate::graphics::guest_memory::raw_words::{WordLoan, WordMiss};
 use std::collections::HashSet;
+use std::sync::OnceLock;
 mod materials;
 
 use super::rows::{Group, Rows, Segment};
@@ -19,6 +20,7 @@ pub(in crate::graphics::guest_memory) struct AliasPoint {
     pub(super) images: Arc<[Arc<Segment>]>,
     pub(super) materials: Vec<Bound>,
     pub(super) writers: Option<replicas::WriterProof>,
+    pub(super) selector_writers: OnceLock<ImageWriters>,
 }
 
 pub(in crate::graphics::guest_memory) struct LinkImages<'a> {
@@ -90,30 +92,14 @@ impl AliasPoint {
                 .any(|rows| rows.touches(surfaces))
     }
 
-    pub(super) fn writable_word(&self, raw: &[nvn::PhysicalAccess], at: u64) -> bool {
-        let Some(end) = at.checked_add(4) else {
-            return true;
-        };
-        let span = at..end;
-        raw.iter()
-            .filter(|r| r.write)
-            .any(|r| overlap(&(r.address..r.address + r.size), &span))
-            || self
-                .images
-                .iter()
-                .flat_map(|s| s.writes())
-                .chain(
-                    self.materials
-                        .iter()
-                        .filter_map(|m| m.rows.as_ref())
-                        .flat_map(|rows| rows.writers()),
-                )
-                .any(|a| replicas::intersects(&a.image, &span))
+    fn image_writers(&self) -> &ImageWriters {
+        self.selector_writers
+            .get_or_init(|| ImageWriters::new(self.groups(None).flat_map(Group::writes)))
     }
 
     pub(super) fn selected(
         &self,
-        raw: &[nvn::PhysicalAccess],
+        blocked: impl Fn(u64) -> bool,
         mut read: impl FnMut(nvn::TextureInput, &[u8; 32], &mut Stats) -> Option<u32>,
         stats: &mut Stats,
     ) -> Option<Vec<Option<Vec<usize>>>> {
@@ -133,7 +119,7 @@ impl AliasPoint {
                         // before the first invocation reads it. A pre-op value is not a
                         // proof in that case, even if the raw producer is known.
                         let allowed = qualifier.select(&mut |input| {
-                            if self.writable_word(raw, input.physical) {
+                            if blocked(input.physical) {
                                 stats.writer_conflicts += 1;
                                 None
                             } else {
@@ -294,26 +280,27 @@ impl Cut<'_> {
         stats: &mut Stats,
         audit: bool,
     ) -> Option<Vec<Option<Vec<usize>>>> {
-        self.select_blocked(point, raw, loan, stats, audit, |_| false)
+        let writers = OnceLock::new();
+        self.select_blocked(point, loan, stats, audit, |at| {
+            writers
+                .get_or_init(|| RawWriters::new(raw.iter().copied()))
+                .blocks(at)
+                || point.image_writers().blocks(at)
+        })
     }
 
     pub(super) fn select_blocked(
         &self,
         point: &AliasPoint,
-        raw: &[nvn::PhysicalAccess],
         loan: &mut WordLoan<'_>,
         stats: &mut Stats,
         audit: bool,
         blocked: impl Fn(u64) -> bool,
     ) -> Option<Vec<Option<Vec<usize>>>> {
         point.selected(
-            raw,
+            blocked,
             |input, source, stats| {
                 let at = input.physical;
-                if blocked(at) {
-                    stats.writer_conflicts += 1;
-                    return None;
-                }
                 let proof =
                     match self
                         .accepted

@@ -31,6 +31,7 @@ pub(super) struct Source {
     pub window_extent: Option<[u32; 2]>,
     pub uploads: Vec<Arc<super::shader_data::Receipt>>,
     uploads_ready: AtomicBool,
+    pub predicate_shape: OnceLock<Result<(), &'static str>>,
     metadata: OnceLock<Metadata>,
     raw: Mutex<Option<Arc<Rows>>>,
 }
@@ -50,6 +51,7 @@ impl Source {
             window_extent,
             uploads_ready: AtomicBool::new(recording.uploads.is_empty()),
             uploads: recording.uploads,
+            predicate_shape: OnceLock::new(),
             metadata: OnceLock::new(),
             raw: Mutex::new(Some(Arc::new(Rows::new(recording.physical)))),
         };

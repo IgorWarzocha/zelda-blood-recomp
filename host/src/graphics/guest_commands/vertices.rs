@@ -10,6 +10,7 @@ use std::sync::Arc;
 pub(super) struct Vertices {
     pub bindings: Vec<vk::VertexInputBindingDescription>,
     pub attributes: Vec<vk::VertexInputAttributeDescription>,
+    pub divisors: Vec<u32>,
 }
 
 impl Vertices {
@@ -20,6 +21,7 @@ impl Vertices {
         let mut out = Self {
             bindings: Vec::new(),
             attributes: Vec::new(),
+            divisors: Vec::new(),
         };
         let mut bound = 0u16;
         let attributes = graphics.attributes().unwrap_or_default();
@@ -34,11 +36,6 @@ impl Vertices {
             let stream = streams
                 .get(binding as usize)
                 .ok_or_else(|| fault(("invalid NVN vertex stream", binding)))?;
-            if stream.divisor > 1 {
-                return Err(fault(
-                    "NVN vertex divisor exceeds the enabled Vulkan vertex input mode",
-                ));
-            }
             if bound & (1 << binding) == 0 {
                 bound |= 1 << binding;
                 out.bindings.push(
@@ -51,6 +48,7 @@ impl Vertices {
                             vk::VertexInputRate::INSTANCE
                         }),
                 );
+                out.divisors.push(stream.divisor.max(1));
             }
             out.attributes.push(
                 vk::VertexInputAttributeDescription::default()

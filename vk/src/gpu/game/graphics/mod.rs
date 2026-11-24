@@ -6,12 +6,13 @@
 mod retained_device;
 mod samplers;
 pub use crate::gpu::logical::samplers::SamplerCapabilities;
+pub use crate::gpu::logical::vertex_input::VertexDivisorCaps;
 pub use samplers::{QualifiedSampler, RetainedSampler, SamplerOptions, SamplerViewRequirements};
 pub(in crate::gpu::game) mod retained_heap;
 mod retained_present;
 pub use crate::gpu::logical::dma_buf::GraphicsStorageImport;
 #[cfg(target_os = "linux")]
-pub use crate::gpu::logical::dma_buf::SealedStorage;
+pub use crate::gpu::logical::dma_buf::{SealedStorage, StorageExporter};
 pub use retained_device::{GeneratedCommandsCaps, GpuCaps, RetainedDevice};
 pub use retained_heap::{
     GraphicsHeapArray, GraphicsHeapArrayOwner, GraphicsHeapBindingArray,
@@ -69,6 +70,8 @@ pub(in crate::gpu::game) mod texture;
 pub use texture::{PreparedTexture, compatible_texture_view_formats};
 mod upload;
 mod vertex;
+mod vertex_format;
+pub use vertex_format::vertex_format_bytes;
 mod view_owners;
 
 pub use super::{PresentOverlay, PresentTimings};

@@ -124,12 +124,8 @@ impl<'a> Prepared<'a> {
     ) -> Result<Self, Error> {
         let one_time = streams.clone().any(|s| s.source.metadata().has_scene);
         let (mut entries, mut report_cuts) = super::observation::report_entries(streams);
+        super::observation::qualify_report_cuts(&mut entries, &mut report_cuts, allow_report_cuts);
         let regions = Regions::prepare(ctx, &entries, allow_generated)?;
-        super::observation::qualify_report_cuts(
-            &mut entries,
-            &mut report_cuts,
-            allow_report_cuts && regions.selected.is_empty(),
-        );
         Ok(Self {
             entries,
             regions,

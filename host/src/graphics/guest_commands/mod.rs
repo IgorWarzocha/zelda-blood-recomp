@@ -37,13 +37,16 @@ use super::{
 };
 pub(crate) use buffer::Decline as RecorderDecline;
 pub(in crate::graphics) use buffer::{
-    RecorderOwner, ScalarOperation, cached_recorder, retain_recorder,
+    RecorderEvent, RecorderOwner, RecorderResources, ScalarOperation, cached_recorder,
+    initialize_native, record_native, retain_recorder,
 };
 use list::List;
 pub(super) async fn yield_realizer() {
     list::yield_owner().await;
 }
-pub(super) use queue::{Accepted, Admission, Cancellation, PREFERRED_QUEUE, PreparationActor, Prepared};
+pub(super) use queue::{
+    Accepted, Admission, Cancellation, PREFERRED_QUEUE, PreparationActor, Prepared,
+};
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 pub(crate) use worker::Worker;
@@ -102,9 +105,6 @@ pub(crate) fn invoke(
     call: &mut Call<'_>,
     name: &str,
 ) -> Result<bool, BootFault> {
-    if name.starts_with("nvnCommandBuffer") {
-        return buffer::invoke(guest, call, name);
-    }
     if name.starts_with("nvnQueue") || name.starts_with("nvnSync") {
         return queue::invoke(guest, call, name);
     }

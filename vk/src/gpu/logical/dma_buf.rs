@@ -4,7 +4,7 @@ use crate::gpu::{adapter::Adapter, instance::Loaded};
 use ash::vk;
 
 #[cfg(target_os = "linux")]
-pub use payload::SealedStorage;
+pub use payload::{SealedStorage, StorageExporter};
 #[cfg(target_os = "linux")]
 mod payload;
 

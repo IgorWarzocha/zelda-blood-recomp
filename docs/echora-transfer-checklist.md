@@ -2,6 +2,8 @@
 
 Use the read-only `/home/igorw/Server/Frameworks/zelda-references/echora` checkout. Short reference IDs below identify Echora commits. Work alongside the [Fritchii checklist](fritchii-transfer-checklist.md). Give overlapping items one owner and one shared original-workload check. Close a row only when representative evidence covers its stated scope. Keep the next action here and the measurements with the capture.
 
+[Current implementation batch and complete row ledger](checklist-implementation-batch.md).
+
 ## Guest execution
 
 - **Ongoing: hot native execution.** Follow reached calls and continuations to avoid redundant admission, clocks and state exchange. Preserve override checks, preemption, and each original public entry.
@@ -14,7 +16,7 @@ Use the read-only `/home/igorw/Server/Frameworks/zelda-references/echora` checko
 
 ## Shader lowering and rendering
 
-- [ ] **Sampler and geometry limits.** Check reached depth comparison, border colour, packed formats, stencil, reduction and task-stage combinations, and valid instance counts. See [sampler qualification](retained-sampler-qualification.md). References: `8ecafda`, `d2c7842`, `0926ac1`.
+- [ ] **Sampler and geometry limits.** Native admission now qualifies source depth comparison against the physical sampled format and lends covered immutable catalogue proofs. [Vertex admission PR 344](https://github.com/IgorWarzocha/zelda-rust-recomp/pull/344) adds supported instance divisors, exact vertex-format support and retained fetch bounds. Zero direct counts retain their operation without a fetch. Check reached border colour, packed formats, stencil, reduction, task-stage combinations and actual instance operands. See [sampler qualification](retained-sampler-qualification.md) and [rendering coverage](rendering-checklist-coverage.md). References: `8ecafda`, `d2c7842`, `0926ac1`.
 - [ ] **Transient aliases.** Match image views to ordered storage, format and incarnation. Do not sample a later image at the same address. References: `1ebed95`, `0ec808a`.
 - [ ] **Compressed alias production.** Join integer-view writes to actual compressed sampling, including required copies and visibility. Distinguish qualification behind a predicate from executed samples. Reference: `fc66bf5`.
 - [ ] **Reconstruction quality.** Compare equivalent scene detail, render dimensions, original camera and depth-qualified history under the selected FSR path. References: `6d822f3`, Echora's `docs/limitations.md`.
@@ -32,11 +34,13 @@ Use the read-only `/home/igorw/Server/Frameworks/zelda-references/echora` checko
 
 ## Reports, events and CPU observations
 
+Source coverage and the remaining workload checks are mapped in [raw producer observations](raw-producer-observations.md). Exact cuts now include copies, fills, shader buffer writes and final readers. Conditional shape is retained with its source. These rows remain open for original-game qualification.
+
 - [ ] **Resident report operands.** Follow each real report to its condition consumer. Keep GPU operands resident where qualified. References: `64a2e6a`, `faea6dc`, `918bc93`, `1466d11`.
 - [ ] **Conditional bodies.** Inspect reached declines, including image, report, event and nested actions. Split only preparation independent of the gate. Preserve skipped writes, original operands and alias ownership. References: `918bc93`, `1466d11`.
 - [ ] **Retained outcome and proof.** Compare Echora's queue-owned result to native condition and producer receipts. Invalidate on the original setter, writer, owner or backing change. Reference: `dca222c`.
 - [ ] **Small CPU reads.** Join exact bytes to the original writer and observer. Reuse accepted visibility only within its current byte authority. References: `af6ca5a`, `5d797df`, `5a32be2`.
-- [ ] **In-batch observations.** Check remaining producer classes beyond qualified [report cuts](exact-event-dependencies.md). Keep visibility and prefix faults independent of full physical retirement. Reference: `af6ca5a`.
+- [ ] **In-batch observations.** Qualify the new [raw producer cuts](raw-producer-observations.md) through actual copy, fill, shader and report consumers. Keep visibility and prefix faults independent of full physical retirement. Reference: `af6ca5a`.
 - [ ] **Exact completion point.** Extend coverage to the actual fence, event and CPU-observer variants, including faults. Later work cannot widen the original receipt. References: `bd33f63`, `a548381`.
 - [ ] **Invalidation and owner release.** Separate invalidation from actual CPU observation. Extend waits outside broad SDK and memory ownership while retaining required producer authority. References: `ef4935b`, `9ce2e37`.
 - [x] **Report batching.** Resolve at the actual consumer or completion cut. Parallelise disjoint reset phases and keep ordered handling for live SUM and aliases. Pack timestamp slots without changing their source indices. References: `8bcc4e0`, `3004edc`.
@@ -44,10 +48,10 @@ Use the read-only `/home/igorw/Server/Frameworks/zelda-references/echora` checko
 
 ## Resources and traffic
 
-- [ ] **GPU-written inputs.** Carry actual uniforms, indices and indirect arguments from their writer to the native consumer without CPU round trips. See [resident inputs](indirect-compute-driver-reads.md). References: `dc979f0`, `9f5ba9d`.
+- [ ] **GPU-written inputs.** Carry actual uniforms, indices and indirect arguments from their writer to the native consumer without CPU round trips. [Resident inputs](indirect-compute-driver-reads.md) now carry the stage template's admitted analysis through publication, sharing source and artifact compatibility between sparse reads and driver mirrors. Original writer-to-consumer joins remain for desktop qualification. References: `dc979f0`, `9f5ba9d`.
 - [ ] **Exact transfers.** Restrict uploads, clears, copies and observation to consumed or overwritten bytes. Preserve holes, overlap and conversion semantics. Check partial tile and compressed routes through consumer completion. References: `e014953`, `43ec687`.
-- [ ] **Retain mapping and effects.** Extend [retained projections](retained-input-projections.md) to remaining directory, sparse and multi-row work. Reopen only changed owners. References: `079d6bb`, `25e05a3`.
-- **Ongoing: sampled input demand.** Check catalogue work and unproved varying handles beyond the [qualified ordered selector](sampled-image-demand.md).
+- [ ] **Retain mapping and effects.** [Retained projections](retained-input-projections.md) now carry original physical input groups and canonical admission effects through publication, stage assembly and recording. Contained windows now lend single rows, original affine runs and positive sparse pieces without another coverage lookup. Check remaining directory work and requests crossing holes. Reopen only changed owners. References: `079d6bb`, `25e05a3`.
+- **Ongoing: sampled input demand.** Original point/body writer indexes now replace per-selector catalogue scans. Check remaining catalogue work and unproved varying handles beyond the [qualified ordered selector](sampled-image-demand.md).
 - [ ] **Precise invalidation.** Carry unchanged texture, binding and executable proofs across unrelated dispatches, queue switches, presents and target changes. References: `4ac6645`, `f68c365`, `3b537c5`, `ce2584e`.
 - [ ] **Physical retirement.** Follow old image, buffer, descriptor, command and staging incarnations to real last use. Move unnecessary destruction and allocation waits off ordered issue. References: `492d45a`, `6e73644`.
 - [x] **Recorded list lifetime.** Registry removal revokes lookup without destroying the original lists owned by child calls or accepted work. Reference: `7f66c73`.
@@ -59,11 +63,11 @@ Use the read-only `/home/igorw/Server/Frameworks/zelda-references/echora` checko
 
 - [ ] **Recorder independence.** Extend exact-recorder ownership to reached resource-dependent callbacks and registry pressure. Preserve finalisation and old incarnations. References: `9967afa`, `1b8b1bd`.
 - [ ] **Independent preparation.** Join remaining real source, shader, resource and driver waits to the late consumer. Promote required producers, including [first-needed pipelines](startup-pipeline-demand.md), and keep independent recording off broad owners. Backend shader creation shares one module admission across hardware, heap and library consumers. Sealed launches can lead exact shader work from immutable inputs, including fragment selectors/targets and already typed descriptor-book rows. Measure used lead and unresolved waits in a fresh area. Reference: `740b907`.
-- [ ] **Capacity and backpressure.** Qualify [protected heads and shared credits](ordered-command-capacity.md) under pressure. Include submission slots, occupied storage, required jobs and real retirement. Reference: `fed8930`.
+- [ ] **Capacity and backpressure.** Qualify [protected heads and shared credits](ordered-command-capacity.md) under pressure, including exact removal of issuer-claimed recorder entries. Include submission slots, occupied storage, required jobs and real retirement. Reference: `fed8930`.
 - [ ] **Submission ownership.** Incorporate compatible mapped flushes at the original prefix. Attribute remaining visibility submits and retire using actual receipts. Reference: `714b852`.
 - [ ] **Actual device supply.** Join readiness, enqueue, GPU start, work, completion and genuine display. Distinguish queue starvation from costly issued work. Reference: `abe21db`.
-- [ ] **Work before present.** Attribute actual device work and dependencies ahead of a late present to its real releasing producer.
-- [ ] **Completion and reuse.** Confirm real retirement before overwriting guest frame parameters or storage. Reference: `66d8fe1`.
+- [ ] **Work before present.** Qualify [bounded present admission](present-admission-ownership.md) through ready work, accepted source copies and actual display. Attribute remaining late work to its real releasing producer.
+- [ ] **Completion and reuse.** Confirm real retirement before overwriting guest frame parameters or storage, including each queued present texture's own copy receipt. Reference: `66d8fe1`.
 - [x] **Ready prefix transport.** Prefixes can publish between cold captures inside the original reservation. Original wait dependencies stay intact. References: `abe21db`, `e175daa`.
 - [x] **Asynchronous present.** Original fixed-storage presents can admit separately from copy and display. The virtual-storage fallback remains. References: `6e1d701`, `dd127ac`.
 

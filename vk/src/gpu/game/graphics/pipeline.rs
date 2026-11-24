@@ -20,8 +20,7 @@ pub(super) struct Pipeline {
     pub stencil: vk::Format,
     pub vertex_bindings: Vec<vk::VertexInputBindingDescription>,
     pub attributes: Vec<vk::VertexInputAttributeDescription>,
-    /// Byte width of each attribute, admitted with the executable.
-    pub attribute_sizes: Vec<Result<u64, Error>>,
+    pub vertex_fetch: Vec<super::vertex::Fetch>,
     pub restart: bool,
     pub mesh: bool,
     pub task: bool,
@@ -404,7 +403,11 @@ impl GraphicsCompiler {
             stencil: spec.stencil_format,
             vertex_bindings: spec.vertex_bindings.to_vec(),
             attributes: spec.vertex_attributes.to_vec(),
-            attribute_sizes,
+            vertex_fetch: super::vertex::Fetch::admit(
+                spec.vertex_bindings,
+                spec.vertex_attributes,
+                &attribute_sizes,
+            ),
             restart: spec.primitive_restart,
             mesh,
             task,

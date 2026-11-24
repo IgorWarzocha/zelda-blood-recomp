@@ -6,12 +6,12 @@ use super::register_effects::written_fields;
 use std::collections::{BTreeMap, VecDeque};
 
 const FIELD_BYTES: usize = 8;
-const WORDS: usize = size_of::<cpu::Cpu>().div_ceil(64 * FIELD_BYTES);
+pub(super) const FIELD_WORDS: usize = size_of::<cpu::Cpu>().div_ceil(64 * FIELD_BYTES);
 
 /// Offsets belong to the immutable Cpu ABI, not a per-entry catalogue.
 /// Preserve ascending publication order and independent vector halves.
 #[derive(Clone, Copy, Default)]
-pub(super) struct CpuFields([u64; WORDS]);
+pub(super) struct CpuFields([u64; FIELD_WORDS]);
 
 impl CpuFields {
     fn bit(off: usize) -> (usize, u64) {
@@ -39,8 +39,8 @@ impl CpuFields {
         *self = Self::default();
     }
 
-    pub fn len(self) -> usize {
-        self.0.iter().map(|word| word.count_ones() as usize).sum()
+    pub fn words(self) -> [u64; FIELD_WORDS] {
+        self.0
     }
 
     pub fn iter(self) -> impl Iterator<Item = usize> {
@@ -121,7 +121,7 @@ impl Transfer {
                 | Stmt::Service { .. } => {
                     // The original complete boundary returns current
                     // memory for every used register.
-                    kill = CpuFields([u64::MAX; WORDS]);
+                    kill = CpuFields([u64::MAX; FIELD_WORDS]);
                     writes.clear();
                 }
                 _ => {}

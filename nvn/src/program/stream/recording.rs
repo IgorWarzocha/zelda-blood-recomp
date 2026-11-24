@@ -144,7 +144,7 @@ pub(super) fn record_prepared<'a>(
                 }
                 let mut ops = entries[entry_index..]
                     .iter()
-                    .take_while(|next| next.source == entry.source)
+                    .take_while(|next| next.source == entry.source && !next.report_cut)
                     .map(|next| next.op)
                     .peekable();
                 let semantic = matches!(
@@ -174,21 +174,6 @@ pub(super) fn record_prepared<'a>(
                         marks.ready(ctx, cmd, mark_index);
                     }
                     outputs.queue(cmd, op, timestamps, &mut samples)?;
-                    if entry.report_cut {
-                        // Resolve the original queued query reads and ordered
-                        // counter/reset steps with their existing WAIT copies.
-                        outputs.flush(
-                            ctx,
-                            cmd,
-                            &mut seen,
-                            &mut rendering,
-                            &mut summary.buffer_work,
-                            outputs::Cause::Observation,
-                            None,
-                        )?;
-                        dependencies.finish(ctx, cmd, &mut rendering);
-                        return Ok(Some(Boundary::Report(entry_index - 1)));
-                    }
                 } else {
                     if let Some(cause) = outputs.before(op, entry.gate) {
                         // The row reads the exact original operands after the
@@ -197,6 +182,7 @@ pub(super) fn record_prepared<'a>(
                         // require the original separate compare position.
                         let compare = (matches!(cause, outputs::Cause::Compare)
                             && marks.is_none()
+                            && !entry.report_cut
                             && !dependencies.has_order())
                         .then_some(op);
                         if outputs.flush(
@@ -219,6 +205,7 @@ pub(super) fn record_prepared<'a>(
                     // Per-operation endpoint samples deliberately cut the run.
                     // Ordinary physical program stamps preserve the grouped path.
                     if marks.is_none()
+                        && !entry.report_cut
                         && let Some(run) = tiling::select(op, &mut ops, &outputs)
                     {
                         rendering.end(ctx, cmd, Cut::Command(Command::ImageTransfer));
@@ -247,6 +234,22 @@ pub(super) fn record_prepared<'a>(
                         },
                     )?;
                     dependencies.record(op);
+                }
+                if entry.report_cut {
+                    // Resolve every original prefix output before its fault
+                    // snapshot and host release, including deferred reports.
+                    outputs.flush(
+                        ctx,
+                        cmd,
+                        &mut seen,
+                        &mut rendering,
+                        &mut summary.buffer_work,
+                        outputs::Cause::Observation,
+                        None,
+                    )?;
+                    dependencies.finish(ctx, cmd, &mut rendering);
+                    rendering.end(ctx, cmd, Cut::Command(Command::Observation));
+                    return Ok(Some(Boundary::Report(entry_index - 1)));
                 }
                 if let Some(marks) = marks {
                     marks.end(ctx, cmd, mark_index);

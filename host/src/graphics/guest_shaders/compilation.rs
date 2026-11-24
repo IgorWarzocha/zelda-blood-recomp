@@ -10,6 +10,46 @@ use std::{
 
 type ProductLink = (Arc<n::Artifact>, Arc<StageLink>, Option<n::ArtifactUse>);
 
+impl State {
+    pub(in crate::graphics) fn start_shader_lead(&mut self, root: &Path, caps: &nvn::GpuCaps) {
+        if std::thread::available_parallelism().map_or(1, usize::from) < 3 {
+            return;
+        }
+        // Preview and ordered demand share the canonical compiler cohort.
+        // The nomination lane only discovers requests and checks warm stores.
+        if self.compilation.workers.is_none() {
+            match artifact_flights::Workers::start(
+                &self.compilation.compiler,
+                Arc::clone(&self.compilation.cancelled),
+            ) {
+                Ok(workers) => self.compilation.workers = Some(workers),
+                Err(error) => {
+                    eprintln!("native.shader_lead workers declined: {error}");
+                    return;
+                }
+            }
+        }
+        let Some(predictions) = self.compilation.workers.as_ref().unwrap().predictions() else {
+            return;
+        };
+        match prediction::Worker::start(
+            root.to_path_buf(),
+            caps,
+            self.compilation.compiler.fork_worker(),
+            Arc::clone(&self.compilation.flights),
+            predictions,
+            Arc::clone(&self.compilation.cancelled),
+        ) {
+            Ok(Some(lead)) => {
+                self.shader_lead = lead.nomination();
+                self.compilation.lead = Some(lead);
+            }
+            Ok(None) => {}
+            Err(error) => eprintln!("native.shader_lead declined: {error}"),
+        }
+    }
+}
+
 #[derive(Clone)]
 pub(super) enum Selection {
     Ready(ProductLink),

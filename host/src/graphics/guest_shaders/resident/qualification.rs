@@ -265,12 +265,13 @@ impl BoundSelector {
                 let high = cbuf(root.bank, root.byte.checked_add(4)?)?;
                 let pointer = u64::from(low) | (u64::from(high) << 32);
                 let offset = root.extent.displacement.as_ref()?;
-                let displacement = offset.terms.iter().try_fold(offset.constant, |sum, term| {
-                    sum.checked_add(i64::from(term.eval_queued_uniform(&mut cbuf)?))
+                let displacement = offset.evaluate_with(|term| {
+                    let value = term.eval_queued_uniform(&mut cbuf)?;
+                    Some((value, value))
                 })?;
                 // Validate the entire load against the shader's admitted
                 // directory, even when only one register supplies the handle.
-                let guest = pointer.checked_add_signed(displacement)?;
+                let guest = pointer.checked_add_signed(displacement.min)?;
                 let spans = self.spans.get()?;
                 let span = &spans[spans.partition_point(|s| s.guest <= guest).checked_sub(1)?];
                 let delta = guest - span.guest;

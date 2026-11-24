@@ -20,20 +20,23 @@ impl Emitter<'_, '_> {
         let fast = self.b.create_block();
         let slow = self.b.create_block();
         let join = self.b.create_block();
+        self.b.set_cold_block(slow);
         self.b.ins().brif(admitted, fast, &[], slow, &[]);
 
         self.b.switch_to_block(fast);
         let published = dirty.intersection(leaf.fields.used);
         self.registers.flush(self.b, self.cpu, &published);
+        let written = reload.map_or(leaf.fields.written, |live| {
+            leaf.fields.written.intersection(live)
+        });
         if leaf.fields.leaf {
             self.b.ins().call(leaf.function, &[self.cpu, self.context]);
-            self.registers
-                .reload_fields(self.b, self.cpu, &leaf.fields.written);
+            self.registers.reload_fields(self.b, self.cpu, &written);
         } else {
             let held = dirty.difference(leaf.fields.used);
             let frame = self.suspend(&held);
             self.b.ins().call(leaf.function, &[self.cpu, frame]);
-            self.reload_suspended(frame, &leaf.fields.written);
+            self.reload_suspended(frame, &written, reload);
         }
         self.b.ins().jump(join, &[]);
 
@@ -45,8 +48,9 @@ impl Emitter<'_, '_> {
         self.b.ins().jump(join, &[]);
 
         self.b.switch_to_block(join);
-        // The fallback returned current memory for every field. The union at
-        // this join conservatively retains the fast path's unpublished fields.
+        // Memory is current for the callee's fields on both arms. Native
+        // fields proved dead until overwritten need no return-side load.
+        // The join still retains the fast arm's unpublished fields.
         *dirty = dirty.difference(leaf.fields.used);
     }
 

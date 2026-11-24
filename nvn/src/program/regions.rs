@@ -92,6 +92,10 @@ impl<'a> Regions<'a> {
         let mut at = 0;
         while at < entries.len() {
             let entry = entries[at];
+            if entry.report_cut {
+                at += 1;
+                continue;
+            }
             let Op::Launch(first) = entry.op else {
                 at += 1;
                 continue;
@@ -129,6 +133,9 @@ impl<'a> Regions<'a> {
             let mut launches = vec![first.as_ref()];
             let mut end = at + 1;
             while let Some(next) = entries.get(end) {
+                if next.report_cut {
+                    break;
+                }
                 let Op::Launch(launch) = next.op else {
                     break;
                 };

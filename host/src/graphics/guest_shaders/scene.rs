@@ -151,6 +151,7 @@ impl StagePacket {
         );
         let (_original_root, inputs) = self
             .uses
+            .as_slice()
             .split_last()
             .ok_or_else(|| fault("native scene source root has no physical lease"))?;
         let skipped = if replaces_globals {

@@ -26,7 +26,9 @@ pub(super) use mapping::Proof as MappingProof;
 mod owners;
 mod packing;
 mod storage_identity;
-pub(super) use aliases::{AliasBatch, AliasPoint, AliasPrefix, Aliases, Choices, LinkImages};
+pub(super) use aliases::{
+    AliasBatch, AliasPoint, AliasPoints, AliasPrefix, Aliases, Choices, LinkImages,
+};
 pub(in crate::graphics::guest_memory) use aliases::{HostReleases, HostVisible};
 pub(super) use packing::Packing;
 pub(in crate::graphics) use storage_identity::SceneImageKey;

@@ -118,7 +118,9 @@ impl Program {
         self.0.source.metadata().publication.raw_writers.ranges()
     }
 
-    pub(crate) fn imported_readonly_storage(&self) -> impl Iterator<Item = (u64, u64)> + '_ {
+    pub(crate) fn imported_readonly_storage(
+        &self,
+    ) -> impl Iterator<Item = &crate::PhysicalSlice> + '_ {
         self.0
             .ops()
             .filter_map(|op| match op {

@@ -23,6 +23,12 @@ pub(crate) struct Format {
 }
 
 impl Format {
+    /// Allocation and pre-realization view qualification must select the same
+    /// physical format from the original enabled device features.
+    pub fn emulated(format: vk::Format, native_ldr: bool) -> Option<Self> {
+        if native_ldr { None } else { Self::of(format) }
+    }
+
     pub fn of(format: vk::Format) -> Option<Self> {
         let i = format
             .as_raw()
