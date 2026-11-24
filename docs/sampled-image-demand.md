@@ -51,3 +51,28 @@ or OOM events. The follow-up sizes the worst-case live history budget up to
 2 GiB under measured host and cgroup headroom. A separate bound governs
 permanent write-watch promotion. Its trace reports admission charge, unique
 promoted pages and actual pre-write copied bytes separately.
+
+The shared `112638` Forest gate ran `4612bf2f` with the expanded history,
+packed texture producer and non-texture read proofs. It loaded host
+`c1dd1222` and the `8930b617` Rust guest with the 24 MiB hot text region
+active. Vulkan NVN recorded and issued the work with no old replay.
+The same Kokiri Forest Talk view rendered and both children exited normally.
+
+The loss-free trace recorded 5,137 historical inputs. Of these, 940 filled
+mapped inputs totalling 496,655,744 bytes and joined to actual graphics
+completion. The remaining 4,197 covered 1,303,087,744 bytes and created no
+packed input during the trace. At the last sampled history endpoint,
+1,175,301,248 bytes were still unmaterialised. The broker had copied
+143,360 physical pre-write bytes since startup, so the work did not move into
+page preservation on this route. These are trace-window extents, not lifetime
+or per-frame savings. A different incarnation can cover the same backing.
+
+Live worst-case charge peaked at 1,341,298,688 sampled bytes. Permanent
+promotion reached 1,653,403,648 bytes at that endpoint. No history admission
+hit its budget. Four requests covering 94,976 bytes kept the source or
+promotion fallback. The cgroup peaked at 13.24 GB against the same 22.66 GB
+high limit, with no high, max or OOM events.
+
+The late Forest interval completed 69 displays in 28.620 seconds, or
+2.411 FPS. The shared runtime and guest text changed together, so this does
+not isolate a frame-rate effect from sampled demand.
