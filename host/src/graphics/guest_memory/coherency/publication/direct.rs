@@ -59,12 +59,22 @@ impl residency::Aliases {
                 );
             }
             let offset = part.start - start;
-            patches.push(DirectPatch {
-                at: at + offset as usize,
-                span: span.slice(offset, part.end - part.start).map_err(fault)?,
-                release: release.clone(),
-                point: None,
-            });
+            let retained = span.slice(offset, part.end - part.start).map_err(fault)?;
+            let mut lo = 0;
+            // Coalesced release intervals may cover several earlier exact
+            // points. Keep their byte boundaries even when alias authority
+            // has one broad accepted release receipt.
+            for hi in release.receipt().host_observation_boundaries(&retained)
+                .into_iter().chain(std::iter::once(retained.size()))
+            {
+                patches.push(DirectPatch {
+                    at: at + (offset + lo) as usize,
+                    span: retained.slice(lo, hi - lo).map_err(fault)?,
+                    release: release.clone(),
+                    point: None,
+                });
+                lo = hi;
+            }
             cursor = part.end;
         }
         if cursor < end {

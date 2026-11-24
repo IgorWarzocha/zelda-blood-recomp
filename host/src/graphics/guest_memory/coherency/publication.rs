@@ -72,7 +72,7 @@ impl PagePublication {
         // The SDK finish path may not have visited the native worker's poll.
         // Record only actual waits, not merely prepared publication work.
         if !self.blocked_read.is_empty() {
-            self.pending_native_receipt()?;
+            let _ = self.pending_native_receipt()?;
         }
         for receipt in self.direct_observations() {
             if !receipt.wait_timeout(ns).map_err(fault)? {

@@ -84,21 +84,48 @@ impl Resources {
         if !slice.has_raw_host_mapping() {
             return Ok((Sample::Device(slice), false));
         }
-        let Some(release) = self
-            .aliases
-            .host_observation(slice.address()..slice.address() + slice.size())
-        else {
-            return Ok((Sample::Device(slice), false));
-        };
-        // The page receipt is for publishing the entire page. An unrelated
-        // write elsewhere on that guarded page cannot invalidate this exact
-        // release: every overlapping alias/writer removes it before commit.
-        if let Some(value) = release.observed(slice.address())? {
+        let start = slice.address();
+        let end = start + slice.size();
+        let single = self.aliases.host_observation(start..end);
+        if let Some(release) = &single
+            && let Some(value) = release.observed(start)?
+        {
             return Ok((Sample::Value(value), true));
         }
-        let observation = release.receipt().host_observation(&slice)
-            .unwrap_or_else(|| release.receipt().clone().into());
-        if !observation.completed().map_err(fault)? {
+        // Exact scalar bytes can cross release intervals (or two points in
+        // one broad release). Do not widen their wait to a common batch tail.
+        let mut cursor = start;
+        let mut pending = None;
+        for (part, release) in self.aliases.host_observation_parts(start..end) {
+            if part.start != cursor {
+                break;
+            }
+            let retained = slice.slice(part.start - start, part.end - part.start).map_err(fault)?;
+            let receipt = release.receipt();
+            if let Some(point) = receipt.host_observation(&retained) {
+                if pending.is_none() && !point.completed().map_err(fault)? {
+                    pending = Some(point);
+                }
+            } else {
+                let mut lo = 0;
+                for hi in receipt.host_observation_boundaries(&retained)
+                    .into_iter().chain(std::iter::once(retained.size()))
+                {
+                    let fragment = retained.slice(lo, hi - lo).map_err(fault)?;
+                    let observation = receipt.host_observation(&fragment)
+                        .unwrap_or_else(|| receipt.clone().into());
+                    if pending.is_none() && !observation.completed().map_err(fault)? {
+                        pending = Some(observation);
+                    }
+                    lo = hi;
+                }
+            }
+            cursor = part.end;
+        }
+        if cursor != end {
+            return Ok((Sample::Device(slice), false));
+        }
+        if let Some(observation) = pending {
             drop(state);
             self.remember_sdk_read(at, N as u64, true)?;
             return Ok((Sample::Wait(observation), false));
@@ -107,7 +134,9 @@ impl Resources {
         // The device lock excludes admission between checking the exact raw
         // release and copying. Native CPU stores cannot pass the live guard.
         unsafe { slice.copy_host_raw(&mut value) }.map_err(fault)?;
-        release.remember(slice.address(), &value)?;
+        if let Some(release) = single {
+            release.remember(slice.address(), &value)?;
+        }
         drop(state);
         self.remember_sdk_read(at, N as u64, false)?;
         Ok((Sample::Value(value), false))

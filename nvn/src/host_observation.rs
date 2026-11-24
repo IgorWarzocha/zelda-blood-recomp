@@ -261,6 +261,33 @@ impl HostObservation {
 }
 
 impl Submission {
+    /// Internal boundaries where an admitted raw observation starts or ends.
+    /// Offsets are relative to this slice. The caller must still qualify each
+    /// resulting interval against its current backing/alias owner.
+    pub fn host_observation_boundaries(&self, slice: &PhysicalSlice) -> Vec<u64> {
+        let Some(points) = &self.host_points else { return Vec::new(); };
+        let start = slice.span.offset;
+        let end = start + slice.span.len;
+        let mut boundaries = Vec::new();
+        for point in points.iter() {
+            for original in point.spans.iter().filter(|original| {
+                Arc::ptr_eq(&original.span.buffer, &slice.span.buffer)
+            }) {
+                let lo = original.span.offset;
+                let hi = lo + original.span.len;
+                if start < lo && lo < end {
+                    boundaries.push(lo - start);
+                }
+                if start < hi && hi < end {
+                    boundaries.push(hi - start);
+                }
+            }
+        }
+        boundaries.sort_unstable();
+        boundaries.dedup();
+        boundaries
+    }
+
     /// A candidate only: the host alias owner must still prove the original
     /// byte authority, writer receipt, CPU history and exact native read.
     pub fn host_observation(&self, slice: &PhysicalSlice) -> Option<HostObservation> {
