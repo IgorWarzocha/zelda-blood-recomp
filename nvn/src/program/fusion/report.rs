@@ -6,13 +6,16 @@ impl LinkedBatch {
         if platform::frame_trace::configured() {
             let physical = self.programs.len();
             let recording = &self.stats.recording;
-            if recording.submitted != 0 {
+            if recording.submitted != 0 || recording.inline_jobs != 0 {
                 platform::frame_trace::event(
                     "nvn_link_recording",
                     format_args!(
-                        "batch={} jobs={} issuer_claims={} record_service_ns={} ordered_join_ns={} first_offer_ns={} finish_start_ns={}",
+                        "batch={} jobs={} singleton_cache_jobs={} oversize_jobs={} inline_jobs={} issuer_claims={} record_service_ns={} ordered_join_ns={} first_offer_ns={} finish_start_ns={}",
                         receipt.value(),
                         recording.submitted,
+                        recording.singleton_cache_jobs,
+                        recording.oversize_jobs,
+                        recording.inline_jobs,
                         recording.claimed,
                         recording.service_ns,
                         recording.join_ns,
