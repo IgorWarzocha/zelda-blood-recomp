@@ -179,6 +179,12 @@ impl CpuReadGeneration {
 }
 
 impl AddressSpace {
+    /// Sample permanent native-watch promotion and cumulative physical
+    /// pre-write copies. Multiple generation owners can share one copied page.
+    pub fn cpu_read_generation_usage(&self) -> Option<(u64, u64)> {
+        self.host.cpu_guard()?.read_generation_usage()
+    }
+
     /// Prepare CPU-imported GPU mappings before their first GPU use. This
     /// promotes their native watch once, retaining no guest byte payload.
     pub fn prepare_read_generations(&mut self, ranges: &[(GuestAddr, u64)]) -> Result<(), Error> {

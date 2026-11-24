@@ -21,9 +21,14 @@ pub(super) struct Synchronous {
     generations: generations::PendingGenerations,
     source_readers: receipts::Readers,
     promoted_bytes: u64,
+    copied_generation_bytes: u64,
 }
 
 impl Synchronous {
+    pub(super) fn generation_usage(&self) -> (u64, u64) {
+        (self.promoted_bytes, self.copied_generation_bytes)
+    }
+
     pub(super) fn contains(&self, page: u64) -> bool {
         let next = self.ranges.partition_point(|&(lo, _)| lo <= page);
         next != 0 && page < self.ranges[next - 1].1
@@ -69,13 +74,24 @@ impl Synchronous {
                     }
                     promoted.push((start, end));
                     self.promoted_bytes += end - start;
-                    self.ranges.push((start, end));
-                    merge(&mut self.ranges);
+                    self.insert_promoted(start, end);
                     self.writable.remove(start, end);
                 }
             }
         }
         Ok(promoted)
+    }
+
+    fn insert_promoted(&mut self, mut start: u64, mut end: u64) {
+        // The promotion fills a gap in the sorted registration records.
+        // Merge only its touching neighbours, not the rest of the address space.
+        let first = self.ranges.partition_point(|&(_, hi)| hi < start);
+        let limit = self.ranges.partition_point(|&(lo, _)| lo <= end);
+        if first < limit {
+            start = start.min(self.ranges[first].0);
+            end = end.max(self.ranges[limit - 1].1);
+        }
+        self.ranges.splice(first..limit, [(start, end)]);
     }
 
     pub(super) fn before_write(&mut self, fd: i32, addr: u64, size: u64) -> io::Result<()> {

@@ -46,6 +46,7 @@ impl Gpu<'_> {
         self.accepted_submission = true;
         self.publish(end, Some(copy.clone()))?;
         queue.tail = Some(copy);
+        self.resources.report_sampled_history();
         Ok(Advance::Complete)
     }
 }

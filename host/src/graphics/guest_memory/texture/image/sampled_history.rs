@@ -2,15 +2,31 @@
 use super::*;
 use memory::{CpuReadGeneration, CpuWriteObservation, GuestAddr, PAGE_SIZE};
 use std::mem::MaybeUninit;
-use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
+use std::{
+    sync::{
+        Mutex,
+        atomic::{AtomicU64, Ordering::Relaxed},
+    },
+    time::{Duration, Instant},
+};
 
-// A live capture may save every page it covers. Separately bound permanent
-// synchronous native-watch promotion, including captures no longer retained.
-const HISTORY_LIMIT: u64 = 128 << 20;
-const PROMOTION_LIMIT: u64 = 256 << 20;
+// Charge for the worst case (every page copied), not only pages written so far.
+// Forest reaches a 1.6 GiB source cohort with more than 8 GiB below memory.high.
+const HISTORY_LIMIT: u64 = 2 << 30;
+const BASE_HISTORY: u64 = 128 << 20;
+// Keep headroom for the host and distinct packed upload bank. In first use an
+// original generation and its new mapped upload may briefly coexist.
+const HEADROOM_RESERVE: u64 = 4 << 30;
+// Retired ranges retain synchronous watch registration, not history bytes.
+const PROMOTION_LIMIT: u64 = 2 << 30;
 
 #[derive(Default)]
-pub(in crate::graphics::guest_memory::texture) struct HistoryBudget(AtomicU64);
+pub(in crate::graphics::guest_memory::texture) struct HistoryBudget {
+    charged_bytes: AtomicU64,
+    ceiling: AtomicU64,
+    headroom_at: Mutex<Option<Instant>>,
+    samples: AtomicU64,
+}
 
 struct Credit {
     budget: Arc<HistoryBudget>,
@@ -23,10 +39,13 @@ impl HistoryBudget {
         let pages = end.checked_sub(addr / PAGE_SIZE * PAGE_SIZE)? / PAGE_SIZE;
         // Worst-case original bytes and saved-page/tree ownership.
         let charge = pages.checked_mul(PAGE_SIZE + 512)?.checked_add(1024)?;
-        self.0
+        if self.charged_bytes.load(Relaxed).saturating_add(charge) > BASE_HISTORY {
+            self.refresh_ceiling();
+        }
+        self.charged_bytes
             .try_update(Relaxed, Relaxed, |used| {
-                used.checked_add(charge)
-                    .filter(|&next| next <= HISTORY_LIMIT)
+                let ceiling = self.ceiling.load(Relaxed).max(BASE_HISTORY);
+                used.checked_add(charge).filter(|&next| next <= ceiling)
             })
             .ok()?;
         Some(Credit {
@@ -34,11 +53,54 @@ impl HistoryBudget {
             charge,
         })
     }
+
+    fn refresh_ceiling(&self) {
+        let Ok(mut sampled) = self.headroom_at.try_lock() else {
+            return;
+        };
+        let now = Instant::now();
+        if sampled.is_some_and(|last| now.duration_since(last) < Duration::from_millis(250)) {
+            return;
+        }
+        // Outside the address-space and native allocation owners.
+        let supported = platform::memory::memory_headroom().map_or(0, |pressure| {
+            pressure
+                .available_bytes
+                .saturating_sub(HEADROOM_RESERVE)
+                .min(HISTORY_LIMIT)
+        });
+        self.ceiling.store(supported, Relaxed);
+        *sampled = Some(now);
+    }
+
+    pub(in crate::graphics::guest_memory::texture) fn report(
+        &self,
+        space: &crate::map::SharedSpace,
+    ) {
+        if !self.samples.fetch_add(1, Relaxed).is_multiple_of(32) {
+            return;
+        }
+        let Some((promoted_bytes, copied_bytes)) = space
+            .try_lock()
+            .ok()
+            .and_then(|memory| memory.cpu_read_generation_usage())
+        else {
+            return;
+        };
+        let charged_bytes = self.charged_bytes.load(Relaxed);
+        let ceiling = self.ceiling.load(Relaxed).max(BASE_HISTORY);
+        platform::frame_trace::event(
+            "nvn_sampled_history_usage",
+            format_args!(
+                "charged_bytes={charged_bytes} ceiling={ceiling} promoted_bytes={promoted_bytes} physical_cow_copied_bytes={copied_bytes}"
+            ),
+        );
+    }
 }
 
 impl Drop for Credit {
     fn drop(&mut self) {
-        self.budget.0.fetch_sub(self.charge, Relaxed);
+        self.budget.charged_bytes.fetch_sub(self.charge, Relaxed);
     }
 }
 

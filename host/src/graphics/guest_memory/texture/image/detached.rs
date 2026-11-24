@@ -32,7 +32,8 @@ impl PreparedTextureView {
                 && self.usage == TextureUsage::Sampled
                 && self.binding.capture_sampled_history(device, &mut image)?
             {
-                return Ok(Some(self.binding.layout.size));
+                // The row used admission time but did not copy pixels.
+                return Ok(Some(0));
             }
             self.binding.capture_cpu(device, &mut image)?
         };

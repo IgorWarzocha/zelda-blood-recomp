@@ -58,9 +58,9 @@ fn runs(pending: &[Pending]) -> Vec<Run> {
     result
 }
 
-fn preserve_batch(registry: &mut PendingGenerations, pages: &mut Vec<Page<'_>>) -> io::Result<()> {
+fn preserve_batch(registry: &mut PendingGenerations, pages: &mut Vec<Page<'_>>) -> io::Result<u64> {
     if pages.is_empty() {
-        return Ok(());
+        return Ok(0);
     }
     {
         let mut copies: Vec<_> = pages
@@ -102,8 +102,9 @@ fn preserve_batch(registry: &mut PendingGenerations, pages: &mut Vec<Page<'_>>) 
             registry.saved(owner.id, first.address, end);
         }
     }
+    let copied = pages.len() as u64 * PAGE_SIZE;
     pages.clear();
-    Ok(())
+    Ok(copied)
 }
 
 impl Synchronous {
@@ -159,10 +160,12 @@ impl Synchronous {
                     owners,
                 });
                 if pages.len() == READ_BATCH_LIMIT {
-                    preserve_batch(&mut self.generations, &mut pages)?;
+                    self.copied_generation_bytes +=
+                        preserve_batch(&mut self.generations, &mut pages)?;
                 }
             }
         }
-        preserve_batch(&mut self.generations, &mut pages)
+        self.copied_generation_bytes += preserve_batch(&mut self.generations, &mut pages)?;
+        Ok(())
     }
 }
