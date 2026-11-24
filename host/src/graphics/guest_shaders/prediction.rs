@@ -153,15 +153,8 @@ impl Intake {
 pub(in crate::graphics) struct Nomination(Weak<Inbox>);
 
 impl Nomination {
-    pub fn installed(&self, source: &Arc<n::Source>) {
-        let stage = source.info().ok().map(|info| info.stage);
-        if stage == Some(n::Stage::Fragment) && self.live() {
-            source.nominate_analysis();
-        }
-        self.offer(
-            source,
-            (stage == Some(n::Stage::Compute)).then_some(SourceRecipe::Compute),
-        );
+    pub fn dispatch(&self, source: &Arc<n::Source>) {
+        self.offer(source, Some(SourceRecipe::Compute));
     }
 
     pub fn vertex(&self, source: &Arc<n::Source>, attributes: [u32; 16], indirect: bool) {
@@ -372,6 +365,12 @@ fn prepare_request(
         .load_executable(request)
         .is_ok_and(|hit| hit.is_some())
     {
+        if origin != "observed" {
+            eprintln!(
+                "native.shader_lead ready origin={origin} key={} cache=hit",
+                startup::hex(request.identity())
+            );
+        }
         return 0;
     }
     let source = request.source();
@@ -395,7 +394,7 @@ fn prepare_request(
     let outcome = if result.is_ok() { 2 } else { 4 };
     if result.is_ok() {
         eprintln!(
-            "native.shader_lead ready origin={origin} key={}",
+            "native.shader_lead ready origin={origin} key={} cache=built",
             startup::hex(request.identity())
         );
     }

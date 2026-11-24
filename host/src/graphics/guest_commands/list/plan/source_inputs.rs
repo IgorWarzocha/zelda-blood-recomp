@@ -95,7 +95,7 @@ fn nominate_inner(
             source.nominate_analysis();
             match (stage, vertex) {
                 (0, Some((attributes, indirect))) => lead.vertex(source, attributes, indirect),
-                (0, None) => lead.installed(source),
+                (0, None) => lead.dispatch(source),
                 _ => lead.source(source),
             }
         }

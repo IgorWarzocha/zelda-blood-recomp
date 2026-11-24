@@ -92,7 +92,9 @@ fn install(state: &mut State, call: &Call<'_>, address: u64, data: &[u8]) -> Res
     object[8..8 + data.len()].copy_from_slice(data);
     call.write(address, &object)?;
     for source in program.stages.iter().flatten() {
-        state.shader_lead.installed(source);
+        // Installation can revisit observed declarations; the binding and
+        // sealed launch select which unseen source work can start early.
+        state.shader_lead.source(source);
     }
     state.programs.insert(address, Arc::new(program));
     Ok(())
