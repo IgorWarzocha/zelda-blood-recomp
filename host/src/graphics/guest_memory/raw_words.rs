@@ -46,6 +46,8 @@ impl PartialEq for View {
 }
 
 enum Source {
+    // A real event producer with no proved result; no byte prediction.
+    UnknownEvent,
     Repeat([u8; 4]),
     Bytes {
         upload: Option<UploadWitness>,
@@ -191,6 +193,12 @@ impl View {
     ) -> Result<(), SourceMiss> {
         let offset = address.wrapping_add(self.delta);
         match &*self.source {
+            Source::UnknownEvent => Err(SourceMiss {
+                offset,
+                upload: None,
+                cpu: None,
+                small: "unknown_event",
+            }),
             Source::Repeat(bytes) => {
                 for (i, byte) in out.iter_mut().enumerate() {
                     *byte = bytes[((offset as usize & 3) + i) % 4];

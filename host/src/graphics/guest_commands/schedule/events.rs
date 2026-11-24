@@ -280,6 +280,11 @@ pub(super) fn advance(
                         Block::Physical(producer, "event-condition")
                     }));
                 }
+                EventValue::Pending(producer) => {
+                    blocked(queue, gpu, word, *value, *wrap, None, "unknown-add", Some((producer.value(), false)));
+                    gpu.event_demands.blocked(queue.identity, word, *value, *wrap);
+                    return Ok(Some(Block::Physical(producer, "event-value")));
+                }
                 EventValue::Cpu(current) => Some((current, matches_wait(current, *value, *wrap))),
                 EventValue::Publish => None,
             };

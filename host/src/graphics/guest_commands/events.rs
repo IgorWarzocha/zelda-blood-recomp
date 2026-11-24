@@ -163,6 +163,7 @@ impl CpuEvent {
                     );
                     return Ok(CpuStep::Done(Some(u64::from(value))));
                 }
+                EventValue::Pending(receipt) => return Ok(CpuStep::Wait(receipt)),
                 EventValue::Publish => {}
             },
             Self::Signal { add, value, object } => {

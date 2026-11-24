@@ -176,6 +176,13 @@ impl Aliases {
         self.words.event_producer(address)
     }
 
+    pub(in crate::graphics::guest_memory) fn event_observation(
+        &self,
+        address: u64,
+    ) -> Option<(Option<u32>, nvn::Submission)> {
+        self.words.event_observation(address)
+    }
+
     pub(in crate::graphics::guest_memory) fn discard_host_release(
         &mut self,
         span: &nvn::PhysicalSlice,

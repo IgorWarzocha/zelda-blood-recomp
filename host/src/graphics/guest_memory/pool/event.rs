@@ -27,6 +27,10 @@ impl EventWord {
         self.physical_address
     }
 
+    pub fn raw_mapping(&self) -> Option<&nvn::PhysicalSlice> {
+        self.mapping.has_raw_host_mapping().then_some(&self.mapping)
+    }
+
     pub fn signal_storage(
         &self,
         device: &nvn::Device,

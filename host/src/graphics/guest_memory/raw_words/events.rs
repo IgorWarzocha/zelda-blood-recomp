@@ -6,11 +6,11 @@ use std::sync::OnceLock;
 
 pub(super) struct EventProof {
     address: u64,
-    value: u32,
+    value: Option<u32>,
     receipt: OnceLock<nvn::Submission>,
 }
 impl EventProof {
-    pub fn new(address: u64, value: u32) -> Self {
+    pub fn new(address: u64, value: Option<u32>) -> Self {
         Self {
             address,
             value,
@@ -61,10 +61,15 @@ impl Words {
     /// a queue-wait receipt and grants neither visibility nor completion.
     pub fn pending_event_value(&self, address: u64) -> Option<u32> {
         let event = self.event_at(address)?;
-        event.receipt.get().is_none().then_some(event.value)
+        if event.receipt.get().is_none() { event.value } else { None }
     }
 
     pub fn event_producer(&self, address: u64) -> Option<(u32, nvn::Submission)> {
+        let event = self.event_at(address)?;
+        Some((event.value?, event.receipt.get()?.clone()))
+    }
+
+    pub fn event_observation(&self, address: u64) -> Option<(Option<u32>, nvn::Submission)> {
         let event = self.event_at(address)?;
         Some((event.value, event.receipt.get()?.clone()))
     }
