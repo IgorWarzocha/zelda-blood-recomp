@@ -27,7 +27,7 @@ mod stencil_clear;
 pub use rate::RateBinding;
 pub use region::{TextureRegion, TextureRegionUpload};
 mod draw;
-pub use draw::{Draw, DrawArgs, RasterValues, VertexInput};
+pub use draw::{ColorTargets, Draw, DrawArgs, RasterValues, VertexInput};
 mod device;
 mod footprint;
 mod image_footprint;

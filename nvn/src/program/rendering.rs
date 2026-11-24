@@ -102,12 +102,7 @@ impl<'a> Rendering<'a> {
         };
         if !same_rate
             || prior.area != next.area
-            || prior.colors.len() != next.colors.len()
-            || !prior
-                .colors
-                .iter()
-                .zip(next.colors.iter())
-                .all(|(a, b)| view(a, b))
+            || !prior.colors.same_slots_by(&next.colors, view)
             || !view(&prior.depth, &next.depth)
             || !view(&prior.stencil, &next.stencil)
         {

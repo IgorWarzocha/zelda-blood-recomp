@@ -7,7 +7,7 @@ use crate::{
     execute::{GeneratedIdentity, Launch},
     samples::Boundary,
 };
-use ash::vk::{AccessFlags2 as A, Handle, PipelineStageFlags2 as P};
+use ash::vk::{self, AccessFlags2 as A, Handle, PipelineStageFlags2 as P};
 use std::{
     collections::{HashMap, HashSet},
     hash::{DefaultHasher, Hash, Hasher},
@@ -118,46 +118,23 @@ impl<'a> Input<'a> {
         if streams.clone().any(|s| s.source.window_extent.is_some()) {
             return Ok(Err(Decline::Window));
         }
-        let sources = streams.clone().map(|s| s.source.timestamp_count).collect();
-        let entries = streams
-            .enumerate()
-            .flat_map(|(source, stream)| {
-                stream.gated_ops().map(move |(op, gate)| Entry {
+        let mut sources = Vec::new();
+        let mut entries = Vec::new();
+        let mut targets = HashMap::new();
+        for (source, stream) in streams.enumerate() {
+            sources.push(stream.source.timestamp_count);
+            for (op, gate) in stream.gated_ops() {
+                collect_targets(op, &mut targets);
+                entries.push(Entry {
                     source,
                     op,
                     gate,
                     report_cut: false,
-                })
-            })
-            .collect::<Vec<_>>();
-        let mut targets = HashMap::new();
-        for entry in &entries {
-            let mut fixed = |surface: &crate::Surface| {
-                let next = targets.len() as u64;
-                targets.entry(surface.0.handle).or_insert(next);
-            };
-            if let Op::Launch(launch) = entry.op {
-                if let Some(draw) = launch.draw() {
-                    for view in draw
-                        .colors
-                        .iter()
-                        .chain([&draw.depth, &draw.stencil])
-                        .flatten()
-                    {
-                        fixed(view.surface());
-                    }
-                } else {
-                    for use_ in launch.image_uses() {
-                        fixed(&use_.surface);
-                    }
-                }
-            } else if let Op::CopyImage(copy) = entry.op
-                && copy.retained_replica()
-            {
-                fixed(&copy.src);
-                fixed(&copy.dst);
+                });
             }
         }
+        // An early shader read can name a fixed attachment first bound later.
+        // Interpret uses only once the first-seen target map is complete.
         let mut out = Self {
             entries,
             kinds: Vec::new(),
@@ -412,6 +389,27 @@ impl<'a> Input<'a> {
 
     pub fn pack(&self, draw: usize, row: &mut Vec<u8>) -> Result<(), Error> {
         self.launch(draw).append_generated(row)
+    }
+}
+
+fn collect_targets(op: &Op, targets: &mut HashMap<vk::Image, u64>) {
+    let mut note = |surface: &crate::Surface| {
+        let next = targets.len() as u64;
+        targets.entry(surface.0.handle).or_insert(next);
+    };
+    match op {
+        Op::Launch(launch) => match launch.draw() {
+            Some(draw) => draw.targets().for_each(|view| note(view.surface())),
+            None => launch
+                .image_uses()
+                .iter()
+                .for_each(|usage| note(&usage.surface)),
+        },
+        Op::CopyImage(copy) if copy.retained_replica() => {
+            note(&copy.src);
+            note(&copy.dst);
+        }
+        _ => {}
     }
 }
 

@@ -4,10 +4,13 @@ use crate::{
 };
 use ash::vk;
 use std::sync::Arc;
+mod color_targets;
 mod encode;
 mod generated;
 mod raster_values;
 mod vertex_input;
+pub use color_targets::ColorTargets;
+pub(crate) use color_targets::WeakColorTargets;
 pub(crate) use raster_values::RasterDeclaration;
 pub use raster_values::RasterValues;
 pub(crate) use vertex_input::VertexDeclaration;
@@ -43,7 +46,7 @@ pub enum DrawArgs {
 #[derive(Clone)]
 pub struct Draw {
     pub rate: Option<crate::RateBinding>,
-    pub colors: Arc<[Option<TextureView>]>,
+    pub colors: ColorTargets,
     pub depth: Option<TextureView>,
     pub stencil: Option<TextureView>,
     pub area: vk::Rect2D,

@@ -2,7 +2,10 @@
 //! Current Surface ownership and descriptor authority stay with each launch.
 use super::*;
 use crate::{
-    TextureView, draw::VertexDeclaration, output::AttachmentStores, rate::RateIdentity,
+    TextureView,
+    draw::{VertexDeclaration, WeakColorTargets},
+    output::AttachmentStores,
+    rate::RateIdentity,
     texture::RetainedView,
 };
 use native_vk::graphics::GraphicsHeapIdentity;
@@ -12,6 +15,7 @@ pub(crate) struct GeneratedIdentity {
     pipeline: Weak<crate::pipeline::Installed>,
     shape: Shape,
     heap: Option<GraphicsHeapIdentity>,
+    color_owner: WeakColorTargets,
     colors: Box<[Option<RetainedView>]>,
     depth: Option<RetainedView>,
     stencil: Option<RetainedView>,
@@ -79,6 +83,7 @@ impl GeneratedIdentity {
             pipeline: Arc::downgrade(&launch.pipeline.0),
             shape,
             heap: launch.generated_heap()?.resident_identity(),
+            color_owner: draw.colors.downgrade(),
             colors: draw.colors.iter().map(retained_view).collect(),
             depth: retained_view(&draw.depth),
             stencil: retained_view(&draw.stencil),
@@ -119,12 +124,13 @@ impl GeneratedIdentity {
             && self.viewport == viewport(&draw.viewport)
             && self.scissor == draw.scissor
             && self.raster_values == draw.raster_values
-            && self.colors.len() == draw.colors.len()
-            && self
-                .colors
-                .iter()
-                .zip(draw.colors.iter())
-                .all(|(old, live)| same_view(old, live))
+            && (self.color_owner.is_owner_of(&draw.colors)
+                || (self.colors.len() == draw.colors.len()
+                    && self
+                        .colors
+                        .iter()
+                        .zip(draw.colors.iter())
+                        .all(|(old, live)| same_view(old, live))))
             && same_view(&self.depth, &draw.depth)
             && same_view(&self.stencil, &draw.stencil)
             && match (&self.rate, &draw.rate) {

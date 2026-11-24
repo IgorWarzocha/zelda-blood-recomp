@@ -10,7 +10,7 @@ use nvn::{TextureView, abi as vk};
 use std::sync::Arc;
 
 pub(super) struct Attachments {
-    pub colors: Arc<[Option<TextureView>]>,
+    pub colors: nvn::ColorTargets,
     pub depth: Option<TextureView>,
     pub stencil: Option<TextureView>,
     extent: Option<[u32; 2]>,
@@ -74,7 +74,7 @@ impl Attachments {
         let extent = bounds.map(|(extent, _)| extent);
         let samples = bounds.map_or(1, |(_, samples)| samples);
         Ok(Self {
-            colors: colors.into(),
+            colors: nvn::ColorTargets::new(colors),
             depth,
             stencil,
             extent,

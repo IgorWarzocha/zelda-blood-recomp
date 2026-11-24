@@ -15,7 +15,7 @@ pub(super) struct Identity {
     graphics: Vec<Arc<GeneratedIdentity>>,
     dispatch: Vec<(usize, DispatchIdentity)>,
     counters: Vec<Option<Samples>>,
-    copies: Vec<(usize, Vec<Weak<Buffer>>)>,
+    transfers: Vec<(usize, TransferOwners)>,
     replicas: Vec<(usize, [crate::WeakSurface; 2])>,
     pub charges: Vec<(usize, u64)>,
 }
@@ -31,7 +31,7 @@ impl Identity {
             + vec_bytes(&self.graphics)
             + vec_bytes(&self.dispatch)
             + vec_bytes(&self.counters)
-            + vec_bytes(&self.copies)
+            + vec_bytes(&self.transfers)
             + vec_bytes(&self.replicas)
             + vec_bytes(&self.charges)
             + self
@@ -41,11 +41,6 @@ impl Identity {
                     Kind::Draw { images, .. } => vec_bytes(images),
                     _ => 0,
                 })
-                .sum::<usize>()
-            + self
-                .copies
-                .iter()
-                .map(|(_, owners)| vec_bytes(owners))
                 .sum::<usize>()) as u64
     }
 
@@ -58,10 +53,7 @@ impl Identity {
             .iter()
             .fold(0, |mask, identity| mask | identity.expired())
             | (u8::from(
-                self.copies
-                    .iter()
-                    .flat_map(|(_, owners)| owners)
-                    .any(|owner| owner.strong_count() == 0)
+                self.transfers.iter().any(|(_, owners)| !owners.live())
                     || self.dispatch.iter().any(|(_, dispatch)| !dispatch.live())
                     || self
                         .replicas
@@ -80,7 +72,7 @@ impl Identity {
         charges.sort_unstable_by_key(|(owner, _)| *owner);
         charges.dedup_by_key(|(owner, _)| *owner);
         let mut counters = Vec::new();
-        let mut copies = Vec::new();
+        let mut transfers = Vec::new();
         let mut replicas = Vec::new();
         let mut dispatch = Vec::new();
         for (at, entry) in input.entries.iter().enumerate() {
@@ -95,9 +87,8 @@ impl Identity {
                 ));
             }
             counters.push(counter(entry.op).cloned());
-            let owners = fixed_buffers(entry.op);
-            if !owners.is_empty() {
-                copies.push((at, owners.into_iter().map(Arc::downgrade).collect()));
+            if let Some(owners) = TransferOwners::capture(entry.op) {
+                transfers.push((at, owners));
             }
             if let Op::CopyImage(copy) = entry.op {
                 replicas.push((at, [copy.src.downgrade(), copy.dst.downgrade()]));
@@ -110,7 +101,7 @@ impl Identity {
             graphics,
             dispatch,
             counters,
-            copies,
+            transfers,
             replicas,
             charges,
         })
@@ -154,14 +145,10 @@ impl Identity {
             || !self.dispatch.iter().all(
                 |(at, old)| matches!(input.entries[*at].op, Op::Launch(now) if old.matches(now)),
             )
-            || !self.copies.iter().all(|(at, old)| {
-                let now = fixed_buffers(input.entries[*at].op);
-                old.len() == now.len()
-                    && old
-                        .iter()
-                        .zip(now)
-                        .all(|(old, now)| old.as_ptr() == Arc::as_ptr(now))
-            })
+            || !self
+                .transfers
+                .iter()
+                .all(|(at, owners)| owners.matches(input.entries[*at].op))
             || !self.replicas.iter().all(|(at, [src, dst])| {
                 matches!(input.entries[*at].op, Op::CopyImage(copy)
                     if src.matches(&copy.src) && dst.matches(&copy.dst))
@@ -181,10 +168,46 @@ fn counter(op: &Op) -> Option<&Samples> {
     }
 }
 
-fn fixed_buffers(op: &Op) -> Vec<&Arc<Buffer>> {
-    match op {
-        Op::Copy { src, dst, .. } => vec![&src.buffer, &dst.buffer],
-        Op::Fill { dst, .. } => vec![&dst.buffer],
-        _ => Vec::new(),
+enum TransferOwners {
+    Copy {
+        src: Weak<Buffer>,
+        dst: Weak<Buffer>,
+    },
+    Fill(Weak<Buffer>),
+}
+
+impl TransferOwners {
+    fn capture(op: &Op) -> Option<Self> {
+        match op {
+            Op::Copy { src, dst, .. } => Some(Self::Copy {
+                src: Arc::downgrade(&src.buffer),
+                dst: Arc::downgrade(&dst.buffer),
+            }),
+            Op::Fill { dst, .. } => Some(Self::Fill(Arc::downgrade(&dst.buffer))),
+            _ => None,
+        }
+    }
+
+    fn live(&self) -> bool {
+        match self {
+            Self::Copy { src, dst } => src.strong_count() != 0 && dst.strong_count() != 0,
+            Self::Fill(dst) => dst.strong_count() != 0,
+        }
+    }
+
+    fn matches(&self, op: &Op) -> bool {
+        let same = |old: &Weak<Buffer>, live: &Arc<Buffer>| old.as_ptr() == Arc::as_ptr(live);
+        match (self, op) {
+            (
+                Self::Copy { src, dst },
+                Op::Copy {
+                    src: live_src,
+                    dst: live_dst,
+                    ..
+                },
+            ) => same(src, &live_src.buffer) && same(dst, &live_dst.buffer),
+            (Self::Fill(dst), Op::Fill { dst: live_dst, .. }) => same(dst, &live_dst.buffer),
+            _ => false,
+        }
     }
 }

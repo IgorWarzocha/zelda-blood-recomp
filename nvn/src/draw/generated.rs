@@ -68,12 +68,7 @@ impl Draw {
                 .map(f32::to_bits)
             && self.scissor == next.scissor
             && self.raster_values == next.raster_values
-            && self.colors.len() == next.colors.len()
-            && self
-                .colors
-                .iter()
-                .zip(next.colors.iter())
-                .all(|(a, b)| same_view(a, b))
+            && self.colors.same_slots_by(&next.colors, same_view)
             && same_view(&self.depth, &next.depth)
             && same_view(&self.stencil, &next.stencil)
             && match (&self.rate, &next.rate) {

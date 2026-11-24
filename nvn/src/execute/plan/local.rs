@@ -2,6 +2,7 @@
 use super::*;
 use crate::{
     TextureAccess, TextureEffects, TextureRegion, TextureView, WeakSurface,
+    draw::WeakColorTargets,
     image_footprint::ImageFootprint,
     output::{Output, Roles},
     texture::View,
@@ -17,7 +18,7 @@ pub(super) struct Local {
 
 struct Targets {
     roles: Arc<Roles>,
-    color_owner: Weak<[Option<TextureView>]>,
+    color_owner: WeakColorTargets,
     colors: Box<[Option<Weak<View>>]>,
     depth: Option<Weak<View>>,
     stencil: Option<Weak<View>>,
@@ -83,10 +84,7 @@ impl Local {
             .hash(&mut hash);
         Output::runs(draw).hash(&mut hash);
         let key = |v: Option<&TextureView>| v.map(|v| Arc::as_ptr(&v.0));
-        draw.colors.len().hash(&mut hash);
-        for color in draw.colors.iter() {
-            key(color.as_ref()).hash(&mut hash);
-        }
+        draw.colors.key().hash(&mut hash);
         key(draw.depth.as_ref()).hash(&mut hash);
         key(draw.stencil.as_ref()).hash(&mut hash);
         key(draw.rate.as_ref().map(|r| r.source())).hash(&mut hash);
@@ -111,7 +109,7 @@ impl Local {
             });
             Some(Targets {
                 roles: output.roles().clone(),
-                color_owner: Arc::downgrade(&d.colors),
+                color_owner: d.colors.downgrade(),
                 colors: d.colors.iter().map(|v| v.as_ref().map(weak)).collect(),
                 depth: d.depth.as_ref().map(weak),
                 stencil: d.stencil.as_ref().map(weak),
@@ -189,13 +187,13 @@ impl Local {
                 prior.area == next.area
                     && prior.runs == Output::runs(next)
                     && (Arc::ptr_eq(&prior.roles, roles) || prior.roles == *roles)
-                    && prior.colors.len() == next.colors.len()
-                    && (std::ptr::eq(prior.color_owner.as_ptr(), Arc::as_ptr(&next.colors))
-                        || prior
-                            .colors
-                            .iter()
-                            .zip(next.colors.iter())
-                            .all(|(a, b)| same(a, b.as_ref())))
+                    && (prior.color_owner.is_owner_of(&next.colors)
+                        || (prior.colors.len() == next.colors.len()
+                            && prior
+                                .colors
+                                .iter()
+                                .zip(next.colors.iter())
+                                .all(|(a, b)| same(a, b.as_ref()))))
                     && same(&prior.depth, next.depth.as_ref())
                     && same(&prior.stencil, next.stencil.as_ref())
                     && same(&prior.rate, next.rate.as_ref().map(|r| r.source()))

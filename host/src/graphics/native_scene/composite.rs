@@ -21,7 +21,7 @@ pub(super) struct Cache {
 
 struct Targets {
     key: TargetKey,
-    colors: Arc<[Option<TextureView>]>,
+    colors: nvn::ColorTargets,
     depth: Option<TextureView>,
     stencil: Option<TextureView>,
 }
@@ -327,7 +327,7 @@ fn make_targets(
     };
     Ok(Targets {
         key,
-        colors: Arc::new([Some(image)]),
+        colors: nvn::ColorTargets::new(vec![Some(image)]),
         depth,
         stencil,
     })
