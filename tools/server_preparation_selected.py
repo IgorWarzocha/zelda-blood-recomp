@@ -14,7 +14,7 @@ import threading
 import time
 
 from server_preparation_desktop import Desktop
-from server_preparation_packet import CONTROL, INPUT, MAX_BYTES, MAX_FILES
+from server_preparation_packet import CONTROL, CONTROL_BYTES, INPUT, MAX_BYTES, MAX_FILES
 from server_preparation_setup import open_producer
 from server_preparation_transport import HEX, atomic_text, publish_files, remote_command, safe_destination
 from server_producer import ensure
@@ -62,7 +62,8 @@ def input_files(source, entries):
 
 
 def remote_eligible(files):
-    return len(files) + len(CONTROL) <= MAX_FILES and sum(row[1] for row in files.values()) <= MAX_BYTES - 16384
+    return (len(files) + len(CONTROL) <= MAX_FILES
+            and sum(row[1] for row in files.values()) <= MAX_BYTES - sum(CONTROL_BYTES.values()))
 
 
 def packet(request, manifest, files, destination):
@@ -113,13 +114,13 @@ class Selected:
         if now - self.status_at < 1:
             return
         self.status_at = now
-        total = self.archive["sources"] if self.archive is not None else self.total
+        total = self.archive["sources"] + self.archive.get("asset_candidates", 0) if self.archive is not None else self.total
         session._status(phase, total_jobs=total,
                         completed_jobs=sum(self.counts.values()),
                         desktop_phase="preparing", server_phase=session.progress.get("server_phase", "awaiting eligible work"),
                         live_nodes=len(self.active),
                         desktop_completed_jobs=self.served["desktop"], server_completed_jobs=self.served["server"],
-                        **{key + "_completed": self.counts[key] for key in ("compute", "graphics", "typed", "unavailable")})
+                        **{key + "_completed": self.counts[key] for key in ("compute", "graphics", "candidate", "typed", "unavailable")})
 
     def record(self, canonical, state, result, node, verified):
         session = self.session
@@ -162,15 +163,17 @@ class Selected:
         if archive.is_file():
             self.archive = json.loads(archive.read_text())
             mode, source = "--plan-archive", Path(self.archive["romfs"])
+            evidence = [session.directory / "asset-vertex-plan.json"]
             lines = None
             session._status("desktop-discovery")
         else:
             mode, source = "--plan-selected", root / "selection.tsv"
+            evidence = []
             lines = source.read_text().splitlines()
             if not 0 < len(lines) <= SELECTION_LIMIT:
                 raise ValueError("selected preparation needs from 1 to 4096 exact request records")
         command = self.desktop.command([
-            session.cpu_executable, mode, session.directory / "request.tsv", source])
+            session.cpu_executable, mode, session.directory / "request.tsv", source, *evidence])
         events = receipts(session, command, "desktop")
         if self.archive is not None:
             header = next(events, {})
@@ -187,14 +190,29 @@ class Selected:
         else:
             expected = len(lines)
         with (session.directory / "selected-plan.jsonl").open("x", buffering=1) as ledger:
-            for index, event in enumerate(events):
+            index = 0
+            for event in events:
+                if self.archive is not None and "asset_candidates" in event:
+                    count = event["asset_candidates"]
+                    identity = event.get("asset_roster", "")
+                    if (set(event) != {"asset_candidates", "asset_roster"} or "asset_candidates" in self.archive
+                            or type(count) is not int or count < 0
+                            or not isinstance(identity, str) or not HEX.fullmatch(identity)):
+                        raise ValueError("invalid asset vertex candidate roster")
+                    if self.archive.get("expected_asset_roster") not in (None, identity):
+                        raise ValueError("asset candidate roster no longer matches the interrupted run")
+                    self.archive["asset_candidates"] = count
+                    atomic_text(session.directory / "asset-candidate-roster.json", json.dumps(event) + "\n")
+                    expected += count
+                    continue
                 if index >= expected or event["index"] != index:
                     raise ValueError("selected producer input ordering differs")
                 line = event.pop("request") if lines is None else lines[index]
                 ledger.write(json.dumps(dict(request=line, **event)) + "\n")
                 self.admit(index, line, event, verified)
+                index += 1
             os.fsync(ledger.fileno())
-        if len(self.planned) != expected:
+        if len(self.planned) != expected or (self.archive is not None and "asset_candidates" not in self.archive):
             raise ValueError("selected producer did not qualify every exact request")
         with self.ready:
             self.plan_done = True
@@ -213,7 +231,7 @@ class Selected:
             canonical, source = event["canonical"], event["source"]
             if not HEX.fullmatch(canonical) or not HEX.fullmatch(source):
                 raise ValueError("invalid canonical shader plan identity")
-            kind, _ = line.split("\t")
+            kind = line.split("\t", 1)[0]
             if state == "alias":
                 if self.owners[canonical] != (kind, source):
                     raise ValueError("canonical shader alias differs from its owner")
@@ -352,7 +370,9 @@ class Selected:
                         archive_programs=None if self.archive is None else self.archive["programs"],
                         typed_sources=self.counts["typed"], compute_products=self.counts["compute"],
                         graphics_products=self.counts["graphics"],
-                        coverage_scope="archive-declared-sources" if self.archive is not None else "selected-observed-requests",
+                        asset_candidates=None if self.archive is None else self.archive["asset_candidates"],
+                        candidate_products=self.counts["candidate"],
+                        coverage_scope="archive-sources-and-asset-vertex" if self.archive is not None else "selected-observed-requests",
                         whole_title_ready=False)
 
     def close(self):

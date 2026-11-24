@@ -1,6 +1,7 @@
 //! Asset-proved vertex variants share the ordinary bounded CPU work stream.
 mod metadata;
 mod planning;
+pub(super) mod selected;
 
 use super::*;
 use std::{

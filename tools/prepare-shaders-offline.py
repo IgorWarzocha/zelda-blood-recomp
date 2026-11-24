@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """Show desktop/server offline shader preparation in the native loading window.
 
-Prepare the checked game archive's shader sources automatically, prioritising
-compute declarations. Use --selection only to prepare exact observed typed
+Prepare the checked game's source declarations and asset-proved vertex variants.
+Use --selection only to prepare exact observed typed
 requests instead. Both CPUs take bounded batches using the desktop device facts.
 Exit 2 means the chosen coverage is incomplete.
 To recover a former full-history run, attach to its existing receipts instead
@@ -47,6 +47,8 @@ def configure_selection(args):
             args.romfs = Path(json.loads(archive.read_text())["romfs"])
             roster = prior / "shader-server/archive-roster.json"
             args.archive_roster = json.loads(roster.read_text())["archive_roster"] if roster.is_file() else None
+            candidates = prior / "shader-server/asset-candidate-roster.json"
+            args.asset_roster = json.loads(candidates.read_text())["asset_roster"] if candidates.is_file() else None
         else:
             args.selection = prior / "selection.tsv"
     if not all((args.request_tsv, args.expected_compiler_id, args.out)):
@@ -86,7 +88,8 @@ def run(args):
     archive = args.selection is None
     if archive:
         atomic_text(out / "archive-request.json", json.dumps(dict(
-            romfs=str(args.romfs), expected_roster=getattr(args, "archive_roster", None))) + "\n")
+            romfs=str(args.romfs), expected_roster=getattr(args, "archive_roster", None),
+            expected_asset_roster=getattr(args, "asset_roster", None))) + "\n")
     else:
         atomic_text(out / "selection.tsv", args.selection)
     atomic_text(selected, "".join(f"{key}\t{value}\n" for key, value in request.items()))
@@ -124,12 +127,13 @@ def run(args):
             session.poll()
         ready = session.progress["selection_ready"]
         report.update(ok=ready, producer_completed=True, lease_released=True,
-                      status=("archive-sources-ready" if archive else "selection-ready") if ready else "coverage-incomplete",
+                      status=("archive-preparation-ready" if archive else "selection-ready") if ready else "coverage-incomplete",
                       whole_title_ready=False,
                       **{key: session.progress.get(key) for key in (
                           "completed_jobs", "selected_requests", "canonical_jobs",
                           "unavailable_jobs", "coverage_scope", "archive_sources", "archive_programs",
-                          "typed_sources", "compute_products", "graphics_products")})
+                          "typed_sources", "compute_products", "graphics_products",
+                          "asset_candidates", "candidate_products")})
         revision = session.directory / "source-revision"
         report["producer_revision"] = revision.read_text().strip() if revision.exists() else None
     except (Cancelled, KeyboardInterrupt):

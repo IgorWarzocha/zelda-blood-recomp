@@ -15,6 +15,7 @@ pub(crate) use archive::plan_archive;
 const SELECTION_LIMIT: usize = 4096;
 const BATCH_LIMIT: usize = 16;
 const SOURCE_BYTES: usize = 32 * 1024 * 1024;
+const BATCH_ROW_BYTES: usize = 2 * super::candidates::selected::MAX_PAYLOAD + 256;
 
 #[derive(Default)]
 struct Inputs {
@@ -119,7 +120,7 @@ enum Input {
     Compute(Recipe),
 }
 
-fn decode(key: &str) -> Result<[u8; 32], Error> {
+pub(super) fn decode(key: &str) -> Result<[u8; 32], Error> {
     if key.len() != 64 || !key.is_ascii() {
         return Err("invalid selected shader identity".into());
     }
@@ -131,9 +132,9 @@ fn decode(key: &str) -> Result<[u8; 32], Error> {
     Ok(identity)
 }
 
-fn manifest(path: &Path, limit: usize) -> Result<Vec<String>, Error> {
+fn manifest(path: &Path, limit: usize, row_bytes: usize) -> Result<Vec<String>, Error> {
     let file = std::fs::File::open(path).map_err(|e| e.to_string())?;
-    let extent = (limit * 192) as u64;
+    let extent = (limit * row_bytes) as u64;
     let mut text = String::new();
     file.take(extent + 1)
         .read_to_string(&mut text)
@@ -142,13 +143,13 @@ fn manifest(path: &Path, limit: usize) -> Result<Vec<String>, Error> {
         return Err("selected shader manifest exceeds its byte bound".into());
     }
     let lines = text.lines().map(str::to_owned).collect::<Vec<_>>();
-    if lines.is_empty() || lines.len() > limit {
+    if lines.is_empty() || lines.len() > limit || lines.iter().any(|line| line.len() > row_bytes) {
         return Err("selected shader manifest has an invalid entry count".into());
     }
     Ok(lines)
 }
 
-fn product(
+pub(super) fn product(
     compiler: &mut n::Compiler,
     source: &n::Source,
     spec: &n::Specialization,
@@ -244,17 +245,26 @@ fn compile(
     device: graphics::Device,
     output: &mut dyn Write,
 ) -> Result<(), Error> {
+    #[derive(Clone, Copy)]
+    enum Batch<'a> {
+        Request(Kind<'a>),
+        Candidate(&'a str, &'a str, &'a str),
+    }
     let mut jobs = Vec::new();
     let mut seen = HashSet::new();
     for line in lines {
-        let [canonical, kind, key] = line.split('\t').collect::<Vec<_>>()[..] else {
-            return Err("invalid canonical shader batch record".into());
+        let (canonical, entry) = match line.split('\t').collect::<Vec<_>>()[..] {
+            [canonical, kind, key] => (canonical, Batch::Request(Kind::parse(kind, key)?)),
+            [canonical, "candidate", source, digest, payload] => {
+                (canonical, Batch::Candidate(source, digest, payload))
+            }
+            _ => return Err("invalid canonical shader batch record".into()),
         };
         let canonical = decode(canonical)?;
         if !seen.insert(canonical) {
             return Err("duplicate canonical shader in batch".into());
         }
-        jobs.push((canonical, Kind::parse(kind, key)?));
+        jobs.push((canonical, entry));
     }
     let workers = std::thread::available_parallelism()
         .map_or(1, usize::from)
@@ -273,11 +283,27 @@ fn compile(
                 let mut compiler = compiler.fork_worker();
                 let mut inputs = Inputs::default();
                 while !cancel.load(Ordering::Acquire) {
-                    let Some(&(canonical, kind)) = jobs.get(next.fetch_add(1, Ordering::Relaxed))
+                    let Some(&(canonical, entry)) = jobs.get(next.fetch_add(1, Ordering::Relaxed))
                     else {
                         break;
                     };
                     let result = (|| -> Result<_, Error> {
+                        let kind = match entry {
+                            Batch::Request(kind) => kind,
+                            Batch::Candidate(source, digest, payload) => {
+                                return super::candidates::selected::compile(
+                                    root,
+                                    source,
+                                    digest,
+                                    payload,
+                                    canonical,
+                                    target,
+                                    device,
+                                    &mut compiler,
+                                    cancel,
+                                );
+                            }
+                        };
                         if let Kind::Original(key) = kind {
                             return archive::compile(
                                 root,
@@ -363,6 +389,7 @@ pub(crate) fn run(
         } else {
             BATCH_LIMIT
         },
+        if planning { 192 } else { BATCH_ROW_BYTES },
     )?;
     let mut output = std::io::BufWriter::new(std::io::stdout().lock());
     if planning {

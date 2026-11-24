@@ -109,7 +109,7 @@ class Progress:
         elif raw.get("policy") == "selected-batches" and "total_jobs" in raw:
             snapshot["total"] = int(raw["total_jobs"])
             snapshot["completed"] = int(raw["completed_jobs"])
-            for key in ("compute", "graphics", "typed", "unavailable"):
+            for key in ("compute", "graphics", "candidate", "typed", "unavailable"):
                 snapshot[key + "_completed"] = int(raw.get(key + "_completed", "0"))
         if phase in ("verifying-local", "verifying-remote", "transferring"):
             for key in ("files_done", "files_total", "bytes_done", "bytes_total", "hashed_bytes"):
@@ -126,6 +126,7 @@ class Progress:
         if result is not None:
             status = result.get("status", "cancelled" if (self.backend / "cancelled").exists() else "failed")
             phase = {"whole-title-ready": "done", "selection-ready": "done", "archive-sources-ready": "done",
+                     "archive-preparation-ready": "done",
                      "coverage-incomplete": "incomplete"}.get(status, status)
             snapshot["status"] = status
             if result.get("error"):

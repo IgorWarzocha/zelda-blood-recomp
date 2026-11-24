@@ -4,12 +4,14 @@ use super::*;
 pub(crate) fn plan_archive(
     root: &Path,
     romfs: &Path,
+    evidence: &Path,
     target: CpuPreparationTarget,
+    device: graphics::Device,
 ) -> Result<(), Error> {
     let cache = root.parent().ok_or("missing archive profile cache")?;
     // This owner verifies the saved plan against the actual RomFS backing and
     // discovers from the image only when those immutable declarations changed.
-    discovery::prepare_shader_sources_with_assets(romfs, cache, &mut |_, _| Ok(()))?;
+    let assets = discovery::prepare_shader_sources_with_assets(romfs, cache, &mut |_, _| Ok(()))?;
     let inventory = shader::archive::SourceInventory::load_native(root).map_err(|e| e.0)?;
     let mut seen = HashSet::new();
     let mut roster = Vec::new();
@@ -22,8 +24,13 @@ pub(crate) fn plan_archive(
     for stage in stages
         .clone()
         .filter(|stage| stage.stage == shader::Stage::Compute)
-        .chain(stages.filter(|stage| stage.stage != shader::Stage::Compute))
     {
+        if seen.insert(stage.source) {
+            roster.push(stage.source);
+        }
+    }
+    let compute = roster.len();
+    for stage in stages.filter(|stage| stage.stage != shader::Stage::Compute) {
         if seen.insert(stage.source) {
             roster.push(stage.source);
         }
@@ -31,7 +38,8 @@ pub(crate) fn plan_archive(
     if roster.is_empty() {
         return Err("checked archive has no shader source declarations".into());
     }
-    let mut identities = b"NVN-ARCHIVE-SOURCE-ROSTER-1".to_vec();
+    let mut identities = b"NVN-ARCHIVE-SOURCE-ROSTER-2".to_vec();
+    identities.extend(assets.identity);
     identities.extend(roster.iter().flatten());
     let roster_id = hex(&n::preparation_digest(&identities));
     let mut output = std::io::BufWriter::new(std::io::stdout().lock());
@@ -46,18 +54,46 @@ pub(crate) fn plan_archive(
     )?;
     let mut compiler = n::Compiler::default();
     compiler.set_directory(root);
-    for (index, digest) in roster.into_iter().enumerate() {
+    let mut index = 0;
+    let original = |output: &mut dyn Write, compiler: &mut n::Compiler, index, digest: [u8; 32]| {
         let request = format!("original\t{}", hex(&digest));
-        let row = admit(root, digest, target, &mut compiler).unwrap_or_else(|error| {
+        let row = admit(root, digest, target, compiler).unwrap_or_else(|error| {
             format!("\"state\":\"unavailable\",\"detail\":{}", string(&error))
         });
         write(
-            &mut output,
+            output,
             &format!(
                 "{{\"index\":{index},\"request\":{},{row}}}",
                 string(&request)
             ),
-        )?;
+        )
+    };
+    for &digest in &roster[..compute] {
+        original(&mut output, &mut compiler, index, digest)?;
+        index += 1;
+    }
+    // Source workers can compile the first ready compute jobs while the desktop
+    // derives vertex variants from the checked model/material/format owners.
+    use crate::stream::candidates::Candidates;
+    let candidates = Candidates::new(root, Some(assets), target, Some(device))?;
+    n::publish_preparation_record(evidence, candidates.metadata().as_bytes())
+        .map_err(|e| e.to_string())?;
+    let mut asset_roster = Vec::new();
+    candidates.work_bytes(&mut asset_roster);
+    let asset_roster = hex(&n::preparation_digest(&asset_roster));
+    write(
+        &mut output,
+        &format!(
+            "{{\"asset_candidates\":{},\"asset_roster\":{}}}",
+            candidates.len(),
+            string(&asset_roster)
+        ),
+    )?;
+    candidates.selected(root, &mut output, &mut compiler, index)?;
+    index += candidates.len();
+    for &digest in &roster[compute..] {
+        original(&mut output, &mut compiler, index, digest)?;
+        index += 1;
     }
     Ok(())
 }

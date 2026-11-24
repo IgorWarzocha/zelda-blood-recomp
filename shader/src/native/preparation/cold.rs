@@ -111,13 +111,37 @@ impl ColdRequest {
         file.take(MAX_BYTES + 1)
             .read_to_end(&mut bytes)
             .map_err(|e| e.to_string())?;
+        Self::decode(&bytes, identity)
+    }
+
+    /// Carry the same checked request codec without creating a queue file.
+    pub fn encode(
+        source: &Source,
+        specialization: &Specialization,
+    ) -> Result<Vec<u8>, CompileFailure> {
+        let mut bytes = MAGIC.to_vec();
+        bytes.extend_from_slice(compiler_identity().as_bytes());
+        ABI_VERSION.put(&mut bytes);
+        optimizer::verify()?;
+        true.put(&mut bytes);
+        source.identity().put(&mut bytes);
+        specialization.put(&mut bytes);
+        if bytes.len() as u64 > MAX_BYTES {
+            return Err(CompileFailure::SourcePersistence(
+                "cold request size".into(),
+            ));
+        }
+        Ok(bytes)
+    }
+
+    pub fn decode(bytes: &[u8], identity: &[u8; 32]) -> Result<Self, String> {
         let compiler = compiler_identity().as_bytes();
         let header = 8 + compiler.len();
         if bytes.len() < header
             || bytes.len() as u64 > MAX_BYTES
             || &bytes[..8] != MAGIC
             || &bytes[8..header] != compiler
-            || preparation_digest(&bytes) != *identity
+            || preparation_digest(bytes) != *identity
         {
             return Err("cold request compiler/header/checksum mismatch".into());
         }
@@ -142,6 +166,10 @@ impl ColdRequest {
 
     pub fn load_source(&self, root: &Path) -> Result<Source, String> {
         Source::load_native(root, &self.source)
+    }
+
+    pub fn matches_source(&self, source: &Source) -> bool {
+        self.source == source.identity()
     }
 }
 
@@ -176,18 +204,7 @@ impl Compiler {
         let root = self.directory.as_ref().ok_or_else(|| {
             CompileFailure::SourcePersistence("cold compilation requires a source directory".into())
         })?;
-        let mut bytes = MAGIC.to_vec();
-        bytes.extend_from_slice(compiler_identity().as_bytes());
-        ABI_VERSION.put(&mut bytes);
-        optimizer::verify()?;
-        true.put(&mut bytes);
-        source.identity().put(&mut bytes);
-        specialization.put(&mut bytes);
-        if bytes.len() as u64 > MAX_BYTES {
-            return Err(CompileFailure::SourcePersistence(
-                "cold request size".into(),
-            ));
-        }
+        let bytes = ColdRequest::encode(source, specialization)?;
         let identity = preparation_digest(&bytes);
         let path = request_path(root, &identity, directory);
         if path.exists() {

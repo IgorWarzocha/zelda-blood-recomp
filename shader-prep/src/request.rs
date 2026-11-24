@@ -73,7 +73,7 @@ pub(super) fn run(args: &[String]) -> Result<bool, String> {
     {
         return Err("invalid native NVN target device facts".into());
     }
-    if let [mode, _, manifest] = args {
+    if let [mode, _, romfs, evidence] = args {
         if mode == "--plan-archive" && scope == "known" {
             let root = Path::new(source);
             if !root.is_absolute()
@@ -82,9 +82,17 @@ pub(super) fn run(args: &[String]) -> Result<bool, String> {
             {
                 return Err("archive preparation requires its canonical source root".into());
             }
-            return stream::selection::plan_archive(root, Path::new(manifest), target)
-                .map(|()| true);
+            return stream::selection::plan_archive(
+                root,
+                Path::new(romfs),
+                Path::new(evidence),
+                target,
+                graphics,
+            )
+            .map(|()| true);
         }
+    }
+    if let [mode, _, manifest] = args {
         if mode == "--plan-selected" || mode == "--compile-selected" {
             let root = Path::new(source);
             if scope != "known"
@@ -153,7 +161,7 @@ pub(super) fn run(args: &[String]) -> Result<bool, String> {
     Ok(false)
 }
 
-const USAGE: &str = "usage: prepare-shaders --plan-archive REQUEST_TSV ROMFS\n       prepare-shaders --archive REQUEST_TSV ROMFS CACHE (standalone archive diagnostic)\n       prepare-shaders --plan-selected|--compile-selected REQUEST_TSV MANIFEST\n       prepare-shaders --compute-recipes REQUEST_TSV native-direct/RECIPE.compute ...\n       prepare-shaders --graphics-requests REQUEST_TSV REQUEST_SHA256 ...";
+const USAGE: &str = "usage: prepare-shaders --plan-archive REQUEST_TSV ROMFS ASSET_EVIDENCE\n       prepare-shaders --archive REQUEST_TSV ROMFS CACHE (standalone archive diagnostic)\n       prepare-shaders --plan-selected|--compile-selected REQUEST_TSV MANIFEST\n       prepare-shaders --compute-recipes REQUEST_TSV native-direct/RECIPE.compute ...\n       prepare-shaders --graphics-requests REQUEST_TSV REQUEST_SHA256 ...";
 
 pub(crate) fn graphics_device(
     subgroups: &str,

@@ -10,6 +10,7 @@ import tarfile
 
 MAX_BYTES = 64 * 1024**2
 MAX_FILES = 384
+CONTROL_BYTES = {"request.tsv": 8192, "batch.tsv": 256 * 1024}
 FREE_RESERVE = 2 * 1024**3
 # At most 16 output owners, using the native artifact store's 64 MiB
 # per-record limit. Allow room for commit temporaries and helper receipts.
@@ -20,7 +21,7 @@ INPUT = re.compile(
     r"(?:native-graphics-requests/[0-9a-f]{64}\.request|"
     r"native-direct/(?:[0-9a-f]{64}\.origin|[0-9a-f]{16}\.compute)|"
     r"originals/[0-9a-f]{64}\.source)\Z")
-CONTROL = {"batch.tsv", "request.tsv"}
+CONTROL = CONTROL_BYTES.keys()
 
 
 def admit(directory):
@@ -57,7 +58,7 @@ def extract(run):
             if name not in CONTROL and not INPUT.fullmatch(name):
                 raise ValueError("invalid offline packet path")
             size += entry.size
-            if entry.size < 0 or size > MAX_BYTES or (name in CONTROL and entry.size > 8192):
+            if entry.size < 0 or size > MAX_BYTES or entry.size > CONTROL_BYTES.get(name, MAX_BYTES):
                 raise ValueError("offline packet exceeds byte admission")
             seen.add(name)
             target = stage / name if name in CONTROL else root / name
