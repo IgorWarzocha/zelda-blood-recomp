@@ -17,7 +17,7 @@ For exclusive resources crossing families, emit the required matching release an
 
 Each pending node names its real releasing producer and wake route. Admit under jointly sized queue, scratch and retained input limits. Wake the original operation, requalify only mutable facts, and keep guest publication ordered even when private GPU work completes in a different order. Retain real guest event values and wraparound comparisons. A device timeline certifies a physical point, not an arbitrary guest event or a successful shader result.
 
-Use SDMA for a substantial existing representation-preserving copy class in the same scheduler. Keep transfer-only family exposure an explicit capability. The query-only opt-in on this desktop did not execute copies. Verify the actual RADV path, including compute fallback and temporary storage for image copies. See [residency and engines](rdna4-residency-and-engines.md) and [command supply](rdna4-command-supply.md).
+Use SDMA for a substantial existing representation-preserving copy class in the same scheduler. Keep transfer-only family exposure an explicit capability. Verify the actual RADV path, including compute fallback and temporary storage for image copies. See [residency and engines](rdna4-residency-and-engines.md) and [command supply](rdna4-command-supply.md).
 
 ## What to reject
 

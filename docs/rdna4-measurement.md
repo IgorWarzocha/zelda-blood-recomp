@@ -1,30 +1,12 @@
-# Locate the limit before raising the memory clock
+# Diagnosing GPU supply and memory service
 
-Use this plan alongside the [architecture changes](zelda-performance-direction.md), not in front of them. Instrument the exact decisions that matter and validate coherent batches against completed guest work.
-
-This is the measurement companion to [Feeding Zelda's RDNA 4 GPU](rdna4-useful-gpu-work.md). Source inspected through `6a82f16f`. It uses existing real-game receipts. No clock changes, game runs or device changes were made to write it.
-
-## What the old captures can already rule out
-
-The [three forest SQTT captures](../build/diagnostics/20261123-forest-sqtt/hardware-analysis.md) bracket different host-present intervals on the older `c6f2e7ae` runtime. They are not successive sections of one guest frame.
-
-| Interval | Host duration | RGP idle | Work present |
-| --- | ---: | ---: | --- |
-| 7036 | 84.65 ms | 72.96% | 22 submits, 202 command buffers, 2,506 events |
-| 7143 | 67.77 ms | 99.85% | Refresh-scale interval, 19 submits and 29 events |
-| 7250 | 108.74 ms | 59.69% | 10 submits, 346 command buffers, 7,488 events |
-
-There is no evidence here of continuous external-memory demand throughout these intervals. Equally, a short memory-bound dispatch can occur inside a mostly idle interval. Do not use the busy fraction to scale an ideal FPS: the three captures have no common completed-frame endpoint and the instrumentation adds significant traffic. Contrast 7143 and 7250 when examining a suspected pre-present spike. Both contain a host present. They carry profoundly different guest work.
-
-The trace contains one example of a repeated long fragment event with only a handful of sampled waves, and later traces contain fragments with large scratch allocation. Neither finding justifies treating the entire GPU phase as bandwidth-bound. Report whether the observed event shows low eligible-wave supply, waits on dependent loads, high spill activity, throughput limits or simply too few waves. Occupancy is a means to hide latency, not the goal.
-
-The [mapped successor capture](../build/diagnostics/20261123-mapped-forest-sqtt/receipt.md) is the stronger dispatch reference. It attributed (16, 9, 12) to executed translated compute using the same-process PSO map and matching executable bytes. Instruction samples cover 208 of 27,648 waves. They show a high share of displayed instruction latency at load waits adjacent to C5/C3. That establishes a candidate dependency chain inside a busy dispatch, not GDDR bandwidth or a whole-frame bottleneck. The same provenance workflow distinguishes an API task shader exported as hardware CS from utility compute. The old unlabelled event is no longer the best available reference.
+Low clock or busy readings cannot distinguish a starved queue from expensive active work. Join real guest progress, the original releasing producer and device execution before changing policy.
 
 ## Separate the clocks and counters
 
 | Quantity | Collector and scope | Failure mode |
 | --- | --- | --- |
-| Guest progress | Genuine `present.counter` completions with the startup private-to-monotonic bridge. Select endpoints from actual input-release +77 to +107 s. | WSI refresh, host repaint, a submit, a GPU completion for one body and a completed guest frame are all different. |
+| Guest progress | Genuine `present.counter` completions with the startup private-to-monotonic bridge. Select matched endpoints after the scene settles. | WSI refresh, host repaint, a submit, a GPU completion for one body and a completed guest frame are all different. |
 | Readiness and queue backlog | Original ordered ticket, ready time, submitted timeline point and actual device start/end or same-run GPU trace. Carry the true wait value and producer. | A timeline's latest observed value is delayed evidence. Submitted depth can be high while the queue is blocked. Call duration is not queue latency. |
 | GPU event service | RGP work intervals or targeted timestamps. For a CPU/GPU join, query supported device and host domains using [calibrated timestamps](https://docs.vulkan.org/refpages/latest/refpages/source/vkGetCalibratedTimestampsKHR.html). Keep `maxDeviation`, timestamp period and family valid bits, calibration start/end and uncertainty. | Device clocks, SPM ticks and CPU monotonic timestamps are not interchangeable. Cross-queue overlap cannot be inferred from uncalibrated values or from two broad scopes including waits. |
 | Clocks, power and busy | Read-only runner telemetry keyed by PCI BDF. Preserve instantaneous and averaged fields and the sample read duration. | Driver reads are sequential. Log emission time is not firmware update time. Polling more often than update cadence can repeat a value and perturb submission. Treat the clock edge as an interval. |
@@ -37,7 +19,7 @@ Reuse the existing Vulkan clock owner in `vk/src/gpu/game/causal_trace.rs` and t
 
 Be explicit about what two byte series measure. GPU-read access to host-backed pages, CPU writes through mapped local VRAM, Vulkan copy payload, cache lines filled and controller transactions are not additive across layers. Counter peaks above plausible bandwidth are a reason to recheck granularity, timebase, component selection, units and profiling traffic. They are not a reason to clip the data to the advertised bandwidth. [Vulkan performance queries](https://docs.vulkan.org/refpages/latest/refpages/source/VK_KHR_performance_query.html) can expose queue-family-specific counters on some drivers. Enumerate scope, units, pass count and profiling lock requirements on this installed RADV stack before scheduling a run. Multipass queries are diagnostic only and must preserve equivalent work between passes.
 
-## A run sequence that can reject the wrong explanation
+## Match the workload and isolate one cause
 
 1. **Baseline at automatic policy.** Retain the exact loaded game and shader identities, renderer config, compositor, CPU quota, driver/firmware stack, equivalent visual scene and genuine completions. Capture the later forest window and one less GPU-intensive in-game phase if the contrast helps locate the issue. Keep one low-overhead throughput run without detailed probes. In a second run with passive telemetry, compare its FPS and validate the actual telemetry coverage in monotonic time. Record whether current and average UCLK actually differ and how many distinct firmware samples were observed.
 2. **Find the burst producer.** Capture both a rendering-bearing and a refresh-scale host interval if the hardware profiler is tied to host presents. Keep a bounded same-process native PSO map and exact driver flags. Separate next submit absent, readiness blocked on a guest release, issued batch waiting on an already submitted producer, GPU actively executing, and display waiting after the last relevant GPU work. A matched event tag should name the original operation, queue, generation and pipeline, not just dispatch dimensions. For a memory-clock rise, check whether its uncertainty overlaps current draw/copy work, prior work, scaling/compositor, or none of the instrumented workload. A spike seen only with SQTT+SPM enabled is not ordinary behaviour.
@@ -46,18 +28,8 @@ Be explicit about what two byte series measure. GPU-read access to host-backed p
 
 For each comparison report three things separately: completed displays and frame intervals, active service at equivalent operations, and work/traffic removed or overlapped. Record idle tails and missing edges. A faster GPU event does not make a late next submission arrive sooner. A sustained useful-work increase is welcome, but a rising memory clock with unchanged work per second is not an optimisation.
 
-## What a newer Mesa comparison can answer
-
-[Mesa 26.3.0 release notes](https://docs.mesa3d.org/relnotes/26.3.0.html) list GFX12 performance-query support. It is a reason to enumerate counters on a separately qualified newer stack, not proof that it exposes an external GDDR6 byte count. ACO changes worth comparing include [scalar memory optimisation after copy propagation](https://chromium.googlesource.com/external/gitlab.freedesktop.org/mesa/mesa/+/5cde868f9e72e0e2c336c91a1f80a08323667672) and [constant-load register-type selection](https://chromium.googlesource.com/external/gitlab.freedesktop.org/mesa/mesa/+/308a082256accee311db146c4c7947e312d20c67). Check their actual presence in 26.2.5, including backports. The [conditional-mask encoding change](https://chromium.googlesource.com/external/gitlab.freedesktop.org/mesa/mesa/+/8ac0d50d58233c49d6876e8f9c112f4cbb09180c) reports 0.10% aggregate code-size reduction among affected Navi48 shaders in its own corpus. That is not evidence that a driver upgrade will solve Zelda's shader expansion. The [selective MEM_ORDERED change](https://chromium.googlesource.com/external/gitlab.freedesktop.org/mesa/mesa/+/ee4f30264bef787d9e0d309ced94ac8e3af7d2d1) targets pre-GFX12.
+## Comparing drivers
 
 If comparing drivers, hold the application source, specialization, effective workload and warm state fixed. Rejoin the exact executed PSOs inside each run. Compare waits, native code, scratch, allocated registers, wave size and event time, then measure ordinary throughput separately. Do not pick the largest installed binary as the lead without executed timing. If instruction scheduling remains implicated after the comparison, [ACO debug controls](https://docs.mesa3d.org/envvars.html) can help isolate scheduling and liveness in a diagnostic build. They are not release settings.
 
 Primary references: [Linux AMDGPU sensors and DPM](https://docs.kernel.org/gpu/amdgpu/thermal.html), [AMDGPU memory usage](https://docs.kernel.org/gpu/amdgpu/driver-misc.html), [DRM fdinfo](https://docs.kernel.org/gpu/drm-usage-stats.html), [AMD RGP event and counter views](https://gpuopen.com/manuals/rgp_manual/events_windows/), [Vulkan calibrated timestamp reference](https://docs.vulkan.org/refpages/latest/refpages/source/vkGetCalibratedTimestampsKHR.html).
-
-## What the 08:47 RGP screenshots establish
-
-One explorer inspected the 08:47:36 frame 5516 RGP capture from controller run `20261123T084342.776279Z-rgp-controller`. This was `profile_peak`, not ordinary acceptance. Its same-process pipeline map identifies `811687ab51485be2` as native graphics. The selected indexed draw, event 626, shows a fragment theoretical occupancy limit of 5/16 with 256 allocated VGPRs. That names an executed candidate. The UI does not establish executed spill traffic or its share of full guest-frame service. The smaller binaries in the separate comparison are not joined to event 626.
-
-The CPU submit markers cluster, but **a gap between CPU submit markers is not necessarily a GPU-idle gap**. Event 626 executes during one such marker gap. Map queue acceptance to actual device events and waits before attributing that gap to host supply. The [earlier mapped forest receipt](../build/diagnostics/20261123-mapped-forest-sqtt/receipt.md) is independent GPU-gap evidence, not the releasing-producer receipt for this capture.
-
-Keep both legs of the integrated pass: advance ready-prefix publication and independent producer execution, and remove class-wide shader expansion where the admitted path permits it. Use matched event timing and exact executable identity to verify the shader result. Use the oldest usable prefix, its actual producer and first device use to verify the supply result.

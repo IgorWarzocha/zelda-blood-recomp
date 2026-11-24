@@ -1,55 +1,6 @@
 # Host observations inside an accepted physical batch
 
-This document describes the original #331 prototype. Its own game captures
-did not show early release. [PR #337's integrated report path](exact-event-dependencies.md)
-is the current implementation and carries the positive original-game evidence.
-
-> Integration update: PR #337 incorporates this implementation and #333's complete report fragments. It extends the qualified native marker path with portable timeline completion points, carries observations through actual SDK/predicate reads and multi-fragment page publications, and splits coalesced release intervals at original producer boundaries. The historical qualification notes below apply to the earlier implementation, not a build or performance result for the combined branch. See [exact event dependencies](exact-event-dependencies.md).
-
-A native CPU read can use an owned producer point before an unrelated physical
-suffix retires. The physical submission still owns every original Program,
-mapping, allocation and generated-use lease until its normal timeline value.
-An observation never advances that timeline or retires those resources.
-
-The ordinary class sits between existing query-free native Programs. The
-demanded-report class can also cut an ordinary Program after its original report
-resolver has written a complete previously blocked publication fragment. Both
-classes keep original guest operations and one VkSubmitInfo2. No work moves into
-a separate physical queue submission.
-
-A compiled path is not early-publication acceptance. The original game must
-exercise the exact report class and publish before its physical tail. Existing
-native-point coverage has not yet established that result.
-
-## Qualification and fallback
-
-Native capability and the individual observation are separate proofs.
-
-| Boundary | Required proof |
-| --- | --- |
-| Native implementation | Actual physical driver is MESA_RADV 26.2.5, with matching Mesa driverInfo, GFX1201 device route, a graphics/compute queue family, and little-endian Linux x86-64 host. |
-| Host storage | Raw source and prefix snapshot use mapped HOST_VISIBLE and HOST_COHERENT Vulkan memory. The host publication uses the existing separately allocated raw-pool path. |
-| Accepted body | Shared canonical-memory storage imports, scene work, generated command chains, image seed acquisitions, interior waits and diagnostic companions keep their existing full-tail path. The ordinary class remains query-free. |
-| Ordinary producer position | The admitted physical effects cover every nominated byte. Their last touch is their last possible writer, with at least one existing Program after that position. |
-| Report producer position | A complete blocked publication interval is covered by original report outputs. Their final actual writers are reports, no later bound operation or alias touches those bytes, and the recorded cut leaves original commands after it. The final proof uses actual physical Programs after query-ledger companions are inserted. |
-| Actual CPU demand | One native read fault produces one page publication with one retained direct fragment. A native store, multiple fragments, SDK sample or ordinary range publication keeps its existing wait. |
-| Byte authority | The original HostVisible owner covers the exact PhysicalSlice and matches the original page writer. Commit rechecks that same owner, guard generation and WriteReceipt under the publication and address-space owners. |
-
-The original raw-host mapping is already an allocation-owner receipt:
-Block::mapped checks HOST_VISIBLE | HOST_COHERENT and rejects imported storage
-before creating it. Submission admission retains and validates that receipt.
-Point selection borrows that fact without reading private allocation internals.
-
-Unqualified requests retain the complete physical Submission. The startup
-receipt states the selected driver/version/queue and whether points are enabled.
-The driver condition is deliberately an exact inspected implementation, not a
-claim that every RADV version has the same protocol.
-
-The same writer checks include every retained fused source, selected launch and
-private alias bridge. Their physical interval summary is derived once and kept
-with the admitted encoding. A demand joins that summary; it does not replay all
-Program effects. Conditional actions remain possible writers. Their original
-GPU condition and preservation operations still determine the actual bytes.
+An early CPU observation owns a real producer point, exact released bytes and the fault verdict of the prefix that produced them. The full submission still retires all original command and resource leases. See [exact event dependencies](exact-event-dependencies.md) for the portable timeline route and canonical page publication.
 
 ## Two different owners
 
@@ -71,6 +22,12 @@ verdict. Actual device loss, reset or invalid writes remain fatal hardware-healt
 conditions, including when a driver reports a completed timeline.
 
 ## Vulkan boundary and inspected native protocol
+
+The native marker is qualified only for discrete GFX1201 on RADV Mesa 26.2.5,
+with matching driver identity and graphics plus compute queue support, on
+little-endian Linux x86-64. It requires coherent host-visible storage for the
+raw source and the prefix snapshot. Other drivers use the timeline route for a
+qualified cut. An unqualified cut keeps the full tail.
 
 The portable part is deliberately limited. Vulkan permits host event queries
 when DEVICE_ONLY is absent. SetEvent2 excludes HOST from both stage masks and
@@ -147,7 +104,7 @@ LFENCE for its mandatory read barrier and compiler ordering for ordinary SMP
 load-acquire. Intel SDM Volume 2A's LFENCE entry also specifies load ordering for
 weak memory types.
 
-Every successful Point::completed path now executes the Rust acquire fence and
+Every successful Point::completed path executes the Rust acquire fence and
 an explicit x86 LFENCE before reading the snapshot or lending raw-byte readiness.
 That includes the cached observed-ready path: another CPU's WB acquire load of
 the published flag must also precede its possible WC payload loads. The
@@ -222,113 +179,8 @@ coherency/seed.rs, coherency.rs, nvn/src/device/mapped_uploads.rs,
 nvn/src/program/stream.rs, nvn/src/hazards/access.rs and
 memory/src/host/canonical.rs.
 
-## Demanded query and report cuts
+## Report placement
 
-A native fault can require more bytes than one report writes. The scheduling
-hint therefore retains the complete admitted DirectPatch interval. Its CPU start
-is the original faulting page plus DirectPatch.at, and its size is the original
-physical slice size. It is not a guessed guest load width.
+Nominate a cut only from a real blocked observation of the complete publication interval. A fault address or a page's report cohort cannot establish the guest load width. A selected report cut must prove full coverage by final report writers, including actual physical companions, and leave real suffix work. Do not lend an early point across a later touch, an unproved alias, or incomplete coverage.
 
-Only a real single-page, single-fragment native READ whose existing readiness
-check returns Waiting records this hint. The demand owner keeps one latest
-blocked interval per pool incarnation and page. A weak page token and weak demand
-owner let the delayed readiness check update that same entry. Pool retirement
-removes the entry before backing retirement. A delayed check cannot recreate it
-or retain the physical Pool.
-
-The existing observed-byte bitmap still selects ordinary final raw releases.
-Report scheduling uses the complete blocked interval separately. Capture lends
-that interval only when a current retained Plan write covers it in full. It
-does not clip a large publication into one hint per report.
-
-Source sealing records each original aligned 16-byte report output in an
-allocation-owned offset index. A current demand visits only overlapping report
-cells. Missing cells decline the nomination. Complete coverage selects the last
-report operation covering the required interval. The encoding cache key retains
-the original source anchor, offset, length and final operation alongside the
-existing material selection. The immutable Source retains the allocation owner.
-Neither a historical virtual address nor a live registry rescan supplies that
-identity.
-
-An interval containing 42 adjacent reports therefore nominates one boundary
-after the last covering report. If that boundary has no original suffix, it is
-declined. A partial report union is also declined. The number of reports in a
-containing batch cannot establish report attribution.
-
-Recording expands the actual selected launches, alias bridges and fused sources
-once. Its reverse qualification derives final report-writer coverage and checks
-every later touch. An intervening non-report overwrite removes its bytes from
-that coverage. A surviving cut closes compare batching so a later private
-comparison cannot move its effects before the observation.
-
-At the selected original report operation, Pending.flush resolves the original
-queued reports, reductions and resets in their original order. The same sample
-Recording continues into the next physical command buffer. Its issued query
-slots are reset only at their existing first segment, and original WAIT copies
-consume the same query leases. Timestamp samples remain at original operation
-positions, with the accepted batch's existing calibration epoch. The new boundary
-does not create a fresh counter, query namespace, timestamp source or reset.
-
-The query-copy dependency remains the original
-[vkCmdCopyQueryPoolResults](https://docs.vulkan.org/refpages/latest/refpages/source/vkCmdCopyQueryPoolResults.html)
-WAIT operation and its existing transfer-to-compute dependency. No host poll,
-synthetic completion signal or guessed result substitutes for those copies.
-
-Generated tape selection remains authoritative. A selected tape ignores these
-hints, and ordinary recording declines report cuts when generated islands, gates,
-scene work or shared canonical-memory imports are present. Nested linked
-products and incomplete source coverage also retain their existing route.
-
-After the sample ledger inserts its original reduction companions, submission
-checks the exact current raw release against the recorded whole interval. It
-also checks all later physical Programs. Only then does it insert the existing
-one-shot prefix snapshot and event after the exact retained command ordinal.
-The final HostRaw companion is excluded from useful-suffix evidence. Every
-Program command slot, descriptor, query lease, report table, epoch and allocation
-still retires at the original complete Submission.
-
-## Remaining classes
-
-The native guard requires UFFD THREAD_ID and EXACT_ADDRESS and preserves the
-faulting byte offset, thread and read/write kind. CpuGuardFault contains no
-original guest load width or operation identity. Its max_bytes field is a
-publication limit. A page's report cohort therefore does not prove how many
-bytes the faulting guest load requires. Equally, copying a guessed word and
-unguarding the whole page would expose other unready bytes. A narrower native
-observer requires an original width/site receipt and a correct page-resume
-mechanism, not inference from a nearby instruction.
-
-Guest fences/events, SDK sample observations, partial CPU stores, multiple direct
-fragments, generated bodies and additional native implementations retain their
-existing complete physical receipts until their own classes are qualified.
-
-## Acceptance evidence
-
-The original game workload must demonstrate all of the following before the
-in-batch observation goal is marked complete:
-
-- The actual loaded driver and installed package match the inspected source tag,
-  and the startup capability receipt selects the documented GFX/queue route.
-- An original native read joins its original page generation, exact physical
-  bytes, retained HostVisible identity and writer receipt.
-- nvn_host_point_accepted names the actual physical Program and command
-  ordinal, with useful suffix commands in the same VkSubmitInfo2. Nonzero
-  report_bytes identifies bytes proved to have original report writers.
-- nvn_native_point_loan joins that accepted point to the complete admitted
-  publication_start and byte count. It does not infer the guest load width.
-- nvn_native_point_publish occurs after the canonical copy and guard release
-  while physical_complete is false, with the owned prefix verdict successful.
-- The accepted batch has no extra physical submission or queue chunk, and
-  original operation, fault, CPU history and lease-retirement behavior survives.
-- Unsupported requests visibly use their original full-tail path.
-
-nvn_host_point_ready records the first successful existing consumer readiness
-check. Its ready_ns is sampled after the prefix verdict is verified and before
-the observed-ready flag is published. It adds no completion poll. This is the
-time of CPU confirmation, not an inferred GPU execution timestamp. Comparing it
-with the matching publication can expose later host ownership delay without
-attributing that delay to the GPU.
-
-Actual game inputs, captures, joins and driver-source hashes stay with the
-private validation receipt. No synthetic producer, fabricated event signal or
-expected readback value establishes this acceptance.
+Report copies and reductions retain the original order and query leases. The sample ledger inserts the original companions before final producer qualification. The normal tail remains authoritative when a cut declines.

@@ -2,13 +2,7 @@
 
 ## Boundary
 
-The Forest supply path used to repeat a CPU projection after native preparation.
-`Source` already retained the exact native `Mapping` owners, but host coherency
-walked the current SDK pool directory and its virtual pages for every new
-programme. Image installation or mapping changes could also rebuild the buffer
-part of a host plan even when its native source was unchanged.
-
-A physical pool registration now records its immutable SDK incarnation and
+A physical pool registration records its immutable SDK incarnation and
 optional canonical CPU base. Source sealing composes those facts with the
 original admitted mappings and canonical read/write footprint. Adjacent rows
 coalesce only when their pool, caller and CPU offsets, and access roles agree.
@@ -85,23 +79,60 @@ projection therefore comes from the original admitted `Mapping` and its
 `Buffer` registration, never an address-only search for a Vulkan buffer.
 See the [Vulkan buffer-device-address contract](https://docs.vulkan.org/refpages/latest/refpages/source/vkGetBufferDeviceAddress.html).
 
-## Evidence and qualification
+## Shader window mapping loans
 
-The accepted `20261123T225925.684435Z-performance` capture identified source
-capture and CPU alias-plan construction on the graphics issuer. Its joined
-frame 3600 took 244.24 ms from admission to the accepted present copy. The
-`nvn_issue` scopes contained 187.91 ms, including 86.25 ms of nested
-`nvn_issue_aliases`. These are overlapping wall scopes, not additive CPU service.
-The capture contains dropped records, so only retained positive joins support
-attribution.
+A stage invocation still captures its current shader input windows and access
+flags. Its `StageSite` owns a resident publication, which separately retains
+mapping geometry and publishes the current address directory.
 
-The accepted `20261124T021716.569397Z-performance` capture also retains the
-issuer chain `effect_rows -> material -> alias_points -> Plans::select ->
-plan_issue_input -> qualify_gpu_gated_draw`. In its configured 30-second causal
-interval, the CPU sample contains 2,583 issuer samples. `Plans::select` is the
-leaf in 40 samples, and `alias_points` appears in 54 retained stacks. These
-counts overlap and are not invocation counts or measured service time. The
-causal trace dropped 275,142 records, so it cannot establish missing edges.
+The original native `Mapping` retains its map-owner identity and insertion
+ordinal. A `BindingRow` lends that one mapping's complete affine geometry.
+After a successful dense, single-row coverage result, later contained window
+ranges project directly through the original row. They avoid native map-tree
+coverage lookup and exact-range admission/hash reconstruction. The current
+requested interval and access still produce fresh exact physical uses and
+current directory rows. An unchanged complete window product retains its
+existing separate loan.
+
+The stage retains only rows consumed by its current completed window product.
+It does not retain a history of requested addresses or a second global map.
+Sparse and multi-row coverage keeps the original exact-range owner, including
+all original mappings and vacancy receipts. Adjacent affine rows are never
+silently reduced to one owner.
+
+## Qualification and lifetime
+
+A row projection requires the same original native map owner and device
+context, a row insertion no later than the consumer's admitted insertion cut,
+and a live original mapping incarnation. The current nonempty requested range
+must fit the row without arithmetic overflow. The physical offset comes from
+that row's original backing span. This proves membership directly from the
+original row, including when unrelated later mappings changed the broad cut.
+
+Unmapping revokes the original row before publishing replacement progress.
+Replacement at the same address cannot revive it. A refused loan follows the
+existing exact coverage path, with its original sparse holes and errors.
+Private, prepared, read-only and multi-row physical products cannot create a
+`BindingRow` through this API. Existing guest mapping permissions are preserved.
+
+This loan supplies geometry only. CPU observations, actual bytes, pending GPU
+writers, aliases, descriptor scopes, pointer witnesses and physical completion
+keep their existing authorities. It cannot make an old complete packet current
+when invocation operands changed. Overlapping logical windows keep the same
+precedence sweep and access union; disjoint windows retain their exact order.
+
+Each packet's `PhysicalSlice` retains its original mapping and buffer through
+the normal physical consumer. Replacing the stage's row retention does not
+release those active leases. Failed or unretained publication drops the
+candidate row set. Physical backing remains charged to its original owner.
+
+## Global buffer read enclosures
+
+Global read analysis retains the original pointer candidates. A complete address enclosure may bound a private driver pointer's unsigned addend even when the scalar expression or live uniform value is unknown. Ordered capture intersects a complete read enclosure with the original declared ranges. The resulting windows feed native mapping, buffer hazards, alias and CPU seed owners.
+
+The shader still loads selectors at their original instructions and checks each reached address and width. Mutable pointer hops, unknown origins, arithmetic overflow and unproved writes retain conservative admission.
+
+## Diagnostics
 
 `nvn_input_plan` reports actual plan requests, complete loans, builds, native
 projection rows, original mapping fragments and retained buffer loans.
@@ -109,12 +140,11 @@ projection rows, original mapping fragments and retained buffer loans.
 generation changes. Those counters establish the reached mechanism, not frame
 rate or physical transfer savings.
 
-The scoped host check passed at source revision `d6d2ca5d` with installed
-Cargo/Rust 1.100.0 and an isolated target. The native and host artifact receipts
-identify this worktree's actual source paths. Before/after source hashes match.
-All touched handwritten files remain below 500 lines.
+Detached-submit summaries separate successful `window_row_loans` from
+`window_coverage_queries`, which include failed lookups. Compare both with
+`window_directory_rows` and `window_piece_uses` to distinguish lookup reuse
+from remaining per-invocation work.
 
-The integrator owns the assembled release and real Forest gates. This pass
-records progress under retained mapping/effects, precise invalidation,
-GPU-written inputs, independent preparation and actual device supply. It does
-not close their wider scopes or claim the final 60 FPS target.
+Sources: [native row](../nvn/src/map/row.rs),
+[window owner](../host/src/graphics/guest_shaders/resident/publication/windows.rs),
+[row retention](../host/src/graphics/guest_shaders/resident/publication/windows/rows.rs).

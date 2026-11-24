@@ -1,4 +1,4 @@
-# Exact event dependencies (PR #337)
+# Exact event dependencies
 
 ## Ownership
 
@@ -15,62 +15,12 @@ Vulkan reference: [synchronization and submission order](https://docs.vulkan.org
 - SDK GetValue may return a proved scalar only after the exact atomic and prefix verdict complete. For an unknown mapped ADD the recording emits a four-byte compute-to-host release. The observer waits outside the SDK owner, then requalifies the original word and copies its actual four bytes under current guard and raw authority. Neither scalar path publishes the guarded page. Unknown unmapped values retain actual canonical publication.
 - Deferred SDK CPU SET/ADD retains the original EventWord across publication, never re-looks up an SDK object by an address that could have been reused, and returns immediately after its successful canonical atomic. CPU writes, image aliases, copies, remaps, pool retirement and later writes revoke the relevant proof.
 
-## CPU producer integration
+## Host observations
 
-PR #337 incorporates the original #331 and #333 work. Do not stack either
-branch on top. Actual blocked reads nominate exact report fragments. A
-recorded programme proves their final writes and excludes later touches. Its
-latest qualified report cut releases the fragments together before the
-remaining device work. Ordinary raw reads keep their existing tail release.
+Actual blocked reads nominate complete report fragments. Recording proves the final writes and excludes later touches. Its latest qualified report cut releases the fragments together before the remaining device work. Ordinary raw reads keep their tail release.
 
-A report point uses the qualified RADV marker or an actual Vulkan timeline
-signal in the same queue call. Its prefix fault snapshot and host visibility
-are separate from physical retirement. Each direct fragment retains its own
-release identity and observation. Coalesced alias intervals split at the
-point's original coverage, so an adjacent unreleased byte cannot borrow it.
-SDK scalars and predicates can use the same exact observations. Unmapped,
-converted or unproved bytes keep the original publication path.
+A report point uses the qualified [RADV marker](host-producer-points.md) or a Vulkan timeline signal at the producer position in the same queue call. Its prefix fault verdict and byte visibility are independent of physical retirement. Each fragment retains its own release identity and observation. Coalesced alias intervals split at the point's original coverage. An adjacent unreleased byte cannot borrow it. SDK scalars and predicates can use the same exact observations. Unmapped, converted or unproved bytes use canonical publication.
 
-The [independent raw publication lane](native-raw-guard-qualification.md)
-commits ready pages without the graphics SDK owner. It rechecks the guard,
-writer and every live release under the original address space and authority.
-The thread that copies the bytes acquires point readiness itself. A writer
-revokes overlapping exact releases before submission. The full tail alone
-retires the command, query and backing owners.
+A native read of a guarded page can use its original mapped raw fragments when live releases cover every fragment. The original writer and the covering releases must complete and pass their fault checks. The thread that copies the bytes acquires point readiness and rechecks the guard generation, writer and exact release identities under the original address-space and authority owners. Writer admission revokes overlapping releases before submission.
 
-## Qualification
-
-The Rust 1.100 releases at `d1fb0d9d` and `1f2172fd` used the same original
-Rust-native guest, warm profile, FSR Quality and private Gamescope. Both used
-the four-pulse Load route, reached recognisable Kokiri Forest and exited with
-host and display statuses zero. Original NVN work ran on the native Vulkan
-backend with RADV 26.2.5 on GFX1201.
-
-| Matched 12-second Load captures | Separate report cuts | Coalesced report cuts |
-| --- | ---: | ---: |
-| Actual host marker primaries | 814 | 57 |
-| Linked body primaries excluding markers and enqueue companions | 24,860 | 23,901 |
-| Successful Vulkan queue calls | 2,104 | 1,989 |
-| Event prefixes lent to later submitted bodies | 255 | 257 |
-| Completed guest presents | 26 | 26 |
-
-The captures `20261124T125658.278022Z-performance` and
-`20261124T130351.030706Z-performance` dropped no records. Coalescing cut
-marker primaries by 93%. The body and queue counts describe those windows.
-They do not imply identical command streams or a frame-rate win.
-
-The first capture confirmed 19 distinct guards released ahead of the physical
-tail, including 12 already-waiting native reads. The matched coalesced window
-had no blocked point loans, so it could not decide whether the lean path
-retained this benefit. A broader lossless 18-second Load capture on the same
-coalesced release, `20261124T130718.149675Z-performance`, confirmed six such
-guard releases, including three already-waiting native reads. One 112-byte
-report point served five actual guard releases while five original programmes
-and seven commands remained after its boundary. The capture recorded 90
-marker primaries and 4,017 detached raw copies. Ready-to-commit p95 at the
-detached lane was 0.550 ms.
-
-The original event points and early report publications both ran on this
-route. The native marker path was selected. The portable fallback, later
-shader faults and every event or fence variant were not exercised here.
-The traced rate stayed near 2.2 FPS, well below the gameplay target.
+Ready raw commits do not acquire the graphics SDK owner. If the address space is busy, the commit uses an independent publication lane. Other ready pages stay at their blocked heads until the lane has capacity. Pages that require ordered acquisition or readback keep their original admission on a separate worker. Both lanes drain accepted work before shutdown.

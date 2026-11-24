@@ -1,31 +1,8 @@
 # Original Zstd call capture
 
-The corrected observer captured paired memory for both original helpers on
-the native Forest route and the host exited cleanly. No host decoder or
-dispatch replacement is enabled. The conditional host-Zstd checkbox in
-[fritchii-transfer-checklist.md](fritchii-transfer-checklist.md) remains open.
+The optional bridge observer records original decompressor arguments and returns without substituting a host decoder. Only the qualified executable and original dependencies are eligible.
 
-## Reached work and source identity
-
-The retained original run
-`build/diagnostics/20261124T041052.942048Z-performance` has 10,164 CPU sample
-records over approximately 24.002 seconds. Joining its actual mapped native
-library with its retained source map nominates 419 stacks in the original
-main Zstd address range. The sequence core at `main+0xF02E0` occurs in 380
-stacks, with 78 direct native leaf samples. The four-stream Huffman helper at
-`main+0xF0860` has 32 direct leaf samples. The nominated stacks also contain
-245 clock leaf samples and 42 native admission leaf samples. Inclusive counts
-overlap and are neither call counts nor exclusive CPU time.
-
-The retained native library SHA-256 is
-`f7c573ad5cbc7b540bb4fb1af6b24ba84398af1a3768967488221470c6db3675`.
-Its build ID is `6480b602dee2dc11ea85d59b1feaed84fc5a0e52`.
-The main native source map SHA-256 is
-`320abeebc929e80b3e9a47715babbf9ea91e8f9547045eba3ec406776691e99e`.
-The execution-product receipt records execution revision
-`017c4697604c7ec654ef1021958061627aa40427` and manifest SHA-256
-`03ed7fc500cbc9fab1f2b838e95ef710a548e04bbf753bdd1bcb4fdcc08ae859`.
-Raw CPU stacks, original executable bytes and disassemblies remain private.
+## Executable qualification
 
 The capture owner requires the complete prepared main NSO SHA-256
 `ca344998b12a1b9c98444162dde46f9f6a53326e6107434bc42dfae2bc4a5eb4`
@@ -227,85 +204,7 @@ written outside the guest core and memory owners. The directory is mode 0700
 and files are mode 0600. A fatal process exit may leave provenance without a
 completed capture receipt. That is not an accepted capture.
 
-## Original game receipts
-
-The corrected host was built from `571d3067` over accepted `96af20ad` with
-Rust and Cargo 1.100.0. It reused the strict diagnostic DSO below because
-its bridge, image and lowering inputs were unchanged. The loaded host build
-ID was `9b100434ca9a8963b7584fbae2f5bb399112c93c`. The same-process map
-and file stamps tie the executable and DSO to
-`20261124T121933.848791Z-performance`. This run used the native NVN route
-and FSR Quality. At 101.924 seconds the retained game-window frame shows
-Link and the Talk prompt in Kokiri Forest. The child and compositor both
-exited zero without stop escalation.
-
-| Original helper | Observer entry arrivals | Records | Ordinary returns | Paired selected-memory records |
-| --- | ---: | ---: | ---: | ---: |
-| Sequence | 34,134 | 9 | 9 | 7 |
-| Huffman X1 | 23,896 | 8 | 8 | 8 |
-
-All seventeen records preserved SP, LR, x19 through x29 and the original
-thread and continuation owner. No callback panic or original error return
-was observed. One sequence entry exceeded a range or size bound and kept
-only registers. One sequence exit declined on AddressSpace contention.
-
-Every captured Huffman table had class 0, a log from 9 through 11 and a
-nonzero byte at +3. Applying the old halfword-based bound to those same
-original bytes rejects all eight tables. The corrected observer captured
-each table and the paired input and output spans. Compressed input and
-table bytes were unchanged at the observation cuts, output bytes changed,
-and x0 returned the original requested output size in all eight calls.
-These observations do not freeze concurrent writers or qualify unobserved
-error cases.
-
-The first corrected attempt, `121425`, had already captured fifteen paired
-records when AMDGPU reported compute and graphics ring timeouts during
-Load. The host refused device completion and exited 1. An observer-unset
-control, `121728`, and the accepted observer-on run above used the same
-host, DSO, profile and original input route. Both exited cleanly. The reset
-did not reproduce in either run and is not attributed to the observer.
-
-### Earlier observer coverage
-
-The strict diagnostic relink retained all 297,415 native entries at execution
-revision `017c4697`. Its linked build ID is
-`452303ea7230f27fb9bb0142b8a2bb2f3c6bc649`. No hot-RX companion or normal
-guest replacement was installed. The first launch, `071950`, failed before
-guest execution because the new directory's parent did not exist. After
-creating just that parent, the same host and guest product ran in
-`20261124T072052.411121Z-performance` on host source `28fc2861`.
-Its same-process maps and unchanged file identities join the loaded host
-and diagnostic DSO to the run. The retained `window-169.png` shows Link in
-Kokiri Forest with the Talk prompt. The child and compositor both exited
-zero without stop escalation.
-
-| Original helper | Observer entry arrivals | Records | Ordinary returns | Paired selected-memory records |
-| --- | ---: | ---: | ---: | ---: |
-| Sequence | 35,039 | 9 | 9 | 7 |
-| Huffman X1 | 24,462 | 1 | 1 | 0 |
-
-All ten recorded ordinary returns preserved the captured SP, LR and guest
-continuation owner. No observed record returned an error, and the observer
-recorded zero callback panics. One sequence exit declined because the
-original mapping or topology changed. A second sequence record was
-register-only after entry contention. Huffman's record was register-only
-after a layout decline. The old planner treated bytes +2 and +3 as a single
-integer for table sizing. That rejects valid tables with a nonzero +3.
-The private record does not retain that declined header, so it cannot
-establish the fraction of declines from that particular predicate.
-
-Entry arrivals count calls reaching the observer, including arrivals after
-the attempt or record budget is exhausted. They are not an exhaustive count
-of all original call routes, a per-frame rate or a count of decoder
-replacements. The recorded PC is the original published PC, not the LR.
-These runs exercised the observer, but its diagnostic routing and bounded
-snapshots make them unsuitable for an FPS comparison.
-The earlier `041052` sampling receipt is separate evidence: 110 direct
-leaf records across the two helpers out of 10,164 process records in that
-window. This is sampled CPU attribution, not elapsed frame time or a
-speedup estimate.
-
-## Integrator gate
+## Capture original calls
 
 Build and original game execution require the integrator's CPU grant.
 No synthetic input is part of this workflow.
@@ -320,8 +219,7 @@ ABI checks pass. Keep the execution receipt and source maps with the DSO.
 
 Set `CAPTURE_PARENT` to an unused absolute path under the private capture
 root. `PROFILE`, `GAME_ROOT`, `DIAGNOSTIC_DSO` and `DIAGNOSTIC_PRODUCT`
-are the retained, qualified paths. Use the production FSR preset and
-the same four-press route as `072052`. From the frozen candidate checkout:
+are the retained, qualified paths. Use the production FSR preset and the four-press Forest route. From the frozen candidate checkout:
 
 ```sh
 mkdir -m 700 "$CAPTURE_PARENT"
@@ -347,44 +245,14 @@ continuation-owner preservation and hashes/byte-change counts for selected
 memory. Missing returns and declined reads remain explicit.
 
 Require ordinary returns and paired selected-memory records for both
-helpers on the corrected host, recognizable Forest, a clean exit, no callback
+helpers on the native host, recognisable Forest, a clean exit, no callback
 panic and original return and owner checks. Review incomplete and
 register-only records separately. Naturally absent error cases remain
-dynamically unqualified. If the corrected Huffman path still declines, use
+dynamically unqualified. If the Huffman path declines, use
 its actual reason and original operand layout before changing any bound or
 authority check.
 
-## Scoped build acceptance
-
-The [public build receipt](../build/zstd-observer-check-20261124T061807Z/public-receipt.json)
-binds both scoped attempts to their clean source commits, exact commands,
-Rust/Cargo 1.100.0 identities, private target directories and kernel limits.
-
-| Source | Release host check | Observer bridge archive |
-| --- | --- | --- |
-| `3becb30fa180c41a8fa6a718e787722a81439c65` | Failed with three unsafe-code lint errors, 13.885 s | Passed, 2.310 s |
-| `22fc7bc0e405b3de66fa127ff133f2b815144c0d` | Passed, 14.244 s | Passed, 2.325 s |
-
-The narrow correction adds the same module-boundary unsafe allowance used by
-the other host ABI modules. It also creates reader output with
-`O_CREAT | O_EXCL` and explicit mode 0600, including a supplied `--out` path.
-The initial failure is retained in the receipt.
-
-Both attempts used 12 Cargo jobs under the shared 75% aggregate CPU ceiling,
-a private 75% memory ceiling and zero swap. The corrected attempt's kernel
-memory peak was 1,762,082,816 bytes, with no memory-high, maximum or OOM events.
-Its owned slice retired at 06:18:24 UTC on 2026-11-24; the cgroup disappeared
-and its unit was inactive/dead. The primary target and default `f7c573ad`
-native library were not modified.
-
-The built observer archive is 8,770,002 bytes with SHA-256
-`e13e16b273af43258c4f0c07fc26fa17b1568367f0ba2ba7311d86704bd631f1`.
-The scoped checks compiled the optional bridge assembly. The separate
-original-game receipt above establishes the diagnostic relink and
-first capture. Neither qualifies a host decoder. No test or synthetic
-input was run.
-
-## Host substitution remains a later decision
+## Host substitution boundary
 
 The reference stream-context replacement is not ported. Its separate decoder,
 mirrored history, dictionary cache and partial guest-state synchronization do
@@ -396,7 +264,3 @@ table/dictionary ownership, aliasing, overlapping copies, fault order, error
 mutations and caller-visible registers/flags. Unsupported input must fall back
 before any effect. It must not fall back after partially decoding or leave a
 stale entropy/history twin in the guest.
-
-The reference implementation and its outcome remain comparison material:
-[Lichii host-Zstd commit](https://github.com/zortos293/Lichii/commit/4e3142e4f91264b06a06209a355c0ce5b9e41d05).
-That result on another workload and machine does not measure this capture.

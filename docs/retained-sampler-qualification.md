@@ -1,23 +1,6 @@
 # Retained sampler and view qualification
 
-## Repeated work in the original path
-
-The accepted Forest capture `20261124T021716.569397Z-performance` contains
-348 CPU stacks through `sampler_uses::Requirement`, all on preparation thread
-3211893. At sampler time 189376.078339790, the positive chain is
-`SipHasher::write → hash_one<Requirement> → HashMap<Requirement>::insert →
-Descriptors<CheckedView>::select → Selections::select`.
-The sample belongs to source
-`41cd2f842a22857f16d3a7bd64afef1a3d9f265d`, accepted through main
-`f23d82642491716df8c3b06f2b9b6675fb8891d4`.
-The full 38-second sampler contains 16,362 records. These are stack samples,
-not calls, service time, or an exact displayed-frame interval.
-
-On a new descriptor selection, the old path visited each image instruction,
-matching group, admitted sampler and admitted image. It repeatedly decoded the
-same 44-byte sampler parameters and hashed full border/options/view tuples into
-a new set. Material retention already exists. This change removes repeated
-scalar derivation inside a material miss at its original immutable row owners.
+Immutable sampler and view rows retain decoding and capability classes. Material selection still owns the original admitted pairs and the current native device checks.
 
 ## Native capability obligations
 
@@ -49,7 +32,7 @@ The existing native rules correspond to Vulkan's
 [custom border colour](https://docs.vulkan.org/spec/latest/chapters/samplers.html),
 [border image swizzle](https://docs.vulkan.org/refpages/latest/refpages/source/VK_EXT_border_color_swizzle.html)
 and [min/max component mapping](https://docs.vulkan.org/refpages/latest/refpages/source/VkPhysicalDeviceSamplerFilterMinmaxProperties.html)
-contracts. This change does not broaden those rules.
+contracts. The projection does not broaden those rules.
 
 ## Original owners and invalidation
 
@@ -93,8 +76,7 @@ command lifetime are unchanged.
 Parameter validation retains image-use/group order and sorted sampler order.
 Only successful pure decoding is retained. In the known-word path it still
 precedes image lookup. Capability qualification stays at the original material
-native-admission boundary. The old requirement hash set had no stable iteration
-order, and the exposed incompatible-view error remains the same. Class sorting
+native-admission boundary. Capability rejection exposes the incompatible-view error. Class sorting
 does not move a guest read, resource realization or reached parameter fault.
 
 ## Retention charge
@@ -107,29 +89,9 @@ vector capacities are private material metadata. Shared catalogue projections
 are charged once at their original owner. Existing retirement releases them
 with that owner, while in-flight material/native owners retain their lifetimes.
 
-## Original-input qualification and counters
+## Diagnostics
 
-The source review compares this change with accepted main `f23d8264`.
-Independent source review found no concrete regression in projection equivalence,
-exact pair admission, parameter faults or ownership charging. Rust formatting
-and whitespace checks pass. All touched handwritten Rust sources are below
-500 lines, with a maximum of 391.
-
-An isolated release host check passed with installed Rust/Cargo 1.100.0. Cargo
-reported fresh:false artifacts for this worktree's host, nvn and vk sources at
-functional commit 5bf80803. Removing the extraction's unused import was then
-qualified by a second scoped host check at
-9599c28c1340e4cf634baed35aac1173c6ac0cf7. Source hashes stayed unchanged through
-each check. Private receipts retain the exact toolchain paths, verbose versions,
-commands and artifact source paths. Both run-owned CPU slices are retired.
-
-The [assembled original Forest gate](reference-checklist-qualification-20261124.md)
-passed at source `5fe3ec9a`, with retained sampler products positively reached
-and actual host/compositor exit receipts. No displayed-rate or GPU throughput
-improvement is claimed.
-
-The existing `nvn_view_effects` trace record now includes these cumulative
-process counters, joined to the existing request ordinal:
+Join cumulative `nvn_view_effects` counters to the request ordinal. They count construction and admission, not shader execution or completion.
 
 | Counter | Meaning |
 | --- | --- |
@@ -142,16 +104,3 @@ process counters, joined to the existing request ordinal:
 | `sampler_view_rows` | Captured rows visited by those projections, including nulls |
 | `sampler_view_classes` | Unique image classes retained by those projections |
 | `sampler_view_checks` | Actual native view capability check attempts |
-
-The original Forest gate positively reached retained decoded variants, opaque
-unions and view projections. Its 10,164 CPU samples contain no stack naming the
-removed full requirement-hash type. This is a bounded observation, not proof of
-absence outside the recording. Counter differences establish reached construction and
-consumption only. They do not prove a particular sampler instruction executed,
-device completion, invocation latency or FPS. Original unsupported classes
-retain their existing decline path, and unexercised classes remain source
-equivalence claims.
-
-Private evidence and checkpoint data live under
-`build/sampler-qualification-private/`. Broader sampler/geometry limits,
-pipeline preparation, precise invalidation and the 60 FPS goal remain open.
