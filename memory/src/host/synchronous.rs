@@ -20,6 +20,7 @@ pub(super) struct Synchronous {
     writable: dirty::DirtyRanges,
     generations: generations::PendingGenerations,
     source_readers: receipts::Readers,
+    promoted_bytes: u64,
 }
 
 impl Synchronous {
@@ -67,6 +68,7 @@ impl Synchronous {
                         return Err(error);
                     }
                     promoted.push((start, end));
+                    self.promoted_bytes += end - start;
                     self.ranges.push((start, end));
                     merge(&mut self.ranges);
                     self.writable.remove(start, end);
@@ -292,9 +294,47 @@ impl CpuGuard {
             }
         }
         merge(&mut all);
-        let promoted = state.sync.promote(self.fd(false), self.fd(true), &all)?;
-        for &(lo, hi) in &all {
-            if let Err(error) = state.sync.protect_writable(self.fd(true), lo, hi) {
+        self.register_generation(&mut state.sync, mappings, &all)
+    }
+
+    pub(super) fn capture_cpu_owned_generation(
+        &self,
+        mapping: GenerationMapping,
+        start: u64,
+        end: u64,
+        promotion_limit: u64,
+    ) -> io::Result<Option<(Arc<ReadGeneration>, Vec<(u64, u64)>)>> {
+        if !self.is_active() {
+            return Ok(None);
+        }
+        let mut state = self.state()?;
+        if state.pages.overlaps(start, end) {
+            return Ok(None);
+        }
+        if !state.sync.covers(start, end) {
+            let promote: u64 = state
+                .sync
+                .spans(start, end)
+                .filter(|&(_, _, sync)| !sync)
+                .map(|(lo, hi, _)| hi - lo)
+                .sum();
+            if state.sync.promoted_bytes.saturating_add(promote) > promotion_limit {
+                return Ok(None);
+            }
+        }
+        self.register_generation(&mut state.sync, vec![mapping], &[(start, end)])
+            .map(Some)
+    }
+
+    fn register_generation(
+        &self,
+        sync: &mut Synchronous,
+        mappings: Vec<GenerationMapping>,
+        all: &[(u64, u64)],
+    ) -> io::Result<(Arc<ReadGeneration>, Vec<(u64, u64)>)> {
+        let promoted = sync.promote(self.fd(false), self.fd(true), all)?;
+        for &(lo, hi) in all {
+            if let Err(error) = sync.protect_writable(self.fd(true), lo, hi) {
                 if !promoted.is_empty() {
                     eprintln!(
                         "memory: native COW capture failed after promotion, before proof invalidation: {error}"
@@ -304,7 +344,7 @@ impl CpuGuard {
                 return Err(error);
             }
         }
-        let generation = state.sync.generations.capture(mappings, &all);
+        let generation = sync.generations.capture(mappings, all);
         Ok((generation, promoted))
     }
 

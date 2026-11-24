@@ -4,8 +4,10 @@ use std::collections::HashMap;
 mod detached;
 mod initial;
 mod prepared;
+mod sampled_history;
 pub(super) use initial::CpuSeed;
 pub(in crate::graphics) use prepared::PreparedTextureView;
+pub(super) use sampled_history::HistoryBudget;
 
 #[derive(Clone, Copy, Eq, Hash, PartialEq)]
 pub(in crate::graphics) enum TextureUsage {

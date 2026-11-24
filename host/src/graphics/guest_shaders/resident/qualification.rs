@@ -24,7 +24,7 @@ struct Pick {
 }
 
 impl Plan {
-    pub(super) fn deferred(&self, group: usize) -> Option<impl Fn(u32) -> bool + '_> {
+    pub(super) fn deferred(&self, group: usize) -> Option<impl Fn(u32) -> bool + Copy + '_> {
         let fixed = self.fixed.get(&group);
         (!self.whole.contains(&group) && self.picks.iter().any(|pick| pick.groups.contains(&group)))
             .then_some(move |key| !fixed.is_some_and(|keys| keys.contains(&key)))

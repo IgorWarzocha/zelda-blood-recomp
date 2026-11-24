@@ -18,6 +18,33 @@ impl std::fmt::Debug for CpuReadGeneration {
 }
 
 impl CpuReadGeneration {
+    /// Exact CPU-only range, admitted under one original address-space loan.
+    /// Guarded, pinned, non-affine and unwatchable ranges are not candidates.
+    /// Bound permanent synchronous promotion independently of live history.
+    pub fn capture_cpu_owned(
+        space: &Arc<Mutex<AddressSpace>>,
+        addr: GuestAddr,
+        size: u64,
+        promotion_limit: u64,
+    ) -> Result<Option<Self>, Error> {
+        let captured = {
+            let mut memory = space.lock().map_err(|_| lock_failure())?;
+            memory.ready()?;
+            memory
+                .host
+                .capture_cpu_owned_generation(addr.get(), size, promotion_limit)
+                .map_err(|failure| Error::Host {
+                    what: "CPU-owned read generation capture",
+                    addr: failure.addr,
+                    size: failure.size,
+                })?
+        };
+        Ok(captured.map(|captured| Self {
+            space: space.clone(),
+            captured,
+        }))
+    }
+
     /// Protect exactly these scoped imported ranges, without copying payloads.
     /// Capture cuts are per protected range, not one atomic multi-page image.
     /// A CPU-owned hole may coexist with a GPU owner on an already prepared

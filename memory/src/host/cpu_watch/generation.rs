@@ -204,6 +204,59 @@ impl ReadGeneration {
 }
 
 impl HostMap {
+    pub(crate) fn capture_cpu_owned_generation(
+        &mut self,
+        addr: u64,
+        len: u64,
+        promotion_limit: u64,
+    ) -> Result<Option<Arc<ReadGeneration>>, Fail> {
+        if len == 0 {
+            return Ok(None);
+        }
+        let end = addr.checked_add(len).ok_or(Fail { addr, size: len })?;
+        let (start, page_bytes) = checkpoint::pages(addr, end)?;
+        let Ok((index, first, count)) = self.find_span(start, page_bytes) else {
+            return Ok(None);
+        };
+        let mapping = &self.maps[index];
+        let Some(shared) = mapping.shared.as_ref() else {
+            return Ok(None);
+        };
+        if !mapping.native
+            || mapping.watch_failed
+            || !mapping.state.allow(first, count, false)
+            || self.pinned_overlap(start, page_bytes)
+        {
+            return Ok(None);
+        }
+        let Some(guard) = self.cpu_guard() else {
+            return Ok(None);
+        };
+        let mapping = GenerationMapping {
+            identity: mapping.identity.clone(),
+            base: mapping.addr,
+            canonical: shared.address(0),
+            ranges: vec![(addr, end)],
+        };
+        let captured = guard
+            .capture_cpu_owned_generation(mapping, start, start + page_bytes, promotion_limit)
+            .map_err(|error| {
+                eprintln!("memory: CPU-owned read generation capture failed: {error}");
+                Fail { addr, size: len }
+            })?;
+        if let Some((generation, promoted)) = captured {
+            if !promoted.is_empty() {
+                for (lo, hi) in promoted {
+                    self.mark_cpu_dirty(lo, hi - lo);
+                }
+                self.maps[index].change_cpu_topology();
+            }
+            Ok(Some(generation))
+        } else {
+            Ok(None)
+        }
+    }
+
     pub(crate) fn prepare_read_generations(&mut self, ranges: &[(u64, u64)]) -> Result<(), Fail> {
         let grouped = self.checkpoint_ranges(ranges)?;
         let mut pages = Vec::new();

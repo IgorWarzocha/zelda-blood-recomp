@@ -1,5 +1,6 @@
 //! A CPU texture seed owns the same packed bytes the eager path would read.
 //! Captured input is neither raw-pool authority nor a descriptor/view owner.
+use super::sampled_history::History;
 use super::*;
 use memory::{CpuSourceChanges, CpuSourceStamp, CpuWriteObservation, GuestAddr};
 use std::sync::Mutex;
@@ -18,13 +19,22 @@ enum SeedState {
 enum Packed {
     Ram(Vec<u8>),
     Mapped(nvn::tiling::PackedSeed),
+    History(Box<History>),
 }
 
 impl Packed {
-    fn bytes(&self) -> &[u8] {
+    fn packed_len(&self) -> u64 {
         match self {
-            Self::Ram(bytes) => bytes,
-            Self::Mapped(seed) => seed.bytes(),
+            Self::Ram(bytes) => bytes.len() as u64,
+            Self::Mapped(seed) => seed.bytes().len() as u64,
+            Self::History(_) => 0,
+        }
+    }
+
+    fn source_len(&self) -> u64 {
+        match self {
+            Self::History(history) => history.bytes(),
+            _ => self.packed_len(),
         }
     }
 }
@@ -35,9 +45,17 @@ pub(super) enum SeedResidency {
 }
 
 impl CpuSeed {
+    pub(super) fn history(history: History) -> Self {
+        Self {
+            key: None,
+            stamp: None,
+            state: Mutex::new(SeedState::Packed(Packed::History(Box::new(history)))),
+        }
+    }
+
     pub(super) fn residency(&self) -> Result<SeedResidency, BootFault> {
         Ok(match &*self.state.lock().map_err(fault)? {
-            SeedState::Packed(packed) => SeedResidency::Packed(packed.bytes().len() as u64),
+            SeedState::Packed(packed) => SeedResidency::Packed(packed.packed_len()),
             SeedState::Image(surface) => SeedResidency::Image(surface.identity()),
         })
     }
@@ -54,7 +72,7 @@ impl CpuSeed {
         };
         let _span = platform::frame_trace::Span::begin(
             "nvn_prepare_image_seed_producer",
-            format_args!("packed_bytes={}", packed.bytes().len()),
+            format_args!("packed_bytes={}", packed.source_len()),
         );
         let surface = match packed {
             Packed::Ram(bytes) => {
@@ -69,6 +87,16 @@ impl CpuSeed {
                         .map_err(fault)?,
                 }
             }
+            Packed::History(history) => {
+                let bytes = history.read()?;
+                let (native, info) = owner.native_texture()?;
+                let surface = owner.prepare_initial_surface(device, native, &bytes, info)?;
+                platform::frame_trace::event(
+                    "nvn_sampled_history_read",
+                    format_args!("seed={:p} bytes={}", Arc::as_ptr(self), bytes.len()),
+                );
+                surface
+            }
         };
         owner.install_surface(&surface, false)?;
         platform::frame_trace::event(
@@ -77,7 +105,7 @@ impl CpuSeed {
                 "seed={:p} image={:x} bytes={}",
                 Arc::as_ptr(self),
                 surface.identity(),
-                packed.bytes().len(),
+                packed.source_len(),
             ),
         );
         *state = SeedState::Image(surface.clone());

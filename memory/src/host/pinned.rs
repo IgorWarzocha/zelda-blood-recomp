@@ -22,6 +22,9 @@ impl HostMap {
         if len == 0 || !self.maps[index].state.allow(first, count, true) {
             return Err(Fail { addr, size: len });
         }
+        // A foreign writer cannot fault through guest PTEs. Future captures
+        // exclude this pin; preserve prior ones before handing out the alias.
+        self.preserve_cpu_generations(addr, len)?;
         self.insert_pin(addr, len, false)
     }
 

@@ -65,7 +65,7 @@ impl Material {
         device: &Device,
     ) -> Result<(), BootFault> {
         if self.inputs.get().is_none() {
-            for input in self.input_steps() {
+            for input in self.input_steps(device) {
                 input.admit(device)?;
             }
             let _ = self.inputs.set(());
@@ -80,7 +80,7 @@ impl Material {
         if self.inputs.get().is_none() {
             let mut rows = 0;
             let mut bytes = 0u64;
-            for input in self.input_steps() {
+            for input in self.input_steps(device) {
                 if let Some(size) = input.admit(device)? {
                     rows += 1;
                     bytes = bytes.saturating_add(size);
@@ -98,28 +98,49 @@ impl Material {
         Ok(())
     }
 
-    fn input_steps(&self) -> impl Iterator<Item = Input<'_>> {
-        self.descriptors.images.iter().flat_map(|group| {
-            let steps: Box<dyn Iterator<Item = Input<'_>>> = match group.elements.catalogue() {
-                Some(rows) if rows.admitted_inputs.get().is_some() => Box::new(std::iter::empty()),
-                Some(rows) => Box::new(
-                    rows.entries
-                        .pages
-                        .iter()
-                        .flat_map(|page| {
-                            let pending = page.admitted_inputs.get().is_none();
-                            page.entries
-                                .iter()
-                                .filter(move |_| pending)
-                                .filter_map(|(_, entry)| input_image(entry))
-                                .chain(pending.then_some(Input::Page(&page.admitted_inputs)))
-                        })
-                        .chain(std::iter::once(Input::Page(&rows.admitted_inputs))),
-                ),
-                None => Box::new(group.elements.values().filter_map(input_image)),
-            };
-            steps
-        })
+    fn input_steps(&self, device: &Device) -> impl Iterator<Item = Input<'_>> {
+        let sparse = device.caps().partial_descriptors;
+        self.descriptors
+            .images
+            .iter()
+            .enumerate()
+            .flat_map(move |(index, group)| {
+                let optional = self
+                    .qualify
+                    .as_ref()
+                    .filter(|_| sparse && group.declaration.runtime_array(true))
+                    .and_then(|plan| plan.deferred(index));
+                let image = move |(&id, (view, access)): (&u32, &(CheckedView, u32))| {
+                    let CheckedView::Image(image) = view else {
+                        return None;
+                    };
+                    Some(Input::Image {
+                        image,
+                        optional: access & n::ACCESS_WRITE == 0
+                            && optional.as_ref().is_some_and(|predicate| predicate(id)),
+                    })
+                };
+                let steps: Box<dyn Iterator<Item = Input<'_>>> = match group.elements.catalogue() {
+                    Some(rows) if rows.admitted_inputs.get().is_some() => {
+                        Box::new(std::iter::empty())
+                    }
+                    Some(rows) => Box::new(
+                        rows.entries
+                            .pages
+                            .iter()
+                            .filter(|page| page.admitted_inputs.get().is_none())
+                            .flat_map(move |page| {
+                                page.entries
+                                    .iter()
+                                    .filter_map(move |(key, entry)| image((key, entry)))
+                                    .chain(std::iter::once(Input::Page(&page.admitted_inputs)))
+                            })
+                            .chain(std::iter::once(Input::Page(&rows.admitted_inputs))),
+                    ),
+                    None => Box::new(group.elements.iter().filter_map(image)),
+                };
+                steps
+            })
     }
 
     pub(super) fn lookup(
@@ -286,7 +307,7 @@ impl Material {
                             CheckedView::Image(image) => {
                                 if !write && deferred.as_ref().is_some_and(|eligible| eligible(key))
                                 {
-                                    if image.prepare_ordered_detached(device)? {
+                                    if image.detached_admitted()? {
                                         DescriptorValue::DeferredSampled(image.clone())
                                     } else {
                                         DescriptorValue::OrderedSampled(
@@ -367,21 +388,17 @@ impl Material {
 }
 
 enum Input<'a> {
-    Image(&'a crate::graphics::guest_memory::PreparedTextureView),
+    Image {
+        image: &'a crate::graphics::guest_memory::PreparedTextureView,
+        optional: bool,
+    },
     Page(&'a OnceLock<()>),
-}
-
-fn input_image((view, _): &(CheckedView, u32)) -> Option<Input<'_>> {
-    match view {
-        CheckedView::Image(image) => Some(Input::Image(image)),
-        _ => None,
-    }
 }
 
 impl Input<'_> {
     fn admit(self, device: &Device) -> Result<Option<u64>, BootFault> {
         match self {
-            Self::Image(image) => image.admit_preparation(device),
+            Self::Image { image, optional } => image.admit_preparation(device, optional),
             Self::Page(receipt) => {
                 let _ = receipt.set(());
                 Ok(None)
