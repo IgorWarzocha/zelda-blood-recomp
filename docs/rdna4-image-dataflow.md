@@ -13,7 +13,7 @@ Join each bridge to the original writer, exact physical extent, representation c
 
 ## Compression and attachment lifetime
 
-DCC eligibility depends on creation usage, format compatibility, tiling, access and layout on the actual driver. On GFX12, GENERAL alone does not imply colour DCC is disabled. A qualified image store can retain compression. Check the actual image creation and transition path in [RADV](https://archive.mesa3d.org/mesa-26.2.5.tar.xz) rather than inferring compression from the layout or the heap.
+DCC eligibility depends on creation usage, format compatibility, tiling, access and layout on the actual driver. On GFX12, GENERAL alone does not imply colour DCC is disabled. A qualified image store can retain compression. Check the actual image creation and transition path in the Mesa reference in the [source map](../SOURCE-MAP.md), matching the installed driver revision, rather than inferring compression from the layout or the heap.
 
 Keep compatible rendering open across operations with no real cut. Derive LOAD and STORE from exact subresources, shader and attachment writers, and later observers. STORE_OP_NONE cannot preserve a write. Feedback inside rendering needs the actual guest feedback semantics and the native attachment/descriptor contract. A sample-count resolve is a separate operation from FSR reconstruction, scale or format conversion.
 

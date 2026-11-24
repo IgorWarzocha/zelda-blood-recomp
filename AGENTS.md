@@ -56,6 +56,7 @@ artifact and real guest route before claiming the cutover.
 - Own compiler sources and build recipes here. No C checkout include path or borrowed C runtime tools. Keep private generated game inputs separate. Consult `SOURCE-MAP.md` first. Resolve stale paths inside the real checkout.
 - C reference is read-only: `/home/igorw/Work/zelda-pc`, desktop SSHFS view of the server checkout. `Documents/zelda_pc` is staging, not source.
 - Upstream OoT recomp and emulator references are read-only: server `~/Frameworks/zelda-references`, desktop `~/Server/Frameworks/zelda-references`. Hookshot and Longshot → their own Forgejo hosts, not GitHub.
+- Mesa/RADV source is a read-only reference at server `~/Frameworks/mesa`, desktop `~/Server/Frameworks/mesa`. Match source revision to the installed driver before attributing behaviour.
 - Own architecture and maintenance in your area. Before extending an overloaded module → extract coherent responsibilities and consolidate nearby duplication. Coordinate shared boundaries. No unrelated cleanup detours.
 - Touched handwritten source → under 500 physical lines. At or crossing the limit → extract and bring affected modules below it before functional edits. Extraction and wiring edits allowed first. Generated code exempt, not relabelled handwritten code. Check sizes before handoff.
 - Keep distinct translation, resource ownership, scheduling and diagnostics interfaces. Arbitrary chunks, include fragments and giant shared contexts do not satisfy the size limit.

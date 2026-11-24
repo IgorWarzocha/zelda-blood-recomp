@@ -11,8 +11,11 @@ Local handoff for the Rust-port orchestrator. Paths and working-tree status chec
 | **Desktop:** `/home/igorw/Documents/zelda_pc` | Runtime staging, GPU execution, timed input routes, logs and frame captures. Not the canonical source checkout. Note the underscore in this path. |
 | **Desktop:** `/home/igorw/Work/zelda-pc` | SSHFS view of the server source, through `/home/igorw/Server/Work/zelda-pc`. Editing it edits the server project. |
 | **Desktop:** `/home/igorw/Work/zelda-rust` | SSHFS view of the Rust destination, through `/home/igorw/Server/Work/zelda-rust`. |
+| **Server:** `/home/igorw/Frameworks/mesa` | Read-only Mesa driver source. Desktop view: `/home/igorw/Server/Frameworks/mesa`. Use the revision matching the installed driver when tracing RADV. |
 
 The server SSH alias is `server`, hostname `igor-server`. The gaming machine's alias and hostname are `desktop`. A cloud agent cannot access these paths merely by reading this document. Its local worker or configured remote connection must provide that access.
+
+The Mesa checkout follows upstream `main`. The `mesa-26.2.5` tag is also available locally for the installed driver source. Read a versioned file with `git -C ~/Frameworks/mesa show mesa-26.2.5:src/amd/vulkan/radv_queue.c` on the server, or use the desktop SSHFS path. Do not build or modify the reference checkout.
 
 Keep the original project read-only during the separate port. Do not reset, clean, stash, commit or change its branch. Do not create Git worktrees. Keep Rust implementation work in `zelda-rust`.
 

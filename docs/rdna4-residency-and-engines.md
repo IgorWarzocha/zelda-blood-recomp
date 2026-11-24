@@ -20,7 +20,7 @@ Follow an actual hot range to placement, original publication and next consumer.
 
 ## SDMA
 
-Use SDMA for a substantial, already independent, representation-preserving copy class. It cannot decode ASTC, apply an arbitrary guest swizzle, scale or resolve samples. On [RADV](https://docs.mesa3d.org/drivers/radv.html), a buffer copy on the graphics family can use CP DMA or compute. Transfer-family image copies can take gang compute or use temporary storage if the exact format, tiling, pitch or extent declines SDMA. Inspect `radv_meta_buffer.c`, `radv_meta_copy.c` and `radv_sdma.c` in the installed Mesa version.
+Use SDMA for a substantial, already independent, representation-preserving copy class. It cannot decode ASTC, apply an arbitrary guest swizzle, scale or resolve samples. On [RADV](https://docs.mesa3d.org/drivers/radv.html), a buffer copy on the graphics family can use CP DMA or compute. Transfer-family image copies can take gang compute or use temporary storage if the exact format, tiling, pitch or extent declines SDMA. Inspect `radv_meta_buffer.c`, `radv_meta_copy.c` and `radv_sdma.c` in the Mesa reference described in the [source map](../SOURCE-MAP.md), using the installed driver revision.
 
 Use a producer-specific timeline, exact first-consumer wait and any required ownership transfers. Keep old readers, alias transitions and CPU releases. Compare first-consumer time and actual completion against same-queue execution. A DMA ring event must join the intended copy, not internal driver or kernel work.
 

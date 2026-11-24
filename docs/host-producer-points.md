@@ -55,7 +55,7 @@ The qualified path records this sequence in one primary command buffer:
 4. Set the host-queryable event with ALL_COMMANDS / MEMORY_WRITE as its source,
    without HOST in either event scope.
 
-The matching Mesa 26.2.5 source establishes the missing native ordering:
+The matching Mesa 26.2.5 source establishes the missing native ordering. The read-only checkout and its desktop view are in the [source map](../SOURCE-MAP.md); use its `mesa-26.2.5` tag for these specific claims.
 
 - [radv_cmd_buffer.c](https://gitlab.freedesktop.org/mesa/mesa/-/blob/mesa-26.2.5/src/amd/vulkan/radv_cmd_buffer.c):
   radv_barrier accumulates source cache flushes. HOST_READ contributes no special
