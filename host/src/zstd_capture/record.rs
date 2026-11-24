@@ -92,7 +92,7 @@ fn memory(out: &mut impl Write, bytes: &Result<Vec<Bytes>, Decline>) -> io::Resu
             for span in spans {
                 blob(out, span.label.as_bytes())?;
                 number(out, span.address)?;
-                number(out, span.identity.reservation as u64)?;
+                number(out, span.identity.reservation() as u64)?;
                 number(out, span.identity.offset)?;
                 number(out, span.identity.topology)?;
                 blob(out, &span.data)?;

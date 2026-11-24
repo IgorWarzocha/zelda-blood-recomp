@@ -1,15 +1,34 @@
 //! Bounded observers borrow current CPU-owned bytes without making them visible.
 use super::{HostMap, guard::State};
 use crate::{GuestAddr, PAGE_SIZE};
+use std::sync::Arc;
 
-/// Process-local original reservation and topology at this observation cut.
-/// This is neither immutable content nor a proof against concurrent CPU writes.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+/// Original reservation token and topology at this observation cut. Retaining
+/// the existing Arc<()> prevents identity-allocation ABA without retaining the
+/// mapping, backing, broker or address space. It does not freeze CPU writes.
+#[derive(Clone, Debug)]
 pub struct CpuReadIdentity {
-    pub reservation: usize,
+    reservation: Arc<()>,
     pub offset: u64,
     pub topology: u64,
 }
+
+impl CpuReadIdentity {
+    /// Process-local diagnostic label only. Equality uses the retained token.
+    pub fn reservation(&self) -> usize {
+        Arc::as_ptr(&self.reservation) as usize
+    }
+}
+
+impl PartialEq for CpuReadIdentity {
+    fn eq(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.reservation, &other.reservation)
+            && self.offset == other.offset
+            && self.topology == other.topology
+    }
+}
+
+impl Eq for CpuReadIdentity {}
 
 /// A scoped read owner. AddressSpace and the original GPU guard/history lock
 /// remain loaned for its lifetime. It does not create guest PTEs, harvest write
@@ -65,7 +84,7 @@ impl CpuReadLoan<'_> {
             };
         }
         Some(CpuReadIdentity {
-            reservation: std::sync::Arc::as_ptr(&mapping.identity) as usize,
+            reservation: Arc::clone(&mapping.identity),
             offset: addr - mapping.addr,
             topology: mapping.observation_topology,
         })

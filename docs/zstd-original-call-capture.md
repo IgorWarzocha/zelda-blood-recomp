@@ -183,8 +183,11 @@ read-only on every page before a raw copy is allowed.
 The loan performs no GPU publication, page admission, native PTE preparation,
 write-watch harvest, mapping change, or process_vm operation. It lends a
 bounded copy of the original CPU-readable bytes and records reservation
-identity, offset and topology. The exit capture must borrow that same mapping
-and topology. No mapping or guard lock survives into guest execution.
+identity, offset and topology. The capture retains only the existing Arc<()>
+reservation token across the call, preventing allocator-address ABA without
+pinning the mapping, backing, broker or AddressSpace. The serialized pointer
+is a diagnostic label, not the proof. The exit capture must borrow that same
+mapping and topology. No mapping or guard lock survives into guest execution.
 
 This is an observation cut, not a freeze of concurrent native CPU writers.
 Captured bytes alone do not prove exclusive input ownership or make an
