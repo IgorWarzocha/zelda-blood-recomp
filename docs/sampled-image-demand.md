@@ -27,3 +27,27 @@ with no full-catalogue fallback among those events. They selected 51,876 of the
 122,378,068 logically deferred row visits. These counts include cache loans
 and repeated uses. Neither they nor catalogue size measure unique input bytes,
 CPU copies or device transfers.
+
+## Matched Forest route
+
+The `111158` run used the Rust-native guest product and the Vulkan NVN backend
+with no old replay. It reached the Kokiri Forest Talk view and both host and
+display child exited normally. The FSR Quality control `105620` used the same
+guest library, profile, display and input route. At 75 to 104 seconds from the
+first displayed guest frame, the control completed 68 intervals at 2.378 FPS
+and the candidate 66 at 2.314 FPS. This is a workload qualification, not a
+speedup or 60 FPS acceptance.
+
+The loss-free trace acquired 603 exact historical inputs. Forty-one filled a
+mapped seed on demand and all joined to completed graphics consumers. The
+other 562 covered 117,385,216 bytes for which the candidate created no packed
+input within the trace window. Those histories had not retired at the endpoint,
+so the run did not measure their full lifetime or all pre-write copying.
+
+The original 128 MiB live history cap refused 4,276 additional requests
+covering 1,593,554,944 bytes. Those are requested extents and may overlap.
+The peak cgroup usage was 13.76 GB against a 22.66 GB high limit, with no high
+or OOM events. The follow-up sizes the worst-case live history budget up to
+2 GiB under measured host and cgroup headroom. A separate bound governs
+permanent write-watch promotion. Its trace reports admission charge, unique
+promoted pages and actual pre-write copied bytes separately.
