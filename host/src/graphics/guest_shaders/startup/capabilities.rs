@@ -27,7 +27,10 @@ impl From<&nvn::GpuCaps> for ShaderCaps {
             subgroup32_stages: caps.subgroup32_stages,
             subgroup_size: caps.subgroup_size,
             preserved_float16: caps.preserved_float16,
-            shader_fma: caps.shader_fma,
+            shader_fma: n::FmaFeatures {
+                float16: caps.shader_fma_float16,
+                float32: caps.shader_fma_float32,
+            },
             denorm_flush_32: caps.denorm_flush_32,
             dynamic_texture_offsets: caps.dynamic_texture_offsets,
             cooperative_matrix: caps.cooperative_matrix,

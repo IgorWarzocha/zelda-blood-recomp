@@ -118,7 +118,7 @@ impl Logical {
         let samplers = sampler_features.state();
         let floats = float_controls::contracts(loaded, adapter, supported12.shader_float16 != 0);
         let mut fma = fma::query(loaded, adapter, has(fma::NAME), floats.preserved_float16);
-        let shader_fma = fma.state();
+        let (shader_fma_float16, shader_fma_float32) = fma.state();
         let shader_int64 = queried_core.shader_int64 != 0;
         let conditional_rendering = has_conditional && conditional_query.conditional_rendering != 0;
         // The queried node links to the complete support chain. Request a clean
@@ -421,7 +421,8 @@ impl Logical {
             device_fault,
             shader_float16: supported12.shader_float16 != 0,
             preserved_float16: floats.preserved_float16,
-            shader_fma,
+            shader_fma_float16,
+            shader_fma_float32,
             denorm_flush_32: floats.denorm_flush_32,
             shader_int8: supported12.shader_int8 != 0,
             storage_buffer8: supported12.storage_buffer8_bit_access != 0,

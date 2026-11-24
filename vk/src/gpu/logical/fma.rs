@@ -2,7 +2,6 @@
 //! Structure and sType follow Vulkan-Headers' VkPhysicalDeviceShaderFmaFeaturesKHR.
 use super::{Adapter, Loaded};
 use ash::vk;
-use shader::native::FmaFeatures;
 use std::ffi::{CStr, c_char, c_void};
 
 pub(super) const NAME: &CStr = c"VK_KHR_shader_fma";
@@ -51,22 +50,20 @@ pub(super) fn query(loaded: &Loaded, adapter: &Adapter, available: bool, half: b
         ..Features::default()
     };
     eprintln!(
-        "vk: native exact shader FMA enabled={:?}; rounding and denorm contracts unchanged",
-        enabled.state()
+        "vk: native exact shader FMA float16={} float32={}; rounding and denorm contracts unchanged",
+        enabled.float16 != 0,
+        enabled.float32 != 0
     );
     enabled
 }
 
 impl Features {
-    pub(super) fn state(&self) -> FmaFeatures {
-        FmaFeatures {
-            float16: self.float16 != 0,
-            float32: self.float32 != 0,
-        }
+    pub(super) fn state(&self) -> (bool, bool) {
+        (self.float16 != 0, self.float32 != 0)
     }
 
     pub(super) fn extensions(&self, names: &mut Vec<*const c_char>) {
-        if self.state().bits() != 0 {
+        if self.float16 != 0 || self.float32 != 0 {
             names.push(NAME.as_ptr());
         }
     }
@@ -75,7 +72,7 @@ impl Features {
         &'a mut self,
         features: vk::PhysicalDeviceFeatures2<'a>,
     ) -> vk::PhysicalDeviceFeatures2<'a> {
-        if self.state().bits() != 0 {
+        if self.float16 != 0 || self.float32 != 0 {
             features.push_next(self)
         } else {
             features

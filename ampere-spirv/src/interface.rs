@@ -335,7 +335,8 @@ pub struct RequiredFeatures {
 }
 
 mod fma;
-pub use fma::{FmaFeatures, FmaTypes};
+pub use fma::FmaFeatures;
+pub(crate) use fma::FmaTypes;
 mod global;
 pub use global::*;
 mod offset;

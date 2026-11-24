@@ -34,7 +34,7 @@ impl FmaFeatures {
 /// Retain declared scalar/vector widths during an existing SPIR-V walk.
 /// F64 is deliberately absent from the native emitter's admitted contract.
 #[derive(Default)]
-pub struct FmaTypes(HashMap<u32, FmaFeatures>);
+pub(crate) struct FmaTypes(HashMap<u32, FmaFeatures>);
 
 impl FmaTypes {
     pub fn declare(&mut self, opcode: u32, id: u32, operands: &[u32]) {
