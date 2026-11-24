@@ -6,7 +6,7 @@ The indirect dispatch always consumes the original resident 12-byte argument bin
 
 The immutable source analysis now records a three-bit may-read mask for the original compute C0 group words. All original instructions, including vector and partial constant accesses, contribute overlapping words; indexed or unbounded C0 access conservatively retains the entire header. Logical driver-patch facts remain unchanged for CPU-side resource selection. No shader lowering or descriptor ABI changes.
 
-When the mask is zero, the physical patch is omitted and the normal immutable bank publication and packet-retention path can be used. For a nonzero mask, keep a fresh private bank with its original leases and record a single ordered copy over the required contiguous words. A disjoint X/Z mask uses the whole header rather than introducing a second copy command. The original indirect dispatch binding, validation, queue order and physical hazards remain unchanged. Authenticated scene paths that need the mirror, source-analysis failures and configured PASS12/PASS13 snapshot captures retain the previous full mirror.
+When the mask is zero, the physical patch is omitted and the normal immutable bank publication and packet-retention path can be used. For a nonzero mask, keep a fresh private bank with its original leases and record a single ordered copy over the required contiguous words. A disjoint X/Z mask uses the whole header rather than introducing a second copy command. The original indirect dispatch binding, validation, queue order and physical hazards remain unchanged. Authenticated scene paths that need the mirror, missing/failed source analysis and configured PASS12/PASS13 snapshot captures retain the previous full mirror.
 
 ## Local qualification
 

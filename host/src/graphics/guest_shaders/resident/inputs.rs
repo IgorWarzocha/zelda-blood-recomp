@@ -124,7 +124,13 @@ impl PacketInputs<'_> {
         }) {
             return 0b111;
         }
-        self.source.analysis().map_or(0b111, |analysis| analysis.compute_group_reads)
+        // Do not start or join decoding under the physical publication owner.
+        if !self.source.analysis_result_ready() {
+            return 0b111;
+        }
+        self.source
+            .analysis()
+            .map_or(0b111, |analysis| analysis.compute_group_reads)
     }
 
     pub(super) fn physical_driver_patch(&self, compute_words: u8) -> Option<(u64, u64)> {

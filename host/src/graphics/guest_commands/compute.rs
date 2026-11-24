@@ -78,11 +78,10 @@ impl Dispatch {
                         let arguments = indirect.as_ref().expect("qualified indirect buffer");
                         if let Some(driver) = &prepared.indirect_driver {
                             let words = prepared.compute_driver_words;
-                            debug_assert_ne!(words, 0);
                             // One contiguous transfer for the needed words;
                             // keep X..Z together rather than add a second copy
                             // command for the uncommon disjoint X/Z mask.
-                            if words == 0b111 || words == 0b101 {
+                            if matches!(words, 0 | 0b111 | 0b101) {
                                 recorder.copy_physical(arguments, driver, 12)?;
                             } else {
                                 let first = words.trailing_zeros();
