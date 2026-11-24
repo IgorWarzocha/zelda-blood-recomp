@@ -414,7 +414,7 @@ impl Resources {
                 ),
             );
         }
-        if nvn::input_authority_diagnostics() {
+        if platform::frame_trace::event_enabled("nvn_input_bytes") {
             platform::frame_trace::event(
                 "nvn_input_bytes",
                 format_args!(
@@ -422,6 +422,8 @@ impl Resources {
                     receipt.value(),
                 ),
             );
+        }
+        if nvn::input_authority_diagnostics() {
             trace.emit(receipt.value(), device);
         }
         Ok(receipt)

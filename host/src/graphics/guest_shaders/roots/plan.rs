@@ -197,17 +197,25 @@ fn admit_range(
     let mut word = |bank, byte| banks.word(source, launch, bank, byte);
     let shape = &root.extent;
     let displacement = shape.displacement.as_ref().ok_or(Failure::Expression)?;
-    let Some(extent) = displacement.evaluate_with(|term| evaluator.enclosing(term, &mut word))
-    else {
-        // A mutable selector still contributes a zero-extended U32 word.
-        // Keep the original bound permissions, admitting only their possible
-        // intersection. No guessed value, host observation or GPU handoff.
-        if root.access & ACCESS == n::ACCESS_READ {
-            enclosure::clip(root, (byte, len), displacement, bound, &mut word, enclosed)?;
-            return Ok(Precision::EnclosedRead);
-        }
-        return Err(Failure::Expression);
+    let read_only = root.access & ACCESS == n::ACCESS_READ;
+    let mut opaque = false;
+    let extent = displacement
+        .evaluate_with(|term| {
+            evaluator.enclosing(term, &mut word).or_else(|| {
+                opaque = true;
+                read_only.then(|| term.static_range().unwrap_or((0, u32::MAX)))
+            })
+        })
+        .ok_or(Failure::Expression)?;
+    let mut clip = |word: &mut _| {
+        enclosure::clip(root, (byte, len), extent, bound, word, enclosed)?;
+        Ok(Precision::EnclosedRead)
     };
+    if opaque {
+        // A mutable selector still contributes a zero-extended U32 word.
+        // Admit only intersections with the original bound permissions.
+        return clip(&mut word);
+    }
     // Driver/source/root banks fault on an out-of-range word. The guest
     // uniform banks that can instead return partial zeros were excluded above.
     for at in (byte..=len - 8).step_by(root.stride as usize) {
@@ -236,6 +244,11 @@ fn admit_range(
                     .checked_add(window.range.size)
                     .is_some_and(|bound| end <= bound)
         }) {
+            // A proved interval can cover several declarations or include
+            // inaccessible holes. Narrow fallback without changing either.
+            if read_only && extent.min != extent.max {
+                return clip(&mut word);
+            }
             return Err(Failure::Boundary);
         }
         windows.push(Window {

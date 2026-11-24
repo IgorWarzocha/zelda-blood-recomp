@@ -4,14 +4,11 @@ use super::*;
 pub(super) fn clip(
     root: &n::IndexedGlobalRoot,
     (byte, len): (usize, usize),
-    displacement: &n::GlobalDisplacement,
+    extent: n::OffsetRange,
     bound: &[Window],
     word: &mut impl FnMut(u8, u32) -> Option<u32>,
     output: &mut Vec<Window>,
 ) -> Result<(), Failure> {
-    let extent = displacement
-        .evaluate_with(|term| Some(term.static_range().unwrap_or((0, u32::MAX))))
-        .ok_or(Failure::Expression)?;
     // Keep declaration overflow on its original mapping/fault path.
     if bound
         .iter()
