@@ -23,7 +23,7 @@ pub(in crate::graphics) struct PagePublication {
     readback: Option<nvn::Readback>,
     scope: Vec<Range<u64>>,
     codecs: Vec<(Range<usize>, Packing)>,
-    blocked_read: Option<fault_release::BlockedRead>,
+    blocked_read: Vec<fault_release::BlockedRead>,
 }
 
 struct PageBytes {
@@ -69,6 +69,11 @@ impl PagePublication {
     }
 
     fn finish_timeout(self, ns: u64) -> Result<ReadyPage, BootFault> {
+        // The SDK finish path may not have visited the native worker's poll.
+        // Record only actual waits, not merely prepared publication work.
+        if !self.blocked_read.is_empty() {
+            self.pending_native_receipt()?;
+        }
         for receipt in self.direct_observations() {
             if !receipt.wait_timeout(ns).map_err(fault)? {
                 return Err(fault("NVN exact host observation did not complete"));

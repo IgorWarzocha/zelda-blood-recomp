@@ -32,7 +32,7 @@ impl Resources {
         let mut pages = Vec::new();
         let mut direct = true;
         let mut direct_sources = Vec::new();
-        let mut observed = Vec::new();
+        let mut observed = BTreeMap::<u64, Vec<(u64, Range<u64>)>>::new();
         let single_page = matches!(scopes.as_slice(), [r] if r.end - r.start == PAGE_SIZE);
         for (address, generation) in scopes
             .iter()
@@ -57,8 +57,8 @@ impl Resources {
                     }
                     let span = owner.0.cpu_slice(range.start, range.end - range.start)?;
                     mapped.push(((range.start - address) as usize, span));
-                    if fault_page == Some(address) {
-                        observed.push((owner.0.serial, range.clone()));
+                    if native_read || fault_page.is_none() || fault_page == Some(address) {
+                        observed.entry(address).or_default().push((owner.0.serial, range.clone()));
                     }
                 }
                 direct &= !mapped.is_empty();
@@ -110,27 +110,13 @@ impl Resources {
                     return Err(fault("CPU read has no accepted host release"));
                 }
             }
-            let blocked = match pages.as_slice() {
-                [page] if native_read && fault_page == Some(page.address) => {
-                    match page.direct.as_slice() {
-                        [patch] => {
-                            let start = page.address + patch.at as u64;
-                            let range = start..start + patch.span.size();
-                            observed.iter().find_map(|(serial, original)| {
-                                (original.start <= range.start && range.end <= original.end)
-                                    .then(|| (*serial, range.clone()))
-                            })
-                        }
-                        _ => None,
-                    }
-                }
-                _ => None,
-            };
-            let blocked_read = fault_page.and_then(|address| {
-                self.coherence
-                    .fault_releases
-                    .remember(address, &observed, blocked)
-            });
+            // A complete direct publication can depend on multiple distinct
+            // writers. Remember every original raw fragment separately.
+            let blocked_read = observed.iter().flat_map(|(&address, ranges)| {
+                self.coherence.fault_releases.remember(
+                    address, ranges, native_read || fault_page.is_none(),
+                )
+            }).collect();
             if let Some(address) = fault_page
                 && let Some(page) = pages.iter().find(|page| page.address == address)
                 && !page.direct.is_empty()
@@ -242,7 +228,7 @@ impl Resources {
                     readback: None,
                     scope: scopes,
                     codecs: Vec::new(),
-                    blocked_read: None,
+                    blocked_read: Vec::new(),
                 }));
             }
         }
@@ -315,7 +301,7 @@ impl Resources {
             readback,
             scope: scopes,
             codecs,
-            blocked_read: None,
+            blocked_read: Vec::new(),
         }))
     }
 }

@@ -9,6 +9,39 @@ pub(in crate::graphics) enum Sample<const N: usize> {
 }
 
 impl Resources {
+    /// Learn only a real CPU consumer's exact guarded bytes. Demand has no
+    /// authority and does not retain the pool after its retirement.
+    pub(in crate::graphics) fn remember_sdk_read(
+        &self,
+        at: u64,
+        size: u64,
+        blocked: bool,
+    ) -> Result<(), BootFault> {
+        let Some(end) = at.checked_add(size) else { return Ok(()); };
+        let page = at & !(PAGE_SIZE - 1);
+        if size == 0 || end - page > PAGE_SIZE {
+            return Ok(());
+        }
+        let state = self.coherence.authority.lock()?;
+        if state.guards.at(page).is_none()
+            || state.images.get(&page).is_some_and(|row| row.iter().any(|image| {
+                image.parts.iter().any(|part| part.cpu.start < end && part.cpu.end > at)
+            }))
+        {
+            return Ok(());
+        }
+        let Some((range, owner)) = state.raw.overlaps(at..end).next() else { return Ok(()); };
+        if range != (at..end) || !owner.0.direct_publication(true) {
+            return Ok(());
+        }
+        let serial = owner.0.serial;
+        drop(state);
+        for wait in self.coherence.fault_releases.remember(page, &[(serial, at..end)], blocked) {
+            wait.record();
+        }
+        Ok(())
+    }
+
     pub(in crate::graphics) fn sample_raw<const N: usize>(
         &self,
         mem: &memory::AddressSpace,
@@ -66,6 +99,8 @@ impl Resources {
         let observation = release.receipt().host_observation(&slice)
             .unwrap_or_else(|| release.receipt().clone().into());
         if !observation.completed().map_err(fault)? {
+            drop(state);
+            self.remember_sdk_read(at, N as u64, true)?;
             return Ok((Sample::Wait(observation), false));
         }
         let mut value = [0; N];
@@ -73,6 +108,8 @@ impl Resources {
         // release and copying. Native CPU stores cannot pass the live guard.
         unsafe { slice.copy_host_raw(&mut value) }.map_err(fault)?;
         release.remember(slice.address(), &value)?;
+        drop(state);
+        self.remember_sdk_read(at, N as u64, false)?;
         Ok((Sample::Value(value), false))
     }
 }

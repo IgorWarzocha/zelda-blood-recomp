@@ -14,6 +14,7 @@ const PAGE_BYTES: usize = memory::PAGE_SIZE as usize;
 const WORD_BITS: usize = u64::BITS as usize;
 const PAGES: usize = 4096;
 const PER_SUBMISSION: usize = 1024;
+const BLOCKED_PER_PAGE: usize = 16;
 
 #[derive(Default)]
 pub(super) struct Demand(Arc<Mutex<State>>);
@@ -26,7 +27,7 @@ struct State {
 
 struct Page {
     observed: Bytes,
-    blocked: Option<Range<usize>>,
+    blocked: Vec<Range<usize>>,
     identity: Arc<()>,
 }
 
@@ -34,7 +35,7 @@ impl Default for Page {
     fn default() -> Self {
         Self {
             observed: Bytes([0; PAGE_BYTES / WORD_BITS]),
-            blocked: None,
+            blocked: Vec::new(),
             identity: Arc::new(()),
         }
     }
@@ -90,8 +91,8 @@ struct WaitingRange {
     range: Range<usize>,
 }
 
-/// The exact one-fragment native READ publication, marked only when its
-/// original readiness check returns Waiting. Weak tokens cannot resurrect a pool.
+/// An exact native or SDK publication fragment, marked only when an actual
+/// consumer waits. Weak tokens cannot resurrect a pool.
 pub(super) struct BlockedRead {
     state: Weak<Mutex<State>>,
     waited: WaitingRange,
@@ -113,9 +114,17 @@ impl BlockedRead {
         if Arc::as_ptr(&page.identity) != self.waited.identity.as_ptr() {
             return;
         }
-        // Keep one actual complete requirement. Unioning historical fragments
-        // or clipping one into per-report hints loses the publication boundary.
-        if page.blocked.replace(self.waited.range.clone()).is_none() {
+        // Retain bounded distinct complete requirements, not their union.
+        // Adjacent counter reads can have different original producer cuts.
+        if page.blocked.contains(&self.waited.range) {
+            return;
+        }
+        let first = page.blocked.is_empty();
+        if page.blocked.len() == BLOCKED_PER_PAGE {
+            page.blocked.remove(0);
+        }
+        page.blocked.push(self.waited.range.clone());
+        if first {
             state.blocked_pages += 1;
         }
     }
@@ -123,13 +132,13 @@ impl BlockedRead {
 
 impl Demand {
     pub(super) fn remember(
-        &mut self,
+        &self,
         page: u64,
         ranges: &[(u64, Range<u64>)],
-        blocked: Option<(u64, Range<u64>)>,
-    ) -> Option<BlockedRead> {
+        blocked: bool,
+    ) -> Vec<BlockedRead> {
         let Ok(mut state) = self.0.lock() else {
-            return None;
+            return Vec::new();
         };
         let mut declined = 0;
         for group in ranges.chunk_by(|a, b| a.0 == b.0) {
@@ -150,15 +159,15 @@ impl Demand {
                     .include((range.start - page) as usize, (range.end - page) as usize);
             }
         }
-        let waited = blocked.and_then(|(serial, range)| {
-            let key = (serial, page);
+        let waited = ranges.iter().filter(|_| blocked).filter_map(|(serial, range)| {
+            let key = (*serial, page);
             let slot = state.pages.get(&key)?;
             Some(WaitingRange {
                 key,
                 identity: Arc::downgrade(&slot.identity),
                 range: (range.start - page) as usize..(range.end - page) as usize,
             })
-        });
+        }).collect::<Vec<_>>();
         let retained_pages = state.pages.len();
         drop(state);
         if !ranges.is_empty() && platform::frame_trace::event_enabled("nvn_fault_release_demand") {
@@ -170,11 +179,11 @@ impl Demand {
                 ),
             );
         }
-        waited.map(|waited| BlockedRead {
+        waited.into_iter().map(|waited| BlockedRead {
             state: Arc::downgrade(&self.0),
             waited,
             marked: AtomicBool::new(false),
-        })
+        }).collect()
     }
 
     pub(super) fn retire(&mut self, serial: u64) {
@@ -182,7 +191,7 @@ impl Demand {
         let mut blocked = 0;
         state.pages.retain(|&(pool, _), page| {
             let keep = pool != serial;
-            blocked += usize::from(!keep && page.blocked.is_some());
+            blocked += usize::from(!keep && !page.blocked.is_empty());
             keep
         });
         state.blocked_pages -= blocked;
@@ -207,15 +216,14 @@ impl Demand {
                 .pages
                 .range((pool.serial, page_of(write.range.start))..(pool.serial, write.range.end))
             {
-                let Some(blocked) = &demand.blocked else {
-                    continue;
-                };
-                let range = page + blocked.start as u64..page + blocked.end as u64;
-                if write.range.start <= range.start
-                    && range.end <= write.range.end
-                    && !push(&mut selected, pool, range)
-                {
-                    break 'writes;
+                for blocked in &demand.blocked {
+                    let range = page + blocked.start as u64..page + blocked.end as u64;
+                    if write.range.start <= range.start
+                        && range.end <= write.range.end
+                        && !push(&mut selected, pool, range)
+                    {
+                        break 'writes;
+                    }
                 }
             }
         }
@@ -223,7 +231,11 @@ impl Demand {
     }
 
     pub(super) fn destinations(&self, writes: &[CpuSpan]) -> Vec<nvn::PhysicalSlice> {
-        let mut selected = Vec::new();
+        // Keep each exact blocked requirement in the producer nomination set,
+        // even when the ordinary observed-byte runs coalesce adjacent reads.
+        // Their release scopes are real and may safely overlap. The tail
+        // release still covers all nominated bytes.
+        let mut selected = self.blocked_destinations(writes);
         let Ok(state) = self.0.lock() else {
             return selected;
         };
@@ -271,6 +283,9 @@ fn push(selected: &mut Vec<nvn::PhysicalSlice>, pool: &Pool, range: Range<u64>) 
     let Ok(span) = pool.cpu_slice(range.start, range.end - range.start) else {
         return true;
     };
+    if selected.iter().any(|old| old.address() == span.address() && old.size() == span.size()) {
+        return true;
+    }
     if selected.len() == PER_SUBMISSION {
         platform::frame_trace::event(
             "nvn_fault_release_budget",

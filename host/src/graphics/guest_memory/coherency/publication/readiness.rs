@@ -35,10 +35,10 @@ impl PagePublication {
                 earliest = Some(receipt);
             }
         }
-        if earliest.is_some()
-            && let Some(blocked) = &self.blocked_read
-        {
-            blocked.record();
+        if earliest.is_some() {
+            for blocked in &self.blocked_read {
+                blocked.record();
+            }
         }
         Ok(earliest)
     }
