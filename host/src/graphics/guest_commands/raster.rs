@@ -98,6 +98,25 @@ pub(super) fn scissor(
     })
 }
 
+/// Current operands of the native core dynamic-state declaration. The pipeline
+/// retains every enable and write mask separately from these exact words.
+pub(super) fn values(state: &dyn GraphicsRead) -> nvn::RasterValues {
+    nvn::RasterValues::new(
+        state.line_width().unwrap_or(1.),
+        state.depth_bias().unwrap_or_default(),
+        state.blend_color().unwrap_or_default(),
+        std::array::from_fn(|face| {
+            let [compare, _, reference] = state.stencil(face);
+            [compare.unwrap_or(u32::MAX), reference.unwrap_or(0)]
+        }),
+        state
+            .depth_bounds()
+            .flatten()
+            .map(|bounds| bounds.map(f32::from_bits))
+            .unwrap_or([0., 1.]),
+    )
+}
+
 pub(super) fn raster(
     state: &dyn GraphicsRead,
     topology: vk::PrimitiveTopology,

@@ -86,15 +86,12 @@ struct Fixed {
     channel_mask: u32,
     polygon: u32,
     depth_stencil: u64,
-    depth_bounds: Option<[u32; 2]>,
+    depth_bounds: bool,
     mask: u32,
-    line: u32,
     coverage: bool,
     clamp: bool,
     discard: bool,
-    blend_color: [u32; 4],
-    bias: [u32; 3],
-    stencil_values: [[u32; 3]; 2],
+    stencil_write_masks: [u32; 2],
 }
 
 impl Fixed {
@@ -126,22 +123,14 @@ impl Fixed {
             depth_bounds: g
                 .depth_bounds()
                 .flatten()
-                .filter(|_| depth != vk::Format::UNDEFINED),
+                .is_some_and(|_| depth != vk::Format::UNDEFINED),
             mask: g.sample_mask().unwrap_or(u32::MAX),
-            line: g.line_width().unwrap_or(1.).to_bits(),
             coverage: g.alpha_to_coverage().unwrap_or_default(),
             clamp: g.depth_clamp().unwrap_or_default(),
             discard: g.raster_discard().unwrap_or_default(),
-            blend_color: g.blend_color().unwrap_or_default().map(f32::to_bits),
-            bias: g.depth_bias().unwrap_or_default().map(f32::to_bits),
-            stencil_values: std::array::from_fn(|face| {
-                let [read, write, reference] = g.stencil(face);
-                [
-                    read.unwrap_or(u32::MAX),
-                    write.unwrap_or(u32::MAX),
-                    reference.unwrap_or(0),
-                ]
-            }),
+            // The original Output owner derives attachment write roles from
+            // these masks. Only compare masks and references are dynamic.
+            stencil_write_masks: std::array::from_fn(|face| g.stencil(face)[1].unwrap_or(u32::MAX)),
         }
     }
 }
@@ -261,12 +250,17 @@ impl Key {
             )
             .map_err(InstallError::State)?,
             depth: raster::depth(g, p.depth, p.stencil).map_err(InstallError::State)?,
-            depth_bounds: p.depth_bounds.map(|b| b.map(f32::from_bits)),
+            depth_bounds: p.depth_bounds.then(|| {
+                g.depth_bounds()
+                    .flatten()
+                    .expect("keyed depth bounds")
+                    .map(f32::from_bits)
+            }),
             colors: &colors,
             depth_format: p.depth,
             stencil_format: p.stencil,
             logic_op,
-            blend_constants: p.blend_color.map(f32::from_bits),
+            blend_constants: g.blend_color().unwrap_or_default(),
             sample_mask: p.mask,
             alpha_to_coverage: p.coverage,
             negative_one_to_one: p.negative,
@@ -415,7 +409,13 @@ impl Cache {
                                 .map(|s| s.graphics_request())
                                 .collect::<Option<Vec<_>>>()
                         {
-                            return startup::record::publish(root, &links, key, &inputs.fetch);
+                            return startup::record::publish(
+                                root,
+                                &links,
+                                key,
+                                &inputs.fetch,
+                                graphics,
+                            );
                         }
                         Ok(None)
                     },

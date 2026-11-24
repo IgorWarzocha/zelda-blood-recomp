@@ -67,6 +67,7 @@ impl Draw {
                 ]
                 .map(f32::to_bits)
             && self.scissor == next.scissor
+            && self.raster_values == next.raster_values
             && self.colors.len() == next.colors.len()
             && self
                 .colors

@@ -45,6 +45,7 @@ pub(crate) struct Installed {
     pub point: vk::PipelineBindPoint,
     pub stages: vk::ShaderStageFlags,
     pub dynamic_vertex_input: bool,
+    pub raster_values: Option<crate::draw::RasterDeclaration>,
     pub(crate) compute_fingerprint: Option<[u8; 32]>,
     shader_identities: OnceLock<Box<diagnostic::Identities>>,
 }
@@ -150,7 +151,7 @@ impl PipelineCompiler {
         output: Option<crate::output::Output>,
         create: impl FnOnce(vk::PipelineLayout) -> Result<vk::Pipeline, vk::Result>,
     ) -> Result<Pipeline, Error> {
-        let pipeline = self.layout(bindings, point, stages, output, false, false)?;
+        let pipeline = self.layout(bindings, point, stages, output, false, false, None)?;
         let handle = create(pipeline.0.layout)?;
         pipeline.0.executable.set(Ok(handle)).unwrap();
         Ok(pipeline)
@@ -164,6 +165,7 @@ impl PipelineCompiler {
         output: Option<crate::output::Output>,
         dynamic_vertex_input: bool,
         heap_route: bool,
+        raster_values: Option<crate::draw::RasterDeclaration>,
     ) -> Result<Pipeline, Error> {
         let ctx = &self.0;
         let mut slots = BTreeMap::new();
@@ -196,6 +198,7 @@ impl PipelineCompiler {
             point,
             stages,
             dynamic_vertex_input,
+            raster_values,
             compute_fingerprint: None,
             shader_identities: OnceLock::new(),
             output,
@@ -368,6 +371,7 @@ impl PipelineCompiler {
             Some(crate::output::Output::new(recipe, samples)),
             guest && !mesh && self.caps().dynamic_vertex_input,
             guest && self.caps().graphics_descriptor_heap,
+            guest.then(|| crate::draw::RasterDeclaration::new(recipe)),
         )
     }
 }
@@ -382,6 +386,7 @@ fn graphics_options(
     DeviceGraphicsOptions {
         heap: pipeline.0.heap.as_ref().map(|plan| &plan.vk),
         dynamic_vertex_input: pipeline.0.dynamic_vertex_input,
+        dynamic_raster_values: pipeline.0.raster_values.is_some(),
         trace_id: Some(pipeline.identity()),
         capture: pipeline.graphics_capture(),
         layout: pipeline.0.layout,

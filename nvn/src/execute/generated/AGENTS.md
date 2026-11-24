@@ -1,4 +1,5 @@
 - Compare fixed template state to current first launch. Weak allocation witnesses for original pipeline, target view, rate plan and resident heap → no stale address match or strong Context/target cache ownership.
 - Copy only device-independent scalar state and vertex declarations. Stage roots, table addresses, vertex/index buffers and arguments stay in current generated records and Launch owners.
 - Identity proves fixed-state equivalence only. Ordered programme still owns canonical effects, dependencies, query/predicate cuts, source receipts and physical retirement. No guest-byte/descriptor authority from key.
+- Shared graphics PSO does not qualify raster parameter words. Region membership and GeneratedIdentity compare exact current RasterValues. Each generated begin establishes them without borrowing an ordinary draw witness. Tape/plan hits require the same values before pointer identity can lend the proof.
 - Empty native heap schema → stage BDA roots only, no heap allocation/bind. Retain immutable empty-schema proof in identity. Real nonresident schema remains ineligible.

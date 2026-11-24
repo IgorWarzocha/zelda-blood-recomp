@@ -273,6 +273,12 @@ impl Recorder<'_> {
                         "dynamic graphics draw lacks a vertex input declaration",
                     ));
                 }
+                if let Some(declaration) = p.0.raster_values {
+                    let values = d.raster_values.as_ref().ok_or(Error::Invalid(
+                        "dynamic graphics draw lacks raster parameter operands",
+                    ))?;
+                    declaration.check(values, &p.0.ctx.caps)?;
+                }
                 p.0.output.as_ref().unwrap().check(d, &p.0)?;
                 capture.draw(self, d)?;
                 if d.targets()

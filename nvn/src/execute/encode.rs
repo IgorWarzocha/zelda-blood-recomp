@@ -77,6 +77,16 @@ impl Launch {
                         d.begin(&p.ctx, cmd, self.attachment_stores());
                     }
                     before_draw()?;
+                    if let Some(declaration) = p.raster_values {
+                        declaration.encode(
+                            d.raster_values
+                                .as_ref()
+                                .expect("admitted raster parameters"),
+                            vk,
+                            cmd,
+                            prior.and_then(|draw| draw.raster_values.as_ref()),
+                        );
+                    }
                     let draw = || {
                         reused[1..].copy_from_slice(&d.encode(
                             &p.ctx,
