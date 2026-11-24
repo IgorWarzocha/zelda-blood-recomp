@@ -114,8 +114,9 @@ impl GuestDevice {
             | Owner::StateObject
             | Owner::ResourceAbi
             | Owner::BufferObject
-            | Owner::Recorder => {
-                unreachable!("CPU-only NVN device ABI does not use graphics ownership")
+            | Owner::Recorder
+            | Owner::NativeRecorder => {
+                unreachable!("independently owned NVN callback cannot use generic dispatch")
             }
         };
         handled.then_some(()).ok_or_else(unsupported)
@@ -328,6 +329,8 @@ fn invoke_checked(owner: Owner, name: &str, cpu: &mut cpu::Cpu) -> Result<(), Bo
     loop {
         let deferred = if matches!(owner, Owner::Recorder) {
             recording::invoke(cpu, &device, name, !retry)?
+        } else if matches!(owner, Owner::NativeRecorder) {
+            recording::invoke_native(cpu, &device, name, !retry)?
         } else if matches!(owner, Owner::BufferObject) {
             buffers::invoke(cpu, &device, name, !retry)?
         } else if name == "nvnTextureInitialize" {

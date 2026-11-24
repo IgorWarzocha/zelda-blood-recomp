@@ -68,6 +68,61 @@ pub(super) struct Registers {
     pub patch: Patch,
 }
 
+/// Original SDK resources selected before waiting for an unrelated recorder.
+/// Applying this value changes only that recorder's current binding state.
+pub(in crate::graphics) enum RetainedBinding {
+    TexturePool(DescriptorPool),
+    SamplerPool(DescriptorPool),
+    Program {
+        mask: u64,
+        program: Option<Arc<guest_shaders::Program>>,
+    },
+}
+
+impl RetainedBinding {
+    pub(super) fn capture(
+        shaders: &guest_shaders::State,
+        resources: &Resources,
+        x: &[u64],
+        name: &str,
+    ) -> Result<Self, BootFault> {
+        Ok(match name {
+            "nvnCommandBufferSetTexturePool" => {
+                Self::TexturePool(resources.descriptor_pool(x[1], false)?)
+            }
+            "nvnCommandBufferSetSamplerPool" => {
+                Self::SamplerPool(resources.descriptor_pool(x[1], true)?)
+            }
+            "nvnCommandBufferBindProgram" => {
+                if x[2] & !255 != 0 {
+                    return Err(fault(("invalid NVN program stage mask", x[2])));
+                }
+                Self::Program {
+                    mask: x[2],
+                    program: (x[1] != 0).then(|| shaders.program(x[1])).transpose()?,
+                }
+            }
+            _ => unreachable!("resource binding operation"),
+        })
+    }
+
+    pub(super) fn apply(self, registers: &mut Registers) {
+        match self {
+            Self::TexturePool(pool) => registers.patch.texture_pool = Some(pool),
+            Self::SamplerPool(pool) => registers.patch.sampler_pool = Some(pool),
+            Self::Program { mask, program } => {
+                for stage in stages(mask) {
+                    let source = program.as_ref().and_then(|p| p.source(stage));
+                    if let Some(source) = &source {
+                        source.queue_analysis();
+                    }
+                    registers.set(stage, Slot::Program, Value::Program(source));
+                }
+            }
+        }
+    }
+}
+
 impl Registers {
     pub fn covers(&self, other: &Self) -> bool {
         let patch = &other.patch;
@@ -216,43 +271,6 @@ impl Registers {
         if let Some(pool) = &patch.sampler_pool {
             self.patch.sampler_pool = Some(pool.clone());
         }
-    }
-
-    pub fn record_owned(
-        &mut self,
-        shaders: &guest_shaders::State,
-        resources: &Resources,
-        call: &Call<'_>,
-        name: &str,
-    ) -> Result<bool, BootFault> {
-        let x = call.cpu.x;
-        match name {
-            "nvnCommandBufferSetTexturePool" => {
-                self.patch.texture_pool = Some(resources.descriptor_pool(x[1], false)?);
-            }
-            "nvnCommandBufferSetSamplerPool" => {
-                self.patch.sampler_pool = Some(resources.descriptor_pool(x[1], true)?);
-            }
-            "nvnCommandBufferBindProgram" => {
-                if x[2] & !255 != 0 {
-                    return Err(fault(("invalid NVN program stage mask", x[2])));
-                }
-                let program = if x[1] == 0 {
-                    None
-                } else {
-                    Some(shaders.program(x[1])?)
-                };
-                for stage in stages(x[2]) {
-                    let source = program.as_ref().and_then(|p| p.source(stage));
-                    if let Some(source) = &source {
-                        source.queue_analysis();
-                    }
-                    self.set(stage, Slot::Program, Value::Program(source));
-                }
-            }
-            _ => return Ok(false),
-        }
-        Ok(true)
     }
 
     pub fn record_local(&mut self, call: &Call<'_>, name: &str) -> Result<bool, BootFault> {

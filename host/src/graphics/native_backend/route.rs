@@ -5,6 +5,7 @@ pub(crate) enum Owner {
     DeviceObject,
     Command,
     Recorder,
+    NativeRecorder,
     StateObject,
     Resource,
     ResourceAbi,
@@ -49,12 +50,11 @@ pub(crate) const fn owner(name: &str) -> Owner {
         | b"nvnCommandBufferEndRecording"
         | b"nvnCommandBufferCallCommands"
         | b"nvnCommandBufferCopyCommands"
+        | b"nvnCommandBufferAddCommandMemory"
         | b"nvnCommandBufferAddControlMemory"
         | b"nvnCommandBufferFinalize"
         | b"nvnCommandBufferIsRecording" => return Owner::Recorder,
         b"nvnCommandBufferBindProgram"
-        | b"nvnCommandBufferBindShadingRateImage"
-        | b"nvnCommandBufferSetRenderTargets"
         | b"nvnCommandBufferSetTexturePool"
         | b"nvnCommandBufferSetSamplerPool"
         | b"nvnCommandBufferSetRecordingMode"
@@ -62,7 +62,10 @@ pub(crate) const fn owner(name: &str) -> Owner {
         | b"nvnCommandBufferSetComputeOverlapMode"
         | b"nvnCommandBufferSetComputeWorkloadPriority"
         | b"nvnCommandBufferSetConservativeRasterEnable"
-        | b"nvnCommandBufferSetConservativeRasterDilate" => return Owner::Command,
+        | b"nvnCommandBufferSetConservativeRasterDilate" => return Owner::Recorder,
+        b"nvnCommandBufferBindShadingRateImage" | b"nvnCommandBufferSetRenderTargets" => {
+            return Owner::NativeRecorder;
+        }
         b"nvnDeviceInitialize"
         | b"nvnDeviceFinalize"
         | b"nvnDeviceGetFlags"
@@ -88,11 +91,9 @@ pub(crate) const fn owner(name: &str) -> Owner {
         Owner::Device
     } else if prefix(name, b"nvnWindow") {
         Owner::Window
-    } else if prefix(name, b"nvnCommandBuffer")
-        || prefix(name, b"nvnQueue")
-        || prefix(name, b"nvnSync")
-        || prefix(name, b"nvnEvent")
-    {
+    } else if prefix(name, b"nvnCommandBuffer") {
+        Owner::NativeRecorder
+    } else if prefix(name, b"nvnQueue") || prefix(name, b"nvnSync") || prefix(name, b"nvnEvent") {
         Owner::Command
     } else if prefix(name, b"nvnBlendState")
         || prefix(name, b"nvnChannelMaskState")
