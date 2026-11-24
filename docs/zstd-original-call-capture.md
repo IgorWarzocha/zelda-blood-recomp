@@ -1,8 +1,9 @@
 # Original Zstd call capture
 
-Status: bounded diagnostic implementation with a passed scoped host check and
-observer bridge build; diagnostic relink and original game capture are pending. No host decoder or dispatch replacement is enabled. The
-conditional host-Zstd checkbox in
+The observer has run in the original game with paired sequence captures.
+The current branch still needs a real-game check of corrected Huffman table
+admission. No host decoder or dispatch replacement is enabled. The conditional
+host-Zstd checkbox in
 [fritchii-transfer-checklist.md](fritchii-transfer-checklist.md) remains open.
 
 ## Reached work and source identity
@@ -122,8 +123,19 @@ The original SDK memmove uses no guest stack frame. The capture includes the
 The Huffman helper receives destination in x0, output size in x1, compressed
 source in x2, compressed size in x3 and the original decode table in x4.
 It reads three stream lengths from the first six source bytes. Its X1 table
-uses a four-byte header and two-byte symbol entries. Original callers occur
-at `main+0xEC9B0`, `main+0xF3F1C` and `main+0xF68E0`.
+uses a four-byte header and two-byte symbol entries. The original producer
+at `main+0xF2D30..0xF2D5C` clears the class byte at +1, writes the
+table log at +2 and preserves the original byte at +3. The decoder loads a
+halfword at +2 but derives the table index with a modulo-64 shift count.
+The upper byte does not contribute. The observer reads the log byte and
+retains the X1 class check and the 1 through 12 log bound. It does not alter
+the header or the decoder.
+
+Original callers occur at `main+0xEC9B0`, `main+0xF3F1C` and
+`main+0xF68E0`. The original table builder also tails into the helper at
+`main+0xF2DBC`. The original helper can return -20, -72 or -1, including
+branches after it has established its stack frame. Its exact reads, writes
+and return path still execute on any observation decline.
 The selected helper does not allocate a decoder or update streaming history.
 Its 0xB0-byte guest stack frame and all live registers are captured.
 
@@ -216,23 +228,78 @@ written outside the guest core and memory owners. The directory is mode 0700
 and files are mode 0600. A fatal process exit may leave provenance without a
 completed capture receipt. That is not an accepted capture.
 
-## Integrator gate and evidence
+## Original game receipt
+
+The strict diagnostic relink retained all 297,415 native entries at execution
+revision `017c4697`. Its linked build ID is
+`452303ea7230f27fb9bb0142b8a2bb2f3c6bc649`. No hot-RX companion or normal
+guest replacement was installed. The first launch, `071950`, failed before
+guest execution because the new directory's parent did not exist. After
+creating just that parent, the same host and guest product ran in
+`20261124T072052.411121Z-performance` on host source `28fc2861`.
+Its same-process maps and unchanged file identities join the loaded host
+and diagnostic DSO to the run. The retained `window-169.png` shows Link in
+Kokiri Forest with the Talk prompt. The child and compositor both exited
+zero without stop escalation.
+
+| Original helper | Observer entry arrivals | Records | Ordinary returns | Paired selected-memory records |
+| --- | ---: | ---: | ---: | ---: |
+| Sequence | 35,039 | 9 | 9 | 7 |
+| Huffman X1 | 24,462 | 1 | 1 | 0 |
+
+All ten recorded ordinary returns preserved the captured SP, LR and guest
+continuation owner. No observed record returned an error, and the observer
+recorded zero callback panics. One sequence exit declined because the
+original mapping or topology changed. A second sequence record was
+register-only after entry contention. Huffman's record was register-only
+after a layout decline. The old planner treated bytes +2 and +3 as a single
+integer for table sizing. That rejects valid tables with a nonzero +3.
+The private record does not retain that declined header, so it cannot
+establish the fraction of declines from that particular predicate.
+
+Entry arrivals count calls reaching the observer, including arrivals after
+the attempt or record budget is exhausted. They are not an exhaustive count
+of all original call routes, a per-frame rate or a count of decoder
+replacements. The recorded PC is the original published PC, not the LR.
+The run completed the scene and exercised the observer, but its diagnostic
+routing and bounded snapshots make it unsuitable for an FPS comparison.
+The earlier `041052` sampling receipt is separate evidence: 110 direct
+leaf records across the two helpers out of 10,164 process records in that
+window. This is sampled CPU attribution, not elapsed frame time or a
+speedup estimate.
+
+## Integrator gate
 
 Build and original game execution require the integrator's CPU grant.
 No synthetic input is part of this workflow.
 
-After review, build the diagnostic guest bridge with
-`--features original-call-observer`. Relink with
-`compiled-guest/tools/link_guest.py --original-call-observer`.
-The existing `--reuse-native-emission` admission can retain the original
-execution objects only when its actual source and ABI checks succeed.
-Do not weaken those gates. Retain the new execution-product receipt and
-source maps with the diagnostic native library.
+Build the frozen candidate with the runner's Rust/Cargo 1.100.0 validation.
+Reuse the retained diagnostic DSO and matching execution-product receipt if
+its bridge, image and lowering inputs still match the candidate. If those
+inputs change, build the bridge with `--features original-call-observer` and
+relink with `compiled-guest/tools/link_guest.py --original-call-observer`.
+`--reuse-native-emission` retains original objects only after its source and
+ABI checks pass. Keep the execution receipt and source maps with the DSO.
 
-Set `ZELDA_ZSTD_CAPTURE` to a new absolute private directory under the owned
-original run. An unqualified image, missing optional bridge capability, or
-existing destination is a visible startup failure. An unset variable installs
-nothing. Original bytes must remain uncommitted.
+Set `CAPTURE_PARENT` to an unused absolute path under the private capture
+root. `PROFILE`, `GAME_ROOT`, `DIAGNOSTIC_DSO` and `DIAGNOSTIC_PRODUCT`
+are the retained, qualified paths. Use the production FSR preset and
+the same four-press route as `072052`. From the frozen candidate checkout:
+
+```sh
+mkdir -m 700 "$CAPTURE_PARENT"
+hc run --bg --name zelda-zstd-original -- env \
+  ZELDA_ZSTD_CAPTURE="$CAPTURE_PARENT/original-calls" \
+  ZELDA_GUEST_ORDINARY_RX=1 \
+  python3 tools/run-game.py performance --build --cpu-limit 75 \
+  --private-display --profile "$PROFILE" --game-root "$GAME_ROOT" \
+  --native-code "$DIAGNOSTIC_DSO" --native-product "$DIAGNOSTIC_PRODUCT" \
+  --preparation-seconds 900 --seconds 150 --input-delay 20 --input-pulses 4
+```
+
+Leave the final `original-calls` directory absent. An unqualified image,
+missing bridge capability or existing destination fails at startup. An
+unset variable installs nothing. Keep original bytes private.
 
 After the actual run exits, use
 `python3 tools/zstd_capture.py PRIVATE_CAPTURE_DIRECTORY`.
@@ -242,10 +309,13 @@ It reports original register changes, published PC, original LR and SP relations
 continuation-owner preservation and hashes/byte-change counts for selected
 memory. Missing returns and declined reads remain explicit.
 
-Acceptance still needs one reached original capture with the relinked bridge,
-a recognizable actual scene and ordinary clean exit, no observer callback
-panic, original return/owner checks, and a review of any incomplete or
-register-only records. A capture is not a decoder speedup measurement.
+Require ordinary returns and paired selected-memory records for both
+helpers on the corrected host, recognizable Forest, a clean exit, no callback
+panic and original return and owner checks. Review incomplete and
+register-only records separately. Naturally absent error cases remain
+dynamically unqualified. If the corrected Huffman path still declines, use
+its actual reason and original operand layout before changing any bound or
+authority check.
 
 ## Scoped build acceptance
 
@@ -272,10 +342,10 @@ native library were not modified.
 
 The built observer archive is 8,770,002 bytes with SHA-256
 `e13e16b273af43258c4f0c07fc26fa17b1568367f0ba2ba7311d86704bd631f1`.
-This compiles the optional bridge assembly. It does not qualify a relinked
-native image, an original runtime capture or a host decoder. Diagnostic
-relink and actual game capture remain pending the integrator's grant.
-No test or synthetic input was run.
+The scoped checks compiled the optional bridge assembly. The separate
+original-game receipt above establishes the diagnostic relink and
+first capture. Neither qualifies a host decoder. No test or synthetic
+input was run.
 
 ## Host substitution remains a later decision
 

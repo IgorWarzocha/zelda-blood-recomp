@@ -167,7 +167,9 @@ fn sequence(loan: &CpuReadLoan<'_>, cpu: &Cpu) -> Result<Vec<Span>, Decline> {
 fn huffman(loan: &CpuReadLoan<'_>, cpu: &Cpu) -> Result<Vec<Span>, Decline> {
     let mut spans = Vec::new();
     let header = read::<4>(loan, cpu.x[4])?;
-    let log = u16::from_le_bytes([header[2], header[3]]);
+    // The original producer writes the table log at +2 and preserves +3.
+    // The decoder's halfword load is masked by its modulo-64 shift count.
+    let log = header[2];
     if header[1] != 0 || !(1..=12).contains(&log) {
         return Err(Decline::Layout);
     }
