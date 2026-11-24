@@ -35,6 +35,14 @@ impl Record {
         {
             return Err(malformed());
         }
+        if let Some(key) = path
+            .file_stem()
+            .and_then(|stem| stem.to_str())
+            .and_then(|stem| stem.strip_prefix("native-"))
+            && key != recipe_name(&header[8..])
+        {
+            return Err(malformed());
+        }
         let pending = &header[..8] == PENDING;
         let bounded = &header[..8] == BOUNDED;
         if !pending && !bounded && &header[..8] != COMPLETE && &header[..8] != NATIVE {
@@ -383,7 +391,7 @@ pub(in crate::graphics::guest_commands::render::pipelines) fn publish(
         NATIVE
     };
     let digest = n::preparation_digest(&payload);
-    let name: String = digest.iter().map(|b| format!("{b:02x}")).collect();
+    let name = recipe_name(&digest);
     let directory = root.join("nvn-device-graphics");
     let path: PathBuf = directory.join(format!("native-{name}.pipeline"));
     let existed = path.exists();
@@ -399,6 +407,10 @@ pub(in crate::graphics::guest_commands::render::pipelines) fn publish(
         name,
         existed,
     }))
+}
+
+fn recipe_name(digest: &[u8]) -> String {
+    digest.iter().map(|byte| format!("{byte:02x}")).collect()
 }
 
 struct Reader<'a>(&'a [u8]);

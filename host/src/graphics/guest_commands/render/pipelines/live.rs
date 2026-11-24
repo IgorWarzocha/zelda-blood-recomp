@@ -68,8 +68,11 @@ impl Compiler {
                 ),
             );
         }
-        self.work
-            .start(Job::Graphics(job), device.caps().pipeline_cache_control)?;
+        self.work.start(
+            Job::Graphics(job),
+            device.caps().pipeline_cache_control,
+            observation.as_ref().map(|record| record.name.as_str()),
+        )?;
         Ok(Installed {
             pipeline,
             effects,

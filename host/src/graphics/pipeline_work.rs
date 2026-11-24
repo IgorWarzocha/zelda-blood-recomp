@@ -55,7 +55,12 @@ impl DriverWork {
         }
     }
 
-    pub fn start(&self, mut job: Job, cache_control: bool) -> Result<(), BootFault> {
+    pub fn start(
+        &self,
+        mut job: Job,
+        cache_control: bool,
+        observed_graphics: Option<&str>,
+    ) -> Result<(), BootFault> {
         if self.0.stopped.load(Ordering::Acquire) {
             job.reject(nvn::Error::Invalid(
                 "live native pipeline preparation cancelled",
@@ -94,6 +99,9 @@ impl DriverWork {
                     *pool = Some(admission::Pool::start(wake, &self.0.demand)?);
                 }
                 pool.as_ref().unwrap().enqueue(job)?;
+                if let Some(recipe) = observed_graphics {
+                    eprintln!("native.live_graphics_pso recipe={recipe} pso={pso}");
+                }
                 let count = self.0.queued[kind as usize].fetch_add(1, Ordering::Relaxed) + 1;
                 if count.is_power_of_two() {
                     eprintln!("nvn: live {} cold requests queued={count}", kind.name());

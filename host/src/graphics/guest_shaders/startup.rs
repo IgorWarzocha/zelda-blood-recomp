@@ -147,16 +147,24 @@ impl State {
         &mut self,
         device: &mut Device,
         root: &Path,
+        selected: Option<&[std::path::PathBuf]>,
         mut progress: impl FnMut(&mut Device, &'static str, usize, usize) -> Result<(), BootFault>,
     ) -> Result<bool, BootFault> {
         let started = Instant::now();
-        let files = compute_requests::inventory(root).map_err(fault)?;
+        let inventory;
+        let files = match selected {
+            Some(files) => files,
+            None => {
+                inventory = compute_requests::inventory(root).map_err(fault)?;
+                &inventory
+            }
+        };
         let mut jobs = Vec::new();
         let mut known = HashSet::new();
         let mut sources = HashMap::<[u8; 32], Arc<n::Source>>::new();
         let (mut errors, mut unsupported, mut missing, mut duplicates) = (0, 0, 0, 0);
         progress(device, "Known compute shaders", 0, 0)?;
-        for path in &files {
+        for path in files {
             let request = match compute_requests::load(path) {
                 Ok(request) => request,
                 Err(error) => {
@@ -165,6 +173,17 @@ impl State {
                     continue;
                 }
             };
+            if selected.is_some()
+                && path
+                    .file_stem()
+                    .and_then(|name| name.to_str())
+                    .and_then(|key| u64::from_str_radix(key, 16).ok())
+                    != Some(compute_requests::fingerprint(&request.payload))
+            {
+                errors += 1;
+                eprintln!("native.startup compute request filename does not match its payload");
+                continue;
+            }
             if request
                 .spec
                 .images

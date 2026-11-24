@@ -30,7 +30,7 @@ impl State {
         let root = initialize(guest, cache)?;
         guest.shaders.start_shader_lead(&root, guest.device.caps());
         eprintln!(
-            "nvn: pipeline preparation finished native=true compiler={}; live request owners ready, historical inventory owned offline",
+            "nvn: pipeline preparation finished native=true compiler={}; live request owners ready, historical inventory owned offline; graphics_miss_receipts=true",
             shader::native::compiler_identity()
         );
         if let Some(scene) = scene {

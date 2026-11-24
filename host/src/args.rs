@@ -8,7 +8,7 @@ use crate::error::Error;
 pub const USAGE: &str = "\
 Usage: host <exefs-dir> <romfs-dir> <fsr-assets> [--native-code <library.so>] [--profile <directory>]
        host --preparation-ui <run-directory>
-       host --prepare-pipelines <profile-directory> [--cancel-file <path>]
+       host --prepare-pipelines <profile-directory> [--cancel-file <path>] [--selection <path>]
        host --compiler-id
 
 exefs-dir contains prepared main, subsdk0, and sdk.
@@ -29,6 +29,7 @@ pub enum Command {
     PreparePipelines {
         profile: PathBuf,
         cancel: Option<PathBuf>,
+        selection: Option<PathBuf>,
     },
     Launch {
         exefs: PathBuf,
@@ -51,20 +52,33 @@ where
         return Ok(Command::PreparationUi(PathBuf::from(&args[1])));
     }
     if args.first().is_some_and(|arg| arg == "--prepare-pipelines") {
-        if !matches!(args.len(), 2 | 4) || args[1].is_empty() {
+        if args.get(1).is_none_or(|arg| arg.is_empty()) {
             return Err(Error::Usage);
         }
-        let cancel = if args.len() == 4 {
-            if args[2] != "--cancel-file" || args[3].is_empty() {
+        let (mut cancel, mut selection) = (None, None);
+        let mut options = args[2..].chunks_exact(2);
+        for pair in &mut options {
+            if pair[1].is_empty() {
                 return Err(Error::Usage);
             }
-            Some(PathBuf::from(&args[3]))
-        } else {
-            None
-        };
+            let owner = if pair[0] == "--cancel-file" {
+                &mut cancel
+            } else if pair[0] == "--selection" {
+                &mut selection
+            } else {
+                return Err(Error::Usage);
+            };
+            if owner.replace(PathBuf::from(&pair[1])).is_some() {
+                return Err(Error::Usage);
+            }
+        }
+        if !options.remainder().is_empty() {
+            return Err(Error::Usage);
+        }
         return Ok(Command::PreparePipelines {
             profile: PathBuf::from(&args[1]),
             cancel,
+            selection,
         });
     }
     if args.len() == 1 && (args[0] == "--help" || args[0] == "-h") {

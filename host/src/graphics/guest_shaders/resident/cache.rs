@@ -134,8 +134,11 @@ impl StableCache {
                 ),
             );
         }
-        self.driver
-            .start(Job::Compute(job), compiler.caps().pipeline_cache_control)?;
+        self.driver.start(
+            Job::Compute(job),
+            compiler.caps().pipeline_cache_control,
+            None,
+        )?;
         self.publish_compute(identity, stage_layout.clone(), pipeline.clone(), false);
         Ok(pipeline)
     }

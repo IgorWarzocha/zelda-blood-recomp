@@ -36,33 +36,13 @@ impl State {
         shaders: &mut guest_shaders::State,
         device: &mut Device,
         root: &Path,
+        selected: Option<&[std::path::PathBuf]>,
         mut progress: impl FnMut(&mut Device, usize, usize) -> Result<(), BootFault>,
     ) -> Result<bool, BootFault> {
-        let mut paths = Vec::new();
-        // Install native observations first; their exact PSO state is known to
-        // this producer. Older records remain usable compatibility candidates.
-        for (order, directory) in ["nvn-device-graphics", "native-graphics-pipelines"]
-            .into_iter()
-            .enumerate()
-        {
-            let entries = match fs::read_dir(root.join(directory)) {
-                Ok(entries) => entries,
-                Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
-                Err(e) => return Err(fault(e)),
-            };
-            for entry in entries {
-                let entry = entry.map_err(fault)?;
-                let path = entry.path();
-                if path.extension().is_some_and(|e| e == "pipeline") {
-                    paths.push((
-                        order,
-                        entry.metadata().and_then(|m| m.modified()).ok(),
-                        path,
-                    ));
-                }
-            }
-        }
-        paths.sort_unstable();
+        let paths = match selected {
+            Some(files) => files.to_vec(),
+            None => inventory(root)?,
+        };
         let total = paths.len();
         if total == 0 {
             return Ok(true);
@@ -119,12 +99,7 @@ impl State {
                 });
             }
             drop(out);
-            let mut dispatch = Dispatcher::new(
-                paths.into_iter().map(|(_, _, p)| p),
-                workers,
-                compiler.caps(),
-                &send,
-            );
+            let mut dispatch = Dispatcher::new(paths, workers, compiler.caps(), &send);
             progress(device, 0, total)?;
             let mut last_progress = Instant::now();
             loop {
@@ -170,8 +145,39 @@ impl State {
             measurements.driver.peak.load(Ordering::Relaxed),
             started.elapsed().as_millis(),
         );
-        Ok(missing == 0 && errors == 0 && pressure == 0)
+        Ok(missing == 0
+            && errors == 0
+            && pressure == 0
+            && (selected.is_none() || incompatible == 0))
     }
+}
+
+fn inventory(root: &Path) -> Result<Vec<std::path::PathBuf>, BootFault> {
+    let mut paths = Vec::new();
+    // Only explicit broad preparation walks either historical directory.
+    for (order, directory) in ["nvn-device-graphics", "native-graphics-pipelines"]
+        .into_iter()
+        .enumerate()
+    {
+        let entries = match fs::read_dir(root.join(directory)) {
+            Ok(entries) => entries,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(e) => return Err(fault(e)),
+        };
+        for entry in entries {
+            let entry = entry.map_err(fault)?;
+            let path = entry.path();
+            if path.extension().is_some_and(|e| e == "pipeline") {
+                paths.push((
+                    order,
+                    entry.metadata().and_then(|m| m.modified()).ok(),
+                    path,
+                ));
+            }
+        }
+    }
+    paths.sort_unstable();
+    Ok(paths.into_iter().map(|(_, _, path)| path).collect())
 }
 
 type Request = [u8; 32];

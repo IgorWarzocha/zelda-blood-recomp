@@ -1,30 +1,48 @@
-//! Full retained-inventory preparation has an explicit exclusive offline owner.
-use super::{BootFault, bootstrap, native_backend::GuestDevice, native_window};
-use std::path::{Path, PathBuf};
+//! Checked retained pipeline preparation has an explicit exclusive offline owner.
+use super::{BootFault, bootstrap, fault, native_backend::GuestDevice, native_window};
+use std::{
+    collections::HashSet,
+    fs::File,
+    io::Read,
+    path::{Path, PathBuf},
+};
 
-pub(crate) fn prepare(profile: &Path, cancel: Option<PathBuf>) -> Result<bool, BootFault> {
+pub(crate) fn prepare(
+    profile: &Path,
+    cancel: Option<PathBuf>,
+    selection: Option<&Path>,
+) -> Result<bool, BootFault> {
     // This guard outlives the device, its preparation cohorts and owned children.
     let _profile = crate::profile_owner::Lease::acquire(profile)?;
-    let _window = input::GameWindow::open();
     let cache = profile.join("shader-cache");
+    let selected = selection
+        .map(|path| read_selection(path, &cache.join("native-source")))
+        .transpose()?;
+    let _window = input::GameWindow::open();
     let mut guest = GuestDevice::open(&cache)?;
     let root = bootstrap::initialize(&mut guest, &cache)?;
     let mut screen = native_window::Screen::new(cancel);
     let renderer = &mut guest.renderer;
+    let scope = if selected.is_some() {
+        "selected"
+    } else {
+        "retained"
+    };
     eprintln!(
-        "nvn: offline pipeline preparation PREPARING native=true compiler={}; retained compute and graphics inventory",
+        "nvn: offline pipeline preparation PREPARING native=true compiler={} scope={scope}",
         shader::native::compiler_identity()
     );
-    let compute =
-        guest
-            .shaders
-            .prepare_startup(&mut guest.device, &root, |_, phase, done, total| {
-                screen.show(renderer, phase, done, total)
-            })?;
+    let compute = guest.shaders.prepare_startup(
+        &mut guest.device,
+        &root,
+        selected.as_ref().map(|s| s.0.as_slice()),
+        |_, phase, done, total| screen.show(renderer, phase, done, total),
+    )?;
     let graphics = guest.commands.prepare_graphics_startup(
         &mut guest.shaders,
         &mut guest.device,
         &root,
+        selected.as_ref().map(|s| s.1.as_slice()),
         |_, done, total| screen.show(renderer, "Known graphics pipelines", done, total),
     )?;
     screen.finish(renderer)?;
@@ -32,8 +50,53 @@ pub(crate) fn prepare(profile: &Path, cancel: Option<PathBuf>) -> Result<bool, B
     // accepted source work and reaps owned compiler children.
     drop(guest);
     eprintln!(
-        "nvn: offline pipeline preparation finished native=true compiler={} compute_complete={compute} graphics_complete={graphics}; retained inventory only",
+        "nvn: offline pipeline preparation finished native=true compiler={} scope={scope} compute_complete={compute} graphics_complete={graphics}",
         shader::native::compiler_identity()
     );
     Ok(compute && graphics)
+}
+
+type Selection = (Vec<PathBuf>, Vec<PathBuf>);
+
+fn read_selection(path: &Path, root: &Path) -> Result<Selection, BootFault> {
+    const LIMIT: usize = 4096;
+    const BYTES: usize = 80 * LIMIT;
+    let mut text = String::new();
+    File::open(path)
+        .map_err(fault)?
+        .take(BYTES as u64 + 1)
+        .read_to_string(&mut text)
+        .map_err(fault)?;
+    if text.is_empty() || text.len() > BYTES {
+        return Err(fault("retained pipeline selection size"));
+    }
+    let mut seen = HashSet::new();
+    let (mut compute, mut graphics) = Selection::default();
+    let hex = |value: &str, len| {
+        value.len() == len
+            && value
+                .bytes()
+                .all(|byte| byte.is_ascii_hexdigit() && !byte.is_ascii_uppercase())
+    };
+    for row in text.lines() {
+        if seen.len() == LIMIT || !seen.insert(row) {
+            return Err(fault("duplicate or excess retained pipeline selection"));
+        }
+        let (kind, key) = row
+            .split_once('\t')
+            .ok_or_else(|| fault("retained pipeline selection row"))?;
+        match kind {
+            "graphics" if hex(key, 64) => {
+                graphics.push(
+                    root.join("nvn-device-graphics")
+                        .join(format!("native-{key}.pipeline")),
+                );
+            }
+            "compute" if key.strip_suffix(".compute").is_some_and(|key| hex(key, 16)) => {
+                compute.push(root.join("native-direct").join(key));
+            }
+            _ => return Err(fault("invalid retained pipeline selection key")),
+        }
+    }
+    Ok((compute, graphics))
 }

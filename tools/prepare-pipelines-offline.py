@@ -24,6 +24,7 @@ import time
 import run_resources
 from run_memory import write_json
 from run_owned_process import HostProcess
+from observed_shader_selection import select_pipelines
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -97,7 +98,8 @@ def run(args):
         raise ValueError("expected compiler identity must be 64 lowercase hex digits")
     out.mkdir(parents=True, exist_ok=False)
     run_resources.register_evidence(out)
-    result = dict(schema=1, ok=False, status="failed", scope="retained-native-pipelines",
+    scope = "selected" if args.from_run else "retained"
+    result = dict(schema=1, ok=False, status="failed", scope=f"{scope}-native-pipelines",
                   profile=str(profile), gameplay_verified=False, whole_title_coverage=False,
                   started_monotonic_ns=time.monotonic_ns())
     command = None
@@ -113,6 +115,11 @@ def run(args):
         host = inspect_host(executable, args.expected_compiler_id)
         command = [str(executable), "--prepare-pipelines", str(profile),
                    "--cancel-file", str(cancel)]
+        if args.from_run:
+            selection, captured = select_pipelines(args.from_run, profile)
+            (out / "selection.tsv").write_text(selection)
+            command += ["--selection", str(out / "selection.tsv")]
+            result["captured"] = captured
         result.update(host=host, command=command, resources=run_resources.settings(args.cpu_limit))
         write_json(out / "run.json", result)
         for signum in (signal.SIGINT, signal.SIGTERM):
@@ -138,6 +145,7 @@ def run(args):
         completion = observed.get("completion")
         checked = (completion is not None and completion.get("native") is True
                    and completion.get("compiler") == args.expected_compiler_id
+                   and completion.get("scope") == scope
                    and type(completion.get("compute_complete")) is bool
                    and type(completion.get("graphics_complete")) is bool)
         same_host = digest(executable) == host["sha256"]
@@ -145,7 +153,7 @@ def run(args):
         complete = checked and all(completion[key] for key in
                                    ("compute_complete", "graphics_complete"))
         result.update(cancelled=cancelled, binary_unchanged=same_host,
-                      historical_inventory_complete=bool(complete and status == 0
+                      selected_scope_complete=bool(complete and status == 0
                                                          and same_host and not cancelled
                                                          and qualified_owner
                                                          and "identity_error" not in state))
@@ -174,6 +182,8 @@ def run(args):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--profile", required=True, type=Path)
+    parser.add_argument("--from-run", type=Path,
+                        help="prepare only exact graphics driver requests and observed compute declarations from this finished run")
     parser.add_argument("--expected-compiler-id", required=True)
     parser.add_argument("--out", required=True, type=Path)
     parser.add_argument("--host", type=Path, default=ROOT / "target/release/host",

@@ -95,16 +95,18 @@ fn main() -> ExitCode {
                 ExitCode::from(1)
             }
         },
-        Ok(args::Command::PreparePipelines { profile, cancel }) => {
-            match graphics::prepare_pipelines(&profile, cancel) {
-                Ok(true) => ExitCode::SUCCESS,
-                Ok(false) => ExitCode::from(2),
-                Err(error) => {
-                    eprintln!("offline pipeline preparation: {error}");
-                    ExitCode::from(1)
-                }
+        Ok(args::Command::PreparePipelines {
+            profile,
+            cancel,
+            selection,
+        }) => match graphics::prepare_pipelines(&profile, cancel, selection.as_deref()) {
+            Ok(true) => ExitCode::SUCCESS,
+            Ok(false) => ExitCode::from(2),
+            Err(error) => {
+                eprintln!("offline pipeline preparation: {error}");
+                ExitCode::from(1)
             }
-        }
+        },
         Ok(args::Command::Launch {
             exefs,
             romfs,

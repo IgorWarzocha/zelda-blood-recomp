@@ -13,6 +13,7 @@ LOG_LIMIT = 64 << 20
 REQUEST = re.compile(rb"native\.live_request key=([0-9a-f]{64}) source=([0-9a-f]{64}) "
                      rb"(?:(graphics)=([0-9a-f]{64})|(compute)=([0-9a-f]{16}\.compute))\n")
 COMPILER = re.compile(rb"nvn: pipeline preparation finished native=true compiler=([0-9a-f]{64});")
+GRAPHICS_PSO = re.compile(rb"native\.live_graphics_pso recipe=([0-9a-f]{64}) pso=[0-9]+\n")
 ROSTER = "observed-shader-roster.tsv"
 PER_SOURCE = 8
 ROSTER_LIMIT = LIMIT * 140
@@ -23,7 +24,7 @@ class NoReceipts(ValueError):
     pass
 
 
-def select(run, profile):
+def scan(run, profile):
     run = run.resolve(strict=True)
     with (run / "run.json").open("rb") as stream:
         manifest = json.loads(stream.read(1 << 20))
@@ -33,6 +34,8 @@ def select(run, profile):
         raise ValueError("selection requires a finished game run")
     log = run / "game.err"
     selected = {}
+    pso_keys = {}
+    pso_recording = False
     compiler = None
     with log.open("rb") as stream:
         size = log.stat().st_size
@@ -45,6 +48,14 @@ def select(run, profile):
                 if compiler not in (None, actual):
                     raise ValueError("captured compiler identity changed within the run")
                 compiler = actual
+                pso_recording = b"graphics_miss_receipts=true" in line
+            if line.startswith(b"native.live_graphics_pso "):
+                match = GRAPHICS_PSO.fullmatch(line)
+                if match is None:
+                    raise ValueError("malformed retained graphics driver request")
+                pso_keys[match[1].decode()] = None
+                if len(pso_keys) > LIMIT:
+                    raise ValueError("run exceeded the bounded graphics pipeline roster")
             if not line.startswith(b"native.live_request "):
                 continue
             match = REQUEST.fullmatch(line)
@@ -58,14 +69,32 @@ def select(run, profile):
                 raise ValueError("one exact recorded declaration has conflicting live executable keys")
             if len(selected) > LIMIT:
                 raise ValueError("run exceeded the bounded 4096-declaration preparation roster")
-    if not selected:
-        raise NoReceipts("run has no exact live shader demand receipts; source hashes alone cannot select variants")
     if compiler is None:
         raise ValueError("no native compiler identity in the captured run")
+    return selected, compiler, pso_keys if pso_recording else None
+
+
+def select(run, profile):
+    selected, compiler, _ = scan(run, profile)
+    if not selected:
+        raise NoReceipts("run has no exact live shader demand receipts; source hashes alone cannot select variants")
     return "".join(f"{kind}\t{name}\n" for kind, name in selected), compiler, [
         dict(kind=kind, record=name, executable=key, source=source)
         for (kind, name), (key, source) in selected.items()
     ]
+
+
+def select_pipelines(run, profile):
+    stages, compiler, graphics = scan(run, profile)
+    if graphics is None:
+        raise NoReceipts("run predates exact graphics driver request receipts")
+    compute = [name for kind, name in stages if kind == "compute"]
+    if not 0 < len(compute) + len(graphics) <= LIMIT:
+        raise ValueError("capture needs 1–4096 observed pipeline candidates")
+    selection = "".join(f"compute\t{name}\n" for name in compute)
+    selection += "".join(f"graphics\t{name}\n" for name in graphics)
+    return selection, dict(run=str(run.resolve()), compiler=compiler,
+                           compute_declarations=len(compute), graphics_driver_requests=len(graphics))
 
 
 def update_roster(run, profile):
