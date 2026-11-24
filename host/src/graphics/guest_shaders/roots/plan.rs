@@ -2,6 +2,7 @@
 //! Unknown source alternatives and failed queued resolution retain their own
 //! access classes. Candidate discovery never establishes completeness.
 use super::*;
+mod enclosure;
 mod program;
 pub(in crate::graphics::guest_shaders) use program::{Bounds, Program};
 
@@ -21,6 +22,7 @@ struct Counts {
     authority: u32,
     expression: u32,
     boundary: u32,
+    enclosed_reads: u64,
 }
 
 impl Counts {
@@ -77,6 +79,7 @@ pub(in crate::graphics::guest_shaders) fn windows(
     };
     let mut evaluator = None;
     let mut windows = Vec::new();
+    let mut enclosed = Vec::new();
     let mut counts = Counts::default();
     let represented = analysis.indexed_global_roots.iter().fold(
         analysis.unresolved_global_access & ACCESS,
@@ -101,8 +104,10 @@ pub(in crate::graphics::guest_shaders) fn windows(
             &bound,
             evaluator.get_or_insert_with(|| program.evaluator(groups, local)),
             &mut windows,
+            &mut enclosed,
         ) {
-            Ok(()) => {
+            Ok(Precision::EnclosedRead) => counts.enclosed_reads += 1,
+            Ok(Precision::Exact) => {
                 for (i, bit) in [n::ACCESS_READ, n::ACCESS_WRITE].into_iter().enumerate() {
                     counts.exact[i] += u64::from(permission & bit != 0);
                 }
@@ -113,6 +118,9 @@ pub(in crate::graphics::guest_shaders) fn windows(
     // Only the converged indexed analysis proves coverage. The older roots
     // are may-candidates, including consumers whose other producers are unknown.
     let fallback = source_unknown | counts.fallback();
+    if fallback & n::ACCESS_READ == 0 {
+        windows.append(&mut enclosed);
+    }
     windows.extend(bound.iter().filter_map(|window| {
         let access = window.access & fallback;
         (access != 0).then_some(Window { access, ..*window })
@@ -140,7 +148,8 @@ fn admit(
     bound: &[Window],
     evaluator: &mut n::ScalarEvaluator,
     windows: &mut Vec<Window>,
-) -> Result<(), Failure> {
+    enclosed: &mut Vec<Window>,
+) -> Result<Precision, Failure> {
     // GPU table loads and even currently CPU-readable guest bytes can change
     // in an earlier queued command. They need an original queued authority
     // witness, which candidate/history capture deliberately does not provide.
@@ -165,7 +174,13 @@ fn admit(
         bound,
         evaluator,
         windows,
+        enclosed,
     )
+}
+
+enum Precision {
+    Exact,
+    EnclosedRead,
 }
 
 fn admit_range(
@@ -177,14 +192,22 @@ fn admit_range(
     bound: &[Window],
     evaluator: &mut n::ScalarEvaluator,
     windows: &mut Vec<Window>,
-) -> Result<(), Failure> {
+    enclosed: &mut Vec<Window>,
+) -> Result<Precision, Failure> {
     let mut word = |bank, byte| banks.word(source, launch, bank, byte);
     let shape = &root.extent;
-    let extent = shape
-        .displacement
-        .as_ref()
-        .and_then(|d| d.evaluate_with(|term| evaluator.enclosing(term, &mut word)))
-        .ok_or(Failure::Expression)?;
+    let displacement = shape.displacement.as_ref().ok_or(Failure::Expression)?;
+    let Some(extent) = displacement.evaluate_with(|term| evaluator.enclosing(term, &mut word))
+    else {
+        // A mutable selector still contributes a zero-extended U32 word.
+        // Keep the original bound permissions, admitting only their possible
+        // intersection. No guessed value, host observation or GPU handoff.
+        if root.access & ACCESS == n::ACCESS_READ {
+            enclosure::clip(root, (byte, len), displacement, bound, &mut word, enclosed)?;
+            return Ok(Precision::EnclosedRead);
+        }
+        return Err(Failure::Expression);
+    };
     // Driver/source/root banks fault on an out-of-range word. The guest
     // uniform banks that can instead return partial zeros were excluded above.
     for at in (byte..=len - 8).step_by(root.stride as usize) {
@@ -223,7 +246,7 @@ fn admit_range(
             access: root.access & ACCESS,
         });
     }
-    Ok(())
+    Ok(Precision::Exact)
 }
 
 /// Coalesce logical declarations before acquiring physical owners. Interior
@@ -301,10 +324,11 @@ fn trace(
     platform::frame_trace::event(
         "nvn_global_access_plan",
         format_args!(
-            "scope=global_access_plan source={} exact_read_roots={} exact_write_roots={} covered_read_roots={} covered_write_roots={} read_fallback={} write_fallback={} source_unknown_access={source_unknown} queued_authority_access={} queued_expression_access={} queued_boundary_access={} declared_read_bytes={} declared_write_bytes={} planned_read_bytes={} planned_write_bytes={} planned_windows={}",
+            "scope=global_access_plan source={} exact_read_roots={} exact_write_roots={} enclosed_read_roots={} covered_read_roots={} covered_write_roots={} read_fallback={} write_fallback={} source_unknown_access={source_unknown} queued_authority_access={} queued_expression_access={} queued_boundary_access={} declared_read_bytes={} declared_write_bytes={} planned_read_bytes={} planned_write_bytes={} planned_windows={}",
             super::super::startup::hex(source.identity()),
             counts.exact[0],
             counts.exact[1],
+            counts.enclosed_reads * u64::from(fallback & n::ACCESS_READ == 0),
             counts.covered[0],
             counts.covered[1],
             u8::from(fallback & n::ACCESS_READ != 0),
