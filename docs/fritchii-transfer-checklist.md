@@ -18,7 +18,7 @@ Use the [Fritchii](https://github.com/Frizti/Fritchii/pull/75) and [OoT Direct N
 
 ## Resources and shaders
 
-- [ ] **Scope global buffer reads.** Extend [proved address enclosures](retained-input-projections.md#global-buffer-read-enclosures) beyond the qualified read classes. Keep mutable pointer paths and unknown bounds conservative, and keep live selectors on the device.
+- [ ] **Scope global buffer reads.** [Proved address enclosures](retained-input-projections.md#global-buffer-read-enclosures) now retain unsigned constant-scaled `IMAD.WIDE` addends and constant-bank pointer forms, with full-width checked arithmetic. Geometry loans ignore unrelated bank changes. Qualify these classes on the original Forest consumers; mutable pointer paths, signed variable products and unknown bounds remain conservative, and live selectors stay on the device.
 - [ ] **Demand-scoped sampled inputs.** Check catalogue work and full-lifetime costs. Keep the [ordered CPU generation](sampled-image-demand.md) and original physical consumer independent of unused alternatives.
 - [ ] **Imported objects and RADV submission cost.** Join live directory imports to actual enqueue and kernel cost. Pack compatible immutable directories only if object count is material. Preserve original offsets, backing and leases. Reference: [packed imports](https://github.com/zortos293/Lichii/commit/5f373ea44e).
 - [ ] **Physical retirement without unrelated waits.** Follow pool, image, buffer, descriptor and staging retirement to the real last consumer. Preserve mappings and leases through finalisation, remap and allocation failure. Reference: [deferred pool release](https://github.com/zortos293/Lichii/commit/8585dd59e9).

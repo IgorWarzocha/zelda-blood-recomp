@@ -214,10 +214,11 @@ pub(super) fn transfer(
         0x210 | 0x810 | 0xa10 | 0xc10 | 0x290 | 0x890 => {
             add::transfer(w, g, u, carries, scalars);
         }
-        0x225 | 0x825 | 0x2a5 | 0x8a5 => {
+        0x225 | 0x625 | 0x825 | 0x2a5 | 0x8a5 => {
             let uniform = matches!(op, 0x2a5 | 0x8a5);
             wide::transfer(
                 w,
+                index,
                 if uniform { u } else { g },
                 &mut carries[usize::from(uniform)],
                 scalars,

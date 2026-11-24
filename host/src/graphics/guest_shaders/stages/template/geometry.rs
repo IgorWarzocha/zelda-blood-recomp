@@ -70,10 +70,9 @@ impl Inputs {
             banks,
             program.banks.packet_plan().slots,
         );
-        let same_banks = self
-            .banks
-            .as_ref()
-            .is_some_and(|prior| Arc::ptr_eq(prior, &banks));
+        let same_banks = self.banks.as_ref().is_some_and(|prior| {
+            Arc::ptr_eq(prior, &banks) || program.same_geometry_banks(prior, &banks)
+        });
         let prior = self.geometry.as_ref();
         let geometry_loan =
             same_bounds && same_banks && prior.is_some_and(|(old, _)| *old == launch);

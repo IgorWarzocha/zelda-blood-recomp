@@ -132,6 +132,43 @@ Global read analysis retains the original pointer candidates. A complete address
 
 The shader still loads selectors at their original instructions and checks each reached address and width. Mutable pointer hops, unknown origins, arithmetic overflow and unproved writes retain conservative admission.
 
+### Full-width scaled addresses
+
+`IMAD.WIDE` with an unsigned constant multiplier retains the original pointer,
+the scalar operand and the multiplier. The multiplier lives outside the U32
+scalar expression: multiplying in that expression would discard the product's
+high word. Constant-bank 64-bit addends now enter the same provenance owner as
+register-pair addends. Source guards and CFG joins still decide whether both
+pointer halves belong to the same producer.
+
+The shared displacement evaluator multiplies the operand bounds and adds the
+signed instruction displacement using checked full-width arithmetic. A lost
+scalar value can retain its complete unsigned domain without being read on
+the CPU. Signed variable products, two variable multiplicands, unsupported
+modifier/carry forms and overflow keep the existing fallback. Pointer-table
+hops still require an exact address; an enclosure is never an exact pointer.
+
+The same evaluator supplies an exact queued image selector when all of its
+scalar words have original authority. It cannot accidentally apply 32-bit
+wrap to an address that range admission treated as wide. Scalar term storage
+retains coefficients through clone-on-write CFG rebinding and charges the
+actual shared term allocation.
+
+### Geometry invalidation
+
+The immutable stage program retains a bank mask from its original global
+pointer origins and scalar program dependencies. The scalar program's compiled
+word directory includes both arms of conditional expressions. This is a
+conservative dependency set; it carries no word values or mutable authority.
+
+After ordinary bank capture, unchanged banks keep their original owners. A
+change outside the geometry mask can lend the original windows, pointer-table
+shapes and hints. The invocation still owns its new complete bank capture for
+descriptors, roots and GPU execution. A consumed bank change, changed declared
+bounds, launch shape or source reopens geometry. Pointer-table observation,
+native mapping admission, producer dependencies and physical retirement remain
+independent of that pure geometry loan.
+
 ## Diagnostics
 
 `nvn_input_plan` reports actual plan requests, complete loans, builds, native

@@ -94,6 +94,16 @@ impl ScalarProgram {
         evaluator.plan.tracked = true;
         evaluator
     }
+
+    /// Immutable dependency membership, including every conditional arm.
+    /// This supplies no word values or authority to observe mutable banks.
+    pub fn constant_banks(&self) -> u32 {
+        self.0
+            .plan
+            .words
+            .iter()
+            .fold(0, |mask, &(bank, _)| mask | 1 << bank)
+    }
 }
 
 #[derive(Default)]

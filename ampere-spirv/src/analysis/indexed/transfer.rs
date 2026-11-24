@@ -60,7 +60,7 @@ pub(super) fn step(
             0xab9 | 0xabb | 0x290 | 0x890 | 0x3c2 | 0xc82 | 0x2a5 | 0x8a5
         ) {
             indices.reset(word.bits(16, 8) as usize);
-            if matches!(op, 0x225 | 0x825) {
+            if matches!(op, 0x225 | 0x625 | 0x825) {
                 indices.reset((word.bits(16, 8) as usize + 1).min(255));
             }
         }
