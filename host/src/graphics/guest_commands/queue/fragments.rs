@@ -9,6 +9,7 @@ pub(in crate::graphics::guest_commands) enum Published {
     Prefix(Prefix),
     Waiting,
     Closed,
+    Cancelled,
     Failed(BootFault),
 }
 
@@ -17,6 +18,7 @@ struct Inbox {
     prefixes: VecDeque<Prefix>,
     waiting: bool,
     closed: bool,
+    cancelled: bool,
     failure: Option<BootFault>,
 }
 
@@ -80,6 +82,8 @@ impl Reservation {
             Published::Prefix(prefix)
         } else if let Some(error) = &inbox.failure {
             Published::Failed(error.clone())
+        } else if inbox.cancelled {
+            Published::Cancelled
         } else if inbox.closed {
             Published::Closed
         } else {
@@ -93,6 +97,20 @@ impl Reservation {
             let mut inbox = self.lock()?;
             inbox.closed = true;
             inbox.failure = failure;
+        }
+        self.wake.notify();
+        Ok(())
+    }
+
+    /// Guest and issue owners have retired. Preserve any published prefix and
+    /// prior terminal fault; an unissued end remains unsuccessful.
+    pub(super) fn cancel(&self) -> Result<(), BootFault> {
+        {
+            let mut inbox = self.lock()?;
+            if !inbox.closed {
+                inbox.closed = true;
+                inbox.cancelled = true;
+            }
         }
         self.wake.notify();
         Ok(())

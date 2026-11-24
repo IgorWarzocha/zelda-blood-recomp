@@ -1,7 +1,9 @@
 //! Maintained SPIRV-Tools performance pipeline with complete artifact reuse.
 use super::{Artifact, CompileFailure};
 pub(super) mod bounded;
+pub(super) mod cancellation;
 pub(super) mod policy;
+pub use cancellation::OptimizerCancellation;
 mod process;
 mod slots;
 mod transform;
@@ -83,4 +85,14 @@ pub(super) fn optimize(
         );
     }
     Ok(())
+}
+
+pub(super) fn check_cancel() -> Result<(), CompileFailure> {
+    if cancellation::stopped() {
+        Err(CompileFailure::Optimizer(
+            "native shader compilation cancelled".into(),
+        ))
+    } else {
+        Ok(())
+    }
 }

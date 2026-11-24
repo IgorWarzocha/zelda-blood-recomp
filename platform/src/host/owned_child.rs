@@ -1,5 +1,53 @@
 //! Linux ownership for compiler processes and their tool descendants.
-use std::{io, os::unix::process::CommandExt, process::Command};
+use std::{
+    io,
+    os::{
+        fd::{AsRawFd, FromRawFd, OwnedFd},
+        unix::process::{CommandExt, ExitStatusExt},
+    },
+    process::{Child, Command, ExitStatus},
+};
+
+/// An interrupt capability, not wait or reap authority.
+pub struct ChildInterrupt(OwnedFd);
+
+impl ChildInterrupt {
+    pub fn register(child: &mut Child) -> io::Result<Option<Self>> {
+        if child.try_wait()?.is_some() {
+            return Ok(None);
+        }
+        // Only the Child owner can reap it. If it exits here its PID stays
+        // reserved until that owner next waits.
+        let fd = unsafe { libc::syscall(libc::SYS_pidfd_open, child.id() as libc::pid_t, 0u32) };
+        if fd < 0 {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(Some(Self(unsafe { OwnedFd::from_raw_fd(fd as i32) })))
+    }
+
+    pub fn kill(&self) -> io::Result<()> {
+        let ret = unsafe {
+            libc::syscall(
+                libc::SYS_pidfd_send_signal,
+                self.0.as_raw_fd(),
+                libc::SIGKILL,
+                std::ptr::null::<libc::siginfo_t>(),
+                0u32,
+            )
+        };
+        if ret < 0 {
+            let error = io::Error::last_os_error();
+            if error.raw_os_error() != Some(libc::ESRCH) {
+                return Err(error);
+            }
+        }
+        Ok(())
+    }
+
+    pub fn killed(status: ExitStatus) -> bool {
+        status.signal() == Some(libc::SIGKILL)
+    }
+}
 
 /// Install before spawn. The memory ceiling applies only to the new process
 /// image and descendants, never to the host's shared Vulkan/guest heap.

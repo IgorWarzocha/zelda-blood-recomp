@@ -1,4 +1,4 @@
-//! Known startup work is recovered from checked, already observed requests.
+//! Offline preparation recovers checked, already observed compute requests.
 //! No archive walk, guessed bindings, guest payload, or old renderer.
 use super::cold_startup;
 use super::startup_work::{drive_startup, startup_workers};
@@ -106,17 +106,33 @@ impl Compilation {
 }
 
 impl State {
+    /// Bind current target facts without admitting any historical recipe.
+    pub(in crate::graphics) fn initialize_live(
+        &mut self,
+        root: &Path,
+        caps: &nvn::GpuCaps,
+    ) -> Result<(), BootFault> {
+        self.set_directory(root);
+        if let Err(error) = offline_target::capture(root, caps) {
+            eprintln!("native.startup offline target unavailable: {error}");
+        }
+        Ok(())
+    }
+
+    pub(in crate::graphics) fn bind_pipeline_work(
+        &mut self,
+        work: crate::graphics::pipeline_work::DriverWork,
+    ) {
+        self.stable.driver = work;
+    }
+
     pub(in crate::graphics) fn prepare_startup(
         &mut self,
         device: &mut Device,
         root: &Path,
         mut progress: impl FnMut(&mut Device, &'static str, usize, usize) -> Result<(), BootFault>,
-    ) -> Result<(), BootFault> {
+    ) -> Result<bool, BootFault> {
         let started = Instant::now();
-        self.set_directory(root);
-        if let Err(error) = offline_target::capture(root, device.caps()) {
-            eprintln!("native.startup offline target unavailable: {error}");
-        }
         let files = compute_requests::inventory(root).map_err(fault)?;
         let mut jobs = Vec::new();
         let mut known = HashSet::new();
@@ -337,7 +353,7 @@ impl State {
                 .map(|(source, _, _, _)| source)
                 .filter(|source| qualified_sources.remove(&source.identity())),
         );
-        Ok(())
+        Ok(errors == 0 && unsupported == 0 && missing == 0 && driver_deferred == 0)
     }
 }
 
