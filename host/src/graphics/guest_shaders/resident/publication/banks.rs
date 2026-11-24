@@ -64,6 +64,7 @@ impl Binding {
         device: &mut Device,
         extra_consumer: bool,
         native_prefix: usize,
+        physical_driver_patch: Option<(u64, u64)>,
     ) -> Result<Bound<'_>, BootFault> {
         let bank = &input.operands.banks.banks[slot];
         if !extra_consumer && native_prefix == 0 && matches!(bank, Bank::Bytes(_)) {
@@ -76,7 +77,7 @@ impl Binding {
                 return Ok(Bound::default());
             }
             if slot == 0
-                && let Some((offset, size)) = input.physical_driver_patch()
+                && let Some((offset, size)) = physical_driver_patch
             {
                 *self = Self::Empty;
                 let bytes = bytes.dense();

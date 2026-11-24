@@ -13,6 +13,7 @@ pub(super) struct Banks {
     logical: BTreeMap<u8, ConstantUse>,
     native: BTreeMap<u8, ConstantUse>,
     first_instance_constant: bool,
+    compute_group_reads: u8,
 }
 
 impl Banks {
@@ -22,6 +23,7 @@ impl Banks {
             logical: BTreeMap::new(),
             native: BTreeMap::new(),
             first_instance_constant: false,
+            compute_group_reads: 0,
         }
     }
 
@@ -37,6 +39,20 @@ impl Banks {
             return;
         }
         record(&mut self.logical, bank as u8, byte, bytes, indexed);
+        // C0[4..16] mirrors the original dispatch dimensions. Indexed and
+        // unbounded accesses cannot exclude any of these three words.
+        if self.stage == Stage::Compute && bank == 0 {
+            if indexed || bytes == 0 {
+                self.compute_group_reads = 0b111;
+            } else {
+                for axis in 0..3 {
+                    let start = 4 + axis * 4;
+                    if byte < start + 4 && byte.saturating_add(bytes) > start {
+                        self.compute_group_reads |= 1 << axis;
+                    }
+                }
+            }
+        }
         // Only exact scalar vertex loads are supplied by Vulkan BaseInstance.
         // Other stages, dynamic indices, partial words and vector fast paths
         // still consume the physical driver bank and its indirect patch.
@@ -56,11 +72,12 @@ impl Banks {
                     && byte.saturating_add(bytes) > FIRST_INSTANCE_BYTE));
     }
 
-    pub(super) fn finish(self) -> (Vec<ConstantUse>, Vec<ConstantUse>, bool) {
+    pub(super) fn finish(self) -> (Vec<ConstantUse>, Vec<ConstantUse>, bool, u8) {
         (
             self.logical.into_values().collect(),
             self.native.into_values().collect(),
             self.first_instance_constant,
+            self.compute_group_reads,
         )
     }
 }

@@ -352,6 +352,7 @@ pub struct Analysis {
     /// C1 extent required by the retained qualified source plan, when available.
     pub qualified_constant_bytes: Option<u32>,
     pub first_instance_constant: bool,
+    pub compute_group_reads: u8, // May-read mask for compute C0 words at bytes 4, 8, 12.
     pub images: Vec<ImageUse>,
     /// Complete register producers; runtime still proves current queued inputs,
     /// singleton values and disjointness from this operation's writes.

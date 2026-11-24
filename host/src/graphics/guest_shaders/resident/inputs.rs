@@ -103,15 +103,34 @@ impl PacketInputs<'_> {
         self.artifact.stage != n::Stage::Compute && !self.artifact.interface.first_instance_constant
     }
 
-    /// Logical GPU-produced C0 words still constrain late CPU selection.
-    /// Native builtin lowering removes only their physical patch target.
-    pub(super) fn physical_driver_patch(&self) -> Option<(u64, u64)> {
+    /// Source-owned may-read facts select the physical compute mirror only.
+    /// The logical patch still prevents CPU-side selectors treating its
+    /// GPU-produced dimensions as immutable words.
+    pub(super) fn compute_driver_words(&self) -> u8 {
+        if self.driver_patch != Some((4, 12)) || self.artifact.stage != n::Stage::Compute {
+            return 0;
+        }
+        match self.source.scene_postprocess_stage() {
+            Ok(Some(stage)) if !scene::uses_indirect_driver_header(stage) => return 0,
+            Ok(Some(_)) | Err(_) => return 0b111,
+            Ok(None) => {}
+        }
+        // A trigger may be created after this packet is retained. Preserve
+        // the full diagnostic mirror whenever a dispatch capture is configured.
+        static CAPTURE_CONFIGURED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+        if *CAPTURE_CONFIGURED.get_or_init(|| {
+            std::env::var_os("ZELDA_NVN_PASS12_TRIGGER").is_some()
+                || std::env::var_os("ZELDA_NVN_PASS13_TRIGGER").is_some()
+        }) {
+            return 0b111;
+        }
+        self.source.analysis().map_or(0b111, |analysis| analysis.compute_group_reads)
+    }
+
+    pub(super) fn physical_driver_patch(&self, compute_words: u8) -> Option<(u64, u64)> {
         self.driver_patch.filter(|&patch| match patch {
             (0x644, 4) => self.artifact.interface.first_instance_constant,
-            (4, 12) => !matches!(
-                self.source.scene_postprocess_stage(),
-                Ok(Some(stage)) if !scene::uses_indirect_driver_header(stage)
-            ),
+            (4, 12) if self.artifact.stage == n::Stage::Compute => compute_words != 0,
             _ => true,
         })
     }

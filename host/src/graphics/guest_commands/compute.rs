@@ -77,7 +77,22 @@ impl Dispatch {
                     Self::Indirect(_) => {
                         let arguments = indirect.as_ref().expect("qualified indirect buffer");
                         if let Some(driver) = &prepared.indirect_driver {
-                            recorder.copy_physical(arguments, driver, 12)?;
+                            let words = prepared.compute_driver_words;
+                            debug_assert_ne!(words, 0);
+                            // One contiguous transfer for the needed words;
+                            // keep X..Z together rather than add a second copy
+                            // command for the uncommon disjoint X/Z mask.
+                            if words == 0b111 || words == 0b101 {
+                                recorder.copy_physical(arguments, driver, 12)?;
+                            } else {
+                                let first = words.trailing_zeros();
+                                let last = u8::BITS - words.leading_zeros();
+                                let offset = u64::from(first) * 4;
+                                let bytes = u64::from(last - first) * 4;
+                                let source = arguments.slice(offset, bytes)?;
+                                let target = driver.slice(offset, bytes)?;
+                                recorder.copy_physical(&source, &target, bytes)?;
+                            }
                         }
                         if let Some(probe) = probe.filter(|_| nvn::argument_probe_active()) {
                             recorder.probe_arguments(

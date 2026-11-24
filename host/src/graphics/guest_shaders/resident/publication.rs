@@ -113,7 +113,9 @@ impl Publication {
             .facts
             .as_ref()
             .is_some_and(|facts| facts.same_code(input, diagnostic));
-        let mutable = input.physical_driver_patch().is_some() || input.patch_first_group;
+        let compute_driver_words = input.compute_driver_words();
+        let physical_driver_patch = input.physical_driver_patch(compute_driver_words);
+        let mutable = physical_driver_patch.is_some() || input.patch_first_group;
         let reason = if mutable {
             Some(PacketBuild::Mutable)
         } else if let Some(current) = &mut self.current {
@@ -195,6 +197,7 @@ impl Publication {
                 device,
                 facts.scene.is_some() || fade_vertex || (fade_fragment && slot == 7),
                 facts.prefixes[slot],
+                physical_driver_patch,
             )?;
             constants[slot] = bank.constant;
             if let Some(usage) = bank.usage {
@@ -331,6 +334,7 @@ impl Publication {
             materials,
             qualifiers,
             indirect_driver,
+            compute_driver_words,
             indirect_first_group,
             subgroup32: device.caps().subgroup32_stages.contains(facts.stage),
             scene,

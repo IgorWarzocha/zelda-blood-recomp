@@ -126,13 +126,14 @@ pub(crate) fn analyze_program(
         indexed::roots(&guest.words, &instructions, dispatch, calls);
     // Only final exhaustive consumer facts supersede older may-candidates.
     global_roots.retain(|root| !covered.contains(&root.instruction));
-    let (constants, native_constants, first_instance_constant) = banks.finish();
+    let (constants, native_constants, first_instance_constant, compute_group_reads) = banks.finish();
     Analysis {
         program: guest.info,
         constants,
         native_constants,
         qualified_constant_bytes: None,
         first_instance_constant,
+        compute_group_reads,
         images,
         image_handle_sources,
         global_access,
