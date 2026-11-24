@@ -67,7 +67,10 @@ impl Cut<'_> {
         }
         for bytes in raw {
             let span = bytes.address..bytes.address + bytes.size;
-            if bytes.read || (bytes.write && !bytes.overwrite) {
+            // The condition may skip even a full overwrite. Acquire the old
+            // image-backed bytes before the action publishes raw authority.
+            // Native linking keeps this representation bridge outside the gate.
+            if bytes.read || (bytes.write && (!bytes.overwrite || predicate)) {
                 self.accepted.current.visit_images(
                     &self.state.pending.current,
                     span,
