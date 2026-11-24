@@ -169,19 +169,24 @@ def parse_request(path, expected, *, recorded_exact=False):
                 "cooperative_matrix", "preserved_float16", "denorm_flush_32", "fault_source",
                 "optimize", "policy", "chunk_size", "scope"}
     version = request.get("version")
-    if not recorded_exact and (version != "10" or request.get("target_route") != "native"):
+    if not version or not version.isascii() or not version.isdigit():
+        raise ValueError("invalid preparation request version")
+    schema = int(version)
+    if str(schema) != version or not 5 <= schema <= 10:
+        raise ValueError("unsupported preparation request version")
+    if not recorded_exact and (schema != 10 or request.get("target_route") != "native"):
         raise ValueError("use native-preparation-target.tsv captured by the retained NVN host")
-    if version in ("6", "7", "8", "9", "10"):
+    if schema >= 6:
         required |= {"graphics_subgroups", "sampled_capacity_limit"}
-    if version in ("7", "8", "9", "10"):
+    if schema >= 7:
         required.add("target_route")
-    if version in ("8", "9", "10"):
+    if schema >= 8:
         required.add("vulkan_memory_model")
-    if version in ("9", "10"):
+    if schema >= 9:
         required.add("shader_fma")
-    if version == "10":
+    if schema >= 10:
         required |= {"device_subgroup_size", "max_compute_workgroup_subgroups"}
-    if (set(request) != required or version not in ("5", "6", "7", "8", "9", "10") or
+    if (set(request) != required or
             request["scope"] not in ("known", "archive", "warm") or
             request["policy"] != "chunks" or request["chunk_size"] != "5000"):
         raise ValueError("unsupported preparation request")
@@ -192,7 +197,7 @@ def parse_request(path, expected, *, recorded_exact=False):
     subgroup = int(request["compute_subgroup_size"])
     if subgroup < 1 or subgroup > 128 or subgroup & (subgroup - 1):
         raise ValueError("invalid requested subgroup")
-    if version in ("6", "7", "8", "9", "10"):
+    if schema >= 6:
         widths = request["graphics_subgroups"].split(",")
         if (len(widths) != 8 or any(not n.isascii() or not n.isdigit() for n in widths)
                 or any(int(n) > 128 or (int(n) and int(n) & (int(n) - 1)) for n in widths)
@@ -206,11 +211,11 @@ def parse_request(path, expected, *, recorded_exact=False):
             raise ValueError(f"invalid requested preparation boolean: {key}")
     if request["optimize"] != "1":
         raise ValueError("preparation requires optimize=1; unoptimized requests are no longer supported")
-    if version in ("8", "9", "10") and request["vulkan_memory_model"] not in ("0", "1"):
+    if schema >= 8 and request["vulkan_memory_model"] not in ("0", "1"):
         raise ValueError("invalid requested Vulkan memory model")
-    if version in ("9", "10") and request["shader_fma"] not in ("0", "1", "2", "3"):
+    if schema >= 9 and request["shader_fma"] not in ("0", "1", "2", "3"):
         raise ValueError("invalid requested exact FMA widths")
-    if version == "10":
+    if schema >= 10:
         device_width = int(request["device_subgroup_size"])
         max_subgroups = int(request["max_compute_workgroup_subgroups"])
         if not 0 <= device_width <= 128 or (device_width and device_width & (device_width - 1)):
