@@ -11,6 +11,12 @@ Other pages keep their existing ordered acquisition or readback. Their
 admission runs on the worker and returns its original receipt to the broker,
 so a blocked admission no longer parks the broker.
 
+If a ready raw commit cannot take the address space immediately, it uses a
+separate publication lane with one active credit. Additional ready work stays
+at its blocked page head and is dispatched in readiness order. This lane
+cannot take the graphics SDK owner or submit GPU work. Both lanes drain
+accepted work before shutdown.
+
 ## Matched Load captures
 
 Candidate `7caa8960` and the retained #330 control used Rust 1.100, the same
@@ -38,7 +44,7 @@ route. There were 2,666 detached loans, of which 150 reached a pending
 physical wait. The detached physical-readiness check to actual guard commit
 took 0.105 ms at the median and 0.632 ms at p95.
 
-Removing the broad owner did not establish a read latency or frame-rate
+Removing the broad owner alone did not establish a read latency or frame-rate
 win. Detached loan-to-copy took 0.191 ms at the median and 2.008 ms at p95.
 The control's wider raw-loan cohort took 0.139 ms and 0.591 ms respectively.
 The cohorts are not directly comparable because the control also includes
@@ -48,7 +54,30 @@ about 2.2 FPS. Neither is an ordinary gameplay benchmark.
 One detached page confirmed physical readiness without waiting, then took
 206 ms to publish. Its worker processed another page's fallback admission and
 queue submission immediately before committing the already-ready raw page.
-The next host-side cut is to let a ready raw commit acquire guest memory
-independently of fallback admissions or publications that need the SDK owner.
-The remaining broad-owner gap and earlier-than-tail producer visibility are
-separate work. Neither is closed by this change.
+
+## Independent publication
+
+The Rust 1.100 release at `b943591a` reused the same route, settings and
+native guest. It reached the same visible Kokiri Forest scene and exited
+cleanly. Its 12-second capture `20261124T123928.603907Z-performance` dropped
+no records and counted 26 completed guest presents.
+
+| Detached route | Shared worker | Independent worker |
+| --- | ---: | ---: |
+| Actual raw page copies | 2,661 | 2,494 |
+| Readiness to guard release, median | 0.105 ms | 0.184 ms |
+| Readiness to guard release, p95 | 0.632 ms | 0.496 ms |
+| Readiness to guard release, max | 206 ms | 3.31 ms |
+
+The new lane committed 1,280 of the 2,494 pages. At p95 it took 0.421 ms
+to start the worker and another 0.168 ms to acquire the address space, so the
+observed graphics wait did not move to either of those edges. The same guest
+page and fault byte offset as the 206 ms case again needed a 4 KiB copy. It
+published 0.912 ms after readiness. Ordinary fallback work still reached
+222 ms. The changed route removed that dependency for ready raw pages, not
+the cost for the pages that actually need fallback.
+
+The paired diagnostic windows still ran at about 2.2 FPS. This change does
+not qualify earlier-than-tail device release or the game's 60 FPS target.
+[#331](https://github.com/IgorWarzocha/zelda-rust-recomp/pull/331) remains the
+separate producer-point experiment.
