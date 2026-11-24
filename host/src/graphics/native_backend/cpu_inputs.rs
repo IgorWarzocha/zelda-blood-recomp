@@ -87,7 +87,28 @@ fn admit_cpu_access(
     reads: &[(u64, u64)],
     writes: &[(u64, u64)],
 ) -> Result<(), BootFault> {
-    let wanted = wanted_ranges(reads, writes)?;
+    admit_wanted(cpu, wanted_ranges(reads, writes)?)
+}
+
+/// Capture only after the original SDK owner and argument validation. The
+/// selected CPU ranges are requests, not resource or completion authority.
+pub(super) struct PendingRead(Vec<(u64, u64)>);
+
+impl PendingRead {
+    pub(super) fn capture(address: u64, bytes: u64) -> Result<Option<Self>, BootFault> {
+        let wanted = wanted_ranges(&[(address, bytes)], &[])?;
+        Ok((!wanted.is_empty()).then_some(Self(wanted)))
+    }
+
+    /// Drop the selecting SDK owner before the original producer publication.
+    #[track_caller]
+    pub(super) fn admit(self, cpu: &mut cpu::Cpu) -> Result<(), BootFault> {
+        admit_wanted(cpu, self.0)
+    }
+}
+
+#[track_caller]
+fn admit_wanted(cpu: &mut cpu::Cpu, wanted: Vec<(u64, u64)>) -> Result<(), BootFault> {
     if wanted.is_empty() {
         return Ok(());
     }

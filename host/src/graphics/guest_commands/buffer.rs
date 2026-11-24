@@ -1,9 +1,6 @@
 use super::{
     BootFault, Call, DeviceRef, GuestDevice, Point, add,
-    clear::Clear,
-    compute::Dispatch,
     counter::Counter,
-    draw_args::Draw,
     events, fault, handles,
     list::{Context, Draft, Launch, Part},
     texture_copy,
@@ -11,6 +8,7 @@ use super::{
 };
 use std::sync::Arc;
 mod calls;
+mod launch;
 mod lifecycle;
 mod local;
 mod owner;
@@ -124,42 +122,6 @@ impl Buffer {
             let part = self.sealing.finish_linkable(recording).map_err(fault)?;
             self.list()?.parts.push(Part::Native(part));
         }
-        Ok(())
-    }
-
-    fn launch(&mut self, operation: Launch) -> Result<(), BootFault> {
-        self.seal_chunk()?;
-        self.settle_scalars();
-        self.list()?;
-        let site = if matches!(operation, Launch::Draw(_)) {
-            let ordinal = self.next_draw_site;
-            if ordinal == self.draw_sites.len() {
-                self.draw_sites
-                    .push(Arc::new(super::render::DrawTemplate::default()));
-            }
-            self.next_draw_site += 1;
-            Some(self.draw_sites[ordinal].clone())
-        } else {
-            None
-        };
-        let compute_site = if matches!(operation, Launch::Dispatch(_)) {
-            let ordinal = self.next_compute_site;
-            if ordinal == self.compute_sites.len() {
-                self.compute_sites
-                    .push(Arc::new(super::compute::Template::default()));
-            }
-            self.next_compute_site += 1;
-            Some(self.compute_sites[ordinal].clone())
-        } else {
-            None
-        };
-        let draft = self.list()?;
-        draft.parts.push(Part::Launch {
-            operation,
-            prefix: draft.context.clone(),
-            site,
-            compute_site,
-        });
         Ok(())
     }
 
@@ -340,17 +302,7 @@ fn invoke_owned(
             None
         }
         _ => {
-            if let Some(clear) = Clear::decode(call, name)? {
-                charge!(32);
-                buffer.launch(Launch::Clear(clear))?;
-            } else if let Some(dispatch) = Dispatch::decode(call, name)? {
-                charge!(16);
-                buffer.launch(Launch::Dispatch(dispatch))?;
-            } else if let Some(draw) = Draw::decode(call, name)? {
-                charge!(32);
-                buffer.launch(Launch::Draw(draw))?;
-            } else if let Some(copy) = texture_copy::Transfer::decode(&guest.resources, call, name)?
-            {
+            if let Some(copy) = texture_copy::Transfer::decode(&guest.resources, call, name)? {
                 charge!(32);
                 buffer.launch(Launch::Texture(Box::new(copy)))?;
             } else if let Some(counter) = Counter::decode(call, name)? {

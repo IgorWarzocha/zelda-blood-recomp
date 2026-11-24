@@ -54,6 +54,28 @@ pub(in crate::graphics) fn record_local(
     let address = x[0];
     let buffer = recorder.buffer(address)?;
     let result = match name {
+        "nvnCommandBufferClearColor"
+        | "nvnCommandBufferClearColori"
+        | "nvnCommandBufferClearColorui"
+        | "nvnCommandBufferClearDepthStencil"
+        | "nvnCommandBufferDispatchCompute"
+        | "nvnCommandBufferDispatchComputeIndirect"
+        | "nvnCommandBufferDrawArrays"
+        | "nvnCommandBufferDrawArraysInstanced"
+        | "nvnCommandBufferDrawElements"
+        | "nvnCommandBufferDrawElementsBaseVertex"
+        | "nvnCommandBufferDrawElementsInstanced"
+        | "nvnCommandBufferDrawArraysIndirect"
+        | "nvnCommandBufferDrawElementsIndirect"
+        | "nvnCommandBufferDrawMeshTasks"
+        | "nvnCommandBufferDrawMeshTasks3D"
+        | "nvnCommandBufferDrawMeshTasksIndirect"
+        | "nvnCommandBufferDrawMeshTasks3DIndirect" => {
+            if let Some(kind) = launch::record(buffer, call, name)? {
+                recorder.counts.note_launch(kind);
+            }
+            return Ok(());
+        }
         "nvnCommandBufferBindTexturesDeferred"
         | "nvnCommandBufferBindImagesDeferred"
         | "nvnCommandBufferBindSeparateTexturesDeferred"

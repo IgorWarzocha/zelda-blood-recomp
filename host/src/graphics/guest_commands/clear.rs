@@ -26,13 +26,17 @@ pub(super) enum Clear {
 }
 
 impl Clear {
+    pub(super) fn color_slot(raw: u64) -> Result<usize, BootFault> {
+        count(raw, 7)
+    }
+
     pub fn decode(call: &Call<'_>, name: &str) -> Result<Option<Self>, BootFault> {
         let x = call.cpu.x;
         Ok(Some(match name {
             "nvnCommandBufferClearColor"
             | "nvnCommandBufferClearColori"
             | "nvnCommandBufferClearColorui" => {
-                let slot = count(x[1], 7)?;
+                let slot = Self::color_slot(x[1])?;
                 let write = x[3] as u32;
                 let values = words(call, x[2])?;
                 let value = match name {

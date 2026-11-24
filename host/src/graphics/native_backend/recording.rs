@@ -60,21 +60,56 @@ pub(super) fn invoke(
     };
     // No TLS borrow crosses a callback or owner wait. A racing Finalize remains
     // authoritative through this original owner's locked tombstone.
-    with_owner_marked(
-        cpu,
-        recorder.state(),
-        "NVN command buffer",
-        |state, cpu, waited| {
-            state.note_local(waited, hit);
-            let mut call = Call {
-                cpu,
-                deferred: None,
-                can_retry,
-            };
-            guest_commands::record_local(state, &owners.recorders, &recorder, &mut call, name)?;
-            Ok(call.deferred)
-        },
-    )
+    let clear_color = matches!(
+        name,
+        "nvnCommandBufferClearColor"
+            | "nvnCommandBufferClearColori"
+            | "nvnCommandBufferClearColorui"
+    );
+    let mut operand_admitted = false;
+    let mut owner_waited = false;
+    loop {
+        let admission = with_owner_marked(
+            cpu,
+            recorder.state(),
+            "NVN command buffer",
+            |state, cpu, waited| {
+                owner_waited |= waited;
+                if clear_color && !operand_admitted {
+                    // Preserve recorder, slot, then operand fault order. Ready
+                    // CPU words stay on this single ordinary owner acquisition.
+                    let address = state.clear_color_operand(cpu)?;
+                    if let Some(read) = cpu_inputs::PendingRead::capture(address, 16)? {
+                        return Ok(Admission::Read(read));
+                    }
+                }
+                state.note_local(owner_waited, hit);
+                let mut call = Call {
+                    cpu,
+                    deferred: None,
+                    can_retry,
+                };
+                guest_commands::record_local(state, &owners.recorders, &recorder, &mut call, name)?;
+                Ok(Admission::Recorded(call.deferred))
+            },
+        )?;
+        match admission {
+            Admission::Recorded(deferred) => return Ok(deferred),
+            Admission::Read(read) => {
+                // No recorder or device guard crosses producer work. Retain this
+                // exact Arc, then record_local rechecks its tombstone and slot.
+                // Concurrent Finalize cannot redirect this call to a replacement.
+                // This untouched admission does not consume the refill retry.
+                read.admit(cpu)?;
+                operand_admitted = true;
+            }
+        }
+    }
+}
+
+enum Admission {
+    Recorded(Option<Deferred>),
+    Read(cpu_inputs::PendingRead),
 }
 
 impl Call<'_> {
