@@ -14,9 +14,34 @@ mod source_recipe;
 use source_recipe::SourceRecipe;
 
 const ROSTER: &str = "observed-shader-roster.tsv";
+const WARM_TRACE: &str = "ZELDA_TRACE_SHADER_LEAD_WARM";
 const LIMIT: usize = 4096;
 const MAX_BYTES: usize = LIMIT * 140;
 const QUEUE: usize = 96;
+
+#[derive(Default)]
+struct WarmTrace {
+    keys: HashSet<[u8; 32]>,
+    capped: bool,
+}
+
+impl WarmTrace {
+    fn hit(&mut self, origin: &str, key: [u8; 32]) {
+        if self.capped || self.keys.contains(&key) {
+            return;
+        }
+        if self.keys.len() == LIMIT {
+            self.capped = true;
+            eprintln!("native.shader_lead warm trace capped keys={LIMIT}");
+            return;
+        }
+        self.keys.insert(key);
+        eprintln!(
+            "native.shader_lead ready origin={origin} key={} cache=hit",
+            startup::hex(key)
+        );
+    }
+}
 
 #[derive(Clone, Copy, Eq, PartialEq)]
 enum Recipe {
@@ -263,6 +288,9 @@ impl Worker {
             let mut observed = [0usize; 5];
             let mut exact = [0usize; 5];
             let mut fragments = [0usize; 5];
+            let mut warm = std::env::var_os(WARM_TRACE)
+                .filter(|value| value == "1")
+                .map(|_| WarmTrace::default());
             while let Ok(hint) = rx.recv() {
                 if stop.stopped() {
                     break;
@@ -270,7 +298,7 @@ impl Worker {
                 let (source, recipe) = match hint {
                     Hint::Source(source, recipe) => (source, recipe),
                     Hint::Fragment(request) => {
-                        fragments[prepare_request(&mut compiler, &flights, &stop, &request, "fragment")] += 1;
+                        fragments[prepare_request(&mut compiler, &flights, &stop, &request, "fragment", warm.as_mut())] += 1;
                         continue;
                     }
                 };
@@ -285,14 +313,14 @@ impl Worker {
                     };
                     let spec = recipe.exact(&source, constant_alignment);
                     drop(decode);
-                    exact[prepare(caps, &mut compiler, &flights, &stop, &source, spec, "source")] += 1;
+                    exact[prepare(caps, &mut compiler, &flights, &stop, &source, spec, "source", warm.as_mut())] += 1;
                 } else if let Some(recipes) = index.get(&source.identity()) {
                     for recipe in recipes {
                         if stop.stopped() {
                             break;
                         }
                         let spec = recipe.exact(&root, &source).ok();
-                        observed[prepare(caps, &mut compiler, &flights, &stop, &source, spec, "observed")] += 1;
+                        observed[prepare(caps, &mut compiler, &flights, &stop, &source, spec, "observed", None)] += 1;
                     }
                 }
             }
@@ -344,6 +372,7 @@ fn prepare(
     source: &Arc<n::Source>,
     spec: Option<n::Specialization>,
     origin: &'static str,
+    warm: Option<&mut WarmTrace>,
 ) -> usize {
     let Some(spec) = spec.and_then(|spec| caps.specialize(source, spec).ok()) else {
         return 4;
@@ -351,7 +380,7 @@ fn prepare(
     let Ok(request) = n::ExecutableRequest::new(Arc::clone(source), spec) else {
         return 4;
     };
-    prepare_request(compiler, flights, cancelled, &request, origin)
+    prepare_request(compiler, flights, cancelled, &request, origin, warm)
 }
 
 fn prepare_request(
@@ -360,16 +389,14 @@ fn prepare_request(
     cancelled: &Arc<n::OptimizerCancellation>,
     request: &n::ExecutableRequest,
     origin: &'static str,
+    warm: Option<&mut WarmTrace>,
 ) -> usize {
     if compiler
         .load_executable(request)
         .is_ok_and(|hit| hit.is_some())
     {
-        if origin != "observed" {
-            eprintln!(
-                "native.shader_lead ready origin={origin} key={} cache=hit",
-                startup::hex(request.identity())
-            );
+        if let Some(warm) = warm {
+            warm.hit(origin, request.identity());
         }
         return 0;
     }
