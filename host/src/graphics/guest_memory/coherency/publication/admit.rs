@@ -110,12 +110,26 @@ impl Resources {
                     return Err(fault("CPU read has no accepted host release"));
                 }
             }
+            let blocked = match pages.as_slice() {
+                [page] if native_read && fault_page == Some(page.address) => {
+                    match page.direct.as_slice() {
+                        [patch] => {
+                            let start = page.address + patch.at as u64;
+                            let range = start..start + patch.span.size();
+                            observed.iter().find_map(|(serial, original)| {
+                                (original.start <= range.start && range.end <= original.end)
+                                    .then(|| (*serial, range.clone()))
+                            })
+                        }
+                        _ => None,
+                    }
+                }
+                _ => None,
+            };
             let blocked_read = fault_page.and_then(|address| {
-                self.coherence.fault_releases.remember(
-                    address,
-                    &observed,
-                    native_read && pages.len() == 1 && pages[0].direct.len() == 1,
-                )
+                self.coherence
+                    .fault_releases
+                    .remember(address, &observed, blocked)
             });
             if let Some(address) = fault_page
                 && let Some(page) = pages.iter().find(|page| page.address == address)
@@ -151,13 +165,14 @@ impl Resources {
                 platform::frame_trace::event(
                     "nvn_native_point_loan",
                     format_args!(
-                        "page={} generation={} batch={} after_program={} after_command={} report_bytes={} bytes={}",
+                        "page={} generation={} batch={} after_program={} after_command={} report_bytes={} publication_start={} bytes={}",
                         pages[0].address,
                         pages[0].generation,
                         point.value(),
                         point.producer_position().unwrap(),
                         point.producer_command().unwrap(),
                         point.report_bytes(),
+                        pages[0].address + pages[0].direct[0].at as u64,
                         pages[0].direct[0].span.size()
                     ),
                 );

@@ -1,6 +1,5 @@
-//! Native faults nominate only the raw fragments they actually need to publish.
-//! A blocked read may additionally nominate an earlier report recording cut.
-//! These scalar demands grant no byte authority, completion or physical lease.
+//! Fault demand grants no authority, completion or backing lifetime.
+//! Report scheduling keeps a complete actually blocked publication fragment.
 use super::{CpuSpan, Pool};
 use std::{
     collections::BTreeMap,
@@ -11,7 +10,6 @@ use std::{
     },
 };
 
-// One bit per observed byte, including unaligned and subword writes.
 const PAGE_BYTES: usize = memory::PAGE_SIZE as usize;
 const WORD_BITS: usize = u64::BITS as usize;
 const PAGES: usize = 4096;
@@ -28,8 +26,7 @@ struct State {
 
 struct Page {
     observed: Bytes,
-    blocked: Bytes,
-    blocked_once: bool,
+    blocked: Option<Range<usize>>,
     identity: Arc<()>,
 }
 
@@ -37,8 +34,7 @@ impl Default for Page {
     fn default() -> Self {
         Self {
             observed: Bytes([0; PAGE_BYTES / WORD_BITS]),
-            blocked: Bytes([0; PAGE_BYTES / WORD_BITS]),
-            blocked_once: false,
+            blocked: None,
             identity: Arc::new(()),
         }
     }
@@ -94,11 +90,11 @@ struct WaitingRange {
     range: Range<usize>,
 }
 
-/// Only the existing native-read readiness check can consume this nomination.
-/// Weak scalar tokens exclude recreation after retirement without retaining a pool.
+/// The exact one-fragment native READ publication, marked only when its
+/// original readiness check returns Waiting. Weak tokens cannot resurrect a pool.
 pub(super) struct BlockedRead {
     state: Weak<Mutex<State>>,
-    ranges: Vec<WaitingRange>,
+    waited: WaitingRange,
     marked: AtomicBool,
 }
 
@@ -111,17 +107,16 @@ impl BlockedRead {
             return;
         };
         let Ok(mut state) = state.lock() else { return };
-        for waited in &self.ranges {
-            let Some(page) = state.pages.get_mut(&waited.key) else {
-                continue;
-            };
-            if Arc::as_ptr(&page.identity) != waited.identity.as_ptr() {
-                continue;
-            }
-            page.blocked.include(waited.range.start, waited.range.end);
-            if !std::mem::replace(&mut page.blocked_once, true) {
-                state.blocked_pages += 1;
-            }
+        let Some(page) = state.pages.get_mut(&self.waited.key) else {
+            return;
+        };
+        if Arc::as_ptr(&page.identity) != self.waited.identity.as_ptr() {
+            return;
+        }
+        // Keep one actual complete requirement. Unioning historical fragments
+        // or clipping one into per-report hints loses the publication boundary.
+        if page.blocked.replace(self.waited.range.clone()).is_none() {
+            state.blocked_pages += 1;
         }
     }
 }
@@ -131,13 +126,12 @@ impl Demand {
         &mut self,
         page: u64,
         ranges: &[(u64, Range<u64>)],
-        nominate_blocked_read: bool,
+        blocked: Option<(u64, Range<u64>)>,
     ) -> Option<BlockedRead> {
         let Ok(mut state) = self.0.lock() else {
             return None;
         };
         let mut declined = 0;
-        let mut waiting = Vec::new();
         for group in ranges.chunk_by(|a, b| a.0 == b.0) {
             let key = (group[0].0, page);
             let full = state.pages.len() == PAGES;
@@ -152,17 +146,19 @@ impl Demand {
                 }
             };
             for (_, range) in group {
-                let range = (range.start - page) as usize..(range.end - page) as usize;
-                slot.observed.include(range.start, range.end);
-                if nominate_blocked_read {
-                    waiting.push(WaitingRange {
-                        key,
-                        identity: Arc::downgrade(&slot.identity),
-                        range,
-                    });
-                }
+                slot.observed
+                    .include((range.start - page) as usize, (range.end - page) as usize);
             }
         }
+        let waited = blocked.and_then(|(serial, range)| {
+            let key = (serial, page);
+            let slot = state.pages.get(&key)?;
+            Some(WaitingRange {
+                key,
+                identity: Arc::downgrade(&slot.identity),
+                range: (range.start - page) as usize..(range.end - page) as usize,
+            })
+        });
         let retained_pages = state.pages.len();
         drop(state);
         if !ranges.is_empty() && platform::frame_trace::event_enabled("nvn_fault_release_demand") {
@@ -174,9 +170,9 @@ impl Demand {
                 ),
             );
         }
-        (!waiting.is_empty()).then(|| BlockedRead {
+        waited.map(|waited| BlockedRead {
             state: Arc::downgrade(&self.0),
-            ranges: waiting,
+            waited,
             marked: AtomicBool::new(false),
         })
     }
@@ -186,26 +182,52 @@ impl Demand {
         let mut blocked = 0;
         state.pages.retain(|&(pool, _), page| {
             let keep = pool != serial;
-            blocked += usize::from(!keep && page.blocked_once);
+            blocked += usize::from(!keep && page.blocked.is_some());
             keep
         });
         state.blocked_pages -= blocked;
     }
 
-    pub(super) fn destinations(&self, writes: &[CpuSpan]) -> Vec<nvn::PhysicalSlice> {
-        self.select(writes, false)
-    }
-
+    /// Lend only a complete prior publication requirement that this current
+    /// retained Plan can write. Never split it at individual report destinations.
     pub(super) fn blocked_destinations(&self, writes: &[CpuSpan]) -> Vec<nvn::PhysicalSlice> {
-        self.select(writes, true)
-    }
-
-    fn select(&self, writes: &[CpuSpan], blocked: bool) -> Vec<nvn::PhysicalSlice> {
         let mut selected = Vec::new();
         let Ok(state) = self.0.lock() else {
             return selected;
         };
-        if state.pages.is_empty() || blocked && state.blocked_pages == 0 {
+        if state.blocked_pages == 0 {
+            return selected;
+        }
+        'writes: for write in writes {
+            let pool = &write.pool;
+            if !pool.direct_publication(true) {
+                continue;
+            }
+            for ((_, page), demand) in state
+                .pages
+                .range((pool.serial, page_of(write.range.start))..(pool.serial, write.range.end))
+            {
+                let Some(blocked) = &demand.blocked else {
+                    continue;
+                };
+                let range = page + blocked.start as u64..page + blocked.end as u64;
+                if write.range.start <= range.start
+                    && range.end <= write.range.end
+                    && !push(&mut selected, pool, range)
+                {
+                    break 'writes;
+                }
+            }
+        }
+        selected
+    }
+
+    pub(super) fn destinations(&self, writes: &[CpuSpan]) -> Vec<nvn::PhysicalSlice> {
+        let mut selected = Vec::new();
+        let Ok(state) = self.0.lock() else {
+            return selected;
+        };
+        if state.pages.is_empty() {
             return selected;
         }
         'writes: for write in writes {
@@ -220,12 +242,7 @@ impl Demand {
             for ((_, page), demand) in pages {
                 let lo = write.range.start.saturating_sub(*page) as usize;
                 let hi = (write.range.end - page).min(memory::PAGE_SIZE) as usize;
-                let bytes = if blocked {
-                    &demand.blocked
-                } else {
-                    &demand.observed
-                };
-                for part in bytes.runs(lo, hi) {
+                for part in demand.observed.runs(lo, hi) {
                     let range = page + part.start as u64..page + part.end as u64;
                     if let Some(last) = pending.as_mut()
                         && last.end == range.start

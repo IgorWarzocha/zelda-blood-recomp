@@ -249,11 +249,13 @@ impl Coherence {
                 platform::frame_trace::event(
                     "nvn_native_point_publish",
                     format_args!(
-                        "page={address} generation={generation} batch={} after_program={} after_command={} report_bytes={} physical_complete={}",
+                        "page={address} generation={generation} batch={} after_program={} after_command={} report_bytes={} publication_start={} publication_bytes={} physical_complete={}",
                         point.value(),
                         point.producer_position().unwrap(),
                         point.producer_command().unwrap(),
                         point.report_bytes(),
+                        address + page.work.direct[0].at as u64,
+                        page.work.direct[0].span.size(),
                         point.physical_completed().map_err(fault)?
                     ),
                 );

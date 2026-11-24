@@ -14,7 +14,7 @@ pub(super) struct Fragment {
     pub bridges: Vec<(usize, Vec<Op>)>,
     pub launches: Vec<Op>,
     pub gate: Option<Arc<crate::predicate::Gate>>,
-    pub report_cuts: Box<[usize]>,
+    pub report_cuts: Box<[super::observation::ReportSelection]>,
 }
 
 impl Fragment {

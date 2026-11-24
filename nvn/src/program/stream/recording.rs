@@ -18,8 +18,10 @@ pub(super) fn record_prepared<'a>(
     let Prepared {
         entries,
         mut regions,
+        report_cuts: planned,
         ..
     } = prepared;
+    let mut planned = planned.into_iter().peekable();
     let mut summary = Summary::default();
     let mut buffer_uses = Uses::default();
     for stream in streams.clone() {
@@ -284,13 +286,12 @@ pub(super) fn record_prepared<'a>(
         let index = match boundary {
             None => break,
             Some(Boundary::Report(index)) => {
-                let cut = crate::program::observation::ReportCut::recorded(
-                    entries[index].op,
-                    chain.command_count(),
-                )
-                .ok_or(Error::Invalid(
-                    "recorded observation lost its report destination",
-                ))?;
+                let cut = planned
+                    .next_if(|cut| cut.entry == index)
+                    .ok_or(Error::Invalid(
+                        "recorded observation lost its whole publication interval",
+                    ))?
+                    .recorded(chain.command_count());
                 report_cuts.push(cut);
                 continue;
             }

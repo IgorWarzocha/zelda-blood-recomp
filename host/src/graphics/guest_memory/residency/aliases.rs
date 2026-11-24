@@ -298,6 +298,7 @@ impl Aliases {
                 &mut images,
                 &mut loan,
                 None,
+                Vec::new(),
                 None,
             )?;
             loan.finish_operation();

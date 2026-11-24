@@ -5,7 +5,10 @@ mod reports;
 use super::{Compiled, Program, buffers};
 use crate::{commands::Op, hazards::Ranges};
 pub(crate) use reports::Cut as ReportCut;
-pub(super) use reports::{nominations as report_nominations, qualify as qualify_report_cuts};
+pub(super) use reports::{
+    Outputs as ReportOutputs, Pending as PlannedReport, Selection as ReportSelection,
+    entries as report_entries, nominations as report_nominations, qualify as qualify_report_cuts,
+};
 
 pub(crate) struct Effects {
     pub(crate) touches: Ranges,

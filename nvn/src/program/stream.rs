@@ -32,7 +32,7 @@ pub(super) struct Stream<'a> {
     pub bridges: &'a [(usize, Vec<Op>)],
     pub launches: &'a [Op],
     pub gate: Option<&'a crate::predicate::Gate>,
-    pub report_cuts: &'a [usize],
+    pub report_cuts: &'a [super::observation::ReportSelection],
 }
 
 pub(super) struct Recorded {
@@ -112,6 +112,7 @@ pub(super) struct Prepared<'a> {
     pub entries: Vec<Entry<'a>>,
     pub regions: Regions<'a>,
     pub one_time: bool,
+    pub report_cuts: Vec<super::observation::PlannedReport>,
 }
 
 impl<'a> Prepared<'a> {
@@ -122,28 +123,18 @@ impl<'a> Prepared<'a> {
         allow_report_cuts: bool,
     ) -> Result<Self, Error> {
         let one_time = streams.clone().any(|s| s.source.metadata().has_scene);
-        let mut entries = streams
-            .enumerate()
-            .flat_map(|(source, stream)| {
-                ordered::interleaved_positions(stream.source, stream.bridges, stream.launches).map(
-                    move |(op, original, index)| Entry {
-                        source,
-                        op,
-                        gate: if original { stream.gate } else { None },
-                        report_cut: original && stream.report_cuts.binary_search(&index).is_ok(),
-                    },
-                )
-            })
-            .collect::<Vec<_>>();
+        let (mut entries, mut report_cuts) = super::observation::report_entries(streams);
         let regions = Regions::prepare(ctx, &entries, allow_generated)?;
         super::observation::qualify_report_cuts(
             &mut entries,
+            &mut report_cuts,
             allow_report_cuts && regions.selected.is_empty(),
         );
         Ok(Self {
             entries,
             regions,
             one_time,
+            report_cuts,
         })
     }
 }

@@ -309,7 +309,7 @@ pub(crate) struct Compiled {
     source: Arc<Source>,
     _bridges: Vec<(usize, Vec<Op>)>,
     _launches: Vec<Op>,
-    _report_cuts: Box<[usize]>,
+    _report_cuts: Box<[observation::ReportSelection]>,
     gate: Option<Arc<crate::predicate::Gate>>,
     gate_original: Option<Program>,
     tail: Box<[fusion::Fragment]>,

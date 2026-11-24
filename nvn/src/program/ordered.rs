@@ -95,7 +95,7 @@ pub(super) struct Encodings(Mutex<VecDeque<Selection>>);
 #[derive(PartialEq, Eq)]
 pub(super) struct Key {
     materials: Vec<usize>,
-    report_cuts: Box<[usize]>,
+    report_cuts: Box<[super::observation::ReportSelection]>,
 }
 
 struct Selection {
@@ -105,7 +105,10 @@ struct Selection {
 }
 
 impl Encodings {
-    fn key(launches: &[LaunchMaterials], report_cuts: Box<[usize]>) -> Key {
+    fn key(
+        launches: &[LaunchMaterials],
+        report_cuts: Box<[super::observation::ReportSelection]>,
+    ) -> Key {
         let materials = launches
             .iter()
             .flat_map(|launch| {
@@ -229,7 +232,7 @@ impl Device {
         program: &super::Compiled,
         transfers: &[AliasTransfer<'_>],
         launches: &[LaunchMaterials],
-        report_cuts: Box<[usize]>,
+        report_cuts: Box<[super::observation::ReportSelection]>,
     ) -> Result<Fragment, Error> {
         let replacements = launches
             .iter()
@@ -331,7 +334,7 @@ pub(super) fn interleaved_positions<'a>(
 pub(super) struct Publication {
     pub raw_writers: crate::hazards::Ranges,
     pub timestamps: Vec<usize>,
-    pub report_outputs: Vec<usize>,
+    pub report_outputs: super::observation::ReportOutputs,
     pub local: Vec<Surface>,
     pub materials: Vec<Arc<[Surface]>>,
     pub import_materials: Vec<Arc<[Surface]>>,
@@ -360,7 +363,7 @@ pub(super) fn collect(
             publication.timestamps.push(index);
         }
         if matches!(op, Op::Timestamp(_) | Op::SampleReport(..)) {
-            publication.report_outputs.push(index);
+            publication.report_outputs.record(index, op);
         }
         let images = if let Op::Launch(launch) = op {
             let product = launch.local_accesses();
