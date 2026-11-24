@@ -123,9 +123,9 @@ two original Forest captures bracketed the CPU window. See the
 products, coverage and limitations. Changed inventories and retained warm caches
 prevent a controlled preparation-time comparison. No cache was cleared.
 
-The historical startup drain remains synchronous. This change reduces duplicate
-executable work inside that path, but it does not remove the full-history boot
-barrier, stage-request reconstruction or all native pipeline permutations.
-Known useful preparation, stage-library reuse and the broader checklist goals
-remain open. Judge the compiled candidate using actual startup products and the
-same real Forest route, with current operands and output preserved.
+This raster pass reduces duplicate executable identity. The separate
+[first-needed ownership pass](startup-pipeline-demand.md) moves historical
+preparation into an explicit offline operation and retains exact live demand.
+Stage-request reconstruction, stage-library reuse and other native pipeline
+permutations remain separate work. Judge each compiled candidate using actual
+products and the real Forest route, with current operands and output preserved.

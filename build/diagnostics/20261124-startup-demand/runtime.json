@@ -1,0 +1,187 @@
+{
+  "schema": 1,
+  "runtime_source": "479f50799051746220f60e9ea56cf6b52fdc62cf",
+  "host_sha256": "6ad88048d0f71c51c734ce190cc120806f731ac58f5b0c75072bbf0e786ab16e",
+  "host_toolchain": "Cargo and rustc 1.100.0, confirmed by build receipt and ELF .comment",
+  "native_compiler": "88835d3c4861ba1b9848ed277fd0266f58db4ea6e68c7fd194177f3ae4ef177a",
+  "native_guest": "Receipt-verified Rust-native game product, ordinary RX, FSR Quality, private Gamescope on the desktop GPU",
+  "warm": {
+    "capture": "20261124T114826.472746Z-performance",
+    "log_sha256": "2840ba34fa77769fa346efdffe955a1631bfbc74257af3ef3e9201ca4f74fbed",
+    "bootstrap_seconds": 1.6776545970060397,
+    "first_present_seconds": 10.083943403995363,
+    "first_nonblank_video_source_seconds": 16.03437500700238,
+    "historical_startup_records_enumerated": 0,
+    "exit": {
+      "host": 0,
+      "compositor": 0,
+      "escalated": false,
+      "scope_retired": true,
+      "stop_wall_seconds": 3.154327559
+    },
+    "memory_peak_bytes": 11689689088,
+    "movie_interval": {
+      "first_sequence": 426,
+      "last_sequence": 1384,
+      "first_private_ns": 16225924515,
+      "last_private_ns": 29321008837,
+      "fps": 73.1572226984855
+    },
+    "forest_interval": {
+      "first_sequence": 3101,
+      "last_sequence": 3157,
+      "first_private_ns": 92395027862,
+      "last_private_ns": 115021256499,
+      "fps": 2.4750037179605293
+    },
+    "cache_only_installs_lower_bound": {
+      "compute": 64,
+      "graphics": 512
+    },
+    "scene": "Kokiri Forest: Link, an NPC with the Talk prompt, terrain, foliage and HUD",
+    "forest_scene_sample_seconds": 91.8735129800043
+  },
+  "cold": {
+    "capture": "20261124T115157.511872Z-performance",
+    "log_sha256": "fba95f161d35788a5912e63da5f52e4022993ffc8905a9362a8332fdc39384be",
+    "bootstrap_seconds": 1.6770691869896837,
+    "first_present_seconds": 13.285395863000304,
+    "first_nonblank_video_source_seconds": 44.714717290975386,
+    "historical_startup_records_enumerated": 0,
+    "exit": {
+      "host": 0,
+      "compositor": 0,
+      "escalated": false,
+      "scope_retired": true,
+      "stop_wall_seconds": 1.402023962
+    },
+    "memory_peak_bytes": 13520928768,
+    "trace": {
+      "cap": "# capture_end frames=272 dropped=0 missing_gpu_results=0 collection_cap_reached=true ; missing or truncated edges must not be inferred",
+      "sha256": "5306bfbb85d6d7753d1df84a41d45d800ec4651e750fcc939f197fa3aa0b2a94",
+      "phases": {
+        "nvn_graphics_pso": {
+          "request": 2,
+          "driver_return": 3,
+          "cache_probe": 2,
+          "admission": 1,
+          "issue_priority": 1,
+          "issue_blocked": 11,
+          "driver_start": 1,
+          "published": 1,
+          "recording_admitted": 10,
+          "issue_ready": 10
+        },
+        "nvn_compute_pso": {
+          "request": 11,
+          "cache_probe": 11,
+          "admission": 11,
+          "driver_start": 10,
+          "published": 9,
+          "issue_priority": 6
+        }
+      },
+      "cache_results": {
+        "nvn_graphics_pso": {
+          "Ok(false)": 2
+        },
+        "nvn_compute_pso": {
+          "Ok(false)": 11
+        }
+      }
+    },
+    "selected_compute": {
+      "cache_only": "miss",
+      "driver_publish": true,
+      "ordered_recording_admitted": true,
+      "issue_ready": true,
+      "driver_ms": 89.405666,
+      "issue_block_to_ready_ms": 87.051257
+    },
+    "no_progress_counter_endpoints": [
+      [
+        273,
+        16796596065
+      ],
+      [
+        297,
+        43536438997
+      ]
+    ],
+    "seed": "Four bounded original inputs, including one existing typed compute artifact. Fresh application and Mesa device cache namespaces. This establishes a cold device PSO, not cold emission for that selected artifact."
+  },
+  "cold_active_stop": {
+    "capture": "20261124T115429.391818Z-performance",
+    "log_sha256": "bc276cd73da5a6502f0829f58427940c7cb0d78f18dcbdcca45062a1e26cf384",
+    "bootstrap_seconds": 1.275629984011175,
+    "first_present_seconds": 13.284135719004553,
+    "first_nonblank_video_source_seconds": null,
+    "historical_startup_records_enumerated": 0,
+    "exit": {
+      "host": 0,
+      "compositor": 0,
+      "escalated": false,
+      "scope_retired": true,
+      "stop_wall_seconds": 3.855692135
+    },
+    "memory_peak_bytes": 10440859648,
+    "purpose": "Same real intro with an independent fresh cache namespace, stopped at 11 seconds from the first present during original cold preparation.",
+    "shutdown": {
+      "cancelled_heads": 1,
+      "cancelled_successors": 1,
+      "optimizer_children_physically_reaped_and_pipes_joined": 1,
+      "preparation_drained_ms": 2691
+    }
+  },
+  "offline": {
+    "mode": "bounded original compute plus graphics",
+    "receipt_sha256": "e7b3c8bf243493bdebf1c76a3f84c7b5bc728635364c31f8c53dac1b72dc407c",
+    "host_exit": 0,
+    "scope_retired": true,
+    "observed": {
+      "compute": {
+        "observed": 1,
+        "selected": 1,
+        "workers": 1,
+        "cache_hits": 1,
+        "compiled": 0,
+        "installed": 1,
+        "shared_psos": 0,
+        "driver_cache_only": 0,
+        "driver_deferred": 0,
+        "unsupported": 0,
+        "missing": 0,
+        "duplicates": 0,
+        "failed": 0,
+        "elapsed_ms": 61,
+        "compiler": "88835d3c4861ba1b9848ed277fd0266f58db4ea6e68c7fd194177f3ae4ef177a"
+      },
+      "graphics": {
+        "inventory": 1,
+        "resident": 1,
+        "driver_prepared": 0,
+        "duplicate": 0,
+        "incompatible": 0,
+        "missing_current_stage": 0,
+        "errors": 0,
+        "pressure_retried": 0,
+        "pressure_deferred": 0,
+        "workers": 1,
+        "stage_peak": 1,
+        "driver_peak": 1,
+        "ms": 122
+      },
+      "completion": {
+        "native": true,
+        "compiler": "88835d3c4861ba1b9848ed277fd0266f58db4ea6e68c7fd194177f3ae4ef177a",
+        "compute_complete": true,
+        "graphics_complete": true
+      }
+    }
+  },
+  "limits": [
+    "Historical baseline and warm result differ in runtime source and initial cache state; no controlled speedup ratio.",
+    "Cold diagnostic covers intro not cold Forest. Warm Forest did not reproduce the earlier unattributed GPU reset.",
+    "Forest FPS is slow and neither the sample nor the intro cadence establishes the project acceptance target."
+  ]
+}

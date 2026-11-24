@@ -1,5 +1,6 @@
 //! Preparation API and worker ownership; no guest emission or optimizer policy.
 pub use super::cache::ArtifactUse;
+pub use super::optimizer::OptimizerCancellation;
 use super::*;
 
 mod cold;

@@ -28,6 +28,10 @@ pub(super) struct Cache {
 }
 
 impl Cache {
+    pub(super) fn cancel(&self) {
+        self.live.cancel();
+    }
+
     pub(super) fn demand(&self) -> Demand {
         self.live.demand()
     }

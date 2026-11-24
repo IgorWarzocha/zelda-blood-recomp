@@ -8,6 +8,7 @@ use crate::error::Error;
 pub const USAGE: &str = "\
 Usage: host <exefs-dir> <romfs-dir> <fsr-assets> [--native-code <library.so>] [--profile <directory>]
        host --preparation-ui <run-directory>
+       host --prepare-pipelines <profile-directory> [--cancel-file <path>]
        host --compiler-id
 
 exefs-dir contains prepared main, subsdk0, and sdk.
@@ -25,6 +26,10 @@ pub enum Command {
     Help,
     CompilerId,
     PreparationUi(PathBuf),
+    PreparePipelines {
+        profile: PathBuf,
+        cancel: Option<PathBuf>,
+    },
     Launch {
         exefs: PathBuf,
         romfs: PathBuf,
@@ -44,6 +49,23 @@ where
     }
     if args.len() == 2 && args[0] == "--preparation-ui" && !args[1].is_empty() {
         return Ok(Command::PreparationUi(PathBuf::from(&args[1])));
+    }
+    if args.first().is_some_and(|arg| arg == "--prepare-pipelines") {
+        if !matches!(args.len(), 2 | 4) || args[1].is_empty() {
+            return Err(Error::Usage);
+        }
+        let cancel = if args.len() == 4 {
+            if args[2] != "--cancel-file" || args[3].is_empty() {
+                return Err(Error::Usage);
+            }
+            Some(PathBuf::from(&args[3]))
+        } else {
+            None
+        };
+        return Ok(Command::PreparePipelines {
+            profile: PathBuf::from(&args[1]),
+            cancel,
+        });
     }
     if args.len() == 1 && (args[0] == "--help" || args[0] == "-h") {
         return Ok(Command::Help);

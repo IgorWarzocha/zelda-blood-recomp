@@ -107,6 +107,9 @@ impl Compilation {
         source: &Arc<n::Source>,
         specialization: n::Specialization,
     ) -> Result<Selection, BootFault> {
+        if self.cancelled.stopped() {
+            return Err(fault("native shader compilation cancelled"));
+        }
         if let Some(hit) = self.cached(source, &specialization)? {
             return Ok(Selection::Ready(hit));
         }
@@ -127,7 +130,10 @@ impl Compilation {
         let (flight, producer) = self.flights.claim(&request);
         if let Some(producer) = producer {
             if self.workers.is_none() {
-                self.workers = Some(artifact_flights::Workers::start(&self.compiler)?);
+                self.workers = Some(artifact_flights::Workers::start(
+                    &self.compiler,
+                    self.cancelled.clone(),
+                )?);
             }
             self.workers
                 .as_ref()
