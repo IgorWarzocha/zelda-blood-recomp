@@ -16,7 +16,8 @@ def validate_options(args, parser):
         parser.error('layout requires both --layout-profile and --layout-profile-dso')
     if not args.layout_profile:
         return
-    if args.frozen_mixed_link or args.native_capture:
+    if (args.frozen_mixed_link or args.native_capture
+            or getattr(args, 'original_call_observer', False)):
         parser.error('native layout requires ordinary strict Rust-native execution objects')
     out = args.out.absolute()
     control, companion = output_paths(out)
@@ -33,7 +34,8 @@ class NativeLayout:
     def __init__(self, args, manifest_sha):
         run = read_json(args.layout_profile / 'run.json')
         captured = run['native_code'].get('product', {})
-        if captured.get('backend') != 'rust-native' or captured.get('native_capture'):
+        if (captured.get('backend') != 'rust-native' or captured.get('native_capture')
+                or captured.get('original_call_observer')):
             raise ValueError('layout profile is not an ordinary Rust-native execution product')
         self.product_path = Path(captured['receipt']).resolve(strict=True)
         self.product = read_json(self.product_path)
@@ -41,8 +43,8 @@ class NativeLayout:
                         expected=digest(args.expected), execution_revision=args.execution_revision)
         if any(self.product.get(key) != value for key, value in expected.items()):
             raise ValueError('layout profile has a different original execution identity')
-        if self.product.get('native_capture'):
-            raise ValueError('diagnostic native instruction captures cannot supply layout profiles')
+        if self.product.get('native_capture') or self.product.get('original_call_observer'):
+            raise ValueError('diagnostic native products cannot supply ordinary layout profiles')
         self.profile = capture_profile(args.layout_profile, args.layout_profile_dso)
         image, _, receipt = self.profile
         linked = dict(sha256=receipt['dso_sha256'], build_id=image.build_id)

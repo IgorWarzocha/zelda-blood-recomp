@@ -107,6 +107,8 @@ def link(args):
     common = {
         'schema': 1,
         'backend': backend,
+        **({'original_call_observer': 1}
+           if getattr(args, 'original_call_observer', False) else {}),
         'execution_revision': args.execution_revision,
         'manifest': manifest_sha,
         'expected': digest(args.expected),

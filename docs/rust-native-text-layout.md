@@ -33,7 +33,8 @@ guest symbol name alone does not establish matching code.
 The current native compiler already emits these function sections. Prefer
 `--reuse-native-emission` from the sampled image and retain its original
 `--execution-revision`. A changed compiler or guest image needs a new original
-profile. Bridge-only changes may retain native code ownership, but require
+profile. Diagnostic instruction captures and original-call observer products
+cannot supply an ordinary layout profile or enable that layout mode. Bridge-only changes may retain native code ownership, but require
 their own runtime acceptance.
 
 ## Paired products
@@ -105,9 +106,39 @@ Its Forest scene bracket was inspected at windows 78 and 109. The capture
 is pinned for this named layout consumer using the existing retention marker;
 raw samples, maps, game images and binary products remain private.
 
-At source implementation time, the original profile's weighted ownership
-join, same-object link pair and current-image runtime qualification remain
-pending. The earlier ordered-ELF pair
+The original-input qualification at source
+`55de9bcf8e07227ebb481350d1cc0e63a05a8bc7` completed successfully. It
+used the original normal bridge and reused every native emission object.
+Both products preserved the original six-input hash inventory, all 297,415
+entries, compiler, ISA and three source-map identities. The installed default
+image remained unchanged.
+
+The reader identified 83 guest-worker TIDs in the retained snapshot. Within the
+bounded recording it found 991 direct DSO leaf samples; 723 belonged to 304
+qualified guest functions and all 723 contributed to the order. The remaining
+DSO leaves did not become guest-function weights. Both columns below evaluate
+those same original sample weights and complete function extents.
+
+| Structural measure | Unordered control | Ordered image |
+| --- | ---: | ---: |
+| Prefix containing complete functions for 90% of matched samples | 510 MiB / 255 pages | 24 MiB / 12 pages |
+| 2 MiB bins intersecting sampled-function extents | 119 | 14 |
+| Matched sample weight in complete functions below 128 MiB | 453 | 723 |
+
+The ordered ELF is SHA-256
+`8930b617a994d2982ab3dc731404d2289062ffdf1a04ed18fbdc8d1ef6b621e3`,
+build ID `3f9a79735acd53406702f144f6f6ef2fdc6ac8ae`. Its control is
+SHA-256 `38ac059b199afd7c819b51db3a6158d6a0593a6d1c1b90b99cfa029ac25982a5`,
+build ID `b5860bb142504ddba1b27fe7dabad20078a69f2c`. The full private
+qualification and layout receipts retain the commands and identities.
+
+Hot-RX admission declined the 12-page prefix because the existing bound is
+eight pages. Neither product has a companion, and both remain on ordinary RX.
+The bound was not widened. The next runtime comparison must use these ordinary
+RX products. Actual backing, hardware-counter effects and Forest throughput
+remain unqualified; function placement alone does not establish those results.
+
+The earlier ordered-ELF pair
 `20261123T151256.519349Z-performance` and
 `20261123T151621.037874Z-performance` found 45.6% fewer L2 instruction-TLB
 misses per million instructions with flat Forest FPS. That experiment changed
