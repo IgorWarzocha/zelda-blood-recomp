@@ -114,7 +114,7 @@ def finish(out, gate, mode, returncode, timed_out, interrupted, budget_stopped=F
     debugger = out / "gdb.txt"
     # GDB stacks can be large; signal/exit markers are all the runner interprets.
     fault, exited = None, False
-    if mode == "load" and debugger.exists():
+    if debugger.exists():
         with debugger.open(errors="replace") as stream:
             for line in stream:
                 found = re.search(r"received signal (SIG\w+)", line)
@@ -124,7 +124,7 @@ def finish(out, gate, mode, returncode, timed_out, interrupted, budget_stopped=F
     manual = read_json(out / "manual-interrupt.json")
     intentional = fault == "SIGINT" and (interrupted or bool(
         manual.get("pid") and manual.get("reason")))
-    incomplete = mode == "load" and not fault and not exited
+    incomplete = debugger.exists() and not fault and not exited
     status = ("visual-failure" if gate.failure else "timeout" if timed_out else
               "captured-interrupt" if intentional else "crash" if fault else
               "incomplete-debugger" if incomplete else
