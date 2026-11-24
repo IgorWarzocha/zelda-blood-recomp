@@ -7,21 +7,24 @@ use std::task::{Context, Poll};
 async fn wait_receipt(
     target: Option<(usize, usize)>,
     kind: &'static str,
+    executable: Option<[u8; 32]>,
     mut poll: impl FnMut(&mut Context<'_>) -> Poll<()>,
 ) {
     let mut suspended = false;
     std::future::poll_fn(|cx| {
         let status = poll(cx);
         if let Some((reservation, receipt)) = target
-            && (status.is_pending() || suspended)
+            && status.is_pending() != suspended
         {
             let edge = if status.is_pending() {
                 "stage-pending"
             } else {
                 "stage-ready"
             };
+            let key = executable.map(super::super::super::super::startup::hex);
+            let key = key.as_deref().unwrap_or("-");
             prefix_trace::event(format_args!(
-                "edge={edge} reservation={reservation} kind={kind} receipt={receipt}"
+                "edge={edge} reservation={reservation} kind={kind} receipt={receipt} key={key}"
             ));
         }
         suspended |= status.is_pending();
@@ -81,6 +84,7 @@ impl StagePackets {
                     wait_receipt(
                         reservation.map(|reservation| (reservation, pending.flight_key())),
                         "compiler-flight",
+                        Some(pending.executable_key()),
                         |cx| pending.poll(cx),
                     )
                     .await;
@@ -102,9 +106,12 @@ impl StagePackets {
             self.0 = admit(failure.or(tail_fault), records, invocations, native, device);
         }
         if let Work::Pending(batch) = &mut self.0 {
-            wait_receipt(reservation.map(|r| (r, batch.serial())), "metadata", |cx| {
-                batch.poll_ready(records, cx)
-            })
+            wait_receipt(
+                reservation.map(|r| (r, batch.serial())),
+                "metadata",
+                None,
+                |cx| batch.poll_ready(records, cx),
+            )
             .await;
         }
     }

@@ -172,6 +172,12 @@ class Selected:
             lines = source.read_text().splitlines()
             if not 0 < len(lines) <= SELECTION_LIMIT:
                 raise ValueError("selected preparation needs from 1 to 4096 exact request records")
+        observed = root / "observed-requests.json"
+        captured = json.loads(observed.read_text()) if self.archive is None and observed.is_file() else None
+        if captured is not None and lines != [
+            f"{row['kind']}\t{row['record']}" for row in captured["requests"]
+        ]:
+            raise ValueError("selected manifest differs from its observed request roster")
         command = self.desktop.command([
             session.cpu_executable, mode, session.directory / "request.tsv", source, *evidence])
         events = receipts(session, command, "desktop")
@@ -208,6 +214,12 @@ class Selected:
                 if index >= expected or event["index"] != index:
                     raise ValueError("selected producer input ordering differs")
                 line = event.pop("request") if lines is None else lines[index]
+                if captured is not None and event["state"] != "unavailable":
+                    proof = captured["requests"][index]
+                    if event["source"] != proof["source"]:
+                        raise ValueError("checked source differs from the original observed request")
+                    if captured["compiler"] == self.request["compiler"] and event["canonical"] != proof["executable"]:
+                        raise ValueError(f"same-compiler device projection differs from live demand: {line}")
                 ledger.write(json.dumps(dict(request=line, **event)) + "\n")
                 self.admit(index, line, event, verified)
                 index += 1

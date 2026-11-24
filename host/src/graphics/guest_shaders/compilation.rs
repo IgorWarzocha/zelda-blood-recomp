@@ -1,5 +1,8 @@
 //! Ordered demand/installation is separate from the exact compiler flight.
-use super::{artifact_flights::Flight, *};
+use super::{
+    artifact_flights::{Demand, Flight},
+    *,
+};
 use std::{
     sync::OnceLock,
     task::{Context, Poll},
@@ -16,6 +19,7 @@ pub(super) enum Selection {
 pub(super) struct Pending {
     request: Arc<n::ExecutableRequest>,
     flight: Arc<Flight>,
+    demand: Demand,
     product: OnceLock<Result<ProductLink, BootFault>>,
     installed: OnceLock<()>,
 }
@@ -25,11 +29,16 @@ impl Pending {
         Arc::as_ptr(&self.flight) as usize
     }
 
+    pub fn executable_key(&self) -> [u8; 32] {
+        self.request.identity()
+    }
+
     pub fn ready(&self) -> bool {
         self.flight.get().is_some()
     }
 
     pub fn poll(&self, cx: &mut Context<'_>) -> Poll<()> {
+        self.flight.require(&self.demand, self.executable_key());
         self.flight.poll(cx)
     }
 
@@ -101,17 +110,36 @@ impl Compilation {
         let request =
             Arc::new(n::ExecutableRequest::new(source.clone(), specialization).map_err(fault)?);
         self.compiler.remember(source).map_err(fault)?;
-        self.compiler
+        let graphics = self
+            .compiler
             .remember_live_request(source, request.specialization())
             .map_err(fault)?;
-        if stage == n::Stage::Compute
+        let compute = if stage == n::Stage::Compute
             && let Some(root) = self.compiler.source_directory()
         {
-            shader::compute_requests::record(root, identity, request.specialization())
-                .map_err(fault)?;
-        }
+            Some(
+                shader::compute_requests::record(root, identity, request.specialization())
+                    .map_err(fault)?,
+            )
+        } else {
+            None
+        };
         let (flight, producer) = self.flights.claim(&request);
         if let Some(producer) = producer {
+            if graphics.is_some() || compute.is_some() {
+                let key = startup::hex(request.identity());
+                let source = startup::hex(identity);
+                if let Some(graphics) = graphics {
+                    eprintln!(
+                        "native.live_request key={key} source={source} graphics={}",
+                        startup::hex(graphics)
+                    );
+                } else if let Some(compute) = compute {
+                    eprintln!(
+                        "native.live_request key={key} source={source} compute={compute:016x}.compute"
+                    );
+                }
+            }
             if self.workers.is_none() {
                 self.workers = Some(artifact_flights::Workers::start(
                     &self.compiler,
@@ -126,6 +154,7 @@ impl Compilation {
         Ok(Selection::Pending(Arc::new(Pending {
             request,
             flight,
+            demand: self.workers.as_ref().expect("live flight owner").demand(),
             product: OnceLock::new(),
             installed: OnceLock::new(),
         })))

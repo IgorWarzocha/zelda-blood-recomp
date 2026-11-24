@@ -69,7 +69,7 @@ pub fn load(path: &Path) -> Result<Recipe, String> {
         .map_err(|error| format!("{}: {error}", path.display()))
 }
 
-pub fn record(root: &Path, identity: [u8; 32], spec: &n::Specialization) -> Result<(), String> {
+pub fn record(root: &Path, identity: [u8; 32], spec: &n::Specialization) -> Result<u64, String> {
     let payload = encode(identity, spec).map_err(str::to_owned)?;
     let checksum = fingerprint(&payload);
     let path = root
@@ -79,12 +79,13 @@ pub fn record(root: &Path, identity: [u8; 32], spec: &n::Specialization) -> Resu
     bytes.extend_from_slice(&checksum.to_le_bytes());
     bytes.extend_from_slice(&payload);
     match fs::read(&path) {
-        Ok(existing) if existing == bytes => return Ok(()),
+        Ok(existing) if existing == bytes => return Ok(checksum),
         Ok(_) => return Err(format!("compute request collision {}", path.display())),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
         Err(error) => return Err(error.to_string()),
     }
-    n::publish_preparation_record(&path, &bytes)
+    n::publish_preparation_record(&path, &bytes)?;
+    Ok(checksum)
 }
 
 pub fn encode(identity: [u8; 32], spec: &n::Specialization) -> Result<Vec<u8>, &'static str> {

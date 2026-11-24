@@ -214,12 +214,12 @@ impl Compiler {
         &mut self,
         source: &Source,
         specialization: &Specialization,
-    ) -> Result<(), CompileFailure> {
+    ) -> Result<Option<[u8; 32]>, CompileFailure> {
         if !self.artifacts.transient() && source.info()?.stage != Stage::Compute {
             self.remember(source)?;
-            self.remember_graphics_request(source, specialization)?;
+            return self.remember_graphics_request(source, specialization);
         }
-        Ok(())
+        Ok(None)
     }
 
     /// Retain the immutable producer even when analysis rejects an opcode.

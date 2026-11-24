@@ -2,8 +2,8 @@
 """Show desktop/server offline shader preparation in the native loading window.
 
 Prepare the checked game's source declarations and asset-proved vertex variants.
-Use --selection only to prepare exact observed typed
-requests instead. Both CPUs take bounded batches using the desktop device facts.
+Use --from-run to prepare exact requests observed by a finished game run.
+Both CPUs take bounded batches using the desktop device facts.
 Exit 2 means the chosen coverage is incomplete.
 To recover a former full-history run, attach to its existing receipts instead
 of replaying it; already published artifacts remain in the ordinary store.
@@ -23,6 +23,7 @@ import time
 from server_preparation import Cancelled, Session
 from server_preparation_transport import HEX, atomic_text, parse_request
 from offline_preparation_ui import Controller, Window, register
+from observed_shader_selection import select
 import run_resources
 
 
@@ -51,8 +52,19 @@ def configure_selection(args):
             args.asset_roster = json.loads(candidates.read_text())["asset_roster"] if candidates.is_file() else None
         else:
             args.selection = prior / "selection.tsv"
+            observed = prior / "observed-requests.json"
+            if observed.is_file():
+                args.observed = json.loads(observed.read_text())
     if not all((args.request_tsv, args.expected_compiler_id, args.out)):
         raise ValueError("requires --request-tsv, --expected-compiler-id and --out")
+    if args.from_run is not None:
+        if args.romfs is not None:
+            raise ValueError("--romfs applies only to automatic archive preparation")
+        _, source = parse_request(args.request_tsv, None)
+        args.selection, compiler, requests = select(
+            args.from_run, source.parent.parent)
+        args.observed = dict(run=str(args.from_run.resolve()), compiler=compiler, requests=requests)
+        return
     if args.selection is None:
         args.romfs = (args.romfs or ROOT.parent / "zelda_pc/build/oot-update/romfs").resolve(strict=True)
         return
@@ -92,6 +104,8 @@ def run(args):
             expected_asset_roster=getattr(args, "asset_roster", None))) + "\n")
     else:
         atomic_text(out / "selection.tsv", args.selection)
+        if getattr(args, "observed", None) is not None:
+            atomic_text(out / "observed-requests.json", json.dumps(args.observed) + "\n")
     atomic_text(selected, "".join(f"{key}\t{value}\n" for key, value in request.items()))
     parse_request(selected, args.expected_compiler_id)
     session = Session(ROOT, out, args.server, args.expected_compiler_id,
@@ -198,6 +212,8 @@ if __name__ == "__main__":
     selection = parser.add_mutually_exclusive_group()
     selection.add_argument("--selection", type=Path,
                            help="TSV: graphics SHA256 or compute 16hex.compute, one exact observed request per row")
+    selection.add_argument("--from-run", type=Path,
+                           help="prepare the bounded exact demand roster of a finished run on this profile")
     selection.add_argument("--resume-run", type=Path,
                            help="retry an interrupted selected run using its frozen device facts and selection")
     parser.add_argument("--producer-revision",

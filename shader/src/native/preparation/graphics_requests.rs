@@ -194,12 +194,12 @@ impl Compiler {
         &mut self,
         source: &Source,
         specialization: &Specialization,
-    ) -> Result<(), CompileFailure> {
+    ) -> Result<Option<[u8; 32]>, CompileFailure> {
         let Some(root) = self.directory.as_ref() else {
-            return Ok(());
+            return Ok(None);
         };
         if specialization.fault_capture {
-            return Ok(());
+            return Ok(None);
         }
         let mut bytes = MAGIC.to_vec();
         ABI_VERSION.put(&mut bytes);
@@ -207,7 +207,7 @@ impl Compiler {
         specialization.put(&mut bytes);
         let identity = crate::sha256::sha256(&bytes);
         if self.graphics_requests.contains(&identity) {
-            return Ok(());
+            return Ok(Some(identity));
         }
         if bytes.len() as u64 > MAX_BYTES {
             return Err(CompileFailure::SourcePersistence(
@@ -228,7 +228,7 @@ impl Compiler {
                 self.graphics_requests.len()
             );
         }
-        Ok(())
+        Ok(Some(identity))
     }
 }
 

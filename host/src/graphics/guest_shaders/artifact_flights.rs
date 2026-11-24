@@ -1,12 +1,19 @@
 //! One compiler flight per canonical executable, independent of live layouts.
 use super::*;
+use platform::memory::CompilationPermit;
 use std::{
-    sync::{Condvar, Mutex, OnceLock, Weak},
+    sync::{
+        Condvar, Mutex, OnceLock, Weak,
+        atomic::{AtomicBool, Ordering},
+    },
     task::{Context, Poll, Waker},
     thread::JoinHandle,
 };
 
 type Key = [u8; 32];
+const BASE_LANES: usize = 2;
+const MAX_LANES: usize = 6;
+
 #[derive(Clone)]
 pub(super) struct Compiled {
     pub artifact: Arc<n::Artifact>,
@@ -52,9 +59,16 @@ pub(super) struct Flight {
     result: OnceLock<Result>,
     waiters: Mutex<Vec<Waker>>,
     changed: Condvar,
+    required: AtomicBool,
 }
 
 impl Flight {
+    pub fn require(&self, demand: &Demand, key: Key) {
+        if self.get().is_none() && !self.required.swap(true, Ordering::Relaxed) {
+            demand.promote(key);
+        }
+    }
+
     pub fn get(&self) -> Option<&Result> {
         self.result.get()
     }
@@ -98,6 +112,27 @@ impl Flight {
     }
 }
 
+#[derive(Clone)]
+pub(super) struct Demand(Weak<Inbox>);
+
+impl Demand {
+    pub fn promote(&self, key: Key) {
+        let Some(inbox) = self.0.upgrade() else {
+            return;
+        };
+        let mut queue = inbox.queue.lock().unwrap();
+        if let Some(at) = queue
+            .jobs
+            .iter()
+            .position(|(request, _)| request.identity() == key)
+        {
+            let job = queue.jobs.remove(at).unwrap();
+            queue.required.push_back(job);
+            inbox.ready.notify_one();
+        }
+    }
+}
+
 pub(super) struct Producer(Option<Arc<Flight>>);
 impl Producer {
     pub fn publish(mut self, result: Result) {
@@ -116,6 +151,7 @@ type Job = (Arc<n::ExecutableRequest>, Producer);
 
 #[derive(Default)]
 struct Queue {
+    required: std::collections::VecDeque<Job>,
     jobs: std::collections::VecDeque<Job>,
     closed: bool,
 }
@@ -127,16 +163,55 @@ struct Inbox {
 }
 
 impl Inbox {
-    fn next(&self) -> Option<Job> {
+    fn next(&self, extra: bool) -> Option<(Job, Option<CompilationPermit>)> {
+        static NOT_CANCELLED: AtomicBool = AtomicBool::new(false);
         let mut queue = self.queue.lock().unwrap_or_else(|e| e.into_inner());
         loop {
             if queue.closed || self.cancelled.stopped() {
                 return None;
             }
-            if let Some(job) = queue.jobs.pop_front() {
-                return Some(job);
+            let front = queue.front();
+            if let Some((request, _)) = front.front() {
+                if !extra {
+                    return front.pop_front().map(|job| (job, None));
+                }
+                // Allow surplus lanes only under the shared CPU/driver memory
+                // envelope. The ordinary lanes keep progress under pressure.
+                // Do not take a required job until its surplus credit exists.
+                let estimate = CompilationPermit::cold_initial_estimate(n::cold_source_bytes(
+                    request.source(),
+                ));
+                let key = request.identity();
+                drop(queue);
+                let permit = CompilationPermit::try_acquire_isolated(estimate, &NOT_CANCELLED)
+                    .ok()
+                    .filter(|permit| permit.bytes() >= estimate);
+                queue = self.queue.lock().unwrap_or_else(|e| e.into_inner());
+                if queue.closed || self.cancelled.stopped() {
+                    drop(queue);
+                    return None;
+                }
+                if queue
+                    .front()
+                    .front()
+                    .is_none_or(|(request, _)| request.identity() != key)
+                {
+                    drop(queue);
+                    drop(permit);
+                    queue = self.queue.lock().unwrap_or_else(|e| e.into_inner());
+                    continue;
+                }
+                if let Some(permit) = permit {
+                    return queue.front().pop_front().map(|job| (job, Some(permit)));
+                }
+                queue = self
+                    .ready
+                    .wait_timeout(queue, std::time::Duration::from_millis(100))
+                    .unwrap_or_else(|e| e.into_inner())
+                    .0;
+            } else {
+                queue = self.ready.wait(queue).unwrap_or_else(|e| e.into_inner());
             }
-            queue = self.ready.wait(queue).unwrap_or_else(|e| e.into_inner());
         }
     }
 
@@ -147,17 +222,30 @@ impl Inbox {
                 return;
             }
             queue.closed = true;
-            std::mem::take(&mut queue.jobs)
+            (
+                std::mem::take(&mut queue.required),
+                std::mem::take(&mut queue.jobs),
+            )
         };
         self.ready.notify_all();
         self.cancelled.stop();
         eprintln!(
             "native.artifact_cancel queued={}; active producers retain cleanup",
-            queued.len()
+            queued.0.len() + queued.1.len()
         );
         // Producer destruction publishes the original flight's terminal result.
         // Wakers may reenter scheduling, so no queue lock spans this release.
         drop(queued);
+    }
+}
+
+impl Queue {
+    fn front(&mut self) -> &mut std::collections::VecDeque<Job> {
+        if self.required.is_empty() {
+            &mut self.jobs
+        } else {
+            &mut self.required
+        }
     }
 }
 
@@ -191,7 +279,9 @@ impl Workers {
             }),
             lanes: Vec::new(),
         };
-        for index in 0..2 {
+        let cpus = std::thread::available_parallelism().map_or(1, usize::from);
+        let lanes = cpus.min(BASE_LANES.max(cpus / 2)).min(MAX_LANES);
+        for index in 0..lanes {
             let inbox = workers.inbox.clone();
             let mut compiler = compiler.fork_worker();
             workers.lanes.push(
@@ -199,7 +289,10 @@ impl Workers {
                     .name(format!("native-stage-live-{index}"))
                     .spawn(move || {
                         let _lane = Lane(inbox.clone());
-                        while let Some((request, producer)) = inbox.next() {
+                        let mut completed = 0;
+                        while let Some(((request, producer), permit)) =
+                            inbox.next(index >= BASE_LANES)
+                        {
                             // A taken request may race the permanent stop. The
                             // compiler checks the same owner before cold work.
                             let result = compiler
@@ -212,12 +305,25 @@ impl Workers {
                                     ))
                                 });
                             producer.publish(result);
+                            drop(permit);
+                            completed += 1;
+                        }
+                        if completed != 0 {
+                            eprintln!("native.stage_lane index={index} completed={completed}");
                         }
                     })
                     .map_err(fault)?,
             );
         }
+        eprintln!(
+            "native.stage_lanes lanes={lanes} base={} cpu_budget={cpus}",
+            lanes.min(BASE_LANES)
+        );
         Ok(workers)
+    }
+
+    pub fn demand(&self) -> Demand {
+        Demand(Arc::downgrade(&self.inbox))
     }
 
     pub fn cancel(&self) {
@@ -233,7 +339,7 @@ impl Workers {
             return;
         }
         queue.jobs.push_back(job);
-        self.inbox.ready.notify_one();
+        self.inbox.ready.notify_all();
     }
 }
 
