@@ -73,6 +73,7 @@ impl CpuReadGeneration {
     /// Read only this capture's immutable generation. Changed pages use saved
     /// pre-write bytes; untouched pages remain protected during internal copy.
     /// Missing coverage never falls back to later guest arena contents.
+    #[allow(unsafe_code)]
     pub fn read_at_capture(
         &self,
         addr: GuestAddr,
@@ -96,6 +97,7 @@ impl CpuReadGeneration {
 
     /// Fill the final owned destination directly from the original generation.
     /// Missing coverage never exposes a partial destination.
+    #[allow(unsafe_code)]
     pub fn read_at_capture_into<'out>(
         &self,
         addr: GuestAddr,
