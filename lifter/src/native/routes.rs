@@ -1,5 +1,5 @@
-//! Strict ELF bindings are code identity, not authority to execute. All
-//! public entries still go through the bridge's live dispatch admission.
+//! Strict ELF bindings are code identity, not authority to execute. Known
+//! calls require live admission; unresolved exits retain bridge dispatch.
 use super::{
     Procedure,
     a64::ir::{Control, Insn, Stmt},

@@ -1,5 +1,5 @@
 //! Native object compiler: no C instruction intermediate. Native call frames
-//! use the C continuation ABI, with stack-bounded external tail dispatch.
+//! use the bridge's machine ABI, with stack-bounded external tail dispatch.
 mod a64;
 mod call_graph;
 mod calls;
@@ -407,6 +407,23 @@ impl NativeCompiler {
             .count();
         coverage.direct_summary_calls = direct_call_targets(insns)
             .filter(|target| leaves.get(target).is_some_and(|callee| !callee.fields.leaf))
+            .count();
+        coverage.direct_public_calls = insns
+            .values()
+            .chain(patches.values().flatten())
+            .filter(|insn| {
+                continuations.setjmp_target(insn.addr).is_none()
+                    && insn.stmts.iter().any(|stmt| match stmt {
+                        a64::ir::Stmt::Call(target) => {
+                            !leaves.contains_key(target)
+                                && !self.thunks.contains_key(target)
+                                && bound
+                                    .as_ref()
+                                    .is_some_and(|r| r.entries.contains_key(target))
+                        }
+                        _ => false,
+                    })
+            })
             .count();
         if !self.thunks.is_empty() {
             let variants = insns.values().chain(patches.values().flatten());

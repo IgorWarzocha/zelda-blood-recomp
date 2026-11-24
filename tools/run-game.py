@@ -139,7 +139,7 @@ def main():
                         help="bounded automatic A presses (3 for Continue, first save, Load); "
                              "performance mode does not send input unless requested")
     parser.add_argument("--interrupt-at", type=int,
-                        help="load mode: interrupt the real game at this second for all-thread GDB stacks")
+                        help="launch under GDB and interrupt at this wall-clock second for all-thread stacks")
     parser.add_argument("--game-root", type=Path, default=ROOT.parent / "zelda_pc/build")
     parser.add_argument("--profile", type=Path, help="existing private game profile directory (default: build/profile-rust)")
     args = parser.parse_args()
@@ -172,8 +172,9 @@ def main():
         parser.error("--memory-gib must be positive")
     if args.watch_address is not None and (args.mode != "load" or args.watch_address <= 0):
         parser.error("--watch-address requires load mode and a positive address")
-    if args.interrupt_at is not None and (args.mode != "load" or not 0 < args.interrupt_at <= seconds):
-        parser.error("--interrupt-at requires load mode and 0 < time <= --seconds")
+    if args.interrupt_at is not None and not 0 < args.interrupt_at <= seconds:
+        parser.error("--interrupt-at requires 0 < time <= --seconds")
+    debugger = args.mode == "load" or args.interrupt_at is not None
     try:
         profile = select_profile(ROOT, args.profile)
         scoped_status = run_resources.enter(args.cpu_limit)
@@ -197,7 +198,7 @@ def main():
         parser.error("--report-to contains a duplicate scope and destination")
     nested_display = args.private_display or args.visible_gamescope
     display_tools = ("gamescope", "gamescopectl") if nested_display else ("hyprctl", "grim")
-    for tool in (*display_tools, "pgrep", "systemd-run", *( ["gdb"] if args.mode == "load" else [])):
+    for tool in (*display_tools, "pgrep", "systemd-run", *( ["gdb"] if debugger else [])):
         if not shutil.which(tool):
             parser.error(f"required tool unavailable: {tool}")
     stamp = datetime.datetime.now(datetime.timezone.utc).strftime("%Y%m%dT%H%M%S.%fZ")
@@ -217,7 +218,7 @@ def main():
     except ValueError as error:
         parser.error(str(error))
     slice_capture = prepare_slice_capture(native_identity, env, out)
-    if args.mode == "load":
+    if debugger:
         env["ZELDA_GUEST_ORDINARY_RX"] = "1"
     causal_trigger = run_capture.causal_environment(args, env, out)
     causal_input_at = None
@@ -278,7 +279,7 @@ def main():
     # Runner deadlines separate archive preparation from the displayed workload.
     # A host wall-clock budget would expire during a legitimate cold compile.
     env.pop("ZELDA_RUN_LIMIT_MS", None)
-    if args.mode == "load":
+    if debugger:
         # Batch GDB captures the live fault before the process/core can disappear.
         watch = []
         if args.watch_address is not None:
@@ -304,7 +305,7 @@ def main():
                     preparation_seconds=args.preparation_seconds,
                     visual_gate=dict(movie_fade_seconds=gate.grace, blank_seconds=gate.blank_seconds,
                                      startup_wall_seconds=gate.startup_seconds),
-                    interrupt_at=args.interrupt_at,
+                    interrupt_at=args.interrupt_at, debugger=debugger,
                     input_delay=args.input_delay, input_pulses=args.input_pulses,
                     memory_gib=args.memory_gib, command=command,
                     live_input=env.get("DKB_LIVE_INPUT"),
@@ -314,15 +315,15 @@ def main():
     if args.memory_gib is not None:
         scoped += ["-p", f"MemoryMax={args.memory_gib}G", "-p", "MemorySwapMax=0"]
     scoped += command
-    with ExitStack() as cleanup, (out / ("gdb.txt" if args.mode == "load" else "game.out")).open("x") as stdout, \
-         (out / ("runner.err" if args.mode == "load" else "game.err")).open("x") as stderr, (out / "input.log").open("x") as inputs:
+    with ExitStack() as cleanup, (out / ("gdb.txt" if debugger else "game.out")).open("x") as stdout, \
+         (out / ("runner.err" if debugger else "game.err")).open("x") as stderr, (out / "input.log").open("x") as inputs:
         gate.checkpoint("shader-placement-local", 0, startup="desktop", live_cold="desktop")
         print("Shader compilation: desktop startup and live cold misses; server preparation is offline only", flush=True)
         gpu_telemetry = GpuTelemetry(out, args.gpu_telemetry_pci, args.gpu_telemetry_after) if args.gpu_telemetry_pci else None
         gpu_dpm = cleanup.enter_context(GpuDpmComparison(gpu_telemetry)) if args.gpu_dpm_compare else None
         launch_ns = time.monotonic_ns() if slice_capture else None
         proc = subprocess.Popen(scoped, env=env, stdout=stdout,
-                                stderr=subprocess.STDOUT if args.mode == "load" else stderr,
+                                stderr=subprocess.STDOUT if debugger else stderr,
                                 start_new_session=True)
         start = time.monotonic()
         pid, held, input_a3_ns = None, False, None
@@ -376,7 +377,7 @@ def main():
                 # so the existing GDB post-run commands capture the real stall.
                 interrupt_at = args.interrupt_at if args.interrupt_at is not None else deadline + 5
                 if not interrupted and pid and ((gate.failure and not observing_failure) or
-                                                (args.mode == "load" and elapsed >= interrupt_at)):
+                                                (debugger and elapsed >= interrupt_at)):
                     try:
                         os.kill(pid, signal.SIGINT)
                     except ProcessLookupError:

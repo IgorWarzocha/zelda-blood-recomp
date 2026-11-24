@@ -1,6 +1,6 @@
 use crate::{
     checkpoint,
-    frame::{Override, RET_HOST, current},
+    frame::{Frame, Override, RET_HOST, current},
     services::{Step, callback, fault, in_host_window},
 };
 use cpu::{Cpu, GuestFn};
@@ -43,7 +43,10 @@ unsafe extern "C" fn cg_cached_lookup(pc: u64) -> Option<GuestFn> {
 }
 
 pub unsafe fn overridden(pc: u64) -> bool {
-    let frame = current();
+    overridden_in(current(), pc)
+}
+
+pub unsafe fn overridden_in(frame: *mut Frame, pc: u64) -> bool {
     let entry = &mut (*frame).override_cache[((pc >> 2) ^ (pc >> 10)) as usize & 63];
     if entry.kind != 0 && entry.pc == pc {
         return entry.kind == 2;

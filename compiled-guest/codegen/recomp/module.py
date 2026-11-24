@@ -11,6 +11,7 @@ import numpy as np
 
 from lifter import Insn, Lifter, Unsupported, hx
 from nso import Nso, R_AARCH64_RELATIVE
+from unwind import procedure_extent
 
 LIFT_CACHE = 1 << 16  # lifted instructions kept per module; analyses revisit nearby addresses only
 
@@ -136,29 +137,16 @@ class Module:
         """Function starts from the original unwind header, as guest addresses."""
         return [start for start, _ in self.eh_frame_records()]
 
-    def eh_frame_extent(self, entry):
-        # Accept the original AArch64 authenticated-frame CIE with zRB,
-        # four-byte PC-relative pointers and four-byte range. Other CIE
-        # encodings do not nominate a procedure.
+    def eh_frame_extents(self):
+        """Checked original extents, decoded once for the module's image."""
         img = self.nso.image
-        for start, record in self.eh_frame_records(img):
-            if start != entry:
-                continue
-            if not 0 <= record <= len(img) - 16:
-                return None
-            length, distance = struct.unpack_from('<II', img, record)
-            cie = record + 4 - distance
-            if (length < 12 or record + 4 + length > len(img)
-                    or not 0 <= cie < record
-                    or img[cie + 8:cie + 18] != b'\x01zRB\x00\x01\x7c\x1e\x01\x1b'):
-                return None
-            loc, _ = _read_encoded(img, record + 8, 0x1b, 0)
-            size, _ = _read_encoded(img, record + 12, 0x0b, 0)
-            end = entry + size
-            if loc + self.base == entry and entry < end <= self.hi and end % 4 == 0:
-                return end
-            return None
-        return None
+        for entry, record in self.eh_frame_records(img):
+            end = procedure_extent(img, self.base, entry, record, self.lo, self.hi)
+            if end is not None:
+                yield entry, end
+
+    def eh_frame_extent(self, entry):
+        return next((end for start, end in self.eh_frame_extents() if start == entry), None)
 
     def seeds(self):
         """Known function starts: .eh_frame_hdr, exported FUNC symbols, R_AARCH64_RELATIVE targets in .text."""
