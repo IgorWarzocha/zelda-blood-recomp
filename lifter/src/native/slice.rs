@@ -131,7 +131,7 @@ impl Capture {
     }
 }
 
-impl NativeCompiler {
+impl<M: Module> NativeCompiler<M> {
     pub fn capture_slice(&mut self, site: SliceSite) {
         self.capture = Some(site);
     }

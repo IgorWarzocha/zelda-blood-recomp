@@ -1,7 +1,6 @@
 //! ABI signatures consumed by the Rust guest object and its continuation island.
 use cranelift_codegen::ir::{AbiParam, FuncRef, Function, GlobalValue, Type, types::*};
 use cranelift_module::{Linkage, Module};
-use cranelift_object::ObjectModule;
 
 pub(super) struct Special {
     pub longjmp: FuncRef,
@@ -27,7 +26,7 @@ pub(super) struct Patches {
 
 impl Patches {
     pub fn declare(
-        m: &mut ObjectModule,
+        m: &mut impl Module,
         f: &mut Function,
         projection: bool,
     ) -> Result<Self, String> {
@@ -51,7 +50,7 @@ impl Patches {
 }
 
 impl Special {
-    pub fn declare(m: &mut ObjectModule, f: &mut Function) -> Result<Self, String> {
+    pub fn declare(m: &mut impl Module, f: &mut Function) -> Result<Self, String> {
         Ok(Self {
             longjmp: import(m, f, "rt_guest_longjmp", &[I64], &[])?,
             spin: import(m, f, "rt_spin_gate", &[I64, I64], &[])?,
@@ -60,7 +59,7 @@ impl Special {
 }
 
 impl Runtime {
-    pub fn declare(m: &mut ObjectModule, f: &mut Function) -> Result<Self, String> {
+    pub fn declare(m: &mut impl Module, f: &mut Function) -> Result<Self, String> {
         Ok(Self {
             cpu_op: import(m, f, "cg_guest_cpu_op", &[I64, I32, I32], &[])?,
             fp_value: import(m, f, "cg_guest_fp_value_v2", &[I64, I32, I64], &[])?,
@@ -76,7 +75,7 @@ impl Runtime {
 }
 
 pub(super) fn import(
-    m: &mut ObjectModule,
+    m: &mut impl Module,
     f: &mut Function,
     name: &str,
     params: &[Type],
