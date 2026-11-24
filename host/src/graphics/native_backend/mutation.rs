@@ -41,6 +41,19 @@ pub(super) fn required(owner: Owner, name: &str) -> bool {
     // incarnation. Removing its SDK lookup changes neither those bindings nor
     // physical pool lifetime. Initialization separately qualifies its package.
     let texture_wrapper = name == "nvnTextureFinalize";
+    // Descriptor-pool wrappers are directory entries over an existing pool.
+    // Accepted bindings retain the original Arc<Directory>; wrapper removal
+    // does not alter its backing, book or any registered physical slot.
+    let descriptor_wrapper = matches!(
+        name,
+        "nvnTexturePoolInitialize"
+            | "nvnTexturePoolFinalize"
+            | "nvnSamplerPoolInitialize"
+            | "nvnSamplerPoolFinalize"
+    );
+    // New device identity and callback metadata cannot mutate an admitted
+    // device's captured modes. Finalize and mode mutation remain guarded.
+    let device_wrapper = matches!(name, "nvnDeviceInitialize" | "nvnDeviceInstallDebugCallback");
     // Each accepted submission owns its descriptor book. Registration revokes
     // the exact live slot before publishing a replacement; old admitted values
     // survive independently and cannot resurrect a revoked cache product.
@@ -66,6 +79,8 @@ pub(super) fn required(owner: Owner, name: &str) -> bool {
         && !buffer_wrapper
         && !new_pool
         && !texture_wrapper
+        && !descriptor_wrapper
+        && !device_wrapper
         && !descriptor_registration
         && !label
 }
