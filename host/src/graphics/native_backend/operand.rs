@@ -86,7 +86,7 @@ impl Call<'_> {
                             if timestamp {
                                 device.observe_timestamp_storage(&span);
                             }
-                            Err(receipt)
+                            Err(receipt.into())
                         }
                         Sample::Device(_) | Sample::Unavailable => Ok(resources
                             .begin_cpu_range(device, &space, address, N as u64)?

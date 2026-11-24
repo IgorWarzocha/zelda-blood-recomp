@@ -33,7 +33,18 @@ pub(super) enum Block {
     Issue(&'static str, u64),
     GuestWord(u64),
     Physical(nvn::Submission, &'static str),
+    Observation(nvn::HostObservation, &'static str),
     Publish(u64),
+}
+
+impl Block {
+    pub(super) fn wait_trace(&self) -> Option<(u64, &'static str)> {
+        match self {
+            Self::Physical(receipt, origin) => Some((receipt.value(), *origin)),
+            Self::Observation(receipt, origin) => Some((receipt.value(), *origin)),
+            _ => None,
+        }
+    }
 }
 
 pub(super) struct Prefix {

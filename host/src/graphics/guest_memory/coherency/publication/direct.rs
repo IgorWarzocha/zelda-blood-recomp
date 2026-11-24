@@ -32,7 +32,7 @@ pub(super) fn lend_packed_raw(
             let release = aliases
                 .host_observation(span.address()..span.address() + span.size())
                 .ok_or_else(|| fault("raw loan lost its original release owner"))?;
-            page.direct.push(DirectPatch { at, span, release });
+            page.direct.push(DirectPatch { at, span, release, point: None });
         }
     }
     Ok(())
@@ -63,6 +63,7 @@ impl residency::Aliases {
                 at: at + offset as usize,
                 span: span.slice(offset, part.end - part.start).map_err(fault)?,
                 release: release.clone(),
+                point: None,
             });
             cursor = part.end;
         }
@@ -77,9 +78,14 @@ pub(super) struct DirectPatch {
     pub(super) at: usize,
     pub(super) span: nvn::PhysicalSlice,
     pub(super) release: residency::HostVisible,
+    pub(super) point: Option<nvn::HostObservation>,
 }
 
 impl DirectPatch {
+    pub(super) fn observation(&self) -> nvn::HostObservation {
+        self.point.clone().unwrap_or_else(|| self.release.receipt().clone().into())
+    }
+
     pub(super) fn range(&self) -> Range<u64> {
         self.span.address()..self.span.address() + self.span.size()
     }

@@ -3,7 +3,7 @@ use super::*;
 
 pub(in crate::graphics) enum Sample<const N: usize> {
     Value([u8; N]),
-    Wait(nvn::Submission),
+    Wait(nvn::HostObservation),
     Device(nvn::PhysicalSlice),
     Unavailable,
 }
@@ -63,8 +63,10 @@ impl Resources {
         if let Some(value) = release.observed(slice.address())? {
             return Ok((Sample::Value(value), true));
         }
-        if !release.receipt().completed().map_err(fault)? {
-            return Ok((Sample::Wait(release.receipt().clone()), false));
+        let observation = release.receipt().host_observation(&slice)
+            .unwrap_or_else(|| release.receipt().clone().into());
+        if !observation.completed().map_err(fault)? {
+            return Ok((Sample::Wait(observation), false));
         }
         let mut value = [0; N];
         // The device lock excludes admission between checking the exact raw

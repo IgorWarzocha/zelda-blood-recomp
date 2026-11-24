@@ -150,39 +150,35 @@ impl Resources {
                     ),
                 );
             }
-            let point = match pages.as_slice() {
-                [page] if native_read && retained && fault_page == Some(page.address) => {
-                    match page.direct.as_slice() {
-                        [patch] => patch
-                            .release
-                            .native_observation(&patch.span, &page.submission.0),
-                        _ => None,
+            // Every current direct fragment carries its own producer point.
+            // A real CPU publication (native or SDK) may use those retained
+            // releases; writes still recheck all dirty bytes before unguarding.
+            if retained {
+                for page in &mut pages {
+                    for patch in &mut page.direct {
+                        patch.point = patch.release.native_observation(
+                            &patch.span, &page.submission.0,
+                        );
+                        if let Some(point) = &patch.point {
+                            platform::frame_trace::event(
+                                "nvn_native_point_loan",
+                                format_args!(
+                                    "page={} generation={} batch={} after_program={} after_command={} report_bytes={} publication_start={} bytes={}",
+                                    page.address, page.generation, point.value(),
+                                    point.producer_position().unwrap(),
+                                    point.producer_command().unwrap(), point.report_bytes(),
+                                    page.address + patch.at as u64, patch.span.size(),
+                                ),
+                            );
+                        }
                     }
                 }
-                _ => None,
-            };
-            if let Some(point) = &point {
-                platform::frame_trace::event(
-                    "nvn_native_point_loan",
-                    format_args!(
-                        "page={} generation={} batch={} after_program={} after_command={} report_bytes={} publication_start={} bytes={}",
-                        pages[0].address,
-                        pages[0].generation,
-                        point.value(),
-                        point.producer_position().unwrap(),
-                        point.producer_command().unwrap(),
-                        point.report_bytes(),
-                        pages[0].address + pages[0].direct[0].at as u64,
-                        pages[0].direct[0].span.size()
-                    ),
-                );
             }
             return Ok(Some(PagePublication {
                 pages,
                 readback: None,
                 scope: scopes,
                 codecs: Vec::new(),
-                point,
                 blocked_read,
             }));
         }
@@ -246,7 +242,6 @@ impl Resources {
                     readback: None,
                     scope: scopes,
                     codecs: Vec::new(),
-                    point: None,
                     blocked_read: None,
                 }));
             }
@@ -320,7 +315,6 @@ impl Resources {
             readback,
             scope: scopes,
             codecs,
-            point: None,
             blocked_read: None,
         }))
     }
