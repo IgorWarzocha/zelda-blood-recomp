@@ -53,7 +53,11 @@ pub(super) fn supported(ctx: &Context) -> bool {
 pub(super) fn acquire_host_reads() {
     std::sync::atomic::fence(std::sync::atomic::Ordering::Acquire);
     #[cfg(target_arch = "x86_64")]
-    std::arch::x86_64::_mm_lfence();
+    // SAFETY: x86_64 guarantees SSE2. Point admission restricts this call to
+    // the qualified Linux/x86_64 route.
+    unsafe {
+        std::arch::x86_64::_mm_lfence();
+    }
 }
 
 /// Reset before admission, signalled once by this point, and never reused or
