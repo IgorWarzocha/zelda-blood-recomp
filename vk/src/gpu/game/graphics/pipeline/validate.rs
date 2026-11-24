@@ -1,4 +1,10 @@
 use super::*;
+
+enum AttributeFault {
+    UndeclaredBinding,
+    Format(vk::VertexInputAttributeDescription, vk::FormatFeatureFlags),
+}
+
 impl GraphicsCompiler {
     pub(super) fn validate_graphics(
         &self,
@@ -110,6 +116,33 @@ impl GraphicsCompiler {
                 seen_bindings.push(binding.binding);
             }
         }
+        let mut location_limit = false;
+        let mut offset_limit = false;
+        let mut duplicate_locations = false;
+        let mut locations = Vec::with_capacity(spec.vertex_attributes.len());
+        let mut attribute_sizes = Vec::with_capacity(spec.vertex_attributes.len());
+        let mut attribute_faults = Vec::new();
+        for attribute in spec.vertex_attributes {
+            location_limit |= attribute.location >= limits.max_vertex_input_attributes;
+            offset_limit |= attribute.offset > limits.max_vertex_input_attribute_offset;
+            duplicate_locations |= locations.contains(&attribute.location);
+            locations.push(attribute.location);
+            if !seen_bindings.contains(&attribute.binding) {
+                attribute_faults.push(AttributeFault::UndeclaredBinding);
+            }
+            let features = self
+                .logical
+                .formats
+                .format(attribute.format)
+                .buffer_features;
+            if !features.contains(vk::FormatFeatureFlags::VERTEX_BUFFER) {
+                attribute_faults.push(AttributeFault::Format(*attribute, features));
+            }
+            // Native vertex support and the recorder's range arithmetic are
+            // different contracts. Keep an unknown width as a draw verdict.
+            attribute_sizes.push(super::super::vertex::format_size(attribute.format));
+        }
+        // Structural category faults precede per-row linkage/format faults.
         reject!(
             binding_index,
             Error::Pipeline,
@@ -121,16 +154,12 @@ impl GraphicsCompiler {
             "vertex binding stride <= max_vertex_input_binding_stride"
         );
         reject!(
-            spec.vertex_attributes
-                .iter()
-                .any(|a| a.location >= limits.max_vertex_input_attributes),
+            location_limit,
             Error::Pipeline,
             "vertex attribute location < max_vertex_input_attributes"
         );
         reject!(
-            spec.vertex_attributes
-                .iter()
-                .any(|a| a.offset > limits.max_vertex_input_attribute_offset),
+            offset_limit,
             Error::Pipeline,
             "vertex attribute offset <= max_vertex_input_attribute_offset"
         );
@@ -140,39 +169,28 @@ impl GraphicsCompiler {
             "unique vertex binding indices"
         );
         reject!(
-            spec.vertex_attributes.iter().enumerate().any(|(i, b)| {
-                spec.vertex_attributes[..i]
-                    .iter()
-                    .any(|a| a.location == b.location)
-            }),
+            duplicate_locations,
             Error::Pipeline,
             "unique vertex attribute locations"
         );
-        let mut attribute_sizes = Vec::with_capacity(spec.vertex_attributes.len());
-        for attribute in spec.vertex_attributes {
-            reject!(
-                !seen_bindings.contains(&attribute.binding),
-                Error::Pipeline,
-                "vertex attribute references a declared binding"
-            );
-            let features = self
-                .logical
-                .formats
-                .format(attribute.format)
-                .buffer_features;
-            if !features.contains(vk::FormatFeatureFlags::VERTEX_BUFFER) {
-                reject!(
+        for fault in attribute_faults {
+            match fault {
+                AttributeFault::UndeclaredBinding => reject!(
                     true,
-                    Error::Unsupported,
-                    "vertex attribute format supports VERTEX_BUFFER"
-                );
-                eprintln!(
-                    "vk.pipeline_failure attribute={attribute:?} available_buffer_features={features:?}"
-                );
+                    Error::Pipeline,
+                    "vertex attribute references a declared binding"
+                ),
+                AttributeFault::Format(attribute, features) => {
+                    reject!(
+                        true,
+                        Error::Unsupported,
+                        "vertex attribute format supports VERTEX_BUFFER"
+                    );
+                    eprintln!(
+                        "vk.pipeline_failure attribute={attribute:?} available_buffer_features={features:?}"
+                    );
+                }
             }
-            // Native vertex support and the recorder's range arithmetic are
-            // different contracts. Keep an unknown width as a draw verdict.
-            attribute_sizes.push(super::super::vertex::format_size(attribute.format));
         }
         let mut stages_seen = vk::ShaderStageFlags::empty();
         for stage in spec.stages {

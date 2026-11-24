@@ -1,4 +1,4 @@
-use super::{super::GameRenderer, DrawPacket};
+use super::{super::GameRenderer, DrawPacket, pipeline::Pipeline};
 use crate::Error;
 use ash::vk;
 
@@ -30,9 +30,9 @@ impl GameRenderer {
     pub(super) fn validate_vertices(
         &self,
         packet: &DrawPacket<'_>,
+        pipeline: Option<&Pipeline>,
         validation: &mut super::draw::preflight::Validation,
     ) {
-        let pipeline = self.graphics.pipelines.get(&packet.pipeline);
         let max_vertex = if let Some(index) = &packet.index {
             let stride = match index.kind {
                 vk::IndexType::UINT8_EXT if self.logical.index_type_uint8 => Some(1u64),
@@ -119,8 +119,9 @@ impl GameRenderer {
         validation.max_vertex = max_vertex;
         // Registry existence and duplicate bindings are knowable without a pipeline.
         for (i, bound) in packet.vertices.iter().enumerate() {
+            let buffer = self.buffers.get(&bound.buffer);
             validation.require(
-                self.buffers.contains_key(&bound.buffer),
+                buffer.is_some(),
                 Error::Missing,
                 format_args!(
                     "vertex[{i}] binding={} buffer={:#x} missing",
@@ -134,7 +135,7 @@ impl GameRenderer {
                 Error::Pipeline,
                 format_args!("vertex[{i}] duplicate_binding={}", bound.binding),
             );
-            if let Some(buffer) = self.buffers.get(&bound.buffer) {
+            if let Some(buffer) = buffer {
                 validation.require(
                     bound.size != 0
                         && bound
@@ -153,15 +154,25 @@ impl GameRenderer {
         // Binding uniqueness, attribute linkage and format width were admitted
         // with the executable. This draw only checks the buffers it supplies.
         for binding in &pipeline.vertex_bindings {
-            let bounds = packet
+            let mut bounds = packet
                 .vertices
                 .iter()
                 .filter(|v| v.binding == binding.binding);
+            let first = bounds.next();
             validation.require(
-                bounds.clone().next().is_some(),
+                first.is_some(),
                 Error::Missing,
                 format_args!("vertex binding={} unbound", binding.binding),
             );
+            let first_buffer = first.and_then(|bound| {
+                self.buffers
+                    .get(&bound.buffer)
+                    .map(|buffer| (bound, buffer))
+            });
+            // Bindings are unique on the admitted route. Preserve duplicate
+            // diagnostics without allocating a list for ordinary draws.
+            let duplicate = bounds.next();
+            let remainder = duplicate.into_iter().chain(bounds);
             let element = match binding.input_rate {
                 vk::VertexInputRate::VERTEX => max_vertex,
                 vk::VertexInputRate::INSTANCE if packet.indirect.is_some() => None,
@@ -179,7 +190,9 @@ impl GameRenderer {
                     );
                     None
                 }
-            };
+            }
+            .unwrap_or(0);
+            let stride_offset = element.checked_mul(u64::from(binding.stride));
             for (attribute, &size) in pipeline
                 .attributes
                 .iter()
@@ -195,17 +208,17 @@ impl GameRenderer {
                     ),
                 );
                 let Ok(size) = size else { continue };
-                for bound in bounds.clone() {
-                    if let (Some(element), Some(buffer)) =
-                        (element.or(Some(0)), self.buffers.get(&bound.buffer))
-                    {
-                        let end = element
-                            .checked_mul(u64::from(binding.stride))
-                            .and_then(|n| n.checked_add(bound.offset))
-                            .and_then(|n| n.checked_add(u64::from(attribute.offset)))
-                            .and_then(|n| n.checked_add(size));
-                        validation.require(end.is_some_and(|n| n <= buffer.size && bound.offset.checked_add(bound.size).is_some_and(|limit| n <= limit)), Error::Memory, format_args!("vertex location={} binding={} range end={end:?} buffer_size={} published_size={} element={element} stride={} attribute_offset={} format_size={size}", attribute.location, binding.binding, buffer.size, bound.size, binding.stride, attribute.offset));
-                    }
+                let extra_buffers = remainder.clone().filter_map(|bound| {
+                    self.buffers
+                        .get(&bound.buffer)
+                        .map(|buffer| (bound, buffer))
+                });
+                for (bound, buffer) in first_buffer.into_iter().chain(extra_buffers) {
+                    let end = stride_offset
+                        .and_then(|n| n.checked_add(bound.offset))
+                        .and_then(|n| n.checked_add(u64::from(attribute.offset)))
+                        .and_then(|n| n.checked_add(size));
+                    validation.require(end.is_some_and(|n| n <= buffer.size && bound.offset.checked_add(bound.size).is_some_and(|limit| n <= limit)), Error::Memory, format_args!("vertex location={} binding={} range end={end:?} buffer_size={} published_size={} element={element} stride={} attribute_offset={} format_size={size}", attribute.location, binding.binding, buffer.size, bound.size, binding.stride, attribute.offset));
                 }
             }
         }

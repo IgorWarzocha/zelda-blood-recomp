@@ -146,7 +146,7 @@ impl GameRenderer {
         let limits = self.adapter.limits;
         self.validate_draw_state(packet, &limits, &mut validation);
         if mesh.is_none() {
-            self.validate_vertices(packet, &mut validation);
+            self.validate_vertices(packet, pipeline, &mut validation);
         }
 
         // Native roots carry buffers separately. An unrelated owner cannot

@@ -96,17 +96,18 @@ impl VertexInput {
                     .format(attribute.format)
                     .offset(attribute.offset),
             );
+            let Some(row) = &mut fetch[index] else {
+                continue;
+            };
             let Some(width) = format_bytes(attribute.format) else {
                 // Unknown extension formats keep the whole binding. A missing
                 // width drops the narrowed window for that binding.
                 fetch[index] = None;
                 continue;
             };
-            if let Some(row) = &mut fetch[index] {
-                let offset = u64::from(attribute.offset);
-                row.start = row.start.min(offset);
-                row.end = row.end.max(offset + width);
-            }
+            let offset = u64::from(attribute.offset);
+            row.start = row.start.min(offset);
+            row.end = row.end.max(offset + width);
         }
         Ok(Self {
             fetch: fetch
