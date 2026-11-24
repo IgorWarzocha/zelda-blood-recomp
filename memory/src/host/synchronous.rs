@@ -4,7 +4,7 @@ use super::{
     cpu_watch::{GenerationMapping, ReadGeneration},
     native_watch,
 };
-use std::{io, sync::Arc};
+use std::{io, mem::MaybeUninit, sync::Arc};
 
 mod dirty;
 mod generations;
@@ -20,9 +20,15 @@ pub(super) struct Synchronous {
     writable: dirty::DirtyRanges,
     generations: generations::PendingGenerations,
     source_readers: receipts::Readers,
+    promoted_bytes: u64,
+    copied_generation_bytes: u64,
 }
 
 impl Synchronous {
+    pub(super) fn generation_usage(&self) -> (u64, u64) {
+        (self.promoted_bytes, self.copied_generation_bytes)
+    }
+
     pub(super) fn contains(&self, page: u64) -> bool {
         let next = self.ranges.partition_point(|&(lo, _)| lo <= page);
         next != 0 && page < self.ranges[next - 1].1
@@ -67,13 +73,25 @@ impl Synchronous {
                         return Err(error);
                     }
                     promoted.push((start, end));
-                    self.ranges.push((start, end));
-                    merge(&mut self.ranges);
+                    self.promoted_bytes += end - start;
+                    self.insert_promoted(start, end);
                     self.writable.remove(start, end);
                 }
             }
         }
         Ok(promoted)
+    }
+
+    fn insert_promoted(&mut self, mut start: u64, mut end: u64) {
+        // The promotion fills a gap in the sorted registration records.
+        // Merge only its touching neighbours, not the rest of the address space.
+        let first = self.ranges.partition_point(|&(_, hi)| hi < start);
+        let limit = self.ranges.partition_point(|&(lo, _)| lo <= end);
+        if first < limit {
+            start = start.min(self.ranges[first].0);
+            end = end.max(self.ranges[limit - 1].1);
+        }
+        self.ranges.splice(first..limit, [(start, end)]);
     }
 
     pub(super) fn before_write(&mut self, fd: i32, addr: u64, size: u64) -> io::Result<()> {
@@ -292,9 +310,47 @@ impl CpuGuard {
             }
         }
         merge(&mut all);
-        let promoted = state.sync.promote(self.fd(false), self.fd(true), &all)?;
-        for &(lo, hi) in &all {
-            if let Err(error) = state.sync.protect_writable(self.fd(true), lo, hi) {
+        self.register_generation(&mut state.sync, mappings, &all)
+    }
+
+    pub(super) fn capture_cpu_owned_generation(
+        &self,
+        mapping: GenerationMapping,
+        start: u64,
+        end: u64,
+        promotion_limit: u64,
+    ) -> io::Result<Option<(Arc<ReadGeneration>, Vec<(u64, u64)>)>> {
+        if !self.is_active() {
+            return Ok(None);
+        }
+        let mut state = self.state()?;
+        if state.pages.overlaps(start, end) {
+            return Ok(None);
+        }
+        if !state.sync.covers(start, end) {
+            let promote: u64 = state
+                .sync
+                .spans(start, end)
+                .filter(|&(_, _, sync)| !sync)
+                .map(|(lo, hi, _)| hi - lo)
+                .sum();
+            if state.sync.promoted_bytes.saturating_add(promote) > promotion_limit {
+                return Ok(None);
+            }
+        }
+        self.register_generation(&mut state.sync, vec![mapping], &[(start, end)])
+            .map(Some)
+    }
+
+    fn register_generation(
+        &self,
+        sync: &mut Synchronous,
+        mappings: Vec<GenerationMapping>,
+        all: &[(u64, u64)],
+    ) -> io::Result<(Arc<ReadGeneration>, Vec<(u64, u64)>)> {
+        let promoted = sync.promote(self.fd(false), self.fd(true), all)?;
+        for &(lo, hi) in all {
+            if let Err(error) = sync.protect_writable(self.fd(true), lo, hi) {
                 if !promoted.is_empty() {
                     eprintln!(
                         "memory: native COW capture failed after promotion, before proof invalidation: {error}"
@@ -304,7 +360,7 @@ impl CpuGuard {
                 return Err(error);
             }
         }
-        let generation = state.sync.generations.capture(mappings, &all);
+        let generation = sync.generations.capture(mappings, all);
         Ok((generation, promoted))
     }
 
@@ -312,24 +368,21 @@ impl CpuGuard {
         &self,
         generation: &ReadGeneration,
         addr: u64,
-        size: u64,
-    ) -> io::Result<Option<Arc<Vec<u8>>>> {
-        addr.checked_add(size)
+        out: &mut [MaybeUninit<u8>],
+    ) -> io::Result<bool> {
+        addr.checked_add(out.len() as u64)
             .ok_or_else(|| io::Error::other("generation read overflow"))?;
-        let count =
-            usize::try_from(size).map_err(|_| io::Error::other("generation read too large"))?;
-        let mut bytes = vec![0; count];
         self.check_healthy()?;
-        if !generation.read_saved(addr, &mut bytes)? {
+        if !generation.read_saved(addr, out)? {
             // Canonical bytes still need their pre-write history boundary.
             // Allocation and reads of already-retained pages do not.
             let _state = self.state()?;
-            if !generation.read_into(addr, &mut bytes)? {
-                return Ok(None);
+            if !generation.read_into(addr, out)? {
+                return Ok(false);
             }
         }
         self.check_healthy()?;
-        Ok(Some(Arc::new(bytes)))
+        Ok(true)
     }
 }
 

@@ -101,9 +101,25 @@ pub(super) struct Cache {
     loan_hits: u64,
     virtual_requests: u64,
     virtual_hits: u64,
+    pub(super) sampled_history: Arc<super::image::HistoryBudget>,
 }
 
 impl Cache {
+    pub fn has_cpu_candidate(&self, key: Key) -> bool {
+        self.entries.get(&key).is_some_and(|entry| {
+            entry.external == self.external
+                && match &entry.owner {
+                    Owner::Packed(seed) => seed.strong_count() != 0,
+                    Owner::Surface {
+                        surface,
+                        seed: Seed::Cpu(_),
+                        ..
+                    } => surface.is_live(),
+                    _ => false,
+                }
+        })
+    }
+
     // Packaged GPU-only initializers write the raw allocation outside the
     // alias plan, potentially via another virtual wrapper.
     pub fn external_seed(&mut self) -> Result<(), BootFault> {

@@ -58,6 +58,19 @@ impl TextureBinding {
 }
 
 impl Resources {
+    pub(in crate::graphics) fn report_sampled_history(&self) {
+        if !platform::frame_trace::event_enabled("nvn_sampled_history_usage") {
+            return;
+        }
+        if let Some(space) = self.space.as_ref()
+            && let Ok(cache) = self.textures.shared.try_lock()
+        {
+            let budget = cache.sampled_history.clone();
+            drop(cache);
+            budget.report(space);
+        }
+    }
+
     pub(in crate::graphics) fn texture(
         &self,
         object: u64,

@@ -75,6 +75,10 @@ impl CpuGuard {
         self.0.state.try_lock().ok()
     }
 
+    pub(crate) fn read_generation_usage(&self) -> Option<(u64, u64)> {
+        self.try_state().map(|state| state.sync.generation_usage())
+    }
+
     pub(super) fn check_healthy(&self) -> io::Result<()> {
         if self.0.state.is_poisoned() {
             return Err(io::Error::other("native CPU guard poisoned"));

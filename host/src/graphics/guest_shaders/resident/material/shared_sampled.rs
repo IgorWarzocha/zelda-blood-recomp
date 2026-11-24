@@ -129,7 +129,7 @@ fn append_page(
             let view = image.realize_prepared(device)?;
             descriptors.push((first + i, eager(binding, i, view.clone())));
             SampledRow::Ready(view)
-        } else if image.prepare_ordered_detached(device)? {
+        } else if image.detached_admitted()? {
             SampledRow::Captured(image.clone())
         } else {
             SampledRow::Ready(image.realize_prepared(device)?)
