@@ -38,6 +38,21 @@ pub(super) struct Flights(Mutex<HashMap<Key, Weak<Flight>>>);
 
 impl Flights {
     pub fn claim(&self, request: &n::ExecutableRequest) -> (Arc<Flight>, Option<Producer>) {
+        self.claim_owned(request, false)
+    }
+
+    pub fn claim_prediction(
+        &self,
+        request: &n::ExecutableRequest,
+    ) -> (Arc<Flight>, Option<Producer>) {
+        self.claim_owned(request, true)
+    }
+
+    fn claim_owned(
+        &self,
+        request: &n::ExecutableRequest,
+        predicted: bool,
+    ) -> (Arc<Flight>, Option<Producer>) {
         let mut flights = self.0.lock().unwrap();
         let key = request.identity();
         if let Some(flight) = flights.get(&key).and_then(Weak::upgrade) {
@@ -48,7 +63,10 @@ impl Flights {
         if flights.len() >= 128 {
             flights.retain(|_, flight| flight.strong_count() != 0);
         }
-        let flight = Arc::new(Flight::default());
+        let flight = Arc::new(Flight {
+            predicted,
+            ..Flight::default()
+        });
         flights.insert(key, Arc::downgrade(&flight));
         (flight.clone(), Some(Producer(Some(flight))))
     }
@@ -60,9 +78,14 @@ pub(super) struct Flight {
     waiters: Mutex<Vec<Waker>>,
     changed: Condvar,
     required: AtomicBool,
+    predicted: bool,
 }
 
 impl Flight {
+    pub fn predicted(&self) -> bool {
+        self.predicted
+    }
+
     pub fn require(&self, demand: &Demand, key: Key) {
         if self.get().is_none() && !self.required.swap(true, Ordering::Relaxed) {
             demand.promote(key);

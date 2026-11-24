@@ -91,6 +91,9 @@ fn install(state: &mut State, call: &Call<'_>, address: u64, data: &[u8]) -> Res
     object[4..8].copy_from_slice(&((data.len() / 16) as u32).to_le_bytes());
     object[8..8 + data.len()].copy_from_slice(data);
     call.write(address, &object)?;
+    for source in program.stages.iter().flatten() {
+        state.shader_lead.source(source);
+    }
     state.programs.insert(address, Arc::new(program));
     Ok(())
 }

@@ -30,6 +30,7 @@ from run_visual_observation import Observation
 from diagnostics._amdgpu import Sampler as GpuTelemetry
 from run_gpu_dpm import Comparison as GpuDpmComparison
 from run_retention import prune
+from observed_shader_selection import update_roster
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -449,6 +450,10 @@ def main():
         (out / "exit.txt").write_text(str(code) + "\n")
     result, exit_code = finish(out, gate, args.mode, code, timed_out,
                                interrupted, budget_stopped, kill_escalated)
+    try:
+        update_roster(out, profile)
+    except (OSError, ValueError, KeyError) as error:
+        print(f"Observed shader roster not updated: {error}", file=sys.stderr)
     publish(out, args.report_to, "exit")
     print(f"{result['outcome']}; game exit {code}; artifacts: {out}")
     return exit_code

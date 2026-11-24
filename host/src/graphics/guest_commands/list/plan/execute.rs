@@ -23,6 +23,7 @@ impl ExecutionPlan {
             ),
         );
         let mut window = Window::new(retain);
+        let shader_lead = runtime.shader_lead();
         let result = async {
             let mut previewed = 0;
             for (at, step) in self.steps.iter().enumerate() {
@@ -31,7 +32,7 @@ impl ExecutionPlan {
                 }
                 if at == previewed {
                     let end = (at + source_inputs::LOOKAHEAD_STEPS).min(self.steps.len());
-                    previewed += source_inputs::nominate(&self.steps[at..end], incoming, runtime.values);
+                    previewed += source_inputs::nominate(&self.steps[at..end], incoming, runtime.values, &shader_lead);
                 }
                 match step {
                     Step::Inputs(addresses) => {

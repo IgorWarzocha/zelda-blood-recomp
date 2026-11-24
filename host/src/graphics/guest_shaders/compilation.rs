@@ -19,7 +19,7 @@ pub(super) enum Selection {
 pub(super) struct Pending {
     request: Arc<n::ExecutableRequest>,
     flight: Arc<Flight>,
-    demand: Demand,
+    demand: Option<Demand>,
     product: OnceLock<Result<ProductLink, BootFault>>,
     installed: OnceLock<()>,
 }
@@ -38,7 +38,9 @@ impl Pending {
     }
 
     pub fn poll(&self, cx: &mut Context<'_>) -> Poll<()> {
-        self.flight.require(&self.demand, self.executable_key());
+        if let Some(demand) = &self.demand {
+            self.flight.require(demand, self.executable_key());
+        }
         self.flight.poll(cx)
     }
 
@@ -125,7 +127,7 @@ impl Compilation {
             None
         };
         let (flight, producer) = self.flights.claim(&request);
-        if let Some(producer) = producer {
+        if producer.is_some() || flight.predicted() {
             if graphics.is_some() || compute.is_some() {
                 let key = startup::hex(request.identity());
                 let source = startup::hex(identity);
@@ -140,6 +142,8 @@ impl Compilation {
                     );
                 }
             }
+        }
+        if let Some(producer) = producer {
             if self.workers.is_none() {
                 self.workers = Some(artifact_flights::Workers::start(
                     &self.compiler,
@@ -154,7 +158,7 @@ impl Compilation {
         Ok(Selection::Pending(Arc::new(Pending {
             request,
             flight,
-            demand: self.workers.as_ref().expect("live flight owner").demand(),
+            demand: self.workers.as_ref().map(artifact_flights::Workers::demand),
             product: OnceLock::new(),
             installed: OnceLock::new(),
         })))

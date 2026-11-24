@@ -8,6 +8,7 @@ mod descriptors;
 mod graphics;
 mod input_lineage;
 mod pools;
+mod prediction;
 mod program;
 mod resident;
 mod roots;
@@ -27,6 +28,7 @@ use banks::Banks;
 pub(super) use banks::{BindingRead, BindingWrites, Bindings, BufferOwners, Launch, Range};
 pub(crate) use cold_startup::startup_shader_worker;
 pub(super) use graphics::GraphicsInterface;
+pub(in crate::graphics) use prediction::Nomination as ShaderLead;
 pub(super) use program::Program;
 pub(super) use resident::StagePacket;
 pub(super) use sampler::{invoke as invoke_sampler, parameters as sampler_parameters};
@@ -47,6 +49,7 @@ pub(crate) struct State {
     recipes: stages::Cache,
     stable: resident::StableCache,
     mesh_pairs: HashMap<([u8; 32], [u8; 32]), Arc<n::Source>>,
+    shader_lead: prediction::Nomination,
 }
 
 #[derive(Default)]
@@ -57,6 +60,7 @@ struct Compilation {
     startup_graphics: std::collections::VecDeque<Arc<n::Artifact>>,
     flights: Arc<artifact_flights::Flights>,
     workers: Option<artifact_flights::Workers>,
+    lead: Option<prediction::Worker>,
     cancelled: Arc<n::OptimizerCancellation>,
     material_link_hits: u64,
     material_link_builds: u64,
@@ -125,6 +129,9 @@ impl State {
         if let Some(workers) = &self.compilation.workers {
             workers.cancel();
         }
+        if let Some(lead) = &self.compilation.lead {
+            lead.close();
+        }
     }
 
     pub(in crate::graphics) fn take_preparation(&mut self) -> Self {
@@ -133,11 +140,16 @@ impl State {
         let programs = std::mem::take(&mut self.programs);
         let preparation = std::mem::take(self);
         self.programs = programs;
+        self.shader_lead = preparation.shader_lead.clone();
         preparation
     }
 
     pub(crate) fn set_directory(&mut self, directory: &Path) {
         self.compilation.compiler.set_directory(directory);
+    }
+
+    pub(in crate::graphics) fn shader_lead(&self) -> ShaderLead {
+        self.shader_lead.clone()
     }
 
     pub(super) fn program(&self, address: u64) -> Result<Arc<Program>, BootFault> {

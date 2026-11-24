@@ -27,7 +27,8 @@ impl State {
         let mut guest = native_backend::lock_device(&self.device)?;
         let guest = &mut *guest;
         crate::presentation::observe_native_work(&guest.device)?;
-        initialize(guest, cache)?;
+        let root = initialize(guest, cache)?;
+        guest.shaders.start_shader_lead(&root, guest.device.caps());
         eprintln!(
             "nvn: pipeline preparation finished native=true compiler={}; live request owners ready, historical inventory owned offline",
             shader::native::compiler_identity()

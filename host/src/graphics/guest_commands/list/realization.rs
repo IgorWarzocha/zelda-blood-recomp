@@ -23,6 +23,10 @@ pub(in crate::graphics::guest_commands) struct Realization<'a> {
 }
 
 impl Realization<'_> {
+    pub(super) fn shader_lead(&self) -> guest_shaders::ShaderLead {
+        self.actor.caches.borrow().shaders.shader_lead()
+    }
+
     /// A checkpoint owns only this continuation's cursor and retained inputs.
     /// It does not seal, submit, sample or release any guest operation.
     pub(in crate::graphics::guest_commands) fn preempt(&self) -> bool {

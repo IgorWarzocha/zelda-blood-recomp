@@ -126,6 +126,23 @@ impl State {
         self.stable.driver = work;
     }
 
+    pub(in crate::graphics) fn start_shader_lead(&mut self, root: &Path, caps: &nvn::GpuCaps) {
+        match prediction::Worker::start(
+            root.to_path_buf(),
+            caps.into(),
+            self.compilation.compiler.fork_worker(),
+            Arc::clone(&self.compilation.flights),
+            Arc::clone(&self.compilation.cancelled),
+        ) {
+            Ok(Some(lead)) => {
+                self.shader_lead = lead.nomination();
+                self.compilation.lead = Some(lead);
+            }
+            Ok(None) => {}
+            Err(error) => eprintln!("native.shader_lead declined: {error}"),
+        }
+    }
+
     pub(in crate::graphics) fn prepare_startup(
         &mut self,
         device: &mut Device,

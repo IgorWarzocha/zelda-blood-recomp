@@ -29,7 +29,12 @@ pub(super) fn dispatch_inputs<'a>(operands: &LaunchOperands<'a>) -> Sources<'a> 
     [operands.source(5), None, None, None]
 }
 
-pub(super) fn nominate(steps: &[Step], incoming: &Context, values: &BTreeMap<u64, u64>) -> usize {
+pub(super) fn nominate(
+    steps: &[Step],
+    incoming: &Context,
+    values: &BTreeMap<u64, u64>,
+    lead: &crate::graphics::guest_shaders::ShaderLead,
+) -> usize {
     for (at, step) in steps.iter().enumerate() {
         let sources = match step {
             Step::Draw { draw, local, .. } => {
@@ -47,6 +52,7 @@ pub(super) fn nominate(steps: &[Step], incoming: &Context, values: &BTreeMap<u64
         };
         for source in sources.into_iter().flatten() {
             source.nominate_analysis();
+            lead.source(source);
         }
     }
     steps.len()
