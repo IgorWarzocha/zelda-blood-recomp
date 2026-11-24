@@ -2,9 +2,13 @@ use super::super::pool::Pools;
 use super::*;
 use std::{
     collections::{HashMap, HashSet},
-    sync::Weak,
+    sync::{
+        Weak,
+        atomic::{AtomicU64, Ordering},
+    },
 };
 
+mod buffers;
 mod gate;
 mod inputs;
 mod issue;
@@ -19,25 +23,33 @@ type ImageWrites = BTreeMap<u64, Vec<ImagePage>>;
 
 struct Plan {
     lifetime: Weak<dyn Send + Sync>,
-    reads: Reads,
-    writes: Writes,
+    buffers: Arc<buffers::Buffers>,
+    writes: Arc<[CpuSpan]>,
     images: ImageWrites,
     aliases: Vec<residency::AliasPoint>,
-    map_revision: Option<u64>,
-    image_epoch: Option<u64>,
+    map_revision: Option<AtomicU64>,
+    mapping: residency::MappingProof,
+    image_epoch: AtomicU64,
+    missing_image: bool,
     pools: Vec<u64>,
-    trace: input_trace::Plan,
 }
 
 #[derive(Default)]
 pub(super) struct Plans {
     entries: HashMap<u64, Arc<Plan>>,
     inserted: u64,
+    requests: u64,
+    lends: u64,
+    projection_rows: u64,
+    buffer_lends: u64,
+    mapping_lends: u64,
+    mapping_fragments: u64,
 }
 
 impl Plans {
     pub(super) fn retire(&mut self, serial: u64) {
-        self.entries.retain(|_, p| !p.pools.contains(&serial));
+        self.entries
+            .retain(|_, p| !p.pools.contains(&serial) && !p.buffers.pools.contains(&serial));
     }
 
     pub(super) fn retire_images(&mut self, surfaces: &HashSet<u64>) {
@@ -49,90 +61,106 @@ impl Plans {
 
     fn select(
         &mut self,
+        device: &nvn::Device,
         pools: &Pools,
         images: &residency::Registry,
         program: &nvn::Program,
     ) -> Result<Arc<Plan>, BootFault> {
-        let (key, lifetime) = program.lifetime_key();
+        let projected = program.cpu_accesses(device).map_err(fault)?;
+        let (key, lifetime) = program.source_lifetime_key();
+        self.requests += 1;
         let revision = pools.descriptor_map_revision();
         if let Some(plan) = self.entries.get(&key)
-            && plan.map_revision.is_none_or(|r| r == revision)
             && plan
-                .image_epoch
-                .is_none_or(|epoch| epoch == images.install_epoch())
+                .map_revision
+                .as_ref()
+                .is_none_or(|r| r.load(Ordering::Relaxed) == revision || plan.mapping.current())
+            && (plan.image_epoch.load(Ordering::Relaxed) == images.install_epoch()
+                || !plan.missing_image && plan.mapping.current())
         {
-            return Ok(plan.clone());
+            self.mapping_lends += u64::from(
+                plan.image_epoch.load(Ordering::Relaxed) != images.install_epoch()
+                    || plan
+                        .map_revision
+                        .as_ref()
+                        .is_some_and(|r| r.load(Ordering::Relaxed) != revision),
+            );
+            if let Some(checked) = &plan.map_revision {
+                checked.store(revision, Ordering::Relaxed);
+            }
+            plan.image_epoch
+                .store(images.install_epoch(), Ordering::Relaxed);
+            self.lends += 1;
+            let plan = plan.clone();
+            self.report();
+            return Ok(plan);
         }
         self.inserted = self.inserted.wrapping_add(1);
         let image_epoch = images.install_epoch();
         if self.inserted % 128 == 0 {
             self.entries.retain(|_, p| p.lifetime.strong_count() != 0);
         }
+        let buffers = if let Some(previous) = self.entries.get(&key) {
+            self.buffer_lends += 1;
+            previous.buffers.clone()
+        } else {
+            self.projection_rows += projected.len() as u64;
+            self.mapping_fragments += program.cpu_projection_fragments() as u64;
+            Arc::new(buffers::Buffers::new(pools, program, projected, revision)?)
+        };
         let mut plan = Plan {
             lifetime,
-            reads: Vec::new(),
-            writes: Vec::new(),
+            buffers,
+            writes: Arc::default(),
             images: BTreeMap::new(),
             aliases: Vec::new(),
             map_revision: None,
-            image_epoch: None,
+            mapping: residency::MappingProof::default(),
+            image_epoch: AtomicU64::new(image_epoch),
+            missing_image: false,
             pools: Vec::new(),
-            trace: input_trace::Plan::default(),
         };
-        let provenance = input_trace::Provenance::new(program);
-        for access in program.buffer_accesses() {
-            pools.cpu_aliases(
-                access.address,
-                access.address + access.size,
-                |pool, caller, end, lo| {
-                    let hi = lo + (end - caller);
-                    plan.pools.push(pool.serial);
-                    plan.trace
-                        .lineage
-                        .map(pool.serial, caller..end, lo, access.read, access.write);
-                    if access.read {
-                        plan.reads.push((pool.clone(), lo..hi));
-                        if let Some(provenance) = &provenance {
-                            plan.trace.project(provenance, pool.serial, caller..end, lo);
-                        }
-                    }
-                    if access.write {
-                        if provenance.is_some() {
-                            plan.trace.write(pool.serial, lo..hi);
-                        }
-                        plan.writes.push(CpuSpan {
-                            pool: pool.clone(),
-                            range: lo..hi,
-                        });
-                    }
-                },
-            );
-        }
-        if let Some(provenance) = provenance {
-            plan.trace.finish(provenance, revision);
-        }
-        if images.append_writes(
+        let mut image_writes = Vec::new();
+        let writes_mapping = images.append_writes(
             pools,
             program,
             &mut plan.images,
             &mut plan.pools,
-            &mut plan.writes,
-        )? {
-            plan.map_revision = Some(revision);
-        }
+            &mut image_writes,
+        )?;
         let aliases = images.alias_points(pools, program)?;
         plan.aliases = aliases.points;
-        plan.image_epoch = aliases.missing.then_some(image_epoch);
-        if aliases.mapped {
-            plan.map_revision = Some(revision);
-        }
-        coalesce_reads(&mut plan.reads);
-        coalesce(&mut plan.writes);
+        plan.missing_image = aliases.missing;
+        plan.mapping = residency::MappingProof::join([writes_mapping, aliases.mapping]);
+        plan.map_revision = plan
+            .mapping
+            .has_dependencies()
+            .then(|| AtomicU64::new(revision));
+        plan.writes = plan.buffers.with_image_writes(image_writes);
         plan.pools.sort_unstable();
         plan.pools.dedup();
         let plan = Arc::new(plan);
         self.entries.insert(key, plan.clone());
+        self.report();
         Ok(plan)
+    }
+
+    fn report(&self) {
+        if self.requests.is_multiple_of(256) {
+            platform::frame_trace::event(
+                "nvn_input_plan",
+                format_args!(
+                    "requests={} lends={} builds={} projected_rows={} original_mapping_fragments={} retained_buffers={} unchanged_image_storage={}",
+                    self.requests,
+                    self.lends,
+                    self.inserted,
+                    self.projection_rows,
+                    self.mapping_fragments,
+                    self.buffer_lends,
+                    self.mapping_lends,
+                ),
+            );
+        }
     }
 }
 

@@ -61,7 +61,11 @@ impl Resources {
                     .unwrap_or(0),
             ),
             "nvnMemoryPoolMapVirtual" => {
-                Some(self.pools.map_virtual(device, call, obj, x[2], x[1])? as u64)
+                Some(
+                    self.pools
+                        .map_virtual(device, call, obj, x[2], x[1], &self.images)?
+                        as u64,
+                )
             }
             "nvnBufferGetAddress"
             | "nvnBufferMap"

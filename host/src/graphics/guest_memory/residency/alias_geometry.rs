@@ -30,11 +30,7 @@ impl Owner {
                 self.pool.serial,
             )));
         }
-        let revision = if self.pool.is_virtual() {
-            pools.descriptor_map_revision()
-        } else {
-            0
-        };
+        let revision = self.mapping.number();
         let cache = &mut self.aliases;
         if cache
             .backing

@@ -1,7 +1,7 @@
 //! Original physical-pool membership, independent of mapping and byte authority.
 use super::{Error, Pool};
 use std::sync::{
-    Arc,
+    Arc, OnceLock,
     atomic::{AtomicU8, Ordering},
 };
 
@@ -14,6 +14,7 @@ pub(crate) struct GuestOrigin {
     address: u64,
     bytes: u64,
     state: AtomicU8,
+    cpu: OnceLock<(u64, Option<u64>)>,
 }
 
 impl GuestOrigin {
@@ -22,7 +23,18 @@ impl GuestOrigin {
             address,
             bytes,
             state: AtomicU8::new(UNCLAIMED),
+            cpu: OnceLock::new(),
         }
+    }
+
+    /// Immutable SDK projection, independent of current bytes and registration.
+    pub(crate) fn cpu_alias(&self, address: u64, bytes: u64) -> Option<(u64, u64)> {
+        let offset = address.checked_sub(self.address)?;
+        if offset > self.bytes || bytes > self.bytes - offset {
+            return None;
+        }
+        let &(pool, base) = self.cpu.get()?;
+        Some((pool, base?.checked_add(offset)?))
     }
 
     pub(crate) fn contains(&self, address: u64, bytes: u64) -> bool {
@@ -62,7 +74,11 @@ impl Drop for GuestRegistration {
 impl Pool {
     /// Reserve before SDK publication. The original allocation can belong to
     /// only one registration incarnation; a failed initialization retires it.
-    pub fn guest_registration(&self) -> Result<GuestRegistration, Error> {
+    pub fn guest_registration(
+        &self,
+        pool: u64,
+        cpu: Option<u64>,
+    ) -> Result<GuestRegistration, Error> {
         let origin = self
             .0
             .guest_origin
@@ -72,6 +88,10 @@ impl Pool {
             .state
             .compare_exchange(UNCLAIMED, RESERVED, Ordering::AcqRel, Ordering::Acquire)
             .map_err(|_| Error::Invalid("native pool already has a guest registration"))?;
+        origin
+            .cpu
+            .set((pool, cpu))
+            .map_err(|_| Error::Invalid("native pool projection already registered"))?;
         Ok(GuestRegistration(origin.clone()))
     }
 }

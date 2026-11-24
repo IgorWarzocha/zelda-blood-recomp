@@ -92,11 +92,7 @@ impl Registry {
         if !owner.pool.is_live() {
             return Err(fault("FSR cannot consume a retired NVN texture backing"));
         }
-        let revision = if owner.pool.is_virtual() {
-            pools.descriptor_map_revision()
-        } else {
-            0
-        };
+        let revision = owner.mapping.number();
         if let Some((version, key)) = owner.scene_key
             && version == revision
         {

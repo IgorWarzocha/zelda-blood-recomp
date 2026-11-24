@@ -5,8 +5,8 @@ use selection::Bound;
 
 pub(in crate::graphics::guest_memory) struct AliasGeometryPlan {
     pub points: Vec<AliasPoint>,
-    pub mapped: bool,
     pub missing: bool,
+    pub mapping: MappingProof,
 }
 
 impl Registry {
@@ -16,15 +16,15 @@ impl Registry {
         program: &nvn::Program,
     ) -> Result<AliasGeometryPlan, BootFault> {
         let mut rows = Vec::new();
-        let mut virtual_owner = false;
+        let mut mappings = Vec::new();
         let mut missing = false;
         let mut entries = self.0.lock().map_err(fault)?;
         for (source_point, point) in program.access_points().iter().enumerate() {
             let mut writers_complete = true;
             let images = if let Some(effects) = &point.images {
                 let product = entries.effect_rows(pools, effects, false)?;
+                mappings.push(product.mapping);
                 writers_complete &= !product.missing_writer;
-                virtual_owner |= product.mapped;
                 missing |= product.missing;
                 product.effect.segments.clone()
             } else {
@@ -37,7 +37,7 @@ impl Registry {
                 .filter(|dir| dir.texture_accesses().len() != 0 || dir.ordered_count() != 0)
             {
                 let product = entries.material(pools, dir)?;
-                virtual_owner |= product.mapped;
+                mappings.push(product.mapping);
                 missing |= product.missing;
                 writers_complete &= !product.missing_writer;
                 if product.accesses.is_some() || dir.ordered_count() != 0 {
@@ -86,7 +86,7 @@ impl Registry {
         }
         Ok(AliasGeometryPlan {
             points: rows,
-            mapped: virtual_owner,
+            mapping: MappingProof::join(mappings),
             missing,
         })
     }
@@ -101,7 +101,7 @@ impl Entries {
     ) -> Result<bool, BootFault> {
         Ok(self
             .collect_existing(pools, texture, images)?
-            .unwrap_or(false))
+            .is_some_and(|(mapped, _)| mapped))
     }
 
     pub(super) fn collect_existing(
@@ -109,7 +109,7 @@ impl Entries {
         pools: &Pools,
         texture: &nvn::TextureAccess,
         images: &mut Vec<Access>,
-    ) -> Result<Option<bool>, BootFault> {
+    ) -> Result<Option<(bool, MappingProof)>, BootFault> {
         let Some(owner) = self.owners.get_mut(&texture.surface.identity()) else {
             return Ok(None);
         };
@@ -124,6 +124,6 @@ impl Entries {
                 write: texture.write,
             });
         }
-        Ok(Some(virtual_owner))
+        Ok(Some((virtual_owner, owner.mapping.proof())))
     }
 }
