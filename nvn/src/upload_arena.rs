@@ -8,6 +8,7 @@ use std::{
     collections::VecDeque,
     ptr::NonNull,
     sync::{Arc, Mutex, RwLock, Weak},
+    time::{Duration, Instant},
 };
 
 #[derive(Clone, Copy)]
@@ -61,6 +62,7 @@ struct Pages {
     recycled_pages: u64,
     current_resets: u64,
     retired_evictions: u64,
+    pressure: Option<(Instant, Option<[u64; 2]>, Option<u64>)>,
 }
 
 impl Pages {
@@ -88,6 +90,58 @@ impl Pages {
         page.reset();
         self.recycled_pages += 1;
         Some(page)
+    }
+
+    fn reclaim_before_growth(&mut self, ctx: &Context, request: u64, idle_limit: u64) {
+        // Sample only on a growth miss. Cached headroom is a reclaim hint,
+        // never an allocation grant or evidence that a lease has retired.
+        let (at, local, host) = self.pressure.filter(|(at, _, _)| {
+            at.elapsed() < Duration::from_millis(250)
+        }).unwrap_or_else(|| (
+            Instant::now(),
+            ctx.renderer.device_memory_budget(),
+            platform::memory::memory_headroom().map(|p| p.available_bytes),
+        ));
+        self.pressure = Some((at, local, host));
+        let pressured = local.is_some_and(|[used, budget]| {
+            budget.saturating_sub(used).saturating_sub(request) <= budget / 5
+        }) || host.is_some_and(|available| available <= request.saturating_add(idle_limit));
+        if !pressured {
+            return;
+        }
+        let mut pages = 0usize;
+        let mut bytes = 0u64;
+        for current in &mut self.current {
+            if current.as_ref().is_some_and(|p| Arc::strong_count(&p.buffer) == 1) {
+                let page = current.take().unwrap();
+                pages += 1;
+                bytes += page.buffer.size;
+            }
+        }
+        let mut retired_bytes = 0u64;
+        self.retired.retain(|buffer| {
+            if Arc::strong_count(buffer) == 1 {
+                pages += 1;
+                retired_bytes += buffer.size;
+                false
+            } else {
+                true
+            }
+        });
+        self.retired_bytes -= retired_bytes;
+        bytes += retired_bytes;
+        // The underlying allocator can still retain now-idle memory blocks.
+        // Reclaim those before requesting new backing. Never wait for a live
+        // upload or revoke a consumer's original span.
+        let blocks = ctx.allocations.trim_idle();
+        if pages != 0 || blocks {
+            platform::frame_trace::event(
+                "nvn_upload_arena",
+                format_args!(
+                    "edge=pressure-reclaim request={request} local={local:?} host_available={host:?} idle_pages_released={pages} idle_buffer_bytes={bytes} allocator_blocks_trimmed={blocks}"
+                ),
+            );
+        }
     }
 
     fn install(&mut self, current: usize, page: Page, idle_limit: u64) {
@@ -356,6 +410,7 @@ impl Uploads {
             0
         } else {
             let size = page_size;
+            slot.reclaim_before_growth(ctx, size, self.idle_limit);
             let buffer = if self.shader_data {
                 Buffer::shader_data(ctx, size)
             } else {
