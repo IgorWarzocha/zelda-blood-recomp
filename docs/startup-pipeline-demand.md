@@ -122,9 +122,22 @@ descriptor, mapping, argument or completion authority.
 
 ## Validation boundary
 
-Rust 1.100.0 formatting, Python source parsing and source ownership checks are
-complete. Scoped compilation and original-game acceptance are pending with the
-integration coordinator. No synthetic workload or cache clearing was used.
+The frozen functional source `7dc5d1625f487038e9064628a679d99caa28f6b3`
+passed the isolated release host check on actual Cargo and rustc 1.100.0.
+Cargo and the resource wrapper both exited 0. The check took 9.625 seconds with
+12 jobs and a private target. The exact worktree host, nvn, vk and platform
+artifacts all reported `fresh=false`. All 8,522 tracked source hashes stayed
+unchanged.
+
+The [bounded check receipt](../build/diagnostics/20261124-startup-demand/check.json)
+records `cpu.max = 120000 10000` for the owned slice and shared envelope.
+Peak memory was 1,313,574,912 bytes with no high/max/OOM events or swap.
+The owned slice retired inactive and empty. Rust 1.100 formatting, Python source
+parsing and `git diff --check` also passed. No synthetic workload or cache
+clearing was used.
+
+Original-game and offline-command acceptance remain with the integration
+coordinator. Compilation does not establish those runtime routes.
 
 The decisive original checks are:
 
