@@ -1,9 +1,0 @@
-{
-  "source": "4c2e33a6",
-  "host": "1f47f6c77ddfd72303e60c849f82c681f406fbc3fd0297e9d4f9537dd72453c3",
-  "guest": "786e190dffb78700396574486005f72ccbbe476484f4a9c10a04b6f918b249f2",
-  "shader_compiler": "8bf3ca1d690cd7d37f8f79724e4b5cf89fc6215de7e020317ee22592811dfb00",
-  "workload": "Native NVN, FSR Quality, 16 s real movie window; clean exit",
-  "finding": "44/44 guarded native faults resolve to the same 16-byte unaligned vector store in the loaded guest ELF. Every actual store interval is disjoint from the single pending 48-byte GPU interval on its page. Three record groups rotate on one 4 KiB page. This is a false CPU dependency, not a CPU reader waiting for its own result.",
-  "boundary": "The kernel reports the fault byte and task, not access width. Width was established from the exact ELF and stopped instruction. The page cannot simply be released: native accesses to the other record still require GPU visibility."
-}

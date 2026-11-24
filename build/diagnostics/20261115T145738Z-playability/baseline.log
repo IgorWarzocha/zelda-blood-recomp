@@ -1,5 +1,0 @@
-   Compiling cpu v0.0.0 (/tmp/zelda-chat-prs-__5waj0r/baseline/cpu)
-   Compiling layout v0.0.0 (/tmp/zelda-chat-prs-__5waj0r/baseline/layout)
-   Compiling guest-fn v0.0.0 (/tmp/zelda-chat-prs-__5waj0r/baseline/guest-fn)
-   Compiling lifter v0.0.0 (/tmp/zelda-chat-prs-__5waj0r/baseline/lifter)
-    Finished `release` profile [optimized] target(s) in 4.97s

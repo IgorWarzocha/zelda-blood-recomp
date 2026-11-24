@@ -1,5 +1,0 @@
-channel 21: open failed: connect failed: open failed
-channel 21: open failed: connect failed: open failed
-channel 21: open failed: connect failed: open failed
-Removed '/run/user/1000/systemd/user.control/zelda_shader_abeadfb0cc774552995e1c89c9417c5a.slice.d/50-CPUQuota.conf'.
-Removed '/run/user/1000/systemd/user.control/zelda_shader_abeadfb0cc774552995e1c89c9417c5a.slice.d'.

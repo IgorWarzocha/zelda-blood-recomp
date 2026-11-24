@@ -1,5 +1,0 @@
-Events disabled
-Events enabled
-Events disabled
-[ perf record: Woken up 295 times to write data ]
-[ perf record: Captured and wrote 75.787 MB /home/igorw/Documents/zelda-rust/build/diagnostics/20261115T195213.369089Z-performance/cpu-profile-private/perf.data ]

@@ -1,8 +1,0 @@
-CONTROL caller=1297 failed=no_immediate_link expected_byte=20768
-CONTROL call=1297 target=1299 failed=caller_link
-CONTROL caller=1980 failed=no_immediate_link expected_byte=31696
-CONTROL call=1980 target=1982 failed=caller_link
-CONTROL unproved_indirect=924 inst=Indirect { reg: 22, uniform: false, guard: Guard { slot: 7, negate: false, uniform: false } }
-CONTROL unproved_indirect=1131 inst=Indirect { reg: 22, uniform: false, guard: Guard { slot: 7, negate: false, uniform: false } }
-CONTROL unproved_indirect=1690 inst=Indirect { reg: 30, uniform: false, guard: Guard { slot: 7, negate: false, uniform: false } }
-CONTROL summary instructions=2808 calls=None steps=2808 instruction_dispatch=true

@@ -1,8 +1,0 @@
-{"line": 9742, "text": "nvn: graphics artifact preparation complete ready=3808 rebuilt=839 coalesced=20 warm=2949 elapsed_ms=152241 driver_jobs=0; exact compiler store products only, live resources and unforeseen variants remain live"}
-{"line": 10934, "text": "nvn: retained graphics preparation QUEUED id=122 recipe=006a02452ec2bb71e767d1cbfe8d99cd2e915f6cbb6a839e533cb2894829889e words=26625 interface_pending=false; ordinary exact key awaits owner installation"}
-{"line": 10935, "text": "vk: native driver credit wait id=122 words=26625 elapsed_ms=0 CompilationWait { available_bytes: 15515492352, requested_bytes: 536870912, reserve_bytes: 2097726976, reserved_bytes: 805306368, active: 1, ordered: false, allocation_limited: true }; owner reclamation requested, driver not entered"}
-{"line": 11099, "text": "compiler.driver admitted kind=Graphics class=9 words=26625 required=true active=2 members=2 limit=3 ceiling=12 whole_call_credits=536870912 cohort_credits=1342177280 trained=true"}
-{"line": 11101, "text": "vk: native-compute streaming compiler worker=2 job=2 id=122 typed=true spirv_words=26625 start_ms=6 elapsed_ms=16632 success=true compile_required=false"}
-{"line": 15311, "text": "nvn: retained graphics recipes=2225 owner_installed=903 unavailable_current_products=0; unforeseen variants remain live dependencies, not gameplay acceptance"}
-{"line": 17155, "text": "nvn: pipeline preparation finished original_ampere=1176 elapsed_ms=472077; source-independent native pipelines retained; live typed specializations and reported compiler gaps are not whole-game readiness"}
-{"line": 64579, "text": "memory: native CPU fault broker failed: Stopped { pc: 481123777056, stop: Process(0) }"}

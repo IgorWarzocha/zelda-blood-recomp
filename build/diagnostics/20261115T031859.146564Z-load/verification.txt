@@ -1,7 +1,0 @@
-Verification: /home/igorw/Documents/zelda-rust/build/diagnostics/20261115T031859.146564Z-load
-Revision: d4f8d56f760b2b84c0271e9a6ae868de07a5ad7f
-Build: not-run; process: crash
-Release compiler identity: True
-Guest present: observed; nonblank window: observed
-Gameplay / forest / 60 FPS acceptance: UNVERIFIED
-DPM restoration: not-run

@@ -1,5 +1,0 @@
-   Compiling ampere-spirv v0.0.0 (/tmp/zelda-breakthrough-kqt26urh/source/ampere-spirv)
-   Compiling shader v0.0.0 (/tmp/zelda-breakthrough-kqt26urh/source/shader)
-   Compiling nvn v0.0.0 (/tmp/zelda-breakthrough-kqt26urh/source/nvn)
-   Compiling host v0.0.0 (/tmp/zelda-breakthrough-kqt26urh/source/host)
-    Finished `release` profile [optimized + debuginfo] target(s) in 49.29s

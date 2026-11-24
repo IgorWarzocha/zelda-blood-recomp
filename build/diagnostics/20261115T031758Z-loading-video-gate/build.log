@@ -1,5 +1,0 @@
-   Compiling shader v0.0.0 (/home/igorw/Documents/zelda-rust/shader)
-   Compiling vk v0.0.0 (/home/igorw/Documents/zelda-rust/vk)
-   Compiling nvn v0.0.0 (/home/igorw/Documents/zelda-rust/nvn)
-   Compiling host v0.0.0 (/home/igorw/Documents/zelda-rust/host)
-    Finished `release` profile [optimized + debuginfo] target(s) in 43.79s

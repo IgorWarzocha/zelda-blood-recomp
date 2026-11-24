@@ -1,7 +1,0 @@
-version	1
-server	server
-cpu_limit	75
-policy	chunks
-chunk_size	5000
-phase	cancelled
-meaning	exact cold inputs mirrored on demand; no archive discovery
