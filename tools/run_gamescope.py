@@ -10,6 +10,12 @@ import sys
 import time
 
 
+def driver_trace_env(name):
+    return name == "RADV_DEBUG" or name.startswith((
+        "MESA_VK_TRACE", "RADV_THREAD_TRACE", "RADV_CACHE_COUNTERS",
+        "RADV_SPM_", "ZELDA_RGP_PIPELINE_MAP"))
+
+
 def wrap(command, env, out, visible=False):
     env.pop("GAMESCOPE_WAYLAND_DISPLAY", None)
     if visible:
@@ -23,9 +29,7 @@ def wrap(command, env, out, visible=False):
             env.pop(name, None)
     # Driver tracing belongs to the game. A traced compositor consumes the same
     # trigger and can produce a profile containing none of the guest workload.
-    tracing = [f"{name}={env.pop(name)}" for name in list(env)
-               if name.startswith(("MESA_VK_TRACE", "RADV_THREAD_TRACE", "RADV_CACHE_COUNTERS",
-                                   "RADV_SPM_", "ZELDA_RGP_PIPELINE_MAP"))]
+    tracing = [f"{name}={env.pop(name)}" for name in list(env) if driver_trace_env(name)]
     return ["gamescope", "--backend", "sdl" if visible else "headless", "--expose-wayland",
             "-w", "1920", "-h", "1080", "-W", "1920", "-H", "1080",
             "-r", "75", "-o", "75", "--", "env", "SDL_VIDEO_DRIVER=wayland", *tracing,
