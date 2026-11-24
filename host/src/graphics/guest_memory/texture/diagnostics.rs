@@ -19,7 +19,17 @@ static SELECTED: AtomicUsize = AtomicUsize::new(0);
 static VIEWS: AtomicUsize = AtomicUsize::new(0);
 static CHOSEN: LazyLock<Mutex<BTreeMap<usize, Weak<Texture>>>> =
     LazyLock::new(|| Mutex::new(BTreeMap::new()));
-static IMAGES: LazyLock<Mutex<BTreeMap<u64, Weak<dyn Send + Sync>>>> =
+struct ImageTrace {
+    image: u64,
+    owner: Weak<dyn Send + Sync>,
+    local: AtomicUsize,
+    material: AtomicUsize,
+}
+/// Keeps the original identity and diagnostic budget through acceptance,
+/// without retaining the surface's device allocation.
+#[derive(Clone)]
+pub(in crate::graphics::guest_memory) struct TrackedImage(Arc<ImageTrace>);
+static IMAGES: LazyLock<Mutex<BTreeMap<u64, TrackedImage>>> =
     LazyLock::new(|| Mutex::new(BTreeMap::new()));
 
 pub(in crate::graphics::guest_memory) fn enabled() -> bool {
@@ -79,7 +89,7 @@ pub(super) fn realized(
     info: &nvn::TextureViewInfo,
     view: &nvn::TextureView,
 ) {
-    if !enabled() || !relevant(&binding.desc, &binding.layout) || !claim(&VIEWS, "view") {
+    if !enabled() || !relevant(&binding.desc, &binding.layout) {
         return;
     }
     let surface = view.surface();
@@ -90,6 +100,9 @@ pub(super) fn realized(
         .contains_key(&(Arc::as_ptr(&binding.owner) as usize));
     if chosen || view.compressed_attachment_scale().is_some() {
         retain_image(image, weak);
+    }
+    if !claim(&VIEWS, "view") {
+        return;
     }
     let usage = usage_name(usage);
     let ns = platform::time::now_ns().unwrap_or(0);
@@ -120,19 +133,55 @@ fn usage_name(usage: TextureUsage) -> &'static str {
 
 fn retain_image(image: u64, weak: Weak<dyn Send + Sync>) {
     let mut images = IMAGES.lock().unwrap();
-    images.retain(|_, owner| owner.strong_count() > 0);
+    images.retain(|_, trace| trace.0.owner.strong_count() > 0);
     if images.len() < LIMIT {
-        images.entry(image).or_insert(weak);
+        images.entry(image).or_insert_with(|| {
+            TrackedImage(Arc::new(ImageTrace {
+                image,
+                owner: weak,
+                local: AtomicUsize::new(0),
+                material: AtomicUsize::new(0),
+            }))
+        });
     }
 }
 
-pub(in crate::graphics::guest_memory) fn tracked(image: u64) -> bool {
-    enabled()
-        && IMAGES
-            .lock()
-            .unwrap()
-            .get(&image)
-            .is_some_and(|w| w.strong_count() > 0)
+pub(in crate::graphics::guest_memory) fn tracked(image: u64) -> Option<TrackedImage> {
+    if !enabled() {
+        return None;
+    }
+    IMAGES
+        .lock()
+        .unwrap()
+        .get(&image)
+        .filter(|trace| trace.0.owner.strong_count() > 0)
+        .cloned()
+}
+
+impl TrackedImage {
+    // Each image keeps independent local-write and material-use prefixes.
+    // Charge only after acceptance, using this original diagnostic owner.
+    pub(in crate::graphics::guest_memory) fn claim_event(&self, material: bool) -> bool {
+        const EVENTS: usize = 128;
+        let trace = &self.0;
+        let count = if material {
+            &trace.material
+        } else {
+            &trace.local
+        };
+        let old = count.fetch_add(1, Ordering::Relaxed);
+        if old == EVENTS {
+            crate::graphics::guest_memory::lineage::emit(
+                "image-truncated",
+                format_args!(
+                    "image={:x} scope={} limit={EVENTS}",
+                    trace.image,
+                    if material { "material" } else { "local" },
+                ),
+            );
+        }
+        old < EVENTS
+    }
 }
 
 pub(super) fn selected(
@@ -143,7 +192,7 @@ pub(super) fn selected(
     source: &[u8; 32],
     binding: u32,
 ) {
-    if !enabled() || !relevant(&texture.desc, &texture.layout) || !claim(&SELECTED, "selected") {
+    if !enabled() || !relevant(&texture.desc, &texture.layout) {
         return;
     }
     let mut chosen = CHOSEN.lock().unwrap();
@@ -157,6 +206,9 @@ pub(super) fn selected(
     if let Some(view) = realized {
         let (image, weak) = view.surface().lifetime_key();
         retain_image(image, weak);
+    }
+    if !claim(&SELECTED, "selected") {
+        return;
     }
     let source = crate::graphics::guest_memory::lineage::hex(source);
     eprintln!(

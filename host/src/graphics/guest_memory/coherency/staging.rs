@@ -100,13 +100,16 @@ impl<'a> Staging<'a> {
         proof: Option<&Arc<CpuSourceStamp>>,
     ) -> Result<(), BootFault> {
         let size = length(range.end - range.start)?;
+        let stamp = crate::graphics::guest_memory::lineage::enabled()
+            .then(|| proof.map(|proof| proof.diagnostic_epochs()))
+            .flatten();
         let at = GuestAddr::new(range.start);
         if size >= 64 * 1024 {
             let src = self.device.capture_upload(size, fault, |out| {
                 let bytes = source.capture(at, out)?;
                 self.trace_rows
                     .lineage
-                    .payload(pool.serial, range.start, bytes);
+                    .payload(pool.serial, range.start, bytes, stamp);
                 Ok(bytes)
             })?;
             self.direct_bytes += src.size();
@@ -131,9 +134,12 @@ impl<'a> Staging<'a> {
             && *start + bytes.len() as u64 == range.start
         {
             source.append(at, size, bytes)?;
-            self.trace_rows
-                .lineage
-                .payload(pool.serial, range.start, &bytes[bytes.len() - size..]);
+            self.trace_rows.lineage.payload(
+                pool.serial,
+                range.start,
+                &bytes[bytes.len() - size..],
+                stamp,
+            );
             if let Some(stamp) = proof {
                 if let Some((previous, original)) = proofs.last_mut()
                     && previous.end == range.start
@@ -150,7 +156,7 @@ impl<'a> Staging<'a> {
         source.append(at, size, &mut bytes)?;
         self.trace_rows
             .lineage
-            .payload(pool.serial, range.start, &bytes);
+            .payload(pool.serial, range.start, &bytes, stamp);
         self.runs.push(Run {
             pool: pool.clone(),
             start: range.start,

@@ -44,6 +44,22 @@ impl OperationInput {
         &self.plan.aliases
     }
 
+    pub(super) fn alias_input(
+        &mut self,
+    ) -> (
+        &[residency::AliasPoint],
+        Option<&mut crate::graphics::guest_memory::lineage::MaterialImages>,
+    ) {
+        let trace = if crate::graphics::guest_memory::texture::diagnostics::enabled() {
+            self.trace
+                .as_mut()
+                .map(|trace| &mut trace.lineage.materials)
+        } else {
+            None
+        };
+        (&self.plan.aliases, trace)
+    }
+
     pub(in crate::graphics::guest_memory) fn seeds(&self) -> &[SeedRange] {
         self.seed.as_ref().map_or(&[], |seed| &seed.physical)
     }

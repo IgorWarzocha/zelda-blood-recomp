@@ -290,7 +290,16 @@ impl Aliases {
         let mut prefix = self.prefix(None);
         prefix.seed(self, seeds);
         for (program, points) in programs.iter().zip(points) {
-            prefix.append(self, device, program, points, &mut images, &mut loan, None)?;
+            prefix.append(
+                self,
+                device,
+                program,
+                points,
+                &mut images,
+                &mut loan,
+                None,
+                None,
+            )?;
             loan.finish_operation();
         }
         if prefix.programs() != programs.len() {
