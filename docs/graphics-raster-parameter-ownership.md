@@ -97,10 +97,27 @@ owner migration. Window diagnostics take blend constants from the current Draw.
 
 ## Validation and remaining work
 
-Source inspection covers ordinary recording, generated regions, whole tapes,
+Source review covers ordinary recording, generated regions, whole tapes,
 logical chunks, physical segment transitions and existing invalidation cuts.
-Rust 1.100.0 formatting and `git diff --check` pass. The scoped build and assembled
-Forest gate are pending. No synthetic workload was added and no cache was cleared.
+Rust 1.100.0 formatting and `git diff --check` pass. The frozen functional source
+`00f7eb36db4dbf4516c336c558582db69ffe40be` passed an isolated release host check
+with actual Cargo and rustc 1.100.0, a private target and 12 jobs. Cargo reported
+successful completion in 14.01 seconds. The JSON artifacts identify the exact
+worktree host, nvn and vk manifests with `fresh=false`; all 8,514 tracked source
+hashes remained unchanged.
+
+The preserved first and exit resource samples show `cpu.max = 120000 10000` on
+both the owned slice and shared envelope. Memory peaked at 1,963,442,176 bytes,
+with no high, max or OOM events. The exact owned slice retired empty. The receipt
+writer failed after Cargo completed because it read the CPU controller from the
+launcher scope instead of the enclosing slice. The recovered receipt records
+that wrapper failure and preserves Cargo's `build-finished: success=true`, the
+original artifact manifest and resource samples. Cargo was not rerun and no
+unpersisted process return code is claimed. Local evidence is retained under
+`build/pipeline-startup-20261124/check-00f7eb36/`.
+
+The assembled Forest acceptance gate remains pending under the integration
+coordinator. No synthetic workload was added and no cache was cleared.
 
 The historical startup drain remains synchronous. This change reduces duplicate
 executable work inside that path, but it does not remove the full-history boot
