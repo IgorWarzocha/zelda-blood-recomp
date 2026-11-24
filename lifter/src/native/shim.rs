@@ -4,9 +4,8 @@ use super::Procedure;
 use cranelift_codegen::binemit::Reloc;
 use cranelift_codegen::ir::{AbiParam, types};
 use cranelift_module::{FuncId, Linkage, Module, ModuleReloc, ModuleRelocTarget};
-use cranelift_object::ObjectModule;
 
-pub(super) fn public_entry(module: &mut ObjectModule, entry: u64) -> Result<FuncId, String> {
+pub(super) fn public_entry(module: &mut impl Module, entry: u64) -> Result<FuncId, String> {
     let mut sig = module.make_signature();
     sig.params.push(AbiParam::new(types::I64));
     module
@@ -15,7 +14,7 @@ pub(super) fn public_entry(module: &mut ObjectModule, entry: u64) -> Result<Func
 }
 
 pub(super) fn define_procedure(
-    module: &mut ObjectModule,
+    module: &mut impl Module,
     core: FuncId,
     trampoline: FuncId,
     root: FuncId,
@@ -40,7 +39,7 @@ pub(super) fn define_procedure(
 }
 
 pub(super) fn define(
-    module: &mut ObjectModule,
+    module: &mut impl Module,
     entry: FuncId,
     core: FuncId,
     trampoline: FuncId,

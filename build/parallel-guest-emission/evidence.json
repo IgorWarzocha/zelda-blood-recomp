@@ -1,0 +1,68 @@
+{
+  "schema": 1,
+  "change": "Parallel native guest emission within each original module",
+  "compiler_revision": "017c4697604c7ec654ef1021958061627aa40427",
+  "compiler_sha256": "ddffa5d3a0de3c7e692d3d730c2b26459f3bc042514712ea06f9fa629241f64b",
+  "serial_revision": "d4abe6e4315b147b73c71f02e530ec744260bea7",
+  "original_manifest_sha256": "03ed7fc500cbc9fab1f2b838e95ef710a548e04bbf753bdd1bcb4fdcc08ae859",
+  "expected_image_sha256": "05aec5a3eafb476d8198c72563bef601a85dab87c98ec1390677c9ceeedfe39c",
+  "validation": {
+    "all_native_bins_release_check_seconds": 10.22,
+    "native_guest_release_build_seconds": 16.52,
+    "matched_native_emission_and_link": {
+      "serial_seconds": 357.604,
+      "parallel_seconds": 64.45599344500806,
+      "speedup": 5.5480333307576295,
+      "wall_time_reduction_percent": 81.97559494720191,
+      "configured_shared_cpu_workers": 12,
+      "module_process_limit": 3,
+      "main_emit_seconds": 53.453840927,
+      "sdk_emit_seconds": 5.817857086,
+      "subsdk0_emit_seconds": 0.438059078,
+      "sampler_poll_interval_seconds": 1,
+      "timing_note": "Candidate timing includes at most one polling interval after child completion.",
+      "sampled_main_parallel_cpu_equivalents": 8.823462038454458,
+      "sampled_main_parallel_intervals": 52,
+      "maximum_active_main_worker_threads": 12,
+      "peak_sum_process_rss_bytes": 6702784512,
+      "owned_cgroup_memory_peak_bytes": 6735159296,
+      "owned_cgroup_cpu_seconds": 554.115387,
+      "source_unchanged_during_run": true,
+      "exit_code": 0
+    },
+    "identical_entire_linked_elf": {
+      "sha256": "f7c573ad5cbc7b540bb4fb1af6b24ba84398af1a3768967488221470c6db3675",
+      "build_id": "6480b602dee2dc11ea85d59b1feaed84fc5a0e52"
+    },
+    "identical_native_objects_entries_source_maps_and_isa": {
+      "subsdk0": {
+        "entry_count": 1547,
+        "object": "adde53321cf7a1184c9b0037fab3fbc5cb280832073d91159ed49ca7b51f1e2f",
+        "entries": "85128ad805a734e8c639fd7ea73b9e8dbcbebe9a90cd06ccb778409f1256e661",
+        "source_map": "57cca747a731c6576a9c8b2504a01f45572726f9cb5c2d2cf15a3f3fcdb027cd",
+        "isa": "29e949ee1b37bf5528f4713b940a3ff99340e649f117273b050fff0a039bb7aa"
+      },
+      "sdk": {
+        "entry_count": 45907,
+        "object": "4956ec803d71c946c7b7d3e66a1e4452f637b2a3f528f67f43ec3ebe6a48175a",
+        "entries": "d9e35eed6ee77b0b12c7ddd9c6017faf0c6965bfe5f4af0be27cee13a0b2adf8",
+        "source_map": "a4ab0805ce3f4b84eeeb9be7b656c39907be0955398b5aee08d59db20591b05f",
+        "isa": "29e949ee1b37bf5528f4713b940a3ff99340e649f117273b050fff0a039bb7aa"
+      },
+      "main": {
+        "entry_count": 249961,
+        "object": "14a9a2dd1fa6e03794a28eb588261a4fa0065700e1ffe168e408c1338c489ab4",
+        "entries": "0d9f0635dfb6f7039c7a3a39ab4855ad9c91a5124d5d293d8fe333da8d08bfc1",
+        "source_map": "320abeebc929e80b3e9a47715babbf9ea91e8f9547045eba3ec406776691e99e",
+        "isa": "29e949ee1b37bf5528f4713b940a3ff99340e649f117273b050fff0a039bb7aa"
+      }
+    },
+    "original_entries_total": 297415,
+    "game_gate": "Exact linked ELF equality preserves the serial product. Its #309 runtime regression is tracked independently."
+  },
+  "private_receipts": [
+    "build/parallel-guest-emission/full-build/result.json",
+    "build/parallel-guest-emission/full-build/processes.jsonl",
+    "build/parallel-guest-emission/full-build/build.log"
+  ]
+}

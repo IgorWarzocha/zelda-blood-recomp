@@ -33,7 +33,23 @@ existing library. It checks the original modules and image patches, requires
 every declared guest entry, and rejects unresolved native symbols. The adjacent
 `oot-rust-native-objects` directory retains private source maps, module objects,
 and the exact compiler, source and linked ELF identities. `--native-jobs` bounds
-concurrent module emission and defaults to three.
+concurrent module processes and defaults to three. `--native-workers` sets the
+total CPU budget shared by those processes. Its default respects CPU affinity
+and the build scope's cgroup quota, including the aggregate desktop envelope.
+Completed modules return capacity to the remaining module.
+
+Within each module, admission retains the exact checked instruction words,
+reachable membership, call effects and procedure ownership. Workers share a
+frozen symbol inventory and use private lowering and Cranelift contexts. The
+object owner publishes code, relocations and source-map rows in original entry
+order. Separate bounded output credits let workers continue while an earlier
+core is still compiling, without retaining an unbounded completed suffix.
+The original per-entry symbol colocation promises survive early declaration.
+
+The direct `native-guest emit` and qualification commands accept `--jobs COUNT`.
+Use `--jobs 1` for a serial comparison through the same planning and publication
+path. Slice capture and replay retain their single data-definition owner.
+Worker count does not enter the emitted code identity.
 
 Load this product with the host or game runner's `--native-code` argument.
 Check the run receipt for `backend: rust-native` and the exact loaded ELF identity.
