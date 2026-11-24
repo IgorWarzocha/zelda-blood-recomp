@@ -283,6 +283,14 @@ impl RetainedDevice {
             .as_ref()
             .map(|q| q.family)
     }
+    /// Qualify a buffer-to-optimal-image copy on the actual texture lane.
+    pub fn texture_copy_format(
+        &self,
+        format: vk::Format,
+        aspect: vk::ImageAspectFlags,
+    ) -> Result<(), &'static str> {
+        self.owner.logical.texture_copy_format(format, aspect)
+    }
     /// Submit private texture work on the enabled compute queue, or its
     /// graphics fallback. Queue external synchronization belongs here.
     ///

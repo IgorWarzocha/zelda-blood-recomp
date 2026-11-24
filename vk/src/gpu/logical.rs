@@ -1,5 +1,6 @@
 //! Logical device, queue, and command pool.
 
+mod depth_copy;
 mod device;
 pub(in crate::gpu) mod dma_buf;
 mod extensions;
@@ -29,6 +30,8 @@ impl Logical {
     ) -> Result<Self, Error> {
         let available = extensions::Available::query(loaded.instance(), adapter.physical)?;
         let has = |name: &std::ffi::CStr| available.has(name);
+        let mut depth_copy = depth_copy::Features::query(loaded, adapter, has(depth_copy::NAME));
+        let maintenance10 = depth_copy.enabled();
         let (mut fsr_requirements, fsr_enabled) = policy::fsr(loaded, adapter)?;
         let (mut fault_features, fault_reporting, masked_fault_reporting, lost_on_masked) =
             super::device_fault::query(loaded, adapter.physical, has(super::device_fault::NAME));
@@ -213,6 +216,7 @@ impl Logical {
         let dma_buf_storage = dma_buf::enabled(has);
         let mut extensions = extensions::Enabled {
             dynamic_texture_offsets,
+            maintenance10,
             fault_reporting,
             maintenance5_enabled,
             native_graphics,
@@ -289,6 +293,7 @@ impl Logical {
         features = sampler_features.enable(features);
         features = fma.enable(features);
         features = policy::select(features, dynamic_texture_offsets, &mut maintenance8);
+        features = policy::select(features, maintenance10, &mut depth_copy);
         features = policy::select(features, dynamic_vertex_input, &mut vertex_input);
         features = policy::select(features, fault_reporting, &mut fault_features);
         features = policy::select(features, capture_request.is_some(), &mut capture_features);
@@ -363,25 +368,14 @@ impl Logical {
             .queue_create_infos(&queue_info)
             .enabled_extension_names(&extensions)
             .push_next(&mut features);
-        let device = unsafe {
-            loaded
-                .instance()
-                .create_device(adapter.physical, &info, None)
-        }
-        .map_err(open_err)?;
-        let device_fault = match super::device_fault::Monitor::load(
-            loaded.instance(),
-            &device,
-            adapter.physical,
+        let (device, device_fault) = device::create(
+            loaded,
+            adapter,
+            &info,
             has(c"VK_EXT_physical_device_drm"),
             fault_reporting.then_some((masked_fault_reporting, lost_on_masked)),
-        ) {
-            Ok(monitor) => monitor,
-            Err(error) => {
-                unsafe { device.destroy_device(None) };
-                return Err(error);
-            }
-        };
+        )?;
+        eprintln!("vk: maintenance10 depth/stencil copy enabled={maintenance10}");
         let queue = unsafe { device.get_device_queue(adapter.family, 0) };
         let pool = command_pool(&device, adapter.family)?;
         let swapchain = ash::khr::swapchain::Device::new(loaded.instance(), &device);
@@ -429,6 +423,7 @@ impl Logical {
             storage_buffer16: supported11.storage_buffer16_bit_access != 0,
             shader_stencil_export,
             maintenance5: maintenance5_enabled,
+            maintenance10,
             dynamic_texture_offsets,
             vertex_input: dynamic_vertex_input.then(|| {
                 ash::ext::vertex_input_dynamic_state::Device::new(loaded.instance(), &device)

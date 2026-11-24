@@ -1,6 +1,7 @@
 //! Enabled extension names are one immutable device-creation product.
 pub(super) struct Enabled {
     pub dynamic_texture_offsets: bool,
+    pub maintenance10: bool,
     pub fault_reporting: bool,
     pub maintenance5_enabled: bool,
     pub native_graphics: bool,
@@ -29,6 +30,7 @@ impl Enabled {
         [
             (true, ash::khr::swapchain::NAME),
             (self.dynamic_texture_offsets, crate::gpu::maintenance8::NAME),
+            (self.maintenance10, super::depth_copy::NAME),
             (self.fault_reporting, crate::gpu::device_fault::NAME),
             (
                 self.maintenance5_enabled || self.native_graphics,

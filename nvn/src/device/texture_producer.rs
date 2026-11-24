@@ -27,6 +27,9 @@ const SLOTS: usize = 2 * BASE_SLOTS;
 // retires. Final images and later plane users own their storage separately.
 const BASE_LIVE_BYTES: u64 = 128 << 20;
 const LIVE_BYTES: u64 = 2 * BASE_LIVE_BYTES;
+// Large strip jobs retain their original system-memory capture and bounded
+// local scratch. Capture pages are also charged to the capture bank.
+const LARGE_LIVE_BYTES: u64 = 640 << 20;
 const SMALL_SCRATCH: u64 = 16 << 20;
 const IDLE_SCRATCH: u64 = 32 << 20;
 
@@ -328,10 +331,12 @@ impl Lane {
         platform::frame_trace::event(
             "nvn_texture_lane_producer",
             format_args!(
-                "producer={value} image={:x} family={} packed_bytes={bytes} capture={capture} dense_scratch={} encoded_bytes={} slots={} live_bytes={}",
+                "producer={value} image={:x} family={family} format={} packed_bytes={bytes} capture={capture} dense_bytes={} dense_scratch={} strips={} encoded_bytes={} slots={} live_bytes={}",
                 image.identity(),
-                family,
+                info.format.as_raw(),
+                plan.dense_bytes,
                 plan.scratch,
+                plan.strips(),
                 plan.encoded,
                 self.pending.len(),
                 self.live_bytes,
@@ -341,9 +346,14 @@ impl Lane {
     }
 
     fn busy(&self, request: u64) -> Option<&'static str> {
+        let limit = if request > LIVE_BYTES || self.live_bytes > LIVE_BYTES {
+            LARGE_LIVE_BYTES
+        } else {
+            LIVE_BYTES
+        };
         if self.pending.len() >= SLOTS {
             Some("busy-slots")
-        } else if self.live_bytes + request > LIVE_BYTES {
+        } else if self.live_bytes + request > limit {
             Some("busy-bytes")
         } else {
             None
@@ -375,13 +385,7 @@ impl Preparation {
         geom: &Layout,
         bytes: &[u8],
     ) -> Result<Option<Surface>, Error> {
-        let geometry = match seed::Geometry::admit(
-            info,
-            desc,
-            geom,
-            bytes.len(),
-            self.0.ctx.caps.core.texture_compression_astc_ldr != 0,
-        )? {
+        let geometry = match self.private_seed_geometry(info, desc, geom, bytes.len())? {
             Ok(geometry) => geometry,
             Err(reason) => {
                 decline(reason);
@@ -391,11 +395,49 @@ impl Preparation {
         self.submit_tiled_seed(&geometry, Input::Cpu(bytes))
     }
 
+    pub(crate) fn private_seed_geometry(
+        &self,
+        info: TextureInfo,
+        desc: &TexDesc,
+        geom: &Layout,
+        bytes: usize,
+    ) -> Result<Result<seed::Geometry, &'static str>, Error> {
+        let ctx = self.context();
+        let geometry = seed::Geometry::admit(
+            info,
+            desc,
+            geom,
+            bytes,
+            ctx.caps.core.texture_compression_astc_ldr != 0,
+        )?;
+        let Ok(geometry) = geometry else {
+            return Ok(geometry);
+        };
+        let aspect = geometry.copy_aspect();
+        if let Err(reason) = ctx.renderer.texture_copy_format(info.format, aspect) {
+            platform::frame_trace::event(
+                "nvn_texture_lane_decline",
+                format_args!(
+                    "reason={reason} format={} aspect={aspect:?} family={}",
+                    info.format.as_raw(),
+                    self.0.seeds.family
+                ),
+            );
+            return Ok(Err(reason));
+        }
+        Ok(Ok(geometry))
+    }
+
     fn submit_tiled_seed(
         &self,
         geometry: &seed::Geometry,
         input: Input<'_>,
     ) -> Result<Option<Surface>, Error> {
+        if matches!(input, Input::Cpu(_)) && input.bytes() as u64 > seed::NATIVE_LIMIT {
+            // Do not create a second large packed allocation just to tile it.
+            decline("large-seed-unmapped");
+            return Ok(None);
+        }
         let plan = match geometry.plan()? {
             Ok(plan) => plan,
             Err(reason) => {

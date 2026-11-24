@@ -15,6 +15,7 @@ pub(in crate::gpu) struct Formats {
     instance: ash::Instance,
     physical: vk::PhysicalDevice,
     formats: Mutex<HashMap<vk::Format, vk::FormatProperties>>,
+    optimal2: Mutex<HashMap<vk::Format, vk::FormatFeatureFlags2>>,
     images: Mutex<HashMap<ImageKey, Result<vk::ImageFormatProperties, vk::Result>>>,
 }
 
@@ -24,6 +25,7 @@ impl Formats {
             instance: instance.clone(),
             physical,
             formats: Mutex::new(HashMap::new()),
+            optimal2: Mutex::new(HashMap::new()),
             images: Mutex::new(HashMap::new()),
         }
     }
@@ -33,6 +35,21 @@ impl Formats {
         *cache.entry(format).or_insert_with(|| unsafe {
             self.instance
                 .get_physical_device_format_properties(self.physical, format)
+        })
+    }
+
+    pub(super) fn optimal_features2(&self, format: vk::Format) -> vk::FormatFeatureFlags2 {
+        let mut cache = self.optimal2.lock().unwrap_or_else(|p| p.into_inner());
+        *cache.entry(format).or_insert_with(|| {
+            let mut features = vk::FormatProperties3::default();
+            unsafe {
+                self.instance.get_physical_device_format_properties2(
+                    self.physical,
+                    format,
+                    &mut vk::FormatProperties2::default().push_next(&mut features),
+                );
+            }
+            features.optimal_tiling_features
         })
     }
 

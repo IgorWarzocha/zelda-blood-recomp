@@ -20,6 +20,7 @@ pub(in crate::gpu) struct Logical {
     pub(in crate::gpu) storage_buffer16: bool,
     pub(in crate::gpu) shader_stencil_export: bool,
     pub(in crate::gpu) maintenance5: bool,
+    pub(in crate::gpu) maintenance10: bool,
     pub(in crate::gpu) dynamic_texture_offsets: bool,
     pub(in crate::gpu) vertex_input: Option<ash::ext::vertex_input_dynamic_state::Device>,
     pub(in crate::gpu) pipeline_cache_control: bool,
@@ -93,6 +94,31 @@ pub(super) fn command_pool(device: &ash::Device, family: u32) -> Result<vk::Comm
         .queue_family_index(family)
         .flags(vk::CommandPoolCreateFlags::RESET_COMMAND_BUFFER);
     unsafe { device.create_command_pool(&info, None) }.map_err(open_err)
+}
+
+pub(super) fn create(
+    loaded: &super::Loaded,
+    adapter: &super::Adapter,
+    info: &vk::DeviceCreateInfo<'_>,
+    drm: bool,
+    reporting: Option<(bool, bool)>,
+) -> Result<(ash::Device, Option<super::super::device_fault::Monitor>), Error> {
+    let instance = loaded.instance();
+    let device =
+        unsafe { instance.create_device(adapter.physical, info, None) }.map_err(open_err)?;
+    match super::super::device_fault::Monitor::load(
+        instance,
+        &device,
+        adapter.physical,
+        drm,
+        reporting,
+    ) {
+        Ok(monitor) => Ok((device, monitor)),
+        Err(error) => {
+            unsafe { device.destroy_device(None) };
+            Err(error)
+        }
+    }
 }
 
 pub(super) fn open_err(result: vk::Result) -> Error {

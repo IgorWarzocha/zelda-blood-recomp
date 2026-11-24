@@ -88,22 +88,24 @@ impl Preparation {
     ) -> Result<PackedSeedReservation, &'static str> {
         let ctx = self.context();
         let native_astc = ctx.caps.core.texture_compression_astc_ldr != 0;
-        let geometry =
-            match Geometry::admit(info, desc, geom, bytes, native_astc).map_err(|_| "geometry")? {
-                Ok(geometry) => Some(geometry),
-                Err(reason) => {
-                    let format = guest_layout::format_info(desc.format).map_err(|_| "geometry")?;
-                    if !desc.is_linear()
-                        || geom.size > MAX_LINEAR
-                        || format.expand_rgb
-                        || format.conversion != Conversion::None
-                        || (!native_astc && crate::astc::Format::of(info.format).is_some())
-                    {
-                        return Err(reason);
-                    }
-                    None
+        let geometry = match self
+            .private_seed_geometry(info, desc, geom, bytes)
+            .map_err(|_| "geometry")?
+        {
+            Ok(geometry) => Some(geometry),
+            Err(reason) => {
+                let format = guest_layout::format_info(desc.format).map_err(|_| "geometry")?;
+                if !desc.is_linear()
+                    || geom.size > MAX_LINEAR
+                    || format.expand_rgb
+                    || format.conversion != Conversion::None
+                    || (!native_astc && crate::astc::Format::of(info.format).is_some())
+                {
+                    return Err(reason);
                 }
-            };
+                None
+            }
+        };
         Ok(PackedSeedReservation {
             info,
             desc: *desc,

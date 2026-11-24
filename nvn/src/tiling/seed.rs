@@ -1,4 +1,6 @@
 //! Whole private images seeded from an original immutable packed capture.
+mod strips;
+
 use super::{record::buffer, workspace::TilingKernel};
 use crate::{
     Error, Surface, TextureInfo, TextureRegion,
@@ -14,7 +16,8 @@ use ash::vk::{self, AccessFlags2 as A, ImageLayout as L, PipelineStageFlags2 as 
 const ENCODED_LIMIT: u64 = 64 << 20;
 // Private one-shot producers have their own scratch and lifetime credit.
 // This is not the bounded workspace for ordered raw/image bridge commands.
-const NATIVE_LIMIT: u64 = 64 << 20;
+pub(crate) const NATIVE_LIMIT: u64 = 64 << 20;
+const STREAM_LIMIT: u64 = 512 << 20;
 
 /// Byte-compatible whole-image input. Subresource expansion belongs to
 /// actual use, not to the possibility of selecting a catalogue row.
@@ -24,6 +27,7 @@ pub(crate) struct Geometry {
     layout: Layout,
     emulated_astc: bool,
     limit: u64,
+    aspect: vk::ImageAspectFlags,
     block: (u64, u32, u32),
     stride: u32,
 }
@@ -32,6 +36,8 @@ pub(crate) struct Plan {
     parts: Vec<Part>,
     pub scratch: u64,
     pub encoded: u64,
+    pub dense_bytes: u64,
+    streamed: bool,
 }
 
 struct Part {
@@ -51,6 +57,7 @@ impl Geometry {
     ) -> Result<Result<Self, &'static str>, Error> {
         let format = layout::format_info(desc.format)
             .map_err(|_| Error::Invalid("private seed texture format"))?;
+        let aspect = aspects(info.format);
         if format.format != info.format
             || info.samples != 1
             || desc.samples > 1
@@ -59,7 +66,7 @@ impl Geometry {
             || !info.usage.contains(vk::ImageUsageFlags::TRANSFER_DST)
             || format.expand_rgb
             || format.conversion != Conversion::None
-            || aspects(info.format) != vk::ImageAspectFlags::COLOR
+            || aspect.as_raw().count_ones() != 1
         {
             return Ok(Err("representation"));
         }
@@ -67,13 +74,12 @@ impl Geometry {
         let limit = if emulated_astc {
             ENCODED_LIMIT
         } else {
-            NATIVE_LIMIT
+            STREAM_LIMIT
         };
         if bytes as u64 != geom.size || geom.size == 0 || geom.size > limit {
             return Ok(Err("packed-size"));
         }
-        let color = vk::ImageAspectFlags::COLOR;
-        let (block, bw, bh) = block_geometry(info.format, color)?;
+        let (block, bw, bh) = block_geometry(info.format, aspect)?;
         let stride = if desc.is_linear() {
             layout::linear_stride(desc).map_err(|_| Error::Invalid("private seed pitch"))?
         } else {
@@ -85,6 +91,7 @@ impl Geometry {
             layout: *geom,
             emulated_astc,
             limit,
+            aspect,
             block: (block, bw, bh),
             stride,
         }))
@@ -97,13 +104,15 @@ impl Geometry {
             layout: geom,
             emulated_astc,
             limit,
+            aspect,
             block: (block, bw, bh),
             stride,
         } = *self;
-        let color = vk::ImageAspectFlags::COLOR;
+        let streamed = geom.size > NATIVE_LIMIT;
         let mut parts = Vec::new();
         let mut scratch = 0u64;
         let mut encoded = 0u64;
+        let mut dense_bytes = 0u64;
         for layer in 0..info.layers {
             for level in 0..info.levels {
                 let g = geom
@@ -120,6 +129,8 @@ impl Geometry {
                     || g.tile_h > 15
                     || g.tile_d > 15
                     || g.tile_h + g.tile_d > 22
+                    || g.row_bytes > u32::MAX - 63
+                    || g.rows > u32::MAX - (8 << g.tile_h)
                     || (stride != 0 && (stride < g.row_bytes || d != 1))
                 {
                     return Ok(Err("subresource-layout"));
@@ -131,6 +142,7 @@ impl Geometry {
                 let Some(size) = size else {
                     return Ok(Err("dense-size"));
                 };
+                dense_bytes += size;
                 // Each address component is monotone in its own coordinate.
                 // Qualify the last byte and keep all GLSL uint arithmetic
                 // within the original word-padded captured allocation.
@@ -169,6 +181,38 @@ impl Geometry {
                         .map(|width| (g.base, if stride == g.row_bytes { 0 } else { width }))
                 })
                 .flatten();
+                let region = TextureRegion {
+                    level,
+                    layer,
+                    aspects: aspect,
+                    offset: [0; 3],
+                    extent,
+                };
+                let push = [
+                    g.base as u32,
+                    g.row_bytes,
+                    g.rows,
+                    g.tile_h,
+                    g.tile_d,
+                    stride,
+                    0,
+                    0,
+                    0,
+                    g.row_bytes,
+                    g.rows,
+                    size as u32,
+                    0,
+                    0,
+                    0,
+                    u32::from((g.base | u64::from(g.row_bytes | stride)).is_multiple_of(4)),
+                ];
+                if streamed && linear.is_none() {
+                    let Some(needed) = strips::split(region, bh, push, &mut parts) else {
+                        return Ok(Err("strip-row-size"));
+                    };
+                    scratch = scratch.max(needed);
+                    continue;
+                }
                 let at = if emulated_astc {
                     // Every invocation fully overwrites a distinct word in
                     // the original compressed subresource (16-byte blocks).
@@ -188,33 +232,10 @@ impl Geometry {
                     0
                 };
                 parts.push(Part {
-                    region: TextureRegion {
-                        level,
-                        layer,
-                        aspects: color,
-                        offset: [0; 3],
-                        extent,
-                    },
+                    region,
                     scratch: at,
                     linear,
-                    push: [
-                        g.base as u32,
-                        g.row_bytes,
-                        g.rows,
-                        g.tile_h,
-                        g.tile_d,
-                        stride,
-                        0,
-                        0,
-                        0,
-                        g.row_bytes,
-                        g.rows,
-                        size as u32,
-                        0,
-                        0,
-                        0,
-                        u32::from((g.base | u64::from(g.row_bytes | stride)).is_multiple_of(4)),
-                    ],
+                    push,
                 });
             }
         }
@@ -225,11 +246,28 @@ impl Geometry {
             parts,
             scratch,
             encoded,
+            dense_bytes,
+            streamed,
         }))
+    }
+
+    pub fn copy_aspect(&self) -> vk::ImageAspectFlags {
+        self.aspect
     }
 }
 
 impl Plan {
+    pub fn strips(&self) -> usize {
+        if self.streamed {
+            self.parts
+                .iter()
+                .filter(|part| part.linear.is_none())
+                .count()
+        } else {
+            0
+        }
+    }
+
     pub fn encoded_parts(&self) -> impl Iterator<Item = (TextureRegion, u64)> + '_ {
         self.parts.iter().map(|p| (p.region, u64::from(p.push[11])))
     }
@@ -263,15 +301,19 @@ impl Plan {
         detile: Option<(&Buffer, &TilingKernel)>,
         producer: u32,
     ) -> Result<(), Error> {
-        let mut regions = Vec::with_capacity(self.parts.len());
+        let mut regions = Vec::new();
+        if !self.streamed {
+            regions.reserve(self.parts.len());
+        }
         let mut linear = Vec::new();
         for part in &self.parts {
-            let mut copy = part.region.prepare(image)?.copy;
             if let Some((offset, pitch)) = part.linear {
+                let mut copy = part.region.prepare(image)?.copy;
                 copy.buffer_offset = raw.offset + offset;
                 copy.buffer_row_length = pitch;
                 linear.push(copy);
-            } else {
+            } else if !self.streamed {
+                let mut copy = part.region.prepare(image)?.copy;
                 copy.buffer_offset = part.scratch;
                 regions.push(copy);
             }
@@ -279,7 +321,14 @@ impl Plan {
         let i = &image.0;
         i.barrier(cmd, true, P::COPY, A::TRANSFER_WRITE);
         let d = &i.ctx.vk;
-        if let Some((scratch, kernel)) = detile {
+        if self.scratch != 0 && detile.is_none() {
+            return Err(Error::Invalid("private seed missing detile scratch"));
+        }
+        if self.streamed
+            && let Some((scratch, kernel)) = detile
+        {
+            strips::record(image, cmd, raw, scratch, kernel, &self.parts)?;
+        } else if let Some((scratch, kernel)) = detile {
             kernel.bind_pipeline(cmd);
             for part in self.parts.iter().filter(|part| part.linear.is_none()) {
                 kernel.addresses(
