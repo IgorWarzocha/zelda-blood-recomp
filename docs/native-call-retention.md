@@ -18,7 +18,20 @@ the original eight-byte Cpu fields, followed by their values in ascending field
 order. Each field therefore needs one value store instead of rebuilding an
 offset and value pair. The slot reserves `32 + 8 * field_count` bytes rather than
 `24 + 16 * field_count`. This is the generated format for the current 1024-byte
-Cpu ABI. Native objects must be regenerated together after this change.
+Cpu ABI. Native objects are regenerated together after this change: strict
+`--reuse-native-emission` admission hashes every source file under the lifter,
+Cpu, guest-fn and layout crates, along with their manifests and Cargo.lock.
+`native_emission.py::retain` rejects a source mismatch before retaining any
+module, and requires the complete original module inventory. Both suspension
+writers and ancestor publishers are emitted by that same compiler into the
+native cores; the bridge does not provide an independently rebuilt publisher.
+
+The mixed migration recipe's `--reuse-execution-objects` also rejects changed,
+deleted or new execution sources under the lifter boundary. Profile ordering
+relinks the exact admitted native objects and verifies their hashes, source
+maps and compiler identity. It cannot introduce a previous frame format into a
+fresh emission. These existing source and object identities enforce the format
+change without an additional runtime version check on each native call.
 
 The first descendant fallback publishes each previously unpublished ancestor,
 in the original youngest-to-oldest order. Mask words and trailing-bit selection
