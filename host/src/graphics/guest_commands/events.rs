@@ -8,7 +8,7 @@ use crate::{
     },
 };
 
-use std::sync::{Arc, OnceLock};
+use std::sync::{Arc, Mutex};
 
 pub(super) struct Event {
     pool: u64,
@@ -27,8 +27,13 @@ pub(super) enum Action {
         word: EventWord,
         add: bool,
         value: u32,
-        native: Arc<OnceLock<nvn::Program>>,
+        native: Arc<Mutex<Option<SignalProgram>>>,
     },
+}
+
+pub(super) struct SignalProgram {
+    storage: nvn::PhysicalSlice,
+    program: nvn::Program,
 }
 
 impl Action {
@@ -59,7 +64,7 @@ impl Action {
                 word,
                 add: mode(x[2])?,
                 value: x[5] as u32,
-                native: Arc::new(OnceLock::new()),
+                native: Arc::new(Mutex::new(None)),
             })
         }
     }
@@ -87,11 +92,16 @@ impl Action {
         // Liveness and current logical permission are admission facts even when
         // the immutable command lends its original native program.
         let storage = word.signal_storage(device, space)?;
-        if let Some(program) = native.get() {
-            return Ok(program.clone());
+        let mut cached = native.lock().map_err(|_| fault("poisoned NVN event programme"))?;
+        if let Some(prior) = cached.as_ref()
+            && prior.storage.mappings_current()
+            && prior.storage.mapping_witnesses().map(|row| row.identity())
+                .eq(storage.mapping_witnesses().map(|row| row.identity()))
+        {
+            return Ok(prior.program.clone());
         }
         let program = device.event_signal(&storage, *add, *value).map_err(fault)?;
-        let _ = native.set(program.clone());
+        *cached = Some(SignalProgram { storage, program: program.clone() });
         Ok(program)
     }
 }

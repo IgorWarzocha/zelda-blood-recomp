@@ -93,8 +93,8 @@ impl Prefix {
     ) -> Result<Advance, BootFault> {
         let list = &self.native;
         while let Some((end, point)) = list.points.get(self.point) {
-            if let Some(block) = ready_prefix(list, &mut self.program, *end, native, queue, gpu)? {
-                return Ok(Advance::Blocked(block));
+            if let Some(advance) = ready_prefix(list, &mut self.program, *end, native, queue, gpu)? {
+                return Ok(advance);
             }
             if let (Point::Scene(marker), Some(scene)) = (point, gpu.scene.as_mut()) {
                 marker.nominate_lineage(scene, gpu.device, gpu.resources);
@@ -220,11 +220,10 @@ impl Prefix {
                     }
                 }
                 Point::Fence(_) => {
-                    flush(queue, gpu, native, "fence")?;
                     let Some(SyncAction::Fence(receipt)) = self.syncs.pop_front() else {
                         unreachable!("linked NVN fence");
                     };
-                    gpu.publish(&receipt, queue.tail.clone())?;
+                    native.reservation_end(&receipt, queue, gpu)?;
                     None
                 }
                 Point::Wait(_) => {
@@ -232,8 +231,7 @@ impl Prefix {
                         unreachable!("linked NVN wait");
                     };
                     let ready = if let Some(receipt) = receipt {
-                        flush(queue, gpu, native, "wait")?;
-                        queue_wait(queue, gpu.device, receipt)?
+                        queue_wait(queue, gpu, native, receipt)?
                     } else {
                         true
                     };
@@ -304,7 +302,7 @@ impl Prefix {
                 return Ok(Advance::Runnable);
             }
         }
-        if let Some(block) = ready_prefix(
+        if let Some(advance) = ready_prefix(
             list,
             &mut self.program,
             list.programs.len(),
@@ -312,7 +310,7 @@ impl Prefix {
             queue,
             gpu,
         )? {
-            return Ok(Advance::Blocked(block));
+            return Ok(advance);
         }
         self.retiring.publish(self.point, queue, gpu, native)?;
         Ok(Advance::Complete)
@@ -366,9 +364,8 @@ impl Gpu<'_> {
                     self.issue_present(queue, job, end)?
                 }
                 Work::Wait { source, end } => {
-                    flush(queue, self, &mut native, "queue-wait")?;
-                    if queue_wait(queue, self.device, source)? {
-                        self.publish(end, queue.tail.clone())?;
+                    if queue_wait(queue, self, &mut native, source)? {
+                        native.reservation_end(end, queue, self)?;
                         Advance::Complete
                     } else {
                         Advance::Blocked(Block::Issue("queue-sync", source.trace_key() as u64))
@@ -393,14 +390,33 @@ impl Gpu<'_> {
 
 fn queue_wait(
     queue: &mut Queue,
-    device: &mut nvn::Device,
+    gpu: &mut Gpu<'_>,
+    native: &mut Ready,
     issue: &Issue,
 ) -> Result<bool, BootFault> {
-    let Some(issued) = issue.receipt()? else {
-        return Ok(false);
+    let issued = match issue.receipt()? {
+        Some(issued) => issued,
+        None => {
+            // Never hold a ready prefix behind an unpublished producer.
+            flush(queue, gpu, native, "sync-producer-pending")?;
+            let Some(issued) = issue.receipt()? else {
+                return Ok(false);
+            };
+            issued
+        }
     };
     if let Some(receipt) = issued {
-        queue.tail = Some(device.queue_wait(&receipt).map_err(fault)?);
+        if !native.retain_wait(gpu, &receipt)? {
+            flush(queue, gpu, native, "sync-wait-cut")?;
+            native.wait_after(receipt.clone());
+        }
+        platform::frame_trace::event(
+            "nvn_sync_wait_retained",
+            format_args!(
+                "queue_identity={} issue={} producer={}",
+                queue.identity, issue.trace_key(), receipt.value(),
+            ),
+        );
     }
     Ok(true)
 }

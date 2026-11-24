@@ -317,6 +317,7 @@ pub(super) fn advance(
                 }
                 None => {
                     blocked(queue, gpu, word, *value, *wrap, None, "publication", None);
+                    gpu.event_demands.blocked(queue.identity, word, *value, *wrap);
                     Ok(Some(Block::Publish(word.address())))
                 }
             }
