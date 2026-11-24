@@ -13,6 +13,7 @@ mod device_fault;
 mod fence;
 mod game;
 mod instance;
+pub use instance::reserve_shader_disk_cache;
 mod logical;
 pub mod maintenance8;
 mod memory;

@@ -67,10 +67,17 @@ impl KeptVa {
 impl Buffer {
     pub(in crate::gpu) fn into_sparse_va(
         mut self,
-    ) -> (KeptVa, Vec<vk::SparseMemoryBind>, Vec<vk::DeviceMemory>) {
+    ) -> (
+        KeptVa,
+        Vec<vk::SparseMemoryBind>,
+        Vec<vk::DeviceMemory>,
+        super::accounting::Allocation,
+        u64,
+    ) {
         crate::gpu::buffer::address_ledger::state(self.identity, "sparse-va-kept");
         let mut pages = self.sparse.take().expect("sparse virtual address");
-        let (unbinds, memories) = pages.detach_backing();
+        let (unbinds, memories, physical) = pages.detach_backing();
+        let physical_charge = self.accounting.detach_physical();
         let kept = KeptVa {
             buffer: self.buffer,
             size: self.size,
@@ -86,7 +93,7 @@ impl Buffer {
             unbind: pages.retire_after,
         };
         self.buffer = vk::Buffer::null();
-        (kept, unbinds, memories)
+        (kept, unbinds, memories, physical_charge, physical)
     }
 
     pub(in crate::gpu) fn adopt_sparse(device: &ash::Device, kept: KeptVa) -> Self {
@@ -353,9 +360,10 @@ impl Pages {
 
     /// Drop committed pages from this virtual address. The caller unbinds them
     /// on the sparse queue, then frees the device memory only after that unbind.
+    /// The returned byte count stays in `statistics.physical` until that free.
     pub(in crate::gpu) fn detach_backing(
         &mut self,
-    ) -> (Vec<vk::SparseMemoryBind>, Vec<vk::DeviceMemory>) {
+    ) -> (Vec<vk::SparseMemoryBind>, Vec<vk::DeviceMemory>, u64) {
         let mut binds = Vec::with_capacity(self.allocations.len());
         let mut memories = Vec::with_capacity(self.allocations.len());
         for (&page, &(memory, bytes)) in &self.allocations {
@@ -368,11 +376,9 @@ impl Pages {
             memories.push(memory);
         }
         self.allocations.clear();
-        self.statistics
-            .physical
-            .fetch_sub(self.physical, Ordering::Relaxed);
+        let physical = self.physical;
         self.physical = 0;
-        (binds, memories)
+        (binds, memories, physical)
     }
 
     pub(in crate::gpu) fn destroy(self, device: &ash::Device) {

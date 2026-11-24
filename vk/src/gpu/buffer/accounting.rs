@@ -99,6 +99,21 @@ impl Allocation {
         self.blocks = blocks;
     }
 
+    /// Move the physical byte charge to the owner that will free the memory.
+    /// This allocation keeps the buffer count and no longer charges bytes.
+    /// The counters do not change until the returned allocation is released.
+    pub(in crate::gpu) fn detach_physical(&mut self) -> Self {
+        let detached = Self {
+            role: self.role,
+            bytes: self.bytes,
+            blocks: self.blocks,
+            buffer: false,
+        };
+        self.bytes = 0;
+        self.blocks = 0;
+        detached
+    }
+
     // Explicit release after VkMemory is actually freed, not ordinary Rust
     // Drop: a failed-idle leak is still physically retained device ownership.
     pub(in crate::gpu) fn release(&mut self) {

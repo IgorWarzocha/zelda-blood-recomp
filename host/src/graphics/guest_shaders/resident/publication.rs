@@ -183,7 +183,8 @@ impl Publication {
             });
         }
         let facts = self.facts.as_ref().unwrap();
-        let snapshot = input.artifact.stage == n::Stage::Compute && input.dispatch_snapshot_configured();
+        let snapshot =
+            input.artifact.stage == n::Stage::Compute && input.dispatch_snapshot_configured();
         let diagnostic_source = diagnostic.then(|| input.source.identity());
         let fade_vertex = diagnostic_source == Some(nvn::scene::FADE_VERTEX);
         let fade_fragment = diagnostic_source == Some(nvn::scene::FADE_FRAGMENT);
@@ -209,7 +210,9 @@ impl Publication {
                 if facts.diagnostic || facts.tagged || facts.origin_reader || snapshot {
                     None
                 } else {
-                    facts.read_ranges.as_ref()
+                    facts
+                        .read_ranges
+                        .as_ref()
                         .and_then(|analysis| analysis.constant_read_ranges[slot].as_ref())
                 },
                 if facts.diagnostic || facts.tagged || snapshot {
@@ -357,7 +360,8 @@ impl Publication {
             indirect_driver,
             driver_copy_words,
             indirect_first_group,
-            subgroup32: device.caps().subgroup32_stages.contains(facts.stage),
+            subgroup32: crate::graphics::guest_shaders::startup::ShaderCaps::from(device.caps())
+                .pins_subgroup32(facts.stage, input.artifact.local_size),
             scene,
             scene_origin_reader: facts.origin_reader,
             fade_operand: fade_operand.map(Box::new),

@@ -71,17 +71,23 @@ impl CpuPreparationTarget {
     /// the device subgroup size. `max_compute_workgroup_subgroups == u32::MAX`
     /// means every workgroup fits.
     fn compute_program_subgroup(self, local_size: [u32; 3]) -> u32 {
+        self.subgroup_for(self.compute_subgroup_size, local_size)
+    }
+
+    /// `requested` is 32 when the stage is pinned. Compute, task, and mesh
+    /// workgroups that do not fit use the device subgroup size instead.
+    fn subgroup_for(self, requested: u32, local_size: [u32; 3]) -> u32 {
         let invocations = u64::from(local_size[0])
             .saturating_mul(u64::from(local_size[1]))
             .saturating_mul(u64::from(local_size[2]));
         let limit = 32u64.saturating_mul(u64::from(self.max_compute_workgroup_subgroups));
-        if self.compute_subgroup_size == 32 && invocations > limit {
+        if requested == 32 && invocations > limit {
             match self.device_subgroup_size {
-                0 => self.compute_subgroup_size,
+                0 => requested,
                 size => size,
             }
         } else {
-            self.compute_subgroup_size
+            requested
         }
     }
 

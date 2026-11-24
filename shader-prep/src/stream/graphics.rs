@@ -104,7 +104,8 @@ pub(super) fn inputs(
 ) -> Result<(n::GraphicsRequest, n::Source, n::Specialization), String> {
     let request = n::GraphicsRequest::load(root, key)?;
     let source = request.load_source(root)?;
-    let stage = source.info().map_err(|e| e.to_string())?.stage;
+    let info = source.info().map_err(|e| e.to_string())?;
+    let stage = info.stage;
     let slot = match stage {
         n::Stage::Vertex => 0,
         n::Stage::TessControl => 1,
@@ -115,7 +116,12 @@ pub(super) fn inputs(
         n::Stage::Task => 6,
         n::Stage::Mesh => 7,
     };
-    let subgroup = device.0[slot];
+    let nominal = device.0[slot];
+    let subgroup = if matches!(stage, n::Stage::Task | n::Stage::Mesh) {
+        target.subgroup_for(nominal, info.local_size)
+    } else {
+        nominal
+    };
     if subgroup == 0 || !subgroup.is_power_of_two() || subgroup > 128 {
         return Err(format!(
             "execution device has no valid graphics subgroup for {stage:?}"

@@ -68,7 +68,7 @@ pub(in crate::graphics) fn device_stage<'a>(
         stage,
         spirv: &artifact.spirv,
         specialization: &[],
-        subgroup32: caps.subgroup32_stages.contains(stage),
+        subgroup32: ShaderCaps::from(caps).pins_subgroup32(stage, artifact.local_size),
         full_subgroups: artifact.interface.required_features.cooperative_matrix,
     }
 }

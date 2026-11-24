@@ -28,8 +28,8 @@ pub(super) fn run(args: &[String]) -> Result<bool, String> {
             .ok_or_else(|| format!("missing preparation request {key}"))
     };
     let version = value("version")?;
-    if version != "9"
-        || fields.len() != 18
+    if version != "10"
+        || fields.len() != 20
         || value("target_route")? != "native"
         || value("compiler")? != shader::native::compiler_identity()
     {
@@ -67,10 +67,12 @@ pub(super) fn run(args: &[String]) -> Result<bool, String> {
         )
         .ok_or("invalid FMA widths")?,
         denorm_flush_32: boolean(value("denorm_flush_32")?)?,
-        device_subgroup_size: value("compute_subgroup_size")?
+        device_subgroup_size: value("device_subgroup_size")?
             .parse()
-            .map_err(|_| "invalid compute subgroup")?,
-        max_compute_workgroup_subgroups: u32::MAX,
+            .map_err(|_| "invalid device subgroup")?,
+        max_compute_workgroup_subgroups: value("max_compute_workgroup_subgroups")?
+            .parse()
+            .map_err(|_| "invalid workgroup subgroup limit")?,
     };
     if graphics.0[5] != target.compute_subgroup_size
         || !target.compute_subgroup_size.is_power_of_two()

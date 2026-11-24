@@ -167,13 +167,13 @@ impl Queue {
         }
         let buffers: Vec<_> = released
             .iter()
-            .filter(|(_, binds, _)| !binds.is_empty())
-            .map(|(kept, _, _)| kept.buffer)
+            .filter(|(_, binds, _, _, _)| !binds.is_empty())
+            .map(|(kept, _, _, _, _)| kept.buffer)
             .collect();
         let bind_refs: Vec<&[vk::SparseMemoryBind]> = released
             .iter()
-            .filter(|(_, binds, _)| !binds.is_empty())
-            .map(|(_, binds, _)| binds.as_slice())
+            .filter(|(_, binds, _, _, _)| !binds.is_empty())
+            .map(|(_, binds, _, _, _)| binds.as_slice())
             .collect();
         let value = if buffers.is_empty() {
             Ok(self.accepted)
@@ -187,7 +187,11 @@ impl Queue {
             Ok(value) => value,
             Err(error) => {
                 let count = released.len() as u64;
-                for (kept, _, memories) in released {
+                for (kept, _, memories, mut charge, bytes) in released {
+                    kept.statistics
+                        .physical
+                        .fetch_sub(bytes, std::sync::atomic::Ordering::Relaxed);
+                    charge.release();
                     kept.destroy(device, memories);
                 }
                 self.spares.note_destroyed(count);
@@ -195,9 +199,9 @@ impl Queue {
             }
         };
         let mut kepts = Vec::with_capacity(released.len());
-        for (mut kept, _, memories) in released {
+        for (mut kept, _, memories, charge, bytes) in released {
             kept.unbind = kept.unbind.max(value);
-            self.spares.hold_free(value, memories);
+            self.spares.hold_free(value, memories, charge, bytes);
             kepts.push(kept);
         }
         self.spares.retain(device, kepts, completed);

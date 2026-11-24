@@ -3,6 +3,7 @@ use nvn::{ColourFormat, Device};
 use std::{error::Error, fs};
 
 fn main() -> Result<(), Box<dyn Error>> {
+    native_vk::reserve_shader_disk_cache();
     let args: Vec<_> = std::env::args().skip(1).collect();
     let [format, width, height, before_path, after_path] = args.as_slice() else {
         return Err(

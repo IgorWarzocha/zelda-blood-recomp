@@ -1,4 +1,5 @@
 //! Freed sparse virtual addresses, kept for the next pool of the same size.
+use super::super::buffer::accounting::Allocation;
 use super::super::buffer::sparse::{KeptVa, Statistics};
 use ash::vk;
 use std::collections::VecDeque;
@@ -9,7 +10,7 @@ pub(super) struct Spares {
     held: u64,
     idle: VecDeque<KeptVa>,
     doomed: VecDeque<KeptVa>,
-    pending_free: VecDeque<(u64, Vec<vk::DeviceMemory>)>,
+    pending_free: VecDeque<(u64, Vec<vk::DeviceMemory>, Allocation, u64)>,
     taken: u64,
     statistics: Arc<Statistics>,
     kept: u64,
@@ -86,10 +87,22 @@ impl Spares {
         Some(kept)
     }
 
-    pub(super) fn hold_free(&mut self, value: u64, memories: Vec<vk::DeviceMemory>) {
-        if !memories.is_empty() {
-            self.pending_free.push_back((value, memories));
+    pub(super) fn hold_free(
+        &mut self,
+        value: u64,
+        memories: Vec<vk::DeviceMemory>,
+        mut charge: Allocation,
+        bytes: u64,
+    ) {
+        if memories.is_empty() {
+            self.statistics
+                .physical
+                .fetch_sub(bytes, std::sync::atomic::Ordering::Relaxed);
+            charge.release();
+            return;
         }
+        self.pending_free
+            .push_back((value, memories, charge, bytes));
     }
 
     /// `completed` is the sparse timeline value already reached. A spare whose
@@ -115,11 +128,15 @@ impl Spares {
 
     pub(super) fn reap(&mut self, device: &ash::Device, completed: u64) {
         let mut pending = VecDeque::new();
-        while let Some((value, memories)) = self.pending_free.pop_front() {
+        while let Some((value, memories, mut charge, bytes)) = self.pending_free.pop_front() {
             if value <= completed {
+                self.statistics
+                    .physical
+                    .fetch_sub(bytes, std::sync::atomic::Ordering::Relaxed);
+                charge.release();
                 free_memories(device, memories);
             } else {
-                pending.push_back((value, memories));
+                pending.push_back((value, memories, charge, bytes));
             }
         }
         self.pending_free = pending;
@@ -136,7 +153,11 @@ impl Spares {
     }
 
     pub(super) fn destroy_all(&mut self, device: &ash::Device) {
-        for (_, memories) in self.pending_free.drain(..) {
+        for (_, memories, mut charge, bytes) in self.pending_free.drain(..) {
+            self.statistics
+                .physical
+                .fetch_sub(bytes, std::sync::atomic::Ordering::Relaxed);
+            charge.release();
             free_memories(device, memories);
         }
         for kept in self.idle.drain(..).chain(self.doomed.drain(..)) {

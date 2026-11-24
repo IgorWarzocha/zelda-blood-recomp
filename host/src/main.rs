@@ -67,6 +67,7 @@ use std::sync::{Arc, Mutex};
 use error::Error;
 
 fn main() -> ExitCode {
+    vk::reserve_shader_disk_cache();
     if let Some(status) = graphics::startup_shader_worker() {
         return status;
     }

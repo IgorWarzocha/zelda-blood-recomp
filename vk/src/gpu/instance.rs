@@ -13,16 +13,20 @@ pub(super) const API_VERSION: u32 = vk::make_api_version(0, 1, 4, 0);
 /// RADV's on-disk shader cache defaults to about 1 GB and evicts past that,
 /// so a full cache drops compiled stages and the game builds them again.
 /// 10 GiB is a cap, not reserved space. A value already in the environment
-/// is left alone. dkb-pc-recomp `c3d2d11278be33a04e9be869d43274adfc259c16`.
-fn mesa_shader_cache_room() {
+/// is left alone.
+///
+/// The process entry calls this before it starts threads or loads Vulkan.
+/// `set_var` is not safe once another thread exists, so instance startup
+/// only reads the variable.
+pub fn reserve_shader_disk_cache() {
     static ONCE: std::sync::Once = std::sync::Once::new();
     ONCE.call_once(|| match std::env::var_os("MESA_SHADER_CACHE_MAX_SIZE") {
         Some(value) => {
             eprintln!("vk: MESA_SHADER_CACHE_MAX_SIZE={}", value.to_string_lossy());
         }
         None => {
-            // SAFETY: one call, before the loader. Later shader threads read
-            // this name; nothing else writes it.
+            // SAFETY: the process entry calls this before any other thread.
+            // Nothing else writes this name.
             unsafe { std::env::set_var("MESA_SHADER_CACHE_MAX_SIZE", "10G") };
             eprintln!(
                 "vk: MESA_SHADER_CACHE_MAX_SIZE=10G (unset; RADV evicts its shader disk cache past about 1 GB)"
@@ -39,7 +43,6 @@ pub(super) struct Loaded {
 
 impl Loaded {
     pub(super) fn open_extensions(required: &[&str]) -> Result<Self, Error> {
-        mesa_shader_cache_room();
         let entry = unsafe { ash::Entry::load() }.map_err(|_| Error::Device)?;
         let version = unsafe { entry.try_enumerate_instance_version() }
             .map_err(fail)?

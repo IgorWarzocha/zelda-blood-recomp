@@ -23,6 +23,9 @@ pub struct GpuCaps {
     pub limits: vk::PhysicalDeviceLimits,
     pub max_buffer_allocation_bytes: u64,
     pub subgroup_size: u32,
+    /// `maxComputeWorkgroupSubgroups`. A 32-lane compute, task, or mesh
+    /// workgroup may hold at most 32 times this many invocations.
+    pub max_compute_workgroup_subgroups: u32,
     pub subgroup32_stages: vk::ShaderStageFlags,
     pub subgroup_stages: vk::ShaderStageFlags,
     pub subgroup_operations: vk::SubgroupFeatureFlags,
@@ -99,6 +102,7 @@ impl GameRenderer {
                 limits: l.limits,
                 max_buffer_allocation_bytes: l.max_readback_size,
                 subgroup_size: l.native_subgroup_size,
+                max_compute_workgroup_subgroups: l.max_compute_subgroups,
                 subgroup32_stages: l.native_subgroup32_stages,
                 subgroup_stages: l.native_subgroup_stages,
                 subgroup_operations: l.native_subgroup_operations,
@@ -191,9 +195,8 @@ impl RetainedDevice {
     /// physical allocation success.
     pub fn runtime_speculation_headroom(&self) -> Option<u64> {
         let (local, host) = self.runtime_memory_headroom();
-        let local = local.map(|[used, budget]| {
-            budget.saturating_sub(budget / 5).saturating_sub(used)
-        });
+        let local =
+            local.map(|[used, budget]| budget.saturating_sub(budget / 5).saturating_sub(used));
         let host = host.map(|available| available.saturating_sub(2 << 30));
         match (local, host) {
             (Some(local), Some(host)) => Some(local.min(host)),
@@ -206,8 +209,13 @@ impl RetainedDevice {
     /// release the completed image pool. Call outside destructor locks.
     pub fn reclaim_idle_storage(&self, images: bool) -> bool {
         let buffers = self.owner.reclaim_idle_buffers();
-        let image_storage = images && self.owner.image_pool.try_lock().ok()
-            .is_some_and(|mut pool| pool.reclaim_idle(self.device()));
+        let image_storage = images
+            && self
+                .owner
+                .image_pool
+                .try_lock()
+                .ok()
+                .is_some_and(|mut pool| pool.reclaim_idle(self.device()));
         buffers || image_storage
     }
 
