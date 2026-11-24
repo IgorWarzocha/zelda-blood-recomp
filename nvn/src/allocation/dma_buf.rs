@@ -2,7 +2,7 @@
 use super::{Block, Buffer, Memory, Request, Span};
 use crate::{Error, PhysicalSlice, Preparation, context::Context};
 use ash::vk;
-use native_vk::graphics::SealedStorage;
+use native_vk::graphics::{SealedStorage, StorageExporter};
 use std::{
     os::fd::{AsRawFd, IntoRawFd},
     sync::{
@@ -16,15 +16,31 @@ static COMMITTED: AtomicU64 = AtomicU64::new(0);
 pub(super) struct Credit(u64);
 impl Credit {
     fn reserve(bytes: u64) -> Option<Self> {
+        let charge = bytes.max(64 * 1024);
+        Self::claim(charge)?;
+        Some(Self(charge))
+    }
+
+    fn grow(&mut self, bytes: u64) -> Option<()> {
         // Both pages and dedicated Vulkan allocations consume a bounded pilot
         // budget. Charge a minimum even to the smallest payload.
-        let charge = bytes.max(64 * 1024);
+        let charge = bytes.max(64 * 1024).max(self.0);
+        let extra = charge - self.0;
+        if extra == 0 {
+            return Some(());
+        }
+        Self::claim(extra)?;
+        self.0 = charge;
+        Some(())
+    }
+
+    fn claim(bytes: u64) -> Option<()> {
         COMMITTED
             .try_update(Relaxed, Relaxed, |old| {
-                old.checked_add(charge).filter(|&total| total <= 16 << 20)
+                old.checked_add(bytes).filter(|&total| total <= 16 << 20)
             })
             .ok()?;
-        Some(Self(charge))
+        Some(())
     }
 }
 impl Drop for Credit {
@@ -57,6 +73,12 @@ impl Preparation {
             .ok_or(Error::NoDevice("read-only storage DMA-BUF not enabled"))?;
         let size = SealedStorage::padded_len(len as u64)
             .ok_or(Error::Invalid("DMA-BUF storage extent"))?;
+        // Decline immutable exporter failure and full live capacity before
+        // creating/destroying a Vulkan handle. Final requirements may grow
+        // this same physical credit; every failure releases it through RAII.
+        let exporter = SealedStorage::exporter()
+            .map_err(|error| Error::Resource(format!("DMA-BUF open_udmabuf: {error}")))?;
+        let credit = Credit::reserve(size).ok_or(Error::NoDevice("DMA-BUF pilot live budget"))?;
         let mut external =
             vk::ExternalMemoryBufferCreateInfo::default().handle_types(cap.handle_type);
         let create = vk::BufferCreateInfo::default()
@@ -67,7 +89,7 @@ impl Preparation {
             .push_next(&mut external);
         let handle = unsafe { ctx.vk.create_buffer(&create, None) }?;
         let site = std::panic::Location::caller();
-        let result = bind(ctx, handle, size, len, cap, fill, site);
+        let result = bind(ctx, handle, size, len, cap, exporter, credit, fill, site);
         let (memory, address) = match result {
             Ok(result) => result,
             Err(error) => {
@@ -111,6 +133,8 @@ fn bind(
     size: u64,
     len: usize,
     cap: &native_vk::graphics::GraphicsStorageImport,
+    exporter: StorageExporter,
+    mut credit: Credit,
     fill: impl FnOnce(&mut [u8]) -> Result<(), Error>,
     site: &'static std::panic::Location<'static>,
 ) -> Result<(Memory, u64), Error> {
@@ -124,14 +148,17 @@ fn bind(
             "DMA-BUF dedicated extent differs from binding requirements",
         ));
     }
-    let credit = Credit::reserve(pages).ok_or(Error::NoDevice("DMA-BUF pilot live budget"))?;
-    let (fd, bytes) = SealedStorage::create(
-        pages,
-        len,
-        |step, error| Error::Resource(format!("DMA-BUF {step}: {error}")),
-        fill,
-    )?
-    .into_parts();
+    credit
+        .grow(pages)
+        .ok_or(Error::NoDevice("DMA-BUF pilot live budget"))?;
+    let (fd, bytes) = exporter
+        .create(
+            pages,
+            len,
+            |step, error| Error::Resource(format!("DMA-BUF {step}: {error}")),
+            fill,
+        )?
+        .into_parts();
     let extension = ash::khr::external_memory_fd::Device::new(&ctx.instance, &ctx.vk);
     let mut actual = vk::MemoryFdPropertiesKHR::default();
     unsafe { extension.get_memory_fd_properties(cap.handle_type, fd.as_raw_fd(), &mut actual) }?;
@@ -173,7 +200,8 @@ fn bind(
     platform::frame_trace::event(
         "nvn_dma_buf_storage_import",
         format_args!(
-            "address={address:#x} bytes={len} allocation_bytes={bytes} fd_bits={:#x} compatible_bits={:#x} memory_type={memory_type} heap={} flags={:#x} dedicated={dedicated}",
+            "owner={} buffer={handle:?} memory={raw:?} address={address:#x} bytes={len} allocation_bytes={bytes} fd_bits={:#x} compatible_bits={:#x} memory_type={memory_type} heap={} flags={:#x} dedicated={dedicated}",
+            ctx.renderer.trace_owner(),
             actual.memory_type_bits,
             compatible.memory_type_bits,
             ty.heap_index,

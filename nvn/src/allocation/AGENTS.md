@@ -6,3 +6,4 @@
 - Map coherent blocks once → add bind offset. No per-buffer unmap/free. Noncoherent mapping needs separate atom-aligned flush/invalidate contract.
 - Block retains device, never Context. Bound idle bytes against actual budget. Tune per-class retention to absorb reuse bursts; trim idle excess under pressure before reserving. Allocate, map and destroy outside allocator lock.
 - Charge shared blocks once by physical witness. Separate alloc/map events from leases and reserved/leased/free/idle gauges. Bytes held are not bandwidth.
+- Optional read-only DMA-BUF imports admit the retained exporter and initial live credit before Vulkan object creation. Grow that same credit to the actual binding requirements. Keep exact fd memory types, dedicated requirements, immutable payload and final physical lease; release credit only with the original allocation.

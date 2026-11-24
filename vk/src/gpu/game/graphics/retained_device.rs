@@ -4,6 +4,7 @@ use super::super::{GameRenderer, native::NATIVE_HEAP_END, submission::DeviceLife
 use crate::gpu::{descriptor_heap::Heap, logical::Logical};
 use ash::vk;
 use std::sync::{Arc, MutexGuard};
+mod submit_trace;
 
 /// Limits retained only after EXT generated commands and descriptor heaps are enabled.
 #[derive(Clone, Copy, Debug)]
@@ -231,23 +232,19 @@ impl RetainedDevice {
         fence: vk::Fence,
         timeline_value: u64,
     ) -> Result<(), vk::Result> {
-        use platform::frame_trace as trace;
         self.check().map_err(|_| vk::Result::ERROR_DEVICE_LOST)?;
-        let tracing = trace::event_enabled("nvn_queue_submit");
-        let begin = tracing.then(trace::now_ns);
+        let mut probe = submit_trace::Probe::begin();
         let lock = self.queue_lock();
-        let locked = tracing.then(trace::now_ns);
+        if let Some(probe) = &mut probe {
+            probe.locked();
+        }
         let result = unsafe { self.device().queue_submit2(self.queue(), infos, fence) };
-        let returned = tracing.then(trace::now_ns);
+        if let Some(probe) = &mut probe {
+            probe.returned();
+        }
         drop(lock);
-        if let (Some(begin), Some(locked), Some(returned)) = (begin, locked, returned) {
-            trace::event(
-                "nvn_queue_submit",
-                format_args!(
-                    "owner={} batch={timeline_value} before_lock_ns={begin} locked_ns={locked} returned_ns={returned} result={result:?}",
-                    self.owner.owner
-                ),
-            );
+        if let Some(probe) = probe {
+            probe.emit(self.owner.owner, timeline_value, infos, &result);
         }
         result
     }
