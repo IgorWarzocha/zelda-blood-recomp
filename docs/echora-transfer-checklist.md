@@ -14,7 +14,7 @@ Use the read-only `/home/igorw/Server/Frameworks/zelda-references/echora` checko
 
 ## Shader lowering and rendering
 
-- [ ] **Sampler and geometry limits.** Check reached depth comparison, border colour, packed formats, stencil, reduction and task-stage combinations, and valid instance counts. See [sampler qualification](retained-sampler-qualification.md). References: `8ecafda`, `d2c7842`, `0926ac1`.
+- [ ] **Sampler and geometry limits.** Native admission now qualifies source depth comparison against the physical sampled format and lends covered immutable catalogue proofs. [Vertex admission PR 344](https://github.com/IgorWarzocha/zelda-rust-recomp/pull/344) adds supported instance divisors and retained fetch bounds. Check reached border colour, packed formats, stencil, reduction, task-stage combinations and actual instance operands. See [sampler qualification](retained-sampler-qualification.md) and [rendering coverage](rendering-checklist-coverage.md). References: `8ecafda`, `d2c7842`, `0926ac1`.
 - [ ] **Transient aliases.** Match image views to ordered storage, format and incarnation. Do not sample a later image at the same address. References: `1ebed95`, `0ec808a`.
 - [ ] **Compressed alias production.** Join integer-view writes to actual compressed sampling, including required copies and visibility. Distinguish qualification behind a predicate from executed samples. Reference: `fc66bf5`.
 - [ ] **Reconstruction quality.** Compare equivalent scene detail, render dimensions, original camera and depth-qualified history under the selected FSR path. References: `6d822f3`, Echora's `docs/limitations.md`.

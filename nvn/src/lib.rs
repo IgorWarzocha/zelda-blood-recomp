@@ -48,8 +48,8 @@ pub use descriptor::{
     Descriptor, DescriptorLayout, DescriptorMaterial, DescriptorValue, MaterialBinding,
     SampledArray, SampledArrayOwner, SampledBinding, SampledGroup, SampledImage, SampledPage,
     SampledRow, SampledRows, Sampler, SamplerArray, SamplerGroup, SamplerOptions,
-    SamplerViewRequirements, ShaderPacket, TextureInput, TextureInputOrigin, TextureQualifier,
-    binding_product_totals,
+    SamplerViewDevice, SamplerViewRequirements, ShaderPacket, TextureInput, TextureInputOrigin,
+    TextureQualifier, binding_product_totals,
 };
 pub use texture_copy::ImageReplica;
 mod pipeline;

@@ -20,6 +20,7 @@ pub(in crate::graphics::guest_shaders) struct CatalogueRows<V> {
     pub admitted_inputs: std::sync::OnceLock<()>,
     pub native_build: std::sync::Mutex<()>,
     pub(super) sampler_views: std::sync::OnceLock<Arc<[super::sampler_uses::ViewClass]>>,
+    pub(super) sampler_qualification: std::sync::OnceLock<super::sampler_uses::Qualification>,
 }
 
 impl<V> CatalogueRows<V> {
@@ -36,6 +37,7 @@ impl<V> CatalogueRows<V> {
             admitted_inputs: Default::default(),
             native_build: Default::default(),
             sampler_views: Default::default(),
+            sampler_qualification: Default::default(),
         }
     }
 

@@ -18,6 +18,10 @@ Use the [Fritchii](https://github.com/Frizti/Fritchii/pull/75) and [OoT Direct N
 
 ## Resources and shaders
 
+The [rendering coverage map](rendering-checklist-coverage.md) identifies implemented
+global-read, sampler, wave-size, fog and mesh mechanisms and the remaining
+original-producer joins needed for desktop acceptance.
+
 - [ ] **Scope global buffer reads.** Extend [proved address enclosures](retained-input-projections.md#global-buffer-read-enclosures) beyond the qualified read classes. Keep mutable pointer paths and unknown bounds conservative, and keep live selectors on the device.
 - [ ] **Demand-scoped sampled inputs.** Check catalogue work and full-lifetime costs. Keep the [ordered CPU generation](sampled-image-demand.md) and original physical consumer independent of unused alternatives.
 - [ ] **Imported objects and RADV submission cost.** Join live directory imports to actual enqueue and kernel cost. Pack compatible immutable directories only if object count is material. Preserve original offsets, backing and leases. Reference: [packed imports](https://github.com/zortos293/Lichii/commit/5f373ea44e).
