@@ -78,26 +78,22 @@ pub(super) fn sets_layout(
     slots: &BTreeMap<u32, BindingLayout>,
     stages: vk::ShaderStageFlags,
 ) -> Result<(vk::DescriptorSetLayout, vk::PipelineLayout), Error> {
-    let rows = slots
-        .values()
-        .map(|b| {
+    let mut rows = Vec::with_capacity(slots.len());
+    let mut flags = Vec::with_capacity(slots.len());
+    for b in slots.values() {
+        rows.push(
             vk::DescriptorSetLayoutBinding::default()
                 .binding(b.binding)
                 .descriptor_type(b.kind)
                 .descriptor_count(b.count)
-                .stage_flags(b.stages)
-        })
-        .collect::<Vec<_>>();
-    let flags: Vec<_> = slots
-        .values()
-        .map(|b| {
-            if b.runtime && ctx.caps.partial_descriptors {
-                vk::DescriptorBindingFlags::PARTIALLY_BOUND
-            } else {
-                vk::DescriptorBindingFlags::empty()
-            }
-        })
-        .collect();
+                .stage_flags(b.stages),
+        );
+        flags.push(if b.runtime && ctx.caps.partial_descriptors {
+            vk::DescriptorBindingFlags::PARTIALLY_BOUND
+        } else {
+            vk::DescriptorBindingFlags::empty()
+        });
+    }
     let mut flag_info =
         vk::DescriptorSetLayoutBindingFlagsCreateInfo::default().binding_flags(&flags);
     let set = unsafe {

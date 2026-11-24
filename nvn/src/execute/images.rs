@@ -1,6 +1,9 @@
 //! Merge all aliases of one launch before choosing its image dependencies.
 use super::{Action, Pipeline, ShaderPacket};
-use crate::{Surface, output::AttachmentStores};
+use crate::{
+    Surface,
+    output::{AttachmentSlot, AttachmentStores},
+};
 use ash::vk;
 use std::{collections::HashMap, sync::Arc};
 use vk::{AccessFlags2 as A, PipelineStageFlags2 as P};
@@ -37,31 +40,36 @@ impl Uses {
         shader_read: bool,
         attachment_only: bool,
         guest_write: bool,
-    ) {
-        if let Some(&index) = self.indices.get(&surface.0.handle) {
-            let old = &mut self.rows[index];
-            old.stages |= stages;
-            old.access |= access;
-            old.shader_read &= shader_read;
-            old.attachment_only &= attachment_only;
-            old.guest_write |= guest_write;
-        } else {
-            self.indices.insert(surface.0.handle, self.rows.len());
-            self.rows.push(ImageUse {
-                surface: surface.clone(),
-                stages,
-                access,
-                shader_read,
-                attachment_only,
-                guest_write,
-            });
+    ) -> usize {
+        use std::collections::hash_map::Entry;
+        match self.indices.entry(surface.0.handle) {
+            Entry::Occupied(entry) => {
+                let index = *entry.get();
+                let old = &mut self.rows[index];
+                old.stages |= stages;
+                old.access |= access;
+                old.shader_read &= shader_read;
+                old.attachment_only &= attachment_only;
+                old.guest_write |= guest_write;
+                index
+            }
+            Entry::Vacant(entry) => {
+                let index = self.rows.len();
+                entry.insert(index);
+                self.rows.push(ImageUse {
+                    surface: surface.clone(),
+                    stages,
+                    access,
+                    shader_read,
+                    attachment_only,
+                    guest_write,
+                });
+                index
+            }
         }
     }
 
-    fn requires_store(&mut self, surface: &Surface, aspect: vk::ImageAspectFlags) -> bool {
-        let Some(&index) = self.indices.get(&surface.0.handle) else {
-            return true;
-        };
+    fn requires_store(&mut self, index: usize, aspect: vk::ImageAspectFlags) -> bool {
         let use_ = &mut self.rows[index];
         if !use_.writes() {
             return false;
@@ -119,8 +127,11 @@ pub(super) fn collect(
             );
         }
         let output = pipeline.0.output.as_ref().unwrap();
+        let mut slots = [(AttachmentSlot::Depth, 0); u64::BITS as usize + 2];
+        let mut slot_count = 0;
         output.attachment_slots(draw, |slot, view, write| {
-            let physical_write = write || !slot.represented();
+            let represented = slot.represented();
+            let physical_write = write || !represented;
             let (stages, read, written) = if slot.aspect() == vk::ImageAspectFlags::COLOR {
                 (
                     P::COLOR_ATTACHMENT_OUTPUT,
@@ -134,7 +145,7 @@ pub(super) fn collect(
                     A::DEPTH_STENCIL_ATTACHMENT_WRITE,
                 )
             };
-            uses.add(
+            let index = uses.add(
                 view.surface(),
                 stages,
                 read | if physical_write { written } else { A::empty() },
@@ -142,15 +153,20 @@ pub(super) fn collect(
                 true,
                 write,
             );
+            // Writers already carry the physical STORE access for their aspect.
+            if !physical_write {
+                slots[slot_count] = (slot, index);
+                slot_count += 1;
+            }
         });
         // Decide only after every admitted writer has joined the canonical use.
         // Even different views/aspects of one image conservatively share a writer.
         // LOAD remains a real attachment read under NONE; it is never shader-only.
-        output.attachment_slots(draw, |slot, view, _| {
-            if !uses.requires_store(view.surface(), slot.aspect()) {
+        for &(slot, index) in &slots[..slot_count] {
+            if !uses.requires_store(index, slot.aspect()) {
                 stores.retain_readonly(slot);
             }
-        });
+        }
     }
     (uses.rows.into(), stores)
 }
