@@ -35,10 +35,6 @@ impl Slots {
         }
     }
 
-    pub(super) fn iter(&self) -> impl Iterator<Item = (&Slot, &Arc<RegisteredSlot>)> {
-        self.0.values().flat_map(|chunk| chunk.iter())
-    }
-
     pub(super) fn pages(
         &self,
         serial: u64,
