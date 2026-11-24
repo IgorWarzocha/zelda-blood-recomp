@@ -10,12 +10,13 @@ use crate::active;
 use crate::fault::BootFault;
 
 pub(crate) fn answer(regs: &mut Registers, imm: u32) -> Result<(), BootFault> {
-    // SetHeapSize, UnmapMemory and UnmapPhysicalMemory discard freed pages
-    // with madvise. That can run for milliseconds and touches no guest bytes,
-    // so the virtual core is given up first. The address-space lock is taken
-    // after that and stays held until the discard finishes, so the range
-    // cannot be mapped again over pages still being dropped. The SVC result
-    // is kept while the core returns.
+    // SetHeapSize, UnmapMemory and UnmapPhysicalMemory can discard freed pages
+    // with madvise, which can run for milliseconds. UnmapMemory's stack move
+    // also copies guest bytes. Heap growth and calls that change nothing use
+    // this same wrapper. The virtual core is given up first. The address-space
+    // lock is taken after that and stays held until the call finishes, so a
+    // discarded range cannot be mapped again over pages still being dropped.
+    // The SVC result is kept while the core returns.
     let discards = matches!(imm, 0x01 | 0x05 | 0x2d);
     let away = if discards {
         leave_core(regs.pc)?

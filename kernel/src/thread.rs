@@ -138,6 +138,9 @@ pub struct GuestThread {
     pub wait: Wait,
     pub sched: SchedState,
     pub current_core: Option<crate::id::CoreId>,
+    /// Remote `SetThreadCoreMask` left this owner on a core the new mask disallows.
+    /// Independent of [`ThreadPrefix::preempt`].
+    pub(crate) affinity_handoff: bool,
     pub core_seq: u64,
     pub tlr: u64,
     pub tls: u64,

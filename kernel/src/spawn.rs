@@ -51,6 +51,7 @@ impl crate::Kernel {
             wait: Wait::default(),
             sched: SchedState::Off,
             current_core: None,
+            affinity_handoff: false,
             core_seq: 0,
             tlr,
             tls,

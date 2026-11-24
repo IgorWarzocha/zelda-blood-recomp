@@ -95,20 +95,23 @@ impl crate::Kernel {
                 .current_core
                 .is_some_and(|core| !thread.affinity.allows(core))
         };
-        // An explicit mask still moves only the caller. Ideal `-2` is the new
-        // one-core mask: the caller moves here, and another owner yields at its
-        // own checkpoint so its core scratch is not taken early.
+        // The caller is in this SVC and moves immediately. Any other owner,
+        // whether the mask came from `-2` or an explicit value, yields at its
+        // own checkpoint. That handoff does not replace `prefix.preempt`.
         if off_core && id == caller {
+            self.thread_mut(id)?.affinity_handoff = false;
             self.core_put(id)?;
             if !self.core_take(id)? {
                 self.park_result(id, 0)?;
                 return Ok(Exec::Parked);
             }
-        } else if off_core && matches!(update.ideal, IdealCoreArg::ProcessIdeal) {
+        } else if off_core {
             self.revoke_native_owner(id);
             self.revoke_native_return(id);
-            self.thread_mut(id)?.prefix.preempt = crate::preempt::AFFINITY_HANDOFF;
+            self.thread_mut(id)?.affinity_handoff = true;
             self.native_wake(id);
+        } else if self.thread(id)?.affinity_handoff {
+            self.thread_mut(id)?.affinity_handoff = false;
         }
         self.core_kick()?;
         regs.x[0] = 0;
