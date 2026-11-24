@@ -65,6 +65,7 @@ enum Phase {
 impl CpuGuardOwner for Publisher {
     type Attempt = Publication;
     type Receipt = nvn::Submission;
+    const INDEPENDENT_PUBLICATION: bool = true;
 
     fn begin(&self, page: CpuGuardFault) -> Result<Publication, String> {
         let raw = self.raw.begin(page).map_err(|error| error.to_string())?;
@@ -169,8 +170,11 @@ impl Publisher {
             }
             let space = self.space.clone();
             let raw = self.raw.clone();
-            return Ok(CpuGuardProgress::Work(Box::new(move || {
+            trace(page, "raw-enqueue", value, false);
+            return Ok(CpuGuardProgress::PublishIndependent(Box::new(move || {
+                trace(page, "raw-worker-start", value, false);
                 let mut memory = space.lock().map_err(|_| "poisoned memory")?;
+                trace(page, "raw-space-acquired", value, false);
                 let committed = raw
                     .commit(&mut memory, work)
                     .map_err(|error| error.to_string())?;

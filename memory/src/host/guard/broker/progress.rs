@@ -16,6 +16,10 @@ pub trait CpuGuardOwner: Send + Sync + 'static {
     type Attempt: Send;
     type Receipt: Send;
 
+    /// Enable a separate publication lane for ready work that never needs the
+    /// producer owner used by fallback admission or materialisation.
+    const INDEPENDENT_PUBLICATION: bool = false;
+
     fn begin(&self, fault: CpuGuardFault) -> Result<Self::Attempt, String>;
     fn advance(
         &self,
@@ -48,6 +52,9 @@ pub enum CpuGuardProgress<R> {
     /// Materialise only after physical readiness. Accepted work runs once
     /// during shutdown too; after the commit, recheck the original page.
     Work(Box<dyn FnOnce() -> Result<(), String> + Send>),
+    /// Same completion contract as Work, but must not acquire the producer
+    /// owner, submit work, or wait on a physical receipt.
+    PublishIndependent(Box<dyn FnOnce() -> Result<(), String> + Send>),
 }
 
 /// A producer notification is a reason to recheck, never a visibility proof.
