@@ -77,7 +77,7 @@ impl Windows {
         let mut prior = std::mem::take(&mut self.ranges);
         let mut ranges = HashMap::<Range, Admission>::new();
         let mut rows = std::mem::take(&mut self.rows);
-        rows.begin(device);
+        rows.begin();
         // Canonical source windows are already disjoint, and splitting a
         // requested interval around holes preserves that order. Indexed
         // refinements that overlap still use the original precedence sweep.
@@ -147,7 +147,7 @@ impl Windows {
                             mapped: mappings::WindowMapping::resolve(device, window.range)?,
                         }
                     };
-                    let mapped = match admission.mapped.into_row(device) {
+                    let mapped = match admission.mapped.into_span(device) {
                         Ok((row, slice)) => {
                             rows.admit(row);
                             work.row_admissions += 1;
@@ -163,6 +163,15 @@ impl Windows {
                     })
                 }
             };
+            for span in mapping
+                .mapped
+                .binding_spans()
+                .iter()
+                .filter(|span| span.current(device))
+            {
+                rows.admit(span.clone());
+                work.row_admissions += 1;
+            }
             for (range, slice) in mapping.mapped.pieces() {
                 piece(range, slice.clone());
             }

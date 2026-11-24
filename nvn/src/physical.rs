@@ -57,16 +57,13 @@ impl PhysicalSlice {
             .map(|mapping| crate::MapWitness(Arc::clone(mapping)))
     }
 
-    /// Retain full geometry only for one original mapping. An affine slice
-    /// deliberately keeps every original row and cannot become this loan.
-    pub fn binding_row(&self) -> Option<crate::BindingRow> {
+    /// Retain complete affine geometry with every original mapping owner.
+    /// A narrowed projection never discards rows from its source binding.
+    pub fn binding_span(&self) -> Option<crate::BindingSpan> {
         if self.private_data || self.draw_operand || !self.writable {
             return None;
         }
-        match &self.origin {
-            Origin::Row(row) => Some(crate::BindingRow(row.clone())),
-            _ => None,
-        }
+        crate::BindingSpan::new(self, self.origin.mappings())
     }
 
     /// Check the original mapping incarnations without copying their owners.

@@ -86,34 +86,43 @@ flags. Its `StageSite` owns a resident publication, which separately retains
 mapping geometry and publishes the current address directory.
 
 The original native `Mapping` retains its map-owner identity and insertion
-ordinal. A `BindingRow` lends that one mapping's complete affine geometry.
-After a successful dense, single-row coverage result, later contained window
-ranges project directly through the original row. They avoid native map-tree
-coverage lookup and exact-range admission/hash reconstruction. The current
-requested interval and access still produce fresh exact physical uses and
-current directory rows. An unchanged complete window product retains its
-existing separate loan.
+ordinal. A `BindingSpan` lends complete affine geometry from one row or an
+original adjacent run. The single-row representation still retains only that
+row. A run retains every original mapping even when the current requested
+range narrows to fewer bytes. Positive pieces from sparse coverage lend the
+same geometry. Later contained windows avoid native map-tree coverage lookup
+and exact-range admission/hash reconstruction.
 
-The stage retains only rows consumed by its current completed window product.
-It does not retain a history of requested addresses or a second global map.
-Sparse and multi-row coverage keeps the original exact-range owner, including
-all original mappings and vacancy receipts. Adjacent affine rows are never
-silently reduced to one owner.
+The stage keeps a sorted index of the spans used by its current completed
+window product. Prefix maximum ends select a containing span without scanning
+overlapping candidates. Only the selected span requalifies its original
+owners. Refused owners leave the index before trying another candidate.
+There is no preliminary currentness walk over unrelated spans.
+The stage does not retain a history of requested addresses
+or a second global map. Current ranges and access flags still produce fresh
+exact physical uses and directory rows. Unchanged complete window products
+keep their existing separate loan.
+
+Requests crossing holes or unrelated physical spans still use the original
+exact coverage owner. Its original mappings and vacancy receipts remain
+intact. Positive geometry never proves a missing interval is vacant. Sparse
+coverage retains its positive span projections once rather than reconstructing
+those owners on every exact-range loan.
 
 ## Qualification and lifetime
 
-A row projection requires the same original native map owner and device
-context, a row insertion no later than the consumer's admitted insertion cut,
-and a live original mapping incarnation. The current nonempty requested range
-must fit the row without arithmetic overflow. The physical offset comes from
-that row's original backing span. This proves membership directly from the
-original row, including when unrelated later mappings changed the broad cut.
+A projection requires the same original native map owner and device context,
+every original insertion no later than the consumer's admitted cut, and live
+original mapping incarnations. A run retains its maximum insertion ordinal
+once. The current nonempty requested interval must fit the original affine
+extent without overflow. Its physical offset comes from that backing span.
+Unrelated later mappings do not force another coverage lookup.
 
 Unmapping revokes the original row before publishing replacement progress.
 Replacement at the same address cannot revive it. A refused loan follows the
-existing exact coverage path, with its original sparse holes and errors.
-Private, prepared, read-only and multi-row physical products cannot create a
-`BindingRow` through this API. Existing guest mapping permissions are preserved.
+existing exact coverage path, with its original holes and errors. Private,
+prepared and read-only physical products cannot create a `BindingSpan`.
+Existing guest mapping permissions are preserved.
 
 This loan supplies geometry only. CPU observations, actual bytes, pending GPU
 writers, aliases, descriptor scopes, pointer witnesses and physical completion
@@ -166,8 +175,8 @@ physical retirement keep their existing independent boundaries.
 This implements additional progress on Echora's **Retain mapping and effects**
 and Fritchii's **Demand-scoped sampled inputs**. It removes repeated metadata
 work across the full publication-to-recorder chain. It does not establish
-measured GPU supply or full-lifetime catalogue savings. Sparse and multi-row
-window coverage and the real game's completed work remain separate checks.
+measured GPU supply or full-lifetime catalogue savings. Sparse vacancy coverage and the real game's completed work remain separate
+checks.
 
 Sources: [input group owner](../nvn/src/physical/inputs.rs),
 [admission plan](../nvn/src/physical/inputs/plan.rs),
@@ -183,7 +192,8 @@ projection rows, original mapping fragments and retained buffer loans.
 generation changes. Those counters establish the reached mechanism, not frame
 rate or physical transfer savings.
 
-Detached-submit summaries separate successful `window_row_loans` from
+Detached-submit summaries count successful affine span loans as
+`window_row_loans`, separately from
 `window_coverage_queries`, which include failed lookups. Compare both with
 `window_directory_rows` and `window_piece_uses` to distinguish lookup reuse
 from remaining per-invocation work.

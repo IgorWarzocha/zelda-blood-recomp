@@ -4,7 +4,7 @@ use crate::{Error, Pool, allocation::Span};
 mod query;
 mod row;
 pub(crate) use query::Parts;
-pub use row::BindingRow;
+pub use row::BindingSpan;
 mod shared;
 pub(crate) use shared::Maps;
 use std::{
