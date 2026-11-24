@@ -98,25 +98,64 @@ impl Capture {
         Ok(())
     }
 
-    pub fn draw(&mut self, recorder: &mut Recorder<'_>, draw: &Draw) -> Result<(), Error> {
-        for (_, vertex) in draw.vertices.iter() {
+    pub fn draw(
+        &mut self,
+        recorder: &mut Recorder<'_>,
+        draw: &Draw,
+        dynamic_vertex_input: bool,
+    ) -> Result<(), Error> {
+        let narrow = draw.diagnostics.is_none();
+        for (binding, vertex) in draw.vertices.iter() {
+            let window = if narrow && dynamic_vertex_input {
+                draw.vertex_input.as_ref()
+                    .and_then(|input| input.fetch_window(*binding, &draw.args))
+                    .and_then(|r| vertex.slice(r.start, r.end - r.start).ok())
+            } else {
+                None
+            };
             self.add(
                 recorder,
-                vertex,
+                window.as_ref().unwrap_or(vertex),
                 Scope::new(P::VERTEX_ATTRIBUTE_INPUT, A::VERTEX_ATTRIBUTE_READ, false),
                 InputRole::Vertex,
             )?;
         }
-        if let Some((index, _)) = &draw.index {
+        if let Some((index, ty)) = &draw.index {
+            let window = if narrow {
+                index_window(index, *ty, &draw.args)
+            } else {
+                None
+            };
             self.add(
                 recorder,
-                index,
+                window.as_ref().unwrap_or(index),
                 Scope::new(P::INDEX_INPUT, A::INDEX_READ, false),
                 InputRole::Index,
             )?;
         }
-        if let DrawArgs::Indirect { source, .. } | DrawArgs::MeshIndirect { source } = &draw.args {
-            self.indirect(recorder, source)?;
+        match &draw.args {
+            DrawArgs::Indirect { source, indexed, count, stride }
+                if narrow && *count != 0 => {
+                let size = if *indexed { 20u64 } else { 16 };
+                if *count == 1 || u64::from(*stride) == size {
+                    self.indirect(recorder, &source.slice(0, u64::from(*count) * size)?)?;
+                } else if *count <= 64 {
+                    for i in 0..*count {
+                        self.indirect(recorder, &source.slice(u64::from(i) * u64::from(*stride), size)?)?;
+                    }
+                } else {
+                    // Bound CPU planning even for very large padded multi-draws.
+                    let end = u64::from(*count - 1) * u64::from(*stride) + size;
+                    self.indirect(recorder, &source.slice(0, end)?)?;
+                }
+            }
+            DrawArgs::MeshIndirect { source } if narrow && source.size() >= 12 => {
+                self.indirect(recorder, &source.slice(0, 12)?)?;
+            }
+            DrawArgs::Indirect { source, .. } | DrawArgs::MeshIndirect { source } => {
+                self.indirect(recorder, source)?;
+            }
+            _ => {}
         }
         Ok(())
     }
@@ -137,6 +176,22 @@ impl Capture {
     pub fn finish(self) -> Vec<Use> {
         self.uses.finish()
     }
+}
+
+fn index_window(index: &PhysicalSlice, ty: vk::IndexType, args: &DrawArgs) -> Option<PhysicalSlice> {
+    let DrawArgs::Indexed { count, instances, first, .. } = args else {
+        return None;
+    };
+    if *count == 0 || *instances == 0 || first.checked_add(*count - 1).is_none() {
+        return None;
+    }
+    let width = match ty {
+        vk::IndexType::UINT8_EXT => 1u64,
+        vk::IndexType::UINT16 => 2,
+        vk::IndexType::UINT32 => 4,
+        _ => return None,
+    };
+    index.slice(u64::from(*first) * width, u64::from(*count) * width).ok()
 }
 
 fn role(owner: PhysicalReadRole, pipeline: &Pipeline, graphics: bool, write: bool) -> InputRole {

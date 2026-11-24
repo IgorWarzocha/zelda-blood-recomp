@@ -1,6 +1,7 @@
 //! GPU-only transfers between a proven image region and its raw NVN alias.
 pub(crate) mod capture;
 mod detile_run;
+mod linear;
 mod packed;
 mod record;
 mod region;
@@ -244,6 +245,22 @@ impl Recorder<'_> {
         let last = exact.last().unwrap().end;
         if last > raw.size() {
             return Err(Error::Invalid("GPU alias exceeds retained physical slice"));
+        }
+        // Byte-identical pitched images can be copied directly. There is no
+        // reason to dispatch a tiling kernel or seed conversion scratch.
+        if let Some(copy) = linear::qualify(image, raw, region, exact, reverse) {
+            if footprint == FootprintOwner::Recording {
+                for r in exact {
+                    self.attach(
+                        &raw.slice(r.start, r.end - r.start)?,
+                        !reverse,
+                        reverse,
+                        reverse,
+                    )?;
+                }
+            }
+            self.ops.push(Op::Regions(copy));
+            return Ok(());
         }
         let g = region.geometry;
         let buffer = &raw.span.buffer;

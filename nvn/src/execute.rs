@@ -280,7 +280,7 @@ impl Recorder<'_> {
                     declaration.check(values, &p.0.ctx.caps)?;
                 }
                 p.0.output.as_ref().unwrap().check(d, &p.0)?;
-                capture.draw(self, d)?;
+                capture.draw(self, d, p.0.dynamic_vertex_input)?;
                 if d.targets()
                     .any(|v| !Arc::ptr_eq(self.ctx, &v.surface().0.ctx))
                 {

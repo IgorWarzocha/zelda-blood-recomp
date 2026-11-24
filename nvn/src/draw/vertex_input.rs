@@ -6,6 +6,7 @@ use ash::vk;
 pub struct VertexInput {
     bindings: Box<[vk::VertexInputBindingDescription2EXT<'static>]>,
     attributes: Box<[vk::VertexInputAttributeDescription2EXT<'static>]>,
+    fetch: Box<[Fetch]>,
 }
 
 /// Scalar declaration copied into recorded command state. It owns no device
@@ -57,6 +58,7 @@ impl VertexInput {
             return Err(Error::Invalid("invalid dynamic vertex input"));
         }
         Ok(Self {
+            fetch: bindings.iter().filter_map(|b| Fetch::new(b, attributes)).collect(),
             bindings: bindings
                 .iter()
                 .map(|b| {
@@ -124,6 +126,16 @@ impl VertexInput {
             .map(|row| row.stride)
     }
 
+    /// Bounds of fetches implied by the actual draw, not the size of the bound
+    /// allocation. Index-dependent vertex numbers remain on the device.
+    pub(crate) fn fetch_window(
+        &self,
+        binding: u32,
+        args: &crate::DrawArgs,
+    ) -> Option<std::ops::Range<u64>> {
+        self.fetch.iter().find(|f| f.binding == binding)?.window(args)
+    }
+
     pub(super) fn generated_binding(&self, binding: u32) -> bool {
         // VUID-VkIndirectCommandsVertexBufferTokenEXT-vertexBindingUnit-11134
         // imposes a narrower domain than ordinary Vk vertex-binding labels.
@@ -137,4 +149,68 @@ impl VertexInput {
             .expect("enabled dynamic vertex input");
         unsafe { input.cmd_set_vertex_input(cmd, &self.bindings, &self.attributes) };
     }
+}
+
+struct Fetch {
+    binding: u32,
+    stride: u64,
+    instance: bool,
+    start: u64,
+    end: u64,
+}
+
+impl Fetch {
+    fn new(
+        binding: &vk::VertexInputBindingDescription,
+        attributes: &[vk::VertexInputAttributeDescription],
+    ) -> Option<Self> {
+        let mut start = u64::MAX;
+        let mut end = 0;
+        for a in attributes.iter().filter(|a| a.binding == binding.binding) {
+            let offset = u64::from(a.offset);
+            start = start.min(offset);
+            end = end.max(offset + format_bytes(a.format)?);
+        }
+        (start < end).then_some(Self {
+            binding: binding.binding,
+            stride: u64::from(binding.stride),
+            instance: binding.input_rate == vk::VertexInputRate::INSTANCE,
+            start,
+            end,
+        })
+    }
+
+    fn window(&self, args: &crate::DrawArgs) -> Option<std::ops::Range<u64>> {
+        use crate::DrawArgs::*;
+        let (first, count) = match (self.instance, args) {
+            (false, Direct { first, count, instances, .. }) if *instances != 0 => (*first, *count),
+            (true, Direct { first_instance, instances, count, .. }
+                | Indexed { first_instance, instances, count, .. }) if *count != 0 => {
+                (*first_instance, *instances)
+            }
+            _ => return None,
+        };
+        let last = first.checked_add(count.checked_sub(1)?)?;
+        let start = u64::from(first).checked_mul(self.stride)?.checked_add(self.start)?;
+        let end = u64::from(last).checked_mul(self.stride)?.checked_add(self.end)?;
+        Some(start..end)
+    }
+}
+
+// Core VkFormat values with fixed vertex-element widths. Unknown extension
+// formats retain the original whole binding rather than guessing.
+fn format_bytes(format: vk::Format) -> Option<u64> {
+    Some(match format.as_raw() {
+        1 | 9..=15 => 1,
+        2..=8 | 16..=22 | 70..=76 => 2,
+        23..=36 => 3,
+        37..=69 | 77..=83 | 98..=100 | 122..=123 => 4,
+        84..=90 => 6,
+        91..=97 | 101..=103 | 110..=112 => 8,
+        104..=106 => 12,
+        107..=109 | 113..=115 => 16,
+        116..=118 => 24,
+        119..=121 => 32,
+        _ => return None,
+    })
 }
