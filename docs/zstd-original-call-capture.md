@@ -1,9 +1,8 @@
 # Original Zstd call capture
 
-The observer has run in the original game with paired sequence captures.
-The current branch still needs a real-game check of corrected Huffman table
-admission. No host decoder or dispatch replacement is enabled. The conditional
-host-Zstd checkbox in
+The corrected observer captured paired memory for both original helpers on
+the native Forest route and the host exited cleanly. No host decoder or
+dispatch replacement is enabled. The conditional host-Zstd checkbox in
 [fritchii-transfer-checklist.md](fritchii-transfer-checklist.md) remains open.
 
 ## Reached work and source identity
@@ -228,7 +227,45 @@ written outside the guest core and memory owners. The directory is mode 0700
 and files are mode 0600. A fatal process exit may leave provenance without a
 completed capture receipt. That is not an accepted capture.
 
-## Original game receipt
+## Original game receipts
+
+The corrected host was built from `571d3067` over accepted `96af20ad` with
+Rust and Cargo 1.100.0. It reused the strict diagnostic DSO below because
+its bridge, image and lowering inputs were unchanged. The loaded host build
+ID was `9b100434ca9a8963b7584fbae2f5bb399112c93c`. The same-process map
+and file stamps tie the executable and DSO to
+`20261124T121933.848791Z-performance`. This run used the native NVN route
+and FSR Quality. At 101.924 seconds the retained game-window frame shows
+Link and the Talk prompt in Kokiri Forest. The child and compositor both
+exited zero without stop escalation.
+
+| Original helper | Observer entry arrivals | Records | Ordinary returns | Paired selected-memory records |
+| --- | ---: | ---: | ---: | ---: |
+| Sequence | 34,134 | 9 | 9 | 7 |
+| Huffman X1 | 23,896 | 8 | 8 | 8 |
+
+All seventeen records preserved SP, LR, x19 through x29 and the original
+thread and continuation owner. No callback panic or original error return
+was observed. One sequence entry exceeded a range or size bound and kept
+only registers. One sequence exit declined on AddressSpace contention.
+
+Every captured Huffman table had class 0, a log from 9 through 11 and a
+nonzero byte at +3. Applying the old halfword-based bound to those same
+original bytes rejects all eight tables. The corrected observer captured
+each table and the paired input and output spans. Compressed input and
+table bytes were unchanged at the observation cuts, output bytes changed,
+and x0 returned the original requested output size in all eight calls.
+These observations do not freeze concurrent writers or qualify unobserved
+error cases.
+
+The first corrected attempt, `121425`, had already captured fifteen paired
+records when AMDGPU reported compute and graphics ring timeouts during
+Load. The host refused device completion and exited 1. An observer-unset
+control, `121728`, and the accepted observer-on run above used the same
+host, DSO, profile and original input route. Both exited cleanly. The reset
+did not reproduce in either run and is not attributed to the observer.
+
+### Earlier observer coverage
 
 The strict diagnostic relink retained all 297,415 native entries at execution
 revision `017c4697`. Its linked build ID is
@@ -261,8 +298,8 @@ Entry arrivals count calls reaching the observer, including arrivals after
 the attempt or record budget is exhausted. They are not an exhaustive count
 of all original call routes, a per-frame rate or a count of decoder
 replacements. The recorded PC is the original published PC, not the LR.
-The run completed the scene and exercised the observer, but its diagnostic
-routing and bounded snapshots make it unsuitable for an FPS comparison.
+These runs exercised the observer, but its diagnostic routing and bounded
+snapshots make them unsuitable for an FPS comparison.
 The earlier `041052` sampling receipt is separate evidence: 110 direct
 leaf records across the two helpers out of 10,164 process records in that
 window. This is sampled CPU attribution, not elapsed frame time or a
@@ -294,7 +331,7 @@ hc run --bg --name zelda-zstd-original -- env \
   python3 tools/run-game.py performance --build --cpu-limit 75 \
   --private-display --profile "$PROFILE" --game-root "$GAME_ROOT" \
   --native-code "$DIAGNOSTIC_DSO" --native-product "$DIAGNOSTIC_PRODUCT" \
-  --preparation-seconds 900 --seconds 150 --input-delay 20 --input-pulses 4
+  --preparation-seconds 120 --seconds 110 --input-delay 20 --input-pulses 4
 ```
 
 Leave the final `original-calls` directory absent. An unqualified image,
