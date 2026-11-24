@@ -69,4 +69,9 @@ The check compiled both `memory` and `range_watch` from this worktree into a new
 private target in 0.596 seconds, with unchanged source and both artifacts marked
 `fresh: false`. The owned resource slice was inactive and empty afterward.
 See the [bounded qualification](../build/diagnostics/20261124-guard-harvest/qualification.json).
-The integrator's shared original-game gate remains pending. No FPS gain is claimed.
+The shared original Forest gate passed. Its CPU export contains 84 GuardedPages
+overlap, 89 CpuGuard overlap, 104 NativeWatch harvest and 37 harvest_spans stack
+incidences. Two original Forest images bracket that sample window. These are
+overlapping sampled stacks, not calls or an isolated speedup. See the
+[combined qualification](raster-window-guard-qualification-20261124.md).
+No FPS gain is claimed.

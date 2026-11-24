@@ -116,8 +116,12 @@ original artifact manifest and resource samples. Cargo was not rerun and no
 unpersisted process return code is claimed. Local evidence is retained under
 `build/pipeline-startup-20261124/check-00f7eb36/`.
 
-The assembled Forest acceptance gate remains pending under the integration
-coordinator. No synthetic workload was added and no cache was cleared.
+The assembled original Forest gate passed at `6b044aacc5ae5a36bd01e9e82dd365fa7b6b50ec`.
+The actual warm inventory created 1,937 PSOs with zero preparation errors, and
+two original Forest captures bracketed the CPU window. See the
+[combined qualification](raster-window-guard-qualification-20261124.md) for exact
+products, coverage and limitations. Changed inventories and retained warm caches
+prevent a controlled preparation-time comparison. No cache was cleared.
 
 The historical startup drain remains synchronous. This change reduces duplicate
 executable work inside that path, but it does not remove the full-history boot

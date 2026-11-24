@@ -96,9 +96,12 @@ envelope. Both host and NVN artifacts were rebuilt from this worktree; source
 hashes matched before and after. The command and its cgroup ended cleanly.
 All touched handwritten files remain below 500 lines.
 
-The integrator owns the shared real Forest gate. No synthetic workload
-establishes acceptance. Per-execution
-directory publication, sparse and multi-row resolution, bank preparation,
+The shared original Forest gate passed. Its 203 captured complete preparation
+summaries include 1,242,779 successful row loans and 273,880 original coverage
+attempts. The whole trace dropped 2,814 records, so these are captured coverage
+lower bounds, not complete interval counts. No exact sparse or multi-row loan
+was recorded. See the [combined qualification](raster-window-guard-qualification-20261124.md).
+Per-execution directory publication, sparse and multi-row resolution, bank preparation,
 material construction, geometry capture and physical consumers remain separate
 work. This pass leaves the broad retained-mapping and device-supply checklist
 items open and makes no displayed-FPS claim.
