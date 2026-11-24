@@ -24,7 +24,7 @@ The shared logical-device snapshot feeds both admission budgets and allocation g
 
 ## Evidence for retained bounds
 
-The existing resident-work captures in [capacity-native](../build/diagnostics/20261122-resident-work-execution/capacity-native.json) and [capacity-preparation](../build/diagnostics/20261122-resident-work-execution/capacity-preparation.json) show that the earlier draw window expansion from 32 to 128 eliminated the observed capacity waits (10 to zero, peak occupancy 50). They do not justify another increase. The retained material cache evidence also does not establish a useful larger cache: size is not a reuse benefit by itself. See the original [evidence](../build/diagnostics/20261122-resident-work-execution/evidence.json). The protected admission head is additional capacity only where an independent queue needs progress, not a blanket increase in every limit.
+The [repaired Forest capacity gate](shared-capacity-qualification.md) exercised wider command transport and coupled publication reclamation. It retained those transport widths, with fewer program commands at comparable progress, and did not justify a higher speculative preparation ceiling. The integrated route keeps the adaptive 2,048-job ceiling and upload initialization bound from this PR. A protected admission head supplies the independent queue that needs progress; it does not increase every limit.
 
 ## Integrated acceptance
 
