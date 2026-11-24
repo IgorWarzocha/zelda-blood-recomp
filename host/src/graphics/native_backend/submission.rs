@@ -46,6 +46,7 @@ impl Inbox {
 }
 
 pub(crate) struct Worker {
+    owner: SharedDevice,
     inbox: Inbox,
     join: Option<JoinHandle<()>>,
     failure: Arc<OnceLock<BootFault>>,
@@ -100,6 +101,7 @@ impl Worker {
             })
             .map_err(fault)?;
         let mut worker = Self {
+            owner: device.clone(),
             inbox: Inbox {
                 sender,
                 wake,
@@ -122,8 +124,14 @@ impl Worker {
         };
         // Keep issue and page-publication services alive until accepted work
         // has either finished or reported its original failure.
-        self.inbox.credits.close();
-        let _ = self.inbox.send(None);
+        {
+            // Closing and the stop marker share the same order as reservation
+            // acceptance and inbox publication. An admitted Job cannot land
+            // after the stop marker and leave an unserviced queue reservation.
+            let _admitting = self.owner.admitting.lock().unwrap_or_else(|e| e.into_inner());
+            self.inbox.credits.close();
+            let _ = self.inbox.send(None);
+        }
         if join.join().is_err() {
             let _ = self
                 .failure
