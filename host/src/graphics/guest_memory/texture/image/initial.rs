@@ -87,31 +87,38 @@ impl CpuSeed {
             Packed::History(history) => {
                 let (native, info) = owner.native_texture()?;
                 let mut error = None;
-                let seed = device
-                    .reserve_packed_texture_seed(
-                        native.clone(),
-                        &owner.desc,
-                        &owner.layout,
-                        length(history.bytes())?,
-                    )
-                    .and_then(|slot| {
-                        slot.capture(|out| match history.fill(out) {
+                let (seed, placement) = match device.reserve_packed_texture_seed(
+                    native.clone(),
+                    &owner.desc,
+                    &owner.layout,
+                    length(history.bytes())?,
+                ) {
+                    Ok(slot) => {
+                        let seed = slot.capture(|out| match history.fill(out) {
                             Ok(bytes) => Some(bytes),
                             Err(failure) => {
                                 error = Some(failure);
                                 None
                             }
-                        })
-                    });
+                        });
+                        let placement = if seed.is_some() {
+                            "mapped"
+                        } else {
+                            "seed-commit"
+                        };
+                        (seed, placement)
+                    }
+                    Err(reason) => (None, reason),
+                };
                 if let Some(failure) = error {
                     return Err(failure);
                 }
                 if let Some(seed) = seed {
-                    history.report_read("mapped");
+                    history.report_read("mapped", placement);
                     mapped_surface(device, &seed)?
                 } else {
                     let bytes = history.read()?;
-                    history.report_read("ram");
+                    history.report_read("ram", placement);
                     owner.prepare_initial_surface(device, native, &bytes, info)?
                 }
             }
@@ -178,18 +185,19 @@ impl TextureBinding {
         // Optional storage only. Reserve outside SharedSpace so allocation,
         // placement and Vulkan mapping cannot extend the canonical read loan.
         // Geometry/fallback faults still belong to the original use.
-        let reservation = (|| {
+        let mut reservation = (|| {
             if self.owner.pool.is_virtual() {
-                return None;
+                return Err("virtual");
             }
-            let (native, _) = self.native_texture().ok()?;
+            let (native, _) = self.native_texture().map_err(|_| "geometry")?;
             device.reserve_packed_texture_seed(
                 native,
                 &self.desc,
                 &self.layout,
-                usize::try_from(size).ok()?,
+                usize::try_from(size).map_err(|_| "size")?,
             )
-        })();
+        })()
+        .map(Some);
         let mut memory = self
             .owner
             .space
@@ -205,6 +213,7 @@ impl TextureBinding {
         let mut mapped = None;
         let mut stamp = None;
         let mut route = "guest-read";
+        let mut capture_decline = reservation.as_ref().err().copied().unwrap_or("untracked");
         if let Some(key) = key
             && let Some(end) = base.checked_add(size)
         {
@@ -232,8 +241,19 @@ impl TextureBinding {
                 stamp = Some(current);
                 // Capture at the original checked cut into the final upload
                 // slot where offered, otherwise the ordinary RAM snapshot.
-                mapped =
-                    reservation.and_then(|slot| slot.capture(|out| source.capture(addr, out).ok()));
+                if let Ok(Some(slot)) = reservation.as_mut().map(Option::take) {
+                    match slot.capture(|out| source.capture(addr, out).ok()) {
+                        Ok(seed) => {
+                            mapped = Some(seed);
+                            capture_decline = "none";
+                        }
+                        Err(slot) => {
+                            // Drop a rejected allocation outside SharedSpace.
+                            reservation = Ok(Some(slot));
+                            capture_decline = "capture";
+                        }
+                    }
+                }
                 if mapped.is_some() || source.append(addr, len, &mut bytes).is_ok() {
                     route = if source.diagnostic_mapping(base).3 {
                         "canonical-shared"
@@ -266,7 +286,7 @@ impl TextureBinding {
         platform::frame_trace::event(
             "nvn_image_seed_capture",
             format_args!(
-                "seed={:p} route={route} bytes={size} buffer={buffer}",
+                "seed={:p} route={route} bytes={size} buffer={buffer} decline={capture_decline}",
                 Arc::as_ptr(&seed)
             ),
         );
@@ -280,6 +300,8 @@ impl TextureBinding {
                 .enroll_cpu(key, &seed);
         }
         state.captured = Some(seed);
+        drop(memory);
+        drop(reservation);
         Ok(true)
     }
 }

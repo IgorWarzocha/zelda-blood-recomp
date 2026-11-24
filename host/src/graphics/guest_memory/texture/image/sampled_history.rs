@@ -141,10 +141,13 @@ impl History {
             .ok_or_else(|| fault("NVN sampled image lost its original CPU generation"))
     }
 
-    pub(super) fn report_read(&self, route: &'static str) {
+    pub(super) fn report_read(&self, route: &'static str, placement: &'static str) {
         platform::frame_trace::event(
             "nvn_sampled_history_read",
-            format_args!("history={} bytes={} route={route}", self.serial, self.bytes),
+            format_args!(
+                "history={} bytes={} route={route} placement={placement}",
+                self.serial, self.bytes
+            ),
         );
     }
 }

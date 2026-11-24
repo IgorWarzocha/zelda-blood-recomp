@@ -42,6 +42,8 @@ def native_code_identity(library, receipt):
                                execution_revision=product["execution_revision"])
     if capture := product.get("native_capture"):
         identity["product"]["native_capture"] = capture
+    if layout := product.get("text_layout"):
+        identity["product"]["text_layout"] = layout
     return identity
 
 

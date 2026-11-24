@@ -1,5 +1,5 @@
 //! Whole private images seeded from an original immutable packed capture.
-use super::{record::buffer, region::SCRATCH, workspace::TilingKernel};
+use super::{record::buffer, workspace::TilingKernel};
 use crate::{
     Error, Surface, TextureInfo, TextureRegion,
     allocation::{Buffer, Span},
@@ -12,6 +12,9 @@ use ash::vk::{self, AccessFlags2 as A, ImageLayout as L, PipelineStageFlags2 as 
 // Direct ASTC writes need no detile scratch. Keep individual packed captures
 // bounded independently of the producer's aggregate live-byte limit.
 const ENCODED_LIMIT: u64 = 64 << 20;
+// Private one-shot producers have their own scratch and lifetime credit.
+// This is not the bounded workspace for ordered raw/image bridge commands.
+const NATIVE_LIMIT: u64 = 64 << 20;
 
 /// Byte-compatible whole-image input. Subresource expansion belongs to
 /// actual use, not to the possibility of selecting a catalogue row.
@@ -64,7 +67,7 @@ impl Geometry {
         let limit = if emulated_astc {
             ENCODED_LIMIT
         } else {
-            SCRATCH
+            NATIVE_LIMIT
         };
         if bytes as u64 != geom.size || geom.size == 0 || geom.size > limit {
             return Ok(Err("packed-size"));
@@ -177,7 +180,7 @@ impl Geometry {
                 } else if linear.is_none() {
                     let at = scratch.next_multiple_of(block * 4);
                     scratch = (at + size).next_multiple_of(4);
-                    if scratch > SCRATCH {
+                    if scratch > NATIVE_LIMIT {
                         return Ok(Err("scratch-size"));
                     }
                     at

@@ -43,13 +43,16 @@ pub(super) fn step(
     }
     // Loads still need their address origins to transfer nested pointer facts.
     // Stores/atomics need consumer addresses only in the final collection pass.
-    let input = if facts.is_some() || matches!(op, 0x381 | 0x981) {
+    let mut opaque = false;
+    let input = if facts.is_some() {
+        arithmetic::consumer_address(word, origins, uniform, scalars, Some(&mut opaque))
+    } else if matches!(op, 0x381 | 0x981) {
         arithmetic::address(word, origins, uniform, scalars)
     } else {
         Origins::default()
     };
     if let Some(facts) = facts {
-        consumer::record(index, word, &input, scalars, facts);
+        consumer::record(index, word, &input, scalars, opaque, facts);
     }
     if arithmetic::transfer(word, index, origins, uniform, carries, scalars) {
         if !matches!(

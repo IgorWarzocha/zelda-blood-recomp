@@ -84,6 +84,7 @@ pub fn identity() -> String {
         } else {
             let digest =
                 crate::sha256::sha256(&fs::read(&path).expect("read direct compiler input"));
+            let digest = indexed_read_enclosure_digest(&path, digest);
             vertex_election_digest(&path, crate::native_source_digest(&path, digest))
         };
         bytes.extend_from_slice(&digest);
@@ -101,6 +102,29 @@ pub fn identity() -> String {
         .iter()
         .map(|b| format!("{b:02x}"))
         .collect()
+}
+
+// The final analysis pass retains the unsigned addend of an existing read
+// origin. Hint sites, keys, order, widths, may-candidates and pointer-hop
+// transfer are unchanged. Emission consumes none of the new enclosures.
+// This alias is for these exact files only; frontend identity still changes.
+fn indexed_read_enclosure_digest(path: &Path, digest: [u8; 32]) -> [u8; 32] {
+    let (current, previous) = match path.to_str() {
+        Some("../ampere-spirv/src/analysis/indexed/arithmetic.rs") => (
+            "c62366b6fad82a766b9f02598c818186f6a27efe6f01d74818fc3064f2a583e4",
+            "ef07f33b95dde4155a1090dedc517ca46919fb505ef254266c80ae91eae6375c",
+        ),
+        Some("../ampere-spirv/src/analysis/indexed/consumer.rs") => (
+            "392d72459928100601cf4a20f8945449b498dda997aacecc996a522c41fd5ffe",
+            "c23cf8549d681e29f791f9eb7d1f3928ea5972a83601895a2ccb162a10661437",
+        ),
+        Some("../ampere-spirv/src/analysis/indexed/transfer.rs") => (
+            "3f42bdd7222832d49608df787879bdb6d4ef15be4764039f0da2cacc602dc6ee",
+            "7379517990ca348857aa9a0aa726cb6b16b9db0368a65b9d0a4fd1f2750f24d6",
+        ),
+        _ => return digest,
+    };
+    crate::equivalent_digest(digest, current, previous)
 }
 
 // The selected policy already keys changed vertex output separately. These
