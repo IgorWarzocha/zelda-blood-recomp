@@ -86,6 +86,7 @@ struct Facts {
     fault: u64,
     tagged: bool,
     prefixes: [usize; n::CBUF_COUNT],
+    read_ranges: Option<Arc<n::Analysis>>,
 }
 impl Facts {
     fn same_code(&self, input: &PacketInputs<'_>, diagnostic: bool) -> bool {
@@ -172,6 +173,13 @@ impl Publication {
                 fault: fault_address,
                 tagged,
                 prefixes: banks::read_prefixes(&input.artifact.interface.constants),
+                read_ranges: if input.source.analysis_result_ready() {
+                    input.source.analysis().ok().filter(|analysis| {
+                        analysis.native_constants == input.artifact.interface.constants
+                    })
+                } else {
+                    None
+                },
             });
         }
         let facts = self.facts.as_ref().unwrap();
@@ -197,6 +205,12 @@ impl Publication {
                 device,
                 facts.scene.is_some() || fade_vertex || (fade_fragment && slot == 7),
                 facts.prefixes[slot],
+                if facts.diagnostic || facts.tagged || facts.origin_reader {
+                    None
+                } else {
+                    facts.read_ranges.as_ref()
+                        .and_then(|analysis| analysis.constant_read_ranges[slot].as_deref())
+                },
                 physical_driver_patch,
             )?;
             constants[slot] = bank.constant;
@@ -220,6 +234,7 @@ impl Publication {
                 }
                 uses.push(usage);
             }
+            uses.extend_from_slice(bank.additional);
             holes.extend_from_slice(bank.holes);
             indirect_driver = indirect_driver.or(bank.indirect);
         }

@@ -27,7 +27,8 @@ pub(super) enum Binding {
 pub(super) struct Mapped {
     input: Bank,
     slice: Option<PhysicalSlice>,
-    counted_prefix: Option<u64>,
+    read_plan: Option<(bool, usize, bool)>,
+    reads: Vec<PhysicalUse>,
     constant: n::ConstantBank,
     holes: Vec<nvn::MapVacancy>,
     proof: MappingProof,
@@ -35,6 +36,7 @@ pub(super) struct Mapped {
 pub(super) struct Bound<'a> {
     pub constant: n::ConstantBank,
     pub usage: Option<PhysicalUse>,
+    pub additional: &'a [PhysicalUse],
     pub holes: &'a [nvn::MapVacancy],
     pub indirect: Option<PhysicalSlice>,
 }
@@ -43,6 +45,7 @@ impl Default for Bound<'_> {
         Self {
             constant: n::ConstantBank::default(),
             usage: None,
+            additional: &[],
             holes: &[],
             indirect: None,
         }
@@ -64,6 +67,7 @@ impl Binding {
         device: &mut Device,
         extra_consumer: bool,
         native_prefix: usize,
+        fixed_reads: Option<&[std::ops::Range<u32>]>,
         physical_driver_patch: Option<(u64, u64)>,
     ) -> Result<Bound<'_>, BootFault> {
         let bank = &input.operands.banks.banks[slot];
@@ -171,7 +175,8 @@ impl Binding {
             *self = Self::Mapped(Mapped {
                 input: bank.clone(),
                 slice,
-                counted_prefix: None,
+                read_plan: None,
+                reads: Vec::new(),
                 constant,
                 holes,
                 proof,
@@ -182,45 +187,64 @@ impl Binding {
         };
         // Only the read footprint changes with executable or diagnostics.
         // Declared bounds and the full original mapping remain with the bank.
-        let usage = if let Some(slice) = &mapped.slice {
+        if let Some(slice) = &mapped.slice {
             if !device.owns_physical(slice) {
                 return Err(fault(nvn::Error::WrongDevice));
             }
-            let bytes = if matches!(bank, Bank::Guest(_)) {
-                let bytes = if extra_consumer || native_prefix == 0 {
-                    slice.size()
-                } else {
-                    slice.size().min(native_prefix as u64)
-                };
-                if mapped.counted_prefix != Some(bytes) {
-                    cache.constant_reads.record(slice.size(), bytes);
-                    mapped.counted_prefix = Some(bytes);
+            let sparse = matches!(bank, Bank::Guest(_)) && !extra_consumer && native_prefix != 0
+                && fixed_reads.is_some_and(|ranges| !ranges.is_empty());
+            let key = (extra_consumer, native_prefix, sparse);
+            if mapped.read_plan != Some(key) {
+                mapped.reads.clear();
+                let mut read_bytes = 0;
+                if sparse {
+                    for r in fixed_reads.unwrap() {
+                        let start = u64::from(r.start);
+                        let end = u64::from(r.end).min(slice.size());
+                        if start < end {
+                            mapped.reads.push(uniform_read(slice, start, end)?);
+                            read_bytes += end - start;
+                        }
+                    }
                 }
-                bytes
-            } else {
-                slice.size()
-            };
-            let range = if bytes == slice.size() {
-                slice.clone()
-            } else {
-                slice.slice(0, bytes).map_err(fault)?
-            };
-            Some(PhysicalUse {
-                range,
-                write: false,
-                read_role: nvn::PhysicalReadRole::Uniform,
-            })
-        } else {
-            None
-        };
+                if read_bytes == 0 {
+                    let bytes = if matches!(bank, Bank::Guest(_))
+                        && !extra_consumer && native_prefix != 0 {
+                        slice.size().min(native_prefix as u64)
+                    } else {
+                        slice.size()
+                    };
+                    mapped.reads.push(uniform_read(slice, 0, bytes)?);
+                    read_bytes = bytes;
+                }
+                if matches!(bank, Bank::Guest(_)) {
+                    cache.constant_reads.record(slice.size(), read_bytes);
+                }
+                mapped.read_plan = Some(key);
+            }
+        }
 
         Ok(Bound {
             constant: mapped.constant,
-            usage,
+            usage: mapped.reads.first().cloned(),
+            additional: mapped.reads.get(1..).unwrap_or_default(),
             holes: &mapped.holes,
             indirect: None,
         })
     }
+}
+
+fn uniform_read(slice: &PhysicalSlice, start: u64, end: u64) -> Result<PhysicalUse, BootFault> {
+    let range = if start == 0 && end == slice.size() {
+        slice.clone()
+    } else {
+        slice.slice(start, end - start).map_err(fault)?
+    };
+    Ok(PhysicalUse {
+        range,
+        write: false,
+        read_role: nvn::PhysicalReadRole::Uniform,
+    })
 }
 
 fn immutable_constant(address: u64, bytes: u64) -> Result<n::ConstantBank, BootFault> {
