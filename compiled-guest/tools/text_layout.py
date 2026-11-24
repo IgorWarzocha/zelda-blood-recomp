@@ -19,6 +19,7 @@ SHN_XINDEX = 0xffff
 ALIGN_LINK = ['-Wl,-z,max-page-size=0x200000', '-Wl,-z,separate-loadable-segments',
               '-Wl,-z,text', '-Wl,--build-id=sha1', '-Wl,--no-relax', '-Wl,--icf=none']
 GUEST_SYMBOL = re.compile(r'(?:f_|cg_core_)[0-9a-f]+')
+OBSERVER_SYMBOLS = {'cg_install_observer', 'bridge_observed_call'}
 SAMPLE = re.compile(r'\s*(\d+)/(\d+)\s+(\d+)\.(\d{9}):\s+cpu-clock:u:\s*'
                     r'([0-9a-f]+)\s+\((.*)\)\s*')
 
@@ -56,7 +57,7 @@ class Image:
     functions: dict
 
 
-def inspect(path, aligned=False):
+def inspect(path, aligned=False, *, ordinary_native=False):
     with path.open('rb') as file:
         elf = ELFFile(file)
         if (elf.elfclass != 64 or not elf.little_endian or elf['e_type'] != 'ET_DYN'
@@ -92,15 +93,18 @@ def inspect(path, aligned=False):
             raise ValueError('layout requires an exact build ID and the original symbol table')
         functions = {}
         for symbol in table.iter_symbols():
-            if not GUEST_SYMBOL.fullmatch(symbol.name):
+            name = symbol.name
+            if ordinary_native and name in OBSERVER_SYMBOLS and symbol['st_shndx'] != 'SHN_UNDEF':
+                raise ValueError(f'native layout excludes original-call observer code in {path}')
+            if not GUEST_SYMBOL.fullmatch(name):
                 continue
             start, size = symbol['st_value'], symbol['st_size']
             if (symbol['st_info']['type'] != 'STT_FUNC' or not size
                     or not rx.p_vaddr <= start < start + size <= rx.p_vaddr + rx.p_filesz):
                 continue
-            if symbol.name in functions:
-                raise ValueError(f'ambiguous guest function: {symbol.name}')
-            functions[symbol.name] = start, size
+            if name in functions:
+                raise ValueError(f'ambiguous guest function: {name}')
+            functions[name] = start, size
         if not functions:
             raise ValueError('layout found no guest functions in the RX load')
         return Image(ids.pop(), rx, functions)
@@ -150,7 +154,7 @@ def sample_stream(raw):
             raise subprocess.CalledProcessError(code, command)
 
 
-def capture_profile(capture, dso):
+def capture_profile(capture, dso, *, ordinary_native=False):
     """Count sampled leaf IPs only, from the original bounded raw recording."""
     run = read_json(capture / 'run.json')
     profile = capture / 'cpu-profile-private'
@@ -162,7 +166,7 @@ def capture_profile(capture, dso):
         sha = file_digest(source, 'sha256').hexdigest()
     if sha != original['sha256']:
         raise ValueError('profile DSO bytes do not match the run manifest')
-    image = inspect(dso)
+    image = inspect(dso, ordinary_native=ordinary_native)
     build_ids = subprocess.check_output(['perf', 'buildid-list', '-i', raw], text=True)
     recorded = {fields[0] for line in build_ids.splitlines()
                 if len(fields := line.split(maxsplit=1)) == 2 and fields[1] == original['path']}
@@ -228,9 +232,9 @@ def capture_profile(capture, dso):
     return image, counts, receipt
 
 
-def order_file(work, profile, control):
+def order_file(work, profile, control, *, ordinary_native=False):
     original, counts, receipt = profile
-    control = inspect(control, aligned=True)
+    control = inspect(control, aligned=True, ordinary_native=ordinary_native)
     order = []
     for name, count in sorted(counts.items(), key=lambda item: (-item[1], item[0])):
         # A strong native shim and an identically named baseline C body are
@@ -265,9 +269,9 @@ def footprint(image, order):
                                          if start + size <= 128 * 1024 * 1024))
 
 
-def verify_order(work, planned, ordered_path, control_path):
+def verify_order(work, planned, ordered_path, control_path, *, ordinary_native=False):
     _, order, control, receipt = planned
-    ordered = inspect(ordered_path, aligned=True)
+    ordered = inspect(ordered_path, aligned=True, ordinary_native=ordinary_native)
     sizes = lambda image: {name: size for name, (_, size) in image.functions.items()}
     if sizes(control) != sizes(ordered):
         raise ValueError('reordering changed guest function symbols or sizes')

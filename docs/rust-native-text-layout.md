@@ -34,8 +34,11 @@ The current native compiler already emits these function sections. Prefer
 `--reuse-native-emission` from the sampled image and retain its original
 `--execution-revision`. A changed compiler or guest image needs a new original
 profile. Diagnostic instruction captures and original-call observer products
-cannot supply an ordinary layout profile or enable that layout mode. Bridge-only changes may retain native code ownership, but require
-their own runtime acceptance.
+cannot supply an ordinary layout profile or enable that layout mode. Strict
+admission checks the sampled and linked ELFs for the original-call gateway
+and installer, even if the receipt or command line omits the observer marker.
+Bridge-only changes may retain native code ownership, but require their own
+runtime acceptance.
 
 ## Paired products
 
@@ -131,12 +134,40 @@ build ID `3f9a79735acd53406702f144f6f6ef2fdc6ac8ae`. Its control is
 SHA-256 `38ac059b199afd7c819b51db3a6158d6a0593a6d1c1b90b99cfa029ac25982a5`,
 build ID `b5860bb142504ddba1b27fe7dabad20078a69f2c`. The full private
 qualification and layout receipts retain the commands and identities.
+The stricter admission reproduced both ELFs byte for byte. The same
+unordered link with the original-call observer bridge was rejected at
+ELF inspection even without the observer export.
 
 Hot-RX admission declined the 12-page prefix because the existing bound is
-eight pages. Neither product has a companion, and both remain on ordinary RX.
-The bound was not widened. The next runtime comparison must use these ordinary
-RX products. Actual backing, hardware-counter effects and Forest throughput
-remain unqualified; function placement alone does not establish those results.
+eight pages. Neither product has a companion. The bound was not widened.
+
+### Ordinary-RX Forest comparison
+
+Desktop runs `20261124T102052.884872Z-performance` (unordered) and
+`20261124T102307.849078Z-performance` (ordered) used the exact paired
+ELFs, the retained host from the source profile, the same private profile
+and warm caches, headless Gamescope, and FSR Quality. Both verified the
+same native shader compiler and admitted the same 248 compute products
+from cache without compiling them. The historical graphics recipe counts
+differed slightly, but both prepared 913 driver products. Both guest
+images had 4 KiB file RX at both PMU endpoints. Both runs reached the same
+Kokiri Forest trail and exited cleanly.
+
+| Measure | Unordered | Ordered |
+| --- | ---: | ---: |
+| Unprobed Forest FPS, from completed guest presents | 2.397 | 2.385 |
+| Forest FPS during the matched part of the PMU windows | 2.303 | 2.200 |
+| L2 instruction-TLB misses per million instructions | 379.2 | 379.9 |
+
+The FPS intervals lie inside the inspected scene brackets and share the
+same elapsed offsets from the third input release. The short, unprobed
+comparison was effectively flat. The lower rate with counters attached
+does not establish a normal-path regression. Whole-window PMU totals
+include callback and host code on the 83 numeric guest workers, not only
+compiled guest instructions. The ordered PMU window ended about 1.2 seconds
+after the final inspected screenshot. The counters show no practical
+improvement in this pair. Retain the ordering route and its exact proof,
+without replacing the installed ELF on the strength of placement alone.
 
 The earlier ordered-ELF pair
 `20261123T151256.519349Z-performance` and
@@ -145,7 +176,7 @@ misses per million instructions with flat Forest FPS. That experiment changed
 backing of an earlier ELF. It does not establish a current Rust-native layout
 or gameplay gain.
 
-The [Echora checklist](echora-transfer-checklist.md) stays open until the
-current image satisfies its original-input and runtime gates. Further
-scene coverage and layout refinement remain ongoing work after a qualified
-implementation.
+The [Echora checklist](echora-transfer-checklist.md) stays open. The
+ordinary pair qualifies placement and boot through Forest for this
+image. A useful frontend saving would need a better order or a qualified
+hot-RX prefix, followed by a matched original-game comparison.

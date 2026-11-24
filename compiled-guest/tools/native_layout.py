@@ -45,7 +45,7 @@ class NativeLayout:
             raise ValueError('layout profile has a different original execution identity')
         if self.product.get('native_capture') or self.product.get('original_call_observer'):
             raise ValueError('diagnostic native products cannot supply ordinary layout profiles')
-        self.profile = capture_profile(args.layout_profile, args.layout_profile_dso)
+        self.profile = capture_profile(args.layout_profile, args.layout_profile_dso, ordinary_native=True)
         image, _, receipt = self.profile
         linked = dict(sha256=receipt['dso_sha256'], build_id=image.build_id)
         if (self.product.get('linked') != linked
@@ -86,7 +86,7 @@ class NativeLayout:
         ordinary = [*command, *ALIGN_LINK, '-o', unordered_temp]
         write_json(work / 'unordered-link.private.json', [str(word) for word in ordinary])
         subprocess.run(ordinary, check=True)
-        planned = order_file(work, self.profile, unordered_temp)
+        planned = order_file(work, self.profile, unordered_temp, ordinary_native=True)
         sizes = lambda image: {name: size for name, (_, size) in image.functions.items()}
         if sizes(self.profile[0]) != sizes(planned[2]):
             raise ValueError('layout changed the sampled native function inventory or extents')
@@ -94,7 +94,7 @@ class NativeLayout:
                    '--symbol-ordering-file=' + str(planned[0]), '-o', ordered_temp]
         write_json(work / 'ordered-link.private.json', [str(word) for word in ordered])
         subprocess.run(ordered, check=True)
-        receipt = verify_order(work, planned, ordered_temp, unordered_temp)
+        receipt = verify_order(work, planned, ordered_temp, unordered_temp, ordinary_native=True)
         inputs = work / 'native-layout-inputs.private.json'
         proof = work / 'guest-text-layout.private.json'
         facts = dict(inputs=dict(path=inputs.name, sha256=digest(inputs)),
