@@ -28,8 +28,8 @@ pub(super) fn run(args: &[String]) -> Result<bool, String> {
             .ok_or_else(|| format!("missing preparation request {key}"))
     };
     let version = value("version")?;
-    if version != "8"
-        || fields.len() != 17
+    if version != "9"
+        || fields.len() != 18
         || value("target_route")? != "native"
         || value("compiler")? != shader::native::compiler_identity()
     {
@@ -60,6 +60,12 @@ pub(super) fn run(args: &[String]) -> Result<bool, String> {
         cooperative_matrix: boolean(value("cooperative_matrix")?)?,
         vulkan_memory_model: boolean(value("vulkan_memory_model")?)?,
         preserved_float16: boolean(value("preserved_float16")?)?,
+        shader_fma: n::FmaFeatures::from_bits(
+            value("shader_fma")?
+                .parse()
+                .map_err(|_| "invalid FMA widths")?,
+        )
+        .ok_or("invalid FMA widths")?,
         denorm_flush_32: boolean(value("denorm_flush_32")?)?,
     };
     if graphics.0[5] != target.compute_subgroup_size

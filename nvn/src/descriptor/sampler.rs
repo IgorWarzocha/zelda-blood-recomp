@@ -1,7 +1,7 @@
 use crate::{Device, Error, Preparation, context::Context};
 use ash::vk;
-pub use native_vk::graphics::SamplerOptions;
 use native_vk::graphics::{GraphicsHeapBindingArray, HeapDescriptor, RetainedSampler};
+pub use native_vk::graphics::{SamplerOptions, SamplerViewRequirements};
 use std::{
     collections::VecDeque,
     sync::{Arc, OnceLock},
@@ -97,23 +97,21 @@ impl Device {
 
     pub fn sampler_view_supported(
         &self,
-        options: SamplerOptions,
-        border: vk::BorderColor,
+        requirements: SamplerViewRequirements,
         format: vk::Format,
         aspects: vk::ImageAspectFlags,
         swizzled: bool,
         stages: vk::ShaderStageFlags,
     ) -> Result<(), Error> {
         self.preparation
-            .sampler_view_supported(options, border, format, aspects, swizzled, stages)
+            .sampler_view_supported(requirements, format, aspects, swizzled, stages)
     }
 }
 
 impl Preparation {
     pub fn sampler_view_supported(
         &self,
-        options: SamplerOptions,
-        border: vk::BorderColor,
+        requirements: SamplerViewRequirements,
         format: vk::Format,
         aspects: vk::ImageAspectFlags,
         swizzled: bool,
@@ -121,7 +119,7 @@ impl Preparation {
     ) -> Result<(), Error> {
         self.context()
             .renderer
-            .sampler_view_supported(options, border, format, aspects, swizzled, stages)
+            .sampler_view_supported(requirements, format, aspects, swizzled, stages)
             .map_err(|_| {
                 Error::Invalid(
                     "sampled view is incompatible with the enabled native sampler features",

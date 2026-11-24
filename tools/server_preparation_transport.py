@@ -169,15 +169,17 @@ def parse_request(path, expected, *, recorded_exact=False):
                 "cooperative_matrix", "preserved_float16", "denorm_flush_32", "fault_source",
                 "optimize", "policy", "chunk_size", "scope"}
     version = request.get("version")
-    if not recorded_exact and (version != "8" or request.get("target_route") != "native"):
+    if not recorded_exact and (version != "9" or request.get("target_route") != "native"):
         raise ValueError("use native-preparation-target.tsv captured by the retained NVN host")
-    if version in ("6", "7", "8"):
+    if version in ("6", "7", "8", "9"):
         required |= {"graphics_subgroups", "sampled_capacity_limit"}
-    if version in ("7", "8"):
+    if version in ("7", "8", "9"):
         required.add("target_route")
-    if version == "8":
+    if version in ("8", "9"):
         required.add("vulkan_memory_model")
-    if (set(request) != required or version not in ("5", "6", "7", "8") or
+    if version == "9":
+        required.add("shader_fma")
+    if (set(request) != required or version not in ("5", "6", "7", "8", "9") or
             request["scope"] not in ("known", "archive", "warm") or
             request["policy"] != "chunks" or request["chunk_size"] != "5000"):
         raise ValueError("unsupported preparation request")
@@ -188,7 +190,7 @@ def parse_request(path, expected, *, recorded_exact=False):
     subgroup = int(request["compute_subgroup_size"])
     if subgroup < 1 or subgroup > 128 or subgroup & (subgroup - 1):
         raise ValueError("invalid requested subgroup")
-    if version in ("6", "7", "8"):
+    if version in ("6", "7", "8", "9"):
         widths = request["graphics_subgroups"].split(",")
         if (len(widths) != 8 or any(not n.isascii() or not n.isdigit() for n in widths)
                 or any(int(n) > 128 or (int(n) and int(n) & (int(n) - 1)) for n in widths)
@@ -202,8 +204,10 @@ def parse_request(path, expected, *, recorded_exact=False):
             raise ValueError(f"invalid requested preparation boolean: {key}")
     if request["optimize"] != "1":
         raise ValueError("preparation requires optimize=1; unoptimized requests are no longer supported")
-    if version == "8" and request["vulkan_memory_model"] not in ("0", "1"):
+    if version in ("8", "9") and request["vulkan_memory_model"] not in ("0", "1"):
         raise ValueError("invalid requested Vulkan memory model")
+    if version == "9" and request["shader_fma"] not in ("0", "1", "2", "3"):
+        raise ValueError("invalid requested exact FMA widths")
     if request["fault_source"] != "-" and not HEX.fullmatch(request["fault_source"]):
         raise ValueError("invalid requested fault source")
     route = request.get("target_route", "legacy")

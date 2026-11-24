@@ -2,3 +2,4 @@
 - Copy rows only to preserve admitted versions across mutation. Disjoint insert keeps existing positive receipts. Removal/replacement marks old mapping dead before new epoch.
 - Validate new receipt against captured owner/revision. Reopen only mappings reachable by mutation, not whole footprint on global epoch change. Recording and issue reject genuinely stale consumed mappings.
 - Only actual vacancies from a frozen map visit the mutable index, after the immutable scan. Filling a hole revokes its old reuse proof without changing its captured absence. Never hold the index across native command encoding, submit or destruction.
+- Single-row geometry loans retain original map-owner identity, insertion ordinal, device context and live revocation. Consumer cut must include that row; current nonempty bounds must fit its original affine backing. No address-only identity or multi-row owner narrowing. Row proof grants no bytes, aliases, CPU visibility or completion.

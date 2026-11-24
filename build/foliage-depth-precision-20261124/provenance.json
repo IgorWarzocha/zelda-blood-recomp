@@ -1,0 +1,81 @@
+{
+  "qualified_source_head": "637be13546ca30e001a8f3b85180e9d59cfa02cb",
+  "driver": {
+    "device": "AMD Radeon RX 9070 XT (RADV GFX1201)",
+    "driver_info": "Mesa 26.2.5-arch1.1",
+    "extension": "VK_KHR_shader_fma",
+    "revision": 1,
+    "advertised_widths": [
+      16,
+      32,
+      64
+    ],
+    "qualified_emitter_widths": [
+      16,
+      32
+    ],
+    "vulkaninfo_sha256": "a674902b22bba29bbbf5aae8c55b603d8974f4538c861b54164353dbdca16c15"
+  },
+  "vulkan_header": {
+    "s_type": 1000579000,
+    "sha256": "2f64fd6c7c3f342b0e44f039f1c359b7f0e6cfcb71a7dca1cc5156282faa3b51"
+  },
+  "primary_sources": [
+    "https://docs.vulkan.org/refpages/latest/refpages/source/VK_KHR_shader_fma.html",
+    "https://docs.vulkan.org/refpages/latest/refpages/source/VkPhysicalDeviceShaderFmaFeaturesKHR.html",
+    "https://github.khronos.org/SPIRV-Registry/extensions/KHR/SPV_KHR_fma.html",
+    "https://registry.khronos.org/SPIR-V/specs/unified1/GLSL.std.450.html",
+    "https://registry.khronos.org/SPIR-V/specs/unified1/SPIRV.html"
+  ],
+  "mesa_archive": {
+    "url": "https://archive.mesa3d.org/mesa-26.2.5.tar.xz",
+    "archive_sha256": "794b3d1729075dae7ebd47c7283b7ca0cdb5dec668f7f11cc0a5d82f6138a0a5",
+    "release_notes": "https://docs.mesa3d.org/relnotes/26.2.5.html"
+  },
+  "qualification_script_sha256": "9e38aa366591155c9c78c59963c8eb1895b94081d86d3b10bb82906788882982",
+  "original_records": [
+    {
+      "source": "31df17d9682dab53f5a5bb5ae851f0606343f6e8ce53b74444e30dd8e81ad940",
+      "original": "49a3bbb2c582e8467b8aaf3493888b5a8d9322da1aaa0d5381bfb6c9b8080ad3",
+      "origin_record_sha256": "c738b8deec9d1db32dd8cbeb5c8da9b9941eec8d58d032bd0fe318461ff0e53a",
+      "original_record_sha256": "807ed7f65a11310d1a0f78029b7e3a6a6c45eeec9a019e6df3c95dfecf7d50a6"
+    },
+    {
+      "source": "f3268ef1949e9f8fdda1cbb8e95c506fe28ccdf74f2dc7490d3e23f78c3630a6",
+      "original": "a84f71ebafe468b3ddae4bdc8e2e9a28408541493a69bd55cc0f228481fe76a6",
+      "origin_record_sha256": "125966b32b0ec192cba178126bd6acc6d4de018298df9f765575147d9d287bf4",
+      "original_record_sha256": "17ba8bb17412c76ac904777abc09c5f3e9ef955eee132f6aabbe9f9934766fd7"
+    },
+    {
+      "source": "573e0e947bba60d314479dd492829c688a17b9a5b2dcfa323f99826c2f86a81d",
+      "original": "7d4492ca1493c371f6ca58bd74da07877bbe1a6007e3f2d476c45f53ed4f991c",
+      "origin_record_sha256": "3e068307cea8f40414e966a934fa4d058f51236ef32b145923a92a7d61625b8e",
+      "original_record_sha256": "9e63a87038fcc4f9d17f04ae9747ce69c320ecf1debffe8ea7c50c04cd07756b"
+    },
+    {
+      "source": "f5d4fa711fc53ee2b9d7c0e76b07fd140f9925e4218b20f3e7ef8240607e5dff",
+      "original": "182d7ff170e9742f4fa0b3e555a51b043ce78b3f00a1e33d7b9b6c4c98f42e04",
+      "origin_record_sha256": "21a4ae733adbd0b2d96bc007d04dceec82aadd708de6d6175a3d320612c00231",
+      "original_record_sha256": "bd18f50189c9ef092e3c10cc19de94c90639689ada9b8111cc5fb718bf48f564"
+    },
+    {
+      "source": "794d84822ef590f292a3af494644287fafa63c2533adcf3179ef7d6b645fdeb3",
+      "original": "4365dc2374fd9edf1d8c668e0545d0e428399f051da09a3bcd37982f44ce82fe",
+      "origin_record_sha256": "32efec362f92e3e1ba41e2e6b58b47c6d9dbdc31138d85799d3f94a061eaab14",
+      "original_record_sha256": "0fe1c9a827aec17d01b9e8d61baad4f9964054ba19e7cf0a0330756e658b13aa"
+    },
+    {
+      "source": "2cb147e38dc90ca8dc7d61a9fff2b73cf294fcacc9b7b72e6991eca1bbe52884",
+      "original": "c070329cc3986080ea661ee69ec42eb271db7b477bb57240b6fe6a2318a41837",
+      "origin_record_sha256": "4ee2426f07cd40b3967ba7742099f9c369bd1e0b1066ac4c14e92b92a97b9b4b",
+      "original_record_sha256": "296b3c416f69654536afee68460e75a4c7c4bf9eb21541fc7d534f88d9547e3f"
+    }
+  ],
+  "limits": [
+    "Portable GLSL Fma is the preserved existing route, not a newly proved IEEE-fused fallback on devices without enabled shader_fma.",
+    "Actual Vulkan device creation, production optimizer/cold preparation and Forest acceptance are integration-owned gates.",
+    "Original resource specialization is absent from the raw shader qualification; executed image handles fault in this CLI mode.",
+    "This does not establish equal original depth/colour inputs, shared depth authority or a fix for white foliage.",
+    "Historical area_loading_records.py and prune-shader-generation.py retain their older 01-era formats; they are outside this runtime gate."
+  ]
+}

@@ -50,7 +50,7 @@ impl Index {
 
     // Each size bucket bounds the earliest possible overlapping start. The
     // exact end check preserves holes before original backing qualification.
-    fn virtual_overlaps(&self, range: Range<u64>, out: &mut BTreeSet<u64>) {
+    pub(super) fn virtual_overlaps(&self, range: Range<u64>, out: &mut BTreeSet<u64>) {
         for (&bits, rows) in &self.virtuals {
             let width = 1u64.checked_shl(bits).unwrap_or(u64::MAX);
             let first = range.start.saturating_sub(width.saturating_sub(1));
@@ -65,6 +65,7 @@ impl Index {
 impl Entries {
     pub(super) fn insert_owner(&mut self, id: u64, owner: Owner) {
         if let Some(old) = self.owners.remove(&id) {
+            old.mapping.retire();
             self.owner_index.remove(id, &old);
         }
         self.owner_index.insert(id, &owner);
@@ -76,6 +77,7 @@ impl Entries {
         self.owners.retain(|&id, owner| {
             let live = owner.life.strong_count() != 0;
             if !live {
+                owner.mapping.retire();
                 index.remove(id, owner);
             }
             live

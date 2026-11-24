@@ -31,7 +31,7 @@ impl Wanted {
             .authority
             .lock()
             .map_err(|_| "authority-lock")?;
-        for write in &plan.writes {
+        for write in plan.writes.iter() {
             let owner = Backing(write.pool.clone());
             // Live CPU pool imports cannot overlap. A different backing at
             // this address is stale evidence, never an old-byte source.
@@ -176,7 +176,7 @@ impl Wanted {
         let mut staged = Staging::new(device);
         let mut observation = memory.cpu_write_observation();
         for hole in &self.holes {
-            for range in unread(hole, &plan.reads) {
+            for range in unread(hole, &plan.buffers.reads) {
                 coherence.capture(
                     memory,
                     &hole.pool,

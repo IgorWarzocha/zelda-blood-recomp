@@ -282,6 +282,7 @@ impl Cache {
             area,
             viewport,
             scissor,
+            raster_values: Some(raster::values(graphics)),
             index,
             vertices,
             binding_layouts: assembly.layouts.clone(),

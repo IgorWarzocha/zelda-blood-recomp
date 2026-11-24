@@ -6,6 +6,7 @@ use ash::vk;
 mod accesses;
 mod address;
 mod compute;
+mod fma;
 mod mesh_arguments;
 mod preparation;
 mod specialization;
@@ -73,6 +74,8 @@ pub struct NativeCapabilities {
     pub storage_image_extended_formats: bool,
     pub shader_float16: bool,
     pub preserved_float16: bool,
+    pub shader_fma_float16: bool,
+    pub shader_fma_float32: bool,
     pub denorm_flush_32: bool,
     pub shader_int8: bool,
     pub shader_int16: bool,
@@ -160,12 +163,18 @@ pub(super) fn validate_hardware(
     options: &NativePipelineOptions,
     logical: &crate::gpu::logical::Logical,
 ) -> Result<(), Error> {
+    let mut fma_types = fma::Types::default();
     let mut at = 5;
     while at < words.len() {
         let count = (words[at] >> 16) as usize;
         if count == 0 || count > words.len() - at {
             return Err(Error::Shader);
         }
+        fma_types.validate(
+            &words[at..at + count],
+            logical.shader_fma_float16,
+            logical.shader_fma_float32,
+        )?;
         if words[at] & 0xffff == 16
             && count == 4
             && words[at + 3] == 16
@@ -274,6 +283,8 @@ impl GameRenderer {
                 != 0,
             shader_float16: self.logical.shader_float16,
             preserved_float16: self.logical.preserved_float16,
+            shader_fma_float16: self.logical.shader_fma_float16,
+            shader_fma_float32: self.logical.shader_fma_float32,
             denorm_flush_32: self.logical.denorm_flush_32,
             shader_int8: self.logical.shader_int8,
             shader_int16: self.logical.core_features.shader_int16 != 0,

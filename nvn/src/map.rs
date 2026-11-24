@@ -2,7 +2,9 @@
 use crate::{Error, Pool, allocation::Span};
 
 mod query;
+mod row;
 pub(crate) use query::Parts;
+pub use row::BindingRow;
 mod shared;
 pub(crate) use shared::Maps;
 use std::{
@@ -15,6 +17,8 @@ use std::{
 
 pub(crate) struct Mapping {
     live: AtomicBool,
+    owner: Epoch,
+    inserted: u64,
     pub start: u64,
     end: u64,
     buffer: Span,
@@ -43,6 +47,23 @@ pub(crate) struct Resident {
 impl Mapping {
     pub(crate) fn contains(&self, address: u64) -> bool {
         self.start <= address && address < self.end
+    }
+
+    pub(crate) fn end(&self) -> u64 {
+        self.end
+    }
+
+    /// Project through this admitted affine owner, never the current map tree.
+    pub(crate) fn cpu_alias(&self, caller: u64, bytes: u64) -> Option<(u64, u64)> {
+        if caller < self.start || caller.checked_add(bytes)? > self.end {
+            return None;
+        }
+        let physical = self.buffer.buffer.address + self.buffer.offset + (caller - self.start);
+        self.buffer
+            .buffer
+            .guest_origin
+            .get()?
+            .cpu_alias(physical, bytes)
     }
 
     pub(crate) fn current(&self) -> bool {
@@ -144,6 +165,8 @@ impl Index {
             start,
             Arc::new(Mapping {
                 live: AtomicBool::new(true),
+                owner: self.epoch.clone(),
+                inserted,
                 start,
                 end,
                 buffer: Span {

@@ -23,7 +23,7 @@ mod region;
 pub use rate::RateBinding;
 pub use region::{TextureRegion, TextureRegionUpload};
 mod draw;
-pub use draw::{Draw, DrawArgs, VertexInput};
+pub use draw::{Draw, DrawArgs, RasterValues, VertexInput};
 mod device;
 mod footprint;
 mod image_footprint;
@@ -43,8 +43,9 @@ mod texture_copy;
 pub use descriptor::{
     Descriptor, DescriptorLayout, DescriptorMaterial, DescriptorValue, MaterialBinding,
     SampledArray, SampledArrayOwner, SampledBinding, SampledGroup, SampledImage, SampledPage,
-    SampledRow, SampledRows, Sampler, SamplerArray, SamplerGroup, SamplerOptions, ShaderPacket,
-    TextureInput, TextureInputOrigin, TextureQualifier, binding_product_totals,
+    SampledRow, SampledRows, Sampler, SamplerArray, SamplerGroup, SamplerOptions,
+    SamplerViewRequirements, ShaderPacket, TextureInput, TextureInputOrigin, TextureQualifier,
+    binding_product_totals,
 };
 pub use texture_copy::ImageReplica;
 mod pipeline;
@@ -55,7 +56,7 @@ pub use predicate::{PredicateDraw, PredicateLineage, PredicateOperand};
 pub use preparation::{BindingCoverage, Preparation, Sealing};
 pub use publication::{DataPublication, DormantInputs, ImmutableRoot, SparseData};
 mod upload_arena;
-pub use map::{MapVacancy, MapWitness};
+pub use map::{BindingRow, MapVacancy, MapWitness};
 pub use physical::{AllocationWitness, PhysicalReadRole, PhysicalSlice, PhysicalUse};
 pub use pipeline::{
     BindingLayout, GraphicsIdentity, GraphicsJob, GraphicsStage, Pipeline, PipelineCompiler,
@@ -96,8 +97,8 @@ pub use allocation::{GuestRegistration, Pool};
 pub use commands::{Recorder, Recording};
 pub use device::Device;
 pub use program::{
-    AccessPoint, AliasTransfer, LaunchMaterials, LinkedBatch, OrderedBatch, PhysicalAccess,
-    PhysicalAccesses, PreparedMetadata, Program, RawProducer, RecordingPool,
+    AccessPoint, AliasTransfer, CpuAccess, LaunchMaterials, LinkedBatch, OrderedBatch,
+    PhysicalAccess, PhysicalAccesses, PreparedMetadata, Program, RawProducer, RecordingPool,
 };
 pub use timeline::Submission;
 pub use upload_arena::{UploadMiss, UploadWitness};

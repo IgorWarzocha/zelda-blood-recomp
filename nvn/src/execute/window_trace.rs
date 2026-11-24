@@ -81,7 +81,8 @@ impl Launch {
                 detail,
                 " topology={:?} raster_discard={} cull={:?} depth_test={} sample_mask={:#x} blend={:?} logic_op={:?} blend_constants={:?}",
                 trace.topology, trace.discard, trace.cull, trace.depth_test, trace.sample_mask,
-                trace.colors.get(slot).map(|c| c.blend), trace.logic_op, trace.blend_constants,
+                trace.colors.get(slot).map(|c| c.blend), trace.logic_op,
+                draw.raster_values.as_ref().filter(|_| self.pipeline.0.raster_values.is_some()).map_or(trace.blend_constants, crate::RasterValues::blend_constants),
             ).unwrap();
         }
         let mut bindings = 0;

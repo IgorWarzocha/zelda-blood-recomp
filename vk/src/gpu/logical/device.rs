@@ -12,6 +12,8 @@ pub(in crate::gpu) struct Logical {
     pub(in crate::gpu) core_features: vk::PhysicalDeviceFeatures,
     pub(in crate::gpu) shader_float16: bool,
     pub(in crate::gpu) preserved_float16: bool,
+    pub(in crate::gpu) shader_fma_float16: bool,
+    pub(in crate::gpu) shader_fma_float32: bool,
     pub(in crate::gpu) denorm_flush_32: bool,
     pub(in crate::gpu) shader_int8: bool,
     pub(in crate::gpu) storage_buffer8: bool,
@@ -93,6 +95,7 @@ pub(super) fn command_pool(device: &ash::Device, family: u32) -> Result<vk::Comm
     unsafe { device.create_command_pool(&info, None) }.map_err(open_err)
 }
 
-fn open_err(result: vk::Result) -> Error {
-    super::open_err(result)
+pub(super) fn open_err(result: vk::Result) -> Error {
+    eprintln!("vk logical device: {result:?}");
+    Error::Device
 }

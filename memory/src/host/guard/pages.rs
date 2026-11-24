@@ -48,22 +48,29 @@ impl GuardedPages {
     }
 
     pub(in crate::host) fn overlaps(&self, start: u64, end: u64) -> bool {
-        self.intersections(start, end).next().is_some()
+        // Disjoint runs have increasing ends. The last start before `end`
+        // either intersects this range or proves every earlier run ends before it.
+        start < end
+            && self
+                .0
+                .range(..end)
+                .next_back()
+                .is_some_and(|(_, run)| start < run.end)
     }
 
-    pub(in crate::host) fn gaps(&self, start: u64, end: u64) -> Vec<(u64, u64)> {
+    pub(in crate::host) fn gaps(
+        &self,
+        start: u64,
+        end: u64,
+    ) -> impl Iterator<Item = (u64, u64)> + '_ {
         let mut at = start;
-        let mut gaps = Vec::new();
-        for (lo, hi) in self.intersections(start, end) {
-            if at < lo {
-                gaps.push((at, lo));
-            }
-            at = hi;
-        }
-        if at < end {
-            gaps.push((at, end));
-        }
-        gaps
+        self.intersections(start, end)
+            .chain(std::iter::once((end, end)))
+            .filter_map(move |(lo, hi)| {
+                let gap = (at < lo).then_some((at, lo));
+                at = hi;
+                gap
+            })
     }
 
     /// Overwrite every covered page, retaining the original generations on

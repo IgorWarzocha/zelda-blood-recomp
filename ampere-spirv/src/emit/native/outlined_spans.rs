@@ -5,6 +5,7 @@ use super::*;
 pub(super) struct Lookup {
     function: u32,
     signature: u32,
+    hinted: bool,
     cache_pointer: Option<u32>,
     pub(super) cache: Option<u32>,
 }
@@ -15,7 +16,13 @@ impl Lookup {
     }
 }
 
-pub(super) fn declare(module: &mut Module, uint: u32, uint64: u32, cached: bool) -> Lookup {
+pub(super) fn declare(
+    module: &mut Module,
+    uint: u32,
+    uint64: u32,
+    cached: bool,
+    hinted: bool,
+) -> Lookup {
     let cache_pointer = cached.then(|| {
         let length = module.constant(uint, 9);
         let array = module.type_array(uint64, length);
@@ -23,9 +30,14 @@ pub(super) fn declare(module: &mut Module, uint: u32, uint64: u32, cached: bool)
     });
     let mut params = vec![uint64, uint, uint64, uint, uint];
     params.extend(cache_pointer);
+    if hinted {
+        let boolean = module.type_bool();
+        params.extend([boolean, uint64]);
+    }
     Lookup {
         function: module.id(),
         signature: module.type_function_params(uint64, &params),
+        hinted,
         cache_pointer,
         cache: None,
     }
@@ -46,21 +58,43 @@ impl Gen {
             n.outlined_spans
         }
         .unwrap();
-        let ty = n.uint64;
+        let hint = hinted.then(|| (self.false_id, self.native_u64(0)));
+        self.native_span_lookup_call(lookup, guest, bytes, access, hint)
+    }
+
+    pub(super) fn native_outlined_hint_span(
+        &mut self,
+        guest: u32,
+        bytes: u32,
+        access: u32,
+        matched: u32,
+        admitted: u32,
+    ) -> Option<u32> {
+        let lookup = self.native.as_ref().unwrap().hinted_spans?;
+        Some(self.native_span_lookup_call(lookup, guest, bytes, access, Some((matched, admitted))))
+    }
+
+    fn native_span_lookup_call(
+        &mut self,
+        lookup: Lookup,
+        guest: u32,
+        bytes: u32,
+        access: u32,
+        hint: Option<(u32, u32)>,
+    ) -> u32 {
+        let ty = self.native.as_ref().unwrap().uint64;
+        // Both root values were snapshotted at invocation entry. Passing them
+        // does not read directory entries on the hinted success path.
         let directory = self.native_root64(ROOT_MEMORY_WORD);
         let count = self.native_root32(1);
         let bytes = self.uconst(bytes);
         let access = self.uconst(access);
-        let args = [lookup.function, directory, count, guest, bytes, access];
-        if let Some(cache) = lookup.cache {
-            self.module.with_id(
-                57,
-                ty,
-                &[args[0], directory, count, guest, bytes, access, cache],
-            )
-        } else {
-            self.module.with_id(57, ty, &args)
+        let mut args = vec![lookup.function, directory, count, guest, bytes, access];
+        args.extend(lookup.cache);
+        if let Some((matched, admitted)) = hint {
+            args.extend([matched, admitted]);
         }
+        self.module.with_id(57, ty, &args)
     }
 
     /// Called after main closes. Only parameters, helper-local variables and module
@@ -78,7 +112,8 @@ impl Gen {
     fn native_span_lookup_emit(&mut self, lookup: Lookup) {
         let ty = self.native.as_ref().unwrap().uint64;
         let ptr64 = self.module.type_pointer(7, ty);
-        // DontInline is consumed by SPIRV-Tools' exhaustive entry-point inliner.
+        // Request sharing through the maintained optimizer. Driver inlining
+        // remains a separate compilation decision.
         self.module
             .function_control(lookup.function, ty, lookup.signature, 2);
         let directory = self.module.with_id(55, ty, &[]);
@@ -89,10 +124,27 @@ impl Gen {
         let cache = lookup
             .cache_pointer
             .map(|pointer| self.module.with_id(55, pointer, &[]));
+        let hint = lookup.hinted.then(|| {
+            (
+                self.module.with_id(55, self.bool_ty, &[]),
+                self.module.with_id(55, ty, &[]),
+            )
+        });
         self.module.label();
         let lo_var = self.module.fn_var(self.fn_uint);
         let hi_var = self.module.fn_var(self.fn_uint);
         let result_var = self.module.fn_var(ptr64);
+        let hint_merge = hint.map(|(matched, admitted)| {
+            // The match flag is independent of the physical-zero sentinel.
+            // A matching hint always wins, even when its physical result faults.
+            self.module.store(result_var, admitted);
+            let search = self.module.id();
+            let done = self.module.id();
+            self.module.selection_merge(done);
+            self.module.branch_cond(matched, done, search);
+            self.module.label_id(search);
+            done
+        });
         if let Some(cache) = cache {
             self.native_outlined_cache_probe(cache, guest, bytes, access);
         }
@@ -105,6 +157,14 @@ impl Gen {
             [lo_var, hi_var, result_var],
             cache,
         );
+        let result = if let Some(done) = hint_merge {
+            self.module.store(result_var, result);
+            self.module.branch(done);
+            self.module.label_id(done);
+            self.module.load(ty, result_var)
+        } else {
+            result
+        };
         self.module.code(254, &[result]);
         self.module.function_end();
     }

@@ -24,12 +24,13 @@ pub(super) fn capture(root: &Path, caps: &nvn::GpuCaps) -> Result<(), BootFault>
     let sampled = caps.sampled_limit;
     n::verify_optimizer().map_err(fault)?;
     let request = format!(
-        "version\t8\nscope\tarchive\ncompiler\t{}\nsource_root\t{root_text}\ntarget_route\tnative\ncompute_subgroup_size\t{}\ndynamic_offsets\t{}\ncooperative_matrix\t{}\npreserved_float16\t{}\ndenorm_flush_32\t{}\nvulkan_memory_model\t{}\nfault_source\t-\noptimize\t1\npolicy\tchunks\nchunk_size\t5000\ngraphics_subgroups\t{subgroups}\nsampled_capacity_limit\t{sampled}\n",
+        "version\t9\nscope\tarchive\ncompiler\t{}\nsource_root\t{root_text}\ntarget_route\tnative\ncompute_subgroup_size\t{}\ndynamic_offsets\t{}\ncooperative_matrix\t{}\npreserved_float16\t{}\nshader_fma\t{}\ndenorm_flush_32\t{}\nvulkan_memory_model\t{}\nfault_source\t-\noptimize\t1\npolicy\tchunks\nchunk_size\t5000\ngraphics_subgroups\t{subgroups}\nsampled_capacity_limit\t{sampled}\n",
         n::compiler_identity(),
         caps.stage_width(n::Stage::Compute),
         u8::from(caps.dynamic_texture_offsets),
         u8::from(caps.matrix_wave32()),
         u8::from(caps.preserved_float16),
+        caps.shader_fma.bits(),
         u8::from(caps.denorm_flush_32),
         u8::from(caps.vulkan_memory_model),
     );

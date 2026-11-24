@@ -12,6 +12,12 @@
 - Read-only loads need current physical-bank ownership. Original stage may retain proof in `Specialization.readonly_constant_banks` before executable selection. Qualify both executable keys and complete request codec. Default and explicitly decoded legacy masks are zero. Literal bank → choose form at emission. Dynamic bank → original bank guard, then mask. Preserve reached bounds, alignment, faults, vector/scalar fallback and alias-visible loads.
 - Outlined constant helpers keep separate read-only/mutable identities. Pass descriptor/fault args, never entry-function SSA. No unused runtime bank flags or cached guest values. Earlier ordered private compute-argument copies do not invalidate the consuming module promise. Other graphics/mesh patch targets stay conservative.
 
+### Floating-point and position contracts
+
+- The SPIR-V arithmetic owner uses NoContraction for scalar/vector arithmetic and GLSL Fma. Separate guest FMUL/FADD retain their rounding boundaries. Decorated GLSL Fma has a consistent single-operation precision contract; this alone does not guarantee IEEE-fused results on every target. Guest FFMA/HFMA still require fused results. Register bitcasts are not a precision contract. Packed-half operations use the same owner; denorm, saturation, conversion and target FMA qualification remain separate.
+- Enabled width-specific shader FMA features select OpFmaKHR for F16/F32; reflect actual emitted widths into artifact requirements and retain them through requests, workers and device admission. Keep original modifiers, DNZ/FTZ, saturation and packed-half qualification. Original FFMA.RZ without DNZ/FTZ/SAT uses one shared integer helper: exact product, jammed alignment, single truncation, preserved subnormals and IEEE special values. Other directed combinations and F64 remain unproved; reject them instead of assuming RNE or device support.
+- All native Position outputs, including mesh arrays and ordinary output blocks, are Invariant. Equal expression/input contracts may then agree across depth and colour passes. Decoration alone does not prove equal inputs, expressions, depth storage or visibility.
+
 ### Images and lanes
 
 - Share image eligibility via `ImageUse::accepts_binding`. Implicit TEX requires derivative-group control, immutable uniform handle and lookup, and unmodified hardware coordinates. Otherwise keep gradients outside descriptor selection. Runtime arrays need the header-directory route and live bounds.

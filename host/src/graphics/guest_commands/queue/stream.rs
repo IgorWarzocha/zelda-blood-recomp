@@ -253,10 +253,20 @@ async fn submit(
     };
     let counts = device.counters();
     let [dense, sparse, vacancies] = counts.coverage;
+    let [
+        window_lends,
+        window_builds,
+        row_loans,
+        coverage_queries,
+        exact_lends,
+        row_admissions,
+        piece_uses,
+        directory_rows,
+    ] = counts.windows;
     platform::frame_trace::event(
         "nvn_submit_detached_summary",
         format_args!(
-            "queue={address} fragments={} prepared_programs={} resource_captures={} mapping_admissions={} cold_images={} complete={} mapping_dense={dense} mapping_sparse={sparse} mapping_vacancies={vacancies}",
+            "queue={address} fragments={} prepared_programs={} resource_captures={} mapping_admissions={} cold_images={} complete={} mapping_dense={dense} mapping_sparse={sparse} mapping_vacancies={vacancies} window_product_lends={window_lends} window_product_builds={window_builds} window_row_loans={row_loans} window_coverage_queries={coverage_queries} window_exact_lends={exact_lends} window_row_admissions={row_admissions} window_piece_uses={piece_uses} window_directory_rows={directory_rows}",
             output.fragments,
             output.native_programs,
             resources.captures(),

@@ -10,6 +10,27 @@ impl Pool {
 }
 
 impl Index {
+    /// Join a sealed native projection to the original live SDK incarnation.
+    /// The native Mapping owns the affine projection, not this lookup.
+    pub fn cpu_projection_owner(&self, access: &nvn::CpuAccess) -> Result<Arc<Pool>, BootFault> {
+        let owner = self
+            .addresses
+            .range(..=access.address)
+            .next_back()
+            .map(|(_, p)| p);
+        owner
+            .filter(|pool| {
+                pool.serial == access.pool
+                    && pool.is_live()
+                    && pool.source == Some(pool.address)
+                    && access.address >= pool.address
+                    && access.address - pool.address <= pool.size
+                    && access.size <= pool.size - (access.address - pool.address)
+            })
+            .cloned()
+            .ok_or_else(|| fault(("retired native CPU projection", access.pool)))
+    }
+
     /// Keep mapped physical pieces. An incomplete or non-affine
     /// texture can still collide with a raw consumer of any of these bytes.
     pub fn device_backings(&self, pool: &Arc<Pool>, start: u64, size: u64) -> Vec<StorageSpan> {

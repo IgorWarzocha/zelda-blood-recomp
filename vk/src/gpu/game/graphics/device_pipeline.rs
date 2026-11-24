@@ -23,6 +23,8 @@ pub struct DeviceShaderStage<'a> {
 pub struct DeviceGraphicsOptions<'a> {
     pub cache_only: bool,
     pub dynamic_vertex_input: bool,
+    /// Core scalar parameters are invocation operands. Enables and write masks stay baked.
+    pub dynamic_raster_values: bool,
     pub trace_id: Option<usize>,
     /// Bounded diagnostics selected by the original recipe and device owner.
     pub capture: Option<super::DeviceGraphicsCapture<'a>>,
@@ -42,6 +44,7 @@ impl Default for DeviceGraphicsOptions<'_> {
         Self {
             cache_only: false,
             dynamic_vertex_input: false,
+            dynamic_raster_values: false,
             trace_id: None,
             capture: None,
             rate_op: None,
@@ -172,17 +175,23 @@ pub unsafe fn create_device_graphics(
             info
         })
         .collect::<Vec<_>>();
-    let dynamic_vertex = [
-        DYNAMIC_RECTANGLES[0],
-        DYNAMIC_RECTANGLES[1],
-        vk::DynamicState::VERTEX_INPUT_EXT,
-        vk::DynamicState::VERTEX_INPUT_BINDING_STRIDE,
-    ];
-    let dynamic = if options.dynamic_vertex_input {
-        &dynamic_vertex[..]
-    } else {
-        &DYNAMIC_RECTANGLES
-    };
+    let mut dynamic = DYNAMIC_RECTANGLES.to_vec();
+    if options.dynamic_vertex_input {
+        dynamic.extend([
+            vk::DynamicState::VERTEX_INPUT_EXT,
+            vk::DynamicState::VERTEX_INPUT_BINDING_STRIDE,
+        ]);
+    }
+    if options.dynamic_raster_values {
+        dynamic.extend([
+            vk::DynamicState::LINE_WIDTH,
+            vk::DynamicState::DEPTH_BIAS,
+            vk::DynamicState::BLEND_CONSTANTS,
+            vk::DynamicState::DEPTH_BOUNDS,
+            vk::DynamicState::STENCIL_COMPARE_MASK,
+            vk::DynamicState::STENCIL_REFERENCE,
+        ]);
+    }
     let static_recipe;
     let recipe = if options.dynamic_vertex_input {
         static_recipe = GraphicsRecipe {
@@ -201,7 +210,7 @@ pub unsafe fn create_device_graphics(
         options.sample_shading,
         options.patch_control_points,
         recipe.negative_one_to_one,
-        dynamic,
+        &dynamic,
     );
     let mut info = fixed.info(&stage_infos, options.layout, mesh);
     if let Some(capture) = options.capture {

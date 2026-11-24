@@ -1,4 +1,5 @@
 """Isolated accelerated display for profiling, never physical scanout evidence."""
+import json
 import os
 from pathlib import Path
 import re
@@ -31,15 +32,22 @@ def wrap(command, env, out, visible=False):
             sys.executable, str(Path(__file__).resolve()), str(out / "display-child-exit.txt"), *command]
 
 
-def exit_code(out, compositor, stopped):
+def exit_code(out, compositor):
     receipt = out / "display-child-exit.txt"
-    if receipt.exists():
+    child, error = None, None
+    try:
         child = int(receipt.read_text().strip())
-        return child or compositor
-    if stopped or compositor != 0:
-        return compositor
-    print("Private compositor exited without a game-process exit receipt", file=sys.stderr)
-    return 1
+        if not -64 <= child <= 255:
+            raise ValueError(f"invalid child return code {child}")
+    except (OSError, ValueError) as problem:
+        error = str(problem)
+        print(f"Private compositor lacks a valid game-process exit receipt: {error}",
+              file=sys.stderr)
+    # Preserve both real wait results. A requested stop cannot substitute the
+    # compositor's success or TERM status for the missing game child result.
+    (out / "display-result.json").write_text(json.dumps(
+        dict(child_exit=child, compositor_exit=compositor, receipt_error=error), indent=2))
+    return 1 if error else child or compositor
 
 
 def display(pid):
@@ -83,5 +91,8 @@ def capture(display, path, stderr):
 if __name__ == "__main__":
     # Gamescope can return zero when its primary child fails.
     child = subprocess.run(sys.argv[2:])
-    Path(sys.argv[1]).write_text(f"{child.returncode}\n")
+    receipt = Path(sys.argv[1])
+    pending = receipt.with_suffix(".pending")
+    pending.write_text(f"{child.returncode}\n")
+    pending.replace(receipt)
     sys.exit(child.returncode if child.returncode >= 0 else 128 - child.returncode)

@@ -223,8 +223,9 @@ impl Coverage {
             |(s, cap)| (format!("{:?}", s), cap.to_string()),
         );
         let vmm = self.target.vulkan_memory_model;
+        let fma = self.target.shader_fma.bits();
         let text = format!(
-            "{{\"version\":2,\"scope\":{},\"compiler\":{},\"optimize\":true,\"work\":{},\"producer_revision\":{},\"inventory_sha256\":{},\"archive_discovery_id\":{},\"fault_source\":{},\"producer_completed\":{complete},\"whole_title_graphics_ready\":false,\"compiled_declared_source_variants\":{},\"unresolved_declarations\":{},\"target\":{{\"route\":{},\"compute_subgroup\":{},\"dynamic_offsets\":{},\"cooperative_matrix\":{},\"preserved_float16\":{},\"denorm_flush_32\":{},\"vulkan_memory_model\":{vmm},\"graphics_subgroups_v_tc_te_g_f_c_t_m\":{subgroups},\"sampled_capacity_limit\":{sampled}}},\"declarations\":[{}],\"retained_requests\":[{}],\"asset_vertex_inventory\":{},\"asset_vertex_products\":[{}]}}\n",
+            "{{\"version\":2,\"scope\":{},\"compiler\":{},\"optimize\":true,\"work\":{},\"producer_revision\":{},\"inventory_sha256\":{},\"archive_discovery_id\":{},\"fault_source\":{},\"producer_completed\":{complete},\"whole_title_graphics_ready\":false,\"compiled_declared_source_variants\":{},\"unresolved_declarations\":{},\"target\":{{\"route\":{},\"compute_subgroup\":{},\"dynamic_offsets\":{},\"cooperative_matrix\":{},\"preserved_float16\":{},\"denorm_flush_32\":{},\"vulkan_memory_model\":{vmm},\"shader_fma\":{fma},\"graphics_subgroups_v_tc_te_g_f_c_t_m\":{subgroups},\"sampled_capacity_limit\":{sampled}}},\"declarations\":[{}],\"retained_requests\":[{}],\"asset_vertex_inventory\":{},\"asset_vertex_products\":[{}]}}\n",
             string(if self.whole_title {
                 "current-archive-declarations"
             } else {
