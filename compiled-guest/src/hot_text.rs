@@ -17,7 +17,9 @@ use crate::RunError;
 use maps::{Scratch, Vma};
 
 const HUGE: usize = 2 * 1024 * 1024;
-const LIMIT: usize = 8 * HUGE;
+// One private prefix per loaded image. Bound both retained anonymous RX
+// and the optional startup work independently of available RAM.
+const LIMIT: usize = 16 * HUGE;
 const BASE_PAGE: u64 = 4096;
 
 struct Plan {
@@ -101,6 +103,7 @@ pub(super) unsafe fn prepare(
     dso: &Path,
     describe: usize,
     hash: impl FnOnce(&Path) -> io::Result<String>,
+    headroom: impl Fn() -> Option<u64>,
 ) -> Result<(), RunError> {
     let result = (|| {
         let dso = dso.canonicalize()?;
@@ -116,7 +119,7 @@ pub(super) unsafe fn prepare(
             }
             Ok(_) => {}
         }
-        unsafe { install(&dso, &sidecar, describe, hash) }
+        unsafe { install(&dso, &sidecar, describe, hash, headroom) }
     })();
     match result {
         Ok(()) => Ok(()),
@@ -153,11 +156,22 @@ fn stamp(m: &Metadata) -> (u64, i64, i64, i64, i64) {
     )
 }
 
+fn require_headroom(available: Option<u64>, required: usize) -> Result<u64, Error> {
+    let available = available.ok_or_else(|| Error::decline("host memory headroom unavailable"))?;
+    if available < required as u64 {
+        return Err(Error::Fallback(format!(
+            "hot RX staging needs {required} bytes of headroom, only {available} available"
+        )));
+    }
+    Ok(available)
+}
+
 unsafe fn install(
     dso: &Path,
     sidecar: &Path,
     describe: usize,
     hash: impl FnOnce(&Path) -> io::Result<String>,
+    headroom: impl Fn() -> Option<u64>,
 ) -> Result<(), Error> {
     if ordinary_requested()? {
         return Err(Error::decline(
@@ -207,6 +221,10 @@ unsafe fn install(
         ));
     }
     let original = |m: &Vma| geometry(m) && m.same_file_rx(&before);
+    // The pinned ELF is already read by the identity check above. Allow for
+    // both populated base pages and their replacement without counting on
+    // release of the original file cache. The alignment padding stays untouched.
+    let staging_available = require_headroom(headroom(), 2 * plan.len)?;
     let mut scratch = Scratch::new(plan.len)?;
     file.read_exact_at(scratch.bytes_mut(), plan.offset)?;
     // Only file-identical immutable instructions may move. A relocated text
@@ -217,6 +235,7 @@ unsafe fn install(
             "live RX bytes differ from the retained file",
         ));
     }
+    let collapse_available = require_headroom(headroom(), plan.len)?;
     scratch.seal_and_collapse()?;
     if !maps::snapshot()?
         .iter()
@@ -267,7 +286,7 @@ unsafe fn install(
         ));
     }
     eprintln!(
-        "guest-hot-text: active sha256={} build_id={} start={:#x} end={:#x} file_offset={:#x} elf_vaddr={:#x} anon_huge_bytes={}",
+        "guest-hot-text: active sha256={} build_id={} start={:#x} end={:#x} file_offset={:#x} elf_vaddr={:#x} anon_huge_bytes={} staging_headroom_bytes={staging_available} collapse_headroom_bytes={collapse_available}",
         plan.sha, plan.build_id, start, end, plan.offset, plan.vaddr, plan.len,
     );
     Ok(())

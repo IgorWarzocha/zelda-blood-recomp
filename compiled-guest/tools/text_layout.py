@@ -14,7 +14,8 @@ from elftools.elf.elffile import ELFFile
 
 
 HUGE = 2 * 1024 * 1024
-HOT_RX_MAX_PAGES = 8
+# Keep in step with the loader's private resident RX budget.
+HOT_RX_MAX_PAGES = 16
 SHN_XINDEX = 0xffff
 ALIGN_LINK = ['-Wl,-z,max-page-size=0x200000', '-Wl,-z,separate-loadable-segments',
               '-Wl,-z,text', '-Wl,--build-id=sha1', '-Wl,--no-relax', '-Wl,--icf=none']

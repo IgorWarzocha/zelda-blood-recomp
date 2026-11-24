@@ -190,9 +190,10 @@ impl NativeGuest {
         &mut self,
         dso: &Path,
         hash: impl FnOnce(&Path) -> std::io::Result<String>,
+        headroom: impl Fn() -> Option<u64>,
     ) -> Result<(), RunError> {
         let describe = unsafe { symbol(self.handle, c"cg_describe")? };
-        unsafe { crate::hot_text::prepare(dso, describe.addr(), hash) }
+        unsafe { crate::hot_text::prepare(dso, describe.addr(), hash, headroom) }
     }
 
     /// Hashes pinned by the generated-code build. Validate every file before enter.
