@@ -138,12 +138,12 @@ impl Device {
         )?;
         let event_count = samples.programs.iter()
             .filter(|program| program.event_signal_address().is_some()).count();
-        let tail = self.submitted.checked_add(event_count as u64 + 1)
-            .ok_or(Error::Invalid("timeline exhausted"))?;
         let observation_programs = samples.programs.len() - usize::from(host_visibility.is_some());
-        let host_points = self.prepare_host_points(
-            &samples.programs[..observation_programs], raw, interior, tail,
+        let (tail, host_points) = self.prepare_host_points(
+            &samples.programs[..observation_programs], raw, event_count,
         )?;
+        let point_count = event_count + host_points.iter()
+            .filter(|point| point.needs_timeline()).count();
         let probe = if self.probe.generation.is_some() {
             self.probe.begin(
                 &self.ctx,
@@ -167,22 +167,26 @@ impl Device {
                 if !encoding.seed_images.is_empty() {
                     seed_groups.push((before, encoding.seed_images.as_slice()));
                 }
+                event_cuts.begin_program(encoding.has_shaders);
                 for (command_index, command) in encoding.commands().enumerate() {
                     buffers.push(vk::CommandBufferSubmitInfo::default().command_buffer(command));
+                    if command_index + 1 == encoding.command_count()
+                        && let Some(address) = program.event_signal_address()
+                    {
+                        event_cuts.record_event(address, buffers.len() + probe_prefix(index + 1));
+                    }
                     if let Some(point) = next_point.next_if(|point| {
                         point.after == index + 1 && point.after_command == command_index + 1
                     }) {
                         buffers.push(vk::CommandBufferSubmitInfo::default()
                             .command_buffer(point.command()));
+                        if point.needs_timeline() {
+                            event_cuts.record_host(point.clone(), buffers.len());
+                        }
                     }
                 }
-                event_cuts.record(
-                    program.event_signal_address(),
-                    buffers.len() + probe_prefix(index + 1),
-                    encoding.has_shaders,
-                );
             }
-            if next_point.next().is_some() || event_cuts.len() != event_count {
+            if next_point.next().is_some() || event_cuts.len() != point_count {
                 return Err(Error::Invalid("producer point lost its original position"));
             }
             let end = samples.programs.len();
@@ -211,7 +215,6 @@ impl Device {
         let waits = waits.into_inner();
         let wait_positions = waits.len();
         let host_points: Arc<[_]> = host_points.into();
-        debug_assert!(host_points.is_empty() || waits.iter().all(|(at, _)| *at == 0));
         let mut receipt = match self.enqueue_seed_consumer(
             buffers,
             seed_acquire,
@@ -241,9 +244,10 @@ impl Device {
                 platform::frame_trace::event(
                     "nvn_host_point_accepted",
                     format_args!(
-                        "batch={} after_program={} after_command={} suffix_programs={} suffix_commands={} report_bytes={} same_submit_info=true",
+                        "batch={} after_program={} after_command={} suffix_programs={} suffix_commands={} report_bytes={} timeline_point={}",
                         receipt.value(), point.after, point.after_command,
                         observation_programs - point.after, point.suffix_commands, point.report_bytes,
+                        point.needs_timeline(),
                     ),
                 );
             }

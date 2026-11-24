@@ -155,10 +155,11 @@ impl Cursor {
                     ),
                 );
             }
-            Err(block)
-                if let Some((value, origin)) = block.wait_trace()
-                    && self.last_block.replace(value) != Some(value) =>
-            {
+            Err(block) => {
+                let Some((value, origin)) = block.wait_trace() else { return; };
+                if self.last_block.replace(value) == Some(value) {
+                    return;
+                }
                 platform::frame_trace::event(
                     "nvn_predicate_consumer",
                     format_args!(
@@ -186,7 +187,6 @@ impl Cursor {
                     ),
                 );
             }
-            _ => {}
         }
     }
 

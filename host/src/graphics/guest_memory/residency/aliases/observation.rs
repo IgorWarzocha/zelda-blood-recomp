@@ -47,7 +47,10 @@ impl HostVisible {
         writer: &nvn::Submission,
     ) -> Option<nvn::HostObservation> {
         let receipt = self.receipt();
-        (receipt.same_timeline(writer) && receipt.value() == writer.value())
+        // The exact retained alias interval is revoked by every overlapping
+        // writer. A later write elsewhere on the page may advance its version
+        // without changing this fragment's original release.
+        (receipt.same_timeline(writer) && receipt.value() <= writer.value())
             .then(|| receipt.host_observation(span))
             .flatten()
     }

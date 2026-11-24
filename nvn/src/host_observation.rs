@@ -5,7 +5,7 @@ use ash::vk;
 use std::{
     collections::VecDeque,
     sync::{
-        Arc,
+        Arc, OnceLock,
         atomic::{AtomicBool, Ordering},
     },
     time::{Duration, Instant},
@@ -20,7 +20,8 @@ pub(crate) struct Point {
     pub(crate) after_command: usize,
     pub(crate) suffix_commands: usize,
     pub(crate) report_bytes: u64,
-    marker: native::Marker,
+    marker: Option<native::Marker>,
+    signal: OnceLock<u64>,
     snapshot: Arc<fault::Snapshot>,
     spans: Box<[PhysicalSlice]>,
     observed: AtomicBool,
@@ -36,10 +37,15 @@ impl Point {
         suffix_commands: usize,
         report_bytes: u64,
         spans: Vec<PhysicalSlice>,
+        native_marker: bool,
     ) -> Result<Arc<Self>, Error> {
-        let marker = native::Marker::new(&timeline.ctx)?;
+        let marker = native_marker.then(|| native::Marker::new(&timeline.ctx)).transpose()?;
         let snapshot = fault::Snapshot::prefix(bank, value, |ctx, command| {
-            marker.record(ctx, command, &spans)
+            native::release(ctx, command, &spans);
+            if let Some(marker) = &marker {
+                marker.record(ctx, command);
+            }
+            Ok(())
         })?;
         Ok(Arc::new(Self {
             timeline: timeline.clone(),
@@ -49,6 +55,7 @@ impl Point {
             suffix_commands,
             report_bytes,
             marker,
+            signal: OnceLock::new(),
             snapshot,
             spans: spans.into_boxed_slice(),
             observed: AtomicBool::new(false),
@@ -57,6 +64,32 @@ impl Point {
 
     pub(crate) fn command(&self) -> vk::CommandBuffer {
         self.snapshot.command()
+    }
+
+    pub(crate) fn needs_timeline(&self) -> bool {
+        self.marker.is_none()
+    }
+
+    pub(crate) fn accept_signal(&self, value: u64) {
+        debug_assert!(self.needs_timeline() && value <= self.value);
+        assert!(self.signal.set(value).is_ok(), "host point accepted twice");
+    }
+
+    fn signal_receipt(&self) -> Result<Option<Submission>, Error> {
+        if !self.needs_timeline() {
+            return Ok(None);
+        }
+        let value = *self.signal.get().ok_or(Error::Invalid("unaccepted host producer point"))?;
+        // Only Point may validate the prefix fault snapshot, after its host
+        // acquire. This receipt is solely the physical semaphore wait target.
+        Ok(Some(Submission {
+            timeline: self.timeline.clone(),
+            value,
+            verdict: None,
+            released_timestamps: None,
+            host_points: None,
+            event_points: None,
+        }))
     }
 
     fn covers(&self, slice: &PhysicalSlice) -> bool {
@@ -70,8 +103,15 @@ impl Point {
     fn completed(&self) -> Result<bool, Error> {
         self.timeline.check_alive()?;
         let observed = self.observed.load(Ordering::Acquire);
-        if !observed && !self.timeline.track(self.marker.completed())? {
-            return Ok(false);
+        if !observed {
+            let ready = if let Some(marker) = &self.marker {
+                self.timeline.track(marker.completed())?
+            } else {
+                self.signal_receipt()?.expect("timeline host point").wait_physical(0)?
+            };
+            if !ready {
+                return Ok(false);
+            }
         }
         // Also fence the observed-ready path: another CPU still needs to
         // order its WB atomic load before any WC snapshot/raw payload load.
@@ -98,8 +138,9 @@ impl Point {
     }
 }
 
-/// Readiness for one admitted host consumer. This is never a queue signal or a
-/// lease-retirement receipt; physical() keeps the original whole-batch owner.
+/// Readiness for one admitted host consumer. The exact native event or
+/// timeline signal is not a lease-retirement receipt; physical() keeps the
+/// original whole-batch owner.
 #[derive(Clone)]
 pub struct HostObservation {
     physical: Submission,
@@ -142,13 +183,27 @@ impl HostObservation {
         self.physical.same_timeline(&other.physical)
     }
 
+    fn order_value(&self) -> u64 {
+        self.point.as_ref().and_then(|point| point.signal.get().copied())
+            .unwrap_or_else(|| self.value())
+    }
+
+    pub(crate) fn wait_target(&self) -> Result<Submission, Error> {
+        if let Some(point) = &self.point
+            && let Some(receipt) = point.signal_receipt()?
+        {
+            return Ok(receipt);
+        }
+        Ok(self.physical.clone())
+    }
+
     pub fn precedes(&self, other: &Self) -> bool {
         (
-            self.value(),
+            self.order_value(),
             self.producer_position().unwrap_or(usize::MAX),
             self.producer_command().unwrap_or(usize::MAX),
         ) < (
-            other.value(),
+            other.order_value(),
             other.producer_position().unwrap_or(usize::MAX),
             other.producer_command().unwrap_or(usize::MAX),
         )
@@ -159,7 +214,7 @@ impl HostObservation {
             Some(point) => {
                 let complete = point.completed()?;
                 if !complete && self.physical.timeline.observed() >= self.value() {
-                    return Err(Error::Invalid("retired host point event remained unset"));
+                    return Err(Error::Invalid("retired host producer point remained incomplete"));
                 }
                 Ok(complete)
             }
@@ -173,8 +228,11 @@ impl HostObservation {
     }
 
     pub fn wait_timeout(&self, nanoseconds: u64) -> Result<bool, Error> {
-        if self.point.is_none() {
+        let Some(point) = &self.point else {
             return self.physical.wait_timeout(nanoseconds);
+        };
+        if let Some(signal) = point.signal_receipt()? {
+            return Ok(signal.wait_physical(nanoseconds)? && self.completed()?);
         }
         let start = Instant::now();
         let budget = Duration::from_nanos(nanoseconds);
@@ -188,13 +246,13 @@ impl HostObservation {
             }
             let ns = remaining.as_nanos().min(u128::from(RECHECK_NS)) as u64;
             if self.physical.wait_physical(ns)? && !self.completed()? {
-                return Err(Error::Invalid("retired host point event remained unset"));
+                return Err(Error::Invalid("retired host producer point remained incomplete"));
             }
         }
     }
 
     pub(crate) fn recheck_ns(&self, ns: u64) -> u64 {
-        if self.point.is_some() {
+        if self.point.as_ref().is_some_and(|point| !point.needs_timeline()) {
             ns.min(RECHECK_NS)
         } else {
             ns

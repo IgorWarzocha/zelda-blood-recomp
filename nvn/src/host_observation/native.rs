@@ -41,7 +41,7 @@ pub(super) fn supported(ctx: &Context) -> bool {
                 .contains(vk::QueueFlags::GRAPHICS | vk::QueueFlags::COMPUTE)
         });
     eprintln!(
-        "nvn: host producer points qualified={supported} driver={:?} version={:#x} info={info:?} device={name:?} family={} fallback=physical-tail",
+        "nvn: host producer points qualified={supported} driver={:?} version={:#x} info={info:?} device={name:?} family={} fallback=timeline-point",
         driver.driver_id, properties.driver_version, ctx.family
     );
     supported
@@ -53,8 +53,8 @@ pub(super) fn supported(ctx: &Context) -> bool {
 pub(super) fn acquire_host_reads() {
     std::sync::atomic::fence(std::sync::atomic::Ordering::Acquire);
     #[cfg(target_arch = "x86_64")]
-    // SAFETY: x86_64 guarantees SSE2. Point admission restricts this call to
-    // the qualified Linux/x86_64 route.
+    // SAFETY: x86_64 guarantees SSE2. The event path is additionally
+    // restricted to the qualified Linux/x86_64 route.
     unsafe {
         std::arch::x86_64::_mm_lfence();
     }
@@ -80,45 +80,18 @@ impl Marker {
         })
     }
 
-    pub fn record(
-        &self,
-        ctx: &Context,
-        command: vk::CommandBuffer,
-        spans: &[PhysicalSlice],
-    ) -> Result<(), Error> {
-        let barriers = spans
-            .iter()
-            .map(|slice| {
-                vk::BufferMemoryBarrier2::default()
-                    .src_stage_mask(vk::PipelineStageFlags2::ALL_COMMANDS)
-                    .src_access_mask(vk::AccessFlags2::MEMORY_WRITE)
-                    .dst_stage_mask(vk::PipelineStageFlags2::HOST)
-                    .dst_access_mask(vk::AccessFlags2::HOST_READ)
-                    .src_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
-                    .dst_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
-                    .buffer(slice.span.buffer.handle)
-                    .offset(slice.span.offset)
-                    .size(slice.span.len)
-            })
-            .collect::<Vec<_>>();
+    pub fn record(&self, ctx: &Context, command: vk::CommandBuffer) {
         let event_scope = [vk::MemoryBarrier2::default()
             .src_stage_mask(vk::PipelineStageFlags2::ALL_COMMANDS)
             .src_access_mask(vk::AccessFlags2::MEMORY_WRITE)];
         unsafe {
-            // The preceding fault copy's HOST release is in this same command
-            // buffer. RADV emits the accumulated source flushes before the EOP
-            // event write; no invented transfer is used as a portable witness.
-            ctx.vk.cmd_pipeline_barrier2(
-                command,
-                &vk::DependencyInfo::default().buffer_memory_barriers(&barriers),
-            );
+            // The preceding fault copy and exact HOST releases are in this
+            // same command buffer; the qualified RADV EOP orders the event.
             ctx.vk.cmd_set_event2(
-                command,
-                self.event,
+                command, self.event,
                 &vk::DependencyInfo::default().memory_barriers(&event_scope),
             );
         }
-        Ok(())
     }
 
     pub fn completed(&self) -> Result<bool, Error> {
@@ -129,5 +102,27 @@ impl Marker {
 impl Drop for Marker {
     fn drop(&mut self) {
         unsafe { self.ctx.vk.destroy_event(self.event, None) };
+    }
+}
+
+/// An explicit availability/visibility release before either the qualified
+/// event or an ALL_COMMANDS timeline signal observed by the host.
+pub(super) fn release(ctx: &Context, command: vk::CommandBuffer, spans: &[PhysicalSlice]) {
+    let barriers = spans.iter().map(|slice| {
+        vk::BufferMemoryBarrier2::default()
+            .src_stage_mask(vk::PipelineStageFlags2::ALL_COMMANDS)
+            .src_access_mask(vk::AccessFlags2::MEMORY_WRITE)
+            .dst_stage_mask(vk::PipelineStageFlags2::HOST)
+            .dst_access_mask(vk::AccessFlags2::HOST_READ)
+            .src_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
+            .dst_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
+            .buffer(slice.span.buffer.handle)
+            .offset(slice.span.offset)
+            .size(slice.span.len)
+    }).collect::<Vec<_>>();
+    unsafe {
+        ctx.vk.cmd_pipeline_barrier2(
+            command, &vk::DependencyInfo::default().buffer_memory_barriers(&barriers),
+        );
     }
 }

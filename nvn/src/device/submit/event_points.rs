@@ -10,8 +10,13 @@ pub(in crate::device) struct Cuts {
     shaders: usize,
 }
 
+enum Kind {
+    Event(u64),
+    Host(Arc<crate::host_observation::Point>),
+}
+
 struct Cut {
-    address: u64,
+    kind: Kind,
     after: usize,
     shaders: usize,
 }
@@ -21,11 +26,16 @@ impl Cuts {
         self.rows.len()
     }
 
-    pub(super) fn record(&mut self, address: Option<u64>, after: usize, shaders: bool) {
+    pub(super) fn begin_program(&mut self, shaders: bool) {
         self.shaders += usize::from(shaders);
-        if let Some(address) = address {
-            self.rows.push(Cut { address, after, shaders: self.shaders });
-        }
+    }
+
+    pub(super) fn record_event(&mut self, address: u64, after: usize) {
+        self.rows.push(Cut { kind: Kind::Event(address), after, shaders: self.shaders });
+    }
+
+    pub(super) fn record_host(&mut self, point: Arc<crate::host_observation::Point>, after: usize) {
+        self.rows.push(Cut { kind: Kind::Host(point), after, shaders: self.shaders });
     }
 
     pub(in crate::device) fn offset(&mut self, commands: usize) {
@@ -42,7 +52,8 @@ impl Cuts {
     }
 
     pub(super) fn tail_shaders(&self, shaders: bool) -> bool {
-        shaders && self.rows.last().is_none_or(|last| last.shaders < self.shaders || self.shaders == 0)
+        shaders && self.rows.iter().rev().find(|row| matches!(&row.kind, Kind::Event(_)))
+            .is_none_or(|last| last.shaders < self.shaders || self.shaders == 0)
     }
 
     pub(super) fn prepare<'a, 'b>(
@@ -66,7 +77,8 @@ impl Cuts {
             at = cut.after;
             // The fault bank is cumulative. Lend the preceding immutable
             // snapshot when no additional guest shader ran before this signal.
-            let snapshot = if cut.shaders > shaders {
+            let is_event = matches!(&cut.kind, Kind::Event(_));
+            let snapshot = if is_event && cut.shaders > shaders {
                 let snapshot = device.faults.prepare(&device.preparation.0.fault, Vec::new())?;
                 output.push(vk::CommandBufferSubmitInfo::default().command_buffer(snapshot.command()));
                 result.insertions.push(at);
@@ -74,9 +86,11 @@ impl Cuts {
             } else {
                 None
             };
-            shaders = cut.shaders;
+            if is_event {
+                shaders = cut.shaders;
+            }
             result.points.push(Point {
-                address: cut.address,
+                kind: cut.kind,
                 after: output.len(),
                 value: device.submitted + index as u64 + 1,
                 snapshot,
@@ -95,7 +109,7 @@ pub(super) struct Prepared {
 }
 
 struct Point {
-    address: u64,
+    kind: Kind,
     after: usize,
     value: u64,
     snapshot: Option<crate::fault::Prepared>,
@@ -156,6 +170,13 @@ impl Prepared {
             if let Some(snapshot) = point.snapshot {
                 faults.accept(point.value, snapshot);
             }
+            let address = match point.kind {
+                Kind::Event(address) => address,
+                Kind::Host(host) => {
+                    host.accept_signal(point.value);
+                    continue;
+                }
+            };
             let receipt = Submission {
                 timeline: timeline.clone(),
                 value: point.value,
@@ -166,10 +187,10 @@ impl Prepared {
             };
             platform::frame_trace::event(
                 "nvn_event_producer_point",
-                format_args!("batch={tail} producer={} physical={} after_command={}", point.value, point.address, point.after),
+                format_args!("batch={tail} producer={} physical={} after_command={}", point.value, address, point.after),
             );
-            receipts.insert(point.address, receipt);
+            receipts.insert(address, receipt);
         }
-        Some(Arc::new(receipts))
+        (!receipts.is_empty()).then(|| Arc::new(receipts))
     }
 }

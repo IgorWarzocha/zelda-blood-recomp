@@ -8,8 +8,7 @@ impl Device {
     /// Scheduling permission only. The accepted physical sequence and current
     /// CPU publication still have to establish their own exact proofs.
     pub fn can_nominate_report_points(&self) -> bool {
-        self.host_points.supported
-            && self.new_images.is_empty()
+        self.new_images.is_empty()
             && self.probe.generation.is_none()
             && !self.window_trace.active()
             && self.world_trace.is_none()
@@ -22,17 +21,14 @@ impl Device {
         &self,
         lists: &[Program],
         raw: &[PhysicalSlice],
-        interior: &[(usize, Submission)],
-        value: u64,
-    ) -> Result<Vec<Arc<Point>>, Error> {
-        // Keep one original VkSubmitInfo2 and its original whole-tail owners.
-        // Unsupported companions never acquire an inferred observation position.
-        if !self.can_nominate_report_points()
-            || raw.is_empty()
-            || lists.is_empty()
-            || !interior.is_empty()
-        {
-            return Ok(Vec::new());
+        event_count: usize,
+    ) -> Result<(u64, Vec<Arc<Point>>), Error> {
+        let base_tail = self.submitted.checked_add(event_count as u64 + 1)
+            .ok_or(Error::Invalid("timeline exhausted"))?;
+        // Exact physical positions are carried across interior waits and
+        // auxiliaries. Opaque effects never acquire an inferred observation.
+        if !self.can_nominate_report_points() || raw.is_empty() || lists.is_empty() {
+            return Ok((base_tail, Vec::new()));
         }
         let mut ordinary = lists.len() >= 2;
         let mut reports = true;
@@ -43,13 +39,16 @@ impl Device {
                 || encoding.generated_use().is_some()
                 || !encoding.seed_images.is_empty()
             {
-                return Ok(Vec::new());
+                return Ok((base_tail, Vec::new()));
             }
-            ordinary &= !encoding.has_timestamps() && effect.supported;
+            // Semantic report/query reductions are already part of the
+            // complete physical Program. Their retained exact effects permit
+            // a whole-program cut even in a mixed ordinary/report batch.
+            ordinary &= effect.supported || effect.reports_supported;
             reports &= effect.reports_supported;
         }
         if !ordinary && !reports {
-            return Ok(Vec::new());
+            return Ok((base_tail, Vec::new()));
         }
         let effects = lists
             .iter()
@@ -104,7 +103,10 @@ impl Device {
                 .1
                 .push(slice.clone());
         }
-        groups
+        let native_marker = self.host_points.supported;
+        let value = base_tail.checked_add(if native_marker { 0 } else { groups.len() as u64 })
+            .ok_or(Error::Invalid("timeline exhausted"))?;
+        let points = groups
             .into_iter()
             .map(|((after, command), (report, spans))| {
                 let suffix = lists[after - 1..]
@@ -131,8 +133,10 @@ impl Device {
                     suffix,
                     report_bytes,
                     spans,
+                    native_marker,
                 )
             })
-            .collect()
+            .collect::<Result<Vec<_>, Error>>()?;
+        Ok((value, points))
     }
 }

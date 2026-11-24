@@ -34,7 +34,7 @@ impl ProgressWait {
         changed: impl FnOnce() -> bool,
         ns: u64,
     ) -> Result<(), Error> {
-        self.wait(receipt.physical(), changed, receipt.recheck_ns(ns))?;
+        self.wait(&receipt.wait_target()?, changed, receipt.recheck_ns(ns))?;
         if receipt.producer_position().is_some() {
             // Remember a real tail completion without consuming its possibly
             // later shader verdict. An unset event after that tail is an error,
