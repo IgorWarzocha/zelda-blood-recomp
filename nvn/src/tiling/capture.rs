@@ -17,11 +17,14 @@ use std::{
         Arc, Mutex, Weak,
         atomic::{AtomicU64, Ordering},
     },
+    time::{Duration, Instant},
 };
 
 // System memory, not BAR/VRAM. Captures replace existing RAM snapshots;
 // catalogue retention, producer jobs and idle pages share this ceiling.
-const BYTES: u64 = 1 << 30;
+const BASE_BYTES: u64 = 1 << 30;
+const MAX_BYTES: u64 = 2 << 30;
+const SYSTEM_RESERVE: u64 = 2 << 30;
 const PAGES: usize = 768;
 const IDLE_BYTES: u64 = 32 << 20;
 const MAX_LINEAR: u64 = 128 << 20;
@@ -48,15 +51,21 @@ pub struct PackedSeed {
 
 impl PackedSeedReservation {
     pub fn capture(
-        self,
+        mut self,
         fill: impl for<'a> FnOnce(&'a mut [MaybeUninit<u8>]) -> Option<&'a [u8]>,
-    ) -> Option<PackedSeed> {
-        Some(PackedSeed {
+    ) -> Result<PackedSeed, Self> {
+        let Some(span) = self.slot.capture(fill) else {
+            return Err(self);
+        };
+        Ok(PackedSeed {
             info: self.info,
             desc: self.desc,
             layout: self.layout,
             geometry: self.geometry,
-            source: self.slot.capture(fill)?,
+            source: Arc::new(Packed {
+                span,
+                slot: self.slot,
+            }),
         })
     }
 }
@@ -76,24 +85,26 @@ impl Preparation {
         desc: &TexDesc,
         geom: &Layout,
         bytes: usize,
-    ) -> Option<PackedSeedReservation> {
+    ) -> Result<PackedSeedReservation, &'static str> {
         let ctx = self.context();
         let native_astc = ctx.caps.core.texture_compression_astc_ldr != 0;
-        let geometry = Geometry::admit(info, desc, geom, bytes, native_astc)
-            .ok()?
-            .ok();
-        if geometry.is_none() {
-            let format = guest_layout::format_info(desc.format).ok()?;
-            if !desc.is_linear()
-                || geom.size > MAX_LINEAR
-                || format.expand_rgb
-                || format.conversion != Conversion::None
-                || (!native_astc && crate::astc::Format::of(info.format).is_some())
-            {
-                return None;
-            }
-        }
-        Some(PackedSeedReservation {
+        let geometry =
+            match Geometry::admit(info, desc, geom, bytes, native_astc).map_err(|_| "geometry")? {
+                Ok(geometry) => Some(geometry),
+                Err(reason) => {
+                    let format = guest_layout::format_info(desc.format).map_err(|_| "geometry")?;
+                    if !desc.is_linear()
+                        || geom.size > MAX_LINEAR
+                        || format.expand_rgb
+                        || format.conversion != Conversion::None
+                        || (!native_astc && crate::astc::Format::of(info.format).is_some())
+                    {
+                        return Err(reason);
+                    }
+                    None
+                }
+            };
+        Ok(PackedSeedReservation {
             info,
             desc: *desc,
             layout: *geom,
@@ -110,10 +121,12 @@ pub(crate) struct Bank(Arc<Mutex<State>>);
 struct State {
     pages: Vec<Arc<Page>>,
     reserved: u64,
+    allocating: u64,
     transitioning: usize,
     pressure: u64,
     allocation_failures: u64,
     unavailable: bool,
+    headroom: Option<(Instant, u64)>,
 }
 
 struct Page {
@@ -133,7 +146,6 @@ struct Slot {
     bank: Weak<Mutex<State>>,
     range: Range<u64>,
     bytes: usize,
-    captured: bool,
 }
 
 pub(crate) struct Packed {
@@ -142,57 +154,44 @@ pub(crate) struct Packed {
 }
 
 impl Bank {
-    fn reserve(&self, ctx: &Arc<Context>, bytes: usize) -> Option<Slot> {
-        let aligned = (bytes as u64).checked_next_multiple_of(extent::ALIGNMENT)?;
+    fn reserve(&self, ctx: &Arc<Context>, bytes: usize) -> Result<Slot, &'static str> {
+        let aligned = (bytes as u64)
+            .checked_next_multiple_of(extent::ALIGNMENT)
+            .ok_or("size")?;
         if aligned == 0 {
-            return None;
+            return Err("size");
         }
         let capacity = match aligned {
             0..=65536 => 1 << 20,
             65537..=2097152 => 4 << 20,
-            _ => aligned.checked_next_multiple_of(4096)?,
+            _ => aligned.checked_next_multiple_of(4096).ok_or("size")?,
         };
         loop {
             let retired = {
                 let mut state = self.0.lock().unwrap();
                 if state.unavailable {
-                    return None;
+                    return Err("memory-type");
                 }
                 for page in &state.pages {
                     if page.buffer.size >= aligned
                         && let Some(slot) = page.take(&self.0, bytes, aligned)
                     {
-                        return Some(slot);
+                        return Ok(slot);
                     }
                 }
-                if state.reserved + capacity <= BYTES
+                if state.reserved + capacity <= MAX_BYTES
                     && state.pages.len() + state.transitioning < PAGES
                 {
-                    state.reserved += capacity;
                     state.transitioning += 1;
                     break;
                 }
                 let Some(i) = state.pages.iter().position(|p| Arc::strong_count(p) == 1) else {
-                    state.pressure += 1;
-                    if state.pressure.is_power_of_two() {
-                        eprintln!(
-                            "nvn: mapped packed capture declines={} reserved_bytes={} occupied_bytes={} pages={} request={bytes}",
-                            state.pressure,
-                            state.reserved,
-                            state
-                                .pages
-                                .iter()
-                                .map(|p| p.used.load(Ordering::Relaxed))
-                                .sum::<u64>(),
-                            state.pages.len(),
-                        );
-                    }
-                    return None;
+                    return Err(state.decline("capacity", bytes as u64));
                 };
                 state.transitioning += 1;
                 state.pages.swap_remove(i)
             };
-            let returned = retired.buffer.size;
+            let returned = retired.buffer.memory.bytes;
             drop(retired);
             let mut state = self.0.lock().unwrap();
             state.reserved -= returned;
@@ -200,19 +199,32 @@ impl Bank {
         }
         // Allocation is outside both the pool and the address-space loan.
         // A page being created or returned still consumes physical capacity.
-        let result = Page::allocate(ctx, capacity);
+        let mut denial = "capacity";
+        let mut charged = 0;
+        let result = Page::allocate(ctx, capacity, &mut |physical| {
+            let mut state = self.0.lock().unwrap();
+            if let Err(reason) = state.charge(physical) {
+                denial = state.decline(reason, physical);
+                return false;
+            }
+            charged = physical;
+            true
+        });
         let mut state = self.0.lock().unwrap();
         state.transitioning -= 1;
+        state.allocating -= charged;
         match result {
-            Ok(page) => {
+            Ok(Some(page)) => {
+                debug_assert_eq!(charged, page.buffer.memory.bytes);
                 let slot = page
                     .take(&self.0, bytes, aligned)
                     .expect("new packed capture page has a slot");
                 state.pages.push(page);
-                Some(slot)
+                Ok(slot)
             }
+            Ok(None) => Err(denial),
             Err(error) => {
-                state.reserved -= capacity;
+                state.reserved -= charged;
                 if matches!(error, Error::NoDevice(_)) {
                     state.unavailable = true;
                 }
@@ -223,22 +235,81 @@ impl Bank {
                         state.allocation_failures,
                     );
                 }
-                None
+                Err(if state.unavailable {
+                    "memory-type"
+                } else {
+                    "allocation"
+                })
             }
         }
     }
 }
 
+impl State {
+    fn charge(&mut self, bytes: u64) -> Result<(), &'static str> {
+        let next = self.reserved.checked_add(bytes).ok_or("capacity")?;
+        if next > MAX_BYTES {
+            return Err("capacity");
+        }
+        if next > BASE_BYTES {
+            if self
+                .headroom
+                .is_none_or(|(at, _)| at.elapsed() >= Duration::from_millis(250))
+            {
+                let available =
+                    platform::memory::memory_headroom().map_or(0, |p| p.available_bytes);
+                let credit = available
+                    .saturating_sub(SYSTEM_RESERVE)
+                    .saturating_sub(self.allocating);
+                self.headroom = Some((Instant::now(), credit));
+            }
+            if self.headroom.is_none_or(|(_, credit)| credit < bytes) {
+                return Err("system-headroom");
+            }
+        }
+        if let Some((_, credit)) = &mut self.headroom {
+            // Don't reuse a kernel sample as permission for several pages.
+            *credit = credit.saturating_sub(bytes);
+        }
+        self.reserved = next;
+        self.allocating += bytes;
+        Ok(())
+    }
+
+    fn decline(&mut self, reason: &'static str, bytes: u64) -> &'static str {
+        self.pressure += 1;
+        if self.pressure.is_power_of_two() {
+            eprintln!(
+                "nvn: mapped packed capture declines={} reason={reason} reserved_bytes={} occupied_bytes={} pages={} request={bytes}",
+                self.pressure,
+                self.reserved,
+                self.pages
+                    .iter()
+                    .map(|p| p.used.load(Ordering::Relaxed))
+                    .sum::<u64>(),
+                self.pages.len(),
+            );
+        }
+        reason
+    }
+}
+
 impl Page {
-    fn allocate(ctx: &Arc<Context>, capacity: u64) -> Result<Arc<Self>, Error> {
-        let buffer = Buffer::packed_capture(ctx, capacity)?;
+    fn allocate(
+        ctx: &Arc<Context>,
+        capacity: u64,
+        admit: &mut dyn FnMut(u64) -> bool,
+    ) -> Result<Option<Arc<Self>>, Error> {
+        let Some(buffer) = Buffer::packed_capture(ctx, capacity, admit)? else {
+            return Ok(None);
+        };
         let ptr = buffer.memory.mapped()?;
-        Ok(Arc::new(Self {
+        Ok(Some(Arc::new(Self {
             buffer,
             ptr,
             free: Mutex::new(extent::Free::new(capacity)),
             used: AtomicU64::new(0),
-        }))
+        })))
     }
 
     fn take(
@@ -258,16 +329,15 @@ impl Page {
             bank: Arc::downgrade(bank),
             range,
             bytes,
-            captured: false,
         })
     }
 }
 
 impl Slot {
     fn capture(
-        mut self,
+        &mut self,
         fill: impl for<'b> FnOnce(&'b mut [MaybeUninit<u8>]) -> Option<&'b [u8]>,
-    ) -> Option<Arc<Packed>> {
+    ) -> Option<Span> {
         let len = self.bytes;
         let padded = len.next_multiple_of(4);
         let offset = self.range.start;
@@ -280,13 +350,11 @@ impl Slot {
             return None;
         }
         tail.write_copy_of_slice(&[0; 3][..tail.len()]);
-        let span = Span {
+        Some(Span {
             buffer: page.buffer.clone(),
             offset,
             len: padded as u64,
-        };
-        self.captured = true;
-        Some(Arc::new(Packed { slot: self, span }))
+        })
     }
 }
 
@@ -299,10 +367,7 @@ impl Drop for Slot {
             let bytes = self.range.end - self.range.start;
             page.used.fetch_sub(bytes, Ordering::Relaxed) == bytes
         };
-        if self.captured
-            && empty
-            && let Some(bank) = self.bank.upgrade()
-        {
+        if empty && let Some(bank) = self.bank.upgrade() {
             release_idle(&bank, page);
         }
     }
@@ -323,15 +388,15 @@ fn release_idle(bank: &Mutex<State>, page: Arc<Page>) {
             .pages
             .iter()
             .filter(|p| Arc::strong_count(p) == 1)
-            .map(|p| p.buffer.size)
+            .map(|p| p.buffer.memory.bytes)
             .sum::<u64>();
-        if idle + page.buffer.size <= IDLE_BYTES {
+        if idle + page.buffer.memory.bytes <= IDLE_BYTES {
             return;
         }
         state.transitioning += 1;
         state.pages.swap_remove(index)
     };
-    let bytes = retired.buffer.size;
+    let bytes = retired.buffer.memory.bytes;
     drop(page);
     drop(retired);
     let mut state = bank.lock().unwrap();
