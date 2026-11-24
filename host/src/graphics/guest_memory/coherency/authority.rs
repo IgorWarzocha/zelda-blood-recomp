@@ -109,6 +109,13 @@ impl Authority {
 }
 
 impl State {
+    pub(super) fn pending_publication_overlap(&self, page: Range<u64>) -> bool {
+        self.pending
+            .as_ref()
+            .is_some_and(|pending| pending.overlaps(page.clone()).next().is_some())
+            || self.preserving.overlaps(page).next().is_some()
+    }
+
     // The native guard is page-wide; SDK values can be strictly smaller.
     pub(super) fn canonical_operand(&self, address: u64, size: u64) -> bool {
         let page = address & !(PAGE_SIZE - 1);

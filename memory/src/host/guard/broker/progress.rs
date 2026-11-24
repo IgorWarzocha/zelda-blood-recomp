@@ -42,6 +42,9 @@ pub enum CpuGuardProgress<R> {
     /// Commit did not establish the original fault page. Requalify it, but
     /// don't extend that retry to optional neighbouring observations.
     Retry,
+    /// Run an admission that may need a contended producer owner. On
+    /// notification, resume the same attempt and lend its admitted receipt.
+    Admit(Box<dyn FnOnce() -> Result<(), String> + Send>),
     /// Materialise only after physical readiness. Accepted work runs once
     /// during shutdown too; after the commit, recheck the original page.
     Work(Box<dyn FnOnce() -> Result<(), String> + Send>),

@@ -130,8 +130,9 @@ impl Resources {
                 Ok(())
             })
             .map_err(fault)?;
-        let accepted = read(device, &[work])?;
         let pending = cut.finish();
+        self.aliases.revoke_writers(&pending);
+        let accepted = read(device, &[work])?;
         self.aliases.accept(pending, None);
         Ok(accepted)
     }
@@ -164,6 +165,8 @@ impl Aliases {
             .collect();
         writes::coalesce(&mut ranges);
         self.host_visible
+            .lock()
+            .ranges
             .set_disjoint(&ranges, HostVisible::new(receipt.clone()));
     }
 }
@@ -176,28 +179,11 @@ impl Aliases {
         self.words.event_producer(address)
     }
 
-    pub(in crate::graphics::guest_memory) fn discard_host_release(
-        &mut self,
-        span: &nvn::PhysicalSlice,
-    ) {
-        self.host_visible
-            .remove(span.address()..span.address() + span.size());
-    }
-
     pub(in crate::graphics::guest_memory) fn host_release(
         &self,
         range: Range<u64>,
     ) -> Option<nvn::Submission> {
         self.host_observation(range)
             .map(|visible| visible.receipt().clone())
-    }
-
-    pub(in crate::graphics::guest_memory) fn host_release_parts(
-        &self,
-        range: Range<u64>,
-    ) -> impl Iterator<Item = (Range<u64>, &nvn::Submission)> {
-        self.host_visible
-            .overlaps(range)
-            .map(|(part, visible)| (part, visible.receipt()))
     }
 }

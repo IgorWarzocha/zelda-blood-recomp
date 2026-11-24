@@ -29,7 +29,7 @@ struct Attempt<T> {
 struct Pending<T> {
     event: Event,
     attempt: Option<Attempt<T>>,
-    materialising: bool,
+    worker: Option<Worker>,
     original_page_only: bool,
 }
 
@@ -37,7 +37,13 @@ enum Progress<R> {
     Complete,
     Waiting(R),
     Retry,
-    Work(Work),
+    Work(Worker, Work),
+}
+
+#[derive(Clone, Copy)]
+enum Worker {
+    Admit,
+    Publish,
 }
 
 pub(super) fn run<O: CpuGuardOwner>(
@@ -57,7 +63,7 @@ pub(super) fn run<O: CpuGuardOwner>(
             pages.entry(event.address).or_default().push_back(Pending {
                 event,
                 attempt: None,
-                materialising: false,
+                worker: None,
                 original_page_only: false,
             });
         }
@@ -65,10 +71,16 @@ pub(super) fn run<O: CpuGuardOwner>(
             let pending = pages
                 .get_mut(&address)
                 .and_then(|events| events.front_mut())
-                .filter(|pending| pending.materialising)
                 .ok_or_else(|| io::Error::other("native materialisation lost its page owner"))?;
-            pending.materialising = false;
-            pending.retry_original();
+            match pending.worker.take() {
+                Some(Worker::Admit) => {}
+                Some(Worker::Publish) => pending.retry_original(),
+                None => {
+                    return Err(io::Error::other(
+                        "native page worker had no pending attempt",
+                    ));
+                }
+            }
         }
         let mut progressed = false;
         let mut earliest = None;
@@ -76,7 +88,7 @@ pub(super) fn run<O: CpuGuardOwner>(
             let Some(pending) = events.front_mut() else {
                 continue;
             };
-            if pending.materialising {
+            if pending.worker.is_some() {
                 continue;
             }
             match poll(&guard, &queue, &mut observations, pending, &*owner)? {
@@ -96,8 +108,8 @@ pub(super) fn run<O: CpuGuardOwner>(
                         earliest = Some(receipt);
                     }
                 }
-                Progress::Work(body) => {
-                    pending.materialising = true;
+                Progress::Work(kind, body) => {
+                    pending.worker = Some(kind);
                     work.send((address, body))
                         .map_err(|_| io::Error::other("native materialisation worker stopped"))?;
                 }
@@ -110,7 +122,7 @@ pub(super) fn run<O: CpuGuardOwner>(
         let timeout = pages
             .values()
             .filter_map(|events| events.front())
-            .filter(|pending| !pending.materialising)
+            .filter(|pending| pending.worker.is_none())
             .filter_map(|pending| pending.attempt.as_ref())
             .map(|attempt| VISIBILITY_TIMEOUT.saturating_sub(attempt.started.elapsed()))
             .min();
@@ -203,7 +215,8 @@ fn poll<O: CpuGuardOwner>(
                 pending.retry_original();
                 return Ok(Progress::Retry);
             }
-            CpuGuardProgress::Work(body) => return Ok(Progress::Work(body)),
+            CpuGuardProgress::Admit(body) => return Ok(Progress::Work(Worker::Admit, body)),
+            CpuGuardProgress::Work(body) => return Ok(Progress::Work(Worker::Publish, body)),
         }
     }
     let mut state = guard.state()?;

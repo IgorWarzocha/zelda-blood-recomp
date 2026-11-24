@@ -51,7 +51,8 @@ impl residency::Aliases {
         let start = span.address();
         let end = start + span.size();
         let mut cursor = start;
-        for (part, release) in self.host_release_parts(start..end) {
+        let releases = self.host_visible.lock();
+        for (part, visible) in releases.ranges.overlaps(start..end) {
             if cursor < part.start {
                 gaps.push(
                     span.slice(cursor - start, part.start - cursor)
@@ -62,7 +63,7 @@ impl residency::Aliases {
             patches.push(DirectPatch {
                 at: at + offset as usize,
                 span: span.slice(offset, part.end - part.start).map_err(fault)?,
-                release: release.clone(),
+                release: visible.receipt().clone(),
             });
             cursor = part.end;
         }
@@ -90,8 +91,8 @@ pub(super) fn publish_direct(
     page: u64,
     patches: &[DirectPatch],
 ) -> Result<(), BootFault> {
-    // The exact releases completed. Under the device owner the generation
-    // and release identity were just rechecked, excluding later writers.
+    // The caller checked completed releases and excludes intersecting writers
+    // via the SDK owner or the live release ledger throughout this copy.
     let mut bytes = [0u8; PAGE_SIZE as usize];
     if let [patch] = patches {
         let out = &mut bytes[..patch.span.size() as usize];

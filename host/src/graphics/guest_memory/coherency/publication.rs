@@ -6,6 +6,8 @@ use std::collections::HashMap;
 mod admit;
 mod bulk;
 mod direct;
+mod native_raw;
+pub(in crate::graphics) use native_raw::{NativeRawPage, NativeRawPublication};
 mod readiness;
 use direct::{DirectPatch, publish_direct};
 
@@ -73,23 +75,7 @@ impl PagePublication {
             .map(|readback| readback.publish_timeout(ns))
             .transpose()
             .map_err(fault)?;
-        let mut waited = None;
-        for page in &self.pages {
-            for release in page
-                .direct
-                .iter()
-                .map(|patch| &patch.release)
-                .chain((!page.direct.is_empty()).then_some(&page.submission.0))
-            {
-                if waited == Some(release.value()) {
-                    continue;
-                }
-                if !release.wait_timeout(ns).map_err(fault)? {
-                    return Err(fault("NVN raw publication producer did not complete"));
-                }
-                waited = Some(release.value());
-            }
-        }
+        readiness::verify_ready(self.pages.iter().flat_map(PendingPage::direct_receipts), ns)?;
         let mut decoded = Vec::new();
         let split = self
             .codecs

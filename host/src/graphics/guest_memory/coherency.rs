@@ -27,8 +27,8 @@ use super::{
 };
 use crate::{active, map::SharedSpace};
 use memory::{CpuSourceStamp, CpuWriteObservation, GuestAddr, PAGE_SIZE};
-pub(in crate::graphics) use publication::PagePublication;
 use publication::ReadyPage;
+pub(in crate::graphics) use publication::{NativeRawPage, NativeRawPublication, PagePublication};
 use staging::Staging;
 use std::{collections::BTreeMap, ops::Range, sync::Arc};
 
@@ -168,6 +168,7 @@ impl Coherence {
             );
         }
         if let Some(seed) = self.seed(device, &space, staged)? {
+            aliases.revoke_cpu_seeds(&seed.physical);
             if !seed.admit_mapped(device)? {
                 let receipt = device.submit(&[seed.record(device)?]).map_err(fault)?;
                 seed.trace_video(&receipt);
