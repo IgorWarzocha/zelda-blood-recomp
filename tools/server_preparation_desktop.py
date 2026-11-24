@@ -1,9 +1,11 @@
 """The desktop offline producer and its aggregate, owned CPU envelope."""
 import json
 import os
+import os
 from pathlib import Path
 import subprocess
 import run_resources
+from run_host_build import toolchain
 import cpu_envelope
 
 from server_preparation_transport import atomic_text
@@ -33,8 +35,11 @@ class Desktop:
             # The game build can leave an executable with a stale emission ID.
             # Cargo validates the default producer; explicit binaries and
             # frozen revisions instead require an exact prebuilt match.
+            env, selected = toolchain(os.environ.copy())
+            atomic_text(self.session.directory / "desktop-toolchain.json", json.dumps(selected) + "\n")
             self.session.run(self.command([
-                "cargo", "build", "--manifest-path", self.session.root / "shader-prep/Cargo.toml",
+                "env", "RUSTC=" + env["RUSTC"], selected["cargo"]["executable"],
+                "build", "--manifest-path", self.session.root / "shader-prep/Cargo.toml",
                 "--release", "--locked", "--offline",
                 "--bin", "prepare-shaders",
             ]))

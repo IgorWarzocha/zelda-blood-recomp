@@ -16,9 +16,7 @@ from server_preparation_transport import (
     HEX, atomic_text, parse_request, publish_header, remote_command,
 )
 from server_preparation_setup import capped_command
-from server_preparation_broker import CHUNK_SIZE
 from offline_preparation_progress import phase_meaning
-from server_preparation_stream import Pipeline
 import cpu_envelope
 
 
@@ -26,13 +24,9 @@ class Cancelled(Exception):
     pass
 
 
-class ServerNotNeeded(Exception):
-    pass
-
-
 class Session:
-    def __init__(self, root, out, server, expected_compiler_id, *, game_root=None,
-                 cpu_limit=75, cold_workers=10, producer_revision=None, resume=None,
+    def __init__(self, root, out, server, expected_compiler_id, *,
+                 cpu_limit=75, cold_workers=10, producer_revision=None,
                  desktop_only=False, cpu_executable=None):
         self.root = Path(root).resolve()
         self.directory = Path(out).resolve() / "shader-server"
@@ -45,7 +39,6 @@ class Session:
         if producer_revision is not None and not re.fullmatch(r"[0-9a-f]{40}|[0-9a-f]{64}", producer_revision):
             raise ValueError("producer revision must be a complete committed object ID")
         self.producer_revision = producer_revision
-        self.resume = resume
         self.desktop_only = desktop_only
         self.build_cpu_executable = cpu_executable is None and producer_revision is None
         self.cpu_executable = Path(cpu_executable or self.root / "target/release/prepare-shaders").resolve()
@@ -60,12 +53,9 @@ class Session:
         self.cold_workers = cold_workers
         self.token = uuid.uuid4().hex
         self.remote_slice = cpu_envelope.child_slice("shader", self.token)
-        self.progress = dict(version=1, server=server, cpu_limit=cpu_limit, policy="chunks", chunk_size=CHUNK_SIZE)
+        self.progress = dict(version=1, server=server, cpu_limit=cpu_limit, policy="selected-batches")
         self.progress["placement"] = "desktop-only" if desktop_only else "desktop-and-server-offline"
         self.progress_at = 0
-        self.broker = None
-        self.game_root = Path(game_root or self.root.parent / "zelda_pc/build").resolve()
-        self.remote_romfs = "/home/igorw/Work/zelda-rust/build/native-preparation-assets/oot-update/romfs"
         self.stop = threading.Event()
         self.lock = threading.Lock()
         self.status_lock = threading.RLock()
@@ -106,14 +96,9 @@ class Session:
     def _status(self, phase, **facts):
         with self.status_lock:
             meaning = facts.pop("meaning", phase_meaning(phase))
-            stages = {"producer-check": "checking producer", "building": "building producer",
-                      "verifying-local": "checking desktop inputs", "verifying-remote": "checking inputs",
-                      "transferring": "copying inputs", "discovering": "loading prepared plan"}
-            if phase in stages:
-                if self.pipeline is not None and self.pipeline.server_unused.is_set():
-                    return
-                facts["server_phase"] = stages[phase]
-                if self.pipeline is not None and self.pipeline.inventory is not None:
+            if phase in ("producer-check", "building"):
+                facts["server_phase"] = "checking producer" if phase == "producer-check" else "building producer"
+                if self.progress.get("total_jobs"):
                     phase, meaning = "preparing", "Preparing shaders"
             self.progress.update(phase=phase, meaning=meaning, **facts)
             publish_header(self.directory / "progress.tsv", self.progress, self.progress.keys())
@@ -129,16 +114,9 @@ class Session:
         if self.lease is not None and self.lease.poll() is not None and not self.remote_cancelled:
             raise RuntimeError(f"remote transport lease exited {self.lease.returncode}; see lease.err")
 
-    def _check_remote(self):
-        self._check()
-        if self.pipeline is not None and self.pipeline.server_unused.is_set():
-            raise ServerNotNeeded("desktop completed all work before server admission")
-
     def _spawn(self, command, **kwargs):
         with self.lock:
             self._check()
-            if Path(command[0]).name in ("ssh", "rsync", "scp"):
-                self._check_remote()
             process = subprocess.Popen(command, start_new_session=True, **kwargs)
             self.processes.add(process)
         return process
@@ -150,10 +128,7 @@ class Session:
                                   stdout=stdout if stdout is not None else log, stderr=log)
             try:
                 while process.poll() is None:
-                    if Path(command[0]).name in ("ssh", "rsync", "scp"):
-                        self._check_remote()
-                    else:
-                        self._check()
+                    self._check()
                     self.stop.wait(0.1)
                 if process.returncode:
                     raise RuntimeError(f"command exited {process.returncode}: {shlex.join(command)}")
@@ -263,14 +238,14 @@ class Session:
                 self.stop.wait(0.1)
             request, self.source_root = parse_request(self.directory / "request.tsv", self.expected)
             self.expected = request["compiler"]
-            if request["scope"] == "warm":
-                self._status("complete", meaning="captured warm inventory needs no offline work")
-            else:
-                self.pipeline = Pipeline(self, request)
-                try:
-                    self.pipeline.run()
-                finally:
-                    self.pipeline.close()
+            if request["scope"] != "known":
+                raise ValueError("offline producer requires the frozen selected scope")
+            from server_preparation_selected import Selected
+            self.pipeline = Selected(self, request)
+            try:
+                self.pipeline.run()
+            finally:
+                self.pipeline.close()
             self.completed = True
         except Cancelled:
             self.stop.set()

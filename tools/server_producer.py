@@ -130,14 +130,27 @@ def ensure(session, identity, revision, source, base):
         publish_header(receipt_path, receipt, receipt.keys())
         session._status("building", meaning="frozen producer build; exact worker not started")
         archive = session.directory / "source.tar"
+        top = subprocess.check_output(["git", "-C", str(session.root), "ls-tree", "--name-only",
+                                       revision], text=True).splitlines()
+        # The workspace build needs source crates and manifests, not historical
+        # captures or Git's tracked evidence under build/ and analysis/.
+        inputs = [path for path in top if path not in ("analysis", "build", "docs", ".agents", ".pi")]
         with archive.open("xb") as output:
-            session.run(["git", "-C", str(session.root), "archive", "--format=tar", revision], stdout=output)
+            session.run(["git", "-C", str(session.root), "archive", "--format=tar", revision, "--", *inputs],
+                        stdout=output)
         mirror(session, [str(archive), session.server + ":" + session.remote + "/source.tar"])
         session.ssh("tar -xf " + shlex.quote(session.remote + "/source.tar") + " -C " + shlex.quote(source) +
                     " && rm " + shlex.quote(session.remote + "/source.tar"))
         archive.unlink()
         target = "/home/igorw/Work/zelda-rust/build/native-cpu-preparation-target"
-        build = ("cd " + shlex.quote(source) + " && env -u C_INCLUDE_PATH -u CPLUS_INCLUDE_PATH "
+        toolchain = "/home/igorw/Work/zelda-rust/build/toolchains/rust-1.100.0-x86_64-unknown-linux-gnu/bin"
+        build = ("cd " + shlex.quote(source) + " && "
+                 "if test -x " + shlex.quote(toolchain + "/rustc") + "; then "
+                 "export PATH=" + shlex.quote(toolchain) + ":$PATH; fi; "
+                 "export RUSTC=\"$(command -v rustc)\"; "
+                 "test \"$(cargo -V | cut -d' ' -f2)\" = 1.100.0 && "
+                 "test \"$(rustc -V | cut -d' ' -f2)\" = 1.100.0 && "
+                 "env -u C_INCLUDE_PATH -u CPLUS_INCLUDE_PATH "
                  "CARGO_PROFILE_RELEASE_DEBUG=2 CARGO_TARGET_DIR=" + shlex.quote(target) +
                  " cargo build --release --offline --locked -p shader-prep --bin prepare-shaders && " +
                  remote_command(["cp", target + "/release/prepare-shaders", executable]))

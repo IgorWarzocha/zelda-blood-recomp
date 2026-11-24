@@ -39,6 +39,15 @@ impl Compiler {
         self.archive_progress
     }
 
+    /// Offline admission may reuse a checked classification, but must send a
+    /// miss to the owning workers rather than analyze the source on the planner.
+    pub fn retained_archive_eligibility(&self, source: &Source) -> Option<ArchiveEligibility> {
+        let root = self.directory.as_ref()?;
+        load(&path(root, source), &key(source), source)
+            .ok()
+            .flatten()
+    }
+
     /// This receipt admits only archive preparation, not compilation, resource
     /// coverage or a live pipeline. Failed analyses are never cached as success.
     pub fn archive_eligibility(

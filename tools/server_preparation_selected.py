@@ -1,0 +1,359 @@
+"""Canonical selected shader work shared by two independent CPU producers."""
+from collections import Counter, deque
+from concurrent.futures import FIRST_EXCEPTION, ThreadPoolExecutor, wait
+from contextlib import closing
+import io
+import json
+import os
+from pathlib import Path
+import stat
+import subprocess
+import tarfile
+import tempfile
+import threading
+import time
+
+from server_preparation_desktop import Desktop
+from server_preparation_packet import CONTROL, INPUT, MAX_BYTES, MAX_FILES
+from server_preparation_setup import open_producer
+from server_preparation_transport import HEX, atomic_text, publish_files, remote_command, safe_destination
+from server_producer import ensure
+from server_verified_files import VerifiedFiles
+
+
+BATCH = 16
+SELECTION_LIMIT = 4096
+RECORD_LIMIT = 256 * 1024
+
+
+def request_text(request):
+    return "".join(f"{key}\t{value}\n" for key, value in request.items())
+
+
+def receipts(session, command, node, incoming=None):
+    with (session.directory / f"{node}-producer.err").open("ab", buffering=0) as errors:
+        process = session._spawn(command, stdin=incoming if incoming is not None else subprocess.DEVNULL,
+                                 stdout=subprocess.PIPE, stderr=errors)
+        try:
+            while line := process.stdout.readline(RECORD_LIMIT + 1):
+                session._check()
+                if len(line) > RECORD_LIMIT or not line.endswith(b"\n"):
+                    raise ValueError(f"oversize or truncated {node} selected preparation receipt")
+                yield json.loads(line)
+            if process.wait():
+                session._check()
+                raise RuntimeError(f"{node} selected producer failed; see {node}-producer.err")
+        finally:
+            session._reap(process)
+            process.stdout.close()
+
+
+def input_files(source, entries):
+    files = {}
+    for name in entries:
+        if not INPUT.fullmatch(name):
+            raise ValueError("selected producer referenced an invalid input")
+        path = safe_destination(source, Path(name))
+        meta = path.stat(follow_symlinks=False)
+        if not stat.S_ISREG(meta.st_mode):
+            raise ValueError(f"selected input is not a regular file: {name}")
+        files[name] = (path, meta.st_size, meta.st_dev, meta.st_ino, meta.st_mtime_ns, meta.st_ctime_ns)
+    return files
+
+
+def remote_eligible(files):
+    return len(files) + len(CONTROL) <= MAX_FILES and sum(row[1] for row in files.values()) <= MAX_BYTES - 16384
+
+
+def packet(request, manifest, files, destination):
+    with tarfile.open(fileobj=destination, mode="w", format=tarfile.USTAR_FORMAT) as archive:
+        for name, text in (("request.tsv", request_text(request)), ("batch.tsv", manifest)):
+            payload = text.encode()
+            entry = tarfile.TarInfo(name)
+            entry.size = len(payload)
+            archive.addfile(entry, io.BytesIO(payload))
+        for name, (path, size, dev, inode, modified, changed) in files.items():
+            expected = (size, dev, inode, modified, changed)
+            def check(stream):
+                meta = os.fstat(stream.fileno())
+                if (meta.st_size, meta.st_dev, meta.st_ino, meta.st_mtime_ns, meta.st_ctime_ns) != expected:
+                    raise ValueError("selected input changed during packet admission")
+            with os.fdopen(os.open(path, os.O_RDONLY | os.O_NOFOLLOW), "rb") as stream:
+                check(stream)
+                entry = tarfile.TarInfo(name)
+                entry.size = size
+                archive.addfile(entry, stream)
+                check(stream)
+    destination.seek(0)
+
+
+class Selected:
+    def __init__(self, session, request):
+        self.session = session
+        self.request = request
+        self.desktop = Desktop(session)
+        self.lock = threading.Lock()
+        self.ready = threading.Condition(self.lock)
+        self.publish_lock = threading.Lock()
+        self.pending = deque()
+        self.owners = {}
+        self.counts = Counter()
+        self.served = Counter()
+        self.planned = {}
+        self.remote_turn = not session.desktop_only
+        self.plan_done = False
+        self.total = 0
+        self.active = {"desktop"}
+        self.archive = None
+        self.status_at = self.journal_sync_at = 0
+
+    def status(self, phase="preparing"):
+        session = self.session
+        now = time.monotonic()
+        if now - self.status_at < 1:
+            return
+        self.status_at = now
+        total = self.archive["sources"] if self.archive is not None else self.total
+        session._status(phase, total_jobs=total,
+                        completed_jobs=sum(self.counts.values()),
+                        desktop_phase="preparing", server_phase=session.progress.get("server_phase", "awaiting eligible work"),
+                        live_nodes=len(self.active),
+                        desktop_completed_jobs=self.served["desktop"], server_completed_jobs=self.served["server"],
+                        **{key + "_completed": self.counts[key] for key in ("compute", "graphics", "typed", "unavailable")})
+
+    def record(self, canonical, state, result, node, verified):
+        session = self.session
+        kind, source = self.owners[canonical]
+        detail = result.get("detail")
+        fingerprint = result.get("fingerprint")
+        files = result.get("files", [])
+        if state in ("warm", "ready"):
+            if not isinstance(fingerprint, str) or not HEX.fullmatch(fingerprint) or not files:
+                raise ValueError("selected producer omitted its checked artifact")
+            if any(Path(record["path"]).parts[0] not in ("native-artifacts", "native-eligibility") for record in files):
+                raise ValueError("selected producer attempted to publish non-artifact data")
+        elif state == "typed":
+            if kind != "original" or fingerprint is not None or not files or any(
+                    Path(record["path"]).parts[0] != "native-eligibility" for record in files):
+                raise ValueError("invalid archive eligibility outcome")
+        elif state != "unavailable" or files or fingerprint is not None or not isinstance(detail, str):
+            raise ValueError("invalid selected preparation outcome")
+        with self.publish_lock:
+            publish_files(session, files, node=node, verified=verified)
+            self.journal.write(json.dumps(dict(canonical=canonical, source=source, node=node, **result)) + "\n")
+            now = time.monotonic()
+            if now - self.journal_sync_at >= 1:
+                self.journal.flush()
+                os.fsync(self.journal.fileno())
+                self.journal_sync_at = now
+        with self.lock:
+            self.served[node] += 1
+            outcome = "typed" if state == "typed" else (
+                "unavailable" if fingerprint is None else "compute" if kind == "original" else kind)
+            self.counts[outcome] += 1
+            self.status()
+
+    def plan(self, verified):
+        session = self.session
+        self.desktop.verify()
+        self.desktop.verify_active()
+        root = session.directory.parent
+        archive = root / "archive-request.json"
+        if archive.is_file():
+            self.archive = json.loads(archive.read_text())
+            mode, source = "--plan-archive", Path(self.archive["romfs"])
+            lines = None
+            session._status("desktop-discovery")
+        else:
+            mode, source = "--plan-selected", root / "selection.tsv"
+            lines = source.read_text().splitlines()
+            if not 0 < len(lines) <= SELECTION_LIMIT:
+                raise ValueError("selected preparation needs from 1 to 4096 exact request records")
+        command = self.desktop.command([
+            session.cpu_executable, mode, session.directory / "request.tsv", source])
+        events = receipts(session, command, "desktop")
+        if self.archive is not None:
+            header = next(events, {})
+            roster = header.get("archive_roster", "")
+            if (not isinstance(roster, str) or not HEX.fullmatch(roster)
+                    or type(header.get("sources")) is not int or header["sources"] <= 0
+                    or type(header.get("programs")) is not int or header["programs"] <= 0):
+                raise ValueError("archive producer did not identify its checked declaration roster")
+            if self.archive["expected_roster"] not in (None, roster):
+                raise ValueError("archive roster no longer matches the interrupted run")
+            self.archive.update(header)
+            atomic_text(session.directory / "archive-roster.json", json.dumps(header) + "\n")
+            expected = header["sources"]
+        else:
+            expected = len(lines)
+        with (session.directory / "selected-plan.jsonl").open("x", buffering=1) as ledger:
+            for index, event in enumerate(events):
+                if index >= expected or event["index"] != index:
+                    raise ValueError("selected producer input ordering differs")
+                line = event.pop("request") if lines is None else lines[index]
+                ledger.write(json.dumps(dict(request=line, **event)) + "\n")
+                self.admit(index, line, event, verified)
+            os.fsync(ledger.fileno())
+        if len(self.planned) != expected:
+            raise ValueError("selected producer did not qualify every exact request")
+        with self.ready:
+            self.plan_done = True
+            self.ready.notify_all()
+
+    def admit(self, index, line, event, verified):
+        session = self.session
+        state = event["state"]
+        self.planned[index] = state
+        with self.ready:
+            if event["state"] == "unavailable":
+                self.counts["unavailable"] += 1
+                self.total += 1
+                self.status()
+                return
+            canonical, source = event["canonical"], event["source"]
+            if not HEX.fullmatch(canonical) or not HEX.fullmatch(source):
+                raise ValueError("invalid canonical shader plan identity")
+            kind, _ = line.split("\t")
+            if state == "alias":
+                if self.owners[canonical] != (kind, source):
+                    raise ValueError("canonical shader alias differs from its owner")
+                return
+            if state not in ("warm", "cold", "typed") or canonical in self.owners:
+                raise ValueError("conflicting selected shader owner")
+            self.owners[canonical] = (kind, source)
+            self.total += 1
+            if state == "cold":
+                while len(self.pending) >= 4 * BATCH:
+                    session._check()
+                    self.ready.wait(0.25)
+                self.pending.append((canonical, line, input_files(session.source_root, event["inputs"])))
+                self.ready.notify_all()
+            self.status()
+        if state in ("warm", "typed"):
+            result = {key: event[key] for key in ("state", "fingerprint", "files") if key in event}
+            self.record(canonical, state, result, "desktop", verified)
+
+    def claim(self, node):
+        with self.ready:
+            while True:
+                self.session._check()
+                reserved = next((job for job in self.pending if remote_eligible(job[2])), None) if self.remote_turn else None
+                has_work = any(remote_eligible(job[2]) if node == "server" else job is not reserved
+                               for job in self.pending)
+                if has_work or self.plan_done:
+                    break
+                self.ready.wait(0.25)
+            items, files = [], {}
+            for job in list(self.pending):
+                _, _, inputs = job
+                if node == "server" and not remote_eligible(files | inputs):
+                    continue
+                if node == "desktop" and job is reserved:
+                    continue
+                self.pending.remove(job)
+                items.append(job)
+                files.update(inputs)
+                if len(items) == BATCH:
+                    break
+            if node == "server":
+                self.remote_turn = False
+            self.ready.notify_all()
+            return items, files
+
+    def run_node(self, node):
+        session = self.session
+        if node == "server":
+            with self.ready:
+                while not any(remote_eligible(job[2]) for job in self.pending):
+                    session._check()
+                    if self.plan_done:
+                        session._status("preparing", server_phase="not needed")
+                        return
+                    self.ready.wait(0.25)
+            identity, revision, source, base = open_producer(session, self.request)
+            ensure(session, identity, revision, source, base)
+            with self.lock:
+                self.active.add("server")
+                session._status("preparing", server_phase="preparing")
+        with closing(VerifiedFiles(session.source_root)) as verified:
+            while True:
+                session._check()
+                jobs, files = self.claim(node)
+                if not jobs:
+                    with self.lock:
+                        self.active.discard(node)
+                    return
+                expected = {canonical for canonical, _, _ in jobs}
+                manifest = "".join(f"{canonical}\t{line}\n" for canonical, line, _ in jobs)
+                with tempfile.TemporaryDirectory(prefix="selected-", dir=session.directory) as tmp:
+                    if node == "server":
+                        request = self.request | {"source_root": session.remote_cache + "/native-source"}
+                        command = session._owned_command(remote_command(
+                            ["python3", session.remote + "/packet.py", session.remote]))
+                        with tempfile.TemporaryFile(dir=tmp) as packed:
+                            packet(request, manifest, files, packed)
+                            self.consume_batch(command, node, packed, expected, verified)
+                    else:
+                        path = Path(tmp) / "batch.tsv"
+                        path.write_text(manifest)
+                        command = self.desktop.command([
+                            session.cpu_executable, "--compile-selected", session.directory / "request.tsv", path])
+                        self.consume_batch(command, node, None, expected, verified)
+
+    def consume_batch(self, command, node, incoming, expected, verified):
+        for event in receipts(self.session, command, node, incoming):
+            canonical = event.pop("canonical")
+            if canonical not in expected:
+                raise ValueError("selected producer returned duplicate or unowned work")
+            self.record(canonical, event["state"], event, node, verified)
+            expected.remove(canonical)
+        if expected:
+            raise ValueError("selected producer exited without all owned results")
+
+    def run(self):
+        with (self.session.directory / "selected-outcomes.jsonl").open("x", buffering=1) as journal:
+            self.journal = journal
+            try:
+                self.distribute()
+            finally:
+                journal.flush()
+                os.fsync(journal.fileno())
+
+    def distribute(self):
+        session = self.session
+        session._status("desktop-producer-check")
+        def plan():
+            with closing(VerifiedFiles(session.source_root)) as verified:
+                self.plan(verified)
+        with ThreadPoolExecutor(max_workers=3) as pool:
+            nodes = {"desktop": pool.submit(self.run_node, "desktop")}
+            if not session.desktop_only:
+                nodes["server"] = pool.submit(self.run_node, "server")
+            planner = pool.submit(plan)
+            done, _ = wait([planner, *nodes.values()], return_when=FIRST_EXCEPTION)
+            for future in done:
+                if future.exception() is not None:
+                    if not (session.directory / "cancelled").exists():
+                        session.error = future.exception()
+                    session.stop.set()
+                    with self.ready:
+                        self.ready.notify_all()
+                    session._cancel_remote()
+                    self.desktop.close()
+                    future.result()
+        if self.pending or sum(self.counts.values()) != self.total:
+            raise ValueError("not all selected canonical work has an outcome")
+        for name in nodes:
+            session.node_reports[name] = dict(completed_jobs=self.served[name], verified=True)
+        session._status("offline-finished", selection_ready=not self.counts["unavailable"],
+                        selected_requests=len(self.planned), canonical_jobs=len(self.owners),
+                        completed_jobs=self.total, unavailable_jobs=self.counts["unavailable"],
+                        archive_sources=None if self.archive is None else self.archive["sources"],
+                        archive_programs=None if self.archive is None else self.archive["programs"],
+                        typed_sources=self.counts["typed"], compute_products=self.counts["compute"],
+                        graphics_products=self.counts["graphics"],
+                        coverage_scope="archive-declared-sources" if self.archive is not None else "selected-observed-requests",
+                        whole_title_ready=False)
+
+    def close(self):
+        self.desktop.close()

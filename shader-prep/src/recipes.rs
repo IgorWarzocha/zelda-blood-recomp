@@ -11,10 +11,6 @@ pub(super) struct Recipe {
 }
 
 impl Recipe {
-    pub(super) fn file(&self) -> Result<PathBuf, Error> {
-        Ok(self.file.clone())
-    }
-
     pub(super) fn payload(&self) -> Result<Vec<u8>, Error> {
         Ok(self.payload.clone())
     }
@@ -25,16 +21,24 @@ impl Recipe {
         target: CpuPreparationTarget,
     ) -> Result<(n::Source, n::Specialization), Error> {
         let source = n::Source::load_native(root, &self.identity)?;
+        let spec = self.project(&source, target)?;
+        Ok((source, spec))
+    }
+
+    pub(super) fn project(
+        &self,
+        source: &n::Source,
+        target: CpuPreparationTarget,
+    ) -> Result<n::Specialization, Error> {
         if source.info().map_err(|e| e.to_string())?.stage != n::Stage::Compute {
             return Err("non-compute source in retained compute request".into());
         }
-        let spec = target.project_native(
-            &source,
+        target.project_native(
+            source,
             self.spec.clone(),
             target.compute_subgroup_size,
             target.sampled_limit,
-        )?;
-        Ok((source, spec))
+        )
     }
 }
 

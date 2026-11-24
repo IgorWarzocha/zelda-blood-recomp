@@ -74,7 +74,6 @@ impl Candidates {
         target: CpuPreparationTarget,
         compiler: &mut n::Compiler,
         coverage: &mut coverage::Coverage,
-        work: &str,
         receipts: &mut dyn Write,
     ) -> Result<Stats, Error> {
         let mut stats = Stats::default();
@@ -119,9 +118,6 @@ impl Candidates {
                 }
             };
             super::publication::publish_outcome(
-                root,
-                work,
-                target,
                 receipts,
                 index + offset,
                 &identity,

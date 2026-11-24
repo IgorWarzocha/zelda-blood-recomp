@@ -1,81 +1,135 @@
 #!/usr/bin/env python3
 """Show desktop/server offline shader preparation in the native loading window.
 
-Discover the current whole-title archive inventory and compile source-eligible
-compute plus every fully specified retained compute/graphics request. An actual
-captured request supplies source paths, optimiser policy and device facts, not
-the work scope. Graphics additionally needs actual per-stage subgroup widths and
-the sampled capacity limit. Exit 2 means artifacts were retained but coverage is
-incomplete. Both machines share 5000-job chunks, each capped at 75% aggregate CPU.
+Prepare the checked game archive's shader sources automatically, prioritising
+compute declarations. Use --selection only to prepare exact observed typed
+requests instead. Both CPUs take bounded batches using the desktop device facts.
+Exit 2 means the chosen coverage is incomplete.
+To recover a former full-history run, attach to its existing receipts instead
+of replaying it; already published artifacts remain in the ordinary store.
 Use --desktop-only for one computer. No game, Vulkan device or live service starts.
 Use --attach RUN for an existing job, or --headless for explicit automation.
 """
 import argparse
+import fcntl
 import hashlib
 import json
+import os
 from pathlib import Path
+import re
 import sys
 import time
 
 from server_preparation import Cancelled, Session
 from server_preparation_transport import HEX, atomic_text, parse_request
 from offline_preparation_ui import Controller, Window, register
-from server_preparation_resume import configure
 import run_resources
 
 
 ROOT = Path(__file__).resolve().parents[1]
 
 
-def run(args, resume=None):
+def configure_selection(args):
+    if args.resume_run:
+        prior = args.resume_run.resolve(strict=True)
+        request = prior / "request.tsv"
+        facts, _ = parse_request(request, None)
+        archive = prior / "archive-request.json"
+        if facts["scope"] != "known" or not (archive.is_file() or (prior / "selection.tsv").is_file()):
+            raise ValueError("historical archive runs are not replayed; nominate observed requests instead")
+        if (args.request_tsv is not None or args.expected_compiler_id not in (None, facts["compiler"])):
+            raise ValueError("resume uses its frozen device facts and compiler")
+        args.request_tsv = request
+        args.expected_compiler_id = facts["compiler"]
+        if archive.is_file():
+            if args.romfs is not None:
+                raise ValueError("resume uses its frozen archive backing")
+            args.romfs = Path(json.loads(archive.read_text())["romfs"])
+            roster = prior / "shader-server/archive-roster.json"
+            args.archive_roster = json.loads(roster.read_text())["archive_roster"] if roster.is_file() else None
+        else:
+            args.selection = prior / "selection.tsv"
+    if not all((args.request_tsv, args.expected_compiler_id, args.out)):
+        raise ValueError("requires --request-tsv, --expected-compiler-id and --out")
+    if args.selection is None:
+        args.romfs = (args.romfs or ROOT.parent / "zelda_pc/build/oot-update/romfs").resolve(strict=True)
+        return
+    if args.romfs is not None:
+        raise ValueError("--romfs applies only to automatic archive preparation")
+    with args.selection.open("rb") as stream:
+        raw = stream.read(4096 * 192 + 1)
+    if not 0 < len(raw) <= 4096 * 192:
+        raise ValueError("selected request manifest exceeds its size bound")
+    lines = raw.decode("ascii").splitlines()
+    grammar = r"(?:graphics\t[0-9a-f]{64}|compute\t[0-9a-f]{16}\.compute)"
+    if not 0 < len(lines) <= 4096 or any(not re.fullmatch(grammar, row) for row in lines):
+        raise ValueError("selection needs 1–4096 graphics SHA256 or compute 16hex.compute rows")
+    if len(set(lines)) != len(lines):
+        raise ValueError("selection repeats an exact observed request")
+    args.selection = "\n".join(lines) + "\n"
+
+
+def run(args):
     request, source = parse_request(args.request_tsv, None)
+    if source.parent.name != "shader-cache":
+        raise ValueError("offline selection requires a native profile shader cache")
     captured_compiler = request["compiler"]
     if not HEX.fullmatch(args.expected_compiler_id):
         raise ValueError("expected compiler identity must be 64 lowercase hex digits")
-    request.update(scope="archive", compiler=args.expected_compiler_id)
+    request.update(scope="known", compiler=args.expected_compiler_id)
     out = args.out.resolve()
     if out == source or out.is_relative_to(source) or source.is_relative_to(out):
         raise ValueError("offline evidence must be separate from the shader source cache")
     out.mkdir(parents=True, exist_ok=False)
     run_resources.register_evidence(out)
     selected = out / "request.tsv"
+    archive = args.selection is None
+    if archive:
+        atomic_text(out / "archive-request.json", json.dumps(dict(
+            romfs=str(args.romfs), expected_roster=getattr(args, "archive_roster", None))) + "\n")
+    else:
+        atomic_text(out / "selection.tsv", args.selection)
     atomic_text(selected, "".join(f"{key}\t{value}\n" for key, value in request.items()))
     parse_request(selected, args.expected_compiler_id)
     session = Session(ROOT, out, args.server, args.expected_compiler_id,
-                      game_root=args.game_root.resolve(), cpu_limit=args.cpu_limit,
-                      producer_revision=args.producer_revision, resume=resume,
+                      cpu_limit=args.cpu_limit,
+                      producer_revision=args.producer_revision,
                       desktop_only=args.desktop_only, cpu_executable=args.cpu_executable)
-    report = dict(ok=False, compiler=request["compiler"], scope=request["scope"],
+    report = dict(ok=False, compiler=request["compiler"], scope="archive-sources" if archive else "known",
                   target_route=request["target_route"],
                   source_root=str(source), placement="desktop-only" if args.desktop_only else "desktop-and-server-offline",
                   captured_compiler=captured_compiler,
                   captured_request_sha256=hashlib.sha256(args.request_tsv.read_bytes()).hexdigest(),
                   gameplay_verified=False, local_startup_validation="required")
-    if resume is not None:
-        atomic_text(out / "resume.json", json.dumps(resume.report(), indent=2) + "\n")
     window = Window(out, args.ui_executable, args.headless)
     register(out)
     try:
-        window.start()
-        with session:
-            # Publish last: the worker may proceed as soon as this file appears.
-            atomic_text(session.directory / "request.tsv", selected.read_text())
-            while not session.completed:
-                window.check()
-                if session.stop.is_set():
-                    raise Cancelled()
+        flags = os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW
+        with os.fdopen(os.open(source.parent.parent / "native-profile.lock", flags, 0o600), "r+b") as lease:
+            try:
+                fcntl.flock(lease, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError as error:
+                raise RuntimeError("gameplay or preparation already owns the selected profile") from error
+            window.start()
+            with session:
+                # Publish last: the worker may proceed as soon as this file appears.
+                atomic_text(session.directory / "request.tsv", selected.read_text())
+                while not session.completed:
+                    window.check()
+                    if session.stop.is_set():
+                        raise Cancelled()
+                    session.poll()
+                    time.sleep(0.05)
                 session.poll()
-                time.sleep(0.05)
             session.poll()
-        session.poll()
-        ready = session.progress.get("whole_title_ready", False)
+        ready = session.progress["selection_ready"]
         report.update(ok=ready, producer_completed=True, lease_released=True,
-                      status="whole-title-ready" if ready else "coverage-incomplete",
-                      whole_title_ready=ready,
+                      status=("archive-sources-ready" if archive else "selection-ready") if ready else "coverage-incomplete",
+                      whole_title_ready=False,
                       **{key: session.progress.get(key) for key in (
-                          "completed_jobs", "graphics_artifacts", "generic_graphics_artifacts",
-                          "candidate_artifacts", "candidate_cache_hits",
-                          "declared_programs", "declared_stages", "unresolved_declarations")})
+                          "completed_jobs", "selected_requests", "canonical_jobs",
+                          "unavailable_jobs", "coverage_scope", "archive_sources", "archive_programs",
+                          "typed_sources", "compute_products", "graphics_products")})
         revision = session.directory / "source-revision"
         report["producer_revision"] = revision.read_text().strip() if revision.exists() else None
     except (Cancelled, KeyboardInterrupt):
@@ -85,20 +139,17 @@ def run(args, resume=None):
         session.close()
         report["status"] = "failed"
         report["error"] = str(error) or type(error).__name__
+    finally:
+        window.close()
     report["lease_released"] = session.closed and session.lease_released and session.cleanup_error is None
     if session.cleanup_error is not None:
         report["cleanup_error"] = str(session.cleanup_error)
     if session.error is not None:
         report.update(status="failed", error=str(session.error))
-    if resume is not None:
-        report.update(resume.report())
+    report.setdefault("completed_jobs", session.progress.get("completed_jobs", 0))
     report["nodes"] = session.node_reports
     atomic_text(out / "result.json", json.dumps(report, indent=2) + "\n")
     print(json.dumps(report, indent=2))
-    try:
-        window.wait()
-    finally:
-        window.close()
     return 0 if report["ok"] else 2 if report.get("producer_completed") else 1
 
 
@@ -139,8 +190,12 @@ if __name__ == "__main__":
     parser.add_argument("--headless", action="store_true", help="explicit automation mode without a loading window")
     parser.add_argument("--ui-executable", type=Path, default=ROOT / "target/release/host")
     parser.add_argument("--request-tsv", type=Path)
-    parser.add_argument("--resume-run", type=Path,
-                        help="revalidate and finish an interrupted run's exact request using its verified cached producer")
+    parser.add_argument("--romfs", type=Path, help="prepared game RomFS for the default archive-source scope")
+    selection = parser.add_mutually_exclusive_group()
+    selection.add_argument("--selection", type=Path,
+                           help="TSV: graphics SHA256 or compute 16hex.compute, one exact observed request per row")
+    selection.add_argument("--resume-run", type=Path,
+                           help="retry an interrupted selected run using its frozen device facts and selection")
     parser.add_argument("--producer-revision",
                         help="complete committed producer revision; requires an existing verified binary, never rebuilds")
     parser.add_argument("--expected-compiler-id")
@@ -149,7 +204,6 @@ if __name__ == "__main__":
     parser.add_argument("--desktop-only", action="store_true", help="prepare on this computer without connecting to the server")
     parser.add_argument("--cpu-executable", type=Path,
                         help="matching prebuilt desktop producer; default builds the workspace producer")
-    parser.add_argument("--game-root", type=Path, default=ROOT.parent / "zelda_pc/build")
     parser.add_argument("--cpu-limit", type=int, default=75)
     options = parser.parse_args()
     if options.attach:
@@ -158,9 +212,7 @@ if __name__ == "__main__":
     if scoped_status is not None:
         sys.exit(scoped_status)
     try:
-        resume = configure(options)
+        configure_selection(options)
     except (OSError, ValueError, KeyError) as error:
         parser.error(str(error))
-    if options.request_tsv is None or options.expected_compiler_id is None or options.out is None:
-        parser.error("a new run requires --request-tsv, --expected-compiler-id and --out")
-    sys.exit(run(options, resume))
+    sys.exit(run(options))

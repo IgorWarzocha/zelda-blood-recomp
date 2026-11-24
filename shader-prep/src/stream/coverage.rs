@@ -8,6 +8,7 @@ use std::{
 
 #[derive(Default)]
 struct SourceState {
+    declarations: usize,
     eligibility: Option<String>,
     detail: Option<String>,
     archive_artifact: Option<[u8; 32]>,
@@ -18,7 +19,6 @@ struct SourceState {
 pub(super) struct Coverage {
     inventory: shader::archive::SourceInventory,
     sources: BTreeMap<[u8; 32], SourceState>,
-    requests: Vec<String>,
     asset_metadata: String,
     asset_products: Vec<String>,
     whole_title: bool,
@@ -26,6 +26,8 @@ pub(super) struct Coverage {
     graphics: Option<graphics::Device>,
     inventory_digest: Option<[u8; 32]>,
     producer_revision: Option<String>,
+    stages: usize,
+    compiled_stages: usize,
 
     work: String,
     directory: PathBuf,
@@ -62,19 +64,18 @@ impl Coverage {
         }) {
             return Err(fail("invalid offline producer revision"));
         }
-        let sources = inventory
-            .programs
-            .iter()
-            .flat_map(|p| &p.stages)
-            .map(|s| (s.source, SourceState::default()))
-            .collect();
+        let mut sources = BTreeMap::<_, SourceState>::new();
+        let mut stages = 0;
+        for stage in inventory.programs.iter().flat_map(|p| &p.stages) {
+            sources.entry(stage.source).or_default().declarations += 1;
+            stages += 1;
+        }
         let directory = PathBuf::from("native-offline-coverage")
             .join(n::compiler_identity())
             .join(work);
         Ok(Self {
             inventory,
             sources,
-            requests: Vec::new(),
             asset_metadata: "null".into(),
             asset_products: Vec::new(),
             whole_title,
@@ -82,6 +83,8 @@ impl Coverage {
             graphics,
             inventory_digest,
             producer_revision,
+            stages,
+            compiled_stages: 0,
             work: work.into(),
             directory,
         })
@@ -95,6 +98,12 @@ impl Coverage {
         detail: Option<String>,
     ) {
         let state = self.sources.entry(identity).or_default();
+        if state.archive_artifact.is_some() {
+            self.compiled_stages -= state.declarations;
+        }
+        if artifact.is_some() {
+            self.compiled_stages += state.declarations;
+        }
         state.eligibility = Some(eligibility.into());
         state.archive_artifact = artifact;
         state.detail = detail;
@@ -131,60 +140,14 @@ impl Coverage {
         ));
     }
 
-    pub(super) fn artifact(
-        &mut self,
-        kind: &str,
-        request: [u8; 32],
-        source: [u8; 32],
-        originals: &[[u8; 32]],
-        fingerprint: [u8; 32],
-    ) {
-        for original in originals {
-            self.sources
-                .entry(*original)
-                .or_default()
-                .retained
-                .insert(fingerprint);
-        }
-        self.requests.push(format!(
-            "{{\"kind\":{},\"request\":{},\"source\":{},\"fingerprint\":{},\"originals\":[{}]}}",
-            string(kind),
-            string(&hex(&request)),
-            string(&hex(&source)),
-            string(&hex(&fingerprint)),
-            originals
-                .iter()
-                .map(|s| string(&hex(s)))
-                .collect::<Vec<_>>()
-                .join(",")
-        ));
-    }
-
-    pub(super) fn unavailable(&mut self, request: [u8; 32], detail: &str) {
-        self.requests.push(format!(
-            "{{\"kind\":\"unresolved-retained-graphics\",\"request\":{},\"detail\":{}}}",
-            string(&hex(&request)),
-            string(detail)
-        ));
-    }
-
     pub(super) fn programs(&self) -> usize {
         self.inventory.programs.len()
     }
     pub(super) fn stages(&self) -> usize {
-        self.inventory.programs.iter().map(|p| p.stages.len()).sum()
+        self.stages
     }
     pub(super) fn unresolved(&self) -> usize {
-        self.inventory
-            .programs
-            .iter()
-            .flat_map(|p| &p.stages)
-            .filter(|s| {
-                self.sources
-                    .get(&s.source)
-                    .is_none_or(|state| state.archive_artifact.is_none())
-            })
-            .count()
+        self.stages - self.compiled_stages
     }
     pub(super) fn save(&self, root: &Path, complete: bool) -> Result<(PathBuf, [u8; 32]), Error> {
         let mut declarations = Vec::new();
@@ -225,7 +188,7 @@ impl Coverage {
         let vmm = self.target.vulkan_memory_model;
         let fma = self.target.shader_fma.bits();
         let text = format!(
-            "{{\"version\":2,\"scope\":{},\"compiler\":{},\"optimize\":true,\"work\":{},\"producer_revision\":{},\"inventory_sha256\":{},\"archive_discovery_id\":{},\"fault_source\":{},\"producer_completed\":{complete},\"whole_title_graphics_ready\":false,\"compiled_declared_source_variants\":{},\"unresolved_declarations\":{},\"target\":{{\"route\":{},\"compute_subgroup\":{},\"dynamic_offsets\":{},\"cooperative_matrix\":{},\"preserved_float16\":{},\"denorm_flush_32\":{},\"vulkan_memory_model\":{vmm},\"shader_fma\":{fma},\"graphics_subgroups_v_tc_te_g_f_c_t_m\":{subgroups},\"sampled_capacity_limit\":{sampled}}},\"declarations\":[{}],\"retained_requests\":[{}],\"asset_vertex_inventory\":{},\"asset_vertex_products\":[{}]}}\n",
+            "{{\"version\":2,\"scope\":{},\"compiler\":{},\"optimize\":true,\"work\":{},\"producer_revision\":{},\"inventory_sha256\":{},\"archive_discovery_id\":{},\"fault_source\":{},\"producer_completed\":{complete},\"whole_title_graphics_ready\":false,\"compiled_declared_source_variants\":{},\"unresolved_declarations\":{},\"target\":{{\"route\":{},\"compute_subgroup\":{},\"dynamic_offsets\":{},\"cooperative_matrix\":{},\"preserved_float16\":{},\"denorm_flush_32\":{},\"vulkan_memory_model\":{vmm},\"shader_fma\":{fma},\"graphics_subgroups_v_tc_te_g_f_c_t_m\":{subgroups},\"sampled_capacity_limit\":{sampled}}},\"declarations\":[{}],\"retained_requests\":[],\"asset_vertex_inventory\":{},\"asset_vertex_products\":[{}]}}\n",
             string(if self.whole_title {
                 "current-archive-declarations"
             } else {
@@ -250,7 +213,6 @@ impl Coverage {
             self.target.preserved_float16,
             self.target.denorm_flush_32,
             declarations.join(","),
-            self.requests.join(","),
             self.asset_metadata,
             self.asset_products.join(",")
         );

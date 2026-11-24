@@ -81,47 +81,17 @@ impl CpuPreparationTarget {
     }
 }
 
-#[derive(Debug)]
-enum NativePreparationScope {
-    Known {
-        recipe_files: Vec<PathBuf>,
-    },
-    Archive,
-    PreparedArchive {
-        recipe_files: Vec<PathBuf>,
-        graphics_keys: Vec<[u8; 32]>,
-    },
-}
-
-impl NativePreparationScope {
-    fn is_archive(&self) -> bool {
-        !matches!(self, Self::Known { .. })
-    }
-
-    fn recipe_files(&self) -> Option<&[PathBuf]> {
-        match self {
-            Self::Archive => None,
-            Self::Known { recipe_files } | Self::PreparedArchive { recipe_files, .. } => {
-                Some(recipe_files)
-            }
-        }
-    }
-
-    fn digests(&self, root: &Path) -> Result<Vec<[u8; 32]>, Error> {
-        if !self.is_archive() {
-            return Ok(Vec::new());
-        }
-        let inventory = shader::archive::SourceInventory::load_native(root)
-            .map_err(|error| format!("native source inventory: {error:?}"))?;
-        let unique: HashSet<_> = inventory
-            .programs
-            .iter()
-            .flat_map(|program| program.stages.iter().map(|stage| stage.source))
-            .collect();
-        let mut digests: Vec<_> = unique.into_iter().collect();
-        digests.sort_unstable();
-        Ok(digests)
-    }
+fn archive_digests(root: &Path) -> Result<Vec<[u8; 32]>, Error> {
+    let inventory = shader::archive::SourceInventory::load_native(root)
+        .map_err(|error| format!("native source inventory: {error:?}"))?;
+    let unique: HashSet<_> = inventory
+        .programs
+        .iter()
+        .flat_map(|program| program.stages.iter().map(|stage| stage.source))
+        .collect();
+    let mut digests: Vec<_> = unique.into_iter().collect();
+    digests.sort_unstable();
+    Ok(digests)
 }
 
 fn hex(bytes: &[u8]) -> String {

@@ -6,6 +6,7 @@ import os
 from pathlib import Path, PurePosixPath
 import re
 import select
+import shutil
 import signal
 import subprocess
 import sys
@@ -214,6 +215,9 @@ def control(root, run, cache, cpu_limit, slice_name):
                 if not re.fullmatch(r"[0-9a-f]{64}/runs/[0-9a-f]{32}", relative) or previous.resolve() != previous:
                     raise ValueError("invalid previous native preparation owner")
                 cancel_owned(previous)
+                selected = previous / "selected"
+                if selected.exists():
+                    shutil.rmtree(selected)
             write_json(owner, {"run": str(run), "slice": slice_name})
         try:
             output = sys.stdout.buffer
@@ -241,7 +245,11 @@ def control(root, run, cache, cpu_limit, slice_name):
             with (root / "registration.lock").open("a+") as registration:
                 fcntl.flock(registration, fcntl.LOCK_EX)
                 cancel_owned(run)
-                owner.unlink(missing_ok=True)
+                try:
+                    if cache == run / "selected/native-source" and cache.parent.exists():
+                        shutil.rmtree(cache.parent)
+                finally:
+                    owner.unlink(missing_ok=True)
 
 
 def interrupted(_signal, _frame):
