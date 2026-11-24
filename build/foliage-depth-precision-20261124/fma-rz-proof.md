@@ -77,7 +77,7 @@ The significand is obtained by shifting M right by quantum - E, or left by E - q
 
 The packed magnitude is (offset << 23) + significand. The retained leading bit supplies the normal exponent increment; subnormal significands have no implicit bit. No rounding increment is added. Consequently small nonzero results can become a sign-preserving zero, and no rounded subnormal spuriously becomes the smallest normal.
 
-Every executed shift is bounded below 64. The packer separately selects zero for a right distance above 63, so clamping cannot retain a spurious high bit. Zero highest-bit queries are explicitly selected to zero. Left shifts only normalise exact significant bits; inexact alignments have at least 38 discarded bits at the final pack.
+Every executed shift is bounded below 64. The packer separately selects zero for a right distance above 63, so clamping cannot retain a spurious high bit. Zero highest-bit queries are explicitly selected to zero. For nonzero results, the normal left distance is 23 - k and is at most 23; the subnormal left distance is at most 22 - k. Left shifts only normalise exact significant bits; inexact alignments have at least 38 discarded bits at the final pack.
 
 ## Overflow, infinities, NaNs and signed zero
 
@@ -91,6 +91,15 @@ An exact zero from opposite signs is positive in RZ mode. If both the product an
 
 The module contains one uint(uint, uint, uint) helper only when FFMA.RZ is emitted. It is marked DontInline, matching the existing native shared-helper convention, and uses only its parameters, module constants, integer instructions and integer GLSL operations. The original instruction applies operand modifiers, whole-instruction predication and register publication around an ordinary function call.
 
-The helper introduces no Float64 or new device capability: native shaders already require Int64. It changes no entry-point rounding/denormal execution mode and does not weaken float-control admission. Shader FMA feature/requirement fields continue to describe only the actual native OpFmaKHR widths elsewhere in the shader. Driver code generation may inline independently; this evidence claims one helper in the submitted SPIR-V only when retained by the inspected preparation path.
+The helper introduces no Float64 or new device capability: native shaders already require Int64. It changes no entry-point rounding/denormal execution mode and does not weaken float-control admission. Shader FMA feature/requirement fields continue to describe only the actual native OpFmaKHR widths elsewhere in the shader. Driver code generation may inline independently. This qualification demonstrates one helper in raw emitted SPIR-V; production optimiser and driver shape remain a separate gate.
 
 The numerical proof is algebraic. Qualification uses these seven authenticated failed original shaders and their real declarations; no fabricated arithmetic shaders, synthetic numerical vectors or altered guest instructions are used. A successful compiler/validator qualification does not replace the assembled optimiser, device creation and Forest gate owned by integration. The full culling/depth-authority and white-petal visual rows remain open.
+
+
+## Retained source qualification
+
+Source 0268e12220c5ed01d69101bf0f12261a1d4b076b built with Rust/Cargo 1.100.0 in 5.36 seconds. The actual compiled emitter was frozen with SHA256 4a9017a9f6255e321dde0f721ef2429aa2e6ea80423de0bc9b07bd6170fbaa71. All seven originals compiled and passed Vulkan 1.4 spirv-val. Each raw module has one 153-instruction DontInline helper containing one uint64 multiply and no memory or floating-point operations. Typed requirements match all 4,020 remaining native F32 OpFmaKHR operations.
+
+There are 17 original sites and 18 emitted calls. Source 06202b99's instruction 4700 appears in two existing BlockDispatch continuations; both calls load the same original operand register variables and store the same destination. Every emitted call maps to an original site. The private receipt's initial one-call-per-site assertion was corrected to retain this actual mapping, then only the four unfinished original qualifications were run with the same frozen emitter. The compiler, validator and lowering did not fail that assertion.
+
+The adjacent qualification-fma-rz.json retains full identities, declared extents, input/output hashes, tool provenance, exit codes, durations, exact width requirements and per-original-site call multiplicity. The numerical guarantees above come from the algebraic proof; these source checks establish authenticated input coverage and structurally valid emission.
