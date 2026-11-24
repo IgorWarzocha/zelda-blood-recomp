@@ -123,8 +123,10 @@ qualified by a second scoped host check at
 each check. Private receipts retain the exact toolchain paths, verbose versions,
 commands and artifact source paths. Both run-owned CPU slices are retired.
 
-The assembled original Forest gate remains pending. No displayed-rate or GPU
-throughput improvement is claimed.
+The [assembled original Forest gate](reference-checklist-qualification-20261124.md)
+passed at source `5fe3ec9a`, with retained sampler products positively reached
+and actual host/compositor exit receipts. No displayed-rate or GPU throughput
+improvement is claimed.
 
 The existing `nvn_view_effects` trace record now includes these cumulative
 process counters, joined to the existing request ordinal:
@@ -141,10 +143,10 @@ process counters, joined to the existing request ordinal:
 | `sampler_view_classes` | Unique image classes retained by those projections |
 | `sampler_view_checks` | Actual native view capability check attempts |
 
-The original Forest gate should positively reach retained decoded variants,
-opaque unions and view projections, with later consumers reusing those bounded
-products. Native samples must no longer enter the removed full requirement
-hash/Cartesian replay. Counter differences establish reached construction and
+The original Forest gate positively reached retained decoded variants, opaque
+unions and view projections. Its 10,164 CPU samples contain no stack naming the
+removed full requirement-hash type. This is a bounded observation, not proof of
+absence outside the recording. Counter differences establish reached construction and
 consumption only. They do not prove a particular sampler instruction executed,
 device completion, invocation latency or FPS. Original unsupported classes
 retain their existing decline path, and unexercised classes remain source
