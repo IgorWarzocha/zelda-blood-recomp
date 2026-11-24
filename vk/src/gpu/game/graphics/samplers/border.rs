@@ -41,7 +41,7 @@ impl Lease {
         let state = &device.owner.logical.samplers;
         state
             .live_custom
-            .fetch_update(Ordering::AcqRel, Ordering::Acquire, |live| {
+            .try_update(Ordering::AcqRel, Ordering::Acquire, |live| {
                 (live < state.caps.max_custom_border_samplers).then_some(live + 1)
             })
             .map_err(|_| {

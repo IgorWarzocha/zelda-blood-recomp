@@ -69,7 +69,7 @@ impl Condition {
                     const LIMIT: usize = 256;
                     if *ENABLED
                         && CAPTURED
-                            .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |n| {
+                            .try_update(Ordering::Relaxed, Ordering::Relaxed, |n| {
                                 (n < LIMIT).then_some(n + 1)
                             })
                             .is_ok()
@@ -156,7 +156,9 @@ impl Cursor {
                 );
             }
             Err(block) => {
-                let Some((value, origin)) = block.wait_trace() else { return; };
+                let Some((value, origin)) = block.wait_trace() else {
+                    return;
+                };
                 if self.last_block.replace(value) == Some(value) {
                     return;
                 }

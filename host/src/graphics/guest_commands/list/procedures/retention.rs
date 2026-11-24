@@ -30,12 +30,12 @@ struct Budget {
 }
 impl Budget {
     fn claim(&self, cells: usize, bytes: usize) -> bool {
-        let Ok(previous) = self.bytes.fetch_update(Relaxed, Relaxed, |used| {
+        let Ok(previous) = self.bytes.try_update(Relaxed, Relaxed, |used| {
             used.checked_add(bytes).filter(|next| *next <= 1024 * 1024)
         }) else {
             return false;
         };
-        let Ok(previous_cells) = self.cells.fetch_update(Relaxed, Relaxed, |used| {
+        let Ok(previous_cells) = self.cells.try_update(Relaxed, Relaxed, |used| {
             used.checked_add(cells).filter(|next| *next <= 8192)
         }) else {
             self.bytes.fetch_sub(bytes, Relaxed);

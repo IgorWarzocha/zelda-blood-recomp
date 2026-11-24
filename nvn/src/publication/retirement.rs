@@ -48,7 +48,7 @@ impl Retirement {
         }
         if self
             .pending
-            .fetch_update(Relaxed, Relaxed, |n| (n < Self::LIMIT).then_some(n + 1))
+            .try_update(Relaxed, Relaxed, |n| (n < Self::LIMIT).then_some(n + 1))
             .is_err()
         {
             self.refused.fetch_add(1, Relaxed);

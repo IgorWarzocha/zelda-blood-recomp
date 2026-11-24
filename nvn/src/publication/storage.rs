@@ -191,7 +191,7 @@ impl Store {
         if self
             .counts
             .retained
-            .fetch_update(Relaxed, Relaxed, |used| {
+            .try_update(Relaxed, Relaxed, |used| {
                 (used.saturating_add(charge) <= limit).then_some(used + charge)
             })
             .is_err()

@@ -117,7 +117,7 @@ impl Selections {
             }
         }
         while RETAINED_BYTES
-            .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |current| {
+            .try_update(Ordering::Relaxed, Ordering::Relaxed, |current| {
                 current
                     .checked_add(bytes)
                     .filter(|next| *next <= TOTAL_BYTES)

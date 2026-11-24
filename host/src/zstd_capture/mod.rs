@@ -166,7 +166,7 @@ impl Capture {
         let slot = match &memory {
             Ok(_) => {
                 let Ok(slot) = self.accepted[kind]
-                    .fetch_update(Relaxed, Relaxed, |n| (n < FULL_PER_KIND).then_some(n + 1))
+                    .try_update(Relaxed, Relaxed, |n| (n < FULL_PER_KIND).then_some(n + 1))
                 else {
                     return 0;
                 };

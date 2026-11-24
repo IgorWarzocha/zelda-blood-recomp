@@ -19,7 +19,7 @@ pub(super) fn begin() -> Option<usize> {
     {
         return None;
     }
-    NEXT.fetch_update(Ordering::Relaxed, Ordering::Relaxed, |n| {
+    NEXT.try_update(Ordering::Relaxed, Ordering::Relaxed, |n| {
         (n < ATTEMPTS).then_some(n + 1)
     })
     .ok()

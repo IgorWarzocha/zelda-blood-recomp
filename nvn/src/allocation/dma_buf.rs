@@ -20,7 +20,7 @@ impl Credit {
         // budget. Charge a minimum even to the smallest payload.
         let charge = bytes.max(64 * 1024);
         COMMITTED
-            .fetch_update(Relaxed, Relaxed, |old| {
+            .try_update(Relaxed, Relaxed, |old| {
                 old.checked_add(charge).filter(|&total| total <= 16 << 20)
             })
             .ok()?;

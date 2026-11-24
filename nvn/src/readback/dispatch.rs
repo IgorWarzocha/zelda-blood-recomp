@@ -120,7 +120,7 @@ impl DispatchCapture {
         let trigger = state.trigger.as_ref().filter(|p| p.is_file())?;
         let occurrence = state
             .claims
-            .fetch_update(Ordering::AcqRel, Ordering::Relaxed, |n| {
+            .try_update(Ordering::AcqRel, Ordering::Relaxed, |n| {
                 (n < state.limit).then_some(n + 1)
             })
             .ok()?;

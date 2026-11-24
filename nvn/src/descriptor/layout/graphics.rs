@@ -178,7 +178,7 @@ impl Combinations {
             }
         }
         while BYTES
-            .fetch_update(Relaxed, Relaxed, |current| {
+            .try_update(Relaxed, Relaxed, |current| {
                 current
                     .checked_add(bytes as u64)
                     .filter(|&next| next <= TOTAL_BYTES)

@@ -52,7 +52,7 @@ impl Recorder<'_> {
         } else {
             (&COMPUTE, "compute")
         };
-        let Ok(ordinal) = counter.fetch_update(Ordering::Relaxed, Ordering::Relaxed, |n| {
+        let Ok(ordinal) = counter.try_update(Ordering::Relaxed, Ordering::Relaxed, |n| {
             (n < LIMIT).then_some(n + 1)
         }) else {
             return Ok(());

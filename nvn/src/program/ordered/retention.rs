@@ -20,7 +20,7 @@ impl Retention {
             return None;
         }
         let charge = (1u64 << 32) | commands;
-        match RETAINED.fetch_update(Relaxed, Relaxed, |used| {
+        match RETAINED.try_update(Relaxed, Relaxed, |used| {
             ((used >> 32) < PROGRAMS && (used & u32::MAX as u64) + commands <= COMMANDS)
                 .then_some(used + charge)
         }) {

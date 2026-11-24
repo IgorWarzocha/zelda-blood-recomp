@@ -259,7 +259,7 @@ impl Layout {
         let admitted = self
             .stats
             .idle_bytes
-            .fetch_update(Relaxed, Relaxed, |current| {
+            .try_update(Relaxed, Relaxed, |current| {
                 current
                     .checked_add(bytes)
                     .filter(|next| *next <= MAX_IDLE_BYTES)

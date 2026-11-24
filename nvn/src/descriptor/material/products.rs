@@ -29,7 +29,7 @@ struct Charge {
 }
 fn take(counter: &AtomicU64, bytes: u64, limit: u64) -> bool {
     counter
-        .fetch_update(Relaxed, Relaxed, |old| {
+        .try_update(Relaxed, Relaxed, |old| {
             old.checked_add(bytes).filter(|&next| next <= limit)
         })
         .is_ok()
