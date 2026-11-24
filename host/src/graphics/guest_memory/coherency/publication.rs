@@ -23,6 +23,7 @@ pub(in crate::graphics) struct PagePublication {
     readback: Option<nvn::Readback>,
     scope: Vec<Range<u64>>,
     codecs: Vec<(Range<usize>, Packing)>,
+    point: Option<nvn::HostObservation>,
 }
 
 struct PageBytes {
@@ -50,6 +51,7 @@ pub(in crate::graphics) struct ReadyPage {
     source: Published,
     pages: Vec<PageBytes>,
     scope: Vec<Range<u64>>,
+    point: Option<nvn::HostObservation>,
 }
 
 impl PagePublication {
@@ -73,21 +75,27 @@ impl PagePublication {
             .map(|readback| readback.publish_timeout(ns))
             .transpose()
             .map_err(fault)?;
-        let mut waited = None;
-        for page in &self.pages {
-            for release in page
-                .direct
-                .iter()
-                .map(|patch| &patch.release)
-                .chain((!page.direct.is_empty()).then_some(&page.submission.0))
-            {
-                if waited == Some(release.value()) {
-                    continue;
+        if let Some(point) = &self.point {
+            if !point.wait_timeout(ns).map_err(fault)? {
+                return Err(fault("NVN exact host observation did not complete"));
+            }
+        } else {
+            let mut waited = None;
+            for page in &self.pages {
+                for release in page
+                    .direct
+                    .iter()
+                    .map(|patch| patch.release.receipt())
+                    .chain((!page.direct.is_empty()).then_some(&page.submission.0))
+                {
+                    if waited == Some(release.value()) {
+                        continue;
+                    }
+                    if !release.wait_timeout(ns).map_err(fault)? {
+                        return Err(fault("NVN raw publication producer did not complete"));
+                    }
+                    waited = Some(release.value());
                 }
-                if !release.wait_timeout(ns).map_err(fault)? {
-                    return Err(fault("NVN raw publication producer did not complete"));
-                }
-                waited = Some(release.value());
             }
         }
         let mut decoded = Vec::new();
@@ -151,6 +159,7 @@ impl PagePublication {
             source,
             pages,
             scope: self.scope,
+            point: self.point,
         })
     }
 }
@@ -196,12 +205,20 @@ impl Coherence {
                 || state.versions.at(address) != Some(&page.work.submission)
                 || page.work.direct.iter().any(|patch| {
                     aliases
-                        .host_release(patch.range())
-                        .is_none_or(|current| current.value() != patch.release.value())
+                        .host_observation(patch.range())
+                        .is_none_or(|current| current != patch.release)
                 })
             {
                 complete = false;
                 continue;
+            }
+            if let Some(point) = &ready.point {
+                // The read, byte owner and original writer still match under
+                // both publication owners. Hardware health is checked again;
+                // a suffix shader verdict is never substituted for this prefix.
+                if !point.completed().map_err(fault)? {
+                    return Err(fault("accepted native host point became incomplete"));
+                }
             }
             if let Some((bytes, ranges)) = &page.masked {
                 memory
@@ -225,6 +242,19 @@ impl Coherence {
                 return Err(fault(("NVN CPU guard changed before publication", address)));
             }
             state.published_range(aliases, address..address + PAGE_SIZE)?;
+            if let Some(point) = &ready.point
+                && platform::frame_trace::event_enabled("nvn_native_point_publish")
+            {
+                platform::frame_trace::event(
+                    "nvn_native_point_publish",
+                    format_args!(
+                        "page={address} generation={generation} batch={} after_program={} physical_complete={}",
+                        point.value(),
+                        point.producer_position().unwrap(),
+                        point.physical_completed().map_err(fault)?
+                    ),
+                );
+            }
             if !page.work.direct.is_empty()
                 && platform::frame_trace::event_enabled("nvn_cpu_direct_raw")
             {

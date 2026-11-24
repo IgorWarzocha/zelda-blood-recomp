@@ -26,6 +26,24 @@ impl Device {
 }
 
 impl ProgressWait {
+    /// Events have no Vulkan host wait operation. Recheck the actual device
+    /// event at the existing bounded wait, while preserving host interruption.
+    pub fn wait_observation(
+        &self,
+        receipt: &crate::HostObservation,
+        changed: impl FnOnce() -> bool,
+        ns: u64,
+    ) -> Result<(), Error> {
+        self.wait(receipt.physical(), changed, receipt.recheck_ns(ns))?;
+        if receipt.producer_position().is_some() {
+            // Remember a real tail completion without consuming its possibly
+            // later shader verdict. An unset event after that tail is an error,
+            // never a substitute completion or an indefinitely ready semaphore.
+            receipt.physical().wait_physical(0)?;
+        }
+        Ok(())
+    }
+
     pub fn interrupt(&self) {
         let mut s = self.state.lock().unwrap_or_else(|p| p.into_inner());
         if !std::mem::take(&mut s.armed) {

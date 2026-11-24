@@ -11,7 +11,7 @@ use planes::Planes;
 mod observation;
 mod preflight;
 mod publication;
-use observation::HostVisible;
+pub(in crate::graphics::guest_memory) use observation::HostVisible;
 mod rows;
 pub(super) use material::MaterialPlans;
 mod prefix;

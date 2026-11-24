@@ -30,6 +30,8 @@ mod image_footprint;
 pub use image_footprint::TextureAccess;
 pub mod guest_layout;
 mod hazards;
+mod host_observation;
+pub use host_observation::HostObservation;
 mod kernel;
 mod map;
 mod null_slot;

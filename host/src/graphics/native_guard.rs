@@ -48,7 +48,7 @@ struct Publication {
 
 impl CpuGuardOwner for Publisher {
     type Attempt = Publication;
-    type Receipt = nvn::Submission;
+    type Receipt = nvn::HostObservation;
 
     fn begin(&self, page: CpuGuardFault) -> Result<Publication, String> {
         admit_native_page(&self.device, page).map_err(|error| error.to_string())
@@ -57,32 +57,32 @@ impl CpuGuardOwner for Publisher {
     fn advance(
         &self,
         publication: &mut Publication,
-    ) -> Result<CpuGuardProgress<nvn::Submission>, String> {
+    ) -> Result<CpuGuardProgress<nvn::HostObservation>, String> {
         self.advance_page(publication)
             .map_err(|error| error.to_string())
     }
 
     fn earlier(
         &self,
-        candidate: &nvn::Submission,
-        current: &nvn::Submission,
+        candidate: &nvn::HostObservation,
+        current: &nvn::HostObservation,
     ) -> Result<bool, String> {
         if !candidate.same_timeline(current) {
             return Err(
                 "native page publications disagree on the original graphics timeline".into(),
             );
         }
-        Ok(candidate.value() < current.value())
+        Ok(candidate.precedes(current))
     }
 
     fn wait(
         &self,
-        receipt: &nvn::Submission,
+        receipt: &nvn::HostObservation,
         changed: &dyn Fn() -> bool,
         timeout: Duration,
     ) -> Result<(), String> {
         self.wait
-            .wait(receipt, changed, timeout.as_nanos() as u64)
+            .wait_observation(receipt, changed, timeout.as_nanos() as u64)
             .map_err(|error| error.to_string())
     }
 
@@ -95,11 +95,11 @@ impl Publisher {
     fn advance_page(
         &self,
         publication: &mut Publication,
-    ) -> Result<CpuGuardProgress<nvn::Submission>, BootFault> {
+    ) -> Result<CpuGuardProgress<nvn::HostObservation>, BootFault> {
         let Some(work) = publication.work.as_ref() else {
             return Ok(CpuGuardProgress::Ready);
         };
-        if let Some(receipt) = work.pending_receipt()? {
+        if let Some(receipt) = work.pending_native_receipt()? {
             let value = receipt.value();
             if publication.wait_value.replace(value) != Some(value) {
                 trace(publication.fault, "wait", Some(value), false);

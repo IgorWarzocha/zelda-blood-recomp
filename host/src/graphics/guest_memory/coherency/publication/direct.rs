@@ -8,7 +8,7 @@ pub(super) const FAULT_LOAN_SPANS: usize = 64;
 pub(super) fn lend_packed_raw(
     pages: &mut [PendingPage],
     spans: &[nvn::PhysicalSlice],
-    release: &nvn::Submission,
+    aliases: &residency::Aliases,
 ) -> Result<(), BootFault> {
     let mut spans = spans.iter().peekable();
     let mut base = 0;
@@ -26,13 +26,13 @@ pub(super) fn lend_packed_raw(
                 .peek()
                 .ok_or_else(|| fault("raw publication patch has no source span"))?;
             let offset = patch.start - base;
-            page.direct.push(DirectPatch {
-                at,
-                span: span
-                    .slice(offset as u64, patch.len() as u64)
-                    .map_err(fault)?,
-                release: release.clone(),
-            });
+            let span = span
+                .slice(offset as u64, patch.len() as u64)
+                .map_err(fault)?;
+            let release = aliases
+                .host_observation(span.address()..span.address() + span.size())
+                .ok_or_else(|| fault("raw loan lost its original release owner"))?;
+            page.direct.push(DirectPatch { at, span, release });
         }
     }
     Ok(())
@@ -51,7 +51,7 @@ impl residency::Aliases {
         let start = span.address();
         let end = start + span.size();
         let mut cursor = start;
-        for (part, release) in self.host_release_parts(start..end) {
+        for (part, release) in self.host_observation_parts(start..end) {
             if cursor < part.start {
                 gaps.push(
                     span.slice(cursor - start, part.start - cursor)
@@ -76,7 +76,7 @@ impl residency::Aliases {
 pub(super) struct DirectPatch {
     pub(super) at: usize,
     pub(super) span: nvn::PhysicalSlice,
-    pub(super) release: nvn::Submission,
+    pub(super) release: residency::HostVisible,
 }
 
 impl DirectPatch {

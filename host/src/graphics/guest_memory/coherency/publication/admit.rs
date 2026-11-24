@@ -17,7 +17,7 @@ impl Resources {
         device: &mut nvn::Device,
         scopes: Vec<Range<u64>>,
     ) -> Result<Option<PagePublication>, BootFault> {
-        self.begin_observation(device, scopes, None)
+        self.begin_observation(device, scopes, None, false)
     }
 
     pub(in crate::graphics::guest_memory::coherency) fn begin_observation(
@@ -25,6 +25,7 @@ impl Resources {
         device: &mut nvn::Device,
         scopes: Vec<Range<u64>>,
         fault_page: Option<u64>,
+        native_read: bool,
     ) -> Result<Option<PagePublication>, BootFault> {
         let authority = self.coherence.authority.clone();
         let state = authority.lock()?;
@@ -120,7 +121,7 @@ impl Resources {
                 let writer_ranges = page
                     .direct
                     .iter()
-                    .filter(|patch| patch.release.value() == page.submission.0.value())
+                    .filter(|patch| patch.release.receipt().value() == page.submission.0.value())
                     .count();
                 platform::frame_trace::event(
                     "nvn_fault_release_loan",
@@ -131,11 +132,36 @@ impl Resources {
                     ),
                 );
             }
+            let point = match pages.as_slice() {
+                [page] if native_read && retained && fault_page == Some(page.address) => {
+                    match page.direct.as_slice() {
+                        [patch] => patch
+                            .release
+                            .native_observation(&patch.span, &page.submission.0),
+                        _ => None,
+                    }
+                }
+                _ => None,
+            };
+            if let Some(point) = &point {
+                platform::frame_trace::event(
+                    "nvn_native_point_loan",
+                    format_args!(
+                        "page={} generation={} batch={} after_program={} bytes={}",
+                        pages[0].address,
+                        pages[0].generation,
+                        point.value(),
+                        point.producer_position().unwrap(),
+                        pages[0].direct[0].span.size()
+                    ),
+                );
+            }
             return Ok(Some(PagePublication {
                 pages,
                 readback: None,
                 scope: scopes,
                 codecs: Vec::new(),
+                point,
             }));
         }
         // A direct publication owns exact slices and receipts, not a staging
@@ -181,8 +207,8 @@ impl Resources {
             {
                 let newest = newest.value();
                 drop(state);
-                direct::lend_packed_raw(&mut pages, &spans, &release)?;
                 self.aliases.record_observed_host_raw(&spans, &release);
+                direct::lend_packed_raw(&mut pages, &spans, &self.aliases)?;
                 platform::frame_trace::event(
                     "nvn_fault_bulk_release_loan",
                     format_args!(
@@ -198,6 +224,7 @@ impl Resources {
                     readback: None,
                     scope: scopes,
                     codecs: Vec::new(),
+                    point: None,
                 }));
             }
         }
@@ -270,6 +297,7 @@ impl Resources {
             readback,
             scope: scopes,
             codecs,
+            point: None,
         }))
     }
 }

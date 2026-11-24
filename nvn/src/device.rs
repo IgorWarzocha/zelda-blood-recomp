@@ -32,6 +32,7 @@ pub struct Device {
     pub(crate) maps: Maps,
     pub(crate) readbacks: crate::readback::Arena,
     faults: Faults,
+    host_points: crate::host_observation::Points,
     pub(crate) predicates: Option<Arc<crate::predicate::Engine>>,
     pub(crate) events: Option<Arc<crate::event::Engine>>,
     probe: crate::program::probe::Probe,
@@ -88,6 +89,7 @@ impl Device {
             preparation,
             timestamps: None,
             faults: Default::default(),
+            host_points: crate::host_observation::Points::new(&ctx),
             predicates: None,
             events: None,
             probe: Default::default(),
@@ -216,6 +218,7 @@ impl Device {
             value: self.submitted,
             verdict: self.faults.last.clone(),
             released_timestamps: None,
+            host_points: None,
         })
     }
 
@@ -256,6 +259,7 @@ impl Device {
             value: last.value,
             verdict: Some(last.clone()),
             released_timestamps: None,
+            host_points: None,
         })
     }
     pub(crate) fn context(&self) -> &Arc<Context> {
@@ -310,6 +314,7 @@ impl Device {
                 self.ctx.renderer.device_memory_budget()
             });
         }
+        self.host_points.retire(value);
         self.timeline.track(self.faults.retire(value))
     }
 

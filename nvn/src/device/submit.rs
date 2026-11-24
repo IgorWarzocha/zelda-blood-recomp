@@ -1,7 +1,9 @@
 //! Accept retained programs and their deferred query reductions in queue order.
 use super::*;
+mod enqueue;
+mod observations;
 mod waits;
-use waits::{Waits, queue};
+use waits::Waits;
 
 impl Device {
     /// Accept one or more native programs in one driver call. No guest opcode dispatch.
@@ -105,6 +107,7 @@ impl Device {
                 return Err(Error::Invalid("invalid observed raw release"));
             }
         }
+        let mut points = self.prepare_host_points(lists, raw, interior)?;
         let release_ranges = timestamp_spans.len() + raw.len();
         let (host_visibility, release_recorded) = if release_ranges != 0 {
             let (program, recorded) = self.raw_host_release(
@@ -141,6 +144,18 @@ impl Device {
         } else {
             None
         };
+        if !points.is_empty()
+            && (samples.programs.len() != lists.len() + usize::from(host_visibility.is_some())
+                || !samples
+                    .programs
+                    .iter()
+                    .zip(lists)
+                    .all(|(a, b)| Arc::ptr_eq(&a.0, &b.0)))
+        {
+            // A newly introduced physical companion is unqualified. Keep the
+            // existing full-tail release rather than guessing its ordering.
+            points.clear();
+        }
         let probe_prefix = |index| if probe.is_some() { index } else { 0 };
         let mut buffers = Vec::with_capacity(samples.programs.len());
         let mut seed_groups = Vec::new();
@@ -158,15 +173,22 @@ impl Device {
                         vk::CommandBufferSubmitInfo::default().command_buffer(command)
                     }),
                 );
+                if let Some(point) = points.iter().find(|point| point.after == index + 1) {
+                    buffers.push(
+                        vk::CommandBufferSubmitInfo::default().command_buffer(point.command()),
+                    );
+                }
             }
             let end = samples.programs.len();
             position(end, buffers.len() + probe_prefix(end));
         }
-        let program_commands = buffers.len();
+        let before_probe = buffers.len();
+        let host_point_commands = points.len();
+        let program_commands = before_probe - host_point_commands;
         if let Some(sample) = &probe {
             sample.interleave(&mut buffers);
         }
-        let probe_commands = buffers.len() - program_commands;
+        let probe_commands = buffers.len() - before_probe;
         if scene {
             for program in lists {
                 program.0.encoding()?.claim_scene()?;
@@ -182,6 +204,8 @@ impl Device {
         let seed_acquire = self.seed_acquires(seed_groups.into_iter())?;
         let waits = waits.into_inner();
         let wait_positions = waits.len();
+        let points: Arc<[_]> = points.into();
+        debug_assert!(points.is_empty() || waits.iter().all(|(at, _)| *at == 0));
         let mut receipt = match self.enqueue_seed_consumer(
             buffers,
             seed_acquire,
@@ -194,6 +218,7 @@ impl Device {
             Err(error) => {
                 self.probe.discard_lineage();
                 if matches!(error, Error::Vulkan(vk::Result::ERROR_DEVICE_LOST)) {
+                    self.host_points.retain(u64::MAX, points);
                     self.pending
                         .extend(samples.programs.into_iter().map(|p| (u64::MAX, p)));
                     if let Some(sample) = probe {
@@ -203,6 +228,21 @@ impl Device {
                 return Err(error);
             }
         };
+        if !points.is_empty() {
+            for point in points.iter() {
+                platform::frame_trace::event(
+                    "nvn_host_point_accepted",
+                    format_args!(
+                        "batch={} after_program={} suffix_programs={} same_submit_info=true",
+                        receipt.value(),
+                        point.after,
+                        lists.len() - point.after
+                    ),
+                );
+            }
+            self.host_points.retain(receipt.value(), points.clone());
+            receipt.host_points = Some(points);
+        }
         receipt.released_timestamps = released_timestamps;
         if release_ranges != 0 {
             self.host_raw_cut = Some(receipt.clone());
@@ -255,7 +295,7 @@ impl Device {
         platform::frame_trace::event(
             "nvn_command_chain_submit",
             format_args!(
-                "batch={} original_programs={} issued_programs={programs} program_commands={program_commands} generated_commands={} probe_commands={probe_commands}",
+                "batch={} original_programs={} issued_programs={programs} program_commands={program_commands} generated_commands={} probe_commands={probe_commands} host_point_commands={host_point_commands}",
                 receipt.value,
                 lists.len(),
                 exclusive.len(),
@@ -297,162 +337,5 @@ impl Device {
             .programs
             .fetch_add(programs as u64, Ordering::Relaxed);
         Ok(receipt)
-    }
-    pub(super) fn enqueue(
-        &mut self,
-        buffers: Cow<'_, [vk::CommandBufferSubmitInfo<'_>]>,
-        waits: &[(usize, vk::SemaphoreSubmitInfo<'_>)],
-        shaders: bool,
-        timestamps: bool,
-        diagnostics: Vec<crate::predicate::diagnostic::Item>,
-    ) -> Result<Submission, Error> {
-        let uploads = self.mapped_uploads.encode(self)?;
-        let Some(program) = uploads else {
-            return self.enqueue_buffers(buffers, waits, shaders, timestamps, diagnostics);
-        };
-        let commands = program.0.encoding()?.commands();
-        let mut prefix: Vec<_> = commands
-            .map(|command| vk::CommandBufferSubmitInfo::default().command_buffer(command))
-            .collect();
-        let count = prefix.len();
-        let alongside_body = !buffers.is_empty();
-        prefix.extend_from_slice(&buffers);
-        let waits = waits
-            .iter()
-            .map(|&(at, wait)| (at + count, wait))
-            .collect::<Vec<_>>();
-        match self.enqueue_buffers(Cow::Owned(prefix), &waits, shaders, timestamps, diagnostics) {
-            Ok(receipt) => {
-                self.mapped_uploads
-                    .accepted(receipt.value, count, alongside_body);
-                self.pending.push_back((receipt.value, program));
-                Ok(receipt)
-            }
-            Err(error) => {
-                if matches!(error, Error::Vulkan(vk::Result::ERROR_DEVICE_LOST)) {
-                    self.pending.push_back((u64::MAX, program));
-                }
-                Err(error)
-            }
-        }
-    }
-
-    fn enqueue_buffers(
-        &mut self,
-        mut buffers: Cow<'_, [vk::CommandBufferSubmitInfo<'_>]>,
-        waits: &[(usize, vk::SemaphoreSubmitInfo<'_>)],
-        shaders: bool,
-        timestamps: bool,
-        diagnostics: Vec<crate::predicate::diagnostic::Item>,
-    ) -> Result<Submission, Error> {
-        let value = self
-            .submitted
-            .checked_add(1)
-            .ok_or(Error::Invalid("timeline exhausted"))?;
-        self.timeline.check_alive()?;
-        self.faults.status()?;
-        if !self.pending.is_empty() && value.is_multiple_of(16) {
-            self.retire()?;
-        }
-        let snapshot = if shaders || !diagnostics.is_empty() {
-            let slot = self
-                .faults
-                .prepare(&self.preparation.0.fault, diagnostics)?;
-            if let Some(command) = slot.diagnostic_command() {
-                buffers
-                    .to_mut()
-                    .push(vk::CommandBufferSubmitInfo::default().command_buffer(command));
-            }
-            buffers
-                .to_mut()
-                .push(vk::CommandBufferSubmitInfo::default().command_buffer(slot.command()));
-            Some(slot)
-        } else {
-            None
-        };
-        let epoch = if timestamps {
-            let clock = self.timestamps.as_mut().expect("installed timestamp clock");
-            let slot = self.timeline.track(clock.prepare())?;
-            buffers.to_mut().insert(
-                0,
-                vk::CommandBufferSubmitInfo::default().command_buffer(slot.command),
-            );
-            Some(slot)
-        } else {
-            None
-        };
-        let signals = [vk::SemaphoreSubmitInfo::default()
-            .semaphore(self.timeline.semaphore)
-            .value(value)
-            .stage_mask(vk::PipelineStageFlags2::ALL_COMMANDS)];
-        let deferred = self.deferred_graphics_wait;
-        let own_wait = waits
-            .first()
-            .filter(|(at, wait)| *at == 0 && wait.semaphore == self.timeline.semaphore);
-        let single;
-        let mut merged = Cow::Borrowed(waits);
-        if let Some(producer) = deferred {
-            if let Some((_, existing)) = own_wait {
-                if producer > existing.value {
-                    merged.to_mut()[0].1.value = producer;
-                }
-            } else {
-                single = [(0, self.graphics_wait_info(producer))];
-                if waits.is_empty() {
-                    merged = Cow::Borrowed(&single);
-                } else {
-                    let mut with_wait = Vec::with_capacity(waits.len() + 1);
-                    with_wait.extend(single);
-                    with_wait.extend_from_slice(waits);
-                    merged = Cow::Owned(with_wait);
-                }
-            }
-        }
-        let submitted = queue(
-            &self.ctx,
-            &buffers,
-            &merged,
-            own_wait.is_none() && deferred.is_none(),
-            epoch.is_some(),
-            &signals,
-            value,
-        );
-        if let Err(error) = submitted {
-            if let Some(slot) = epoch {
-                self.timestamps
-                    .as_mut()
-                    .unwrap()
-                    .cancel(slot, error == vk::Result::ERROR_DEVICE_LOST);
-            }
-            if let Some(snapshot) = snapshot {
-                self.faults
-                    .cancel(snapshot, error == vk::Result::ERROR_DEVICE_LOST);
-            }
-            return self.timeline.track(Err(error.into()));
-        }
-        self.deferred_graphics_wait = None;
-        if let Some(producer) = deferred {
-            platform::frame_trace::event(
-                "nvn_wait_carried",
-                format_args!(
-                    "producer={producer} batch={value} command_buffers={}",
-                    buffers.len()
-                ),
-            );
-        }
-        self.submitted = value;
-        self.ctx.work.submitted.store(value, Ordering::Relaxed);
-        if let Some(slot) = epoch {
-            self.timestamps.as_mut().unwrap().accept(value, slot);
-        }
-        if let Some(snapshot) = snapshot {
-            self.faults.accept(value, snapshot);
-        }
-        Ok(Submission {
-            timeline: self.timeline.clone(),
-            value,
-            verdict: self.faults.last.clone(),
-            released_timestamps: None,
-        })
     }
 }
