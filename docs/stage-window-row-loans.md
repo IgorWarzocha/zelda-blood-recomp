@@ -90,8 +90,14 @@ summary. They distinguish actual successful loans from nominations:
 | `window_piece_uses` | Actual exact physical-use entries constructed |
 | `window_directory_rows` | Current directory rows constructed |
 
-Source review and scoped compilation precede the integrator's shared real
-Forest gate. No synthetic workload establishes acceptance. Per-execution
+The scoped host check passed at `229dd4a2` with Rust/Cargo 1.100.0 in
+13.8058 seconds, using an isolated target and the granted 12-job/75% aggregate
+envelope. Both host and NVN artifacts were rebuilt from this worktree; source
+hashes matched before and after. The command and its cgroup ended cleanly.
+All touched handwritten files remain below 500 lines.
+
+The integrator owns the shared real Forest gate. No synthetic workload
+establishes acceptance. Per-execution
 directory publication, sparse and multi-row resolution, bank preparation,
 material construction, geometry capture and physical consumers remain separate
 work. This pass leaves the broad retained-mapping and device-supply checklist
