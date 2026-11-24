@@ -80,20 +80,28 @@ impl NativeRawPublication {
         if patches.is_empty() {
             return Ok(None);
         }
-        platform::frame_trace::event(
-            "nvn_fault_release_loan",
-            format_args!(
-                "page={address} batch={} ranges={} detached=true",
-                writer.0.value(),
-                patches.len(),
-            ),
-        );
-        Ok(Some(NativeRawPage {
+        let ready = NativeRawPage {
             fault: fault_page,
             writer: writer.clone(),
             patches,
             witnesses,
-        }))
+        };
+        drop(releases);
+        drop(state);
+        if platform::frame_trace::event_enabled("nvn_fault_release_loan") {
+            let required = ready.receipts().map(nvn::Submission::value).max().unwrap();
+            platform::frame_trace::event(
+                "nvn_fault_release_loan",
+                format_args!(
+                    "page={address} generation={} fault_tid={} batch={} required={required} ranges={} detached=true",
+                    fault_page.generation,
+                    fault_page.tid,
+                    ready.writer.0.value(),
+                    ready.patches.len(),
+                ),
+            );
+        }
+        Ok(Some(ready))
     }
 
     pub(in crate::graphics) fn commit(
@@ -151,6 +159,22 @@ impl NativeRawPublication {
         state.forget_published(page.clone());
         if let Some(trace) = lineage {
             trace.cpu_publish(&page);
+        }
+        if platform::frame_trace::event_enabled("nvn_cpu_direct_raw") {
+            platform::frame_trace::event(
+                "nvn_cpu_direct_raw",
+                format_args!(
+                    "page={address} generation={generation} fault_tid={} fragments={} bytes={} newest_producer={} detached=true",
+                    ready.fault.tid,
+                    ready.patches.len(),
+                    ready
+                        .patches
+                        .iter()
+                        .map(|patch| patch.span.size())
+                        .sum::<u64>(),
+                    ready.writer.0.value(),
+                ),
+            );
         }
         Ok(true)
     }

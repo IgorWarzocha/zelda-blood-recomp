@@ -233,8 +233,8 @@ fn trace(page: CpuGuardFault, route: &str, pending: Option<u64>, committed: bool
     platform::frame_trace::event(
         "nvn_fault_publication",
         format_args!(
-            "page={} generation={} route={route} pending={pending:?} committed={committed}",
-            page.address, page.generation
+            "page={} generation={} route={route} pending={pending:?} committed={committed} fault_tid={} fault_offset={} write={}",
+            page.address, page.generation, page.tid, page.offset, page.write,
         ),
     );
 }
