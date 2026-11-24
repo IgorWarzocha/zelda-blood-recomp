@@ -40,3 +40,11 @@ submission, but require different changes. The preceding issue-cut reason
 identifies where work was submitted, not necessarily who now needs completion.
 Join actual block origins before changing queue policy. An earlier preparation
 finish is only a temporal bound until it is tied to the releasing dependency.
+
+Parallel compilation needs one retained declaration and summary inventory.
+Give each worker a private builder and compile context. Preserve per-unit linkage
+and colocation promises when moving declarations earlier, then publish definitions
+and relocation receipts in source order. Budget CPU separately from completed
+output storage so a slow prefix bounds memory without retaining idle CPU credits.
+Assign ordered work only after its storage credit exists, preserving a progress
+route for every predecessor.

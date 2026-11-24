@@ -7,6 +7,8 @@ from pathlib import Path
 import re
 import subprocess
 
+from native_workers import worker_budget
+
 SOURCE_MAP = b'ZCLIFPC\x01'
 SOURCE_ROW_BYTES = 24
 SOURCE_ROOT = Path(__file__).resolve().parents[2]
@@ -61,17 +63,18 @@ def emitted_identity(module, emitted):
             'isa': digest(isa)}
 
 
-async def emit_fresh(args, modules, emitted):
+async def emit_fresh(args, modules, emitted, descriptors):
     semaphore = asyncio.Semaphore(args.native_jobs)
 
     async def emit(module):
         async with semaphore:
             command = [args.native_compiler, 'emit', args.manifest, args.exefs,
-                       module['name'], emitted]
+                       module['name'], emitted, '--jobs', str(args.native_workers),
+                       '--jobserver-fds', ','.join(map(str, descriptors))]
             if args.native_capture and args.native_capture[0] == module['name']:
                 command[1] = 'emit-capture'
                 command.extend(args.native_capture[1:])
-            child = await asyncio.create_subprocess_exec(*command)
+            child = await asyncio.create_subprocess_exec(*command, pass_fds=descriptors)
             try:
                 if code := await child.wait():
                     raise subprocess.CalledProcessError(code, command)
@@ -128,8 +131,10 @@ def native_products(args, work, manifest_sha):
         receipt = retain(args, modules, emitted, admission)
     else:
         compiler = {'path': str(args.native_compiler), 'sha256': digest(args.native_compiler)}
-        receipt = dict(admission, compiler=compiler,
-                       modules=asyncio.run(emit_fresh(args, modules, emitted)))
+        print(f'native worker budget={args.native_workers} module jobs={args.native_jobs}', flush=True)
+        with worker_budget(args.native_workers) as descriptors:
+            receipt = dict(admission, compiler=compiler,
+                           modules=asyncio.run(emit_fresh(args, modules, emitted, descriptors)))
     write_json(work / 'native-emission.json', receipt)
     objects = {emitted / f'{name}.o': receipt['modules'][name]['object'] for name in names}
     return objects, {

@@ -1,15 +1,17 @@
 //! Strict artifact construction and a coverage receipt for declared Rust routes.
 mod image;
 mod manifest;
+mod options;
 mod procedures;
 
 use lifter::native::{
-    CodeSpace, Continuations, NativeCompiler, RegionCoverage, SliceSite, discover_continuations,
+    CodeSpace, Continuations, NativeCompiler, NativeUnit, RegionCoverage, SliceSite,
+    discover_continuations,
 };
 use manifest::Manifest;
 use std::{
-    collections::BTreeSet,
-    env, fs,
+    collections::{BTreeMap, BTreeSet},
+    fs,
     io::{BufWriter, Write},
     path::Path,
     process::ExitCode,
@@ -26,10 +28,11 @@ fn main() -> ExitCode {
 }
 
 fn run() -> Result<(), Box<dyn std::error::Error>> {
-    let args: Vec<_> = env::args().collect();
+    let (args, jobs) = options::parse()?;
+    let mut serial_permit = Some(jobs.acquire()?);
     let [_, mode, manifest_path, exefs, name, output, selected @ ..] = &args[..] else {
         return Err(
-            "usage: native-guest audit|emit|qualify-control|qualify-entries|emit-capture|qualify-capture|replay-slice EXECUTION_JSON EXEFS MODULE OUTPUT_DIRECTORY [ENTRY_HEX ...]".into(),
+            "usage: native-guest audit|emit|qualify-control|qualify-entries|emit-capture|qualify-capture|replay-slice EXECUTION_JSON EXEFS MODULE OUTPUT_DIRECTORY [--jobs COUNT] [ENTRY_HEX ...]".into(),
         );
     };
     let capture = match (mode.as_str(), selected) {
@@ -122,6 +125,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         procedures::Batch::default()
     };
     let mut admitted = Vec::new();
+    let mut regions = BTreeMap::new();
     let mut rejected = 0;
     let mut instructions = 0;
     let mut failures = BufWriter::new(fs::File::create(
@@ -135,22 +139,28 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             continue;
         }
         let control = controls.get(&entry).unwrap_or(&default);
-        let result = discover_continuations(&space, entry, end, control);
+        let result = if let Some(compiler) = &mut compiler {
+            compiler
+                .admit_region(
+                    &space,
+                    entry,
+                    end,
+                    control,
+                    !controls.contains_key(&entry),
+                    !partial,
+                )
+                .map(|region| {
+                    let count = region.instruction_count();
+                    regions.insert(entry, region);
+                    count
+                })
+        } else {
+            discover_continuations(&space, entry, end, control).map(|insns| insns.len())
+        };
         match result {
-            Ok(insns) => {
+            Ok(count) => {
                 admitted.push((entry, end));
-                instructions += insns.len();
-                // A normal four-word entry lends the exact checked proof
-                // from this discovery pass. Any alternate/special entry
-                // still executes via its original continuation.
-                if let Some(compiler) = &mut compiler
-                    && !controls.contains_key(&entry)
-                {
-                    compiler.consider_indirect_thunk(entry, &insns);
-                    if !partial {
-                        compiler.consider_game_summary(entry, &insns);
-                    }
-                }
+                instructions += count;
             }
             Err(err) => {
                 rejected += 1;
@@ -202,29 +212,58 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         output.join(format!("{stem}.native-pcmap.pending")),
     )?);
     sources.write_all(b"ZCLIFPC\x01")?;
-    let timer = partial.then(std::time::Instant::now);
-    for &(entry, end) in &admitted {
-        let emitted = if let Some(procedure) = procedure_batch.roots.get(&entry) {
-            compiler.compile_procedure(procedure)?
-        } else if procedure_batch.grouped.contains_key(&entry) {
-            continue;
-        } else {
-            compiler.compile_continuations(
-                &space,
-                entry,
-                end,
-                controls.get(&entry).unwrap_or(&default),
-            )?
-        };
-        coverage.add(emitted);
-        for range in compiler.last_source_map() {
-            sources.write_all(&entry.to_le_bytes())?;
-            sources.write_all(&range.start.to_le_bytes())?;
-            sources.write_all(&range.end.to_le_bytes())?;
-            sources.write_all(&range.guest_pc.to_le_bytes())?;
+    let timer = std::time::Instant::now();
+    if capture.is_some() {
+        for &(entry, _) in &admitted {
+            coverage.add(compiler.compile_admitted(&regions[&entry])?);
+            for range in compiler.last_source_map() {
+                sources.write_all(&entry.to_le_bytes())?;
+                sources.write_all(&range.start.to_le_bytes())?;
+                sources.write_all(&range.end.to_le_bytes())?;
+                sources.write_all(&range.guest_pc.to_le_bytes())?;
+            }
         }
+    } else {
+        let units: Vec<_> = admitted
+            .iter()
+            .filter_map(|(entry, _)| {
+                if let Some(procedure) = procedure_batch.roots.get(entry) {
+                    Some(NativeUnit::Procedure(procedure))
+                } else if procedure_batch.grouped.contains_key(entry) {
+                    None
+                } else {
+                    Some(NativeUnit::Region(&regions[entry]))
+                }
+            })
+            .collect();
+        println!(
+            "native_emit_workers={} units={}",
+            jobs.count().min(units.len()),
+            units.len()
+        );
+        drop(serial_permit.take());
+        compiler.emit_parallel(&units, &jobs, |emitted| {
+            coverage.add(emitted.coverage);
+            for range in emitted.source_map {
+                sources
+                    .write_all(&emitted.entry.to_le_bytes())
+                    .map_err(|e| e.to_string())?;
+                sources
+                    .write_all(&range.start.to_le_bytes())
+                    .map_err(|e| e.to_string())?;
+                sources
+                    .write_all(&range.end.to_le_bytes())
+                    .map_err(|e| e.to_string())?;
+                sources
+                    .write_all(&range.guest_pc.to_le_bytes())
+                    .map_err(|e| e.to_string())?;
+            }
+            Ok(())
+        })?;
+        serial_permit = Some(jobs.acquire()?);
     }
-    if let Some(timer) = timer {
+    println!("native_emit_wall_ns={}", timer.elapsed().as_nanos());
+    if partial {
         println!("qualified_emit_wall_ns={}", timer.elapsed().as_nanos());
     }
     sources.flush()?;
@@ -252,6 +291,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         format!("requested=x86-64-v3\n{isa}"),
     )?;
     println!("compiled {stem}: entries={} {coverage:?}", admitted.len());
+    drop(serial_permit);
     Ok(())
 }
 

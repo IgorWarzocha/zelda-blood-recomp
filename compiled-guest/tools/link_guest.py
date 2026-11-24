@@ -9,6 +9,7 @@ import subprocess
 
 from execution_objects import BRIDGE_OBJECTS
 from native_emission import digest, native_products, write_json
+from native_workers import available_workers
 
 PUBLIC = (
     'cg_describe', 'cg_enter', 'cg_enter_fused', 'cg_enter_leased', 'cg_enter_recorded',
@@ -122,6 +123,8 @@ def main():
                         help='diagnostic only; capture one original packed SIMD site')
     parser.add_argument('--native-jobs', type=int, default=3,
                         help='maximum concurrent original modules to lower (default: 3)')
+    parser.add_argument('--native-workers', type=int, default=available_workers(),
+                        help='total native CPU workers across all modules (default: affinity/cgroup budget)')
     parser.add_argument('--execution-revision', required=True,
                         help='source revision of the guest compiler or frozen mixed objects')
     args = parser.parse_args()
@@ -130,8 +133,8 @@ def main():
     if args.native_capture and (not args.native_compiler or not all(
             re.fullmatch(r'[a-fA-F0-9]+', word) for word in args.native_capture[1:])):
         parser.error('--native-capture requires a fresh native compiler and hexadecimal selector')
-    if args.native_jobs < 1:
-        parser.error('--native-jobs must be positive')
+    if args.native_jobs < 1 or args.native_workers < 1:
+        parser.error('--native-jobs and --native-workers must be positive')
     os.umask(0o077)
     link(args)
 

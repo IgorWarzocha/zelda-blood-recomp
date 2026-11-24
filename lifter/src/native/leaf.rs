@@ -48,6 +48,7 @@ impl Fields {
     }
 }
 
+#[derive(Clone)]
 pub(super) struct Leaf {
     pub function: FuncId,
     pub fields: Arc<Fields>,

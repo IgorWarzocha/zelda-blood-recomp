@@ -3,7 +3,6 @@
 use super::{CallGraph, NativeCompiler, a64::ir::Insn, leaf};
 use cranelift_codegen::ir::{AbiParam, Signature, types};
 use cranelift_module::{FuncId, Linkage, Module};
-use cranelift_object::ObjectModule;
 use std::{collections::BTreeMap, sync::Arc};
 
 #[derive(Default)]
@@ -22,7 +21,7 @@ impl Summaries {
     }
 }
 
-impl NativeCompiler {
+impl<M: Module> NativeCompiler<M> {
     pub fn close_game_summaries(&mut self) -> Result<(), String> {
         let Summaries { graph, mut local } = std::mem::take(&mut self.summaries);
         for entry in graph.closed_order() {
@@ -32,7 +31,7 @@ impl NativeCompiler {
             }
             let sig = core_signature(&self.module, true, false);
             let function = declare_core(&mut self.module, entry, &sig)?;
-            self.leaves.insert(
+            Arc::make_mut(&mut self.leaves).insert(
                 entry,
                 leaf::Leaf {
                     function,
@@ -44,7 +43,7 @@ impl NativeCompiler {
     }
 }
 
-pub(super) fn core_signature(module: &ObjectModule, strict: bool, resumable: bool) -> Signature {
+pub(super) fn core_signature(module: &impl Module, strict: bool, resumable: bool) -> Signature {
     let mut sig = module.make_signature();
     sig.params
         .resize(if resumable { 3 } else { 2 }, AbiParam::new(types::I64));
@@ -54,7 +53,7 @@ pub(super) fn core_signature(module: &ObjectModule, strict: bool, resumable: boo
 }
 
 pub(super) fn declare_core(
-    module: &mut ObjectModule,
+    module: &mut impl Module,
     entry: u64,
     sig: &Signature,
 ) -> Result<FuncId, String> {

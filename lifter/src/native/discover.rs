@@ -44,9 +44,19 @@ pub fn discover_continuations(
     end: u64,
     continuations: &Continuations,
 ) -> Result<BTreeMap<u64, Insn>, String> {
+    admit_continuations(space, entry, end, continuations).map(|(insns, _)| insns)
+}
+
+pub(super) fn admit_continuations(
+    space: &CodeSpace<'_>,
+    entry: u64,
+    end: u64,
+    continuations: &Continuations,
+) -> Result<(BTreeMap<u64, Insn>, BTreeMap<u64, Vec<Insn>>), String> {
     continuations.validate(entry, end)?;
-    super::patch::decode(space, continuations)?;
-    discover_region(space, entry, end, usize::MAX, continuations, true)
+    let patches = super::patch::decode(space, continuations)?;
+    let insns = discover_region(space, entry, end, usize::MAX, continuations, true)?;
+    Ok((insns, patches))
 }
 
 fn discover_region(
