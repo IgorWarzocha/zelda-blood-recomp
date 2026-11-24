@@ -1,10 +1,8 @@
 //! The ordered linker publishes fully qualified groups to recorders, then
 //! consumes their products in physical issue order.
 use super::{Device, Error, Fragment, Program};
-use crate::{PreparedMetadata, RecordingPool, program::Compiled};
+use crate::{CommandCapacity, PreparedMetadata, RecordingPool, program::Compiled};
 use std::collections::VecDeque;
-
-const MAX_RECORDINGS: usize = 8;
 
 pub(super) struct Group {
     pub(super) first: Fragment,
@@ -22,6 +20,18 @@ impl Group {
 
     fn operations(&self) -> usize {
         self.first.op_count() + self.tail.iter().map(Fragment::op_count).sum::<usize>()
+    }
+
+    fn owned_input_bytes(&self) -> usize {
+        // Shared source/resource allocations are not additional job-local storage.
+        std::mem::size_of::<Group>()
+            + std::mem::size_of_val(&*self.tail)
+            + self.first.owned_encoding_input_bytes()
+            + self
+                .tail
+                .iter()
+                .map(Fragment::owned_encoding_input_bytes)
+                .sum::<usize>()
     }
 
     fn record(self, device: &Device) -> (Result<Program, Error>, u64) {
@@ -58,6 +68,7 @@ enum Output {
     Encoding {
         job: Encoding,
         publication: Publication,
+        input_bytes: usize,
     },
 }
 
@@ -83,6 +94,12 @@ pub(super) struct Work {
     pub(super) claimed: usize,
     pub(super) service_ns: u64,
     pub(super) join_ns: u64,
+    pub(super) full: usize,
+    pub(super) full_claims: usize,
+    pub(super) full_claim_ns: u64,
+    pub(super) full_join_ns: u64,
+    pub(super) peak_jobs: usize,
+    pub(super) peak_input_bytes: usize,
 }
 
 #[derive(Default)]
@@ -91,6 +108,7 @@ pub(super) struct Ordered {
     pub(super) work: Work,
     pending: VecDeque<Output>,
     outstanding: usize,
+    outstanding_input_bytes: usize,
     failure: Option<Error>,
 }
 
@@ -107,12 +125,22 @@ impl Ordered {
         publication: Publication,
     ) -> Result<(), Error> {
         self.drain_ready()?;
-        if self.outstanding == MAX_RECORDINGS {
-            self.next()?;
+        let capacity = CommandCapacity::current();
+        if self.outstanding >= capacity.ordered_recordings {
+            self.work.full += 1;
+            self.next(true)?;
             self.drain_ready()?;
         }
         self.work.singleton_cache_jobs += usize::from(publication.is_some());
-        self.work.oversize_jobs += usize::from(group.operations() > super::MAX_OPS);
+        self.work.oversize_jobs += usize::from(group.operations() > capacity.group_operations);
+        let input_bytes = if platform::frame_trace::configured() {
+            group.owned_input_bytes()
+                + publication
+                    .as_ref()
+                    .map_or(0, |(_, key)| key.capacity() * size_of::<usize>())
+        } else {
+            0
+        };
         let count = 1 + group.tail.len();
         let context = device.context().clone();
         let clock = device.timestamps.as_ref().map(|clock| clock.engine.clone());
@@ -133,9 +161,15 @@ impl Ordered {
                 )
             })
         });
-        self.pending
-            .push_back(Output::Encoding { job, publication });
+        self.pending.push_back(Output::Encoding {
+            job,
+            publication,
+            input_bytes,
+        });
         self.outstanding += 1;
+        self.outstanding_input_bytes += input_bytes;
+        self.work.peak_jobs = self.work.peak_jobs.max(self.outstanding);
+        self.work.peak_input_bytes = self.work.peak_input_bytes.max(self.outstanding_input_bytes);
         self.work.submitted += 1;
         Ok(())
     }
@@ -181,7 +215,7 @@ impl Ordered {
             return Err(error.clone());
         }
         while !self.pending.is_empty() {
-            self.next()?;
+            self.next(false)?;
         }
         Ok(())
     }
@@ -191,13 +225,13 @@ impl Ordered {
             Output::Ready(_) => true,
             Output::Encoding { job, .. } => job.ready(),
         }) {
-            self.next()?;
+            self.next(false)?;
         }
         Ok(())
     }
 
-    fn next(&mut self) -> Result<(), Error> {
-        let program = match self.take_next() {
+    fn next(&mut self, full: bool) -> Result<(), Error> {
+        let program = match self.take_next(full) {
             Ok(program) => program,
             Err(error) => {
                 self.failure = Some(error.clone());
@@ -208,19 +242,33 @@ impl Ordered {
         Ok(())
     }
 
-    fn take_next(&mut self) -> Result<Program, Error> {
+    fn take_next(&mut self, full: bool) -> Result<Program, Error> {
         let program = match self.pending.pop_front().unwrap() {
             Output::Ready(program) => program,
-            Output::Encoding { job, publication } => {
+            Output::Encoding {
+                job,
+                publication,
+                input_bytes,
+            } => {
                 self.outstanding -= 1;
-                let begin = platform::frame_trace::configured().then(platform::frame_trace::now_ns);
+                self.outstanding_input_bytes -= input_bytes;
+                let begin = (!job.ready() && platform::frame_trace::configured())
+                    .then(platform::frame_trace::now_ns);
                 let (result, claimed) = job.finish_claimed();
                 self.work.claimed += usize::from(claimed);
+                self.work.full_claims += usize::from(full && claimed);
                 if !claimed && let Some(begin) = begin {
-                    self.work.join_ns += platform::frame_trace::now_ns().saturating_sub(begin);
+                    let elapsed = platform::frame_trace::now_ns().saturating_sub(begin);
+                    self.work.join_ns += elapsed;
+                    if full {
+                        self.work.full_join_ns += elapsed;
+                    }
                 }
                 let (program, ns) = result?;
                 self.work.service_ns += ns;
+                if full && claimed {
+                    self.work.full_claim_ns += ns;
+                }
                 let program = program?;
                 // Recording owns immutable inputs only. Cache mutation and its
                 // possible failure stay at this occurrence's ordered result.

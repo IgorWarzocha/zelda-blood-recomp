@@ -91,7 +91,8 @@ fn shape(program: &Program, device: &Device) -> Result<(), &'static str> {
     if body.gate.is_some() {
         return Err("draw-nested-gate");
     }
-    if !body.source.can_group() {
+    // Keep the optional gate's traversal bound independent of fusion policy.
+    if !body.source.can_group() || body.source.ops.len() > 128 {
         return Err("draw-grouping");
     }
     if !body.uploads_ready().is_ok_and(|ready| ready) {

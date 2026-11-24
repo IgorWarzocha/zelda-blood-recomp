@@ -93,7 +93,8 @@ def summarize(events, boundaries, display, intervals=None):
                       seconds=(selected[-1][0] - selected[0][0]) / 1e9)
     components = _samples(events, "nvn_data_publication", COUNTERS, GAUGES, window,
         ("dormant_nominations", "dormant_reclaimed", "dormant_busy", "dormant_expired",
-         "dormant_refused"), ("dormant_pending",))
+         "dormant_refused", "dormant_index_sweeps", "dormant_storage_sweeps",
+         "reclaim_retry_recycles"), ("dormant_pending",))
     reasons = tuple("packet_miss_" + reason for reason in (
         "empty", "mutable", "unretained", "code", "layout", "material", "roots",
         "driver", "banks", "windows", "hints", "mapping"))

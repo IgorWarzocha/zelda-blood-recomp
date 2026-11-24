@@ -1,0 +1,135 @@
+#!/usr/bin/env python3
+"""Compare host capacity on equal initial successful-display intervals."""
+import argparse
+from collections import Counter, defaultdict
+import json
+from pathlib import Path
+from statistics import median
+
+from _execution_plans import display_window, fields, sampled_delta
+from frame_causal import guest_boundary, guest_display, word
+
+TOTALS = {
+    "nvn_command_window": ("admitted", "compute", "recorded", "waits", "capacity_waits",
+                           "operation_seals"),
+    "nvn_link_recording": ("jobs", "inline_jobs", "issuer_claims", "record_service_ns",
+                           "ordered_join_ns", "full_window", "full_window_claims",
+                           "full_window_claim_ns", "full_window_join_ns",
+                           "fragment_capacity_cuts", "operation_capacity_cuts"),
+    "nvn_ordered_batch": ("logical", "physical", "recorded", "fused_members",
+                          "tape_recorded", "tape_reused", "tape_draws", "generated_draws",
+                          "render_scopes", "sample_reports", "timestamp_outputs", "sample_resets"),
+    "nvn_command_chain_submit": ("issued_programs", "program_commands", "generated_commands"),
+    "nvn_graphics_transfer_retirement": ("physical_owners",),
+}
+PEAKS = {
+    "nvn_command_window": ("peak_launches", "peak_entries", "peak_entry_slot_bytes"),
+    "nvn_link_recording": ("peak_pending_jobs", "peak_owned_input_bytes", "max_group_operations"),
+    "nvn_ordered_batch": ("max_group_members", "tape_cache_idle_bytes"),
+    "nvn_issue_cut": ("programs", "reservation_ends", "retained_prefixes", "ready_slot_bytes"),
+    "nvn_data_publication": ("retained_charge_bytes", "physical_live_bytes"),
+    "nvn_preparation_capacity": ("jobs", "peak_jobs", "upload_payload_bytes",
+                                 "peak_upload_payload_bytes"),
+}
+COUNTERS = {
+    "nvn_preparation_capacity": ("full_admissions",),
+    "nvn_data_publication": ("budget_declines", "unretained_publications", "allocations"),
+}
+SELECTED = TOTALS.keys() | PEAKS.keys() | COUNTERS.keys() | {"nvn_retirement"}
+
+
+def capture(path):
+    header, footer = "", None
+    boundaries, selected = [], []
+    with path.open() as data:
+        for line in data:
+            if line.startswith("#"):
+                if line.startswith("# capture_end "):
+                    footer = line
+                elif not header:
+                    header = line
+                continue
+            columns = line.split("\t", 3)
+            if len(columns) != 4:
+                continue
+            timestamp, _, kind, detail = columns
+            now = int(timestamp)
+            if boundary := guest_boundary(kind, detail, now):
+                boundaries.append(boundary)
+            wait = kind in ("span_begin", "span_end") and word(detail, "kind") == "nvn_realization_wait"
+            if (kind in SELECTED or wait) and "[detail_truncated]" not in detail:
+                selected.append((now, kind, detail))
+    return (sorted(boundaries), sorted(selected),
+            guest_display(boundaries, header, footer))
+
+
+def summarize(receipt, intervals):
+    boundaries, selected, display = receipt
+    window = display_window(boundaries[:intervals + 1])
+    start, end = window["start_ns"], window["end_ns"]
+    rows = defaultdict(list)
+    cuts, retire = Counter(), Counter()
+    wait_begins, wait_ends = {}, {}
+    for now, kind, detail in selected:
+        if not start <= now < end:
+            continue
+        values = fields(detail)
+        rows[kind].append((now, values))
+        if kind == "nvn_issue_cut":
+            cuts[word(detail, "cause") or "unknown"] += 1
+        elif kind == "nvn_retirement":
+            key = (word(detail, "kind") or "unknown", word(detail, "route") or "unknown")
+            retire[":".join(key)] += values.get("programs", 0)
+        elif kind == "span_begin" and "id" in values:
+            wait_begins[values["id"]] = (now, word(detail, "cut"), values)
+        elif kind == "span_end" and "id" in values:
+            wait_ends[values["id"]] = now
+    complete_waits = [((wait_ends[serial] - now), cut, row)
+                      for serial, (now, cut, row) in wait_begins.items()
+                      if serial in wait_ends and wait_ends[serial] >= now]
+    capacity = [(elapsed, row) for elapsed, cut, row in complete_waits if cut == "false"]
+    highest_completed = max((row["completed"]
+                             for _, row in rows["nvn_graphics_transfer_retirement"]
+                             if "completed" in row), default=None)
+    accepted = {row["batch"] for _, row in rows["nvn_command_chain_submit"] if "batch" in row}
+    finished = (None if highest_completed is None else
+                sum(batch <= highest_completed for batch in accepted))
+    totals = {}
+    peaks = {}
+    for names, result, statistic in ((TOTALS, totals, sum), (PEAKS, peaks, max)):
+        for kind, keys in names.items():
+            result[kind] = {}
+            for key in keys:
+                values = [row[key] for _, row in rows[kind] if key in row]
+                result[kind][key] = statistic(values) if values else None
+    gaps = [b[0] - a[0] for a, b in zip(boundaries[:intervals], boundaries[1:intervals + 1])]
+    return dict(window=window, fps=intervals / window["seconds"],
+                display_gap_ms=dict(median=median(gaps) / 1e6, max=max(gaps) / 1e6),
+                display_issues=display["display_issues"], display_limits=display["display_limits"],
+                issue_cuts=cuts, observed_accepted_chains=len(accepted),
+                observed_completed_chains=finished, observed_timeline_frontier=highest_completed,
+                realization_waits=dict(complete=len(complete_waits),
+                    unmatched_begins=len(wait_begins) - len(complete_waits),
+                    capacity_completed=len(capacity),
+                    capacity_wall_ns=sum(elapsed for elapsed, _ in capacity),
+                    capacity_peak_wait_ns=max((elapsed for elapsed, _ in capacity), default=None),
+                    capacity_peak_wait_entries=max((row.get("pending_entries", 0)
+                                                    for _, row in capacity), default=None)),
+                retired_by_route=retire, rows={kind: len(rows[kind]) for kind in sorted(SELECTED)},
+                totals=totals, peaks=peaks, sampled={kind: sampled_delta(rows[kind], keys, ())
+                    for kind, keys in COUNTERS.items()})
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("control", type=Path, help="control frame-causal.tsv")
+    parser.add_argument("wide", type=Path, help="wide frame-causal.tsv")
+    args = parser.parse_args()
+    captures = [capture(path) for path in (args.control, args.wide)]
+    windows = [display_window(receipt[0]) for receipt in captures]
+    if any(window is None for window in windows):
+        parser.error("both traces need an initial consecutive successful-display interval")
+    common = min(window["intervals"] for window in windows)
+    print(json.dumps(dict(common_display_intervals=common,
+                          control=summarize(captures[0], common),
+                          wide=summarize(captures[1], common)), indent=2, sort_keys=True))

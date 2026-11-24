@@ -90,11 +90,8 @@ impl Source {
     }
 
     pub fn can_group(&self) -> bool {
-        self.can_record_independently()
-            && self.ops.len() <= super::fusion::MAX_OPS
-            // EventSignal owns a real timeline point after its original
-            // command. Do not hide it inside a fused unrelated suffix.
-            && !matches!(self.ops.first(), Some(Op::EventSignal(_)))
+        // The original EventSignal owns its own timeline and fault point.
+        self.can_record_independently() && !matches!(self.ops.first(), Some(Op::EventSignal(_)))
     }
 
     pub fn uploads_ready(&self) -> Result<bool, crate::Error> {

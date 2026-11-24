@@ -6,10 +6,6 @@ use crate::graphics::guest_commands::predicate::Condition;
 use draw::{Captured, Conditional};
 use std::collections::VecDeque;
 
-const WINDOW: usize = 128;
-const ENTRIES: usize = 512;
-const SEAL_OPS: usize = 128;
-
 #[derive(Default)]
 pub(super) struct Window {
     pub native: Native,
@@ -21,6 +17,10 @@ pub(super) struct Window {
     recorded: usize,
     compute: usize,
     waits: usize,
+    capacity_waits: usize,
+    operation_seals: usize,
+    peak_launches: usize,
+    peak_entries: usize,
 }
 
 enum Entry {
@@ -101,6 +101,8 @@ impl Window {
         self.admitted += usize::from(entry.launch());
         self.compute += usize::from(matches!(entry, Entry::Dispatch(_)));
         self.entries.push_back(entry);
+        self.peak_launches = self.peak_launches.max(self.launches);
+        self.peak_entries = self.peak_entries.max(self.entries.len());
     }
 
     pub(super) async fn capture_draw(
@@ -171,15 +173,18 @@ impl Window {
         output: &mut Output<'_>,
         drain: bool,
     ) -> Result<(), BootFault> {
+        let capacity = nvn::CommandCapacity::current();
         loop {
             if self
                 .pending
                 .as_ref()
-                .is_some_and(|r| r.native_commands() >= SEAL_OPS)
+                .is_some_and(|r| r.native_commands() >= capacity.source_operations)
             {
+                self.operation_seals += 1;
                 self.seal(runtime)?;
             }
-            let must_wait = drain || self.launches >= WINDOW || self.entries.len() >= ENTRIES;
+            let full = self.launches >= capacity.launch_window
+                || self.entries.len() >= capacity.entry_window;
             let Some(head) = self.entries.front_mut() else {
                 break;
             };
@@ -187,7 +192,7 @@ impl Window {
                 yield_owner().await;
             }
             if !head.ready() {
-                if !must_wait {
+                if !drain && !full {
                     break;
                 }
                 // Do not hold an earlier partial recording, even below the
@@ -200,6 +205,7 @@ impl Window {
                 self.native.flush_ready(runtime.device, &mut self.pending)?;
                 self.publish(output)?;
                 self.waits += 1;
+                self.capacity_waits += usize::from(!drain);
                 let _wait = platform::frame_trace::Span::begin(
                     "nvn_realization_wait",
                     format_args!(
@@ -319,8 +325,16 @@ impl Window {
             platform::frame_trace::event(
                 "nvn_command_window",
                 format_args!(
-                    "queue_identity={queue} admitted={} compute={} recorded={} waits={}",
-                    self.admitted, self.compute, self.recorded, self.waits,
+                    "queue_identity={queue} admitted={} compute={} recorded={} waits={} capacity_waits={} operation_seals={} peak_launches={} peak_entries={} peak_entry_slot_bytes={}",
+                    self.admitted,
+                    self.compute,
+                    self.recorded,
+                    self.waits,
+                    self.capacity_waits,
+                    self.operation_seals,
+                    self.peak_launches,
+                    self.peak_entries,
+                    self.entries.capacity() * std::mem::size_of::<Entry>(),
                 ),
             );
         }
