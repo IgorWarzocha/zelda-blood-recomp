@@ -1,5 +1,6 @@
 //! Optional exact values of accepted device event producers. They authorize
-//! queue ordering only; CPU visibility still belongs to canonical publication.
+//! queue ordering and completed SDK scalar reads only; guest RAM visibility
+//! still belongs to canonical publication.
 use super::*;
 use std::sync::OnceLock;
 

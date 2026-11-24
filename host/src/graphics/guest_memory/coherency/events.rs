@@ -1,5 +1,6 @@
 //! Queue waits can consume a still-current device event producer without
-//! observing its word on the CPU. Canonical raw authority independently qualifies
+//! observing its word on the CPU. SDK reads additionally verify its exact
+//! physical completion and fault verdict before returning the proved scalar. Canonical raw authority independently qualifies
 //! that exact word; publication and external stores revoke this eligibility.
 use super::*;
 
@@ -96,6 +97,9 @@ impl Resources {
                     })
                 })
             && let Some((value, receipt)) = self.aliases.event_producer(word.physical_address())
+            && state.versions.at(address).is_some_and(|writer| {
+                writer.0.same_timeline(&receipt) && writer.0.value() >= receipt.value()
+            })
         {
             return Ok(EventValue::Device(value, receipt));
         }

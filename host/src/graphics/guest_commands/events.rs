@@ -1,10 +1,11 @@
-//! CPU calls use canonical atomic storage; recorded signals retain native words.
+//! CPU calls retain their admitted event word across observation and publication.
+//! Recorded signals retain native words.
 use super::{BootFault, Call, GuestDevice, State, add, fault};
 use crate::{
     active,
     graphics::{
-        guest_memory::{EventValue, EventWord},
-        native_backend::publish_native_cpu_range,
+        guest_memory::{EventValue, EventWord, PagePublication},
+        native_backend::lock_device,
     },
 };
 
@@ -122,10 +123,111 @@ fn mode(raw: u64) -> Result<bool, BootFault> {
     }
 }
 
-fn publish(call: &mut Call<'_>, word: &EventWord) -> Result<bool, BootFault> {
-    let address = word.address();
-    call.defer_host_retry(move || publish_native_cpu_range(address, 4))?;
-    Ok(true)
+#[derive(Clone, Copy)]
+enum CpuEvent {
+    Get,
+    Signal { add: bool, value: u32, object: u64 },
+}
+
+enum CpuStep {
+    Done(Option<u64>),
+    Wait(nvn::Submission),
+    Publish(Option<PagePublication>),
+}
+
+impl CpuEvent {
+    fn attempt(
+        self,
+        guest: &mut GuestDevice,
+        space: &crate::map::SharedSpace,
+        word: &EventWord,
+    ) -> Result<CpuStep, BootFault> {
+        word.check_live()?;
+        match self {
+            Self::Get => match guest.resources.observe_event(space, word, true)? {
+                EventValue::Cpu(value) => return Ok(CpuStep::Done(Some(u64::from(value)))),
+                EventValue::Device(value, receipt) => {
+                    // The exact atomic and its original prefix fault verdict
+                    // must complete. This lends a proved scalar to the SDK
+                    // caller only; it does not publish or unguard guest RAM.
+                    if !receipt.completed().map_err(fault)? {
+                        return Ok(CpuStep::Wait(receipt));
+                    }
+                    platform::frame_trace::event(
+                        "nvn_cpu_event_observed",
+                        format_args!(
+                            "word={} physical={} backing={} producer={} value={value}",
+                            word.address(), word.physical_address(),
+                            word.backing_serial(), receipt.value(),
+                        ),
+                    );
+                    return Ok(CpuStep::Done(Some(u64::from(value))));
+                }
+                EventValue::Publish => {}
+            },
+            Self::Signal { add, value, object } => {
+                if word.signal(space, add, value)?.is_some() {
+                    guest.commands.wake.notify();
+                    platform::frame_trace::event(
+                        "nvn_cpu_signal",
+                        format_args!(
+                            "word={} value={value} mode={} object={object}",
+                            word.address(), u64::from(add),
+                        ),
+                    );
+                    return Ok(CpuStep::Done(None));
+                }
+            }
+        }
+        let GuestDevice { resources, device, .. } = guest;
+        Ok(CpuStep::Publish(resources.begin_cpu_range(
+            device, space, word.address(), 4,
+        )?))
+    }
+
+    fn invoke(
+        self,
+        guest: &mut GuestDevice,
+        call: &mut Call<'_>,
+        space: &crate::map::SharedSpace,
+        word: EventWord,
+    ) -> Result<bool, BootFault> {
+        let first = self.attempt(guest, space, &word)?;
+        if let CpuStep::Done(value) = first {
+            if let Some(value) = value {
+                call.cpu.x[0] = value;
+            }
+            return Ok(true);
+        }
+        let owner = active::with_rest(|rest| rest.native_graphics.clone());
+        let space = space.clone();
+        call.defer_host(move || {
+            let mut step = first;
+            loop {
+                match step {
+                    CpuStep::Done(value) => return Ok(value),
+                    CpuStep::Wait(receipt) => {
+                        if !receipt.wait_timeout(u64::MAX).map_err(fault)? {
+                            return Err(fault("NVN event producer did not complete"));
+                        }
+                    }
+                    CpuStep::Publish(Some(work)) => {
+                        let ready = work.finish()?;
+                        let mut guest = lock_device(&owner)?;
+                        // Never publish into a replacement event backing.
+                        word.check_live()?;
+                        guest.resources.commit_cpu_page(&space, ready)?;
+                    }
+                    CpuStep::Publish(None) => {}
+                }
+                // Requalify the original word after every released owner.
+                // No SDK object lookup or repeated CPU ADD after success.
+                let mut guest = lock_device(&owner)?;
+                step = self.attempt(&mut guest, &space, &word)?;
+            }
+        })?;
+        Ok(true)
+    }
 }
 
 pub(super) fn invoke(
@@ -166,7 +268,7 @@ pub(super) fn invoke(
             }
             let [pool, offset] = storage(call, x[1])?;
             let word = if pool != 0 && offset <= i64::MAX as u64 {
-                guest.resources.event_word(pool, offset)?
+                guest.resources.event_word(&guest.device, pool, offset)?
             } else {
                 None
             };
@@ -190,29 +292,16 @@ pub(super) fn invoke(
         "nvnEventGetMemoryPool" => call.cpu.x[0] = open()?.pool,
         "nvnEventGetMemoryOffset" => call.cpu.x[0] = open()?.offset,
         "nvnEventGetValue" => {
-            let word = &open()?.word;
-            if let EventValue::Cpu(value) = guest.resources.observe_event(&space, word, false)? {
-                call.cpu.x[0] = u64::from(value);
-            } else {
-                return publish(call, word);
-            }
+            let word = open()?.word.clone();
+            return CpuEvent::Get.invoke(guest, call, &space, word);
         }
         "nvnEventSignal" => {
-            let word = &open()?.word;
-            if word.signal(&space, mode(x[1])?, x[2] as u32)?.is_none() {
-                return publish(call, word);
-            }
-            guest.commands.wake.notify();
-            platform::frame_trace::event(
-                "nvn_cpu_signal",
-                format_args!(
-                    "word={} value={} mode={} object={}",
-                    word.address(),
-                    x[2] as u32,
-                    x[1],
-                    x[0],
-                ),
-            );
+            let word = open()?.word.clone();
+            return CpuEvent::Signal {
+                add: mode(x[1])?,
+                value: x[2] as u32,
+                object: x[0],
+            }.invoke(guest, call, &space, word);
         }
         _ => return Ok(false),
     }

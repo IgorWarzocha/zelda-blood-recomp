@@ -4,12 +4,14 @@ use memory::{AddressSpace, GuestAddr};
 
 /// An ordinary CPU-visible event's original pool incarnation. Observe or
 /// modify under the device owner so retirement cannot interleave with the
-/// atomic operation. A guarded word is not observable until publication.
+/// atomic operation. A guarded scalar needs an exact completed producer;
+/// direct CPU writes still require canonical publication.
 #[derive(Clone)]
 pub(in crate::graphics) struct EventWord {
     pool: Arc<Pool>,
     address: u64,
     physical_address: u64,
+    mapping: nvn::PhysicalSlice,
 }
 
 impl EventWord {
@@ -54,7 +56,7 @@ impl EventWord {
     }
 
     pub fn check_live(&self) -> Result<(), BootFault> {
-        if self.pool.is_live() {
+        if self.pool.is_live() && self.mapping.mappings_current() {
             Ok(())
         } else {
             Err(fault(("NVN event backing retired", self.address)))
@@ -100,6 +102,7 @@ impl EventWord {
 impl Resources {
     pub(in crate::graphics) fn event_word(
         &self,
+        device: &nvn::Device,
         object: u64,
         offset: u64,
     ) -> Result<Option<EventWord>, BootFault> {
@@ -120,10 +123,15 @@ impl Resources {
             return Ok(None);
         }
         let physical_address = pool.cpu_slice(address, 4)?.address();
+        let mapping = device.binding(address, 4).map_err(fault)?;
+        if mapping.address() != physical_address || mapping.mapping_witnesses().next().is_none() {
+            return Ok(None);
+        }
         Ok(Some(EventWord {
             pool,
             address,
             physical_address,
+            mapping,
         }))
     }
 }
