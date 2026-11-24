@@ -12,6 +12,7 @@ mod fault_capture;
 mod fault_report;
 mod faults;
 mod float_controls;
+mod global_access;
 mod global_memory;
 mod half;
 mod image_access;
@@ -65,6 +66,7 @@ pub(super) struct State {
     pub image_policy_result: u32,
     user_cbuf_end: u32,
     constant_loads: [Option<constants::Load>; 6],
+    global_accesses: global_access::Accessors,
     readonly_constant_banks: u32,
     pub(super) qualified_constant_domain: bool,
     constant_domain: Option<constants::Domain>,
@@ -241,6 +243,7 @@ impl State {
                 _ => 3,
             },
             constant_loads: [None; 6],
+            global_accesses: global_access::Accessors::default(),
             readonly_constant_banks: spec.readonly_constant_banks,
             qualified_constant_domain: spec.qualified_constant_domain,
             constant_domain: None,

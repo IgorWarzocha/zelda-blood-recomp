@@ -188,8 +188,12 @@ impl Gen {
             return self.native_generic_span(guest, bytes, access);
         }
         let ty = self.native.as_ref().unwrap().uint64;
-        let mut joins = Vec::with_capacity(entries.len());
-        for entry in entries {
+        let mut matched = self.false_id;
+        let mut physical = self.native_u64(0);
+        // Only pure interval tests and address arithmetic move before the branch.
+        // Reverse selection preserves the original first matching hint, including
+        // a matched physical-zero sentinel. No guest bytes are read here.
+        for entry in entries.into_iter().rev() {
             let after = self
                 .module
                 .with_id(174, self.bool_ty, &[guest, entry.lower]);
@@ -197,34 +201,23 @@ impl Gen {
                 .module
                 .with_id(178, self.bool_ty, &[guest, entry.upper]);
             let valid = self.module.with_id(167, self.bool_ty, &[after, before]);
-            let hit = self.module.id();
-            let miss = self.module.id();
-            let merge = self.module.id();
-            self.module.selection_merge(merge);
-            self.module.branch_cond(valid, hit, miss);
-            self.module.label_id(hit);
-            let physical = self.native_add(guest, entry.bias);
-            self.module.branch(merge);
-            self.module.label_id(miss);
-            joins.push((merge, hit, physical));
+            let admitted = self.native_add(guest, entry.bias);
+            physical = self.module.with_id(169, ty, &[valid, admitted, physical]);
+            matched = self.module.with_id(166, self.bool_ty, &[matched, valid]);
         }
-        // The original hint already owns this access's preferred interval. Its
-        // miss searches the complete directory without carrying a second mutable
-        // cache through every source join and later unrelated memory operation.
-        let mut physical = self.native_hint_miss_span(guest, bytes, access);
-        let mut predecessor = self.module.id();
-        self.module.branch(predecessor);
-        self.module.label_id(predecessor);
-        // Each nested selection must exit through its own merge. Propagate
-        // its resolved address outward without evaluating any later probes.
-        for (merge, hit, admitted) in joins.into_iter().rev() {
-            self.module.branch(merge);
-            self.module.label_id(merge);
-            physical = self
-                .module
-                .with_id(245, ty, &[admitted, hit, physical, predecessor]);
-            predecessor = merge;
-        }
-        physical
+        // This function-local result scratch already belongs to the complete
+        // directory lookup. Every path overwrites it before the final load.
+        let result = self.native.as_ref().unwrap().resolved;
+        self.module.store(result, physical);
+        let miss = self.module.id();
+        let merge = self.module.id();
+        self.module.selection_merge(merge);
+        self.module.branch_cond(matched, merge, miss);
+        self.module.label_id(miss);
+        let physical = self.native_hint_miss_span(guest, bytes, access);
+        self.module.store(result, physical);
+        self.module.branch(merge);
+        self.module.label_id(merge);
+        self.module.load(ty, result)
     }
 }

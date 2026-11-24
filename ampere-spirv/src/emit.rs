@@ -167,6 +167,7 @@ fn module_inner(
     code.module.function_end();
     code.native_outlined_spans_emit();
     code.native_constant_loads_emit();
+    code.native_global_accesses_emit();
     code.native_matrix_loads_emit();
     code.native_fault_report_emit();
     code.native_fault_capture_emit();
