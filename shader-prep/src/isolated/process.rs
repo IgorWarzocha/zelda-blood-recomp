@@ -116,6 +116,7 @@ pub(super) fn run(
         u8::from(target.cooperative_matrix).to_string(),
         u8::from(target.preserved_float16).to_string(),
         u8::from(target.denorm_flush_32).to_string(),
+        target.shader_fma.bits().to_string(),
         "-".into(),
     ];
     if kind == "original" {

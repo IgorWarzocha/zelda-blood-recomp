@@ -8,6 +8,7 @@ pub struct VertexDevice {
     pub dynamic_texture_offsets: bool,
     pub cooperative_matrix: bool,
     pub preserved_float16: bool,
+    pub shader_fma: FmaFeatures,
     pub denorm_flush_32: bool,
 }
 
@@ -124,6 +125,7 @@ impl<'a> AssetVertexSource<'a> {
             dynamic_texture_offsets: device.dynamic_texture_offsets,
             cooperative_matrix: device.cooperative_matrix,
             preserved_float16: device.preserved_float16,
+            shader_fma: device.shader_fma,
             denorm_flush_32: device.denorm_flush_32,
             // A real vertex format determines the scalar class of all four Vulkan
             // input components, including its specified zero/one padding. This does

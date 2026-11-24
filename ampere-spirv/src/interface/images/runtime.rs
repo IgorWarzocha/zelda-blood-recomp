@@ -130,6 +130,7 @@ impl Specialization {
             cooperative_matrix,
             vulkan_memory_model,
             preserved_float16,
+            shader_fma,
             denorm_flush_32,
             dynamic_texture_offsets,
             runtime_sampled_images,
@@ -148,6 +149,7 @@ impl Specialization {
             && *cooperative_matrix == other.cooperative_matrix
             && *vulkan_memory_model == other.vulkan_memory_model
             && *preserved_float16 == other.preserved_float16
+            && *shader_fma == other.shader_fma
             && *denorm_flush_32 == other.denorm_flush_32
             && *dynamic_texture_offsets == other.dynamic_texture_offsets
             && *runtime_sampled_images == other.runtime_sampled_images

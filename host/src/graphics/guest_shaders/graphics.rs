@@ -98,6 +98,11 @@ pub(super) fn qualify(shader: &n::Artifact, device: &nvn::GpuCaps) -> Result<(),
             device.core.tessellation_shader != 0,
             "tessellation stages",
         ),
+        (
+            needs.shader_fma.bits() != 0,
+            device.shader_fma.contains(needs.shader_fma),
+            "exact FMA widths",
+        ),
         (needs.storage8, device.storage8, "8-bit storage"),
         (needs.storage16, device.storage16, "16-bit storage"),
         (

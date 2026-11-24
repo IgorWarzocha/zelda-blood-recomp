@@ -2,7 +2,7 @@
 use super::{artifact_codec::Codec, *};
 use std::{borrow::Cow, fs, io::Read, path::Path};
 
-const MAGIC: &[u8; 8] = b"TKNSPV02";
+const MAGIC: &[u8; 8] = b"TKNSPV03";
 const MAX_BYTES: u64 = 64 * 1024 * 1024;
 
 /// Collapse only facts with identical emitted code and interface for this source.

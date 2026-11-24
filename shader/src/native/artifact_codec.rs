@@ -219,6 +219,7 @@ record!(ImageUse {
     comparison,
     access
 });
+record!(FmaFeatures { float16, float32 });
 record!(RequiredFeatures {
     cooperative_matrix,
     vulkan_memory_model,
@@ -230,7 +231,8 @@ record!(RequiredFeatures {
     shared_int64_atomics,
     storage_image_read_without_format,
     storage_image_write_without_format,
-    runtime_descriptor_array
+    runtime_descriptor_array,
+    shader_fma
 });
 record!(Interface {
     control_flow,
@@ -303,7 +305,8 @@ record!(Specialization {
     runtime_sampled_images,
     vulkan_memory_model,
     readonly_constant_banks,
-    qualified_constant_domain
+    qualified_constant_domain,
+    shader_fma
 });
 
 /// Read each historical schema's actual fields. Earlier requests do not
@@ -312,7 +315,7 @@ pub(super) fn graphics_specialization_legacy(
     input: &mut &[u8],
     schema: u8,
 ) -> ReadResult<Specialization> {
-    if !(1..=6).contains(&schema) {
+    if !(1..=7).contains(&schema) {
         return Err("legacy graphics request schema");
     }
     Ok(Specialization {
@@ -332,6 +335,7 @@ pub(super) fn graphics_specialization_legacy(
         runtime_sampled_images: schema >= 4 && bool::get(input)?,
         vulkan_memory_model: schema >= 5 && bool::get(input)?,
         readonly_constant_banks: if schema >= 6 { u32::get(input)? } else { 0 },
-        qualified_constant_domain: false,
+        qualified_constant_domain: schema >= 7 && bool::get(input)?,
+        shader_fma: FmaFeatures::default(),
     })
 }

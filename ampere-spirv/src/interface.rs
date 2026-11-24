@@ -321,6 +321,8 @@ pub struct RequiredFeatures {
     pub vulkan_memory_model: bool,
     /// Binary16 arithmetic with denorm preservation and round-to-nearest-even.
     pub preserved_float16: bool,
+    /// Exact OpFmaKHR widths enabled independently of rounding and denorm modes.
+    pub shader_fma: FmaFeatures,
     /// The module declares DenormFlushToZero for 32-bit factors.
     pub denorm_flush_32: bool,
     pub storage8: bool,
@@ -332,6 +334,8 @@ pub struct RequiredFeatures {
     pub runtime_descriptor_array: bool,
 }
 
+mod fma;
+pub use fma::{FmaFeatures, FmaTypes};
 mod global;
 pub use global::*;
 mod offset;
@@ -444,6 +448,8 @@ pub struct Specialization {
     /// Both mode families must be independent of F32; no F64 is emitted.
     /// Independent of cooperative matrices, shader stage and subgroup width.
     pub preserved_float16: bool,
+    /// Exact OpFmaKHR widths enabled independently of rounding and denorm modes.
+    pub shader_fma: FmaFeatures,
     /// The device flushes 32-bit denormals when a module declares
     /// DenormFlushToZero 32, independently of the other widths.
     pub denorm_flush_32: bool,

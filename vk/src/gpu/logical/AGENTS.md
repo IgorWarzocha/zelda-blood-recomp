@@ -4,3 +4,4 @@
 - In float_controls.rs qualify preserved F16 and F32 FTZ independently of matrix tiles/subgroup width. Revisit 32_BIT_ONLY independence before F64. Same proof in compiler/pipeline validation.
 - EXT generated commands need descriptor heap and buffer address. Retain enabled token/stride/sequence/stage limits. Same-pipeline regions need neither optional execution-set switching nor dynamic generated layouts.
 - Build nodes from scalar query facts or clear every query pNext before appending. Linked query nodes risk duplicate sTypes and unrequested features. Conditional rendering enables selected feature only, no inherited conditional.
+- VK_KHR_shader_fma uses clean feature nodes and retains actual enabled F16/F32 widths. F16 keeps the preserved-half ALU qualification; F64 is not emitted or enabled. Never turn advertised support into a compiler capability before device creation succeeds.

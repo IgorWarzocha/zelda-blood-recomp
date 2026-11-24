@@ -100,6 +100,11 @@ fn module_inner(
     let insts = &prepared.instructions;
     let analysis = &prepared.analysis;
     let mut module = Module::new();
+    module.enable_fma(
+        specialization
+            .map(|spec| spec.shader_fma)
+            .unwrap_or_default(),
+    );
     module.capability_shader();
     module.capability_raw(2);
     module.capability_raw(3);

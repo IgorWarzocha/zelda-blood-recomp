@@ -57,10 +57,10 @@ pub(super) fn float_bin(
 }
 
 pub(super) fn float_tri(word: Word, guard: Guard, mode: Error) -> Result<Inst, Error> {
-    // Bit 76 is FFMA.DNZ. Rounding in bits 78-79 stays rejected: the zero-factor
-    // shapes are round-nearest. Bit 80 is FTZ.
+    // Bit 76 is FFMA.DNZ; bit 80 is FTZ. Directed rounding (78-79) is
+    // unproved for both ordinary and DNZ FFMA, so never silently emit RNE.
     let dnz = word.bits(76, 1) != 0;
-    if dnz && word.bits(78, 2) != 0 {
+    if word.bits(78, 2) != 0 {
         return Err(mode);
     }
     Ok(Inst::Alu {
