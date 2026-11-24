@@ -1,4 +1,5 @@
-//! Each exact requested interval owns its current affine pieces and vacancies.
+//! Sparse and multi-row intervals keep every exact piece and vacancy.
+//! A dense single-row result can transfer its original geometry to the stage.
 use super::*;
 
 pub(super) struct WindowMapping {
@@ -13,6 +14,19 @@ impl WindowMapping {
             .binding_coverage(range.address, range.size, &mut holes)
             .map_err(fault)?;
         Ok(Self { coverage, holes })
+    }
+
+    pub fn into_row(self, device: &Device) -> Result<(nvn::BindingRow, PhysicalSlice), Self> {
+        let nvn::BindingCoverage::Dense((_, slice)) = &self.coverage else {
+            return Err(self);
+        };
+        let Some(row) = slice.binding_row().filter(|row| row.current(device)) else {
+            return Err(self);
+        };
+        let nvn::BindingCoverage::Dense((_, slice)) = self.coverage else {
+            unreachable!()
+        };
+        Ok((row, slice))
     }
 
     pub fn pieces(&self) -> impl Iterator<Item = (Range, &PhysicalSlice)> {
