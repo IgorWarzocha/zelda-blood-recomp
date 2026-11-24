@@ -116,7 +116,12 @@ impl<'a, 'b> Pending<'a, 'b> {
             | Op::TileTransfer(_)
             | Op::ReadBlocks(_)
             | Op::Astc(_) => self.writes.touches(op).then_some(Cause::AliasOrOpaque),
-            Op::Clear(_) | Op::ClearTexture(_) | Op::CopyImage(_) | Op::InitializeImage(_) => None,
+            Op::Clear(_)
+            | Op::ColorMask(_)
+            | Op::StencilMask(_)
+            | Op::ClearTexture(_)
+            | Op::CopyImage(_)
+            | Op::InitializeImage(_) => None,
             // Standalone sample reductions and opaque helpers keep the cut.
             Op::SampleReduce(_) | Op::Scene(_) => Some(Cause::AliasOrOpaque),
             Op::Timestamp(_) | Op::SampleReport(..) | Op::SampleBoundary(..) => {

@@ -23,10 +23,14 @@ pub(super) fn raw_pool(
     let system = system_buffer_type(ctx, requirements);
     let budget = ctx.renderer.device_memory_budget();
     // The driver budget includes current images, pools and driver storage.
-    // Keep the same device reserve used by the shared-desktop headroom guard.
+    // A pool of 4 MiB or more keeps a fifth free, the same reserve as the
+    // shared-desktop headroom guard. A smaller pool keeps a thirty-second.
+    // Placement is permanent: a pool that misses device memory stays in
+    // system memory, and the GPU reads every byte of it across the bus.
     // An unavailable budget retains the coherent system-memory fallback.
+    let reserve = if requirements.size < 4 << 20 { 32 } else { 5 };
     let fits = budget.is_some_and(|[used, limit]| {
-        used.saturating_add(requirements.size) < limit.saturating_sub(limit / 5)
+        used.saturating_add(requirements.size) < limit.saturating_sub(limit / reserve)
     });
     if let Some(index) = local
         && (fits || system.is_none())

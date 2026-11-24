@@ -79,6 +79,8 @@ pub(super) struct RecordingBatch {
     pub draw_state: super::graphics::DrawState,
     pub readbacks: super::buffer_readback::RecordingReadbacks,
     pub trace: Option<super::causal_trace::Mark>,
+    /// Decoded ASTC texels already recorded into this submission.
+    pub astc_texels: u64,
 }
 
 impl RecordingBatch {
@@ -213,6 +215,7 @@ impl GameRenderer {
             draw_state: Default::default(),
             readbacks: Default::default(),
             trace: None,
+            astc_texels: 0,
         });
         let result = unsafe {
             self.logical.device.begin_command_buffer(

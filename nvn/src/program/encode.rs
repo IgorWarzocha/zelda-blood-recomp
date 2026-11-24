@@ -136,6 +136,30 @@ pub(super) fn record_op<'a>(
             c.encode(cmd);
             images.write(c.surface.0.handle);
         }
+        Op::ColorMask(c) => {
+            let s = c.view.surface();
+            s.0.barrier(
+                cmd,
+                false,
+                vk::PipelineStageFlags2::COLOR_ATTACHMENT_OUTPUT,
+                vk::AccessFlags2::COLOR_ATTACHMENT_READ | vk::AccessFlags2::COLOR_ATTACHMENT_WRITE,
+            );
+            images.write(s.0.handle);
+            c.encode(cmd, gate);
+        }
+        Op::StencilMask(c) => {
+            let s = c.view.surface();
+            s.0.barrier(
+                cmd,
+                false,
+                vk::PipelineStageFlags2::EARLY_FRAGMENT_TESTS
+                    | vk::PipelineStageFlags2::LATE_FRAGMENT_TESTS,
+                vk::AccessFlags2::DEPTH_STENCIL_ATTACHMENT_READ
+                    | vk::AccessFlags2::DEPTH_STENCIL_ATTACHMENT_WRITE,
+            );
+            images.write(s.0.handle);
+            c.encode(cmd, gate);
+        }
         Op::InitializeImage(surface) => {
             surface.0.barrier(
                 cmd,

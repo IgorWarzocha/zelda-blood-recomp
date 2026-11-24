@@ -109,6 +109,8 @@ pub(crate) fn visit(op: &Op, mut add: impl FnMut(&Span, Scope)) {
         ),
         // Image-only work and private helper scratch own their internal dependencies.
         Op::Clear(_)
+        | Op::ColorMask(_)
+        | Op::StencilMask(_)
         | Op::ClearTexture(_)
         | Op::CopyImage(_)
         | Op::InitializeImage(_)

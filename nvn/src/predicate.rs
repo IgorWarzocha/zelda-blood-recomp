@@ -51,7 +51,9 @@ impl Gate {
     }
     pub(crate) fn read_for(&self, op: &Op) -> Option<&Use> {
         match op {
-            Op::Clear(_) | Op::Launch(_) => Some(&self.read),
+            Op::Clear(_) | Op::ColorMask(_) | Op::StencilMask(_) | Op::Launch(_) => {
+                Some(&self.read)
+            }
             op if transfer::is_action(op) => Some(&self.read),
             _ => None,
         }

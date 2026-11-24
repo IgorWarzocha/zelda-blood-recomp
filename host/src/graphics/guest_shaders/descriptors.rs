@@ -48,6 +48,8 @@ impl ImageClass {
                 (dim, self.shape, self.arrayed),
                 (0, Buffer, false)
                     | (1, D1, false)
+                    // NAK ImageDim: 2 is a 1D array, addressed as x then layer.
+                    | (2, D1, true)
                     | (3, D2, false)
                     | (4, D2, true)
                     | (5, D3, false)

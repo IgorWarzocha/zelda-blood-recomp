@@ -151,17 +151,20 @@ impl Gen {
     ) -> Result<(), Error> {
         let store = word.opcode() == 0xb9b;
         let dim = word.bits(61, 3);
+        // Dimension 2 is a 1D array (NAK ImageDim). Its coordinate is x, then layer.
+        let one_d_array =
+            dim == 2 && image.binding.shape == ImageShape::D1 && image.binding.arrayed;
         if image.binding.kind != ImageKind::Storage
-            || dim == 2
+            || (dim == 2 && !one_d_array)
             || dim > 5
             || image.binding.multisampled
         {
             return Err(self.native_mode(word));
         }
-        let dimensions = if dim >= 4 {
-            3
-        } else if dim == 3 {
+        let dimensions = if one_d_array || dim == 3 {
             2
+        } else if dim >= 4 {
+            3
         } else {
             1
         };

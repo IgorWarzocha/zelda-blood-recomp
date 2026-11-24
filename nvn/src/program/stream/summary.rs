@@ -79,6 +79,16 @@ impl Summary {
                     seed_images.add(s);
                     writes.entry(s.0.handle).or_insert_with(|| s.clone());
                 }
+                Op::ColorMask(c) => {
+                    let s = c.view.surface();
+                    seed_images.add(s);
+                    writes.entry(s.0.handle).or_insert_with(|| s.clone());
+                }
+                Op::StencilMask(c) => {
+                    let s = c.view.surface();
+                    seed_images.add(s);
+                    writes.entry(s.0.handle).or_insert_with(|| s.clone());
+                }
                 Op::ClearTexture(c) => {
                     let s = &c.surface;
                     seed_images.add(s);

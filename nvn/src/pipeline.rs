@@ -9,6 +9,9 @@ use std::{
     collections::BTreeMap,
     sync::{Arc, OnceLock},
 };
+
+pub(crate) type StencilCache =
+    std::sync::Mutex<BTreeMap<(i32, i32, u32), std::sync::Weak<Installed>>>;
 mod compute_job;
 pub use compute_job::ComputeJob;
 mod deferred;
@@ -141,6 +144,14 @@ impl Preparation {
 }
 
 impl PipelineCompiler {
+    pub(crate) fn on(ctx: &Arc<Context>) -> Self {
+        Self(ctx.clone())
+    }
+
+    pub(crate) fn context(&self) -> &Arc<Context> {
+        &self.0
+    }
+
     pub fn caps(&self) -> &crate::GpuCaps {
         &self.0.caps
     }
@@ -287,6 +298,7 @@ impl PipelineCompiler {
             rate_op,
             false,
             None,
+            false,
         )
     }
 
@@ -300,8 +312,60 @@ impl PipelineCompiler {
         identity: Option<GraphicsIdentity>,
     ) -> Result<Pipeline, Error> {
         self.create_graphics(
-            recipe, stages, bindings, samples, false, 0, rate_op, true, identity,
+            recipe, stages, bindings, samples, false, 0, rate_op, true, identity, false,
         )
+    }
+
+    pub(crate) fn stencil_mask(
+        &self,
+        depth_format: vk::Format,
+        stencil_format: vk::Format,
+        samples: vk::SampleCountFlags,
+    ) -> Result<Pipeline, Error> {
+        let key = (
+            depth_format.as_raw(),
+            stencil_format.as_raw(),
+            samples.as_raw(),
+        );
+        if let Some(found) = self
+            .0
+            .stencil_pipelines
+            .lock()
+            .map_err(|_| Error::Invalid("stencil clear pipeline cache"))?
+            .get(&key)
+            .and_then(|cached| cached.upgrade())
+        {
+            return Ok(Pipeline(found));
+        }
+        let face = vk::StencilOpState::default()
+            .fail_op(vk::StencilOp::KEEP)
+            .pass_op(vk::StencilOp::REPLACE)
+            .depth_fail_op(vk::StencilOp::KEEP)
+            .compare_op(vk::CompareOp::ALWAYS)
+            .compare_mask(0xff)
+            .write_mask(0xff)
+            .reference(0);
+        let recipe = crate::stencil_clear::recipe(depth_format, stencil_format, face);
+        let (vertex, fragment) = crate::stencil_clear::shader_words();
+        let stages = crate::stencil_clear::stages(&vertex, &fragment);
+        let pipeline = self.create_graphics(
+            &recipe,
+            &stages,
+            &[],
+            samples,
+            false,
+            0,
+            vk::FragmentShadingRateCombinerOpKHR::KEEP,
+            false,
+            None,
+            true,
+        )?;
+        self.0
+            .stencil_pipelines
+            .lock()
+            .map_err(|_| Error::Invalid("stencil clear pipeline cache"))?
+            .insert(key, Arc::downgrade(&pipeline.0));
+        Ok(pipeline)
     }
 
     fn create_graphics(
@@ -315,6 +379,7 @@ impl PipelineCompiler {
         rate_op: vk::FragmentShadingRateCombinerOpKHR,
         guest: bool,
         identity: Option<GraphicsIdentity>,
+        dynamic_stencil_mask: bool,
     ) -> Result<Pipeline, Error> {
         let flags = stages
             .iter()
@@ -330,6 +395,7 @@ impl PipelineCompiler {
             sample_shading,
             patch_control_points,
             rate_op,
+            dynamic_stencil_mask,
         );
         let result = unsafe {
             create_device_graphics(&self.0.vk, recipe, stages, &options, self.0.artifacts.get())
@@ -384,6 +450,7 @@ fn graphics_options(
     sample_shading: bool,
     patch_control_points: u32,
     rate_op: vk::FragmentShadingRateCombinerOpKHR,
+    dynamic_stencil_mask: bool,
 ) -> DeviceGraphicsOptions<'_> {
     DeviceGraphicsOptions {
         heap: pipeline.0.heap.as_ref().map(|plan| &plan.vk),
@@ -397,5 +464,6 @@ fn graphics_options(
         patch_control_points,
         rate_op: (rate_op != vk::FragmentShadingRateCombinerOpKHR::KEEP).then_some(rate_op),
         cache_only: false,
+        dynamic_stencil_mask,
     }
 }

@@ -126,6 +126,76 @@ fn chunks(
     Ok(())
 }
 
+/// Block-linear stores, in address order. A pitched-row walk writes 64 bytes
+/// into one GOB and the next 64 a full row away, so each 512-byte GOB is filled
+/// in eight passes. Filling the GOB first keeps those stores together. The
+/// linear side is read in 64-byte strips of the same eight rows.
+fn tile_gobs(
+    g: &LevelGeometry,
+    pitch: usize,
+    mut copy: impl FnMut(usize, usize, usize) -> Result<(), Error>,
+) -> Result<(), Error> {
+    let bh = 1u32 << g.tile_h;
+    let bd = 1u32 << g.tile_d;
+    let block = 512u64 << (g.tile_h + g.tile_d);
+    let rows_per_block = 8 * bh;
+    let pitch = u64::try_from(pitch).map_err(|_| Error::Overflow)?;
+    for z_block in 0..g.slices.div_ceil(bd) {
+        let z0 = z_block * bd;
+        let z_count = (g.slices - z0).min(bd);
+        for y_block in 0..g.rows.div_ceil(rows_per_block) {
+            let y0 = y_block * rows_per_block;
+            let origin = add(
+                g.base,
+                block_linear_offset(0, y0, z0, g.row_bytes, g.rows, g.tile_h, g.tile_d)?,
+            )?;
+            let mut x0 = 0;
+            while x0 < g.row_bytes {
+                let width = (g.row_bytes - x0).min(64);
+                let column = add(origin, mul(u64::from(x0 / 64), block)?)?;
+                for z_in in 0..z_count {
+                    let z = z0 + z_in;
+                    for gob_y in 0..bh {
+                        let y = y0 + gob_y * 8;
+                        if y >= g.rows {
+                            break;
+                        }
+                        let lines = (g.rows - y).min(8);
+                        let gob = add(
+                            column,
+                            mul(u64::from(z_in) * u64::from(bh) + u64::from(gob_y), 512)?,
+                        )?;
+                        for dy in 0..lines {
+                            let row = mul(
+                                add(mul(u64::from(z), u64::from(g.rows))?, u64::from(y + dy))?,
+                                pitch,
+                            )?;
+                            let mut x = 0;
+                            while x < width {
+                                let n = (width - x).min(16);
+                                copy(
+                                    index(add(gob, gob_intra(x, dy))?)?,
+                                    index(add(row, u64::from(x0 + x))?)?,
+                                    n as usize,
+                                )?;
+                                x += n;
+                            }
+                        }
+                    }
+                }
+                x0 += width;
+            }
+        }
+    }
+    Ok(())
+}
+
+fn gob_intra(x: u32, y: u32) -> u64 {
+    let x = u64::from(x);
+    let y = u64::from(y);
+    (x / 32) * 256 + (y / 4) * 128 + (x / 16 % 2) * 64 + (y / 2 % 2) * 32 + (y % 2) * 16 + x % 16
+}
+
 /// Copy one full mip/layer to pitched linear block rows. `storage` begins at
 /// the texture allocation, not at the selected mip. BC/ASTC stay compressed.
 pub fn detile(
@@ -226,7 +296,7 @@ impl Layout {
         storage: &mut [u8],
     ) -> Result<(), Error> {
         let g = validate(d, self, level, layer, storage.len(), src.len(), pitch)?;
-        chunks(d, &g, pitch, |s, l, n| {
+        let mut copy = |s: usize, l: usize, n: usize| {
             let source = src
                 .get(l..l.checked_add(n).ok_or(Error::Overflow)?)
                 .ok_or(Error::Bounds)?;
@@ -235,7 +305,12 @@ impl Layout {
                 .ok_or(Error::Bounds)?;
             target.copy_from_slice(source);
             Ok(())
-        })
+        };
+        if d.is_linear() {
+            chunks(d, &g, pitch, &mut copy)
+        } else {
+            tile_gobs(&g, pitch, &mut copy)
+        }
     }
 
     /// Exact allocation byte ranges written by retile for selected mip/layer slices.

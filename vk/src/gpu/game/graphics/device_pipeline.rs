@@ -37,6 +37,8 @@ pub struct DeviceGraphicsOptions<'a> {
     pub sample_shading: bool,
     /// Zero for non-tessellated pipelines.
     pub patch_control_points: u32,
+    /// Stencil write mask and reference are supplied with the draw.
+    pub dynamic_stencil_mask: bool,
 }
 
 impl Default for DeviceGraphicsOptions<'_> {
@@ -53,6 +55,7 @@ impl Default for DeviceGraphicsOptions<'_> {
             samples: vk::SampleCountFlags::TYPE_1,
             sample_shading: false,
             patch_control_points: 0,
+            dynamic_stencil_mask: false,
         }
     }
 }
@@ -191,6 +194,16 @@ pub unsafe fn create_device_graphics(
             vk::DynamicState::STENCIL_COMPARE_MASK,
             vk::DynamicState::STENCIL_REFERENCE,
         ]);
+    }
+    if options.dynamic_stencil_mask {
+        for state in [
+            vk::DynamicState::STENCIL_WRITE_MASK,
+            vk::DynamicState::STENCIL_REFERENCE,
+        ] {
+            if !dynamic.contains(&state) {
+                dynamic.push(state);
+            }
+        }
     }
     let static_recipe;
     let recipe = if options.dynamic_vertex_input {

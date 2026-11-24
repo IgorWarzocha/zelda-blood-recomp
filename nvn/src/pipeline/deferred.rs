@@ -130,7 +130,8 @@ impl<S: AsRef<[u32]>> GraphicsJob<S> {
     }
 
     fn create(&mut self, cache_only: bool) -> Result<vk::Pipeline, vk::Result> {
-        let mut options = graphics_options(&self.pipeline, self.samples, false, 0, self.rate_op);
+        let mut options =
+            graphics_options(&self.pipeline, self.samples, false, 0, self.rate_op, false);
         options.cache_only = cache_only;
         let recipe = GraphicsRecipe {
             vertex_bindings: &self.bindings,

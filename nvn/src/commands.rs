@@ -52,6 +52,8 @@ pub(crate) enum Op {
     Regions(crate::region::TransferRegions),
     Clear(Arc<crate::clear::Clear>),
     ClearTexture(crate::clear::TextureClear),
+    ColorMask(Arc<crate::color_clear::ColorMask>),
+    StencilMask(Arc<crate::stencil_clear::StencilMask>),
     Launch(Arc<crate::execute::Launch>),
     SampleBoundary(crate::Samples, crate::samples::Boundary),
     SampleReport(crate::Samples, crate::timestamp::Report),

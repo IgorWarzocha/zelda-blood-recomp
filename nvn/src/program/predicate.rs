@@ -132,7 +132,10 @@ fn shape(program: &Program, device: &Device) -> Result<(), &'static str> {
             // Clear::encode uses LOAD plus gated ClearAttachments, never an
             // unconditional load-op clear. Launch::encode gates the actual
             // invocation, including compute and shader storage writes.
-            Op::Clear(_) => {}
+            // Partial masks draw through a write mask. The draw is gated and
+            // the attachment loads, so unselected channels or bits and a
+            // skipped predicate both keep the previous value.
+            Op::Clear(_) | Op::ColorMask(_) | Op::StencilMask(_) => {}
             Op::Launch(_) => {
                 // Non-late launches own a checked native binding. The caller
                 // qualifies each late launch's original or selected material.
@@ -193,6 +196,8 @@ fn unsupported(op: &Op) -> &'static str {
         | Op::Fill { .. }
         | Op::Image(_)
         | Op::InitializeImage(_) => "draw-transfer",
-        Op::Clear(_) | Op::Launch(_) => unreachable!("native actions were admitted"),
+        Op::Clear(_) | Op::ColorMask(_) | Op::StencilMask(_) | Op::Launch(_) => {
+            unreachable!("native actions were admitted")
+        }
     }
 }

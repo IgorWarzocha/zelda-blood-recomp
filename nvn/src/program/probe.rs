@@ -467,7 +467,7 @@ pub(super) fn kind(op: &Op) -> &'static str {
         Op::ReadBlocks(_) => "read_astc_blocks",
         Op::CopyImage(_) => "copy_image",
         Op::Regions(_) => "region",
-        Op::Clear(_) | Op::ClearTexture(_) => "clear",
+        Op::Clear(_) | Op::ClearTexture(_) | Op::ColorMask(_) | Op::StencilMask(_) => "clear",
         Op::Launch(l) => l.kind(),
         Op::Copy { .. } => "copy",
         Op::Fill { .. } => "fill",

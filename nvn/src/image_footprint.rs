@@ -188,6 +188,8 @@ impl ImageFootprint {
             Op::Launch(l) => l.local_footprint(self),
             Op::Clear(c) => c.footprint(self),
             Op::ClearTexture(c) => c.footprint(self),
+            Op::ColorMask(c) => c.footprint(self),
+            Op::StencilMask(c) => c.footprint(self),
             Op::Regions(r) => self.copies(&r.image, &r.regions, !r.read),
             Op::Image(c) => {
                 let write = c.transfer != Transfer::Read;
