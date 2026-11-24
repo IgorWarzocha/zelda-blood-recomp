@@ -1,9 +1,9 @@
 //! A captured operation lends one typed result slot to its worker and issuer.
-use super::super::{Error, RecordingPool, Work};
+use super::super::{Error, RecordingPool, Work, work_queue::WorkQueue};
 use super::{Credit, IN_METADATA, MetadataScope, SERIAL};
 use std::{
     sync::{
-        Arc, Condvar, Mutex,
+        Arc, Condvar, Mutex, Weak,
         atomic::{AtomicBool, Ordering},
         mpsc,
     },
@@ -73,6 +73,8 @@ pub struct PreparedMetadata<T> {
     slot: Arc<Slot<T>>,
     inline: Option<Job>,
     claim: Option<Claim>,
+    queued: Option<u64>,
+    queue: Weak<WorkQueue>,
     serial: usize,
 }
 
@@ -91,12 +93,13 @@ impl<T> PreparedMetadata<T> {
         if self.ready() {
             return Poll::Ready(());
         }
+        self.promote();
         if let Some(job) = self.inline.take()
             && let Err(mpsc::SendError(Work::Metadata(job))) = pool
                 .send
                 .as_ref()
                 .expect("live retained recording pool")
-                .send(Work::Metadata(job))
+                .send_required(Work::Metadata(job))
         {
             job();
         }
@@ -111,7 +114,16 @@ impl<T> PreparedMetadata<T> {
         }
     }
 
+    fn promote(&mut self) {
+        if let Some(ticket) = self.queued.take()
+            && let Some(queue) = self.queue.upgrade()
+        {
+            queue.promote(ticket);
+        }
+    }
+
     fn complete(&mut self) -> bool {
+        self.promote();
         let local = self
             .inline
             .take()
@@ -229,33 +241,27 @@ impl RecordingPool {
                 ),
             );
         }) as Job;
-        let (inline, claim) = if asynchronous && claimable {
+        let queue = self.send.as_ref().expect("live retained recording pool");
+        let (inline, claim, queued) = if asynchronous && claimable {
             let claim = Arc::new(Mutex::new(Some(job)));
             let worker = claim.clone();
-            let _ = self
-                .send
-                .as_ref()
-                .expect("live retained recording pool")
-                .send(Work::Metadata(Box::new(move || {
+            let queued = queue
+                .enqueue(Work::Metadata(Box::new(move || {
                     let _credit = queue_credit;
                     if let Some(job) = take_claim(&worker) {
                         job();
                     }
-                })));
-            (None, Some(claim))
+                })), false)
+                .ok();
+            (None, Some(claim), queued)
         } else if asynchronous {
-            match self
-                .send
-                .as_ref()
-                .expect("live retained recording pool")
-                .send(Work::Metadata(job))
-            {
-                Ok(()) => (None, None),
-                Err(mpsc::SendError(Work::Metadata(job))) => (Some(job), None),
+            match queue.enqueue(Work::Metadata(job), false) {
+                Ok(ticket) => (None, None, Some(ticket)),
+                Err(mpsc::SendError(Work::Metadata(job))) => (Some(job), None, None),
                 Err(_) => unreachable!("only owned metadata was sent"),
             }
         } else {
-            (Some(job), None)
+            (Some(job), None, None)
         };
         platform::frame_trace::event(
             "nvn_parallel_preparation",
@@ -269,6 +275,8 @@ impl RecordingPool {
             slot,
             inline,
             claim,
+            queued,
+            queue: Arc::downgrade(queue),
             serial,
         }
     }

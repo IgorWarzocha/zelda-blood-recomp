@@ -151,7 +151,7 @@ pub(super) fn accept(
     let workers = active::with_rest(|rest| rest.workers.clone());
     workers.wait_host_once(cpu, || {
         let mut prepared = prepared;
-        let mut granted: Option<Credit> = None;
+        let mut request = None;
         loop {
             let waiter = {
                 let metadata = device.metadata.read()?;
@@ -162,14 +162,7 @@ pub(super) fn accept(
                     .lock()
                     .map_err(|_| fault("NVN submission admission poisoned"))?;
                 match prepared.admit(device, address, |identity| {
-                    if let Some(credit) = granted.take() {
-                        if credit.queue() != identity {
-                            return Err(fault("NVN queue replaced while awaiting admission"));
-                        }
-                        Ok(Ok(credit))
-                    } else {
-                        inbox.credits.request(identity)
-                    }
+                    inbox.credits.request(identity, request.take())
                 })? {
                     guest_commands::Admission::Accepted(accepted, credit) => {
                         return inbox.send(Some(Job {
@@ -186,7 +179,8 @@ pub(super) fn accept(
             };
             // The original queue identity owns this request. Neither the
             // admission order, device owner nor a metadata lease survives here.
-            granted = Some(waiter.acquire()?);
+            waiter.wait_ready()?;
+            request = Some(waiter);
         }
     })
 }

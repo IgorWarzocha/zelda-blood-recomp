@@ -69,17 +69,34 @@ impl Credits {
     pub(super) fn request(
         self: &Arc<Self>,
         queue: u32,
+        mut previous: Option<Waiter>,
     ) -> Result<Result<Credit, Waiter>, BootFault> {
+        if previous.as_ref().is_some_and(|waiter| waiter.queue != queue) {
+            return Err(fault("NVN queue replaced while awaiting admission"));
+        }
         let mut state = self.state.lock().map_err(fault)?;
         if state.closed {
             return Err(fault("native NVN preparation admission closed"));
         }
-        if state.eligible(queue, None) {
+        let ticket = previous.as_ref().and_then(|waiter| waiter.ticket);
+        if state.eligible(queue, ticket) {
+            if let Some(mut waiter) = previous.take() {
+                state.waiters.retain(|&(id, _)| Some(id) != ticket);
+                waiter.ticket = None;
+            }
             state.grant(queue);
+            let notify = !state.waiters.is_empty();
+            drop(state);
+            if notify {
+                self.changed.notify_all();
+            }
             return Ok(Ok(Credit {
                 owner: self.clone(),
                 queue,
             }));
+        }
+        if let Some(waiter) = previous {
+            return Ok(Err(waiter));
         }
         let ticket = state.next_ticket;
         state.next_ticket = ticket
@@ -106,10 +123,10 @@ pub(super) struct Waiter {
 }
 
 impl Waiter {
-    /// Retain arrival order while parked, then carry the granted credit back
-    /// to the original queue admission. A new arrival cannot steal it.
-    pub(super) fn acquire(mut self) -> Result<Credit, BootFault> {
-        let owner = self.owner.clone();
+    /// Wake for an eligible retry, without granting or removing the ticket.
+    /// Only the original queue admission may consume it and publish order.
+    pub(super) fn wait_ready(&self) -> Result<(), BootFault> {
+        let owner = &self.owner;
         let ticket = self.ticket.expect("live preparation credit request");
         let mut state = owner.state.lock().map_err(fault)?;
         let _span = (!state.closed && !state.eligible(self.queue, Some(ticket))).then(|| {
@@ -130,15 +147,7 @@ impl Waiter {
         if state.closed {
             return Err(fault("native NVN preparation admission closed"));
         }
-        state.waiters.retain(|&(id, _)| id != ticket);
-        self.ticket = None;
-        state.grant(self.queue);
-        drop(state);
-        owner.changed.notify_all();
-        Ok(Credit {
-            owner,
-            queue: self.queue,
-        })
+        Ok(())
     }
 }
 
@@ -156,12 +165,6 @@ impl Drop for Waiter {
 pub(super) struct Credit {
     owner: Arc<Credits>,
     queue: u32,
-}
-
-impl Credit {
-    pub(super) fn queue(&self) -> u32 {
-        self.queue
-    }
 }
 
 impl Drop for Credit {

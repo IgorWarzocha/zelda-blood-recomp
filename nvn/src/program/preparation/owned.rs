@@ -42,7 +42,18 @@ impl Drop for Active<'_> {
     }
 }
 
-struct Credit(Arc<AtomicUsize>);
+pub(super) struct Credit(Arc<AtomicUsize>);
+
+impl Credit {
+    pub(super) fn acquire(credits: &Arc<AtomicUsize>) -> Option<Self> {
+        credits
+            .try_update(Ordering::AcqRel, Ordering::Acquire, |count| {
+                (count < MAX_WORK_JOBS).then_some(count + 1)
+            })
+            .ok()
+            .map(|_| Self(credits.clone()))
+    }
+}
 
 impl Drop for Credit {
     fn drop(&mut self) {
@@ -143,7 +154,7 @@ impl RecordingPool {
                     .send
                     .as_ref()
                     .expect("live retained recording pool")
-                    .send(Work::Metadata(job))
+                    .send_required(Work::Metadata(job))
                 {
                     Ok(()) => queued += 1,
                     Err(mpsc::SendError(Work::Metadata(job))) => {
