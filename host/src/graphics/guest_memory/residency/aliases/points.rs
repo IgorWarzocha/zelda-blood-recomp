@@ -2,9 +2,35 @@
 //! Only geometry is reusable; ordered alias authority is decided at submission.
 use super::*;
 use selection::Bound;
+use std::{ops::Deref, sync::OnceLock};
+
+#[derive(Default)]
+pub(in crate::graphics::guest_memory) struct AliasPoints {
+    points: Vec<AliasPoint>,
+    writers: OnceLock<ImageWriters>,
+}
+
+impl Deref for AliasPoints {
+    type Target = [AliasPoint];
+    fn deref(&self) -> &Self::Target {
+        &self.points
+    }
+}
+
+impl AliasPoints {
+    pub(super) fn image_writers(&self) -> &ImageWriters {
+        self.writers.get_or_init(|| {
+            ImageWriters::new(
+                self.points
+                    .iter()
+                    .flat_map(|point| point.groups(None).flat_map(rows::Group::writes)),
+            )
+        })
+    }
+}
 
 pub(in crate::graphics::guest_memory) struct AliasGeometryPlan {
-    pub points: Vec<AliasPoint>,
+    pub points: AliasPoints,
     pub missing: bool,
     pub mapping: MappingProof,
 }
@@ -68,6 +94,7 @@ impl Registry {
                     images,
                     materials,
                     writers: None,
+                    selector_writers: OnceLock::new(),
                 };
                 // Concrete writers are already retained in material rows.
                 // Ordered/deferred linking can add only read-only sampled
@@ -85,7 +112,10 @@ impl Registry {
             }
         }
         Ok(AliasGeometryPlan {
-            points: rows,
+            points: AliasPoints {
+                points: rows,
+                writers: OnceLock::new(),
+            },
             mapping: MappingProof::join(mappings),
             missing,
         })

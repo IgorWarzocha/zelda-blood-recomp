@@ -41,7 +41,7 @@ pub(in crate::graphics) struct OperationInput {
 }
 
 impl OperationInput {
-    pub(in crate::graphics::guest_memory) fn aliases(&self) -> &[residency::AliasPoint] {
+    pub(in crate::graphics::guest_memory) fn aliases(&self) -> &residency::AliasPoints {
         &self.plan.aliases
     }
 
