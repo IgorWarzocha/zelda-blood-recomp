@@ -51,6 +51,10 @@ def link(args):
     work = out.parent / (out.stem + '-objects')
     work.mkdir(mode=0o700, parents=True)
     manifest_sha = digest(args.manifest)
+    layout = None
+    if args.layout_profile:
+        from native_layout import NativeLayout
+        layout = NativeLayout(args, manifest_sha)
     data, dispatch = work / 'image.o', work / 'dispatch.o'
     run(args.image_tool, args.manifest, args.expected, args.exefs, str(args.tick_hz), data)
     run(args.rustc, '--edition=2024', '--crate-name=guest_image_dispatch', '--crate-type=lib',
@@ -80,29 +84,49 @@ def link(args):
                                 for obj in [*objects, data, dispatch, *extra, args.bridge.resolve()]))
     exports = work / 'exports.map'
     exports.write_text('{ global: ' + '; '.join(PUBLIC) + '; local: *; };\n')
-    temporary = work / out.name
-    run(args.clang, '-fuse-ld=lld', '-shared', '-Wl,-Bsymbolic', '-Wl,-z,defs',
-        '-Wl,-z,noexecstack', '-Wl,-z,relro', '-Wl,-z,now', '-Wl,-z,text', '-Wl,--gc-sections',
-        '-Wl,--build-id=sha1', '-Wl,--version-script=' + str(exports),
-        *route_flags, '@' + str(response), *NATIVE_LIBS, '-o', temporary)
-    notes = subprocess.check_output(['readelf', '-n', temporary], text=True)
-    build_id = re.search(r'Build ID: ([a-f0-9]+)', notes)
-    if not build_id:
-        raise ValueError('linked guest library lacks a build ID')
-    write_json(work / 'execution-product.json', {
+    command = [args.clang, '-fuse-ld=lld', '-shared', '-Wl,-Bsymbolic', '-Wl,-z,defs',
+               '-Wl,-z,noexecstack', '-Wl,-z,relro', '-Wl,-z,now', '-Wl,-z,text',
+               '-Wl,--gc-sections', '-Wl,--build-id=sha1',
+               '-Wl,--version-script=' + str(exports), *route_flags,
+               '@' + str(response), *NATIVE_LIBS]
+    inputs = objects | extra | {path: digest(path) for path in (data, dispatch, args.bridge)}
+    sidecar = None
+    if layout:
+        products, sidecar = layout.link(work, out, command, objects, lowering)
+        if any(digest(path) != sha for path, sha in inputs.items()):
+            raise ValueError('a retained link input changed between the layout pair')
+    else:
+        temporary = work / out.name
+        run(*command, '-o', temporary)
+        notes = subprocess.check_output(['readelf', '-n', temporary], text=True)
+        build_id = re.search(r'Build ID: ([a-f0-9]+)', notes)
+        if not build_id:
+            raise ValueError('linked guest library lacks a build ID')
+        products = [(temporary, out, work / 'execution-product.json',
+                     dict(sha256=digest(temporary), build_id=build_id[1]), {})]
+    common = {
         'schema': 1,
         'backend': backend,
         'execution_revision': args.execution_revision,
         'manifest': manifest_sha,
         'expected': digest(args.expected),
-        'linked': {'sha256': digest(temporary), 'build_id': build_id[1]},
-        'objects': {**{str(path): sha for path, sha in (objects | extra).items()},
-                    **{str(path): digest(path) for path in (data, dispatch, args.bridge)}},
+        'objects': {str(path): sha for path, sha in inputs.items()},
         **lowering,
-    })
-    out.hardlink_to(temporary)
-    temporary.unlink()
-    print(out, flush=True)
+    }
+    for temporary, output, receipt, linked, facts in products:
+        write_json(receipt, dict(common, linked=linked, **facts))
+        output.hardlink_to(temporary)
+        temporary.unlink()
+        print(output, flush=True)
+        print(f'execution product: {receipt}', flush=True)
+    if sidecar:
+        path, admission = sidecar
+        if admission:
+            from text_layout import private_write
+            private_write(path, admission)
+            print(path, flush=True)
+        else:
+            print('layout: ordered product retained on ordinary RX (no bounded hot prefix)', flush=True)
 
 
 def main():
@@ -121,6 +145,10 @@ def main():
                         help='migration control only: trusted original mixed link response')
     parser.add_argument('--native-capture', nargs=4, metavar=('MODULE', 'ENTRY', 'PC', 'WORD'),
                         help='diagnostic only; capture one original packed SIMD site')
+    parser.add_argument('--layout-profile', type=lambda s: Path(s).resolve(),
+                        help='original bounded Rust-native run for same-object profile ordering')
+    parser.add_argument('--layout-profile-dso', type=lambda s: Path(s).resolve(),
+                        help='exact unstripped Rust-native DSO loaded in --layout-profile')
     parser.add_argument('--native-jobs', type=int, default=3,
                         help='maximum concurrent original modules to lower (default: 3)')
     parser.add_argument('--native-workers', type=int, default=available_workers(),
@@ -135,6 +163,9 @@ def main():
         parser.error('--native-capture requires a fresh native compiler and hexadecimal selector')
     if args.native_jobs < 1 or args.native_workers < 1:
         parser.error('--native-jobs and --native-workers must be positive')
+    if args.layout_profile or args.layout_profile_dso:
+        from native_layout import validate_options
+        validate_options(args, parser)
     os.umask(0o077)
     link(args)
 

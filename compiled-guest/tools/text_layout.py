@@ -2,6 +2,7 @@
 
 from bisect import bisect_right
 from collections import Counter
+from contextlib import contextmanager
 from dataclasses import dataclass
 from hashlib import file_digest
 import json
@@ -133,6 +134,22 @@ def verify_native_objects(paths):
                 raise ValueError(f'native object lacks independent guest executable sections: {path}')
 
 
+@contextmanager
+def sample_stream(raw):
+    command = ['perf', 'script', '-i', raw, '-G', '--no-inline', '--no-demangle', '--ns',
+               '-F', 'pid,tid,time,event,ip,dso']
+    with subprocess.Popen(command, stdout=subprocess.PIPE, text=True) as process:
+        try:
+            yield process.stdout
+        except BaseException:
+            if process.poll() is None:
+                process.terminate()
+            process.wait()
+            raise
+        if code := process.wait():
+            raise subprocess.CalledProcessError(code, command)
+
+
 def capture_profile(capture, dso):
     """Count sampled leaf IPs only, from the original bounded raw recording."""
     run = read_json(capture / 'run.json')
@@ -151,7 +168,9 @@ def capture_profile(capture, dso):
                 if len(fields := line.split(maxsplit=1)) == 2 and fields[1] == original['path']}
     owners = [owner for owner in maps['executable_owners'] if owner['path'] == original['path']]
     if (recorded != {image.build_id} or len(owners) != 1
-            or maps['status'] != 'captured' or maps['pid'] != sync['pid']):
+            or maps['status'] != 'captured' or maps['pid'] != sync['pid']
+            or maps['process_start_ticks'] != sync['process_start_ticks']
+            or maps['clock'] != sync['clock']):
         raise ValueError('profile recording does not identify one exact DSO owner')
     owner = owners[0]
     rx = image.rx
@@ -181,27 +200,25 @@ def capture_profile(capture, dso):
     if any(left[1] > right[0] for left, right in zip(spans, spans[1:])):
         raise ValueError('ambiguous overlapping guest function extents in profile DSO')
     starts = [span[0] for span in spans]
-    stream = subprocess.check_output(
-        ['perf', 'script', '-i', raw, '-G', '--no-inline', '--no-demangle', '--ns',
-         '-F', 'pid,tid,time,event,ip,dso'], text=True)
     counts = Counter()
     direct = outside = 0
-    for line in stream.splitlines():
-        row = SAMPLE.fullmatch(line)
-        if not row or int(row[1]) != sync['pid'] or int(row[2]) not in tids:
-            continue
-        if not begin <= int(row[3]) * 10**9 + int(row[4]) < end or row[6] != original['path']:
-            continue
-        ip = int(row[5], 16)
-        offset = ip - owner['start'] + owner['file_offset']
-        if not (owner['start'] <= ip < owner['end'] and rx.p_offset <= offset < rx.p_offset + rx.p_filesz):
-            outside += 1
-            continue
-        direct += 1
-        vma = offset - rx.p_offset + rx.p_vaddr
-        pos = bisect_right(starts, vma) - 1
-        if pos >= 0 and vma < spans[pos][1]:
-            counts[spans[pos][2]] += 1
+    with sample_stream(raw) as stream:
+        for line in stream:
+            row = SAMPLE.fullmatch(line)
+            if not row or int(row[1]) != sync['pid'] or int(row[2]) not in tids:
+                continue
+            if not begin <= int(row[3]) * 10**9 + int(row[4]) < end or row[6] != original['path']:
+                continue
+            ip = int(row[5], 16)
+            offset = ip - owner['start'] + owner['file_offset']
+            if not (owner['start'] <= ip < owner['end'] and rx.p_offset <= offset < rx.p_offset + rx.p_filesz):
+                outside += 1
+                continue
+            direct += 1
+            vma = offset - rx.p_offset + rx.p_vaddr
+            pos = bisect_right(starts, vma) - 1
+            if pos >= 0 and vma < spans[pos][1]:
+                counts[spans[pos][2]] += 1
     if outside or not counts:
         raise ValueError(f'profile has {sum(counts.values())} eligible guest samples '
                          f'and {outside} DSO IPs outside its exact map')

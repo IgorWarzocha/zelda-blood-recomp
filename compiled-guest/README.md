@@ -61,6 +61,42 @@ manifest, compiler sources and execution revision must still match. This reuses
 the admitted native objects and source maps while linking the changed bridge.
 Changed instruction lowering requires fresh emission.
 
+## Order an existing native image
+
+The production linker can place the guest functions reached in an original CPU
+profile at the front of the native image. Use the completed run directory and
+its exact unstripped `.so`. Add these options to the link command:
+
+```sh
+--layout-profile /path/to/completed-run \
+--layout-profile-dso /path/to/original/oot-rust-native.so
+```
+
+Use `--reuse-native-emission` from that image's object directory and retain its
+original `--execution-revision`. This reuses complete native objects and source
+maps. The profile must identify the same original image, module objects, native
+compiler, ISA and source maps. Changed guest code needs a profile of that code.
+The reader uses `perf` and Python `pyelftools` and counts sampled instructions on
+identified guest workers. Callchain appearances do not contribute weights.
+
+Choose a new `--out candidate.so`. The linker also writes
+`candidate-unordered.so` from the same complete inputs. Both images have isolated
+2 MiB-aligned RX segments. The ordered image has
+`candidate-objects/execution-product.json`. Its control has
+`candidate-objects/execution-product-unordered.json`. Pass the matching receipt
+with the game runner's `--native-product` option. Both receipts retain the same
+native object and source-map identities, and identify their actual linked ELF.
+Private layout receipts record the profile, preserved function extents and the
+measured change in the sampled 90% text prefix.
+
+An ordered prefix that meets the existing bounded admission receives an adjacent
+`.so.hot-rx` companion. Keep the companion with its exact ordered image. At load,
+the host checks the live file and mapping before requesting 2 MiB backing.
+Unsupported mappings retain ordinary file-backed RX. For a comparison of backing,
+use the same ordered image on both legs and set `ZELDA_GUEST_ORDINARY_RX=1` on the
+ordinary leg. The unordered control never receives a companion. A smaller linked
+prefix does not establish fewer hardware misses or faster gameplay.
+
 ## Calls and continuations
 
 The manifest retains every public entry and nominates original procedures from
@@ -87,19 +123,16 @@ the loaded modules, expected hashes and original image patch words before guest
 workers start. Optional patch switches must be configured before execution.
 Stop remains cooperative at dispatch and service boundaries.
 
-## Migration and text-layout controls
+## Migration controls
 
 `tools/build.py` builds explicit generated-C or mixed execution controls. Its
 `--native-compiler` expects `native-object`, unlike the production linker's
 `native-guest`. Keep those controls separate from normal acceptance.
 
-The mixed builder supports `--layout-profile RUN`, `--layout-profile-dso EXACT_SO`
-and the exact `--native-retain-entries` inventory. A qualified ordered ELF gets
-an adjacent `.so.hot-rx` companion. Keep them together. The host logs whether
-the hot prefix actually received 2 MiB backing. Unsupported mappings fall back
-to ordinary file-backed RX. `ZELDA_GUEST_ORDINARY_RX=1` selects that ordinary
-mapping for an exact same-ELF comparison. Historical mixed-image results do not
-qualify the current Rust-only image.
+The mixed builder retains its older profile-ordering control with the exact
+`--native-retain-entries` inventory. Historical mixed-image measurements do not
+qualify the current Rust-only image. Use the production linker for normal native
+layout work.
 
 Keep the game inputs, generated code, binary products and raw execution captures
 private. A successful build establishes complete linking, not playable Forest,
