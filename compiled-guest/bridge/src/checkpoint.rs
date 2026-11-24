@@ -37,6 +37,10 @@ unsafe extern "C" fn cg_native_leaf_admit(pc: u64) -> i32 {
         (*frame).leaf_clock_failed = true;
         return 0;
     };
+    #[cfg(feature = "original-call-observer")]
+    if crate::observation::contains(pc) {
+        return 0;
+    }
     if now >= (*frame).checkpoint_after_ns || reserved_leaf(pc) || overridden_in(frame, pc) {
         return 0;
     }

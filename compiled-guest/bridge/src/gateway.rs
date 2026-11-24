@@ -13,7 +13,7 @@ use std::{arch::global_asm, ffi::c_void};
 #[repr(C)]
 pub struct Action {
     value: usize,
-    // 0: normal return; 1: tail call; 2: jump; otherwise: save stack here.
+    // 0: return; 1: tail; 2: jump; 3: diagnostic call; otherwise: save stack.
     op: usize,
 }
 
@@ -57,7 +57,16 @@ impl Action {
 #[inline]
 unsafe fn resolve(cpu: *mut Cpu, bound: Option<(u64, GuestFn)>) -> Action {
     match dispatch::resolve(cpu, bound) {
-        Ok(Some(entry)) => Action::tail(entry),
+        Ok(Some(entry)) => {
+            #[cfg(feature = "original-call-observer")]
+            if crate::observation::contains((*cpu).pc) {
+                return Action {
+                    value: entry as usize,
+                    op: 3,
+                };
+            }
+            Action::tail(entry)
+        }
         Ok(None) => Action::value(0),
         Err(control) => Action::control(cpu, control),
     }
@@ -137,13 +146,14 @@ gate!(fnprof!() => Err::<u64, _>(services::fault(format_args!("unexpected genera
 const _: () = {
     assert!(offset_of!(Frame, stop) == 0);
     assert!(align_of::<Frame>() <= 16);
-    assert!(align_of::<*mut c_void>() > 2);
+    assert!(align_of::<*mut c_void>() > 3);
 };
 
 global_asm!(
     include_str!("gateway.s"),
     frame_bytes = const size_of::<Frame>().next_multiple_of(16),
     cpu_pc = const offset_of!(Cpu, pc),
+    observation_enabled = const cfg!(feature = "original-call-observer") as u8,
     dispatch = sym dispatch,
     dispatch_bound = sym dispatch_bound,
     returned = sym returned,

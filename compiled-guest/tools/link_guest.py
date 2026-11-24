@@ -79,7 +79,8 @@ def link(args):
     response.write_text(''.join(json.dumps(str(obj), ensure_ascii=False) + '\n'
                                 for obj in [*objects, data, dispatch, *extra, args.bridge.resolve()]))
     exports = work / 'exports.map'
-    exports.write_text('{ global: ' + '; '.join(PUBLIC) + '; local: *; };\n')
+    public = PUBLIC + (('cg_install_observer',) if args.original_call_observer else ())
+    exports.write_text('{ global: ' + '; '.join(public) + '; local: *; };\n')
     temporary = work / out.name
     run(args.clang, '-fuse-ld=lld', '-shared', '-Wl,-Bsymbolic', '-Wl,-z,defs',
         '-Wl,-z,noexecstack', '-Wl,-z,relro', '-Wl,-z,now', '-Wl,-z,text', '-Wl,--gc-sections',
@@ -92,6 +93,7 @@ def link(args):
     write_json(work / 'execution-product.json', {
         'schema': 1,
         'backend': backend,
+        **({'original_call_observer': 1} if args.original_call_observer else {}),
         'execution_revision': args.execution_revision,
         'manifest': manifest_sha,
         'expected': digest(args.expected),
@@ -119,6 +121,8 @@ def main():
                         help='native-emission.json from matching sources on the same filesystem')
     recipe.add_argument('--frozen-mixed-link', type=Path,
                         help='migration control only: trusted original mixed link response')
+    parser.add_argument('--original-call-observer', action='store_true',
+                        help='diagnostic only: export the matching observer-enabled bridge')
     parser.add_argument('--native-capture', nargs=4, metavar=('MODULE', 'ENTRY', 'PC', 'WORD'),
                         help='diagnostic only; capture one original packed SIMD site')
     parser.add_argument('--native-jobs', type=int, default=3,
@@ -130,6 +134,8 @@ def main():
     args = parser.parse_args()
     if not re.fullmatch(r'[0-9a-f]{40}', args.execution_revision):
         parser.error('provide the complete code object source revision')
+    if args.original_call_observer and args.frozen_mixed_link:
+        parser.error('--original-call-observer requires strict native public-call routing')
     if args.native_capture and (not args.native_compiler or not all(
             re.fullmatch(r'[a-fA-F0-9]+', word) for word in args.native_capture[1:])):
         parser.error('--native-capture requires a fresh native compiler and hexadecimal selector')

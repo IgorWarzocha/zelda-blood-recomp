@@ -24,6 +24,7 @@ pub use host::{
     CpuSourceBytes, CpuSourceChanges, CpuSourceStamp, CpuSourceStatus, CpuWriteCheckpoint,
     CpuWriteObservation, CpuWriteStamp,
 };
+pub use host::{CpuReadIdentity, CpuReadLoan};
 pub use space::{AddressSpace, CpuMemoryCopy, CpuReadGeneration, PinnedHostRange};
 
 /// Every guest-visible region lies below this (`RT_ADDRESS_LIMIT`, 2^39).

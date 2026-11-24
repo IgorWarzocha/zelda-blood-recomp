@@ -12,6 +12,7 @@ mod canonical;
 mod cpu_copy;
 mod cpu_generation;
 mod cpu_source;
+mod diagnostic_read;
 mod freeze;
 mod heap;
 mod image;

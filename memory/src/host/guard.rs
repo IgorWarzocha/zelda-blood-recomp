@@ -37,6 +37,12 @@ pub(super) struct State {
     views: Vec<View>,
 }
 
+impl State {
+    pub(super) fn overlaps(&self, start: u64, end: u64) -> bool {
+        self.pages.overlaps(start, end)
+    }
+}
+
 struct Inner {
     fd: OwnedFd,
     sync_fd: OwnedFd,
@@ -63,6 +69,10 @@ impl CpuGuard {
             .state
             .lock()
             .map_err(|_| io::Error::other("native CPU guard poisoned"))
+    }
+
+    pub(super) fn try_state(&self) -> Option<std::sync::MutexGuard<'_, State>> {
+        self.0.state.try_lock().ok()
     }
 
     pub(super) fn check_healthy(&self) -> io::Result<()> {
