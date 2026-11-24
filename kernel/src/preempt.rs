@@ -3,6 +3,12 @@
 //! A strictly better waiter marks the worst worse owner. The owner yields at its next
 //! checkpoint, unless `TLR+0x100` is set: then the flag at `TLR+0x102` is set and
 //! SVC 0x36 performs the switch. A waiter never takes a live owner's core itself.
+//!
+//! `SetThreadCoreMask` `-2` uses [`AFFINITY_HANDOFF`] for the same handoff when the
+//! new one-core mask no longer contains the owner's core.
+
+/// `ThreadPrefix::preempt` while a `-2` mask change is waiting for this owner's handoff.
+pub(crate) const AFFINITY_HANDOFF: i32 = -1;
 
 use crate::id::{CORE_COUNT, CoreId, KernelError, ThreadId};
 use crate::thread::{TLR_DISABLE_COUNT, TLR_INTERRUPT_FLAG};
@@ -30,6 +36,9 @@ impl crate::Kernel {
     }
 
     pub(crate) fn checkpoint(&mut self, id: ThreadId) -> Result<(), KernelError> {
+        if self.thread(id)?.prefix.preempt == AFFINITY_HANDOFF {
+            return self.finish_affinity_handoff(id);
+        }
         if self.thread(id)?.prefix.preempt == 0 {
             return Ok(());
         }
@@ -146,10 +155,41 @@ impl crate::Kernel {
         chosen
     }
 
+    fn disallowed_core(&self, id: ThreadId) -> Result<bool, KernelError> {
+        let thread = self.thread(id)?;
+        Ok(thread
+            .current_core
+            .is_some_and(|core| !thread.affinity.allows(core)))
+    }
+
+    /// The owner is still on a core `-2` removed. Preemption-disable defers to SVC 0x36.
+    fn finish_affinity_handoff(&mut self, id: ThreadId) -> Result<(), KernelError> {
+        if !self.disallowed_core(id)? {
+            self.thread_mut(id)?.prefix.preempt = 0;
+            return Ok(());
+        }
+        if self.preemption_disabled(id)? {
+            let tlr = self.thread(id)?.tlr;
+            self.words.write_u16(tlr + TLR_INTERRUPT_FLAG, 1)?;
+            return Ok(());
+        }
+        self.thread_mut(id)?.prefix.preempt = 0;
+        self.core_put(id)?;
+        self.core_take(id)?;
+        Ok(())
+    }
+
     /// SVC 0x36. Returns whether the caller is running again.
     pub(crate) fn ap_sync(&mut self, id: ThreadId) -> Result<bool, KernelError> {
         let tlr = self.thread(id)?.tlr;
         self.words.write_u16(tlr + TLR_INTERRUPT_FLAG, 0)?;
+        if self.thread(id)?.prefix.preempt == AFFINITY_HANDOFF {
+            self.thread_mut(id)?.prefix.preempt = 0;
+            if self.disallowed_core(id)? {
+                self.core_put(id)?;
+                return Ok(self.core_take(id)?);
+            }
+        }
         let Some(core) = self.thread(id)?.current_core else {
             return Ok(true);
         };
