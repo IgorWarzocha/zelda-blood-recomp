@@ -79,6 +79,26 @@ def reap(receipt):
         time.sleep(0.2)
 
 
+def game_completed(receipt):
+    """The game ends before an enclosing profiler finishes its offline work."""
+    if "game_result" in receipt:
+        return True
+    if "run" not in receipt:
+        return False
+    path = Path(receipt["run"]) / "result.json"
+    try:
+        result = json.loads(path.read_text())
+    except (FileNotFoundError, json.JSONDecodeError):
+        # run-game writes its terminal receipt after reaping the game. A read
+        # can race that write; only a complete receipt ends stall observation.
+        return False
+    if not isinstance(result, dict) or not isinstance(result.get("status"), str):
+        return False
+    receipt.update(game_result=result, game_result_path=str(path),
+                   game_completed_observed_ns=time.monotonic_ns())
+    return True
+
+
 def capture(path):
     """Executed by GDB in the original controller process, never a sibling."""
     import gdb
@@ -86,6 +106,8 @@ def capture(path):
     receipt = json.loads(path.read_text())
     target = receipt["target"]
     try:
+        if game_completed(receipt):
+            return
         if os.getpid() != receipt["controller_pid"] or not matches(target):
             raise RuntimeError("target or controller identity changed before attachment")
         if not descendant(target["pid"], os.getpid()):
@@ -180,7 +202,9 @@ def main():
                     latest = tuple(map(int, rows[-1].groups()))
                     if counter != latest:
                         counter, updated = latest, now
-                if counter and now - start >= args.after_seconds and now - updated >= args.stall_seconds:
+                    receipt["present_counter"] = counter
+                completed = game_completed(receipt)
+                if not completed and counter and now - start >= args.after_seconds and now - updated >= args.stall_seconds:
                     manifest = json.loads((run / "run.json").read_text())
                     executable = str(Path(manifest["executable"]["path"]).resolve())
                     candidates = []
@@ -193,21 +217,28 @@ def main():
                                 candidates.append(current)
                         except (OSError, ValueError):
                             pass
-                    if len(candidates) != 1:
+                    if not candidates or game_completed(receipt):
+                        # The host may have exited before its runner has written
+                        # result.json or finished profiler post-processing. No
+                        # live owned host is an attachment target. Keep the
+                        # original bounded cleanup and never widen PID selection.
+                        receipt.setdefault("game_absent_observed_ns", time.monotonic_ns())
+                    elif len(candidates) != 1:
                         raise RuntimeError(f"expected one owned game process, found {len(candidates)}")
-                    receipt.update(target=candidates[0], host=manifest["executable"],
-                                   native_code=manifest["native_code"], present_counter=counter,
-                                   counter_unchanged_seconds=now-updated, attach_requested_ns=time.monotonic_ns())
-                    receipt_path.write_text(json.dumps(receipt, indent=2) + "\n")
-                    print(f"Present counter unchanged for {now-updated:.1f}s; attaching owned PID {candidates[0]['pid']}", flush=True)
-                    script = (f"import sys; sys.path.insert(0, {str(Path(__file__).resolve().parent)!r}); "
-                              f"import run_gdb_attach; run_gdb_attach.capture({str(receipt_path)!r})")
-                    with (out / "gdb.txt").open("x") as output:
-                        os.dup2(output.fileno(), 1)
-                        os.dup2(output.fileno(), 2)
-                    os.execv(gdb, [gdb, "-q", "-nx", "-batch", "-ex", "set pagination off",
-                                  "-ex", "set confirm off", "-ex", "set debuginfod enabled off",
-                                  "-ex", "set print thread-events off", "-ex", "python " + script])
+                    else:
+                        receipt.update(target=candidates[0], host=manifest["executable"],
+                                       native_code=manifest["native_code"], present_counter=counter,
+                                       counter_unchanged_seconds=now-updated, attach_requested_ns=time.monotonic_ns())
+                        receipt_path.write_text(json.dumps(receipt, indent=2) + "\n")
+                        print(f"Present counter unchanged for {now-updated:.1f}s; attaching owned PID {candidates[0]['pid']}", flush=True)
+                        script = (f"import sys; sys.path.insert(0, {str(Path(__file__).resolve().parent)!r}); "
+                                  f"import run_gdb_attach; run_gdb_attach.capture({str(receipt_path)!r})")
+                        with (out / "gdb.txt").open("x") as output:
+                            os.dup2(output.fileno(), 1)
+                            os.dup2(output.fileno(), 2)
+                        os.execv(gdb, [gdb, "-q", "-nx", "-batch", "-ex", "set pagination off",
+                                      "-ex", "set confirm off", "-ex", "set debuginfod enabled off",
+                                      "-ex", "set print thread-events off", "-ex", "python " + script])
             if now >= receipt["cleanup_deadline"]:
                 raise RuntimeError("ordinary runner exceeded its bounded cleanup deadline")
             time.sleep(0.4)
@@ -216,6 +247,7 @@ def main():
     finally:
         if proc.poll() is None:
             receipt["runner_exit"] = reap(receipt)
+        game_completed(receipt)
         receipt["completed_ns"] = time.monotonic_ns()
         receipt_path.write_text(json.dumps(receipt, indent=2) + "\n")
 
