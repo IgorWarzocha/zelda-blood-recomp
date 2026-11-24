@@ -181,7 +181,8 @@ pub(super) fn ready_prefix(
             return Ok(Some(Advance::Runnable));
         }
         let start = *program;
-        let limit = end.min(start + MAX_PROGRAMS - batch.programs.len());
+        let limit =
+            end.min(start + nvn::CommandCapacity::current().ready_programs - batch.programs.len());
         *program += list.programs[start..limit]
             .iter()
             .take_while(|p| !p.has_retained_preparation())
