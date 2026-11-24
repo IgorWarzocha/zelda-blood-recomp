@@ -6,7 +6,10 @@ use ash::vk;
 use std::sync::Arc;
 mod encode;
 mod generated;
+mod raster_values;
 mod vertex_input;
+pub(crate) use raster_values::RasterDeclaration;
+pub use raster_values::RasterValues;
 pub(crate) use vertex_input::VertexDeclaration;
 pub use vertex_input::VertexInput;
 #[derive(Clone)]
@@ -46,6 +49,8 @@ pub struct Draw {
     pub area: vk::Rect2D,
     pub viewport: vk::Viewport,
     pub scissor: vk::Rect2D,
+    /// Fresh scalar operands for a guest pipeline's dynamic raster declaration.
+    pub raster_values: Option<RasterValues>,
     pub vertices: Arc<[(u32, PhysicalSlice)]>,
     /// Exact occupancy before executable capacity canonicalization. Kept
     /// unchanged through ordered sparse descriptor resolution.

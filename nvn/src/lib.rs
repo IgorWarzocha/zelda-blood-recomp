@@ -23,7 +23,7 @@ mod region;
 pub use rate::RateBinding;
 pub use region::{TextureRegion, TextureRegionUpload};
 mod draw;
-pub use draw::{Draw, DrawArgs, VertexInput};
+pub use draw::{Draw, DrawArgs, RasterValues, VertexInput};
 mod device;
 mod footprint;
 mod image_footprint;
@@ -54,7 +54,7 @@ pub use predicate::{PredicateDraw, PredicateLineage, PredicateOperand};
 pub use preparation::{BindingCoverage, Preparation, Sealing};
 pub use publication::{DataPublication, DormantInputs, ImmutableRoot, SparseData};
 mod upload_arena;
-pub use map::{MapVacancy, MapWitness};
+pub use map::{BindingRow, MapVacancy, MapWitness};
 pub use physical::{AllocationWitness, PhysicalReadRole, PhysicalSlice, PhysicalUse};
 pub use pipeline::{
     BindingLayout, GraphicsIdentity, GraphicsJob, GraphicsStage, Pipeline, PipelineCompiler,

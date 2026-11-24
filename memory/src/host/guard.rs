@@ -138,7 +138,6 @@ impl CpuGuard {
         let newly_revoked: Vec<_> = state
             .pages
             .gaps(start, end)
-            .into_iter()
             .flat_map(|(lo, hi)| (lo..hi).step_by(PAGE_SIZE as usize))
             .collect();
         for &page in &newly_revoked {
@@ -187,10 +186,12 @@ impl CpuGuard {
                 .generation_run(start)
                 .is_some_and(|(_, limit, active)| active == generation && limit >= end)
         {
-            for (mut at, limit, sync) in state.sync.spans(start, end) {
+            let State { pages, sync, .. } = &mut *state;
+            for (mut at, limit, synchronous) in sync.spans(start, end) {
                 while at < limit {
-                    let mapped = super::guard_linux::resume_run(self.fd(sync), at, limit - at)?;
-                    state.pages.remove(at, at + mapped);
+                    let mapped =
+                        super::guard_linux::resume_run(self.fd(synchronous), at, limit - at)?;
+                    pages.remove(at, at + mapped);
                     at += mapped;
                 }
             }

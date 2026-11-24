@@ -19,6 +19,7 @@ PUBLIC = (
 )
 NATIVE_LIBS = ('-lgcc_s', '-lutil', '-lrt', '-lpthread', '-lm', '-ldl', '-lc')
 ROOT = Path(__file__).resolve().parents[1]
+LAYOUT_PROFILE = ROOT.parent / 'build/compiled-guest/layout-profile'
 
 
 def run(*args):
@@ -41,10 +42,32 @@ def mixed_objects(path, manifest):
     return paths
 
 
+def select_layout(args, manifest, objects, lowering):
+    explicit = args.layout_profile is not None
+    if args.frozen_mixed_link or args.native_capture or getattr(args, 'original_call_observer', False):
+        return None, {'mode': 'ordinary', 'reason': 'diagnostic execution product'}
+    if not explicit:
+        if not LAYOUT_PROFILE.exists() and not LAYOUT_PROFILE.is_symlink():
+            return None, {'mode': 'ordinary', 'reason': 'no nominated original profile'}
+        args = argparse.Namespace(**(vars(args) | {'layout_profile': LAYOUT_PROFILE}))
+    try:
+        from native_layout import NativeLayout
+        layout = NativeLayout(args, manifest)
+        admission = layout.qualify(objects, lowering)
+    except (ImportError, KeyError, OSError, TypeError, ValueError,
+            subprocess.CalledProcessError) as error:
+        if explicit:
+            raise
+        return None, {'mode': 'ordinary', 'reason': str(error)}
+    return layout, admission
+
+
 def link(args):
     out = args.out.absolute()
-    if out.suffix != '.so' or out.exists() or out.is_symlink():
-        raise ValueError('use a new guest .so output')
+    if out.suffix != '.so' or any(
+        path.exists() or path.is_symlink() for path in (out, out.with_suffix('.so.hot-rx'))
+    ):
+        raise ValueError('use a new guest .so output with no adjacent hot-RX companion')
     rust = subprocess.check_output([args.rustc, '--version'], text=True).split()
     if rust[:2] != ['rustc', '1.100.0']:
         raise ValueError(f'guest dispatch needs Rust 1.100.0, got {" ".join(rust)}')
@@ -81,30 +104,53 @@ def link(args):
     exports = work / 'exports.map'
     public = PUBLIC + (('cg_install_observer',) if args.original_call_observer else ())
     exports.write_text('{ global: ' + '; '.join(public) + '; local: *; };\n')
-    temporary = work / out.name
-    run(args.clang, '-fuse-ld=lld', '-shared', '-Wl,-Bsymbolic', '-Wl,-z,defs',
-        '-Wl,-z,noexecstack', '-Wl,-z,relro', '-Wl,-z,now', '-Wl,-z,text', '-Wl,--gc-sections',
-        '-Wl,--build-id=sha1', '-Wl,--version-script=' + str(exports),
-        *route_flags, '@' + str(response), *NATIVE_LIBS, '-o', temporary)
-    notes = subprocess.check_output(['readelf', '-n', temporary], text=True)
-    build_id = re.search(r'Build ID: ([a-f0-9]+)', notes)
-    if not build_id:
-        raise ValueError('linked guest library lacks a build ID')
-    write_json(work / 'execution-product.json', {
+    command = [args.clang, '-fuse-ld=lld', '-shared', '-Wl,-Bsymbolic', '-Wl,-z,defs',
+               '-Wl,-z,noexecstack', '-Wl,-z,relro', '-Wl,-z,now', '-Wl,-z,text',
+               '-Wl,--gc-sections', '-Wl,--build-id=sha1',
+               '-Wl,--version-script=' + str(exports), *route_flags,
+               '@' + str(response), *NATIVE_LIBS]
+    inputs = objects | extra | {path: digest(path) for path in (data, dispatch, args.bridge)}
+    sidecar = None
+    layout, admission = select_layout(args, manifest_sha, objects, lowering)
+    if layout:
+        products, sidecar = layout.link(work, out, command, admission)
+        if any(digest(path) != sha for path, sha in inputs.items()):
+            raise ValueError('a retained link input changed between the layout pair')
+    else:
+        print(f"layout: ordinary RX ({admission['reason']})", flush=True)
+        temporary = work / out.name
+        run(*command, '-o', temporary)
+        notes = subprocess.check_output(['readelf', '-n', temporary], text=True)
+        build_id = re.search(r'Build ID: ([a-f0-9]+)', notes)
+        if not build_id:
+            raise ValueError('linked guest library lacks a build ID')
+        products = [(temporary, out, work / 'execution-product.json',
+                     dict(sha256=digest(temporary), build_id=build_id[1]),
+                     {'text_layout': admission})]
+    common = {
         'schema': 1,
         'backend': backend,
-        **({'original_call_observer': 1} if args.original_call_observer else {}),
+        **({'original_call_observer': 1}
+           if getattr(args, 'original_call_observer', False) else {}),
         'execution_revision': args.execution_revision,
         'manifest': manifest_sha,
         'expected': digest(args.expected),
-        'linked': {'sha256': digest(temporary), 'build_id': build_id[1]},
-        'objects': {**{str(path): sha for path, sha in (objects | extra).items()},
-                    **{str(path): digest(path) for path in (data, dispatch, args.bridge)}},
+        'objects': {str(path): sha for path, sha in inputs.items()},
         **lowering,
-    })
-    out.hardlink_to(temporary)
-    temporary.unlink()
-    print(out, flush=True)
+    }
+    for temporary, output, receipt, linked, facts in products:
+        write_json(receipt, dict(common, linked=linked, **facts))
+    if sidecar and sidecar[1]:
+        from text_layout import private_write
+        private_write(*sidecar)
+        print(f'hot RX companion: {sidecar[0]}', flush=True)
+    elif sidecar:
+        print('layout: ordered product retained on ordinary RX (no bounded hot prefix)', flush=True)
+    for temporary, output, receipt, _, _ in products:
+        output.hardlink_to(temporary)
+        temporary.unlink()
+        print(output, flush=True)
+        print(f'execution product: {receipt}', flush=True)
 
 
 def main():
@@ -125,6 +171,10 @@ def main():
                         help='diagnostic only: export the matching observer-enabled bridge')
     parser.add_argument('--native-capture', nargs=4, metavar=('MODULE', 'ENTRY', 'PC', 'WORD'),
                         help='diagnostic only; capture one original packed SIMD site')
+    parser.add_argument('--layout-profile', type=lambda s: Path(s).resolve(),
+                        help='original bounded Rust-native run for same-object profile ordering')
+    parser.add_argument('--layout-profile-dso', type=lambda s: Path(s).resolve(),
+                        help='exact unstripped Rust-native DSO loaded in --layout-profile')
     parser.add_argument('--native-jobs', type=int, default=3,
                         help='maximum concurrent original modules to lower (default: 3)')
     parser.add_argument('--native-workers', type=int, default=available_workers(),
@@ -141,6 +191,9 @@ def main():
         parser.error('--native-capture requires a fresh native compiler and hexadecimal selector')
     if args.native_jobs < 1 or args.native_workers < 1:
         parser.error('--native-jobs and --native-workers must be positive')
+    if args.layout_profile or args.layout_profile_dso:
+        from native_layout import validate_options
+        validate_options(args, parser)
     os.umask(0o077)
     link(args)
 

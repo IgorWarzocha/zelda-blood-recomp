@@ -1,0 +1,120 @@
+{
+  "schema": 1,
+  "control_runtime": "6b044aacc5ae5a36bd01e9e82dd365fa7b6b50ec",
+  "source_base": "830ecf87",
+  "native_product_sha256": "f7c573ad5cbc7b540bb4fb1af6b24ba84398af1a3768967488221470c6db3675",
+  "route": "Four A pulses to Kokiri Forest, the same stationary Talk view, FSR Quality, 1080p75 private Gamescope, stock GPU, unchanged warm profile",
+  "display_window_seconds_from_fourth_input_release": [
+    75,
+    86
+  ],
+  "measurement": "Narrow causal capture from first present through 105 seconds. Join seed capture to realization and distinct first graphics-use retirement. Dense bytes count the CPU-written payload, not allocation padding or physical PCIe bandwidth. Genuine present.counter endpoints are clock-bridged independently of detailed trace.",
+  "control": {
+    "run": "20261124T105620.828827Z-performance",
+    "host_sha256": "3e8b212c65d951ef99333ace5076a0458158120fdec5d1fbe8f901002e9ef1a9",
+    "visible_forest_at_seconds": 117.20814062401769,
+    "signed_observed_start": [
+      3152,
+      75.169697944
+    ],
+    "signed_observed_end": [
+      3177,
+      85.294072926
+    ],
+    "observed_fps": 2.4692882320584935,
+    "clock_bridge_interval_ns": 480,
+    "runtime_exit": 0,
+    "texture_trace": "# capture_end frames=3163 dropped=0 missing_gpu_results=0 collection_cap_reached=true ; missing or truncated edges must not be inferred",
+    "packed_bank_pressure_log_last": {
+      "declines": "512",
+      "reserved_bytes": "1073315840",
+      "occupied_bytes": "1070751232",
+      "pages": "251",
+      "request": "396288"
+    },
+    "ram_capture_count": 526,
+    "completed_cpu_dense_bytes": 567704944,
+    "completed_cpu_packed_staging_bytes": 8713728,
+    "completed_mapped_texture_producer_bytes": 741306368,
+    "lane_peak_slots": 16,
+    "lane_peak_bytes": 134076256,
+    "lane_declines": {
+      "packed-size": 3,
+      "representation": 3,
+      "busy": 12,
+      "encoded-local-budget": 147
+    },
+    "run_cgroup_memory_peak_bytes": 11117113344,
+    "run_cgroup_memory_events": {
+      "low": 0,
+      "high": 0,
+      "max": 0,
+      "oom": 0,
+      "oom_kill": 0,
+      "oom_group_kill": 0,
+      "sock_throttled": 0
+    }
+  },
+  "candidate": {
+    "run": "20261124T105836.988132Z-performance",
+    "host_sha256": "76530a80890cd39827b4293ef22a3fd19c01ce3fb187be691e27678e0d12131d",
+    "visible_forest_at_seconds": 101.44360606299597,
+    "signed_observed_start": [
+      3187,
+      76.085247575
+    ],
+    "signed_observed_end": [
+      3209,
+      85.1680205
+    ],
+    "observed_fps": 2.422167787487652,
+    "clock_bridge_interval_ns": 8420,
+    "runtime_exit": 0,
+    "texture_trace": "# capture_end frames=3196 dropped=0 missing_gpu_results=0 collection_cap_reached=true ; missing or truncated edges must not be inferred",
+    "packed_bank_pressure_log_last": null,
+    "ram_capture_count": 3,
+    "completed_cpu_dense_bytes": 416443584,
+    "completed_cpu_packed_staging_bytes": 0,
+    "completed_mapped_texture_producer_bytes": 954150912,
+    "lane_peak_slots": 32,
+    "lane_peak_bytes": 264654528,
+    "lane_declines": {
+      "representation": 3,
+      "busy-slots": 38,
+      "encoded-local-budget": 151
+    },
+    "run_cgroup_memory_peak_bytes": 13837070336,
+    "run_cgroup_memory_events": {
+      "low": 0,
+      "high": 0,
+      "max": 0,
+      "oom": 0,
+      "oom_kill": 0,
+      "oom_group_kill": 0,
+      "sock_throttled": 0
+    },
+    "source": "7ad6dc43277f39c4effdada38db20ffd5aa62c95"
+  },
+  "removed_completed_cpu_staging_bytes": 159975088,
+  "integrated_validation": {
+    "source": "c86efdadf9f2f43e6e02f6d865a110062eb667dd",
+    "control_run": "20261124T110351.564047Z-performance",
+    "wide_run": "20261124T110855.095594Z-performance",
+    "texture_capacity_active_on_both_legs": true,
+    "observer_verified_kokiri_forest_on_both_legs": true,
+    "host_exit_codes": [0, 0],
+    "gamescope_exit_codes": [0, 0],
+    "observed_private_texture_producers": [22, 28],
+    "observed_private_texture_retirements": [22, 28],
+    "observed_first_graphics_consumer_retirements": [28, 34],
+    "trace_records_dropped": [3624, 0],
+    "packed_capture_pressure_or_allocation_failure_logged": false,
+    "cgroup_high_max_or_oom_events": false
+  },
+  "limitations": [
+    "No claim of lower total device traffic, GPU time or displayed FPS gain.",
+    "The larger lane admitted more live bytes but slot pressure remains and there were more lane declines.",
+    "Three depth initializers still write 384 MiB of dense CPU staging; non-graphics queue depth transfer has specific capability requirements.",
+    "The cgroup peak is the total run scope, not the packed bank footprint."
+  ]
+}

@@ -2,22 +2,24 @@
 
 mod elf;
 mod maps;
+mod proof;
 
 use std::{
-    fs::{File, Metadata},
+    fs::File,
     io::{self, Read},
-    os::{
-        fd::AsRawFd,
-        unix::fs::{FileExt, MetadataExt},
-    },
+    os::{fd::AsRawFd, unix::fs::FileExt},
     path::{Path, PathBuf},
+    time::Instant,
 };
 
 use crate::RunError;
 use maps::{Scratch, Vma};
+use proof::Stamp;
 
 const HUGE: usize = 2 * 1024 * 1024;
-const LIMIT: usize = 8 * HUGE;
+// One private prefix per loaded image. Bound both retained anonymous RX
+// and the optional startup work independently of available RAM.
+const LIMIT: usize = 16 * HUGE;
 const BASE_PAGE: u64 = 4096;
 
 struct Plan {
@@ -99,8 +101,10 @@ impl From<io::Error> for Error {
 /// Caller owns this not-yet-published DSO and guarantees immutable file bytes.
 pub(super) unsafe fn prepare(
     dso: &Path,
+    profile: &Path,
     describe: usize,
     hash: impl FnOnce(&Path) -> io::Result<String>,
+    headroom: impl Fn() -> Option<u64>,
 ) -> Result<(), RunError> {
     let result = (|| {
         let dso = dso.canonicalize()?;
@@ -116,7 +120,7 @@ pub(super) unsafe fn prepare(
             }
             Ok(_) => {}
         }
-        unsafe { install(&dso, &sidecar, describe, hash) }
+        unsafe { install(&dso, &sidecar, profile, describe, hash, headroom) }
     })();
     match result {
         Ok(()) => Ok(()),
@@ -143,21 +147,23 @@ fn ordinary_requested() -> Result<bool, Error> {
     Ok(tracer != 0)
 }
 
-fn stamp(m: &Metadata) -> (u64, i64, i64, i64, i64) {
-    (
-        m.len(),
-        m.mtime(),
-        m.mtime_nsec(),
-        m.ctime(),
-        m.ctime_nsec(),
-    )
+fn require_headroom(available: Option<u64>, required: usize) -> Result<u64, Error> {
+    let available = available.ok_or_else(|| Error::decline("host memory headroom unavailable"))?;
+    if available < required as u64 {
+        return Err(Error::Fallback(format!(
+            "hot RX staging needs {required} bytes of headroom, only {available} available"
+        )));
+    }
+    Ok(available)
 }
 
 unsafe fn install(
     dso: &Path,
     sidecar: &Path,
+    profile: &Path,
     describe: usize,
     hash: impl FnOnce(&Path) -> io::Result<String>,
+    headroom: impl Fn() -> Option<u64>,
 ) -> Result<(), Error> {
     if ordinary_requested()? {
         return Err(Error::decline(
@@ -175,12 +181,17 @@ unsafe fn install(
     }
     elf::validate(&file, &plan)?;
     let fd = file.as_raw_fd();
-    // Hash the pinned inode, never a second lookup of the launch path.
-    if hash(&PathBuf::from(format!("/proc/self/fd/{fd}")))? != plan.sha {
+    let stamp = Stamp::from_metadata(&metadata);
+    // Verify the pinned inode, never a second lookup of the launch path.
+    let verified = Instant::now();
+    let pinned = PathBuf::from(format!("/proc/self/fd/{fd}"));
+    if !proof::verify(profile, &file, &pinned, &plan.sha, stamp, hash)? {
         return Err(Error::decline(
             "DSO SHA-256 does not match the ordered sidecar",
         ));
     }
+    let verify_us = verified.elapsed().as_micros();
+    let staging = Instant::now();
     let mut info: libc::Dl_info = unsafe { std::mem::zeroed() };
     if unsafe { libc::dladdr(describe as *const _, &mut info) } == 0 {
         return Err(Error::decline("guest loader object unavailable"));
@@ -207,16 +218,21 @@ unsafe fn install(
         ));
     }
     let original = |m: &Vma| geometry(m) && m.same_file_rx(&before);
+    // A retained proof may leave the file cold. Bound its prefix faults,
+    // populated base pages and replacement without relying on cache reclaim.
+    // The alignment padding stays untouched.
+    let staging_available = require_headroom(headroom(), 3 * plan.len)?;
     let mut scratch = Scratch::new(plan.len)?;
     file.read_exact_at(scratch.bytes_mut(), plan.offset)?;
     // Only file-identical immutable instructions may move. A relocated text
     // byte, software breakpoint, or replaced file invalidates admission.
     let live = unsafe { std::slice::from_raw_parts(start as *const u8, plan.len) };
-    if scratch.bytes_mut() != live || stamp(&file.metadata()?) != stamp(&metadata) {
+    if scratch.bytes_mut() != live || Stamp::from_metadata(&file.metadata()?) != stamp {
         return Err(Error::decline(
             "live RX bytes differ from the retained file",
         ));
     }
+    let collapse_available = require_headroom(headroom(), plan.len)?;
     scratch.seal_and_collapse()?;
     if !maps::snapshot()?
         .iter()
@@ -226,7 +242,7 @@ unsafe fn install(
     }
     if ordinary_requested()?
         || !maps::snapshot()?.iter().any(original)
-        || stamp(&file.metadata()?) != stamp(&metadata)
+        || Stamp::from_metadata(&file.metadata()?) != stamp
     {
         return Err(Error::decline(
             "original RX ownership changed before replacement",
@@ -267,8 +283,15 @@ unsafe fn install(
         ));
     }
     eprintln!(
-        "guest-hot-text: active sha256={} build_id={} start={:#x} end={:#x} file_offset={:#x} elf_vaddr={:#x} anon_huge_bytes={}",
-        plan.sha, plan.build_id, start, end, plan.offset, plan.vaddr, plan.len,
+        "guest-hot-text: active sha256={} build_id={} start={:#x} end={:#x} file_offset={:#x} elf_vaddr={:#x} anon_huge_bytes={} verify_us={verify_us} staging_us={} staging_headroom_bytes={staging_available} collapse_headroom_bytes={collapse_available}",
+        plan.sha,
+        plan.build_id,
+        start,
+        end,
+        plan.offset,
+        plan.vaddr,
+        plan.len,
+        staging.elapsed().as_micros(),
     );
     Ok(())
 }
