@@ -85,15 +85,12 @@ pub fn rumble(pad: &mut Pad, low: u16, high: u16, ms: u32) -> bool {
 const HD_NEUTRAL: [[f32; 4]; 2] = [[0.0, 160.0, 0.0, 320.0]; 2];
 
 /// Both sides' bands, or a neutral packet when `ms` is 0. Other pads return false.
+/// `RUMBLE_HD` selects this path. It does not cancel a packet already sent.
 pub fn rumble_hd(pad: &mut Pad, sides: [[f32; 4]; 2], ms: u32) -> bool {
-    if pad.mode != Mode::Gamepad || pad.raw == 0 || !switch_hd(pad) {
+    if pad.mode != Mode::Gamepad || !switch_hd(pad) {
         return false;
     }
-    let packet = super::switch_rumble::packet(if ms == 0 { HD_NEUTRAL } else { sides });
-    let raw = pad.raw as *mut SDL_Gamepad;
-    let ok = unsafe {
-        SDL_SendGamepadEffect(raw, packet.as_ptr().cast(), packet.len() as std::ffi::c_int)
-    };
+    let ok = send_hd(pad, if ms == 0 { HD_NEUTRAL } else { sides });
     if ok {
         pad.hd_until_ms = if ms == 0 {
             0
@@ -104,14 +101,26 @@ pub fn rumble_hd(pad: &mut Pad, sides: [[f32; 4]; 2], ms: u32) -> bool {
     ok
 }
 
+fn send_hd(pad: &Pad, sides: [[f32; 4]; 2]) -> bool {
+    if pad.raw == 0 {
+        return false;
+    }
+    let packet = super::switch_rumble::packet(sides);
+    let raw = pad.raw as *mut SDL_Gamepad;
+    unsafe { SDL_SendGamepadEffect(raw, packet.as_ptr().cast(), packet.len() as std::ffi::c_int) }
+}
+
 /// `SDL_RumbleGamepad` ends itself from `SDL_UpdateGamepads` after `duration_ms`.
 /// An HD packet has no duration, so the same update sends neutral when it is due.
+/// The setting is not consulted: turning it off must not strand a packet already sent.
+/// A failed send leaves the deadline so the next poll tries again.
 fn expire_hd(pad: &mut Pad) {
     if pad.hd_until_ms == 0 || now_ms() < pad.hd_until_ms {
         return;
     }
-    let _ = rumble_hd(pad, HD_NEUTRAL, 0);
-    pad.hd_until_ms = 0;
+    if send_hd(pad, HD_NEUTRAL) {
+        pad.hd_until_ms = 0;
+    }
 }
 
 fn now_ms() -> u64 {
