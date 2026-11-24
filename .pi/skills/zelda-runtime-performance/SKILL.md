@@ -174,16 +174,15 @@ Use these findings to choose the next decisive check. Recheck the current source
 and latest accepted capture before implementing. Remove or rephrase an item
 when its mechanism is resolved. Keep run numbers and raw receipts with captures.
 
-- **First-needed pipeline ownership.** Keep historical compute/graphics inventory
-  under the explicit offline profile owner. Ordinary bootstrap binds current
-  targets and live owners without inventory discovery. Qualify the actual warm
-  demand and a cold required compute path in a separately owned cache namespace.
-  Join the original artifact flight, exact layout, cache-only miss, shared driver
-  admission, pending Pipeline and ordered consumer. Preserve the user's caches,
-  worker teardown and first faults. Count actual issued products and displayed
-  progress before claiming a startup gain. Follow only bounded original record
-  references when the historical request directory is large. Stage libraries and
-  later frame-path waits remain separate work.
+- **Cold first-use pipeline waits.** Historical compute and graphics inventory
+  belongs to the explicit offline profile owner. Keep ordinary bootstrap free
+  of inventory discovery. The cold intro joined the selected cache-only miss to
+  the shared driver's real call and ordered consumer. A separate entered
+  compute call took about 13.6 s. Distinguish first discovery, admission wait
+  and time inside the actual driver before changing the cohort. Move proven
+  early work off the display path without restoring whole-history launch work.
+  Preserve exact artifact and layout identity, first faults and entered
+  driver lifetimes. Use separately owned caches and bounded original records.
 
 - **Work before packet jobs.** Count draw-site revisits across rebuilt command
   lists, not sealed-list address matches. Separate repeated executable shape

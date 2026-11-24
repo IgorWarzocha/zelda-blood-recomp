@@ -82,10 +82,19 @@ before their owner joins them. A failed worker spawn closes the owned channel
 before joining already started lanes. No queue/device owner is retained across
 a driver wait or compiler join.
 
-The ordinary artifact-flight owner still drains accepted source work and reaps
-its optimizer children on teardown. Historical preparation retains its scoped
-workers, cancellation token, compiler-child process ownership and real admission
-permits. Completed artifacts remain reusable when a later job is cancelled.
+At game shutdown, guest workers retire first. Preparation stops polling its
+continuations while the issuer exits with its original pipeline and recording
+owners intact. Preparation then cancels unissued tails. Published prefixes and
+earlier faults retain their verdicts. No unissued reservation end, fence or
+present is completed.
+
+The live artifact owner drops queued flights and interrupts active optimizers
+through their exact process identity. The original worker reaps the child and
+joins its pipes. The shared driver owner withdraws pending admissions. Entered
+Vulkan calls retain their permits until they return. Physical submission
+resources and publication services survive the worker join. Historical
+preparation keeps separate cancellation and admission owners. Completed
+artifacts remain reusable after cancellation.
 
 ## Explicit offline preparation
 
@@ -101,8 +110,11 @@ hc run --bg --name zelda-pipeline-prep -- python3 tools/prepare-pipelines-offlin
 The wrapper enters the existing aggregate CPU and memory envelope. It verifies
 the host compiler identity, retains the exact process identity, records the
 original summaries and checks that the binary stayed unchanged. The native
-window uses the actual desktop device. Closing it or requesting cancellation
-drains accepted work before the profile is released.
+window uses the actual desktop device. Read `COMPILER_ID` from
+`MATCHING_HOST --compiler-id` and use a new output directory. Close the
+preparation window or create `NEW_RUN/cancel` to request cancellation. Wait
+for the command to exit and read `NEW_RUN/result.json` before starting
+the game on that profile.
 
 The host command is `host --prepare-pipelines PROFILE`. Both that command and
 ordinary gameplay hold the same exclusive profile lease until their owners
@@ -120,44 +132,37 @@ The CPU-only `prepare-shaders-offline.py` remains the broader archive/source
 producer. It does not create device PSOs. Neither offline command grants live
 descriptor, mapping, argument or completion authority.
 
-## Validation boundary
+## Real-game qualification
 
-The frozen functional source `7dc5d1625f487038e9064628a679d99caa28f6b3`
-passed the isolated release host check on actual Cargo and rustc 1.100.0.
-Cargo and the resource wrapper both exited 0. The check took 9.625 seconds with
-12 jobs and a private target. The exact worktree host, nvn, vk and platform
-artifacts all reported `fresh=false`. All 8,522 tracked source hashes stayed
-unchanged.
+The [runtime receipt](../build/diagnostics/20261124-startup-demand/runtime.json)
+records the exact Cargo and rustc 1.100.0 release build and bounded counts. All
+game legs used the receipt-verified Rust-native guest and FSR Quality in
+private Gamescope on the desktop GPU. No historical inventory ran at launch.
+Each host and compositor exited 0 without host escalation.
 
-The [bounded check receipt](../build/diagnostics/20261124-startup-demand/check.json)
-records `cpu.max = 120000 10000` for the owned slice and shared envelope.
-Peak memory was 1,313,574,912 bytes with no high/max/OOM events or swap.
-The owned slice retired inactive and empty. Rust 1.100 formatting, Python source
-parsing and `git diff --check` also passed. No synthetic workload or cache
-clearing was used.
+| Leg | Bootstrap | First guest present | Observed result |
+| --- | ---: | ---: | --- |
+| Existing warm profile | 1.68 s | 10.08 s | At least 64 compute and 512 graphics cache-only installs. The sampled intro interval averaged 73.16 guest presents per second. Recognisable Kokiri Forest averaged 2.48 in the sampled interval after visual confirmation. |
+| Separate cold device caches | 1.68 s | 13.29 s | The selected compute PSO missed the cache-only probe. The shared driver cohort created it in 89.4 ms, published it and released its ordered consumer. |
+| Stop during cold work | 1.28 s | 13.28 s | Cancelled one active preparation head and one queued successor. The worker reaped one interrupted optimizer and joined its pipes. Preparation drained in 2.691 s after guest main returned. |
 
-Original-game and offline-command acceptance remain with the integration
-coordinator. Compilation does not establish those runtime routes.
+The 30-second cold trace recorded 11 compute cache-only misses, 10 entered
+compute driver calls and nine publications. The selected compute used a
+retained typed artifact, so its miss establishes cold device compilation for
+that artifact. Other cold requests still held up display. The present counter
+stayed at 273 until it progressed at the next sampled endpoint 26.74 s later.
+The first nonblank movie source arrived at 44.71 s. Neither cold leg attempted
+Forest. The warm Forest replay did not reproduce an earlier unattributed
+AMDGPU reset.
 
-The decisive original checks are:
+The offline command completed and retired its scope with one selected original
+compute request and one graphics record. It installed the cached compute
+artifact and restored the graphics PSO. Earlier runs of the same offline path
+also observed exit 2 for a missing original input, exit 1 for cancellation
+during an owned compiler child, and lease rejection before device
+initialisation when gameplay already owned the profile.
 
-1. Run ordinary demand against the existing warm profile. Confirm no retained
-   inventory enumeration on launch, successful exact cache-only installation,
-   recognisable Forest output and clean host/compiler teardown.
-2. Run the actual game with a separately owned source/device/Mesa cache namespace.
-   Preserve the user's caches. Establish a genuinely cold required compute
-   request, its failed cache-only probe, admitted driver call, published product
-   and original ordered consumer. A compile-only replay cannot establish that
-   live path.
-3. Exercise the offline command on checked original retained records and their
-   referenced sources. Distinguish the selected inventory from whole-title
-   coverage. Preserve complete/incomplete/cancelled results and profile ownership.
-
-The bounded whole trace admits `nvn_compute_pso` alongside
-`nvn_graphics_pso`, including original request identity, cache probe, issue
-promotion, admission and publication. Respect capture activation boundaries:
-a late trace cannot reconstruct an earlier first-use request.
-
-The implementation removes the full-history dependency in source. It does not
-yet establish a startup speedup, frame-time improvement or completion of the
-broader pipeline-preparation and 60 FPS goals.
+The historical baseline and warm run differ in source and initial cache state.
+Their milestones show the removed startup dependency without establishing a
+controlled speedup ratio. Cold first-use stalls, stage libraries, input and
+audio fidelity, and playable 60 FPS Forest remain open.
