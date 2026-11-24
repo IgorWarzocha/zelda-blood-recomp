@@ -96,6 +96,21 @@
     "source": "7ad6dc43277f39c4effdada38db20ffd5aa62c95"
   },
   "removed_completed_cpu_staging_bytes": 159975088,
+  "integrated_validation": {
+    "source": "c86efdadf9f2f43e6e02f6d865a110062eb667dd",
+    "control_run": "20261124T110351.564047Z-performance",
+    "wide_run": "20261124T110855.095594Z-performance",
+    "texture_capacity_active_on_both_legs": true,
+    "observer_verified_kokiri_forest_on_both_legs": true,
+    "host_exit_codes": [0, 0],
+    "gamescope_exit_codes": [0, 0],
+    "observed_private_texture_producers": [22, 28],
+    "observed_private_texture_retirements": [22, 28],
+    "observed_first_graphics_consumer_retirements": [28, 34],
+    "trace_records_dropped": [3624, 0],
+    "packed_capture_pressure_or_allocation_failure_logged": false,
+    "cgroup_high_max_or_oom_events": false
+  },
   "limitations": [
     "No claim of lower total device traffic, GPU time or displayed FPS gain.",
     "The larger lane admitted more live bytes but slot pressure remains and there were more lane declines.",
