@@ -159,7 +159,10 @@ def stop_launch(proc, launcher, host, out, debugger=False):
 
     try:
         if not debugger:
-            host.find()
+            # First admission needs the original unreaped launcher. An existing
+            # pidfd remains owned even if the launcher has already exited.
+            if proc.poll() is None:
+                host.find()
             if host.record is not None:
                 if host.send(signal.SIGTERM):
                     event("host-signal", signal="SIGTERM", pid=host.record["pid"])
