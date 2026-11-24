@@ -87,39 +87,36 @@ impl CpuSeed {
             Packed::History(history) => {
                 let (native, info) = owner.native_texture()?;
                 let mut error = None;
-                let (seed, placement) = match device.reserve_packed_texture_seed(
+                let seed = match device.reserve_packed_texture_seed(
                     native.clone(),
                     &owner.desc,
                     &owner.layout,
                     length(history.bytes())?,
                 ) {
-                    Ok(slot) => {
-                        let seed = slot.capture(|out| match history.fill(out) {
+                    Ok(slot) => slot
+                        .capture(|out| match history.fill(out) {
                             Ok(bytes) => Some(bytes),
                             Err(failure) => {
                                 error = Some(failure);
                                 None
                             }
-                        });
-                        let placement = if seed.is_some() {
-                            "mapped"
-                        } else {
-                            "seed-commit"
-                        };
-                        (seed, placement)
-                    }
-                    Err(reason) => (None, reason),
+                        })
+                        .map_err(|_| "seed-commit"),
+                    Err(reason) => Err(reason),
                 };
                 if let Some(failure) = error {
                     return Err(failure);
                 }
-                if let Some(seed) = seed {
-                    history.report_read("mapped", placement);
-                    mapped_surface(device, &seed)?
-                } else {
-                    let bytes = history.read()?;
-                    history.report_read("ram", placement);
-                    owner.prepare_initial_surface(device, native, &bytes, info)?
+                match seed {
+                    Ok(seed) => {
+                        history.report_read("mapped", "mapped");
+                        mapped_surface(device, &seed)?
+                    }
+                    Err(placement) => {
+                        let bytes = history.read()?;
+                        history.report_read("ram", placement);
+                        owner.prepare_initial_surface(device, native, &bytes, info)?
+                    }
                 }
             }
         };
