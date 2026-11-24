@@ -87,7 +87,10 @@ pub(crate) fn visit(op: &Op, mut add: impl FnMut(&Span, Scope)) {
                 ),
             )
         }),
-        Op::Regions(regions) => add(&regions.buffer, if regions.read { write } else { read }),
+        Op::Regions(regions) => {
+            let scope = if regions.read { write } else { read };
+            regions.buffer_spans(|span| add(span, scope));
+        }
         Op::Copy { src, dst, .. } => {
             add(src, read);
             add(dst, write);

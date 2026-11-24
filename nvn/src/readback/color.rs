@@ -65,6 +65,7 @@ impl ColorCopy {
                 len: region.size,
             },
             regions: vec![region.copy],
+            ranges: Vec::new(),
             read: true,
         })))
     }

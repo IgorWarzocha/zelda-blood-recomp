@@ -91,6 +91,7 @@ impl ImageSamples {
                 len: SIZE,
             },
             regions,
+            ranges: Vec::new(),
             read: true,
         })))
     }
@@ -160,6 +161,7 @@ pub(super) fn record_copy(
         image: copy.image.clone(),
         buffer: copy.buffer.clone(),
         regions: copy.regions.clone(),
+        ranges: copy.ranges.clone(),
         read: true,
     }));
     recorder

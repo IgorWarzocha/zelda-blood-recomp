@@ -108,6 +108,9 @@ pub(super) fn qualify(
     Some(TransferRegions {
         image: image.clone(),
         buffer: raw.slice(start, end - start).ok()?.span,
+        ranges: if exact.len() == 1 { Vec::new() } else {
+            exact.iter().map(|r| r.start - start..r.end - start).collect()
+        },
         read: reverse,
         regions,
     })
