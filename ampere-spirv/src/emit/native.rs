@@ -12,6 +12,7 @@ mod fault_capture;
 mod fault_report;
 mod faults;
 mod float_controls;
+mod global_access;
 mod global_memory;
 mod half;
 mod image_access;
@@ -65,6 +66,7 @@ pub(super) struct State {
     pub image_policy_result: u32,
     user_cbuf_end: u32,
     constant_loads: [Option<constants::Load>; 6],
+    global_accesses: global_access::Accessors,
     readonly_constant_banks: u32,
     pub(super) qualified_constant_domain: bool,
     constant_domain: Option<constants::Domain>,
@@ -196,17 +198,17 @@ impl State {
         };
         let root_hints = root_hints::Hints::plan(analysis);
         let [ordinary, hinted] = span_policy::select(guest, &root_hints);
-        let lookup = |module: &mut Module, strategy| match strategy {
+        let lookup = |module: &mut Module, strategy, hinted| match strategy {
             span_policy::Strategy::Inline => None,
             span_policy::Strategy::Outlined => {
-                Some(outlined_spans::declare(module, uint, uint64, false))
+                Some(outlined_spans::declare(module, uint, uint64, false, hinted))
             }
             span_policy::Strategy::Cached => {
-                Some(outlined_spans::declare(module, uint, uint64, true))
+                Some(outlined_spans::declare(module, uint, uint64, true, hinted))
             }
         };
-        let outlined_spans = lookup(module, ordinary);
-        let hinted_spans = lookup(module, hinted);
+        let outlined_spans = lookup(module, ordinary, false);
+        let hinted_spans = lookup(module, hinted, true);
         Ok(Self {
             push,
             uint64,
@@ -241,6 +243,7 @@ impl State {
                 _ => 3,
             },
             constant_loads: [None; 6],
+            global_accesses: global_access::Accessors::default(),
             readonly_constant_banks: spec.readonly_constant_banks,
             qualified_constant_domain: spec.qualified_constant_domain,
             constant_domain: None,

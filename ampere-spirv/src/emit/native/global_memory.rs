@@ -119,6 +119,16 @@ impl Gen {
             let bump = self.native_u64(u64::from(component * bytes));
             let guest = self.native_add(address, bump);
             let physical = self.native_find_span(guest, bytes, access, site, false);
+            let register = if data == 255 {
+                255
+            } else {
+                data + component as u8
+            };
+            if self.native_outlined_global_component(
+                guest, physical, register, kind, store, cta_scope, site,
+            ) {
+                continue;
+            }
             let zero64 = self.native_u64(0);
             let resident = self.module.with_id(171, self.bool_ty, &[physical, zero64]);
             let valid = if bytes == 1 {
@@ -245,7 +255,7 @@ impl Gen {
         }
     }
 
-    fn native_global_store(
+    pub(super) fn native_global_store(
         &mut self,
         pointer: u32,
         value: u32,

@@ -1,0 +1,176 @@
+//! Share scalar access/fault control flow while retaining each reached operand.
+use super::*;
+
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+struct Shape {
+    bytes: u32,
+    signed: bool,
+    store: bool,
+    cta: bool,
+}
+
+#[derive(Clone, Copy)]
+struct Accessor {
+    function: u32,
+    signature: u32,
+}
+
+#[derive(Default)]
+pub(super) struct Accessors(BTreeMap<Shape, Accessor>);
+
+impl Gen {
+    /// The caller already resolved this exact component's address and permission.
+    /// Failure returns its incoming register bits, preserving partial vector loads.
+    pub(super) fn native_outlined_global_component(
+        &mut self,
+        guest: u32,
+        physical: u32,
+        data: u8,
+        kind: u32,
+        store: bool,
+        cta_scope: Option<u32>,
+        site: u32,
+    ) -> bool {
+        if self.native.as_ref().unwrap().fault_capture.is_some() {
+            // The diagnostic path snapshots architectural state at the elected
+            // access. Keep that caller-owned register snapshot in its original arm.
+            return false;
+        }
+        let shape = Shape {
+            bytes: match kind {
+                0 | 1 => 1,
+                2 | 3 => 2,
+                _ => 4,
+            },
+            signed: !store && matches!(kind, 1 | 3),
+            store,
+            cta: cta_scope.is_some(),
+        };
+        let accessor = self
+            .native
+            .as_ref()
+            .unwrap()
+            .global_accesses
+            .0
+            .get(&shape)
+            .copied();
+        let accessor = accessor.unwrap_or_else(|| {
+            let ty = self.native.as_ref().unwrap().uint64;
+            let accessor = Accessor {
+                function: self.module.id(),
+                signature: self
+                    .module
+                    .type_function_params(self.uint_ty, &[ty, ty, ty, self.uint_ty, self.uint_ty]),
+            };
+            self.native
+                .as_mut()
+                .unwrap()
+                .global_accesses
+                .0
+                .insert(shape, accessor);
+            accessor
+        });
+        let fault = self.native_root64(ROOT_FAULT_WORD);
+        let site = self.uconst(site);
+        let incoming = self.reg(data);
+        let value = self.module.with_id(
+            57,
+            self.uint_ty,
+            &[accessor.function, guest, physical, fault, site, incoming],
+        );
+        if !store && data != 255 {
+            self.write(Dest::Reg(data), value, Guard::always());
+        }
+        true
+    }
+
+    pub(in crate::emit) fn native_global_accesses_emit(&mut self) {
+        let Some(native) = self.native.as_ref() else {
+            return;
+        };
+        let accessors: Vec<_> = native
+            .global_accesses
+            .0
+            .iter()
+            .map(|(&shape, &accessor)| (shape, accessor))
+            .collect();
+        for (shape, accessor) in accessors {
+            self.native_global_accessor_emit(shape, accessor);
+        }
+    }
+
+    fn native_global_accessor_emit(&mut self, shape: Shape, accessor: Accessor) {
+        let ty = self.native.as_ref().unwrap().uint64;
+        self.module
+            .function_control(accessor.function, self.uint_ty, accessor.signature, 2);
+        let guest = self.module.with_id(55, ty, &[]);
+        let physical = self.module.with_id(55, ty, &[]);
+        let fault_address = self.module.with_id(55, ty, &[]);
+        let site = self.module.with_id(55, self.uint_ty, &[]);
+        let incoming = self.module.with_id(55, self.uint_ty, &[]);
+        self.module.label();
+        let zero = self.native_u64(0);
+        let resident = self.module.with_id(171, self.bool_ty, &[physical, zero]);
+        let valid = if shape.bytes == 1 {
+            resident
+        } else {
+            let mask = self.native_u64(u64::from(shape.bytes - 1));
+            let alignment = self.module.with_id(199, ty, &[physical, mask]);
+            let aligned = self.module.with_id(170, self.bool_ty, &[alignment, zero]);
+            self.module.with_id(167, self.bool_ty, &[resident, aligned])
+        };
+        let body = self.module.id();
+        let failed = self.module.id();
+        let done = self.module.id();
+        self.module.selection_merge(done);
+        self.module.branch_cond(valid, body, failed);
+        self.module.label_id(failed);
+        let bytes = self.uconst(shape.bytes);
+        let access = self.uconst(if shape.store {
+            ACCESS_WRITE
+        } else {
+            ACCESS_READ
+        });
+        self.native_fault_report(fault_address, guest, bytes, access, site);
+        self.module.branch(done);
+        self.module.label_id(body);
+        let native = self.native.as_ref().unwrap();
+        let (scalar, pointer) = match shape.bytes {
+            1 => (native.uint8, native.ptr8),
+            2 => (native.uint16, native.ptr16),
+            _ => (self.uint_ty, native.ptr32),
+        };
+        let pointer = self.module.with_id(120, pointer, &[physical]);
+        let scope = shape.cta.then(|| self.uconst(2));
+        let value = if shape.store {
+            let value = if shape.bytes < 4 {
+                self.module.with_id(113, scalar, &[incoming])
+            } else {
+                incoming
+            };
+            self.native_global_store(pointer, value, shape.bytes, scope);
+            incoming
+        } else {
+            let value = self.native_global_load(scalar, pointer, shape.bytes, scope);
+            let value = if shape.bytes < 4 {
+                self.module.with_id(113, self.uint_ty, &[value])
+            } else {
+                value
+            };
+            if shape.signed {
+                self.sign_extend(value, shape.bytes as u8)
+            } else {
+                value
+            }
+        };
+        self.module.branch(done);
+        self.module.label_id(done);
+        // Sign extension belongs only to the successful read. A failed byte or
+        // halfword load must not reinterpret the previous 32-bit register value.
+        let value = self
+            .module
+            .with_id(245, self.uint_ty, &[value, body, incoming, failed]);
+        self.module.code(254, &[value]);
+        self.module.function_end();
+    }
+}
