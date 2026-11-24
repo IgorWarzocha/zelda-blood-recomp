@@ -43,6 +43,7 @@ pub(super) fn record(
     word: Word,
     input: &Origins,
     scalars: &scalars::State,
+    opaque: bool,
     facts: &mut Facts,
 ) {
     let op = word.opcode();
@@ -65,7 +66,9 @@ pub(super) fn record(
             .any(|o| extent(word, o.delta.clone()).displacement.is_none())
     {
         facts.unresolved |= access;
-    } else {
+    } else if !opaque {
+        // An opaque enclosure clips declared bounds only. Keep the original
+        // may-candidates for independent admission beyond those bounds.
         facts.covered.push(index as u32 * 16);
     }
     for low in &input.0 {

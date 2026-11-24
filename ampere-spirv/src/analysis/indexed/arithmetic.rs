@@ -10,6 +10,16 @@ pub(super) fn address(
     u: &Bank<Origins>,
     scalars: &scalars::State,
 ) -> Origins {
+    consumer_address(w, g, u, scalars, None)
+}
+
+pub(super) fn consumer_address(
+    w: Word,
+    g: &Bank<Origins>,
+    u: &Bank<Origins>,
+    scalars: &scalars::State,
+    mut opaque: Option<&mut bool>,
+) -> Origins {
     let op = w.opcode();
     let reg = w.bits(24, 8) as usize;
     match op {
@@ -28,10 +38,11 @@ pub(super) fn address(
                     return result;
                 }
                 for origin in &mut result.0 {
-                    origin.delta = origin
-                        .delta
-                        .clone()
-                        .and_then(|d| d.with_term(scalars.register(reg)?));
+                    origin.delta = word_addend(
+                        origin,
+                        scalars.register(reg),
+                        opaque.as_deref_mut().filter(|_| op == 0x981),
+                    );
                 }
             }
             result
@@ -40,16 +51,15 @@ pub(super) fn address(
             let mut result = pair(g, reg);
             if w.bits(76, 1) == 0 && w.bits(if op == 0x986 { 64 } else { 32 }, 6) != 63 {
                 for origin in &mut result.0 {
-                    origin.delta =
-                        if w.bits(72, 1) == 0 {
-                            origin.delta.clone().and_then(|d| {
-                                d.with_term(scalars.uniform(
-                                    w.bits(if op == 0x986 { 64 } else { 32 }, 6) as usize,
-                                )?)
-                            })
-                        } else {
-                            None
-                        };
+                    origin.delta = if w.bits(72, 1) == 0 {
+                        word_addend(
+                            origin,
+                            scalars.uniform(w.bits(if op == 0x986 { 64 } else { 32 }, 6) as usize),
+                            opaque.as_deref_mut().filter(|_| op == 0x981),
+                        )
+                    } else {
+                        None
+                    };
                 }
             }
             result
@@ -59,6 +69,29 @@ pub(super) fn address(
         }
         _ => Origins::default(),
     }
+}
+
+fn word_addend(
+    origin: &Origin,
+    term: Option<ScalarExpr>,
+    opaque: Option<&mut bool>,
+) -> Option<GlobalDisplacement> {
+    // LDG's selected encoding adds a zero-extended 32-bit operand to the
+    // 64-bit base. Loss of its scalar DAG (e.g. float-derived table index)
+    // does not lose that address bound. This is not a fixed pointer hop.
+    let base = origin.delta.clone()?;
+    if let Some(term) = term {
+        return base.with_term(term);
+    }
+    // Only the original private driver bank can lend this enclosure to
+    // queued admission. Never narrow the candidate for a mutable table hop.
+    if origin.bank != 0 || origin.path.depth != 0 {
+        return None;
+    }
+    let opaque = opaque?;
+    let delta = base.with_term(ScalarExpr::bounded(0, u32::MAX))?;
+    *opaque = true;
+    Some(delta)
 }
 
 pub(super) fn transfer(

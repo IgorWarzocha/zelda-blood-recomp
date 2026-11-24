@@ -23,6 +23,33 @@ pub(super) struct Resolved {
     pub spans: root_data::Spans,
     pub memory: (u64, u32),
 }
+impl Resolved {
+    pub(super) fn trace_admission(&self, source: &n::Source) {
+        if !platform::frame_trace::event_enabled("nvn_global_access_admitted")
+            || self.input.is_empty()
+        {
+            return;
+        }
+        let spans = self.spans.get().unwrap();
+        let bytes = |permission| {
+            spans
+                .iter()
+                .filter(|span| span.access & permission != 0)
+                .fold(0u64, |sum, span| sum.saturating_add(span.bytes))
+        };
+        platform::frame_trace::event(
+            "nvn_global_access_admitted",
+            format_args!(
+                "source={} mapped_read_bytes={} mapped_write_bytes={} pieces={} vacancies={}",
+                crate::graphics::guest_shaders::startup::hex(source.identity()),
+                bytes(n::ACCESS_READ),
+                bytes(n::ACCESS_WRITE),
+                spans.len(),
+                self.holes.len(),
+            ),
+        );
+    }
+}
 impl Windows {
     pub fn retained(&self) -> bool {
         self.current.as_ref().is_some_and(|current| {
