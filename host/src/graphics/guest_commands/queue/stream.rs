@@ -83,24 +83,35 @@ pub(in crate::graphics) struct Accepted {
     identity: u32,
 }
 
-pub(super) fn admit(
+pub(super) fn admit<C, W>(
     prepared: Prepared,
     shared: &SharedDevice,
     address: u64,
-) -> Result<Accepted, BootFault> {
+    reserve: impl FnOnce(u32) -> Result<Result<C, W>, BootFault>,
+) -> Result<Admission<C, W>, BootFault> {
     let _admit =
         platform::frame_trace::Span::begin("nvn_submit_owner", format_args!("queue={address}"));
     let mut guest = lock_device(shared)?;
-    let buffers = guest.resources.buffer_snapshot()?;
-    let resources = guest.resources.read_owners()?;
-    let native = guest.device.preparation().admit_mappings().map_err(fault)?;
-    let check_closing = guest.resources.has_closing_pools();
-    let wake = guest.commands.wake.clone();
-    let queue = guest
-        .commands
+    let GuestDevice {
+        resources: resource_owner,
+        device,
+        commands,
+        ..
+    } = &mut *guest;
+    let queue = commands
         .queues
         .get_mut(&address)
         .ok_or_else(|| fault(("invalid NVN queue", address)))?;
+    let identity = queue.identity;
+    let credit = match reserve(identity)? {
+        Ok(credit) => credit,
+        Err(waiter) => return Ok(Admission::Pending(prepared, waiter)),
+    };
+    let buffers = resource_owner.buffer_snapshot()?;
+    let resources = resource_owner.read_owners()?;
+    let native = device.preparation().admit_mappings().map_err(fault)?;
+    let check_closing = resource_owner.has_closing_pools();
+    let wake = commands.wake.clone();
     let modes = queue.device.modes()?;
     let mut bytes = queue.command_bytes;
     for list in &prepared.lists {
@@ -124,9 +135,8 @@ pub(super) fn admit(
     syncs.accept();
     let context = queue.context.clone();
     let samples = queue.samples.clone();
-    let identity = queue.identity;
-    guest.commands.pending.insert(address);
-    guest.commands.wake.notify();
+    commands.pending.insert(address);
+    commands.wake.notify();
     platform::frame_trace::event(
         "nvn_submit_admitted",
         format_args!(
@@ -137,20 +147,23 @@ pub(super) fn admit(
             buffers.len(),
         ),
     );
-    Ok(Accepted {
-        prepared,
-        buffers,
-        resources,
-        native,
-        address,
-        reservation,
-        syncs,
-        modes,
-        check_closing,
-        context,
-        samples,
-        identity,
-    })
+    Ok(Admission::Accepted(
+        Accepted {
+            prepared,
+            buffers,
+            resources,
+            native,
+            address,
+            reservation,
+            syncs,
+            modes,
+            check_closing,
+            context,
+            samples,
+            identity,
+        },
+        credit,
+    ))
 }
 
 impl Accepted {

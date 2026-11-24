@@ -42,7 +42,7 @@ use list::List;
 pub(super) async fn yield_realizer() {
     list::yield_owner().await;
 }
-pub(super) use queue::{Accepted, PREFERRED_QUEUE, PreparationActor, Prepared};
+pub(super) use queue::{Accepted, Admission, PREFERRED_QUEUE, PreparationActor, Prepared};
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 pub(crate) use worker::Worker;
