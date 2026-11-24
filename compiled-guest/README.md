@@ -51,8 +51,11 @@ Use `--jobs 1` for a serial comparison through the same planning and publication
 path. Slice capture and replay retain their single data-definition owner.
 Worker count does not enter the emitted code identity.
 
-Load this product with the host or game runner's `--native-code` argument.
-Check the run receipt for `backend: rust-native` and the exact loaded ELF identity.
+Use the host or game runner's `--native-code` option to qualify a new
+product. After qualification, point the default
+`build/compiled-guest/oot-rust-native.so` symlink at the exact new product.
+Keep its execution receipt and any adjacent `.so.hot-rx` companion beside
+the target ELF. The runner resolves the symlink before checking them.
 A host rebuild alone does not update the guest library.
 
 For a bridge-only change, replace `--native-compiler` with
@@ -61,11 +64,23 @@ manifest, compiler sources and execution revision must still match. This reuses
 the admitted native objects and source maps while linking the changed bridge.
 Changed instruction lowering requires fresh emission.
 
-## Order an existing native image
+## Use a retained layout profile
 
-The production linker can place the guest functions reached in an original CPU
-profile at the front of the native image. Use the completed run directory and
-its exact unstripped `.so`. Add these options to the link command:
+When a completed original profile is available, nominate its run directory
+once per checkout:
+
+```sh
+ln -s /absolute/path/to/completed-run build/compiled-guest/layout-profile
+```
+
+The normal strict link command uses that nomination automatically. It
+takes the exact unstripped ELF path from the run. Keep the original
+execution receipt and profiling data in place. The linker logs a named
+ordinary-RX fallback if the nomination is absent or ineligible. It does
+not search old captures or turn a bad native link into a successful build.
+
+For strict paired qualification, name both the run and the exact unstripped
+`.so` explicitly. A profile admission failure then stops the build:
 
 ```sh
 --layout-profile /path/to/completed-run \

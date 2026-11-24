@@ -25,6 +25,10 @@ SAMPLE = re.compile(r'\s*(\d+)/(\d+)\s+(\d+)\.(\d{9}):\s+cpu-clock:u:\s*'
                     r'([0-9a-f]+)\s+\((.*)\)\s*')
 
 
+class NoLayoutBenefit(ValueError):
+    pass
+
+
 def read_json(path):
     return json.loads(path.read_text())
 
@@ -285,7 +289,7 @@ def verify_order(work, planned, ordered_path, control_path, *, ordinary_native=F
     before, after = footprint(control, order), footprint(ordered, order)
     if (ordered.build_id == control.build_id
             or after['prefix_90pct_2mib_pages'] >= before['prefix_90pct_2mib_pages']):
-        raise ValueError('ordered link did not shrink the sampled 90% RX prefix')
+        raise NoLayoutBenefit('ordered link did not shrink the sampled 90% RX prefix')
     for record, product in ((before, control_path), (after, ordered_path)):
         with product.open('rb') as file:
             record['sha256'] = file_digest(file, 'sha256').hexdigest()

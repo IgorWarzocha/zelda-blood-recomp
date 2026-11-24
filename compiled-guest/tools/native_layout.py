@@ -3,8 +3,8 @@ from pathlib import Path
 import subprocess
 
 from native_emission import digest, write_json
-from text_layout import (ALIGN_LINK, capture_profile, companion_path, hot_rx_admission,
-                         order_file, read_json, verify_native_objects, verify_order)
+from text_layout import (ALIGN_LINK, NoLayoutBenefit, capture_profile, companion_path,
+                         hot_rx_admission, order_file, read_json, verify_native_objects, verify_order)
 
 
 def output_paths(out):
@@ -19,13 +19,16 @@ def validate_options(args, parser):
     if (args.frozen_mixed_link or args.native_capture
             or getattr(args, 'original_call_observer', False)):
         parser.error('native layout requires ordinary strict Rust-native execution objects')
-    out = args.out.absolute()
+    if not clean_outputs(args.out.absolute(), args.layout_profile_dso):
+        parser.error('layout requires new ordered, unordered and adjacent hot-RX output paths')
+
+
+def clean_outputs(out, sample_dso):
     control, companion = output_paths(out)
     paths = (out, control, companion, companion_path(control))
-    if (out.suffix != '.so'
-            or args.layout_profile_dso.resolve() in (out.resolve(), control.resolve())
-            or any(path.exists() or path.is_symlink() for path in paths)):
-        parser.error('layout requires new ordered, unordered and adjacent hot-RX output paths')
+    return (out.suffix == '.so'
+            and sample_dso not in (out.resolve(), control.resolve())
+            and not any(path.exists() or path.is_symlink() for path in paths))
 
 
 class NativeLayout:
@@ -33,7 +36,8 @@ class NativeLayout:
 
     def __init__(self, args, manifest_sha):
         run = read_json(args.layout_profile / 'run.json')
-        captured = run['native_code'].get('product', {})
+        owner = run['native_code']
+        captured = owner.get('product', {})
         if (captured.get('backend') != 'rust-native' or captured.get('native_capture')
                 or captured.get('original_call_observer')):
             raise ValueError('layout profile is not an ordinary Rust-native execution product')
@@ -45,7 +49,10 @@ class NativeLayout:
             raise ValueError('layout profile has a different original execution identity')
         if self.product.get('native_capture') or self.product.get('original_call_observer'):
             raise ValueError('diagnostic native products cannot supply ordinary layout profiles')
-        self.profile = capture_profile(args.layout_profile, args.layout_profile_dso, ordinary_native=True)
+        dso = (args.layout_profile_dso or Path(owner['path'])).resolve(strict=True)
+        if not clean_outputs(args.out.absolute(), dso):
+            raise ValueError('original DSO or an existing layout artifact occupies an output path')
+        self.profile = capture_profile(args.layout_profile, dso, ordinary_native=True)
         image, _, receipt = self.profile
         linked = dict(sha256=receipt['dso_sha256'], build_id=image.build_id)
         if (self.product.get('linked') != linked
@@ -54,6 +61,7 @@ class NativeLayout:
                 or captured.get('build_id') != image.build_id):
             raise ValueError('layout profile receipt does not bind the exact sampled DSO')
         self.product_sha = digest(self.product_path)
+        self.explicit = args.layout_profile_dso is not None
 
     def qualify(self, objects, lowering):
         """A familiar symbol name alone cannot admit a different native body."""
@@ -78,8 +86,7 @@ class NativeLayout:
                     native_objects=hashes, source_maps=source_maps, isa=lowering['isa'],
                     exact_sampled_native_objects=True)
 
-    def link(self, work, out, command, objects, lowering):
-        admission = self.qualify(objects, lowering)
+    def link(self, work, out, command, admission):
         write_json(work / 'native-layout-inputs.private.json', admission)
         control, companion = output_paths(out)
         unordered_temp, ordered_temp = work / control.name, work / out.name
@@ -94,7 +101,17 @@ class NativeLayout:
                    '--symbol-ordering-file=' + str(planned[0]), '-o', ordered_temp]
         write_json(work / 'ordered-link.private.json', [str(word) for word in ordered])
         subprocess.run(ordered, check=True)
-        receipt = verify_order(work, planned, ordered_temp, unordered_temp, ordinary_native=True)
+        try:
+            receipt = verify_order(work, planned, ordered_temp, unordered_temp, ordinary_native=True)
+        except NoLayoutBenefit as error:
+            if self.explicit:
+                raise
+            ordered_temp.unlink()
+            reason = str(error)
+            print(f'layout: ordinary RX ({reason})', flush=True)
+            return [(unordered_temp, out, work / 'execution-product.json',
+                     dict(sha256=digest(unordered_temp), build_id=planned[2].build_id),
+                     dict(text_layout=dict(mode='ordinary', reason=reason)))], None
         inputs = work / 'native-layout-inputs.private.json'
         proof = work / 'guest-text-layout.private.json'
         facts = dict(inputs=dict(path=inputs.name, sha256=digest(inputs)),
