@@ -16,42 +16,10 @@ import subprocess
 import sys
 import time
 
+from run_owned_process import descendant, identity, matches, stop_owned
+
 
 PRESENT = re.compile(r"present.counter: frames=(\d+) last_present_ns=(\d+)")
-
-
-def identity(pid):
-    root = Path(f"/proc/{pid}")
-    fields = (root / "stat").read_text().rsplit(")", 1)[1].split()
-    return dict(pid=pid, parent=int(fields[1]), start_ticks=int(fields[19]),
-                executable=str((root / "exe").resolve()), pgid=os.getpgid(pid))
-
-
-def descendant(pid, parent):
-    try:
-        while pid > 1:
-            if pid == parent:
-                return True
-            pid = identity(pid)["parent"]
-    except (OSError, ValueError):
-        pass
-    return False
-
-
-def matches(record, executable=True):
-    try:
-        current = identity(record["pid"])
-        keys = ("start_ticks", "pgid", "executable") if executable else ("start_ticks", "pgid")
-        return all(current[k] == record[k] for k in keys)
-    except (OSError, ValueError):
-        return False
-
-
-def stop_owned(record, sig):
-    if matches(record, executable=False) and descendant(record["pid"], os.getpid()):
-        if record["pgid"] == os.getpgrp():
-            raise RuntimeError("refusing to stop the debugger's own process group")
-        os.killpg(record["pgid"], sig)
 
 
 def reap(receipt):

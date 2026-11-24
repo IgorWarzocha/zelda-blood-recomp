@@ -125,10 +125,12 @@ def finish(out, gate, mode, returncode, timed_out, interrupted, budget_stopped=F
     intentional = fault == "SIGINT" and (interrupted or bool(
         manual.get("pid") and manual.get("reason")))
     incomplete = debugger.exists() and not fault and not exited
+    display_error = read_json(out / "display-result.json").get("receipt_error")
     status = ("visual-failure" if gate.failure else "timeout" if timed_out else
+              "budget-stop-unresponsive" if budget_stopped and kill_escalated else
+              "process-error" if kill_escalated or display_error else
               "captured-interrupt" if intentional else "crash" if fault else
               "incomplete-debugger" if incomplete else
-              "budget-stop-unresponsive" if budget_stopped and kill_escalated and returncode == -9 else
               "budget-complete" if budget_stopped and returncode == -15 else
               "process-error" if returncode not in (0, 124) else "ended")
     result = dict(status=status, runner_exit=returncode, signal=fault,

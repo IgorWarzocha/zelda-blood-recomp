@@ -24,6 +24,7 @@ import run_gamescope
 import run_host_build
 import run_resources
 from run_window_capture import WindowCapture
+from run_owned_process import HostProcess, identity, stop_launch
 from run_visual import VisualGate
 from run_visual_observation import Observation
 from diagnostics._amdgpu import Sampler as GpuTelemetry
@@ -31,24 +32,6 @@ from run_gpu_dpm import Comparison as GpuDpmComparison
 from run_retention import prune
 
 ROOT = Path(__file__).resolve().parents[1]
-
-
-def descendant(pid, parent):
-    try:
-        while pid > 1:
-            if pid == parent:
-                return True
-            fields = Path(f"/proc/{pid}/stat").read_text().rsplit(")", 1)[1].split()
-            pid = int(fields[1])
-    except (OSError, ValueError):
-        pass
-    return False
-
-
-def game_pid(parent, executable):
-    result = subprocess.run(["pgrep", "-f", "^" + re.escape(str(executable)) + " "],
-                            capture_output=True, text=True)
-    return next((int(p) for p in result.stdout.split() if descendant(int(p), parent)), None)
 
 
 def memory_snapshot(pid):
@@ -276,6 +259,7 @@ def main():
                str(args.game_root / "oot-update/romfs"), str(args.game_root / "fsr411"),
                "--profile", str(profile) if args.profile is not None else "build/profile-rust",
                "--native-code", str(native_code)]
+    host_command = list(command)
     # Runner deadlines separate archive preparation from the displayed workload.
     # A host wall-clock budget would expire during a legitimate cold compile.
     env.pop("ZELDA_RUN_LIMIT_MS", None)
@@ -325,6 +309,8 @@ def main():
         proc = subprocess.Popen(scoped, env=env, stdout=stdout,
                                 stderr=subprocess.STDOUT if debugger else stderr,
                                 start_new_session=True)
+        launcher = identity(proc.pid)
+        host = cleanup.enter_context(HostProcess(proc.pid, host_command, out))
         start = time.monotonic()
         pid, held, input_a3_ns = None, False, None
         presses = 0
@@ -343,7 +329,7 @@ def main():
         try:
             while proc.poll() is None:
                 elapsed = time.monotonic() - start
-                pid = pid or game_pid(proc.pid, host_executable)
+                pid = host.find()
                 previous_ready = ready_at
                 gate.observe_log(elapsed)
                 if gpu_telemetry:
@@ -378,11 +364,7 @@ def main():
                 interrupt_at = args.interrupt_at if args.interrupt_at is not None else deadline + 5
                 if not interrupted and pid and ((gate.failure and not observing_failure) or
                                                 (debugger and elapsed >= interrupt_at)):
-                    try:
-                        os.kill(pid, signal.SIGINT)
-                    except ProcessLookupError:
-                        pass
-                    else:
+                    if host.send(signal.SIGINT):
                         interrupted = True
                         (out / "interrupt.json").write_text(json.dumps(
                             dict(elapsed=elapsed, pid=pid, reason=gate.failure["reason"] if gate.failure else "requested stack capture" if args.interrupt_at is not None else
@@ -457,19 +439,14 @@ def main():
                 gpu_telemetry.finish()
             if live_input is not None:
                 button(live_input, False)
-            if proc.poll() is None:
-                os.killpg(proc.pid, signal.SIGTERM)
-                try:
-                    proc.wait(timeout=5)
-                except subprocess.TimeoutExpired:
-                    os.killpg(proc.pid, signal.SIGKILL)
-                    kill_escalated = True
-                    gate.checkpoint("runner-escalated-stop", time.monotonic() - start,
-                                    reason="no exit after 5s of SIGTERM", signal="SIGKILL")
-                    proc.wait()
+            kill_escalated = stop_launch(proc, launcher, host, out, debugger)
+            if kill_escalated:
+                gate.checkpoint("runner-escalated-stop", time.monotonic() - start,
+                                reason="owned host or launcher did not exit after SIGTERM",
+                                signal="SIGKILL", receipt="runner-stop.json")
         if slice_capture:
             finish_slice_capture(out, slice_capture, launch_ns, time.monotonic_ns(), input_a3_ns)
-        code = (run_gamescope.exit_code(out, proc.returncode, interrupted or timed_out or budget_stopped)
+        code = (run_gamescope.exit_code(out, proc.returncode)
                 if nested_display else proc.returncode)
         (out / "exit.txt").write_text(str(code) + "\n")
     result, exit_code = finish(out, gate, args.mode, code, timed_out,
