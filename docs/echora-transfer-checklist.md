@@ -62,8 +62,8 @@ Use the read-only `/home/igorw/Server/Frameworks/zelda-references/echora` checko
 - [ ] **Capacity and backpressure.** Qualify [protected heads and shared credits](ordered-command-capacity.md) under pressure. Include submission slots, occupied storage, required jobs and real retirement. Reference: `fed8930`.
 - [ ] **Submission ownership.** Incorporate compatible mapped flushes at the original prefix. Attribute remaining visibility submits and retire using actual receipts. Reference: `714b852`.
 - [ ] **Actual device supply.** Join readiness, enqueue, GPU start, work, completion and genuine display. Distinguish queue starvation from costly issued work. Reference: `abe21db`.
-- [ ] **Work before present.** Attribute actual device work and dependencies ahead of a late present to its real releasing producer.
-- [ ] **Completion and reuse.** Confirm real retirement before overwriting guest frame parameters or storage. Reference: `66d8fe1`.
+- [ ] **Work before present.** Qualify [bounded present admission](present-admission-ownership.md) through ready work, accepted source copies and actual display. Attribute remaining late work to its real releasing producer.
+- [ ] **Completion and reuse.** Confirm real retirement before overwriting guest frame parameters or storage, including each queued present texture's own copy receipt. Reference: `66d8fe1`.
 - [x] **Ready prefix transport.** Prefixes can publish between cold captures inside the original reservation. Original wait dependencies stay intact. References: `abe21db`, `e175daa`.
 - [x] **Asynchronous present.** Original fixed-storage presents can admit separately from copy and display. The virtual-storage fallback remains. References: `6e1d701`, `dd127ac`.
 

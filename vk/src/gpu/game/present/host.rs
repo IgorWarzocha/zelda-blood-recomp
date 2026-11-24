@@ -36,6 +36,28 @@ struct Frame {
     validate: Option<Validate>,
 }
 
+impl Frame {
+    fn fail(self, device: &ash::Device, error: Error) {
+        let Self {
+            texture,
+            producer,
+            submitted,
+            reply,
+            ..
+        } = self;
+        // No host presentation has consumed this image. Its accepted copy is
+        // still a physical owner even when transport or an earlier frame fails.
+        if producer.wait(submitted).is_ok() {
+            texture.destroy(device);
+        } else {
+            // A failed physical verdict cannot free an in-flight allocation.
+            // Retain the device owner just as failed renderer teardown does.
+            std::mem::forget((texture, producer));
+        }
+        let _ = reply(Err(error));
+    }
+}
+
 enum Request {
     Frame(Frame),
     Stop,
@@ -48,7 +70,12 @@ pub(in crate::gpu::game) struct HostPresenter {
 
 impl HostPresenter {
     fn start(renderer: GameRenderer) -> Result<Self, Error> {
-        let (sender, receiver) = mpsc::sync_channel(1);
+        // Native guest admission holds at most this many credits, including
+        // the frame currently processed by the host owner. The transport can
+        // therefore accept every admitted copy without waiting for WSI while
+        // the guest renderer and SDK issue owners are borrowed. Synchronous
+        // legacy callers still own their ordinary reply wait.
+        let (sender, receiver) = mpsc::sync_channel(MAX_PRESENTS_IN_FLIGHT);
         let worker = std::thread::Builder::new()
             .name("host-presentation".into())
             .spawn(move || worker::run(renderer, receiver))
@@ -174,11 +201,19 @@ impl GameRenderer {
             reply,
             validate,
         };
-        self.host_presenter
+        match self
+            .host_presenter
             .as_ref()
             .ok_or(Error::Phase)?
             .sender
             .send(Request::Frame(frame))
-            .map_err(|_| Error::Device)
+        {
+            Ok(()) => Ok(()),
+            Err(mpsc::SendError(Request::Frame(frame))) => {
+                frame.fail(&self.logical.device, Error::Device);
+                Err(Error::Device)
+            }
+            Err(mpsc::SendError(Request::Stop)) => unreachable!("sent a frame"),
+        }
     }
 }
