@@ -26,8 +26,11 @@ pub(super) fn supported(ctx: &Context) -> bool {
         || info
             .strip_prefix(version)
             .is_some_and(|suffix| suffix.starts_with(' ') || suffix.starts_with('-'));
-    let supported = cfg!(all(target_arch = "x86_64", target_endian = "little"))
-        && driver.driver_id == vk::DriverId::MESA_RADV
+    let supported = cfg!(all(
+        target_os = "linux",
+        target_arch = "x86_64",
+        target_endian = "little"
+    )) && driver.driver_id == vk::DriverId::MESA_RADV
         && properties.driver_version == vk::make_api_version(0, 26, 2, 5)
         && properties.device_type == vk::PhysicalDeviceType::DISCRETE_GPU
         && name.ends_with("(RADV GFX1201)")
@@ -42,6 +45,15 @@ pub(super) fn supported(ctx: &Context) -> bool {
         driver.driver_id, properties.driver_version, ctx.family
     );
     supported
+}
+
+/// The event/observed-ready load may be WB while mapped payload loads are WC.
+/// Keep both Rust/compiler acquire ordering and the native load-to-load fence.
+#[inline]
+pub(super) fn acquire_host_reads() {
+    std::sync::atomic::fence(std::sync::atomic::Ordering::Acquire);
+    #[cfg(target_arch = "x86_64")]
+    std::arch::x86_64::_mm_lfence();
 }
 
 /// Reset before admission, signalled once by this point, and never reused or

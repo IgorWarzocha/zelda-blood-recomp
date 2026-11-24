@@ -65,10 +65,9 @@ impl Point {
         {
             return Ok(false);
         }
-        // The qualified x86 host observes the real event load before reading
-        // coherent mapped outputs. Also prevent compiler motion across the
-        // device-query boundary before publishing readiness to another thread.
-        std::sync::atomic::fence(Ordering::Acquire);
+        // Also fence the observed-ready path: another CPU still needs to
+        // order its WB atomic load before any WC snapshot/raw payload load.
+        native::acquire_host_reads();
         // Read only the immutable prefix copy. A later software shader fault
         // belongs to its later snapshot and cannot change this result.
         self.timeline.track(self.snapshot.verify())?;

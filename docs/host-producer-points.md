@@ -15,7 +15,7 @@ Native capability and the individual observation are separate proofs.
 
 | Boundary | Required proof |
 | --- | --- |
-| Native implementation | Actual physical driver is MESA_RADV 26.2.5, with matching Mesa driverInfo, GFX1201 device route, a graphics/compute queue family, and little-endian x86-64 host. |
+| Native implementation | Actual physical driver is MESA_RADV 26.2.5, with matching Mesa driverInfo, GFX1201 device route, a graphics/compute queue family, and little-endian Linux x86-64 host. |
 | Host storage | Raw source and prefix snapshot use mapped HOST_VISIBLE and HOST_COHERENT Vulkan memory. The host publication uses the existing separately allocated raw-pool path. |
 | Accepted body | No timestamp/sample query work, shared canonical-memory storage import, scene companion, generated command chain, image seed acquisition, interior wait or diagnostic companion changes the original command positions. |
 | Producer position | The admitted physical effects cover every nominated byte. Their last touch is their last possible writer, with at least one existing Program after that position. |
@@ -108,11 +108,53 @@ The matching Mesa 26.2.5 source establishes the missing native ordering:
   and [vk_util.c](https://gitlab.freedesktop.org/mesa/mesa/-/blob/mesa-26.2.5/src/vulkan/util/vk_util.c):
   actual driver properties identify Mesa and encode its package version.
 
-The CPU queries this one-shot event before reading the coherent mappings. An
-acquire fence prevents compiler movement across that query and orders subsequent
-reads on the qualified x86 host. An observed-ready atomic also transfers that
-observation to another CPU thread. HOST_COHERENT avoids an invalidate call; it
-does not replace the device cache release.
+### CPU mapping types and load ordering
+
+HOST_COHERENT is not a CPU cache-type or load-order guarantee. The inspected
+Linux path admits different mappings:
+
+| Storage | RADV allocation and Linux mapping |
+| --- | --- |
+| Host event | GTT with CPU_ACCESS and GL2_BYPASS, without GTT_WC. The native AMDGPU TTM path selects cached system pages, giving a WB event load. GL2_BYPASS describes the GPU cache, not CPU PAT. |
+| Prefix readback | Buffer::readback prefers HOST_CACHED GTT, which selects cached/WB pages. Its accepted coherent fallback can select WC GTT or CPU-visible VRAM. |
+| Raw pool | CPU-visible local memory or coherent system fallback. GTT_WC becomes CPU_GTT_USWC and TTM write-combined pages; the ordinary discrete VRAM manager also selects write-combined bus mappings. |
+
+radv_amdgpu_winsys_bo_map uses DRM_AMDGPU_GEM_MMAP followed by MAP_SHARED mmap
+on the inspected native path. ttm_bo_vm_fault_reserved calls ttm_io_prot,
+which takes the original TT or bus caching mode. ttm_prot_from_caching leaves
+cached pages unchanged and applies pgprot_writecombine to WC pages. The installed
+Linux configuration has X86_PAT and MTRR enabled. The protocol does not infer a
+payload's CPU cache type from its Vulkan coherent bit or depend on all payloads
+being WB.
+
+AMD64 APM Volume 2, section 7.4.1 and Table 7-3, permits a later WC load to pass
+an earlier WB load and specifies LFENCE for that pair. A Rust acquire fence alone
+is compiler ordering on this x86 route. Linux's x86 barrier header likewise uses
+LFENCE for its mandatory read barrier and compiler ordering for ordinary SMP
+load-acquire. Intel SDM Volume 2A's LFENCE entry also specifies load ordering for
+weak memory types.
+
+Every successful Point::completed path now executes the Rust acquire fence and
+an explicit x86 LFENCE before reading the snapshot or lending raw-byte readiness.
+That includes the cached observed-ready path: another CPU's WB acquire load of
+the published flag must also precede its possible WC payload loads. The
+observed-ready Release/Acquire pair retains the CPU-thread handoff. This is a
+load-order barrier, not a CPU cache flush, a GPU-completion substitute, or a claim
+about speculative cache-prefetch timing. HOST_COHERENT and the preceding native
+device release remain necessary.
+
+Mapping and CPU-order sources:
+
+- [Mesa 26.2.5 radv_amdgpu_bo.c](https://gitlab.freedesktop.org/mesa/mesa/-/blob/mesa-26.2.5/src/amd/vulkan/winsys/amdgpu/radv_amdgpu_bo.c)
+  and [radv_device_memory.c](https://gitlab.freedesktop.org/mesa/mesa/-/blob/mesa-26.2.5/src/amd/vulkan/radv_device_memory.c).
+- [Linux zen 7.2.11 AMDGPU TTM](https://github.com/zen-kernel/zen-kernel/blob/v7.2.11-zen1/drivers/gpu/drm/amd/amdgpu/amdgpu_ttm.c),
+  [VRAM manager](https://github.com/zen-kernel/zen-kernel/blob/v7.2.11-zen1/drivers/gpu/drm/amd/amdgpu/amdgpu_vram_mgr.c),
+  [TTM mapping](https://github.com/zen-kernel/zen-kernel/blob/v7.2.11-zen1/drivers/gpu/drm/ttm/ttm_bo_util.c),
+  and [x86 barriers](https://github.com/zen-kernel/zen-kernel/blob/v7.2.11-zen1/arch/x86/include/asm/barrier.h).
+- [AMD64 APM Volume 2, revision 3.39 (October 2022), section 7.4.1/Table 7-3, page 202](https://www.cs.wm.edu/~smherwig/readings/manuals/amd/sdm/amd64_arch_programmers_manual-vol2-system_programming.pdf)
+  (retained mirror of the AMD-authored manual).
+- [Intel SDM Volume 2A, revision 093, LFENCE](https://cdrdv2-public.intel.com/929353/253666-093-sdm-vol-2a.pdf)
+  and [Rust 1.100 _mm_lfence](https://doc.rust-lang.org/1.100.0/core/arch/x86_64/fn._mm_lfence.html).
 
 There is no Vulkan host wait for an event. The existing interruptible progress
 wait retains the real physical tail semaphore and bounds event rechecks to one
