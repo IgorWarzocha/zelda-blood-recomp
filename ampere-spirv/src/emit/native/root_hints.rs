@@ -205,6 +205,12 @@ impl Gen {
             physical = self.module.with_id(169, ty, &[valid, admitted, physical]);
             matched = self.module.with_id(166, self.bool_ty, &[matched, valid]);
         }
+        if let Some(result) =
+            self.native_outlined_hint_span(guest, bytes, access, matched, physical)
+        {
+            return result;
+        }
+        // Small source classes keep their existing inline directory policy.
         // This function-local result scratch already belongs to the complete
         // directory lookup. Every path overwrites it before the final load.
         let result = self.native.as_ref().unwrap().resolved;

@@ -198,17 +198,17 @@ impl State {
         };
         let root_hints = root_hints::Hints::plan(analysis);
         let [ordinary, hinted] = span_policy::select(guest, &root_hints);
-        let lookup = |module: &mut Module, strategy| match strategy {
+        let lookup = |module: &mut Module, strategy, hinted| match strategy {
             span_policy::Strategy::Inline => None,
             span_policy::Strategy::Outlined => {
-                Some(outlined_spans::declare(module, uint, uint64, false))
+                Some(outlined_spans::declare(module, uint, uint64, false, hinted))
             }
             span_policy::Strategy::Cached => {
-                Some(outlined_spans::declare(module, uint, uint64, true))
+                Some(outlined_spans::declare(module, uint, uint64, true, hinted))
             }
         };
-        let outlined_spans = lookup(module, ordinary);
-        let hinted_spans = lookup(module, hinted);
+        let outlined_spans = lookup(module, ordinary, false);
+        let hinted_spans = lookup(module, hinted, true);
         Ok(Self {
             push,
             uint64,
