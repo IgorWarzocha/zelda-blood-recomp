@@ -257,6 +257,20 @@ impl Gen {
             let count = self
                 .module
                 .ext(self.uint_ty, self.glsl, 38, &[count, max_primitives]);
+            // A running workgroup's X count is never zero, so the primitive
+            // count stays the value just clamped. RADV before 26.2.5
+            // (radv_emit_userdata_mesh) leaves a mesh shader that reads
+            // neither NumWorkgroups nor DrawIndex with the previous vertex
+            // shader's user-SGPR state. After a vertex shader with an input
+            // prolog, the next mesh draw's SET_SH_REG declares three
+            // registers and writes one, and the command processor
+            // desynchronizes.
+            let groups = self.module.load(self.vec3u, mesh.groups);
+            let groups = self.module.with_id(81, self.uint_ty, &[groups, 0]);
+            let empty = self.module.with_id(170, self.bool_ty, &[groups, self.zero]);
+            let count = self
+                .module
+                .with_id(169, self.uint_ty, &[empty, self.zero, count]);
             let max_vertices = self.uconst(mesh.info.vertices);
             self.module.code(5295, &[max_vertices, count]);
             for primitive in [false, true] {

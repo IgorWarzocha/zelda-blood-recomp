@@ -171,19 +171,23 @@ SI void sl_gen(Cpu *c, int op, int sz, int ne, int d, int szd, int offd, int kee
     c->v[d] = r;
 }
 // SDOT/UDOT (vector): four byte products accumulate into each 32-bit lane modulo 2^32.
+// Bytes are widened before the multiply, so a pair of 255*255 products fits in the
+// 32-bit madd result. Adjacent pairs are one lane. Q = 0 keeps only the low two lanes.
 SI void sl_dot(Cpu *c, int u, int Q, int d, int n, int m) {
-    u128 a = c->v[n], b = c->v[m], o = c->v[d], r = 0;
-    for (int i = 0; i < (2 << Q); i++) {
-        uint32_t sum = (uint32_t)lget(&o, 2, i);
-        for (int j = 0; j < 4; j++) {
-            uint64_t x = lget(&a, 0, 4 * i + j), y = lget(&b, 0, 4 * i + j);
-            int32_t sx = u ? (int32_t)x : (int32_t)lsx(x, 0);
-            int32_t sy = u ? (int32_t)y : (int32_t)lsx(y, 0);
-            sum += (uint32_t)(sx * sy);
-        }
-        lset(&r, 2, i, sum);
-    }
-    c->v[d] = r;
+    __m128i a, b, acc;
+    memcpy(&a, &c->v[n], sizeof a);
+    memcpy(&b, &c->v[m], sizeof b);
+    memcpy(&acc, &c->v[d], sizeof acc);
+    __m128i zero = _mm_setzero_si128();
+    __m128i ah = u ? zero : _mm_cmpgt_epi8(zero, a);
+    __m128i bh = u ? zero : _mm_cmpgt_epi8(zero, b);
+    __m128i lo = _mm_madd_epi16(_mm_unpacklo_epi8(a, ah), _mm_unpacklo_epi8(b, bh));
+    __m128i hi = Q ? _mm_madd_epi16(_mm_unpackhi_epi8(a, ah), _mm_unpackhi_epi8(b, bh)) : zero;
+    __m128 even = _mm_shuffle_ps(_mm_castsi128_ps(lo), _mm_castsi128_ps(hi), 0x88);
+    __m128 odd = _mm_shuffle_ps(_mm_castsi128_ps(lo), _mm_castsi128_ps(hi), 0xDD);
+    __m128i sum = _mm_add_epi32(_mm_add_epi32(_mm_castps_si128(even), _mm_castps_si128(odd)), acc);
+    if (Q) memcpy(&c->v[d], &sum, sizeof sum);
+    else c->v[d] = (u128)(uint64_t)_mm_cvtsi128_si64(sum);
 }
 // SADDLP/UADDLP/SADALP/UADALP
 SI void sl_addlp(Cpu *c, int u, int acc, int Q, int sz, int d, int n) {

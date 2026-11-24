@@ -266,6 +266,21 @@ impl Gen {
     }
 
     pub(super) fn native_r2ur(&mut self, word: Word, guard: Guard) -> Result<(), Error> {
+        if guard.is_always() {
+            let index = self
+                .native
+                .as_ref()
+                .map_or(u32::MAX, |native| native.site / 16);
+            let proven = self
+                .native
+                .as_ref()
+                .is_some_and(|native| native.uniform_r2ur.binary_search(&index).is_ok());
+            if proven {
+                let source = self.reg(word.bits(24, 8) as u8);
+                self.write(Dest::Ur(word.bits(16, 8) as u8), source, Guard::always());
+                return Ok(());
+            }
+        }
         if self.native_warp32() && guard.is_always() {
             let source = self.reg(word.bits(24, 8) as u8);
             let scope = self.uconst(3);

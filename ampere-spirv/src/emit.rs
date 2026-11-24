@@ -65,6 +65,8 @@ struct Gen {
     outputs: BTreeMap<Slot, u32>,
     builtins: BTreeMap<u32, u32>,
     position: Option<u32>,
+    /// Vertex varying outputs, and the component whose guest default they need.
+    varying_defaults: Vec<(u32, u8)>,
     stage: Stage,
     fragment_interpolation: [u8; 32],
     out_float: u32,

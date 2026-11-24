@@ -33,6 +33,7 @@ mod spans;
 mod stages;
 mod state_specialization;
 mod texture_sampling;
+mod uniform_broadcast;
 mod vertex_stages;
 mod warp;
 
@@ -59,6 +60,8 @@ pub(super) struct State {
     denorm_flush_32: bool,
     denorm_flush_used: bool,
     warp32: bool,
+    /// Entry-block `R2UR` sites whose general-register source is invocation-uniform.
+    uniform_r2ur: Vec<u32>,
     pub lo: u32,
     pub hi: u32,
     pub resolved: u32,
@@ -229,6 +232,7 @@ impl State {
                 && float_controls::module_flush_safe(guest, insts),
             denorm_flush_used: false,
             warp32: spec.subgroup_size == 32,
+            uniform_r2ur: uniform_broadcast::copies(guest.stage, insts, &guest.words),
             lo: 0,
             hi: 0,
             resolved: 0,

@@ -1,5 +1,6 @@
 //! Stage attributes, position stores and builtin value construction.
 use super::*;
+use std::collections::BTreeSet;
 
 impl Gen {
     pub(super) fn read_attr(
@@ -233,6 +234,66 @@ impl Gen {
         let z = self.module.with_id(196, self.uint_ty, &[z, twenty_six]);
         let xy = self.module.with_id(197, self.uint_ty, &[x, y]);
         Ok(self.module.with_id(197, self.uint_ty, &[xy, z]))
+    }
+
+    /// Components of a vertex varying the entry does not store unconditionally.
+    ///
+    /// Guest hardware supplies `(0, 0, 0, 1)` for an unwritten word of a
+    /// vector that this shader does store. Perspective IPA multiplies that
+    /// default W by FragCoord.w, which is the interpolated inverse clip W.
+    /// A component the entry already stores needs no earlier write.
+    pub(super) fn varying_defaults(
+        module: &mut Module,
+        outputs: &mut BTreeMap<Slot, u32>,
+        out_float: u32,
+        instructions: &[Inst],
+        stage: Stage,
+        entry_end: usize,
+    ) -> Vec<(u32, u8)> {
+        if stage != Stage::Vertex {
+            return Vec::new();
+        }
+        let mut touched = BTreeSet::new();
+        let mut defined = BTreeSet::new();
+        for (index, inst) in instructions.iter().enumerate() {
+            let Inst::AttrStore {
+                address,
+                count,
+                guard,
+                ..
+            } = *inst
+            else {
+                continue;
+            };
+            for lane in 0..count {
+                let Some(Slot::User {
+                    location,
+                    component,
+                }) = attribute::slot(address + u32::from(lane) * 4)
+                else {
+                    continue;
+                };
+                touched.insert(location);
+                if index < entry_end && guard.is_always() {
+                    defined.insert((location, component));
+                }
+            }
+        }
+        let mut defaults = Vec::new();
+        for location in touched {
+            for component in 0..4u8 {
+                if defined.contains(&(location, component)) {
+                    continue;
+                }
+                let slot = Slot::User {
+                    location,
+                    component,
+                };
+                scalar_io(module, outputs, slot, out_float, 3, location, component);
+                defaults.push((outputs[&slot], component));
+            }
+        }
+        defaults
     }
 
     pub(super) fn store_position(&mut self, position: u32, component: u32, value: u32) {

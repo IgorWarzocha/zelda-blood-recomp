@@ -130,7 +130,7 @@ impl Gen {
         let extended = word.bits(74, 1) != 0;
         if word.bits(72, 1) != 0
             || word.bits(76, 5) != 0
-            || (pair && (extended || word.bits(75, 1) != 0))
+            || (pair && word.bits(75, 1) != 0)
             || (!pair && word.bits(81, 3) != 7)
         {
             return Err(self.native_mode(word));
@@ -186,13 +186,46 @@ impl Gen {
                 return Err(self.native_mode(word));
             }
             let product = self.native_multiply_words(a, b, signed);
-            let ([low, high_value], carry) =
-                self.native_add_words(product, [c, c_high], word.bits(81, 3) < 7);
+            let carry_out = word.bits(81, 3);
+            let carry_live = carry_out < 7;
+            // .X adds predicate bits 87-90 as a 0/1 carry-in. WIDE adds it at
+            // bit 0 of product + the register-pair addend; the carry-out is
+            // bit 64. HI.X adds source 2 to the high half only (madc.hi:
+            // hi(a*b) + c + carry-in). The low product word does not
+            // participate, and the carry-out is that half's overflow.
+            // Splitting the carry-in into a second add drops the first
+            // overflow, so a live carry-out is the OR of both carries.
+            // 1 + 0xffff_ffff_ffff_ffff + 0 is zero with carry 1.
+            let sum_addend = if high && extended {
+                [self.zero, c]
+            } else {
+                [c, c_high]
+            };
+            let ([mut low, mut high_value], mut carry) =
+                self.native_add_words(product, sum_addend, carry_live);
+            if extended {
+                let predicate = self.native_address_predicate(word, uniform);
+                let extra =
+                    self.module
+                        .with_id(169, self.uint_ty, &[predicate, self.one, self.zero]);
+                let addend = if high {
+                    [self.zero, extra]
+                } else {
+                    [extra, self.zero]
+                };
+                let ([next_low, next_high], next_carry) =
+                    self.native_add_words([low, high_value], addend, carry_live);
+                low = next_low;
+                high_value = next_high;
+                if carry_live {
+                    carry = self.module.with_id(166, self.bool_ty, &[carry, next_carry]);
+                }
+            }
             self.native_address_write(destination, uniform, if high { high_value } else { low });
             if wide {
                 self.native_address_write(destination + 1, uniform, high_value);
             }
-            self.native_address_carry(word.bits(81, 3), uniform, carry);
+            self.native_address_carry(carry_out, uniform, carry);
         } else {
             let negative = word.bits(75, 1) != 0 || (op == 0xe24 && word.bits(63, 1) != 0);
             let c = if negative {

@@ -50,6 +50,67 @@ pub fn sl_gen(
 
 /// `sl_dot`. Four byte products accumulate into each 32-bit lane.
 pub fn sl_dot(cpu: &mut Cpu, unsigned: bool, q: i32, d: i32, n: i32, m: i32) {
+    #[cfg(target_arch = "x86_64")]
+    {
+        sl_dot_sse2(cpu, unsigned, q, d, n, m);
+    }
+    #[cfg(not(target_arch = "x86_64"))]
+    {
+        sl_dot_lanes(cpu, unsigned, q, d, n, m);
+    }
+}
+
+/// Bytes are widened before the multiply, so a pair of 255*255 products fits
+/// in the 32-bit madd result. Adjacent pairs are one lane. `q == 0` keeps only
+/// the low 64 bits, zero-extended.
+#[cfg(target_arch = "x86_64")]
+fn sl_dot_sse2(cpu: &mut Cpu, unsigned: bool, q: i32, d: i32, n: i32, m: i32) {
+    use std::arch::x86_64::{
+        _mm_add_epi32, _mm_castps_si128, _mm_castsi128_ps, _mm_cmpgt_epi8, _mm_cvtsi128_si64,
+        _mm_loadu_si128, _mm_madd_epi16, _mm_setzero_si128, _mm_shuffle_ps, _mm_storeu_si128,
+        _mm_unpackhi_epi8, _mm_unpacklo_epi8,
+    };
+    let load = |value: u128| unsafe { _mm_loadu_si128(value.to_ne_bytes().as_ptr().cast()) };
+    let a = load(cpu.vreg(n));
+    let b = load(cpu.vreg(m));
+    let acc = load(cpu.vreg(d));
+    let zero = unsafe { _mm_setzero_si128() };
+    let ah = if unsigned {
+        zero
+    } else {
+        unsafe { _mm_cmpgt_epi8(zero, a) }
+    };
+    let bh = if unsigned {
+        zero
+    } else {
+        unsafe { _mm_cmpgt_epi8(zero, b) }
+    };
+    let lo = unsafe { _mm_madd_epi16(_mm_unpacklo_epi8(a, ah), _mm_unpacklo_epi8(b, bh)) };
+    let hi = if q != 0 {
+        unsafe { _mm_madd_epi16(_mm_unpackhi_epi8(a, ah), _mm_unpackhi_epi8(b, bh)) }
+    } else {
+        zero
+    };
+    let even = unsafe { _mm_shuffle_ps(_mm_castsi128_ps(lo), _mm_castsi128_ps(hi), 0x88) };
+    let odd = unsafe { _mm_shuffle_ps(_mm_castsi128_ps(lo), _mm_castsi128_ps(hi), 0xdd) };
+    let sum = unsafe {
+        _mm_add_epi32(
+            _mm_add_epi32(_mm_castps_si128(even), _mm_castps_si128(odd)),
+            acc,
+        )
+    };
+    let result = if q != 0 {
+        let mut bytes = [0u8; 16];
+        unsafe { _mm_storeu_si128(bytes.as_mut_ptr().cast(), sum) };
+        u128::from_ne_bytes(bytes)
+    } else {
+        u128::from(unsafe { _mm_cvtsi128_si64(sum) } as u64)
+    };
+    cpu.set_vreg(d, result);
+}
+
+#[cfg(not(target_arch = "x86_64"))]
+fn sl_dot_lanes(cpu: &mut Cpu, unsigned: bool, q: i32, d: i32, n: i32, m: i32) {
     let a = cpu.vreg(n);
     let b = cpu.vreg(m);
     let old = cpu.vreg(d);

@@ -242,6 +242,20 @@ impl Gen {
         if guest.stage == Stage::Vertex && position.is_none() {
             position = Some(position_var(module, float_ty, vec4));
         }
+        let entry_end = prepared
+            .dispatch
+            .steps
+            .first()
+            .map(|step| step.body_end)
+            .unwrap_or(0);
+        let varying_defaults = Self::varying_defaults(
+            module,
+            &mut outputs,
+            out_float,
+            insts,
+            guest.stage,
+            entry_end,
+        );
         let mut generator = Self {
             module: take_module(module),
             glsl,
@@ -277,6 +291,7 @@ impl Gen {
             outputs,
             builtins,
             position,
+            varying_defaults,
             out_float,
             in_float,
             zero,
@@ -330,6 +345,11 @@ impl Gen {
                 let value = self.fconst(bits);
                 self.store_position(position, component, value);
             }
+        }
+        for (variable, component) in self.varying_defaults.clone() {
+            let bits = if component == 3 { 0x3f80_0000 } else { 0 };
+            let value = self.fconst(bits);
+            self.module.store(variable, value);
         }
     }
 }
