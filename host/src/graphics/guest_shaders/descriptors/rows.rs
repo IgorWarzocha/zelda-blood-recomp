@@ -3,8 +3,10 @@ use super::*;
 mod charge;
 mod packed;
 mod pages;
+mod samplers;
 pub(in crate::graphics::guest_shaders) use packed::PackedRows;
 pub(in crate::graphics::guest_shaders) use pages::{RowPage, Segments};
+pub(in crate::graphics::guest_shaders) use samplers::SamplerRows;
 
 pub(in crate::graphics::guest_shaders) type Entries<V> = BTreeMap<u32, (V, u32)>;
 
@@ -17,6 +19,7 @@ pub(in crate::graphics::guest_shaders) struct CatalogueRows<V> {
     pub native_publication: Arc<std::sync::OnceLock<std::sync::Weak<nvn::SampledRows>>>,
     pub admitted_inputs: std::sync::OnceLock<()>,
     pub native_build: std::sync::Mutex<()>,
+    pub(super) sampler_views: std::sync::OnceLock<Arc<[super::sampler_uses::ViewClass]>>,
 }
 
 impl<V> CatalogueRows<V> {
@@ -32,6 +35,7 @@ impl<V> CatalogueRows<V> {
             native_publication: Default::default(),
             admitted_inputs: Default::default(),
             native_build: Default::default(),
+            sampler_views: Default::default(),
         }
     }
 
@@ -61,76 +65,6 @@ impl<V> CatalogueRows<V> {
 
     pub(in crate::graphics::guest_shaders) fn packed_owner(&self) -> &Arc<PackedRows> {
         &self.packed
-    }
-}
-
-pub(in crate::graphics::guest_shaders) struct SamplerRows {
-    pub entries: BTreeMap<u32, [u8; 44]>,
-    pub modes: Vec<[u8; 3]>,
-    packed: Option<Arc<PackedRows>>,
-    pub native: [std::sync::OnceLock<nvn::SamplerArray>; 3],
-}
-
-impl SamplerRows {
-    pub fn modes(id: u32, params: &[u8; 44]) -> Result<[u8; 3], BootFault> {
-        let mode = [params[2], params[3], params[4]];
-        if mode.iter().any(|&word| word > 7) {
-            return Err(fault(format!(
-                "invalid NVN sampler {id} wrap modes {mode:?}"
-            )));
-        }
-        Ok(mode)
-    }
-
-    pub fn direct(entries: BTreeMap<u32, [u8; 44]>, modes: Vec<[u8; 3]>) -> Self {
-        Self {
-            entries,
-            modes,
-            packed: None,
-            native: Default::default(),
-        }
-    }
-
-    pub fn retained(entries: BTreeMap<u32, [u8; 44]>) -> Result<Self, BootFault> {
-        let modes = entries
-            .iter()
-            .map(|(&id, params)| Self::modes(id, params))
-            .collect::<Result<Vec<_>, _>>()?;
-        let packed = PackedRows::samplers(entries.keys().copied(), &modes);
-        Ok(Self {
-            entries,
-            modes,
-            packed: Some(packed),
-            native: Default::default(),
-        })
-    }
-
-    pub(in crate::graphics::guest_shaders) fn packed_owner(&self) -> Option<&Arc<PackedRows>> {
-        self.packed.as_ref()
-    }
-
-    pub(super) fn block(&self, binding: u32) -> super::directory_map::Block {
-        use super::directory_map::Block;
-        let encode = || {
-            let mut words = Vec::with_capacity(self.entries.len() * 16);
-            for (i, (&guest_handle, &modes)) in self.entries.keys().zip(&self.modes).enumerate() {
-                let entry = n::ImageMapEntry {
-                    guest_handle,
-                    binding,
-                    element: i as u32,
-                    sampler_policy: n::SamplerBinding::encode_policy(modes),
-                };
-                words.extend(entry.words().into_iter().flat_map(u32::to_le_bytes));
-            }
-            words
-        };
-        match &self.packed {
-            Some(packed) => Block::Wide {
-                rows: packed.clone(),
-                binding,
-            },
-            None => Block::Inline(encode()),
-        }
     }
 }
 

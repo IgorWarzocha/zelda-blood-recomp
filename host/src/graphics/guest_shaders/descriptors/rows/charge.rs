@@ -9,6 +9,9 @@ impl<V> CatalogueRows<V> {
         size_of::<Self>()
             + ARC
             + self.entries.pages.capacity() * size_of::<Arc<RowPage<V>>>()
+            // Reserve the exact upper bound before the lazy class projection.
+            // Sharing a catalogue never adds another allocation charge.
+            + ARC + self.entries.len() * size_of::<super::super::sampler_uses::ViewClass>()
             + std::mem::size_of_val(self.native_publication.as_ref())
             + ARC
     }
@@ -28,7 +31,7 @@ impl SamplerRows {
     pub(in crate::graphics::guest_shaders) fn retained_bytes(&self) -> usize {
         size_of::<Self>()
             + ARC
-            + tree::<u32, [u8; 44]>(self.entries.len())
+            + tree::<u32, super::samplers::SamplerEntry>(self.entries.len())
             + self.modes.capacity() * size_of::<[u8; 3]>()
             + self
                 .native
@@ -40,7 +43,7 @@ impl SamplerRows {
 }
 impl Descriptors<CheckedView> {
     pub(in crate::graphics::guest_shaders) fn private_bytes(&self) -> usize {
-        self.sampler_uses.capacity() * size_of::<super::super::sampler_uses::Requirement>()
+        self.sampler_uses.private_bytes()
             + self.images.capacity() * size_of::<Group<CheckedView>>()
             + self
                 .images
@@ -49,6 +52,7 @@ impl Descriptors<CheckedView> {
                     g.declaration.instructions.capacity() * size_of::<u32>()
                         + if g.elements.catalogue_owner().is_none() {
                             tree::<u32, (CheckedView, u32)>(g.elements.len())
+                                + g.sampler_views.get().map_or(0, arc)
                         } else {
                             0
                         }

@@ -44,10 +44,11 @@ impl Cache {
                 native_failures,
                 native_pruned,
             ] = nvn::TextureView::retention_totals();
+            let sampler_uses = super::super::descriptors::sampler_use_totals();
             platform::frame_trace::event(
                 "nvn_view_effects",
                 format_args!(
-                    "previous_requests={} view_builds={effect_builds} view_lends={effect_lends} rows_built={effect_rows_built} rows_lent={effect_rows_lent} materials={effect_materials} segments={effect_segments} overlap_merges={effect_merges} overlap_input_rows={effect_merge_inputs} overlap_output_rows={effect_merge_outputs} native_requests={native_requests} native_builds={native_builds} native_lends={native_lends} native_failures={native_failures} native_pruned={native_pruned}",
+                    "previous_requests={} view_builds={effect_builds} view_lends={effect_lends} rows_built={effect_rows_built} rows_lent={effect_rows_lent} materials={effect_materials} segments={effect_segments} overlap_merges={effect_merges} overlap_input_rows={effect_merge_inputs} overlap_output_rows={effect_merge_outputs} native_requests={native_requests} native_builds={native_builds} native_lends={native_lends} native_failures={native_failures} native_pruned={native_pruned} {sampler_uses}",
                     self.requests - 1,
                 ),
             );

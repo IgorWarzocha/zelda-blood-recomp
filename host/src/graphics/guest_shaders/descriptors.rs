@@ -10,6 +10,7 @@ pub(super) use directory_map::Directories;
 use directory_map::{Block, DirectoryMap};
 use rows::Rows;
 pub(super) use rows::{CatalogueRows, PackedRows, RowPage, SamplerRows};
+pub(super) use sampler_uses::stats::totals as sampler_use_totals;
 
 const TIC_MASK: u32 = (1 << 20) - 1;
 
@@ -74,12 +75,13 @@ pub(super) struct Group<V> {
     pub elements: Rows<V>,
     class: ImageClass,
     pub null: bool,
+    sampler_views: std::sync::OnceLock<Arc<[sampler_uses::ViewClass]>>,
 }
 
 pub(super) struct Descriptors<V> {
     pub images: Vec<Group<V>>,
     pub samplers: Option<(u32, Arc<SamplerRows>)>,
-    sampler_uses: Vec<sampler_uses::Requirement>,
+    sampler_uses: sampler_uses::Uses,
 }
 
 impl<V: Clone> Descriptors<V> {
@@ -140,7 +142,7 @@ impl Descriptors<CheckedView> {
         let mut result = Self {
             images: Vec::new(),
             samplers: None,
-            sampler_uses: Vec::new(),
+            sampler_uses: Default::default(),
         };
         let mut sampler_ids = BTreeSet::new();
         let mut opaque_samplers = false;
@@ -322,6 +324,7 @@ impl<V: Clone> Descriptors<V> {
                 declaration: spec,
                 null,
                 elements: Rows::narrow(),
+                sampler_views: Default::default(),
                 class,
             });
             self.images.last_mut().unwrap()

@@ -324,8 +324,10 @@ impl Material {
                             .map(move |&integer| (params, integer))
                     })
                     .map(|(params, integer)| {
-                        let (info, options) = sampler::native(params, integer)?;
-                        device.sampler_with_options(&info, options).map_err(fault)
+                        let sampler = params.native(integer)?;
+                        device
+                            .sampler_with_options(&sampler.info, sampler.options)
+                            .map_err(fault)
                     })
                     .collect::<Result<Arc<[Sampler]>, _>>()?;
                 let array = nvn::SamplerArray::new(values).map_err(fault)?;
