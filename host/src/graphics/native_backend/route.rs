@@ -23,6 +23,25 @@ pub(crate) const fn owner(name: &str) -> Owner {
         b"nvnMemoryPoolGetSize" | b"nvnMemoryPoolGetBufferAddress" | b"nvnMemoryPoolGetFlags" => {
             return Owner::ResourceAbi;
         }
+        // Launch decoding retains original operands in the recorder. Native
+        // resource admission and execution belong to the later queue consumer.
+        b"nvnCommandBufferClearColor"
+        | b"nvnCommandBufferClearColori"
+        | b"nvnCommandBufferClearColorui"
+        | b"nvnCommandBufferClearDepthStencil"
+        | b"nvnCommandBufferDispatchCompute"
+        | b"nvnCommandBufferDispatchComputeIndirect"
+        | b"nvnCommandBufferDrawArrays"
+        | b"nvnCommandBufferDrawArraysInstanced"
+        | b"nvnCommandBufferDrawElements"
+        | b"nvnCommandBufferDrawElementsBaseVertex"
+        | b"nvnCommandBufferDrawElementsInstanced"
+        | b"nvnCommandBufferDrawArraysIndirect"
+        | b"nvnCommandBufferDrawElementsIndirect"
+        | b"nvnCommandBufferDrawMeshTasks"
+        | b"nvnCommandBufferDrawMeshTasks3D"
+        | b"nvnCommandBufferDrawMeshTasksIndirect"
+        | b"nvnCommandBufferDrawMeshTasks3DIndirect" => return Owner::Recorder,
         b"nvnDeviceFinalizeCommandHandle"
         | b"nvnCommandBufferShadingRateImagePalette"
         | b"nvnCommandBufferBarrier"

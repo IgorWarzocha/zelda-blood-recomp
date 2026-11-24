@@ -1,5 +1,5 @@
 //! One mutable recorder per original SDK command-buffer incarnation.
-use super::{Buffer, DeviceRef};
+use super::{Buffer, DeviceRef, launch::Kind};
 use crate::{fault::BootFault, graphics::fault};
 use std::sync::{
     Mutex,
@@ -74,9 +74,21 @@ pub(in crate::graphics::guest_commands) struct Counts {
     native_waits: u64,
     selection_hits: u64,
     selection_misses: u64,
+    clear_launches: u64,
+    dispatch_launches: u64,
+    draw_launches: u64,
 }
 
 impl Counts {
+    pub(super) fn note_launch(&mut self, kind: Kind) {
+        let completed = match kind {
+            Kind::Clear => &mut self.clear_launches,
+            Kind::Dispatch => &mut self.dispatch_launches,
+            Kind::Draw => &mut self.draw_launches,
+        };
+        *completed = completed.saturating_add(1);
+    }
+
     fn note_selection(&mut self, hit: bool) {
         self.selection_hits = self.selection_hits.saturating_add(u64::from(hit));
         self.selection_misses = self.selection_misses.saturating_add(u64::from(!hit));
@@ -89,6 +101,9 @@ impl Counts {
         self.native_waits += other.native_waits;
         self.selection_hits += other.selection_hits;
         self.selection_misses += other.selection_misses;
+        self.clear_launches += other.clear_launches;
+        self.dispatch_launches += other.dispatch_launches;
+        self.draw_launches += other.draw_launches;
     }
 }
 
@@ -96,13 +111,16 @@ impl std::fmt::Display for Counts {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(
             f,
-            "local_calls={} local_waits={} native_buffer_calls={} native_buffer_waits={} selection_hits={} selection_misses={}",
+            "local_calls={} local_waits={} native_buffer_calls={} native_buffer_waits={} selection_hits={} selection_misses={} clear_launches={} dispatch_launches={} draw_launches={}",
             self.local_calls,
             self.local_waits,
             self.native_calls,
             self.native_waits,
             self.selection_hits,
             self.selection_misses,
+            self.clear_launches,
+            self.dispatch_launches,
+            self.draw_launches,
         )
     }
 }
