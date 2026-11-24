@@ -29,8 +29,10 @@ pub(super) fn publish(
             PathBuf::from("native-graphics-requests").join(format!("{}.request", hex(key))),
         );
         let request = n::GraphicsRequest::load(root, *key).map_err(failure)?;
-        sources.insert(request.load_source(root).map_err(failure)?.identity());
+        sources.insert(request.source_identity());
     }
+    // Each checksummed request names its complete source. native_files proves
+    // that source and its paired stages once for the selected input union.
     for source in sources {
         paths.extend(n::Source::native_files(root, &source).map_err(failure)?);
     }
