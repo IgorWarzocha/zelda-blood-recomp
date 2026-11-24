@@ -3,7 +3,7 @@
 //! CPU demand. Every fused tail, bound launch and private alias bridge participates.
 mod reports;
 use super::{Compiled, Program, buffers};
-use crate::{commands::Op, hazards::Ranges};
+use crate::hazards::Ranges;
 pub(crate) use reports::Cut as ReportCut;
 pub(super) use reports::{
     Outputs as ReportOutputs, Pending as PlannedReport, Selection as ReportSelection,
@@ -12,41 +12,20 @@ pub(super) use reports::{
 
 pub(crate) struct Effects {
     pub(crate) touches: Ranges,
-    pub(crate) writes: Ranges,
     pub(crate) supported: bool,
-    pub(crate) reports_supported: bool,
 }
 
 impl Effects {
     fn collect(program: &Compiled) -> Self {
         let mut effects = Self {
             touches: Ranges::default(),
-            writes: Ranges::default(),
-            supported: true,
-            reports_supported: program.streams().all(|stream| stream.gate.is_none()),
+            supported: program.streams().all(|stream| stream.gate.is_none()),
         };
         for op in program.ops() {
-            effects.reports_supported &= reports::supported(op);
-            effects.supported &= !matches!(
-                op,
-                Op::Scene(_)
-                    | Op::Timestamp(_)
-                    | Op::SampleBoundary(..)
-                    | Op::SampleReport(..)
-                    | Op::SampleReduce(_)
-            );
-            if let Op::Launch(launch) = op {
-                // A shared canonical-memory import needs its own CPU-store/COW
-                // proof before an early read can resume that page.
-                effects.supported &=
-                    launch.samples.is_none() && launch.imported_readonly_storage().next().is_none();
-            }
-            buffers::visit(op, |span, scope| {
+            effects.supported &= reports::supported(op);
+            buffers::visit(op, |span, _| {
                 let start = span.buffer.address + span.offset;
                 effects.touches.insert(start, start + span.len);
-                if scope.write {
-                    effects.writes.insert(start, start + span.len);
-                }
             });
         }
         effects

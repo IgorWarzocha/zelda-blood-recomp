@@ -33,11 +33,10 @@ impl Device {
             decline(raw, "body");
             return Ok((base_tail, Vec::new()));
         }
-        let mut ordinary = lists.len() >= 2;
-        let mut reports = true;
+        let mut encodings = Vec::with_capacity(lists.len());
+        let mut has_report_cut = false;
         for program in lists {
             let encoding = program.0.encoding()?;
-            let effect = program.observation_effects();
             if encoding.has_scene()
                 || encoding.generated_use().is_some()
                 || !encoding.seed_images.is_empty()
@@ -45,67 +44,48 @@ impl Device {
                 decline(raw, "encoding");
                 return Ok((base_tail, Vec::new()));
             }
-            // Semantic report/query reductions are already part of the
-            // complete physical Program. Their retained exact effects permit
-            // a whole-program cut even in a mixed ordinary/report batch.
-            ordinary &= effect.supported || effect.reports_supported;
-            reports &= effect.reports_supported;
+            has_report_cut |= !encoding.report_cuts.is_empty();
+            encodings.push(encoding);
         }
-        if !ordinary && !reports {
-            decline(raw, "effects");
+        // The original workload observed early completion only at real
+        // report cuts. Ordinary raw release keeps the original physical tail.
+        if !has_report_cut {
+            decline(raw, "no_report_cut");
             return Ok((base_tail, Vec::new()));
         }
         let effects = lists
             .iter()
             .map(Program::observation_effects)
             .collect::<Vec<_>>();
-        let mut written = crate::hazards::Ranges::default();
-        for effect in &effects {
-            for range in effect.writes.ranges() {
-                written.insert(range.start, range.end);
-            }
+        if effects.iter().any(|effect| !effect.supported) {
+            decline(raw, "effects");
+            return Ok((base_tail, Vec::new()));
         }
         // Both ordinals refer to the retained actual physical sequence, after
         // leading counter reductions and before the final host-release companion.
-        let mut groups = BTreeMap::<(usize, usize), (bool, Vec<PhysicalSlice>)>::new();
+        let mut groups = BTreeMap::<(usize, usize), Vec<PhysicalSlice>>::new();
         for slice in raw {
             let (start, end) = (slice.address(), slice.address() + slice.size());
-            let mut gap = false;
-            written.gaps(start, end, |_, _| gap = true);
-            if gap {
-                continue;
-            }
-            let writer = effects
+            let Some(last_touch) = effects
                 .iter()
-                .rposition(|effect| effect.writes.overlaps(start, end));
-            let touched = effects
-                .iter()
-                .rposition(|effect| effect.touches.overlaps(start, end));
-            let Some(writer) = writer.filter(|writer| Some(*writer) == touched) else {
+                .rposition(|effect| effect.touches.overlaps(start, end))
+            else {
                 continue;
             };
-            let after = writer + 1;
-            let encoding = lists[writer].0.encoding()?;
-            let report = encoding
+            let encoding = &encodings[last_touch];
+            let Some(cut) = encoding
                 .report_cuts
                 .iter()
-                .find(|cut| reports && cut.covers(slice));
-            let (command, report) = if let Some(cut) = report {
-                // A report cut already proves all later operands within this
-                // encoding. It must still leave genuine original commands after it.
-                if cut.after_command >= encoding.command_count() {
-                    continue;
-                }
-                (cut.after_command, true)
-            } else if ordinary && after < lists.len() {
-                (encoding.command_count(), false)
-            } else {
+                .find(|cut| cut.covers(slice) && cut.after_command < encoding.command_count())
+            else {
                 continue;
             };
+            // The recorded cut proves complete final report writes and no
+            // later touches inside its programme. Last touch extends that
+            // proof over every later physical programme.
             groups
-                .entry((after, command))
-                .or_insert_with(|| (report, Vec::new()))
-                .1
+                .entry((last_touch + 1, cut.after_command))
+                .or_default()
                 .push(slice.clone());
         }
         let native_marker = self.host_points.supported;
@@ -122,22 +102,13 @@ impl Device {
             .ok_or(Error::Invalid("timeline exhausted"))?;
         let points = groups
             .into_iter()
-            .map(|((after, command), (report, spans))| {
-                let suffix = lists[after - 1..]
+            .map(|((after, command), spans)| {
+                let suffix = encodings[after - 1..]
                     .iter()
-                    .map(|program| {
-                        program
-                            .0
-                            .encoding()
-                            .map(|encoding| encoding.command_count())
-                    })
-                    .try_fold(0usize, |sum, count| Ok::<_, Error>(sum + count?))?
+                    .map(|encoding| encoding.command_count())
+                    .sum::<usize>()
                     - command;
-                let report_bytes = if report {
-                    spans.iter().map(PhysicalSlice::size).sum()
-                } else {
-                    0
-                };
+                let report_bytes = spans.iter().map(PhysicalSlice::size).sum();
                 Point::prepare(
                     &self.timeline,
                     &self.preparation.0.fault,

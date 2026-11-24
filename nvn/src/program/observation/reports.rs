@@ -237,6 +237,18 @@ pub(in crate::program) fn qualify(
         entries[cut.entry].report_cut = !cut.destinations.is_empty();
     }
     cuts.retain(|cut| !cut.destinations.is_empty());
+    if cuts.len() > 1 {
+        // Every earlier fragment has already proved no later touch in this
+        // programme. The last selected report can release their union while
+        // leaving the real suffix runnable. Do not reopen rendering or copy
+        // the same sticky fault bank once per 16-byte result.
+        let mut latest = cuts.pop().unwrap();
+        for prior in cuts.drain(..) {
+            entries[prior.entry].report_cut = false;
+            latest.destinations.extend(prior.destinations);
+        }
+        cuts.push(latest);
+    }
 }
 
 impl Program {
