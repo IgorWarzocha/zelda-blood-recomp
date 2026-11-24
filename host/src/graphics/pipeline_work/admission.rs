@@ -1,7 +1,8 @@
 //! Park unadmitted requests outside the driver workers. The ordered issue
 //! head may overtake background discovery, never an already admitted call.
-use super::{BootFault, Wake, Work, fault, guest_shaders};
-use platform::memory::{CompilationPermit, DriverAdmission, DriverAdmissionRequest, DriverKind};
+use super::{BootFault, Job as Work, Kind, Wake, fault};
+use crate::graphics::guest_shaders;
+use platform::memory::{CompilationPermit, DriverAdmission, DriverAdmissionRequest};
 use std::{
     collections::VecDeque,
     panic::{AssertUnwindSafe, catch_unwind},
@@ -22,7 +23,7 @@ struct Request {
 
 impl Request {
     fn id(&self) -> usize {
-        self.job.pipeline_identity()
+        self.job.id()
     }
 }
 
@@ -32,7 +33,7 @@ type Admitted = (Work, CompilationPermit);
 struct Queue {
     urgent: VecDeque<Request>,
     discovered: VecDeque<Request>,
-    selected: Option<(usize, bool)>,
+    selected: Option<(usize, bool, Kind)>,
 }
 
 #[derive(Default)]
@@ -50,10 +51,10 @@ pub(super) struct Pool {
 
 /// Issue priority is independent of the preparation cache owner.
 #[derive(Clone, Default)]
-pub(in crate::graphics::guest_commands) struct Demand(Arc<OnceLock<Weak<Inbox>>>);
+pub(in crate::graphics) struct Demand(Arc<OnceLock<Weak<Inbox>>>);
 
 impl Demand {
-    pub(in crate::graphics::guest_commands) fn graphics(&self, pso: usize) {
+    pub(in crate::graphics) fn pipeline(&self, pso: usize) {
         if let Some(inbox) = self.0.get().and_then(Weak::upgrade) {
             inbox.demand(pso);
         }
@@ -73,31 +74,47 @@ impl Pool {
         for i in 0..pool.ceiling {
             let recv = recv.clone();
             let wake = wake.clone();
-            pool.threads.push(
-                thread::Builder::new()
-                    .name(format!("nvn-gfx-psos-{i}"))
-                    .spawn(move || {
-                        loop {
-                            let Ok((job, permit)) =
-                                recv.lock().unwrap_or_else(|e| e.into_inner()).recv()
-                            else {
-                                break;
-                            };
-                            let _ = catch_unwind(AssertUnwindSafe(|| compile(job, permit)));
-                            wake.notify();
-                        }
-                    })
-                    .map_err(fault)?,
-            );
+            let inbox = pool.inbox.clone();
+            let worker = thread::Builder::new()
+                .name(format!("nvn-native-psos-{i}"))
+                .spawn(move || {
+                    loop {
+                        let Ok((job, permit)) =
+                            recv.lock().unwrap_or_else(|e| e.into_inner()).recv()
+                        else {
+                            break;
+                        };
+                        let _ = catch_unwind(AssertUnwindSafe(|| {
+                            if inbox.stop.load(Ordering::Acquire) {
+                                cancel(job, "cancelled_before_driver");
+                                drop(permit);
+                            } else {
+                                // An entered call retains its exact permit until
+                                // Vulkan returns; shutdown cannot interrupt it.
+                                compile(job, permit);
+                            }
+                        }));
+                        wake.notify();
+                    }
+                });
+            match worker {
+                Ok(worker) => pool.threads.push(worker),
+                Err(error) => {
+                    // No feeder owns the channel yet. Close it before joining
+                    // the already started lanes in Pool::drop.
+                    drop(send);
+                    return Err(fault(error));
+                }
+            }
         }
         let inbox = pool.inbox.clone();
         let wake = wake.clone();
         let feeder = thread::Builder::new()
-            .name("nvn-gfx-admit".into())
+            .name("nvn-native-admit".into())
             .spawn(move || {
                 let result = catch_unwind(AssertUnwindSafe(|| inbox.dispatch(send, &wake)));
                 if result.is_err() {
-                    eprintln!("nvn: live graphics admission panicked");
+                    eprintln!("nvn: live native pipeline admission panicked");
                 }
                 inbox.close();
                 wake.notify();
@@ -107,14 +124,18 @@ impl Pool {
         Ok(pool)
     }
 
+    pub fn cancel(&self) {
+        self.inbox.close();
+    }
+
     pub fn enqueue(&self, job: Work) -> Result<(), BootFault> {
         let mut queue = self.inbox.queue.lock().unwrap_or_else(|e| e.into_inner());
         if self.inbox.stop.load(Ordering::Acquire) {
-            return Err(fault("live graphics compiler stopped"));
+            return Err(fault("live native pipeline compiler stopped"));
         }
         let admission = DriverAdmissionRequest::for_pipeline(
             job.words(),
-            DriverKind::Graphics,
+            job.kind().driver(),
             self.ceiling,
             true,
         );
@@ -127,16 +148,21 @@ impl Pool {
 impl Inbox {
     fn demand(&self, pso: usize) {
         let mut queue = self.queue.lock().unwrap_or_else(|e| e.into_inner());
-        if let Some((_, urgent)) = queue.selected.as_mut().filter(|(id, _)| *id == pso) {
+        let kind = if let Some((_, urgent, kind)) =
+            queue.selected.as_mut().filter(|(id, _, _)| *id == pso)
+        {
             *urgent = true;
+            *kind
         } else if let Some(index) = queue.discovered.iter().position(|r| r.id() == pso) {
             let request = queue.discovered.remove(index).unwrap();
+            let kind = request.job.kind();
             queue.urgent.push_back(request);
+            kind
         } else {
             return;
-        }
+        };
         drop(queue);
-        event("issue_priority", pso);
+        event("issue_priority", pso, kind);
         self.ready.notify_one();
         CompilationPermit::wake_waiters();
     }
@@ -147,7 +173,7 @@ impl Drop for Pool {
         self.inbox.close();
         for worker in self.threads.drain(..) {
             if worker.join().is_err() {
-                eprintln!("nvn: live graphics compiler worker join failed");
+                eprintln!("nvn: live native pipeline compiler worker join failed");
             }
         }
     }
@@ -157,10 +183,15 @@ impl Inbox {
     fn close(&self) {
         let mut queue = self.queue.lock().unwrap_or_else(|e| e.into_inner());
         self.stop.store(true, Ordering::Release);
-        queue.discovered.clear();
-        queue.urgent.clear();
+        let discovered = std::mem::take(&mut queue.discovered);
+        let urgent = std::mem::take(&mut queue.urgent);
         self.ready.notify_all();
         drop(queue);
+        // Terminal publication and admission-ticket release run outside the
+        // queue owner. Active calls keep their own request and physical credit.
+        for request in urgent.into_iter().chain(discovered) {
+            cancel(request.job, "cancelled_before_admission");
+        }
         CompilationPermit::wake_waiters();
     }
 
@@ -176,7 +207,7 @@ impl Inbox {
                 .pop_front()
                 .or_else(|| queue.discovered.pop_front())
             {
-                queue.selected = Some((request.id(), urgent));
+                queue.selected = Some((request.id(), urgent, request.job.kind()));
                 return Some(request);
             }
             queue = self.ready.wait(queue).unwrap_or_else(|e| e.into_inner());
@@ -186,7 +217,8 @@ impl Inbox {
     fn dispatch(&self, send: mpsc::Sender<Admitted>, wake: &Wake) {
         while let Some(mut request) = self.next() {
             let pso = request.id();
-            event("admission", pso);
+            let kind = request.job.kind();
+            event("admission", pso, kind);
             request.admission.set_required(true);
             loop {
                 {
@@ -194,7 +226,7 @@ impl Inbox {
                     if queue.issue_ahead() {
                         queue.park(request);
                         drop(queue);
-                        event("admission_yield", pso);
+                        event("admission_yield", pso, kind);
                         break;
                     }
                 }
@@ -213,13 +245,13 @@ impl Inbox {
                         if queue.issue_ahead() {
                             queue.park(request);
                             drop(queue);
-                            event("admission_yield", pso);
+                            event("admission_yield", pso, kind);
                             break;
                         }
                         drop(queue);
                         if wait.active == 0 && wait.ordered {
                             nvn::Error::DriverAdmission(format!(
-                                "live graphics PSO cannot fit after active driver work drained: available={} required={}",
+                                "live native pipeline PSO cannot fit after active driver work drained: available={} required={}",
                                 wait.available_bytes,
                                 wait.required_bytes(),
                             ))
@@ -234,7 +266,7 @@ impl Inbox {
                 };
                 self.clear_selected();
                 request.job.reject(error);
-                event("admission_failed", pso);
+                event("admission_failed", pso, kind);
                 wake.notify();
                 break;
             }
@@ -263,16 +295,26 @@ impl Queue {
     }
 }
 
-fn event(phase: &str, pso: usize) {
-    platform::frame_trace::event("nvn_graphics_pso", format_args!("phase={phase} pso={pso}"));
+fn event(phase: &str, pso: usize, kind: Kind) {
+    platform::frame_trace::event(kind.trace(), format_args!("phase={phase} pso={pso}"));
+}
+
+fn cancel(job: Work, phase: &str) {
+    let pso = job.id();
+    let kind = job.kind();
+    job.reject(nvn::Error::Invalid(
+        "live native pipeline preparation cancelled",
+    ));
+    event(phase, pso, kind);
 }
 
 fn compile(job: Work, mut permit: CompilationPermit) {
-    let pso = job.pipeline_identity();
-    event("driver_start", pso);
+    let pso = job.id();
+    let kind = job.kind();
+    event("driver_start", pso, kind);
     let ready = job.compile();
     platform::frame_trace::event(
-        "nvn_graphics_pso",
+        kind.trace(),
         format_args!("phase=published pso={pso} success={ready}"),
     );
     if ready {

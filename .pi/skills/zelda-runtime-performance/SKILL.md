@@ -174,7 +174,15 @@ Use these findings to choose the next decisive check. Recheck the current source
 and latest accepted capture before implementing. Remove or rephrase an item
 when its mechanism is resolved. Keep run numbers and raw receipts with captures.
 
-- **Historical pipeline preparation.** Compare original recipe count with canonical stage requests and actual created PSOs before attributing startup growth. Follow only bounded identities referenced by the selected capture when the historical request directory is large. Core raster parameter words now belong to current Draw operands, while native keys retain enables and write roles. Check the actual created count and all command-state invalidation paths. The synchronous historical drain remains open until needed products become ready without holding first useful guest work behind unrelated history. A smaller grouping count alone does not establish startup time or displayed progress.
+- **Cold first-use pipeline waits.** Historical compute and graphics inventory
+  belongs to the explicit offline profile owner. Keep ordinary bootstrap free
+  of inventory discovery. The cold intro joined the selected cache-only miss to
+  the shared driver's real call and ordered consumer. A separate entered
+  compute call took about 13.6 s. Distinguish first discovery, admission wait
+  and time inside the actual driver before changing the cohort. Move proven
+  early work off the display path without restoring whole-history launch work.
+  Preserve exact artifact and layout identity, first faults and entered
+  driver lifetimes. Use separately owned caches and bounded original records.
 
 - **Work before packet jobs.** Count draw-site revisits across rebuilt command
   lists, not sealed-list address matches. Separate repeated executable shape

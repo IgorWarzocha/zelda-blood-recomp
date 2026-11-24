@@ -35,6 +35,7 @@
 
 ## Retention and concurrency
 
+- Deferred compute and graphics jobs retain exact artifact words, layout, device and specialization through the real driver call. Cache-only misses preserve the producer. Publish one executable/error into the original Pipeline, including abandonment. Recording retains the pending Pipeline through ordered issue and physical retirement.
 - Bound plans, encodings, heaps and idle recording pages by actual cost. Hit → lend proof directly. Evict cache ownership only; admitted/submitted leases survive. Avoid weak-only products that die before reuse and detached strong caches pinning retired resources.
 - Queue/worker/cache bounds retain useful ready work, not fill targets or display permission. Many original ends may share one physical group. Speculative program recording/metadata/upload share one credit owner. Required receipt promotes its original queued work ahead of speculation; exhausted deferred receipts stay owned until actual demand. Distinguish capacity waits, actual observations and driver submissions. Size upload pages by lifetime/alignment. Report page create/reuse separately from allocation/map. Bounded idle blocks absorb bursts, release under budget pressure before reserving. Expose physical encoding retention refusals separately from input changes and in-flight ownership.
 - Sampled-row products share one resource-free scalar lookup owner per array. Preserve original allocation identity and charge shared storage once. No catalogue clones or stale descriptor book to stabilise keys.

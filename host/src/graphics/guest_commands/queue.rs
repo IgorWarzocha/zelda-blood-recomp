@@ -14,7 +14,7 @@ pub(in crate::graphics) use actor::{PREFERRED_QUEUE, PreparationActor};
 mod fragments;
 mod stream;
 pub(super) use fragments::{Published, Reservation};
-pub(in crate::graphics) use stream::Accepted;
+pub(in crate::graphics) use stream::{Accepted, Cancellation};
 
 pub(super) struct Queue {
     samples: Option<nvn::Samples>,

@@ -1,0 +1,37 @@
+{
+  "schema": 1,
+  "capture": "20261124T041052.942048Z-performance",
+  "runtime_source": "5fe3ec9ab0b78031792601ad1e2dc80ebc940ae0",
+  "candidate_base": "09e4ee0d823af04ba0e3cf31c3959135ae0afa41",
+  "compiler": "88835d3c4861ba1b9848ed277fd0266f58db4ea6e68c7fd194177f3ae4ef177a",
+  "original_logs": {
+    "game.err_sha256": "479c695a706569ffb10971b2fba55b8423cd748a5a09de61c192727ff7a2cab6",
+    "checkpoints.jsonl_sha256": "5817ffde10511bff71ae00b758993a697df8edf81dc56b94c64e02799ad73ec2"
+  },
+  "compute": {
+    "observed": 261,
+    "selected": 248,
+    "compiled": 248,
+    "installed": 248,
+    "cache_hits": 0,
+    "failed": 0,
+    "elapsed_ms": 170227
+  },
+  "graphics": {
+    "inventory": 40550,
+    "resident": 1120,
+    "driver_prepared": 5701,
+    "duplicates": 32780,
+    "incompatible": 949,
+    "missing_current_stage": 0,
+    "errors": 0,
+    "pressure_deferred": 0,
+    "elapsed_ms": 525338
+  },
+  "preparation_complete_seconds": 698.0245347699965,
+  "positive_consumption_records": {
+    "compute_pso": 116,
+    "graphics_cache_only_logs": 10
+  },
+  "interpretation": "Original positive workload and owner barrier only. Consumption record counts are not all unique requests or proof other historical products were unused. No candidate speed or FPS claim."
+}

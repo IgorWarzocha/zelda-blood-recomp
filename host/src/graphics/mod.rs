@@ -1,6 +1,10 @@
 //! NVN bootstrap and graphics SDK callbacks. The runtime mutex is released
 //! before executing guest memory callbacks, which may reenter NVN.
 mod access;
+mod bootstrap;
+mod offline;
+mod pipeline_work;
+pub(crate) use offline::prepare as prepare_pipelines;
 mod guest_commands;
 mod guest_memory;
 mod guest_shaders;
@@ -66,55 +70,6 @@ impl State {
             get("_ZN2nn2os17CreateSystemEventEPNS0_15SystemEventTypeENS0_14EventClearModeEb")?,
             get("_ZN2nn2os30GetWritableHandleOfSystemEventEPKNS0_15SystemEventTypeE")?,
         ));
-        Ok(())
-    }
-
-    pub(crate) fn open_renderer(
-        &mut self,
-        cache: &std::path::Path,
-        scene: Option<crate::resolution::Scene>,
-    ) -> Result<(), BootFault> {
-        let mut guest = native_backend::lock_device(&self.device)?;
-        let guest = &mut *guest;
-        crate::presentation::observe_native_work(&guest.device)?;
-        let root = cache.join("native-source");
-        guest
-            .device
-            .set_pipeline_cache_directory(&cache.join("vulkan-pipelines"))
-            .map_err(fault)?;
-        let mut preparation = native_window::Screen::new();
-        let renderer = &mut guest.renderer;
-        eprintln!("nvn: pipeline preparation PREPARING; vk::GameRenderer, retained NVN lists");
-        guest
-            .shaders
-            .prepare_startup(&mut guest.device, &root, |_, phase, done, total| {
-                preparation
-                    .show(renderer, phase, done, total)
-                    .map_err(fault)
-            })?;
-        guest.commands.prepare_graphics_startup(
-            &mut guest.shaders,
-            &mut guest.device,
-            &root,
-            |_, done, total| {
-                preparation
-                    .show(renderer, "Known graphics pipelines", done, total)
-                    .map_err(fault)
-            },
-        )?;
-        preparation.finish(renderer).map_err(fault)?;
-        eprintln!(
-            "nvn: pipeline preparation finished native=true compiler={}; known executable products ready",
-            shader::native::compiler_identity()
-        );
-        if let Some(scene) = scene {
-            guest.scene = Some(native_scene::State::new(
-                &mut guest.device,
-                &scene.settings,
-                scene.input,
-            )?);
-            player::register_scene_consumer();
-        }
         Ok(())
     }
 }

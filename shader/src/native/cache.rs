@@ -319,6 +319,16 @@ impl Compiler {
         self.compile_keys(source, specialization, &canonical, &keys)
     }
 
+    /// Attach this live owner's stop request only for scheduling and child
+    /// supervision. The canonical request and all product identities stay exact.
+    pub fn compile_executable_with_cancel(
+        &mut self,
+        request: &super::ExecutableRequest,
+        cancel: &Arc<optimizer::OptimizerCancellation>,
+    ) -> Result<(ArtifactUse, Arc<Artifact>), CompileFailure> {
+        optimizer::cancellation::scoped(cancel, || self.compile_executable(request))
+    }
+
     /// Required work on the original compiler demand, after the live request
     /// has been journalled by its ordered admission owner.
     pub fn compile_executable(
@@ -340,6 +350,7 @@ impl Compiler {
         specialization: &Specialization,
         keys: &super::prepared::Keys,
     ) -> Result<(ArtifactUse, Arc<Artifact>), CompileFailure> {
+        optimizer::check_cancel()?;
         match self.prepared_keys(source, exact, specialization, keys) {
             Ok(Some((key, artifact))) => {
                 optimizer::cache_hit();
@@ -348,10 +359,12 @@ impl Compiler {
             Ok(None) => (),
             Err(error) => eprintln!("native artifact rejected, recompiling: {error}"),
         }
+        optimizer::check_cancel()?;
         let normal_key = keys.normal;
         let large_key = keys.large;
         let mut receipt = ColdCompilation::begin(source, &normal_key, source.info()?.stage);
         let (artifact, large_cfg) = super::lowering::compile(source, specialization)?;
+        optimizer::check_cancel()?;
         let key = if large_cfg { large_key } else { normal_key };
         let artifact = Arc::new(artifact);
         if let Some(root) = &self.directory {

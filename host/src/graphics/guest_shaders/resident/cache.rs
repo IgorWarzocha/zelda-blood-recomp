@@ -1,5 +1,6 @@
 //! Shared immutable-product caches are independent of queue issue and ordered recipe capture.
 use super::*;
+use crate::graphics::pipeline_work::{DriverWork, Job, Words};
 use std::sync::{
     Mutex,
     atomic::{AtomicU64, Ordering},
@@ -8,6 +9,7 @@ use std::sync::{
 #[derive(Default)]
 pub(in crate::graphics::guest_shaders) struct StableCache {
     pub native: Arc<NativeCache>,
+    pub(in crate::graphics::guest_shaders) driver: DriverWork,
     compute: HashMap<[u8; 32], Vec<InstalledCompute>>,
     installed_compute: VecDeque<([u8; 32], nvn::DescriptorLayout)>,
 }
@@ -94,7 +96,7 @@ impl StableCache {
     pub(in crate::graphics::guest_shaders) fn compute_pipeline(
         &mut self,
         device: &Device,
-        artifact: &n::Artifact,
+        artifact: &Arc<n::Artifact>,
         stage_layout: &nvn::DescriptorLayout,
         stage: nvn::graphics::DeviceShaderStage<'_>,
     ) -> Result<Pipeline, BootFault> {
@@ -112,9 +114,28 @@ impl StableCache {
             }
             return Ok(installed.pipeline.clone());
         }
-        let pipeline = device
-            .compute_artifact(&stage, stage_layout, &artifact.fingerprint)
+        let compiler = device.pipeline_compiler();
+        let (pipeline, job) = compiler
+            .defer_compute_artifact(
+                Words(artifact.clone()),
+                &stage,
+                stage_layout,
+                &artifact.fingerprint,
+            )
             .map_err(fault)?;
+        if platform::frame_trace::event_enabled("nvn_compute_pso") {
+            platform::frame_trace::event(
+                "nvn_compute_pso",
+                format_args!(
+                    "phase=request pso={} words={} artifact={}",
+                    pipeline.identity(),
+                    artifact.spirv.len(),
+                    super::startup::hex(identity),
+                ),
+            );
+        }
+        self.driver
+            .start(Job::Compute(job), compiler.caps().pipeline_cache_control)?;
         self.publish_compute(identity, stage_layout.clone(), pipeline.clone(), false);
         Ok(pipeline)
     }

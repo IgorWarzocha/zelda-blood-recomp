@@ -144,16 +144,22 @@ pub fn enter(scheduled: Scheduled, plan: Plan, process: Process) -> Result<Outco
         "host.shutdown phase=guest-workers-joined elapsed_ms={}",
         shutdown.elapsed().as_millis(),
     );
-    // No native instruction can fault after the main call and workers return.
-    // Accepted preparation may still publish a retained native suffix. Join it
-    // before queue issue and CPU publication lose their progress services.
-    drop(preparation);
+    // No native instruction can fault after main and workers return. Freeze
+    // unused preparation, then let the issuer leave its current pump with the
+    // original pipelines and recording workers still alive. Missing originals
+    // are polled, never completed by shutdown. Only then cancel unissued work.
+    preparation.freeze();
+    drop(native_queue);
+    eprintln!(
+        "host.shutdown phase=issuer-joined elapsed_ms={}",
+        shutdown.elapsed().as_millis(),
+    );
+    preparation.cancel_and_join();
     let mapped_uploads = boot.rest.native_graphics.drain_mapped_uploads();
     eprintln!(
         "host.shutdown phase=preparation-drained elapsed_ms={}",
         shutdown.elapsed().as_millis(),
     );
-    drop(native_queue);
     drop(page_broker);
     // Service destruction joins audio producers. Keep the kernel alive, but
     // hold neither its lock nor the session-store lock across those joins.
