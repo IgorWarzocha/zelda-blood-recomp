@@ -9,6 +9,7 @@ pub(in crate::graphics) use events::EventValue;
 mod fault_release;
 mod image_seed;
 mod input_trace;
+mod lineage;
 mod operand;
 pub(in crate::graphics) use operand::Sample;
 mod plan;

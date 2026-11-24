@@ -1,4 +1,5 @@
 pub(super) mod builder;
+pub(in crate::graphics::guest_memory) mod diagnostics;
 mod image;
 mod initialise;
 mod region;

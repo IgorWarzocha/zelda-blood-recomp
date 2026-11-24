@@ -87,6 +87,9 @@ impl Plans {
                 |pool, caller, end, lo| {
                     let hi = lo + (end - caller);
                     plan.pools.push(pool.serial);
+                    plan.trace
+                        .lineage
+                        .map(pool.serial, caller..end, lo, access.read, access.write);
                     if access.read {
                         plan.reads.push((pool.clone(), lo..hi));
                         if let Some(provenance) = &provenance {

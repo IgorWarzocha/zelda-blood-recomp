@@ -316,7 +316,9 @@ impl Publication {
         holes.sort_unstable_by_key(nvn::MapVacancy::identity);
         holes.dedup_by_key(|hole| hole.identity());
         let packet = Arc::new(PhysicalPacket {
-            diagnostic_sources: facts.tagged.then(|| Arc::from([input.source.identity()])),
+            diagnostic_sources: (facts.tagged
+                || crate::graphics::guest_memory::lineage::selected(&input.source.identity()))
+            .then(|| Arc::from([input.source.identity()])),
             null_checks,
             holes,
             artifact: input.artifact.clone(),

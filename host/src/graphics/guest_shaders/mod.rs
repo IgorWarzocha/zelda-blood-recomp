@@ -6,6 +6,7 @@ mod cold_startup;
 mod compilation;
 mod descriptors;
 mod graphics;
+mod input_lineage;
 mod packets;
 mod pools;
 mod program;

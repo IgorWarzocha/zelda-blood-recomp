@@ -104,6 +104,7 @@ impl Resources {
                 registry: self.images.clone(),
             }),
         );
+        diagnostics::initialise(obj, call.cpu.x[30], &self.textures.objects[&obj]);
         self.textures.serial = serial;
         call.cpu.x[0] = 1;
         Ok(())
