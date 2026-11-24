@@ -232,20 +232,15 @@ impl OrderedBatch {
             self.pending.drain(..).collect()
         };
         let fused = !tail.is_empty();
-        let cache = self.first_cache.take();
-        let independent = first.can_group() && (fused || cache.is_none());
+        let cache = self.first_cache.take().filter(|_| !fused);
         let group = recording::Group { first, tail };
+        let independent = group.can_record_independently();
         if let Some(pool) = self.pool.as_deref().filter(|_| independent && !tail_cut) {
-            self.recording.start(device, pool, group)?;
+            self.recording.start(device, pool, group, cache)?;
         } else {
-            let program = self.recording.record_inline(device, group, independent)?;
-            if let Some((source, key)) = cache
-                && !fused
-                && program.0.encoding()?.generated_use().is_none()
-                && let Product::Linking(cache) = &source.0.product
-            {
-                cache.insert(key, &program)?;
-            }
+            let program = self
+                .recording
+                .record_inline(device, group, independent, cache)?;
             self.recording.lend(program);
         }
         self.stats.recorded += 1;

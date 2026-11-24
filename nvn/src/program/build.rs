@@ -22,7 +22,7 @@ impl Compiled {
     ) -> Result<Program, Error> {
         source.seal(footprint);
         if !source.metadata().late_launches.is_empty()
-            || matches!(mode, RecordingMode::Ordered) && source.can_group()
+            || matches!(mode, RecordingMode::Ordered) && source.can_record_independently()
         {
             return Ok(Self::unencoded(
                 source,

@@ -80,10 +80,14 @@ impl Source {
         self.raw.lock().unwrap().take();
     }
 
+    /// Group size bounds retained work, not immutable recording readiness.
+    /// Scene and window companions still use the ordered host state.
+    pub fn can_record_independently(&self) -> bool {
+        !self.metadata().has_scene && self.window_extent.is_none()
+    }
+
     pub fn can_group(&self) -> bool {
-        !self.metadata().has_scene
-            && self.window_extent.is_none()
-            && self.ops.len() <= super::fusion::MAX_OPS
+        self.can_record_independently() && self.ops.len() <= super::fusion::MAX_OPS
     }
 
     pub fn uploads_ready(&self) -> Result<bool, crate::Error> {
