@@ -219,6 +219,12 @@ impl Resources {
     ) -> Result<(OperationInput, WordLoan<'a>), BootFault> {
         let mut staged = Staging::new(device);
         staged.trace_plan = input_trace::active().then_some(&plan.trace);
+        if staged.trace_plan.is_some() {
+            staged
+                .trace_rows
+                .lineage
+                .observe(&plan.trace.lineage, program);
+        }
         let needs_loan = !plan.reads.is_empty()
             || plan
                 .aliases

@@ -62,6 +62,14 @@ impl Logical {
         &self,
         spec: &vk::SamplerCreateInfo<'a>,
     ) -> Result<vk::SamplerCreateInfo<'a>, Error> {
+        self.sampler_spec_with_options(spec, super::super::SamplerOptions::default())
+    }
+
+    pub(in crate::gpu) fn sampler_spec_with_options<'a>(
+        &self,
+        spec: &vk::SamplerCreateInfo<'a>,
+        options: super::super::SamplerOptions,
+    ) -> Result<vk::SamplerCreateInfo<'a>, Error> {
         if !spec.p_next.is_null() || !spec.flags.is_empty() {
             return Err(Error::Unsupported);
         }
@@ -121,7 +129,8 @@ impl Logical {
             made.max_anisotropy = 1.0;
         }
         let floor = self.sampler_anisotropy_floor;
-        if floor > made.max_anisotropy
+        if options.reduction == vk::SamplerReductionMode::WEIGHTED_AVERAGE
+            && floor > made.max_anisotropy
             && spec.unnormalized_coordinates == 0
             && spec.compare_enable == 0
             && spec.min_filter == vk::Filter::LINEAR
@@ -132,6 +141,7 @@ impl Logical {
                 vk::BorderColor::INT_TRANSPARENT_BLACK
                     | vk::BorderColor::INT_OPAQUE_BLACK
                     | vk::BorderColor::INT_OPAQUE_WHITE
+                    | vk::BorderColor::INT_CUSTOM_EXT
             )
         {
             made.anisotropy_enable = vk::TRUE;

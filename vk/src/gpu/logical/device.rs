@@ -67,6 +67,7 @@ pub(in crate::gpu) struct Logical {
     pub(in crate::gpu) shader_draw_parameters: bool,
     pub(in crate::gpu) sampler_mirror_clamp_to_edge: bool,
     pub(in crate::gpu) sampler_anisotropy_floor: f32,
+    pub(in crate::gpu) samplers: super::samplers::State,
     pub(in crate::gpu) shader_libraries: super::super::game::graphics::libraries::Cache,
     pub(in crate::gpu) shading_rate: Option<super::super::shading_rate::Capabilities>,
     pub(in crate::gpu) attachment_feedback: bool,

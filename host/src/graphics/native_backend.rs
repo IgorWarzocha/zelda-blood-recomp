@@ -7,6 +7,8 @@ pub(crate) use cpu_inputs::{
 };
 mod devices;
 mod operand;
+mod ownership;
+use ownership::{with_owner, with_owner_marked};
 mod preparation;
 pub(in crate::graphics) use preparation::{Counts as PreparationCounts, Preparation};
 mod metadata;
@@ -457,39 +459,4 @@ fn admit<S>(
         dispatch(state, &mut call)?;
         Ok(call.deferred)
     })
-}
-
-fn with_owner<T, S>(
-    cpu: &mut cpu::Cpu,
-    device: &Mutex<S>,
-    what: &'static str,
-    body: impl FnOnce(&mut S, &mut cpu::Cpu) -> Result<T, BootFault>,
-) -> Result<T, BootFault> {
-    with_owner_marked(cpu, device, what, |state, cpu, _| body(state, cpu))
-}
-
-fn with_owner_marked<T, S>(
-    cpu: &mut cpu::Cpu,
-    device: &Mutex<S>,
-    what: &'static str,
-    body: impl FnOnce(&mut S, &mut cpu::Cpu, bool) -> Result<T, BootFault>,
-) -> Result<T, BootFault> {
-    let poisoned = BootFault::Poisoned { what };
-    match device.try_lock() {
-        Ok(mut device) => return body(&mut device, cpu, false),
-        Err(TryLockError::Poisoned(_)) => return Err(poisoned),
-        Err(TryLockError::WouldBlock) => {}
-    }
-    // Drop the vCPU grant before blocking on the actual SDK owner.
-    let mut registers = cpu::Cpu::new();
-    registers.x = cpu.x;
-    registers.v = cpu.v;
-    let workers = active::with_rest(|rest| rest.workers.clone());
-    let result = workers.wait_host_once(cpu, || {
-        let mut device = device.lock().map_err(|_| poisoned)?;
-        body(&mut device, &mut registers, true)
-    });
-    cpu.x = registers.x;
-    cpu.v = registers.v;
-    result
 }

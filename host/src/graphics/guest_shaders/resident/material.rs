@@ -238,6 +238,7 @@ impl Material {
         if let Some(entries) = native.get() {
             return Ok(entries);
         }
+        self.descriptors.qualify_sampler_uses(device)?;
         let mut descriptors = Vec::new();
         let mut groups = Vec::new();
         let mut arrays = Vec::new();
@@ -308,17 +309,30 @@ impl Material {
         if let Some((binding, rows)) = &self.descriptors.samplers
             && !rows.entries.is_empty()
         {
-            if rows.native.get().is_none() {
+            let numeric = n::SamplerNumeric::for_images(
+                self.descriptors.images.iter().map(|g| &g.declaration),
+            );
+            let native = &rows.native[numeric as usize];
+            if native.get().is_none() {
                 let values = rows
                     .entries
                     .values()
-                    .map(|params| device.sampler(&sampler::native(params)?).map_err(fault))
+                    .flat_map(|params| {
+                        numeric
+                            .variants()
+                            .iter()
+                            .map(move |&integer| (params, integer))
+                    })
+                    .map(|(params, integer)| {
+                        let (info, options) = sampler::native(params, integer)?;
+                        device.sampler_with_options(&info, options).map_err(fault)
+                    })
                     .collect::<Result<Arc<[Sampler]>, _>>()?;
                 let array = nvn::SamplerArray::new(values).map_err(fault)?;
-                let _ = rows.native.set(array);
+                let _ = native.set(array);
             }
             samplers.push(
-                nvn::SamplerGroup::new(*binding, first, rows.native.get().unwrap().clone())
+                nvn::SamplerGroup::new(*binding, first, native.get().unwrap().clone())
                     .map_err(fault)?,
             );
         }

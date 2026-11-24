@@ -10,6 +10,7 @@ use super::maintenance8;
 mod policy;
 mod properties;
 mod queues;
+pub(in crate::gpu) mod samplers;
 use ash::vk;
 pub(super) use device::Logical;
 use device::command_pool;
@@ -25,15 +26,8 @@ impl Logical {
         adapter: &Adapter,
         cache_directory: Option<&std::path::Path>,
     ) -> Result<Self, Error> {
-        let available = unsafe {
-            loaded
-                .instance()
-                .enumerate_device_extension_properties(adapter.physical)
-        }
-        .map_err(open_err)?;
-        let has = |name: &std::ffi::CStr| {
-            available.iter().any(|extension| unsafe { std::ffi::CStr::from_ptr(extension.extension_name.as_ptr()) } == name)
-        };
+        let available = extensions::Available::query(loaded.instance(), adapter.physical)?;
+        let has = |name: &std::ffi::CStr| available.has(name);
         let (mut fsr_requirements, fsr_enabled) = policy::fsr(loaded, adapter)?;
         let (mut fault_features, fault_reporting, masked_fault_reporting, lost_on_masked) =
             super::device_fault::query(loaded, adapter.physical, has(super::device_fault::NAME));
@@ -114,6 +108,13 @@ impl Logical {
                 .get_physical_device_features2(adapter.physical, &mut query)
         };
         let queried_core = query.features;
+        let mut sampler_features = samplers::Features::query(
+            loaded.instance(),
+            adapter.physical,
+            has,
+            supported12.sampler_filter_minmax != 0,
+        );
+        let samplers = sampler_features.state();
         let floats = float_controls::contracts(loaded, adapter, supported12.shader_float16 != 0);
         let shader_int64 = queried_core.shader_int64 != 0;
         let conditional_rendering = has_conditional && conditional_query.conditional_rendering != 0;
@@ -236,6 +237,7 @@ impl Logical {
         if fsr_enabled {
             extensions.extend(fsr::features::EXTENSIONS.map(|name| name.as_ptr()));
         }
+        sampler_features.extensions(&mut extensions);
         let mut rendering = policy::v13(&supported13, native_subgroup32);
         let native_bindless = supported12.runtime_descriptor_array != 0
             && supported12.shader_sampled_image_array_non_uniform_indexing != 0;
@@ -280,6 +282,7 @@ impl Logical {
                 .push_next(&mut fsr_requirements.mixed)
                 .push_next(&mut fsr_requirements.derivatives);
         }
+        features = sampler_features.enable(features);
         features = policy::select(features, dynamic_texture_offsets, &mut maintenance8);
         features = policy::select(features, dynamic_vertex_input, &mut vertex_input);
         features = policy::select(features, fault_reporting, &mut fault_features);
@@ -477,6 +480,7 @@ impl Logical {
             shader_draw_parameters: supported11.shader_draw_parameters != 0,
             sampler_mirror_clamp_to_edge: supported12.sampler_mirror_clamp_to_edge != 0,
             sampler_anisotropy_floor,
+            samplers,
             shader_libraries: Default::default(),
             shading_rate,
             attachment_feedback,

@@ -40,3 +40,4 @@
 - Private `build/` captures: `ampere-spirv native CONTROL CODE OUT.spv` and `spirv-val --target-env vulkan1.4`. Assert `--cooperative-matrix` and `--preserved-float16` independently. CLI success does not validate live typed resources.
 - Captured source analysis: `python3 ampere-spirv/benchmark-offsets.py COMPILER CONTROL CODE OUT.json --dispatch X Y Z`. Not queued admission.
 - Trace actual entry guard and both successors before attributing dispatcher work. ControlFlow metadata and large PC switches can be cold fallback. Layout and static counts do not establish executed GPU cost.
+- Sampler numeric kind follows the sampled image, never the setter name. Mixed image classes use interleaved float/integer native variants after the original logical ordinal and policy checks. Keep guest directory counts, reached faults and handles unchanged. Source compiler identity covers this physical layout and typed image declarations qualify every consumer.

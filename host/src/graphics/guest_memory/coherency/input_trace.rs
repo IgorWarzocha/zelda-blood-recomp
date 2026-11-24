@@ -11,7 +11,10 @@ const MAX_PROJECTIONS: usize = 16_384;
 const MAX_DETAILS_PER_ROLE_SOURCE: u64 = 32;
 
 pub(super) fn active() -> bool {
-    nvn::input_authority_diagnostics() && platform::frame_trace::event_enabled(TOTAL)
+    nvn::input_authority_diagnostics()
+        && (platform::frame_trace::event_enabled(TOTAL)
+            || super::super::lineage::enabled()
+            || super::super::texture::diagnostics::enabled())
 }
 
 pub(super) struct Provenance {
@@ -55,6 +58,7 @@ struct Reader {
 
 #[derive(Default)]
 pub(super) struct Plan {
+    pub(super) lineage: lineage::Plan,
     readers: BTreeMap<(u64, InputRole), residency::Intervals<Reader>>,
     writes: BTreeMap<u64, residency::Intervals<()>>,
     source: u64,
@@ -171,6 +175,7 @@ struct Detail {
 /// or consumer occurrences. The physical seed counters give actual copy work.
 #[derive(Default)]
 pub(super) struct Rows {
+    pub(super) lineage: lineage::Rows,
     counts: BTreeMap<(InputRole, u32), Counts>,
     details: BTreeMap<(InputRole, usize), Detail>,
     truncated: bool,
@@ -178,6 +183,7 @@ pub(super) struct Rows {
 
 impl Rows {
     pub(super) fn record(&mut self, plan: &Plan, pool: &Pool, range: Range<u64>, origin: Origin) {
+        self.lineage.origin(pool.serial, &range, origin);
         self.truncated |= plan.truncated;
         let properties = pool.memory_properties();
         let kind = origin.kind();
@@ -236,6 +242,7 @@ struct Counts {
 
 #[derive(Default)]
 pub(super) struct Accepted {
+    lineage: lineage::Accepted,
     counts: BTreeMap<(InputRole, u32, bool), Counts>,
     details: BTreeMap<(InputRole, usize, bool), Detail>,
     operations: usize,
@@ -244,6 +251,7 @@ pub(super) struct Accepted {
 
 impl Accepted {
     pub(super) fn admit(&mut self, rows: Rows, gpu_gated: bool) {
+        self.lineage.admit(rows.lineage, gpu_gated);
         self.operations += 1;
         self.truncated |= rows.truncated;
         for ((role, properties), counts) in rows.counts {
@@ -267,6 +275,7 @@ impl Accepted {
     }
 
     pub(super) fn emit(self, receipt: u64, device: &nvn::Device) {
+        self.lineage.emit(receipt);
         if self.operations == 0 {
             return;
         }

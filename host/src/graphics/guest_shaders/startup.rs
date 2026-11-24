@@ -50,7 +50,7 @@ pub(in crate::graphics) fn stage_layout(
         .chain(spec.samplers.iter().map(|sampler| BindingLayout {
             runtime: sampler.runtime_array(directory),
             binding: sampler.binding,
-            count: sampler.count,
+            count: n::SamplerNumeric::for_images(&spec.images).physical_count(sampler.count),
             stages,
             kind: T::SAMPLER,
         }))
