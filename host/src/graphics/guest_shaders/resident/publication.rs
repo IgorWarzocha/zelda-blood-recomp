@@ -114,7 +114,25 @@ impl Publication {
             .facts
             .as_ref()
             .is_some_and(|facts| facts.same_code(input, diagnostic));
-        let driver_copy_words = input.driver_copy_words(diagnostic);
+        // Source/artifact compatibility is immutable. Reuse the original
+        // template's admitted analysis for both bank footprints and indirect
+        // mirrors, including on packet hits. Current launch and diagnostic
+        // requirements still decide which physical words are needed.
+        let compatible_reads = if same_code {
+            self.facts.as_ref().unwrap().read_ranges.is_some()
+        } else {
+            input.analysis.native_constants == input.artifact.interface.constants
+        };
+        let scene = if same_code {
+            Ok(self.facts.as_ref().unwrap().scene)
+        } else {
+            input.source.scene_postprocess_stage()
+        };
+        let driver_copy_words = input.driver_copy_words(
+            diagnostic,
+            scene.as_ref().map(|scene| *scene).map_err(|_| ()),
+            compatible_reads.then_some(input.analysis.as_ref()),
+        );
         let physical_driver_patch = input.physical_driver_patch(driver_copy_words);
         let mutable = physical_driver_patch.is_some() || input.patch_first_group;
         let reason = if mutable {
@@ -166,20 +184,14 @@ impl Publication {
                 source: input.source.clone(),
                 artifact: input.artifact.clone(),
                 diagnostic,
-                scene: input.source.scene_postprocess_stage().map_err(fault)?,
+                scene: scene.map_err(fault)?,
                 origin_reader: input.artifact.stage == n::Stage::Fragment
                     && input.source.original_identity().map_err(fault)? == scene::ORIGIN_SOURCE,
                 stage: graphics::stage_flags(input.artifact.stage),
                 fault: fault_address,
                 tagged,
                 prefixes: banks::read_prefixes(&input.artifact.interface.constants),
-                read_ranges: if input.source.analysis_result_ready() {
-                    input.source.analysis().ok().filter(|analysis| {
-                        analysis.native_constants == input.artifact.interface.constants
-                    })
-                } else {
-                    None
-                },
+                read_ranges: compatible_reads.then(|| input.analysis.clone()),
             });
         }
         let facts = self.facts.as_ref().unwrap();

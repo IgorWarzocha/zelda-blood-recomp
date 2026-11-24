@@ -44,7 +44,7 @@ Use the read-only `/home/igorw/Server/Frameworks/zelda-references/echora` checko
 
 ## Resources and traffic
 
-- [ ] **GPU-written inputs.** Carry actual uniforms, indices and indirect arguments from their writer to the native consumer without CPU round trips. See [resident inputs](indirect-compute-driver-reads.md). References: `dc979f0`, `9f5ba9d`.
+- [ ] **GPU-written inputs.** Carry actual uniforms, indices and indirect arguments from their writer to the native consumer without CPU round trips. [Resident inputs](indirect-compute-driver-reads.md) now carry the stage template's admitted analysis through publication, sharing source and artifact compatibility between sparse reads and driver mirrors. Original writer-to-consumer joins remain for desktop qualification. References: `dc979f0`, `9f5ba9d`.
 - [ ] **Exact transfers.** Restrict uploads, clears, copies and observation to consumed or overwritten bytes. Preserve holes, overlap and conversion semantics. Check partial tile and compressed routes through consumer completion. References: `e014953`, `43ec687`.
 - [ ] **Retain mapping and effects.** Extend [retained projections](retained-input-projections.md) to remaining directory, sparse and multi-row work. Reopen only changed owners. References: `079d6bb`, `25e05a3`.
 - **Ongoing: sampled input demand.** Check catalogue work and unproved varying handles beyond the [qualified ordered selector](sampled-image-demand.md).

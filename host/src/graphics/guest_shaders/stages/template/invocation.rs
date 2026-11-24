@@ -115,6 +115,7 @@ impl StageInvocation {
         };
         let inputs = resident::PacketInputs {
             source: &values.template.source,
+            analysis: &values.template.program.analysis,
             artifact: &artifact,
             layout: &link.layout,
             graphics_request: link.graphics_request,
