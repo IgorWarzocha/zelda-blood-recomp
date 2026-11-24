@@ -64,18 +64,20 @@ pub(super) fn query(
 ) -> (Features, Option<GeneratedCommandsCaps>) {
     let mut feature = Features::default();
     let mut properties = Properties::default();
+    let mut driver = vk::PhysicalDeviceDriverProperties::default();
+    let mut device = vk::PhysicalDeviceProperties2::default()
+        .push_next(&mut properties)
+        .push_next(&mut driver);
     if available {
         unsafe {
             instance.get_physical_device_features2(
                 physical,
                 &mut vk::PhysicalDeviceFeatures2::default().push_next(&mut feature),
             );
-            instance.get_physical_device_properties2(
-                physical,
-                &mut vk::PhysicalDeviceProperties2::default().push_next(&mut properties),
-            );
+            instance.get_physical_device_properties2(physical, &mut device);
         }
     }
+    let physical_properties = device.properties;
     let required = vk::ShaderStageFlags::VERTEX | vk::ShaderStageFlags::FRAGMENT;
     let enabled = available
         && feature.device_generated_commands != 0
@@ -87,8 +89,20 @@ pub(super) fn query(
     feature.p_next = std::ptr::null_mut();
     feature.device_generated_commands = enabled.into();
     feature.dynamic_generated_pipeline_layout = 0;
+    let mut stages = properties.supported_indirect_commands_shader_stages;
+    if enabled
+        && stages.contains(vk::ShaderStageFlags::TASK_EXT)
+        && driver.driver_id == vk::DriverId::MESA_RADV
+        && physical_properties.device_id == 0x7550 // Navi 48
+        && physical_properties.driver_version == vk::make_api_version(0, 26, 2, 5)
+    {
+        // First-Load watchdog in RADV's generated task/mesh ACE stream.
+        // Ordinary mesh draws preserve the same shader and guest operands.
+        stages &= !vk::ShaderStageFlags::TASK_EXT;
+        eprintln!("vk: declining generated task-stage draws on Navi 48 RADV 26.2.5; ordered native mesh draws retain the task stage");
+    }
     let caps = enabled.then_some(GeneratedCommandsCaps {
-        stages: properties.supported_indirect_commands_shader_stages,
+        stages,
         max_sequences: properties.max_indirect_sequence_count,
         max_tokens: properties.max_indirect_commands_token_count,
         max_token_offset: properties.max_indirect_commands_token_offset,
