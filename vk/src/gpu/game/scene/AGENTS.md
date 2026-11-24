@@ -1,5 +1,5 @@
 - Separate scene pipeline/layout from camera/depth/extent/completion lease. Capture original GPU inputs at defining draw, reconstruct only at proven HDR consumer. Host snapshot ≠ current GPU uniforms.
-- History on renderer device and ordered queue. Reuse slot only on previous physical/fault receipt, not recording/frontend ordinal.
+- History on renderer device and ordered queue. Reuse a slot only on the previous physical completion and fault receipt.
 - Body retains extent-specific Context through completion, resize and failed submit. Private views/FSR mapped constants stay with invocation, no drop at acceptance or per-consumer recreation.
 - Full-canvas output ordinary native image. Separate identity-swizzled storage view preserves consumer alpha-one contract. Exclude internal reconstruction raster from guest counters.
 - GPU camera validation joins normal immutable completion verdict. Bytes/events/present only after pass, even on cache hit.

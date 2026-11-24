@@ -15,8 +15,8 @@ ZELDA_NVN_INPUT_LINEAGE=SOURCE_SHA256[,SOURCE_SHA256...]
 ```
 
 `ZELDA_NVN_INPUT_LINEAGE` accepts one to sixteen full native Source SHA-256 keys.
-Use the original Source identity retained in `native-direct/*.origin`, rather
-than a pipeline fingerprint or an artifact identity. The `configured` line
+Read the original Source SHA-256 from `native-direct/*.origin`. The
+`configured` line
 reports the selector count and whether input-authority capture is enabled. To
 keep one known parameter binding in scope, add an exact role, slot and size:
 
@@ -66,8 +66,7 @@ at least four zero bytes. It includes at most sixteen runs and reports truncatio
 A material row labelled `qualified-surface` came from the original successful
 operation-local surface selection. `full-material` records the complete admitted
 binding when a narrower selection was unavailable. Neither label proves that a
-conditional shader instruction executed. Missing representable image geometry is
-reported as `region=None`, rather than inferred from an enclosing allocation.
+conditional shader instruction executed. When exact image geometry cannot be represented, the trace reports `region=None`.
 Each retained image observation keeps its original weak surface identity and
 diagnostic budget through acceptance. It does not retain device storage.
 

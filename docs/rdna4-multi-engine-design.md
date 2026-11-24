@@ -1,6 +1,6 @@
 # One dependency frontier, multiple GPU engines
 
-Build the device execution lanes as part of [the architecture pass](zelda-performance-direction.md). Extend the original ordered issue and resource owners rather than building another frame graph beside them. The GPU need not wait for host work unrelated to its next useful operation.
+Build the device execution lanes as part of [the architecture pass](zelda-performance-direction.md). Extend the original ordered issue and resource owners. The GPU need not wait for host work unrelated to its next useful operation.
 
 | Owner | Product | Rule |
 | --- | --- | --- |
@@ -11,7 +11,7 @@ Build the device execution lanes as part of [the architecture pass](zelda-perfor
 
 ## Exercise the whole route
 
-Use a private compute lane for the proven independent full-detile class. Publish the input proof at admission, give each independently live conversion its own final image or scratch lease, run it as soon as its producers permit, and order the first graphics consumer against that result. Drive the same operation through a graphics-lane backend where a device or format declines compute. Compare first-consumer start, active overlap and the critical graphics tail. If compute competes for the same bandwidth and pushes out the draw, change the placement or launch policy, not the proof model.
+Use a private compute lane for the proven independent full-detile class. Publish the input proof at admission, give each independently live conversion its own final image or scratch lease, run it as soon as its producers permit, and order the first graphics consumer against that result. Drive the same operation through a graphics-lane backend where a device or format declines compute. Compare first-consumer start, active overlap and the critical graphics tail. If compute competes for the same bandwidth and pushes out the draw, adjust placement or launch policy under the same proof model.
 
 For exclusive resources crossing families, emit the required matching release and acquire barriers at exact ranges or subresources and order them with the producer semaphore. Qualify any narrower ownership rule against the enabled features and actual resource creation. Concurrent sharing does not remove memory dependencies. Neither does same-queue submission order alone. Do not independently signal one unordered timeline from several queues.
 

@@ -4,7 +4,7 @@
 
 Discover queue families, memory requirements and enabled features for the actual Vulkan device. `vulkaninfo --show-video-props` shows physical profiles. A query with `RADV_EXPERIMENTAL=transfer_queue` can identify additional families on eligible RADV builds. It does not enable a family in Zelda or prove execution. Do not hard-code family or memory-type indices.
 
-CPU-visible local storage and GPU-only local storage share the VRAM budget. CPU access to mapped local VRAM traverses the BAR. A GPU access to GTT typically uses the device cache and crosses PCIe on a miss. Neither allocated bytes nor bus capability measures traffic. Read link state along the whole PCI path, not just the endpoint. Track heap budget and per-client DRM allocations separately from live leases and current consumers.
+CPU-visible local storage and GPU-only local storage share the VRAM budget. CPU access to mapped local VRAM traverses the BAR. A GPU access to GTT typically uses the device cache and crosses PCIe on a miss. Neither allocated bytes nor bus capability measures traffic. Read link state for every hop along the PCI path. Track heap budget and per-client DRM allocations separately from live leases and current consumers.
 
 | Class | Placement contract |
 | --- | --- |
@@ -22,7 +22,7 @@ Follow an actual hot range to placement, original publication and next consumer.
 
 Use SDMA for a substantial, already independent, representation-preserving copy class. It cannot decode ASTC, apply an arbitrary guest swizzle, scale or resolve samples. On [RADV](https://docs.mesa3d.org/drivers/radv.html), a buffer copy on the graphics family can use CP DMA or compute. Transfer-family image copies can take gang compute or use temporary storage if the exact format, tiling, pitch or extent declines SDMA. Inspect `radv_meta_buffer.c`, `radv_meta_copy.c` and `radv_sdma.c` in the Mesa reference described in the [source map](../SOURCE-MAP.md), using the installed driver revision.
 
-Use a producer-specific timeline, exact first-consumer wait and any required ownership transfers. Keep old readers, alias transitions and CPU releases. Compare first-consumer time and actual completion against same-queue execution. A DMA ring event must join the intended copy, not internal driver or kernel work.
+Use a producer-specific timeline, exact first-consumer wait and any required ownership transfers. Keep old readers, alias transitions and CPU releases. Compare first-consumer time and actual completion against same-queue execution. Join the DMA ring event to the exact copy being measured.
 
 ## Vulkan Video
 

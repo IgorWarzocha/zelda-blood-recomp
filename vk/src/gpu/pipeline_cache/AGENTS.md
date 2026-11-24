@@ -1,5 +1,5 @@
 - Cache bucket ≠ executable identity. Original owners retain artifact/driver/cache proof, no rehash/reparse unchanged bucket per consumer. Compute key covers complete artifact; host utilities separate.
 - Save via file-backed snapshot, no multi-GiB Vec. Merge under exclusive live lease → serialize/destroy private mirror outside. No live lease across FS or unrelated prep.
 - Publish atomic rename. No rewrite/truncate of possibly mapped inode, including MAP_PRIVATE. Unmap temporary before shortening. Preserve old cache on failure.
-- Native jobs use bounded persistent buckets, not global blob. Reuse loaded immutable receipt. Keep cold loads/actual mutation visible.
+- Use bounded persistent buckets for native jobs. Reuse loaded immutable receipt. Keep cold loads/actual mutation visible.
 - Preserve Vulkan internal sync. No EXTERNALLY_SYNCHRONIZED_BIT without full owning sync contract.

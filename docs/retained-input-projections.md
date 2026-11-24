@@ -37,9 +37,9 @@ optional reuse without granting new authority. An identical already-mapped
 page remains the existing no-op.
 
 The owner retains its new local mapping generation. Alias backing, converted
-publication geometry and scene storage identity use this generation instead
-of the global map revision. Existing unsupported resident-image remaps keep
-their fault path when the original physical interpretation changes.
+publication geometry and scene storage identity use that generation. Existing
+unsupported resident-image remaps keep their fault path when the original
+physical interpretation changes.
 
 A global map or registry-owner generation remains a cheap change detector.
 Installation and retirement publish the same original owner generation under

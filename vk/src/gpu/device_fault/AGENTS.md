@@ -1,4 +1,4 @@
 - One sticky fault verdict across cached/new work. Signaled timeline or no device-lost return ≠ defined output after masked reset.
-- Prove watchdog/reset coverage at selected-device boundary, not from deviceFaultReportMasked name/version. Keep AMDGPU observer until equivalent coverage.
+- Prove watchdog and reset coverage at the selected-device boundary. Keep AMDGPU observer until equivalent coverage.
 - QUERY_STATE2 compares global reset/VRAM generations with context creation; does not clear reset flag. Observer submits nothing and cannot name culprit.
 - Bind observer to verified Vulkan render major/minor; retain device identity. No guessed node, journal polling or per-progress association rebuild.

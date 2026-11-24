@@ -126,7 +126,7 @@ temporarily installs RET_HOST in LR and clears the guest continuation chain.
 The original sequence prologue then stores that different LR to guest stack.
 Restoring registers at nested exit would not restore the original stack bytes.
 
-The selected route instead keeps the current native execution Frame:
+The selected route keeps the current native execution Frame:
 
 1. The optional observer selector makes
    [native leaf admission](../compiled-guest/bridge/src/checkpoint.rs) decline

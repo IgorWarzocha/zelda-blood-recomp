@@ -6,7 +6,7 @@ Use the read-only `/home/igorw/Server/Frameworks/zelda-references/echora` checko
 
 - **Ongoing: hot native execution.** Follow reached calls and continuations to avoid redundant admission, clocks and state exchange. Preserve override checks, preemption, and each original public entry.
 - [ ] **Hot text layout.** Compare equivalent ordinary RX products, then isolate backing with the same ELF. Check wider scene coverage, instruction fetch, actual huge-page backing and startup costs. See [native text layout](rust-native-text-layout.md). References: `bc4cf7e`, `de3bcb9`.
-- [x] **Direct linked public calls.** Live admission can lend the exact native entry instead of redoing bridge lookup. Keep the trampoline and dynamic fallback. References: `1d1f03e`, `72b2b3b`.
+- [x] **Direct linked public calls.** Live admission can lend the exact native entry and skip repeat bridge lookup. Keep the trampoline and dynamic fallback. References: `1d1f03e`, `72b2b3b`.
 - [x] **Original procedure continuations.** Group eligible procedures under their original unwind and execution boundaries. Keep original entries, guards and side exits. Reference: `a222681`.
 - [x] **Vector and FP fallbacks.** Lower common scalar and packed operations natively. Exceptional values keep the original value-only helper. References: `ca3fda4`, `938447f`, `148e07f`.
 - [x] **Scheduler continuity.** Lend live ownership and horizon to eligible checkpoints, yields and core queries. Parked calls retain admission through wake and core grant. Reference: `f741102`.

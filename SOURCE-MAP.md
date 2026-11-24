@@ -1,6 +1,6 @@
 # Zelda recompilation source map
 
-Local handoff for the Rust-port orchestrator. Paths and working-tree status checked on 8 November 2026. This is a map of the existing implementation, not a prescribed Rust architecture or permission to modify the original project.
+Local handoff for the Rust-port orchestrator. Paths and working-tree status checked on 8 November 2026. Use this map to navigate the existing read-only implementation.
 
 ## Machines and project roots
 
@@ -8,7 +8,7 @@ Local handoff for the Rust-port orchestrator. Paths and working-tree status chec
 | --- | --- |
 | **Server:** `/home/igorw/Work/zelda-pc` | Canonical C, C++, Python and shader sources. Do development, CPU analysis and builds here. |
 | **Server:** `/home/igorw/Work/zelda-rust` | Separate destination Igor created for the Rust project. This document lives here. |
-| **Desktop:** `/home/igorw/Documents/zelda_pc` | Runtime staging, GPU execution, timed input routes, logs and frame captures. Not the canonical source checkout. Note the underscore in this path. |
+| **Desktop:** `/home/igorw/Documents/zelda_pc` | Runtime staging, GPU execution, timed input routes, logs and frame captures. Note the underscore in this path. |
 | **Desktop:** `/home/igorw/Work/zelda-pc` | SSHFS view of the server source, through `/home/igorw/Server/Work/zelda-pc`. Editing it edits the server project. |
 | **Desktop:** `/home/igorw/Work/zelda-rust` | SSHFS view of the Rust destination, through `/home/igorw/Server/Work/zelda-rust`. |
 | **Server:** `/home/igorw/Frameworks/mesa` | Read-only Mesa driver source. Desktop view: `/home/igorw/Server/Frameworks/mesa`. Use the revision matching the installed driver when tracing RADV. |
@@ -49,11 +49,11 @@ git -C /home/igorw/Work/zelda-pc diff --cached --stat
 git -C /home/igorw/Work/zelda-pc show 597b0f9:runtime/vk_backend.c
 ```
 
-`git show <commit>:<path>` reads the committed baseline without disturbing the experimental working tree. Source status will evolve after this handoff, so recheck it rather than assuming this snapshot remains current.
+`git show <commit>:<path>` reads the committed baseline without disturbing the experimental working tree. Recheck the source status before using this snapshot.
 
 ## Host runtime: `runtime/`
 
-These are navigation groups, not proposed Rust crate boundaries. The existing runtime has shared state and callbacks across these files.
+Use these groups to navigate the host runtime. The existing runtime has shared state and callbacks across these files.
 
 | Responsibility | Starting files |
 | --- | --- |
@@ -102,7 +102,7 @@ The main flow is generated guest code calling host NVN entry points, recording c
 5. `tools/vendor/ryujinx/` and `tools/vendor/macnativegames/` are upstream vendor inputs. Keep them unchanged. Supported adaptations belong in the owning adapter or patch mechanism.
 6. `build/xlate/totk_xlate` and `build/xlate/totk_xlate.id` are the built translator and its cache identity. Keep the pair together.
 
-This machinery can initially remain behind a narrow interface rather than becoming a second shader-compiler rewrite. Native matrix, task and mesh behaviour must survive the port. Stored shader `.in` files already contain lowered code, so replaying them alone does not validate a changed Ampere lowerer.
+The initial port can keep this translation machinery behind a narrow interface. Native matrix, task and mesh behaviour must survive the port. Stored shader `.in` files already contain lowered code, so replaying them alone does not validate a changed Ampere lowerer.
 
 ## Recompiler and build tooling
 
@@ -120,7 +120,7 @@ This machinery can initially remain behind a narrow interface rather than becomi
 | `tools/check_content.py` | Staged-content check preventing accidental publication of game-derived files. |
 | `build/oot-update/build.ninja` | Current Linux compilation inventory. Useful for distinguishing linked runtime files from unused source. Generated, not an editing target. |
 
-The existing generator emits GNU C with specific calling conventions, vector types and runtime entry points. Retaining generated C initially requires preserving the ABI, not merely reproducing function names in Rust. Start with `Cpu`, `GuestFn`, `RtModule`, guest jump handling, module layout and host callbacks. Guest addresses currently equal host addresses, and the scheduler governs when guest threads may execute.
+The existing generator emits GNU C with specific calling conventions, vector types and runtime entry points. Any initial reuse of generated C requires preserving its full ABI. Start with `Cpu`, `GuestFn`, `RtModule`, guest jump handling, module layout and host callbacks. Guest addresses currently equal host addresses, and the scheduler governs when guest threads may execute.
 
 ## Private inputs and generated outputs
 
@@ -132,7 +132,7 @@ These are local development inputs, **not publishable source**. Do not upload th
 | `build/oot-update/exefs/` | Prepared executable modules and NPDM used by the current build. |
 | `build/oot-update/expected.json` | Hash expectations for the prepared executable inputs. |
 | `build/oot-update/romfs/` | Asset index and container link. The target of `romfs.bin` must be valid on the machine running the game. |
-| `generated/oot-update/` | Private generated C for `main`, `subsdk0` and `sdk`, plus generated layout and patch headers. Change the generator, not these files. |
+| `generated/oot-update/` | Private generated C for `main`, `subsdk0` and `sdk`, plus generated layout and patch headers. Make changes in the generator. |
 | `build/oot-update/` | Host executable, objects, build rules and development evidence. Much of it is private or game-derived. |
 | `build/profile-oot-update/save/` | Canonical live save data. The desktop currently reaches it through the server mount. Never use it for destructive port experiments. |
 
@@ -156,7 +156,7 @@ On the **server**, beneath `/home/igorw/Work/zelda-pc`:
 - `build/notes/upstream-watch/20261108-source-count.json`: measured source counts. Physical lines are not a proven minimum or an authorship count.
 - `build/notes/vendor-rust-assessment.md`: earlier reuse and Rust assessment.
 - `build/notes/upstream-watch/v160-build.log`: supported build evidence for the current experimental runtime.
-- `build/notes/`: accumulated investigations and captures. Temporary evidence, not another canonical implementation. Files named `before`, saved patches and old proposals may describe rejected approaches.
+- `build/notes/`: accumulated investigations and captures. Temporary evidence for reference. Files named `before`, saved patches and old proposals may describe rejected approaches.
 
 On the **desktop**, beneath `/home/igorw/Documents/zelda_pc`:
 
@@ -168,7 +168,7 @@ On the **desktop**, beneath `/home/igorw/Documents/zelda_pc`:
 
 Most full frame captures remain on the desktop. Do not assume every desktop evidence directory is mirrored to the server. Images show one moment, not a measured flicker rate. Keep neural rendering, AA and actual queries intact when claiming equivalent output. Do not use skipped shaders, guessed results or an emulator as a substitute deliverable.
 
-GPU runs belong on desktop workspace 4 without switching Igor's active workspace. Existing bring-up policy bounds runs with 12 GiB RAM, no swap and a wall-clock timeout. Use game-owned frame captures, not screenshots of Igor's desktop. New tests or synthetic harnesses require Igor's permission under the source project's current policy.
+GPU runs belong on desktop workspace 4 without switching Igor's active workspace. Existing bring-up policy bounds runs with 12 GiB RAM, no swap and a wall-clock timeout. Use only game-owned frame captures. New tests or synthetic harnesses require Igor's permission under the source project's current policy.
 
 ## Upstream references and licences
 

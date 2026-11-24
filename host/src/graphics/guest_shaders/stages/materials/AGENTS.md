@@ -1,4 +1,4 @@
 - Charge original shared metadata/backing once across cache borrowers. Refresh lazy metadata only after publication generation changes. Separate payload, container charge, native storage and logical row loans.
 - `material_cache_storage_bytes` → current unique backing charge of cache borrowers. Excludes backing held only outside cache. Not total process/device residency.
 - `material_evicted_storage_live_bytes` → cumulative bytes at last cache release while original witness still has an owner. Reuse/release can count again. Compare matched-window deltas as churn. Never present as current VRAM or add to cache-storage gauge.
-- Retention telemetry reads the live budget ledger, not the material graph. Revoked cache products leave both lookup and eviction order at the exact retirement notification; active borrowers survive independently.
+- Read retention telemetry from the live budget ledger. Revoked cache products leave both lookup and eviction order at the exact retirement notification; active borrowers survive independently.

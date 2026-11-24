@@ -12,7 +12,7 @@ keeps the full original binding and shader fault path. No GPU readback is
 introduced to narrow a material.
 
 Before native linking, required rows keep the ordinary packed input capture.
-Optional rows with one readable, unguarded CPU-backed mapping can instead keep
+Optional rows with one readable, unguarded CPU-backed mapping can keep
 the pre-write generation at that same ordered cut. Native write faults and
 checked host writes preserve modified pages before mutation. An image still
 uncopied when its slot is selected fills its final mapped upload directly from

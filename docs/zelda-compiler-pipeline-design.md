@@ -5,7 +5,7 @@ Split the reusable compiler graph from the resumable invocation graph. Carry the
 | Owner | Reusable product | Per-occurrence input |
 | --- | --- | --- |
 | Source and analysis | Decoded source, control flow, immutable resource-use projection and shader-stage effects | Captured values for the current invocation, never a stale resource or guest-byte proof |
-| Native compilation and installation | Executable by source, capabilities and actual specialisation, including admitted bank policy | Exact live executable selection and consumer demand; prioritise the same pending product rather than starting another compile |
+| Native compilation and installation | Executable by source, capabilities and actual specialisation, including admitted bank policy | Exact live executable selection and consumer demand. Prioritise the existing pending product |
 | Stage publication | Bank-use layout, rooted directory construction and stable mapping or selected-resource products under original owners | Changed root words, late selection, exact revoked or replaced mappings and producer receipts |
 | Ordered issue | Native command and effects plan consuming those products directly | Original sequence, live resource/argument versions, fault position, readiness and completion leases |
 

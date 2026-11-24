@@ -4,7 +4,7 @@ Trace the oldest blocked graphics prefix to the exact event or address predicate
 
 ## Scheduler ownership
 
-- [Address signalling](../kernel/src/address.rs) checks the actual guest word and wakes the selected address waiters. One waiter takes the direct route. Multiple waiters require the current priority and original ordering rules. [Wake](../kernel/src/wait.rs) makes a continuation eligible, rather than completing its graphics work.
+- [Address signalling](../kernel/src/address.rs) checks the actual guest word and wakes the selected address waiters. One waiter takes the direct route. Multiple waiters require the current priority and original ordering rules. [Wake](../kernel/src/wait.rs) marks the continuation eligible to resume.
 - [Scheduler drive](../kernel/src/drive.rs) expires waits and sleeps, handles preemption and settles eligible continuations. A resumed continuation still needs core admission and its original register result. [Native gate](../host/src/native_threads/gate.rs) samples the wake generation before polling, then parks or returns the completed continuation.
 - [DispatchLease](../kernel/src/dispatch_lease.rs) answers only a live owner inside the last driven horizon, clipped by the next timer. Yield services take the fast route only when the core's waiter row is empty. An eligible waiter returns to the kernel's priority decision. The lease does not advance time or authorise extending a grant.
 - [Timers](../kernel/src/timers.rs) retain one indexed deadline per guest thread. Due membership comes from deadlines and publication preserves creation order. A no-deadline address wait such as the observed one is not a timer release.

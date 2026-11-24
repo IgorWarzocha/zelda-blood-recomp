@@ -1,4 +1,4 @@
-- Present retained source with exact producer/fault receipt. Host redraw uses fault-validated private copy, no new guest acknowledgment. Reuse resources; serialize queue calls, not recording.
+- Present retained source with exact producer/fault receipt. Host redraw uses fault-validated private copy, no new guest acknowledgment. Reuse resources. Serialise queue calls and allow independent recording.
 - Host callback never acquires replay renderer. Transfer original copy/resource lease through last physical read on exact producer timeline. Borrowed diagnostic source still copied if no ownership transfers.
 - Guest frame timestamp ends at retained source copy, not deferred WSI. Host GPU work inside later guest span → duration unavailable, not guest time.
 - Only guest Displayed postpones idle refresh. Failure may replace pixels, never delay retries or count as success.
