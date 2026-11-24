@@ -80,14 +80,20 @@ impl Cache {
                 // input key. Keep the declaration even if the first user is mesh.
                 let vertex_input = if device.caps().dynamic_vertex_input {
                     Some(Arc::new(
-                        nvn::VertexInput::new(
-                            device.caps(),
+                        nvn::VertexInput::with_divisors(
+                            device,
                             &vertices.bindings,
                             &vertices.attributes,
+                            &vertices.divisors,
                         )
                         .map_err(fault)?,
                     ))
                 } else {
+                    if vertices.divisors.iter().any(|&divisor| divisor != 1) {
+                        return Err(fault(
+                            "NVN vertex divisors require enabled dynamic vertex input",
+                        ));
+                    }
                     None
                 };
                 let inputs = Arc::new(InputLayout {
