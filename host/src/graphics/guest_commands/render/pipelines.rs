@@ -238,7 +238,7 @@ impl Key {
         // Vulkan ignores input assembly for mesh shaders, but NVN selects
         // depth bias by the *output* primitive even on that route.
         let raster_topology = match e.artifacts[3] {
-            Some(mesh) => mesh_topology(&mesh.spirv).map_err(InstallError::State)?,
+            Some(mesh) => mesh_primitive(mesh).map_err(InstallError::State)?,
             None => p.topology,
         };
         let recipe = GraphicsRecipe {
@@ -312,24 +312,15 @@ enum InstallError {
     Startup(BootFault),
 }
 
-fn mesh_topology(spirv: &[u32]) -> Result<vk::PrimitiveTopology, BootFault> {
-    let mut words = spirv.get(5..).unwrap_or_default();
-    while let Some(&header) = words.first() {
-        let len = (header >> 16) as usize;
-        if len == 0 || len > words.len() {
-            break;
-        }
-        if header as u16 == 16 && len >= 3 {
-            match words[2] {
-                27 => return Ok(vk::PrimitiveTopology::POINT_LIST),
-                5269 => return Ok(vk::PrimitiveTopology::LINE_LIST),
-                5298 => return Ok(vk::PrimitiveTopology::TRIANGLE_LIST),
-                _ => (),
-            }
-        }
-        words = &words[len..];
+/// The shader owner recorded this mode when it emitted the module. A mesh
+/// without one still fails here, before a pipeline is created.
+fn mesh_primitive(mesh: &n::Artifact) -> Result<vk::PrimitiveTopology, BootFault> {
+    match mesh.mesh_output {
+        Some(n::MeshOutput::Points) => Ok(vk::PrimitiveTopology::POINT_LIST),
+        Some(n::MeshOutput::Lines) => Ok(vk::PrimitiveTopology::LINE_LIST),
+        Some(n::MeshOutput::Triangles) => Ok(vk::PrimitiveTopology::TRIANGLE_LIST),
+        None => Err(fault("mesh shader has no output primitive execution mode")),
     }
-    Err(fault("mesh shader has no output primitive execution mode"))
 }
 
 impl InstallError {

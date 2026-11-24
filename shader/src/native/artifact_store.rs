@@ -225,7 +225,12 @@ pub(super) fn load(
         return Err("native artifact payload size".into());
     }
     let mut input = payload.as_slice();
-    let artifact = Artifact::get(&mut input).map_err(str::to_owned)?;
+    // An older product, or one whose stored shape changed, is a miss. The
+    // caller compiles that shader again. Checksummed corruption still fails.
+    let artifact = match Artifact::get(&mut input) {
+        Ok(artifact) => artifact,
+        Err(_) => return Ok(None),
+    };
     if !input.is_empty()
         || artifact.abi_version != ABI_VERSION
         || artifact.program != source.info().map_err(|e| e.to_string())?

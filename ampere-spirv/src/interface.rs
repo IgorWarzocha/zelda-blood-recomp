@@ -345,6 +345,15 @@ pub use offset::*;
 mod analysis;
 pub use analysis::Analysis;
 
+/// Output primitive emitted for a mesh shader. Absent for every other stage,
+/// and for a mesh module that did not declare one.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum MeshOutput {
+    Points,
+    Lines,
+    Triangles,
+}
+
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Artifact {
     /// Stable digest of actual SPIR-V, ABI and stage, computed once at compile.
@@ -355,6 +364,9 @@ pub struct Artifact {
     pub interface: Interface,
     pub local_size: [u32; 3],
     pub program: ProgramInfo,
+    /// Taken from the execution mode written into this module. Pipeline variants
+    /// read it here; they do not scan the SPIR-V again.
+    pub mesh_output: Option<MeshOutput>,
 }
 
 impl Artifact {

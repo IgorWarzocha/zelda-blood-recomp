@@ -313,8 +313,11 @@ regression the last batch exposed.
 Inspect the combined diff and dependencies, not just PR descriptions. Confirm
 the merged runtime tree matches the measured candidate. Rebuild the host when
 its current binary differs and query the actual shader compiler identity.
-Shader-source changes require their normal new cache identity. Lifter changes
-need a freshly emitted guest product for the assembled batch, not each commit.
+Shader-source changes require their normal new cache identity. The on-disk
+native shader cache is disposable: an optimization that changes the compiled
+artifact or its stored shape rebuilds those shaders instead of preserving the
+old product. Lifter changes need a freshly emitted guest product for the
+assembled batch, not each commit.
 
 Run `python3 tools/compare_replay.py BASE_RUN CANDIDATE_RUN` for completed
 replay captures. It joins displayed intervals, replay wall time and official

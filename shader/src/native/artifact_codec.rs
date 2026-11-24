@@ -115,6 +115,7 @@ enumeration!(ImageShape { 0 => D1, 1 => D2, 2 => D3, 3 => Cube, 4 => Buffer });
 enumeration!(ImageKind { 0 => Sampled, 1 => Storage });
 enumeration!(GeometryInput { 0 => Points, 1 => Lines, 2 => LinesAdjacency,
     3 => Triangles, 4 => TrianglesAdjacency });
+enumeration!(MeshOutput { 0 => Points, 1 => Lines, 2 => Triangles });
 enumeration!(TessDomain { 0 => Triangles, 1 => Quads, 2 => Isolines });
 enumeration!(TessSpacing { 0 => Equal, 1 => FractionalEven, 2 => FractionalOdd });
 impl Codec for DriverKind {
@@ -273,15 +274,30 @@ record!(ProgramInfo {
     max_output_vertices,
     invocations
 });
-record!(Artifact {
-    fingerprint,
-    abi_version,
-    stage,
-    spirv,
-    interface,
-    local_size,
-    program
-});
+impl Codec for Artifact {
+    fn put(&self, out: &mut Vec<u8>) {
+        self.fingerprint.put(out);
+        self.abi_version.put(out);
+        self.stage.put(out);
+        self.spirv.put(out);
+        self.interface.put(out);
+        self.local_size.put(out);
+        self.program.put(out);
+        self.mesh_output.put(out);
+    }
+    fn get(input: &mut &[u8]) -> ReadResult<Self> {
+        Ok(Self {
+            fingerprint: Codec::get(input)?,
+            abi_version: Codec::get(input)?,
+            stage: Codec::get(input)?,
+            spirv: Codec::get(input)?,
+            interface: Codec::get(input)?,
+            local_size: Codec::get(input)?,
+            program: Codec::get(input)?,
+            mesh_output: Codec::get(input)?,
+        })
+    }
+}
 record!(TessEval {
     domain,
     spacing,

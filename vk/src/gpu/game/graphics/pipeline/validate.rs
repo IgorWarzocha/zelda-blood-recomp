@@ -4,6 +4,7 @@ impl GraphicsCompiler {
         &self,
         spec: &GraphicsPipeline<'_>,
         native: Option<&super::super::super::native::NativePipelineOptions>,
+        draw_parameters: bool,
     ) -> Result<(bool, bool, Vec<DescriptorBinding>), Error> {
         if self.is_faulted() {
             return Err(Error::Device);
@@ -29,11 +30,7 @@ impl GraphicsCompiler {
             "negative_one_to_one requires enabled depth-clip-control feature"
         );
         reject!(
-            !self.logical.shader_draw_parameters
-                && spec
-                    .stages
-                    .iter()
-                    .any(|s| super::uses_draw_parameters(s.spirv)),
+            !self.logical.shader_draw_parameters && draw_parameters,
             Error::Unsupported,
             "SPIR-V DrawParameters requires enabled shaderDrawParameters"
         );

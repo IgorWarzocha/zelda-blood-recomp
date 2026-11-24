@@ -6,8 +6,8 @@ mod validate;
 use super::{super::GameRenderer, DescriptorBinding, GraphicsPipeline};
 use crate::Error;
 use ash::vk;
+use features::stage_facts;
 pub(super) use features::uses_draw_parameters;
-use features::{requires_sample_shading, writes_sample_mask};
 
 pub(super) struct Pipeline {
     pub identity: crate::gpu::resource_identity::Identity,
@@ -128,9 +128,14 @@ impl GraphicsCompiler {
             native.as_ref().map_or(1, |n| n.rasterization_samples),
         )?;
         let dynamic_native = native.is_some() && self.logical.native_graphics.is_some();
+        let admitted: Vec<_> = spec
+            .stages
+            .iter()
+            .map(|stage| stage_facts(stage.spirv))
+            .collect();
         let sample_shading = samples != vk::SampleCountFlags::TYPE_1
-            && spec.stages.iter().any(|s| {
-                s.stage == vk::ShaderStageFlags::FRAGMENT && requires_sample_shading(s.spirv)
+            && spec.stages.iter().zip(&admitted).any(|(stage, facts)| {
+                stage.stage == vk::ShaderStageFlags::FRAGMENT && facts.sample_shading
             });
         if sample_shading && self.logical.core_features.sample_rate_shading == 0 {
             return Err(Error::Unsupported);
@@ -162,7 +167,9 @@ impl GraphicsCompiler {
                 return Err(Error::Unsupported);
             }
         }
-        let (mesh, task, bindings) = self.validate_graphics(spec, native.as_ref())?;
+        let draw_parameters = admitted.iter().any(|facts| facts.draw_parameters);
+        let (mesh, task, bindings) =
+            self.validate_graphics(spec, native.as_ref(), draw_parameters)?;
         if !matches!(
             spec.shading_rate.combiner,
             vk::FragmentShadingRateCombinerOpKHR::KEEP
@@ -173,27 +180,9 @@ impl GraphicsCompiler {
             eprintln!("vk.pipeline_failure: unsupported palette shading-rate combiner");
             return Err(Error::Unsupported);
         }
-        let native_rates = spec.stages.iter().any(|s| {
-            let mut offset = 5;
-            while let Some(&word) = s.spirv.get(offset) {
-                let count = (word >> 16) as usize;
-                if count == 0 || offset + count > s.spirv.len() {
-                    break;
-                }
-                // Only the primitive output requires the primitive feature;
-                // a fragment ShadingRateKHR input uses the same capability.
-                let primitive = match word & 0xffff {
-                    71 if count == 4 => s.spirv[offset + 2] == 11 && s.spirv[offset + 3] == 4432,
-                    72 if count == 5 => s.spirv[offset + 3] == 11 && s.spirv[offset + 4] == 4432,
-                    _ => false,
-                };
-                if primitive {
-                    return true;
-                }
-                offset += count;
-            }
-            false
-        });
+        // The admission walk already saw BuiltIn PrimitiveShadingRateKHR.
+        // A fragment input and a primitive output share that feature gate.
+        let native_rates = admitted.iter().any(|facts| facts.primitive_rate);
         if native_rates
             && !self
                 .logical
@@ -225,10 +214,9 @@ impl GraphicsCompiler {
             );
             return Err(Error::Unsupported);
         }
-        let writes_sample_mask = spec
-            .stages
-            .iter()
-            .any(|s| s.stage == vk::ShaderStageFlags::FRAGMENT && writes_sample_mask(s.spirv));
+        let writes_sample_mask = spec.stages.iter().zip(&admitted).any(|(stage, facts)| {
+            stage.stage == vk::ShaderStageFlags::FRAGMENT && facts.sample_mask
+        });
         let mut shading_rate = spec.shading_rate;
         if let Some(caps) = &self.logical.shading_rate {
             for encoded in &mut shading_rate.primitive_rates {

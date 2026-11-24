@@ -98,6 +98,7 @@ fn compile_using(
     let mut denorm_flush_32 = false;
     let mut fma_types = FmaTypes::default();
     let mut shader_fma = FmaFeatures::default();
+    let mut mesh_output = None;
     let mut at = 5;
     while at < spirv.len() {
         let count = (spirv[at] >> 16) as usize;
@@ -113,6 +114,15 @@ fn compile_using(
         vulkan_memory_model |= spirv[at] & 0xffff == 17 && spirv.get(at + 1) == Some(&5345);
         preserved_float16 |= spirv[at] & 0xffff == 17 && spirv.get(at + 1) == Some(&4464);
         denorm_flush_32 |= spirv[at] & 0xffff == 17 && spirv.get(at + 1) == Some(&4465);
+        // OpExecutionMode. The same three modes the mesh emitter writes.
+        if mesh_output.is_none() && spirv[at] & 0xffff == 16 && count >= 3 {
+            mesh_output = match spirv[at + 2] {
+                27 => Some(interface::MeshOutput::Points),
+                5269 => Some(interface::MeshOutput::Lines),
+                5298 => Some(interface::MeshOutput::Triangles),
+                _ => None,
+            };
+        }
         at += count;
     }
     let warps = guest.words.iter().any(|word| {
@@ -166,6 +176,7 @@ fn compile_using(
                 ..Default::default()
             },
         },
+        mesh_output,
     })
 }
 

@@ -196,14 +196,22 @@ pub(super) fn canonical(
         .keys()
         .copied()
         .collect::<std::collections::BTreeSet<_>>();
+    let mut binding_words = Vec::new();
     let mut at = 5;
     while at < source.len() {
         let n = (source[at] >> 16) as usize;
         if n == 0 || at + n > source.len() {
             return Err(Error::Shader);
         }
-        if source[at] & 0xffff == 71 && n == 4 && source[at + 2] == 33 {
-            all.insert(source[at + 3]);
+        if source[at] & 0xffff == 71 && n == 4 {
+            match source[at + 2] {
+                34 if source[at + 3] != 0 => return Err(Error::Unsupported),
+                33 => {
+                    all.insert(source[at + 3]);
+                    binding_words.push(at + 3);
+                }
+                _ => {}
+            }
         }
         at += n;
     }
@@ -213,24 +221,10 @@ pub(super) fn canonical(
         .map(|(i, global)| (global, i as u32))
         .collect();
     let mut words = source.to_vec();
-    let mut at = 5;
-    while at < words.len() {
-        let n = (words[at] >> 16) as usize;
-        if n == 0 || at + n > words.len() {
-            return Err(Error::Shader);
-        }
-        if words[at] & 0xffff == 71 && n == 4 {
-            match words[at + 2] {
-                34 if words[at + 3] != 0 => return Err(Error::Unsupported),
-                33 => {
-                    // Optimizers may leave unused descriptor declarations in
-                    // SPIR-V. All live ones must have a reflected mapping.
-                    words[at + 3] = *local.get(&words[at + 3]).ok_or(Error::Missing)?;
-                }
-                _ => {}
-            }
-        }
-        at += n;
+    for at in binding_words {
+        // Optimizers may leave unused descriptor declarations in SPIR-V.
+        // All live ones must have a reflected mapping.
+        words[at] = *local.get(&words[at]).ok_or(Error::Missing)?;
     }
     Ok(Stage {
         stage,
