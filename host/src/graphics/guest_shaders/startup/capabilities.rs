@@ -6,6 +6,8 @@ pub(in crate::graphics::guest_shaders) struct ShaderCaps {
     pub sampled_limit: u32,
     pub subgroup32_stages: vk::ShaderStageFlags,
     pub subgroup_size: u32,
+    /// `maxComputeWorkgroupSubgroups` for the device that will pin these shaders.
+    pub max_compute_workgroup_subgroups: u32,
     pub preserved_float16: bool,
     pub shader_fma: n::FmaFeatures,
     pub denorm_flush_32: bool,
@@ -26,6 +28,7 @@ impl From<&nvn::GpuCaps> for ShaderCaps {
             },
             subgroup32_stages: caps.subgroup32_stages,
             subgroup_size: caps.subgroup_size,
+            max_compute_workgroup_subgroups: caps.max_compute_workgroup_subgroups,
             preserved_float16: caps.preserved_float16,
             shader_fma: n::FmaFeatures {
                 float16: caps.shader_fma_float16,
@@ -40,11 +43,38 @@ impl From<&nvn::GpuCaps> for ShaderCaps {
 }
 
 impl ShaderCaps {
+    /// Nominal width for a stage, before a particular workgroup is known.
+    /// A zero local size still fits, so pinnable stages stay at 32 here.
     pub(super) fn stage_width(self, stage: n::Stage) -> u32 {
-        if self
-            .subgroup32_stages
-            .contains(graphics::stage_flags(stage))
-        {
+        self.subgroup_for(stage, [0, 0, 0])
+    }
+
+    /// 32 only when that stage may be pinned and, for compute, task, and mesh,
+    /// the workgroup fits in `maxComputeWorkgroupSubgroups`.
+    pub(in crate::graphics::guest_shaders) fn pins_subgroup32(
+        self,
+        stage: vk::ShaderStageFlags,
+        local_size: [u32; 3],
+    ) -> bool {
+        if !self.subgroup32_stages.contains(stage) {
+            return false;
+        }
+        let workgroup = stage.intersects(
+            vk::ShaderStageFlags::COMPUTE
+                | vk::ShaderStageFlags::TASK_EXT
+                | vk::ShaderStageFlags::MESH_EXT,
+        );
+        if !workgroup {
+            return true;
+        }
+        let invocations = u64::from(local_size[0])
+            .saturating_mul(u64::from(local_size[1]))
+            .saturating_mul(u64::from(local_size[2]));
+        invocations <= 32u64.saturating_mul(u64::from(self.max_compute_workgroup_subgroups))
+    }
+
+    fn subgroup_for(self, stage: n::Stage, local_size: [u32; 3]) -> u32 {
+        if self.pins_subgroup32(graphics::stage_flags(stage), local_size) {
             32
         } else {
             self.subgroup_size
@@ -63,9 +93,10 @@ impl ShaderCaps {
         source: &n::Source,
         spec: n::Specialization,
     ) -> Result<n::Specialization, BootFault> {
+        let info = source.info().map_err(fault)?;
         n::NativeDeviceSpecialization {
             sampled_limit: self.sampled_limit,
-            subgroup_size: self.stage_width(source.info().map_err(fault)?.stage),
+            subgroup_size: self.subgroup_for(info.stage, info.local_size),
             cooperative_matrix: self.matrix_wave32(),
             vulkan_memory_model: self.vulkan_memory_model,
             preserved_float16: self.preserved_float16,

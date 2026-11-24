@@ -10,6 +10,35 @@ use crate::error::Error;
 
 pub(super) const API_VERSION: u32 = vk::make_api_version(0, 1, 4, 0);
 
+/// RADV's on-disk shader cache defaults to about 1 GB and evicts past that,
+/// so a full cache drops compiled stages and the game builds them again.
+/// 10 GiB is a cap, not reserved space.
+///
+/// A value already in the environment is left unchanged.
+///
+/// # Safety
+///
+/// The first call must happen before any other thread in this process can
+/// read or write the environment. `set_var` is not synchronized with other
+/// threads. `Once` only serializes calls to this function; it does not make
+/// a later first call safe.
+pub unsafe fn reserve_shader_disk_cache() {
+    static ONCE: std::sync::Once = std::sync::Once::new();
+    ONCE.call_once(|| match std::env::var_os("MESA_SHADER_CACHE_MAX_SIZE") {
+        Some(value) => {
+            eprintln!("vk: MESA_SHADER_CACHE_MAX_SIZE={}", value.to_string_lossy());
+        }
+        None => {
+            // SAFETY: the caller promised no other thread can observe the
+            // environment yet. Nothing else writes this name.
+            unsafe { std::env::set_var("MESA_SHADER_CACHE_MAX_SIZE", "10G") };
+            eprintln!(
+                "vk: MESA_SHADER_CACHE_MAX_SIZE=10G (unset; RADV evicts its shader disk cache past about 1 GB)"
+            );
+        }
+    });
+}
+
 pub(super) struct Loaded {
     entry: ash::Entry,
     instance: ash::Instance,

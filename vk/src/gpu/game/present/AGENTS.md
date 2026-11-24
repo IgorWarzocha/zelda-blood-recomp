@@ -3,3 +3,4 @@
 - Guest frame timestamp ends at retained source copy, not deferred WSI. Host GPU work inside later guest span → duration unavailable, not guest time.
 - Only guest Displayed postpones idle refresh. Failure may replace pixels, never delay retries or count as success.
 - Lost surface → startup factory, SDL creation on video thread. Surface loss ≠ device fault. Window size ≠ guest scene resolution.
+- Swapchain image release is a CPU fence (`acquire.rs`). No submission waits on an acquire semaphore. A covered window holds that image and returns not-displayed; later presents poll the same fence and do not acquire another image. Rebuilding the swapchain abandons a still-pending fence instead of destroying it. The fresh wait is 1 ms because the guest thread blocks on the present reply.

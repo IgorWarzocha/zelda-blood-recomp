@@ -30,13 +30,14 @@ impl Recipe {
         source: &n::Source,
         target: CpuPreparationTarget,
     ) -> Result<n::Specialization, Error> {
-        if source.info().map_err(|e| e.to_string())?.stage != n::Stage::Compute {
+        let info = source.info().map_err(|e| e.to_string())?;
+        if info.stage != n::Stage::Compute {
             return Err("non-compute source in retained compute request".into());
         }
         target.project_native(
             source,
             self.spec.clone(),
-            target.compute_subgroup_size,
+            target.compute_program_subgroup(info.local_size),
             target.sampled_limit,
         )
     }

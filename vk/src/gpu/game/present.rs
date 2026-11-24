@@ -1,4 +1,5 @@
 //! Copies the guest's actual present image to the existing host window.
+mod acquire;
 mod blit;
 mod host;
 mod slots;
@@ -6,6 +7,7 @@ mod source;
 mod swapchain;
 use super::{GameRenderer, PresentOverlay, PresentTimings, graphics::command::image_barrier};
 use crate::Error;
+pub(in crate::gpu::game) use acquire::release_wsi_fences;
 use ash::vk;
 pub(super) use host::HostPresenter;
 pub use host::install_host_overlay_hooks;
@@ -16,8 +18,15 @@ pub const MAX_PRESENTS_IN_FLIGHT: usize = 4;
 pub(super) const PRESENT_SLOTS: usize = MAX_PRESENTS_IN_FLIGHT;
 
 struct PresentSlot {
-    acquire: vk::Semaphore,
     submitted: Option<super::Submitted>,
+}
+
+/// One acquired swapchain image whose release fence has not signaled yet.
+#[derive(Clone, Copy)]
+struct HeldImage {
+    index: u32,
+    suboptimal: bool,
+    slot: usize,
 }
 
 pub(super) fn srgb_encoded_format(format: vk::Format) -> bool {
@@ -64,15 +73,26 @@ pub(super) struct Present {
     ready: Vec<vk::Semaphore>,
     slots: Vec<PresentSlot>,
     next_slot: usize,
+    /// Signaled by the presentation engine when the acquired image may be used.
+    /// Never waited on a queue: that wait stalls later submissions, including
+    /// guest work when this owner shares the only graphics queue.
+    image_fence: vk::Fence,
+    /// `vkAcquireNextImageKHR` has taken `image_fence` and it has not been reset.
+    image_pending: bool,
+    held: Option<HeldImage>,
     views: Vec<vk::ImageView>,
     format: vk::Format,
     extent: vk::Extent2D,
     requested: vk::Extent2D,
 }
 impl Present {
-    pub(super) fn destroy(self, device: &ash::Device) {
-        for slot in self.slots {
-            unsafe { device.destroy_semaphore(slot.acquire, None) };
+    pub(super) fn destroy(self, device: &ash::Device, abandoned: &mut Vec<vk::Fence>) {
+        if self.image_pending {
+            // The presentation engine may never signal a fence for an image
+            // from a swapchain that is going away. Destroying it is invalid.
+            abandoned.push(self.image_fence);
+        } else if self.image_fence != vk::Fence::null() {
+            unsafe { device.destroy_fence(self.image_fence, None) };
         }
         for semaphore in self.ready {
             unsafe { device.destroy_semaphore(semaphore, None) };
@@ -169,104 +189,26 @@ impl GameRenderer {
         }) {
             self.retire_guest_swapchain()?;
         }
-        let acquire_start = Instant::now();
-        let trace = platform::frame_trace::Span::begin(
-            "wsi_acquire",
-            format_args!(
-                "source={id} host_owner={} host_refresh={host_refresh}",
-                self.lifetime.owner
-            ),
-        );
-        let mut rebuilt = false;
-        let (index, suboptimal, slot, acquire) = loop {
-            if self.graphics.present.is_none() {
-                self.recover_guest_swapchain(window_extent, source_srgb)?;
-                if self.graphics.present.is_none() {
-                    return Ok(PresentOutcome::NotDisplayed(
-                        PresentUnavailable::SurfaceUnavailable,
-                    ));
-                }
-            }
-            let slot = self.available_present_slot()?;
-            let acquire = self.graphics.present.as_ref().ok_or(Error::Surface)?.slots[slot].acquire;
-            if overlay.is_some() {
-                let present = self.graphics.present.as_ref().ok_or(Error::Surface)?;
-                if present.views.len() != present.images.len() {
-                    return Err(Error::Unsupported);
-                }
-            }
-            let present = self.graphics.present.as_ref().ok_or(Error::Surface)?;
-            match unsafe {
-                present.loader.acquire_next_image(
-                    present.handle,
-                    // An unmapped/DPMS-off compositor may withhold images.
-                    // Display availability must not pace real guest GPU work.
-                    0,
-                    acquire,
-                    vk::Fence::null(),
-                )
-            } {
-                Ok((index, suboptimal)) => break (index, suboptimal, slot, acquire),
-                Err(vk::Result::ERROR_OUT_OF_DATE_KHR) => {
-                    // No image was acquired. Rebuild this swapchain once.
-                    self.retire_guest_swapchain()?;
-                    if rebuilt {
-                        return Ok(PresentOutcome::NotDisplayed(PresentUnavailable::OutOfDate));
-                    }
-                    rebuilt = true;
-                }
-                Err(vk::Result::ERROR_SURFACE_LOST_KHR) => {
-                    // No image was acquired. The lost surface cannot be reused.
-                    self.invalidate_lost_surface()?;
-                    if rebuilt {
-                        return Ok(PresentOutcome::NotDisplayed(
-                            PresentUnavailable::SurfaceUnavailable,
-                        ));
-                    }
-                    rebuilt = true;
-                }
-                Err(vk::Result::TIMEOUT) => {
-                    platform::frame_trace::event(
-                        "wsi_unavailable",
-                        format_args!("source={id} reason=Timeout"),
-                    );
-                    return Ok(PresentOutcome::NotDisplayed(PresentUnavailable::Timeout));
-                }
-                Err(vk::Result::NOT_READY) => {
-                    platform::frame_trace::event(
-                        "wsi_unavailable",
-                        format_args!("source={id} reason=NotReady"),
-                    );
-                    return Ok(PresentOutcome::NotDisplayed(PresentUnavailable::NotReady));
-                }
-                Err(result) => {
-                    eprintln!(
-                        "vk present: acquire_next_image failed: {result:?} ({}), guest_image={id}, swapchain_images={}, extent={}x{}, requested={}x{}",
-                        result.as_raw(),
-                        present.images.len(),
-                        present.extent.width,
-                        present.extent.height,
-                        window_extent.width,
-                        window_extent.height
-                    );
-                    self.lifetime
-                        .faulted
-                        .store(true, std::sync::atomic::Ordering::Release);
-                    return Err(Error::Present {
-                        stage: "acquire_next_image",
-                        result: result.as_raw(),
-                    });
-                }
+        let acquire::ReadyImage {
+            index,
+            suboptimal,
+            slot,
+            acquire_ns,
+        } = match self.acquire_swapchain_image(
+            id,
+            window_extent,
+            source_srgb,
+            overlay.is_some(),
+            host_refresh,
+        )? {
+            acquire::Acquired::Ready(image) => image,
+            acquire::Acquired::Unavailable(reason) => {
+                return Ok(PresentOutcome::NotDisplayed(reason));
             }
         };
-        let acquire_ns = nanos(acquire_start);
-        drop(trace);
-        platform::frame_trace::event(
-            "wsi_acquired",
-            format_args!("source={id} index={index} slot={slot} acquire_ns={acquire_ns}"),
-        );
-        // After acquisition, failure must poison the renderer: the binary acquire
-        // semaphore cannot simply be reused without consuming the signal.
+        // The image is acquired and its release fence has been reset. A failure
+        // before present consumes it poisons the renderer: that image cannot be
+        // acquired again on this swapchain.
         let blit = (|| {
             if let Some(overlay) = overlay {
                 let format = self.graphics.present.as_ref().ok_or(Error::Surface)?.format;
@@ -282,7 +224,7 @@ impl GameRenderer {
         }
         let ready = self.graphics.present.as_ref().ok_or(Error::Surface)?.ready[index as usize];
         let submitted = self
-            .flush_recorded_sync(Some(acquire), Some(ready), "inline", "wsi-image")?
+            .flush_recorded_sync(None, Some(ready), "inline", "wsi-image")?
             .ok_or(Error::Phase)?
             .submitted();
         let present = self.graphics.present.as_mut().ok_or(Error::Surface)?;
@@ -409,7 +351,7 @@ impl GameRenderer {
             });
         }
         if let Some(present) = self.graphics.present.take() {
-            present.destroy(&self.logical.device);
+            present.destroy(&self.logical.device, &mut self.graphics.wsi_fences);
         }
         drop(queue_access);
         Ok(())

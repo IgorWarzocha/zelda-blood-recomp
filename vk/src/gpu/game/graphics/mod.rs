@@ -96,6 +96,9 @@ pub struct Graphics {
     pipelines: HashMap<u64, pipeline::Pipeline>,
     overlays: [Option<overlay::Overlay>; super::present::PRESENT_SLOTS],
     pub(super) present: Option<super::present::Present>,
+    /// Acquire fences whose swapchain was retired while the presentation
+    /// engine still held the image. Destroyed only after they signal.
+    pub(super) wsi_fences: Vec<vk::Fence>,
 }
 
 impl Graphics {
@@ -140,8 +143,9 @@ impl Graphics {
         }
         self.texel_view_owners.clear();
         if let Some(present) = self.present.take() {
-            present.destroy(device);
+            present.destroy(device, &mut self.wsi_fences);
         }
+        super::present::release_wsi_fences(device, &mut self.wsi_fences, true);
         for overlay in self.overlays.iter_mut().filter_map(Option::take) {
             overlay.destroy(device);
         }

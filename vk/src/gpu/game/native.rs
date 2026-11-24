@@ -67,6 +67,9 @@ pub struct NativeCapabilities {
     pub shader_stages: vk::ShaderStageFlags,
     pub subgroup32_stages: vk::ShaderStageFlags,
     pub subgroup_size: u32,
+    /// `maxComputeWorkgroupSubgroups`. A 32-lane compute, task, or mesh
+    /// workgroup may hold at most 32 times this many invocations.
+    pub max_compute_workgroup_subgroups: u32,
     pub subgroup_stages: vk::ShaderStageFlags,
     pub subgroup_operations: vk::SubgroupFeatureFlags,
     pub storage_image_read_without_format: bool,
@@ -264,6 +267,7 @@ impl GameRenderer {
             shader_stages: self.logical.native_shader_stages,
             subgroup32_stages: self.logical.native_subgroup32_stages,
             subgroup_size: self.logical.native_subgroup_size,
+            max_compute_workgroup_subgroups: self.logical.max_compute_subgroups,
             subgroup_stages: self.logical.native_subgroup_stages,
             subgroup_operations: self.logical.native_subgroup_operations,
             storage_image_read_without_format: self

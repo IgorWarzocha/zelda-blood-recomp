@@ -3,13 +3,13 @@ use super::*;
 
 pub(super) fn run() -> Result<(), String> {
     let args: Vec<_> = std::env::args_os().skip(2).collect();
-    if args.len() < 10 {
+    if args.len() < 12 {
         return Err("invalid native preparation job arguments".into());
     }
     let root = Path::new(&args[0]);
     let kind = args[1].to_str().ok_or("invalid job kind")?;
     let token = args[2].to_str().ok_or("invalid job token")?;
-    let vulkan_memory_model = match (kind, &args[10..]) {
+    let vulkan_memory_model = match (kind, &args[12..]) {
         ("original", [flag]) if flag == "1" => true,
         ("original", [flag]) if flag == "0" => false,
         ("exact" | "exact-record" | "candidate", []) => false, // already in the record
@@ -35,9 +35,22 @@ pub(super) fn run() -> Result<(), String> {
                 .map_err(|_| "invalid FMA widths")?,
         )
         .ok_or("invalid FMA widths")?,
+        device_subgroup_size: args[10]
+            .to_str()
+            .ok_or("invalid device subgroup")?
+            .parse()
+            .map_err(|_| "invalid device subgroup")?,
+        max_compute_workgroup_subgroups: args[11]
+            .to_str()
+            .ok_or("invalid workgroup subgroup limit")?
+            .parse()
+            .map_err(|_| "invalid workgroup subgroup limit")?,
     };
     if !target.compute_subgroup_size.is_power_of_two()
         || target.compute_subgroup_size > 128
+        || (target.device_subgroup_size != 0
+            && (!target.device_subgroup_size.is_power_of_two()
+                || target.device_subgroup_size > 128))
         || !["0", "1"].contains(&args[4].to_str().unwrap_or(""))
         || !["0", "1"].contains(&args[5].to_str().unwrap_or(""))
         || !["0", "1"].contains(&args[6].to_str().unwrap_or(""))

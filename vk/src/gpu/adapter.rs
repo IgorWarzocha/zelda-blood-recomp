@@ -1,7 +1,11 @@
 //! Discrete RADV selection.
 //!
-//! Integrated graphics and every other driver are ignored. The largest
-//! device-local heap wins when more than one discrete RADV device is present.
+//! Integrated graphics and every other driver are ignored. RADV older than
+//! Mesa 26.1.4 is ignored too: it launches a draw's task shaders before the
+//! cache flushes queued ahead of them, and the compute ring stalls until the
+//! kernel resets the GPU. `ZELDA_ALLOW_OLD_RADV=1` keeps that device. The
+//! largest device-local heap wins when more than one discrete RADV device is
+//! present.
 
 use std::ffi::CStr;
 
@@ -63,6 +67,26 @@ fn consider(
         || driver.driver_id != vk::DriverId::MESA_RADV
     {
         return None;
+    }
+    // Mesa 26.1.4 is "radv: fix a synchronization issue with taskmesh and
+    // pending cache flushes". Earlier RADV releases the draw's task shaders
+    // first, and the game's task draws stall the compute ring.
+    let driver_info = driver
+        .driver_info_as_c_str()
+        .ok()
+        .and_then(|info| info.to_str().ok())
+        .unwrap_or("");
+    if radv_before_task_flush(driver_info) {
+        if std::env::var_os("ZELDA_ALLOW_OLD_RADV").is_some_and(|value| value == "1") {
+            eprintln!(
+                "vk: {name}: {driver_info} is older than Mesa 26.1.4; ZELDA_ALLOW_OLD_RADV=1 keeps this device, and task shader draws can hang the GPU"
+            );
+        } else {
+            eprintln!(
+                "vk: skipping {name}: {driver_info} is older than Mesa 26.1.4; task shader draws hang the GPU until the kernel resets it"
+            );
+            return None;
+        }
     }
     if api_version < super::instance::API_VERSION {
         eprintln!("vk: skipping {name}: Vulkan 1.4 required, found {api_version:#x}");
@@ -173,4 +197,19 @@ fn device_local_bytes(memory: &vk::PhysicalDeviceMemoryProperties) -> u64 {
 fn device_err(result: vk::Result) -> Error {
     eprintln!("vk device list: {result:?}");
     Error::Device
+}
+
+/// Mesa `driverInfo` older than 26.1.4, the first RADV that orders task
+/// shaders after pending cache flushes. A version that cannot be read is kept.
+fn radv_before_task_flush(driver_info: &str) -> bool {
+    let version: Vec<u32> = driver_info
+        .trim_start_matches("Mesa ")
+        .split(|character: char| !character.is_ascii_digit())
+        .take(3)
+        .map_while(|part| part.parse().ok())
+        .collect();
+    match version[..] {
+        [major, minor, patch] => (major, minor, patch) < (26, 1, 4),
+        _ => false,
+    }
 }

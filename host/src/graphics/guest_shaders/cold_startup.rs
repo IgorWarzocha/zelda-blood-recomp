@@ -131,6 +131,7 @@ fn isolated<T>(
                 u8::from(caps.vulkan_memory_model).to_string(),
                 caps.sampled_limit.to_string(),
                 mode.to_string(),
+                caps.max_compute_workgroup_subgroups.to_string(),
             ])
             .env("ZELDA_NATIVE_COMPILER_BUDGET", budget.to_string())
             .stdin(Stdio::null())
@@ -198,19 +199,30 @@ pub(crate) fn startup_shader_worker() -> Option<ExitCode> {
                     .and_then(|word| word.to_str()?.parse().ok())
                     .ok_or_else(|| "invalid startup compiler capability".into())
             };
-            let caps = ShaderCaps {
-                subgroup_size: word()?,
-                subgroup32_stages: vk::ShaderStageFlags::from_raw(word()?),
-                preserved_float16: word()? != 0,
-                shader_fma: n::FmaFeatures::from_bits(word()?)
-                    .ok_or("invalid startup FMA widths")?,
-                denorm_flush_32: word()? != 0,
-                dynamic_texture_offsets: word()? != 0,
-                cooperative_matrix: word()? != 0,
-                vulkan_memory_model: word()? != 0,
-                sampled_limit: word()?,
-            };
+            let subgroup_size = word()?;
+            let subgroup32_stages = vk::ShaderStageFlags::from_raw(word()?);
+            let preserved_float16 = word()? != 0;
+            let shader_fma =
+                n::FmaFeatures::from_bits(word()?).ok_or("invalid startup FMA widths")?;
+            let denorm_flush_32 = word()? != 0;
+            let dynamic_texture_offsets = word()? != 0;
+            let cooperative_matrix = word()? != 0;
+            let vulkan_memory_model = word()? != 0;
+            let sampled_limit = word()?;
             let mode = word()?;
+            let max_compute_workgroup_subgroups = word()?;
+            let caps = ShaderCaps {
+                subgroup_size,
+                subgroup32_stages,
+                preserved_float16,
+                shader_fma,
+                denorm_flush_32,
+                dynamic_texture_offsets,
+                cooperative_matrix,
+                vulkan_memory_model,
+                sampled_limit,
+                max_compute_workgroup_subgroups,
+            };
             if mode > 2 {
                 return Err("invalid startup allocation mode".into());
             }

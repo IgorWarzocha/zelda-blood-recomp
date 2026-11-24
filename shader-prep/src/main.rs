@@ -51,12 +51,44 @@ struct CpuPreparationTarget {
     shader_fma: n::FmaFeatures,
     denorm_flush_32: bool,
     sampled_limit: u32,
+    /// Subgroup size when a compute workgroup is too large to pin to 32 lanes.
+    device_subgroup_size: u32,
+    /// `maxComputeWorkgroupSubgroups`. `u32::MAX` means every workgroup fits.
+    max_compute_workgroup_subgroups: u32,
 }
 
 impl CpuPreparationTarget {
     fn original_specialization(self, source: &n::Source) -> Result<n::Specialization, String> {
         // Archive-eligible compute uses no typed descriptors.
-        self.project_native(source, Default::default(), self.compute_subgroup_size, 0)
+        let subgroup = source
+            .info()
+            .map(|info| self.compute_program_subgroup(info.local_size))
+            .unwrap_or(self.compute_subgroup_size);
+        self.project_native(source, Default::default(), subgroup, 0)
+    }
+
+    /// Size used when a compute workgroup can be pinned to 32 lanes, otherwise
+    /// the device subgroup size. `max_compute_workgroup_subgroups == u32::MAX`
+    /// means every workgroup fits.
+    fn compute_program_subgroup(self, local_size: [u32; 3]) -> u32 {
+        self.subgroup_for(self.compute_subgroup_size, local_size)
+    }
+
+    /// `requested` is 32 when the stage is pinned. Compute, task, and mesh
+    /// workgroups that do not fit use the device subgroup size instead.
+    fn subgroup_for(self, requested: u32, local_size: [u32; 3]) -> u32 {
+        let invocations = u64::from(local_size[0])
+            .saturating_mul(u64::from(local_size[1]))
+            .saturating_mul(u64::from(local_size[2]));
+        let limit = 32u64.saturating_mul(u64::from(self.max_compute_workgroup_subgroups));
+        if requested == 32 && invocations > limit {
+            match self.device_subgroup_size {
+                0 => requested,
+                size => size,
+            }
+        } else {
+            requested
+        }
     }
 
     fn project_native(

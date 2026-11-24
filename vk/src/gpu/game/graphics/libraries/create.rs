@@ -90,7 +90,13 @@ impl GraphicsCompiler {
                         .stage(s.stage)
                         .specialization_info(specialization)
                         .push_next(mapping);
-                    if key.state.subgroup32.intersects(s.stage) {
+                    if key.state.subgroup32.intersects(s.stage)
+                        && crate::gpu::game::subgroup_pin::accepts_required_size(
+                            s.stage,
+                            &s.words,
+                            self.logical.max_compute_subgroups,
+                        )
+                    {
                         stage.push_next(subgroup)
                     } else {
                         stage
@@ -161,6 +167,7 @@ impl GraphicsCompiler {
                     u64::from(flags.as_raw()) | descriptor_heap::PIPELINE_FLAG,
                 ),
             );
+            let flags2_bits = flags2.flags;
             let mut info = vk::GraphicsPipelineCreateInfo::default()
                 .stages(&stages)
                 // GPL shader/output subsets share actual multisample state;
@@ -184,7 +191,27 @@ impl GraphicsCompiler {
             if self.logical.shading_rate.is_some() {
                 info = info.push_next(&mut rate);
             }
-            let handle = match cache.create_graphics(device, &[info]) {
+            let mut created = cache.create_graphics(device, &[info]);
+            if let Err((_, result)) = &created
+                && crate::gpu::pipeline_cache::retry::allow(*result, info.flags, flags2_bits)
+            {
+                let result = *result;
+                let failed = std::mem::replace(&mut created, Ok(Vec::new()));
+                if let Err((pipelines, _)) = failed {
+                    crate::gpu::pipeline_cache::retry::destroy(device, &pipelines);
+                }
+                crate::gpu::pipeline_cache::retry::mark_unoptimized(&mut info.flags, info.p_next);
+                created = cache.create_graphics(device, &[info]);
+                crate::gpu::pipeline_cache::retry::note(
+                    "graphics-library",
+                    result,
+                    match &created {
+                        Ok(_) => vk::Result::SUCCESS,
+                        Err((_, result)) => *result,
+                    },
+                );
+            }
+            let handle = match created {
                 Ok(pipelines) => pipelines[0],
                 Err((pipelines, result)) => {
                     for pipeline in pipelines {

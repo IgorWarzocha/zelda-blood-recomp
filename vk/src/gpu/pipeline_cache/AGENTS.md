@@ -3,3 +3,5 @@
 - Publish atomic rename. No rewrite/truncate of possibly mapped inode, including MAP_PRIVATE. Unmap temporary before shortening. Preserve old cache on failure.
 - Use bounded persistent buckets for native jobs. Reuse loaded immutable receipt. Keep cold loads/actual mutation visible.
 - Preserve Vulkan internal sync. No EXTERNALLY_SYNCHRONIZED_BIT without full owning sync contract.
+- RADV's on-disk shader cache is not these Vulkan pipeline-cache files. `instance.rs` sets `MESA_SHADER_CACHE_MAX_SIZE` to `10G` when that variable is unset, before the loader, because RADV evicts the disk cache past about 1 GB and then compiles the same stages again. A value already in the environment wins. The value is a cap, not reserved space.
+- A driver compiler failure other than out of memory or `PIPELINE_COMPILE_REQUIRED` is built once more with `DISABLE_OPTIMIZATION`. `VkPipelineCreateFlags2` replaces `info.flags`, so those creates retry at the call site that owns the structure. Do not retry a cache-only miss.
