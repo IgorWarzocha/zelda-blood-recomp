@@ -30,15 +30,25 @@ pub(super) use aliases::{AliasBatch, AliasPoint, AliasPrefix, Aliases, Choices, 
 pub(super) use packing::Packing;
 pub(in crate::graphics) use storage_identity::SceneImageKey;
 
-#[derive(Clone, Default)]
+#[derive(Clone)]
 pub(super) struct Registry(Arc<Mutex<Entries>>, Arc<initial::Pending>, Arc<AtomicU64>);
+
+impl Default for Registry {
+    fn default() -> Self {
+        let entries = Entries::default();
+        let epoch = entries.published_epoch.clone();
+        Self(Arc::new(Mutex::new(entries)), Arc::default(), epoch)
+    }
+}
 
 #[derive(Default)]
 pub(super) struct Entries {
     materials: aliases::MaterialPlans,
     pub(super) owners: HashMap<u64, Owner>,
     owner_index: owners::Index,
+    // Installation and retirement share the original owner generation.
     installs: u64,
+    published_epoch: Arc<AtomicU64>,
 }
 
 pub(super) struct Owner {
@@ -152,7 +162,7 @@ impl Registry {
                 aliases: Default::default(),
             },
         );
-        self.2.store(set.installs, Ordering::Release);
+        set.published_epoch.store(set.installs, Ordering::Release);
         Ok(())
     }
 

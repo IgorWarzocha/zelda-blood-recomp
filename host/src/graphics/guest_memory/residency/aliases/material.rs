@@ -144,6 +144,11 @@ impl Entries {
             }
         });
         effects.bytes -= reclaimed;
+        // Sparse products can retain only a receipt, with no row to evict and
+        // no mapped page to advance the map revision. Publish this owner change
+        // under the same guard so their next loan reaches the retired-pool check.
+        self.installs = self.installs.wrapping_add(1);
+        self.published_epoch.store(self.installs, Ordering::Release);
     }
 
     pub(super) fn material(

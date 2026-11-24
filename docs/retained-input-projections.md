@@ -47,12 +47,17 @@ publication geometry and scene storage identity use this generation instead
 of the global map revision. Existing unsupported resident-image remaps keep
 their fault path when the original physical interpretation changes.
 
-A global map or image-install generation remains a cheap change detector.
-When it changes, a complete product checks its retained receipts and updates
-its checked generation. A surviving receipt lends the same product. A revoked
-receipt reopens that product. Missing image owners keep their existing install
-retry, since an unrelated installation does not prove which missing owner was
-created.
+A global map or registry-owner generation remains a cheap change detector.
+Installation and retirement publish the same original owner generation under
+the registry guard. Retirement advances it even when a virtual pool has no
+pages and a sparse product has no geometry rows to evict. Its next loan checks
+the revoked receipt and reaches the original retired-pool fault.
+
+When a generation changes, a complete product checks its retained receipts and
+updates its checked generation. A surviving receipt lends the same product. A
+revoked receipt reopens that product. Missing image owners keep their existing
+registry-generation retry, since an unrelated installation does not prove which
+missing owner was created.
 
 ## Revocation and lifetime
 
@@ -65,6 +70,7 @@ created.
 | Same-surface registry replacement | Revoke old storage receipt before replacing owner/index membership | Complete products requalify on installation-generation change |
 | Weak image owner expires | Existing prune removes membership and revokes its receipt | No old storage interpretation can become reusable |
 | Physical pool retirement | Existing resource nomination revokes matching plans/effects before storage removal | Admitted consumers retain their original physical leases |
+| Empty virtual-pool retirement | Publish the original registry-owner generation after revoking the storage receipt | Reopen sparse products and preserve the original retired-pool fault |
 | CPU or GPU writes | Original byte and producer ledgers change | Projection remains geometry only and cannot suppress observation |
 
 Validity cells and their compositions contain no pool, surface, allocation,

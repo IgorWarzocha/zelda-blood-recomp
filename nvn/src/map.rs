@@ -54,7 +54,7 @@ impl Mapping {
         if caller < self.start || caller.checked_add(bytes)? > self.end {
             return None;
         }
-        let physical = self.buffer.buffer.address + self.buffer.offset + caller - self.start;
+        let physical = self.buffer.buffer.address + self.buffer.offset + (caller - self.start);
         self.buffer
             .buffer
             .guest_origin
