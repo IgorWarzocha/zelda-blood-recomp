@@ -22,7 +22,7 @@ pub(super) fn record_op<'a>(
     gate: Option<&crate::predicate::Gate>,
     before_execute: impl FnOnce(),
 ) -> Result<(), Error> {
-    let uses = buffers::uses(op);
+    let uses = buffers::uses(op, gate);
     let predicate = gate.and_then(|gate| gate.read_for(op));
     let dependencies = seen.dependencies_iter(uses.iter().chain(predicate));
     let continuation = if let Op::Launch(launch) = op
@@ -75,6 +75,9 @@ pub(super) fn record_op<'a>(
         return Ok(());
     }
     before_execute();
+    if gate.is_some_and(|gate| gate.transfer(cmd, op)) {
+        return Ok(());
+    }
     match op {
         Op::Compare(comparison) => comparison.record(cmd),
         Op::SampleBoundary(..) | Op::SampleReport(..) => {

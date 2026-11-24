@@ -130,9 +130,9 @@ fn shape(program: &Program, device: &Device) -> Result<(), &'static str> {
         match op {
             // Clear::encode uses LOAD plus gated ClearAttachments, never an
             // unconditional load-op clear. Launch::encode gates the actual
-            // graphics invocation, including its shader storage writes.
+            // invocation, including compute and shader storage writes.
             Op::Clear(_) => {}
-            Op::Launch(launch) if launch.draw().is_some() => {
+            Op::Launch(_) => {
                 // Non-late launches own a checked native binding. The caller
                 // qualifies each late launch's original or selected material.
             }
@@ -152,6 +152,9 @@ fn shape(program: &Program, device: &Device) -> Result<(), &'static str> {
                 // Only this invocation can observe the patched range. Encode
                 // the transfer normally; conditional rendering gates the draw.
             }
+            // Original buffer writes execute via the predicate engine's
+            // conditional compute action, not unconditional Vulkan transfers.
+            other if crate::predicate::transfer::supported(other) => {}
             other => return Err(unsupported(other)),
         }
     }
@@ -171,7 +174,6 @@ fn shape(program: &Program, device: &Device) -> Result<(), &'static str> {
 
 fn unsupported(op: &Op) -> &'static str {
     match op {
-        Op::Launch(_) => "draw-dispatch",
         Op::Compare(_) => "draw-comparison",
         Op::EventSignal(_) => "draw-event",
         Op::Timestamp(_) | Op::SampleBoundary(..) | Op::SampleReport(..) | Op::SampleReduce(_) => {
@@ -190,6 +192,6 @@ fn unsupported(op: &Op) -> &'static str {
         | Op::Fill { .. }
         | Op::Image(_)
         | Op::InitializeImage(_) => "draw-transfer",
-        Op::Clear(_) => unreachable!("render operations were admitted"),
+        Op::Clear(_) | Op::Launch(_) => unreachable!("native actions were admitted"),
     }
 }
