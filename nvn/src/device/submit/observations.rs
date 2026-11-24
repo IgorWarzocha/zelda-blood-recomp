@@ -1,45 +1,54 @@
-//! Join original CPU demand with retained admitted physical effects once,
-//! then carry the last producer positions through queue acceptance.
+//! Join original CPU demand with retained admitted physical effects once.
+//! Query reductions have already been placed in this exact physical sequence.
 use super::*;
 use crate::{PhysicalSlice, host_observation::Point};
 use std::collections::BTreeMap;
 
 impl Device {
+    /// Scheduling permission only. The accepted physical sequence and current
+    /// CPU publication still have to establish their own exact proofs.
+    pub fn can_nominate_report_points(&self) -> bool {
+        self.host_points.supported
+            && self.new_images.is_empty()
+            && self.probe.generation.is_none()
+            && !self.window_trace.active()
+            && self.world_trace.is_none()
+            && self.postprocess_lineage.is_none()
+            && !self.preparation.0.fault.tracing()
+            && !crate::argument_probe_enabled()
+    }
+
     pub(super) fn prepare_host_points(
         &self,
         lists: &[Program],
         raw: &[PhysicalSlice],
         interior: &[(usize, Submission)],
     ) -> Result<Vec<Arc<Point>>, Error> {
-        // Capability and eligibility are separate. This first class preserves
-        // one existing VkSubmitInfo2: no interior waits, seed acquisitions,
-        // deferred query reductions, generated chains or diagnostic companions.
-        if !self.host_points.supported
+        // Keep one original VkSubmitInfo2 and its original whole-tail owners.
+        // Unsupported companions never acquire an inferred observation position.
+        if !self.can_nominate_report_points()
             || raw.is_empty()
-            || lists.len() < 2
+            || lists.is_empty()
             || !interior.is_empty()
-            || !self.new_images.is_empty()
-            || self.probe.generation.is_some()
-            || self.window_trace.active()
-            || self.world_trace.is_some()
-            || self.postprocess_lineage.is_some()
-            || self.preparation.0.fault.tracing()
-            || crate::argument_probe_enabled()
         {
             return Ok(Vec::new());
         }
-        // The caller validated each retained raw-host mapping. Block::mapped
-        // admits only HOST_VISIBLE | HOST_COHERENT storage and rejects imports.
+        let mut ordinary = lists.len() >= 2;
+        let mut reports = true;
         for program in lists {
             let encoding = program.0.encoding()?;
-            if encoding.has_timestamps()
-                || encoding.has_scene()
+            let effect = program.observation_effects();
+            if encoding.has_scene()
                 || encoding.generated_use().is_some()
                 || !encoding.seed_images.is_empty()
-                || !program.observation_effects().supported
             {
                 return Ok(Vec::new());
             }
+            ordinary &= !encoding.has_timestamps() && effect.supported;
+            reports &= effect.reports_supported;
+        }
+        if !ordinary && !reports {
+            return Ok(Vec::new());
         }
         let effects = lists
             .iter()
@@ -51,7 +60,9 @@ impl Device {
                 written.insert(range.start, range.end);
             }
         }
-        let mut groups = BTreeMap::<usize, Vec<PhysicalSlice>>::new();
+        // Both ordinals refer to the retained actual physical sequence, after
+        // leading counter reductions and before the final host-release companion.
+        let mut groups = BTreeMap::<(usize, usize), (bool, Vec<PhysicalSlice>)>::new();
         for slice in raw {
             let (start, end) = (slice.address(), slice.address() + slice.size());
             let mut gap = false;
@@ -69,9 +80,28 @@ impl Device {
                 continue;
             };
             let after = writer + 1;
-            if after < lists.len() {
-                groups.entry(after).or_default().push(slice.clone());
-            }
+            let encoding = lists[writer].0.encoding()?;
+            let report = encoding
+                .report_cuts
+                .iter()
+                .find(|cut| reports && cut.covers(slice));
+            let (command, report) = if let Some(cut) = report {
+                // A report cut already proves all later operands within this
+                // encoding. It must still leave genuine original commands after it.
+                if cut.after_command >= encoding.command_count() {
+                    continue;
+                }
+                (cut.after_command, true)
+            } else if ordinary && after < lists.len() {
+                (encoding.command_count(), false)
+            } else {
+                continue;
+            };
+            groups
+                .entry((after, command))
+                .or_insert_with(|| (report, Vec::new()))
+                .1
+                .push(slice.clone());
         }
         let value = self
             .submitted
@@ -79,12 +109,30 @@ impl Device {
             .ok_or(Error::Invalid("timeline exhausted"))?;
         groups
             .into_iter()
-            .map(|(after, spans)| {
+            .map(|((after, command), (report, spans))| {
+                let suffix = lists[after - 1..]
+                    .iter()
+                    .map(|program| {
+                        program
+                            .0
+                            .encoding()
+                            .map(|encoding| encoding.command_count())
+                    })
+                    .try_fold(0usize, |sum, count| Ok::<_, Error>(sum + count?))?
+                    - command;
+                let report_bytes = if report {
+                    spans.iter().map(PhysicalSlice::size).sum()
+                } else {
+                    0
+                };
                 Point::prepare(
                     &self.timeline,
                     &self.preparation.0.fault,
                     value,
                     after,
+                    command,
+                    suffix,
+                    report_bytes,
                     spans,
                 )
             })

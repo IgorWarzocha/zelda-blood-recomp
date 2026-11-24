@@ -76,6 +76,11 @@ impl Batch {
             ) {
                 outputs.record(op);
             }
+            if entry.report_cut {
+                // A later comparison cannot lend its private fault/effects to
+                // an earlier host observation, even when its inputs are disjoint.
+                close(&mut batches, &mut active, &mut crossed);
+            }
             if active.is_some() {
                 buffers::visit(op, |span, scope| crossed.record(span, scope));
                 if let Some(gate) = entry.gate.and_then(|gate| gate.read_for(op)) {

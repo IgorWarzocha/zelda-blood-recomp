@@ -1,6 +1,11 @@
 //! Record the original ordered stream into its physical command chain.
 use super::*;
 
+enum Boundary {
+    Generated(usize),
+    Report(usize),
+}
+
 pub(super) fn record_prepared<'a>(
     ctx: &Context,
     streams: impl Iterator<Item = Stream<'a>> + Clone,
@@ -23,9 +28,9 @@ pub(super) fn record_prepared<'a>(
     for region in regions.selected.values() {
         region.external_reads(&mut buffer_uses);
     }
-    // The physical recording is one logical queue entry. Its retained fragments have
-    // no intervening submission or host observation. Acquire their combined
-    // external buffer inputs once, then carry exact hazards through every op.
+    // Acquire the original combined external inputs once. Report observations
+    // retain this same physical owner, query lease and exact hazard history;
+    // only their completed output position can be observed before the tail.
     let mut mark_index = 0;
     let mut query_owners = Vec::new();
     // Only an ordinary unpredicated primary owns the adjacent-scope proof.
@@ -58,6 +63,7 @@ pub(super) fn record_prepared<'a>(
     let mut batches = batches.iter().peekable();
     let mut emitted = None;
     let mut compare_tables = Vec::new();
+    let mut report_cuts = Vec::new();
     let mut entry_index = 0;
     let mut first_segment = true;
     let mut native_work = [0; 10];
@@ -65,7 +71,7 @@ pub(super) fn record_prepared<'a>(
     let entry_barriers = access::entry(&buffer_uses.finish(), &ctx.caps);
     summary.buffer_work[0] = entry_barriers.len() as u64;
     loop {
-        let next_region = chain.segment(|cmd| {
+        let boundary = chain.segment(|cmd| {
             if first_segment {
                 if let Some(marks) = marks {
                     marks.begin(ctx, cmd);
@@ -111,7 +117,7 @@ pub(super) fn record_prepared<'a>(
                     dependencies.record(op);
                     let index = entry_index;
                     entry_index += region.len();
-                    return Ok(Some(index));
+                    return Ok(Some(Boundary::Generated(index)));
                 }
                 if let Some(batch) = batches.next_if(|batch| batch.head == entry_index) {
                     dependencies.before(op, ctx, cmd, &mut rendering);
@@ -166,6 +172,21 @@ pub(super) fn record_prepared<'a>(
                         marks.ready(ctx, cmd, mark_index);
                     }
                     outputs.queue(cmd, op, timestamps, &mut samples)?;
+                    if entry.report_cut {
+                        // Resolve the original queued query reads and ordered
+                        // counter/reset steps with their existing WAIT copies.
+                        outputs.flush(
+                            ctx,
+                            cmd,
+                            &mut seen,
+                            &mut rendering,
+                            &mut summary.buffer_work,
+                            outputs::Cause::Observation,
+                            None,
+                        )?;
+                        dependencies.finish(ctx, cmd, &mut rendering);
+                        return Ok(Some(Boundary::Report(entry_index - 1)));
+                    }
                 } else {
                     if let Some(cause) = outputs.before(op, entry.gate) {
                         // The row reads the exact original operands after the
@@ -260,7 +281,21 @@ pub(super) fn record_prepared<'a>(
             }
             Ok(None)
         })?;
-        let Some(index) = next_region else { break };
+        let index = match boundary {
+            None => break,
+            Some(Boundary::Report(index)) => {
+                let cut = crate::program::observation::ReportCut::recorded(
+                    entries[index].op,
+                    chain.command_count(),
+                )
+                .ok_or(Error::Invalid(
+                    "recorded observation lost its report destination",
+                ))?;
+                report_cuts.push(cut);
+                continue;
+            }
+            Some(Boundary::Generated(index)) => index,
+        };
         let region = regions.selected.get_mut(&index).unwrap();
         let body = region.executable(ctx)?;
         chain.generated(body.command);
@@ -290,6 +325,7 @@ pub(super) fn record_prepared<'a>(
         query_work: outputs.work,
         report_work: outputs.report_work,
         reports: outputs.reports,
+        report_cuts,
         compare_tables,
         dependency_work: dependencies.work,
         copy_work: summary.copy_work,
@@ -304,4 +340,3 @@ pub(super) fn record_prepared<'a>(
         reader_releases: summary.reader_releases,
     })
 }
-

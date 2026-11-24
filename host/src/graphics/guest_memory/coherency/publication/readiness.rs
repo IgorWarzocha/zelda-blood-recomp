@@ -5,10 +5,17 @@ impl PagePublication {
     pub(in crate::graphics) fn pending_native_receipt(
         &self,
     ) -> Result<Option<nvn::HostObservation>, BootFault> {
-        if let Some(point) = &self.point {
-            return Ok((!point.completed().map_err(fault)?).then(|| point.clone()));
+        let pending = if let Some(point) = &self.point {
+            (!point.completed().map_err(fault)?).then(|| point.clone())
+        } else {
+            self.pending_receipt()?.map(Into::into)
+        };
+        if pending.is_some()
+            && let Some(blocked) = &self.blocked_read
+        {
+            blocked.record();
         }
-        Ok(self.pending_receipt()?.map(Into::into))
+        Ok(pending)
     }
 
     /// A submitted receipt that still prevents this exact publication. Once all

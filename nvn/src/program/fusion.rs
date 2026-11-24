@@ -14,6 +14,7 @@ pub(super) struct Fragment {
     pub bridges: Vec<(usize, Vec<Op>)>,
     pub launches: Vec<Op>,
     pub gate: Option<Arc<crate::predicate::Gate>>,
+    pub report_cuts: Box<[usize]>,
 }
 
 impl Fragment {
@@ -23,6 +24,7 @@ impl Fragment {
             bridges: &self.bridges,
             launches: &self.launches,
             gate: self.gate.as_deref(),
+            report_cuts: &self.report_cuts,
         }
     }
 
@@ -37,7 +39,7 @@ impl Fragment {
 
 pub(super) enum Linked {
     Cached(Program),
-    New(Fragment, Option<Vec<usize>>),
+    New(Fragment, Option<super::ordered::Key>),
 }
 
 /// Build in logical order, preserving any existing physical encodings.
@@ -48,7 +50,7 @@ pub struct OrderedBatch {
     recording: recording::Ordered,
     logical: usize,
     pending: Vec<Fragment>,
-    first_cache: Option<(Program, Vec<usize>)>,
+    first_cache: Option<(Program, super::ordered::Key)>,
     pending_ops: usize,
     cut: Option<u64>,
     waits: Vec<(usize, Submission)>,
@@ -115,7 +117,20 @@ impl OrderedBatch {
         transfers: &[super::AliasTransfer<'_>],
         launches: &[super::LaunchMaterials],
     ) -> Result<bool, Error> {
-        match self.append_inner(device, original, transfers, launches) {
+        self.append_observed(device, original, transfers, launches, &[])
+    }
+
+    /// Hints from previously blocked native reads select original report cuts.
+    /// Completion, last-touch proof and CPU authority are checked at submission.
+    pub fn append_observed(
+        &mut self,
+        device: &Device,
+        original: &Program,
+        transfers: &[super::AliasTransfer<'_>],
+        launches: &[super::LaunchMaterials],
+        report_demands: &[crate::PhysicalSlice],
+    ) -> Result<bool, Error> {
+        match self.append_inner(device, original, transfers, launches, report_demands) {
             Ok(reused) => Ok(reused),
             Err(error) => {
                 self.failed = true;
@@ -167,6 +182,7 @@ impl OrderedBatch {
         original: &Program,
         transfers: &[super::AliasTransfer<'_>],
         launches: &[super::LaunchMaterials],
+        report_demands: &[crate::PhysicalSlice],
     ) -> Result<bool, Error> {
         self.check_cut(device)?;
         self.stats.source(original);
@@ -177,7 +193,7 @@ impl OrderedBatch {
             return Ok(false);
         }
         let preencoded = matches!(original.0.product, Product::Ready(_));
-        let linked = device.link_ordered(original, transfers, launches)?;
+        let linked = device.link_ordered(original, transfers, launches, report_demands)?;
         self.cut.get_or_insert_with(|| device.maps.revision());
         self.stats.linked += 1;
         self.stats.linked_preencoded += usize::from(preencoded);

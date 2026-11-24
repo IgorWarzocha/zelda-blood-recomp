@@ -22,8 +22,8 @@ pub(super) mod commands;
 mod summary;
 use commands::Chain;
 use summary::Summary;
-mod tiling;
 mod recording;
+mod tiling;
 use recording::record_prepared;
 
 #[derive(Clone, Copy)]
@@ -32,6 +32,7 @@ pub(super) struct Stream<'a> {
     pub bridges: &'a [(usize, Vec<Op>)],
     pub launches: &'a [Op],
     pub gate: Option<&'a crate::predicate::Gate>,
+    pub report_cuts: &'a [usize],
 }
 
 pub(super) struct Recorded {
@@ -46,6 +47,7 @@ pub(super) struct Recorded {
     pub query_work: outputs::Work,
     pub report_work: outputs::ReportWork,
     pub reports: Vec<outputs::ReportBatch>,
+    pub report_cuts: Vec<super::observation::ReportCut>,
     pub compare_tables: Vec<crate::allocation::Span>,
     pub dependency_work: [u64; 12],
     pub copy_work: [u64; 5],
@@ -74,7 +76,7 @@ pub(super) fn record<'a>(
             "borrowed command cannot contain generated regions",
         ));
     }
-    let prepared = Prepared::new(ctx, streams.clone(), false)?;
+    let prepared = Prepared::new(ctx, streams.clone(), false, false)?;
     let mut chain = Chain::new(ctx, Some(cmd), vk::CommandBufferUsageFlags::ONE_TIME_SUBMIT);
     record_prepared(
         ctx,
@@ -93,7 +95,7 @@ pub(super) fn record_owned<'a>(
     timestamps: &super::timestamps::Batches,
     allow_generated: bool,
 ) -> Result<(commands::Commands, Recorded), Error> {
-    let prepared = Prepared::new(ctx, streams.clone(), allow_generated)?;
+    let prepared = Prepared::new(ctx, streams.clone(), allow_generated, true)?;
     let flags = if prepared.one_time {
         vk::CommandBufferUsageFlags::ONE_TIME_SUBMIT
     } else if prepared.regions.selected.is_empty() {
@@ -117,17 +119,27 @@ impl<'a> Prepared<'a> {
         ctx: &Context,
         streams: impl Iterator<Item = Stream<'a>> + Clone,
         allow_generated: bool,
+        allow_report_cuts: bool,
     ) -> Result<Self, Error> {
         let one_time = streams.clone().any(|s| s.source.metadata().has_scene);
-        let entries = streams
+        let mut entries = streams
             .enumerate()
             .flat_map(|(source, stream)| {
-                stream
-                    .gated_ops()
-                    .map(move |(op, gate)| Entry { source, op, gate })
+                ordered::interleaved_positions(stream.source, stream.bridges, stream.launches).map(
+                    move |(op, original, index)| Entry {
+                        source,
+                        op,
+                        gate: if original { stream.gate } else { None },
+                        report_cut: original && stream.report_cuts.binary_search(&index).is_ok(),
+                    },
+                )
             })
             .collect::<Vec<_>>();
         let regions = Regions::prepare(ctx, &entries, allow_generated)?;
+        super::observation::qualify_report_cuts(
+            &mut entries,
+            allow_report_cuts && regions.selected.is_empty(),
+        );
         Ok(Self {
             entries,
             regions,

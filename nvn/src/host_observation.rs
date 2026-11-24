@@ -17,6 +17,9 @@ pub(crate) struct Point {
     timeline: Arc<Timeline>,
     pub(crate) value: u64,
     pub(crate) after: usize,
+    pub(crate) after_command: usize,
+    pub(crate) suffix_commands: usize,
+    pub(crate) report_bytes: u64,
     marker: native::Marker,
     snapshot: Arc<fault::Snapshot>,
     spans: Box<[PhysicalSlice]>,
@@ -29,6 +32,9 @@ impl Point {
         bank: &Arc<fault::Bank>,
         value: u64,
         after: usize,
+        after_command: usize,
+        suffix_commands: usize,
+        report_bytes: u64,
         spans: Vec<PhysicalSlice>,
     ) -> Result<Arc<Self>, Error> {
         let marker = native::Marker::new(&timeline.ctx)?;
@@ -39,6 +45,9 @@ impl Point {
             timeline: timeline.clone(),
             value,
             after,
+            after_command,
+            suffix_commands,
+            report_bytes,
             marker,
             snapshot,
             spans: spans.into_boxed_slice(),
@@ -60,9 +69,8 @@ impl Point {
 
     fn completed(&self) -> Result<bool, Error> {
         self.timeline.check_alive()?;
-        if !self.observed.load(Ordering::Acquire)
-            && !self.timeline.track(self.marker.completed())?
-        {
+        let observed = self.observed.load(Ordering::Acquire);
+        if !observed && !self.timeline.track(self.marker.completed())? {
             return Ok(false);
         }
         // Also fence the observed-ready path: another CPU still needs to
@@ -71,7 +79,21 @@ impl Point {
         // Read only the immutable prefix copy. A later software shader fault
         // belongs to its later snapshot and cannot change this result.
         self.timeline.track(self.snapshot.verify())?;
-        self.observed.store(true, Ordering::Release);
+        if !observed {
+            let ready = platform::frame_trace::event_enabled("nvn_host_point_ready")
+                .then(platform::frame_trace::now_ns);
+            if !self.observed.swap(true, Ordering::Release)
+                && let Some(ready_ns) = ready
+            {
+                platform::frame_trace::event(
+                    "nvn_host_point_ready",
+                    format_args!(
+                        "batch={} after_program={} after_command={} report_bytes={} ready_ns={ready_ns}",
+                        self.value, self.after, self.after_command, self.report_bytes,
+                    ),
+                );
+            }
+        }
         Ok(true)
     }
 }
@@ -102,8 +124,18 @@ impl HostObservation {
         &self.physical
     }
 
+    /// One-based programme ordinal in the accepted physical sequence.
+    /// producer_command() gives the exact boundary inside that programme.
     pub fn producer_position(&self) -> Option<usize> {
         self.point.as_ref().map(|point| point.after)
+    }
+
+    pub fn producer_command(&self) -> Option<usize> {
+        self.point.as_ref().map(|point| point.after_command)
+    }
+
+    pub fn report_bytes(&self) -> u64 {
+        self.point.as_ref().map_or(0, |point| point.report_bytes)
     }
 
     pub fn same_timeline(&self, other: &Self) -> bool {
@@ -111,11 +143,15 @@ impl HostObservation {
     }
 
     pub fn precedes(&self, other: &Self) -> bool {
-        (self.value(), self.producer_position().unwrap_or(usize::MAX))
-            < (
-                other.value(),
-                other.producer_position().unwrap_or(usize::MAX),
-            )
+        (
+            self.value(),
+            self.producer_position().unwrap_or(usize::MAX),
+            self.producer_command().unwrap_or(usize::MAX),
+        ) < (
+            other.value(),
+            other.producer_position().unwrap_or(usize::MAX),
+            other.producer_command().unwrap_or(usize::MAX),
+        )
     }
 
     pub fn completed(&self) -> Result<bool, Error> {

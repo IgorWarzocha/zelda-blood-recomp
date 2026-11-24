@@ -92,15 +92,21 @@ pub struct LaunchMaterials {
 #[derive(Default)]
 pub(super) struct Encodings(Mutex<VecDeque<Selection>>);
 
+#[derive(PartialEq, Eq)]
+pub(super) struct Key {
+    materials: Vec<usize>,
+    report_cuts: Box<[usize]>,
+}
+
 struct Selection {
-    key: Vec<usize>,
+    key: Key,
     program: Program,
     retention: Retention,
 }
 
 impl Encodings {
-    fn key(launches: &[LaunchMaterials]) -> Vec<usize> {
-        launches
+    fn key(launches: &[LaunchMaterials], report_cuts: Box<[usize]>) -> Key {
+        let materials = launches
             .iter()
             .flat_map(|launch| {
                 launch
@@ -109,15 +115,19 @@ impl Encodings {
                     .map(|b| b.resolved.identity())
                     .chain(std::iter::once(0))
             })
-            .collect()
+            .collect();
+        Key {
+            materials,
+            report_cuts,
+        }
     }
 
-    fn lookup(&self, key: &[usize]) -> Result<Option<Program>, Error> {
+    fn lookup(&self, key: &Key) -> Result<Option<Program>, Error> {
         let mut variants = self
             .0
             .lock()
             .map_err(|_| Error::Invalid("ordered encoding cache poisoned"))?;
-        let Some(index) = variants.iter().position(|selected| selected.key == key) else {
+        let Some(index) = variants.iter().position(|selected| &selected.key == key) else {
             return Ok(None);
         };
         let selected = variants.remove(index).unwrap();
@@ -126,7 +136,7 @@ impl Encodings {
         Ok(Some(program))
     }
 
-    pub(super) fn insert(&self, key: Vec<usize>, program: &Program) -> Result<(), Error> {
+    pub(super) fn insert(&self, key: Key, program: &Program) -> Result<(), Error> {
         const RECENT_SELECTIONS: usize = 8;
         let retired = {
             let mut variants = self
@@ -171,6 +181,7 @@ impl Device {
         original: &Program,
         transfers: &[AliasTransfer<'_>],
         launches: &[LaunchMaterials],
+        report_demands: &[PhysicalSlice],
     ) -> Result<Linked, Error> {
         let program = &original.0;
         if !Arc::ptr_eq(self.context(), &program.ctx) {
@@ -195,12 +206,13 @@ impl Device {
             return Err(Error::Invalid("invalid native alias positions"));
         }
         program.validate(&self.maps)?;
+        let report_cuts = super::observation::report_nominations(program, report_demands);
         let key = if transfers.is_empty()
             && program.gate.is_none()
             && !program.source.metadata().has_scene
             && let super::Product::Linking(cache) = &program.product
         {
-            let key = Encodings::key(launches);
+            let key = Encodings::key(launches, report_cuts.clone());
             if let Some(bound) = cache.lookup(&key)? {
                 return Ok(Linked::Cached(bound));
             }
@@ -208,7 +220,7 @@ impl Device {
         } else {
             None
         };
-        self.link_variant(program, transfers, launches)
+        self.link_variant(program, transfers, launches, report_cuts)
             .map(|fragment| Linked::New(fragment, key))
     }
 
@@ -217,6 +229,7 @@ impl Device {
         program: &super::Compiled,
         transfers: &[AliasTransfer<'_>],
         launches: &[LaunchMaterials],
+        report_cuts: Box<[usize]>,
     ) -> Result<Fragment, Error> {
         let replacements = launches
             .iter()
@@ -268,6 +281,7 @@ impl Device {
             bridges: parts,
             launches: replacements,
             gate: program.gate.clone(),
+            report_cuts,
         })
     }
 }
@@ -277,6 +291,14 @@ pub(super) fn interleaved<'a>(
     parts: &'a [(usize, Vec<Op>)],
     replacements: &'a [Op],
 ) -> impl Iterator<Item = (&'a Op, bool)> {
+    interleaved_positions(source, parts, replacements).map(|(op, original, _)| (op, original))
+}
+
+pub(super) fn interleaved_positions<'a>(
+    source: &'a super::Source,
+    parts: &'a [(usize, Vec<Op>)],
+    replacements: &'a [Op],
+) -> impl Iterator<Item = (&'a Op, bool, usize)> {
     let mut parts = parts.iter().peekable();
     let mut replacements = source
         .metadata()
@@ -300,8 +322,8 @@ pub(super) fn interleaved<'a>(
             // They must run even when a guest condition skips that action.
             prefix
                 .iter()
-                .map(|op| (op, false))
-                .chain(std::iter::once((op, true)))
+                .map(move |op| (op, false, index))
+                .chain(std::iter::once((op, true, index)))
         })
 }
 
@@ -309,6 +331,7 @@ pub(super) fn interleaved<'a>(
 pub(super) struct Publication {
     pub raw_writers: crate::hazards::Ranges,
     pub timestamps: Vec<usize>,
+    pub report_outputs: Vec<usize>,
     pub local: Vec<Surface>,
     pub materials: Vec<Arc<[Surface]>>,
     pub import_materials: Vec<Arc<[Surface]>>,
@@ -335,6 +358,9 @@ pub(super) fn collect(
         has_scene |= matches!(op, Op::Scene(_));
         if matches!(op, Op::Timestamp(_)) {
             publication.timestamps.push(index);
+        }
+        if matches!(op, Op::Timestamp(_) | Op::SampleReport(..)) {
+            publication.report_outputs.push(index);
         }
         let images = if let Op::Launch(launch) = op {
             let product = launch.local_accesses();

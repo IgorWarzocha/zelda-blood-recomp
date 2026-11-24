@@ -35,6 +35,7 @@ pub(in crate::graphics) struct OperationInput {
     original: nvn::Program,
     pub(super) plan: Arc<Plan>,
     seed: Option<seed::Seed>,
+    report_demands: Vec<nvn::PhysicalSlice>,
     counts: Option<(u64, u64, usize, u64)>,
     trace: Option<input_trace::Rows>,
 }
@@ -48,6 +49,7 @@ impl OperationInput {
         &mut self,
     ) -> (
         &[residency::AliasPoint],
+        Vec<nvn::PhysicalSlice>,
         Option<&mut crate::graphics::guest_memory::lineage::MaterialImages>,
     ) {
         let trace = if crate::graphics::guest_memory::texture::diagnostics::enabled() {
@@ -57,7 +59,11 @@ impl OperationInput {
         } else {
             None
         };
-        (&self.plan.aliases, trace)
+        (
+            &self.plan.aliases,
+            std::mem::take(&mut self.report_demands),
+            trace,
+        )
     }
 
     pub(in crate::graphics::guest_memory) fn seeds(&self) -> &[SeedRange] {
@@ -279,11 +285,22 @@ impl Resources {
             rows
         });
         let seed = self.coherence.seed(device, space, staged)?;
+        let report_demands = if device.can_nominate_report_points()
+            && program.needs_linking()
+            && program.has_report_destinations()
+        {
+            self.coherence
+                .fault_releases
+                .blocked_destinations(&plan.writes)
+        } else {
+            Vec::new()
+        };
         Ok((
             OperationInput {
                 original: program.clone(),
                 plan,
                 seed,
+                report_demands,
                 counts,
                 trace,
             },

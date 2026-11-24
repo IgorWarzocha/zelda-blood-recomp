@@ -110,9 +110,13 @@ impl Resources {
                     return Err(fault("CPU read has no accepted host release"));
                 }
             }
-            if let Some(address) = fault_page {
-                self.coherence.fault_releases.remember(address, &observed);
-            }
+            let blocked_read = fault_page.and_then(|address| {
+                self.coherence.fault_releases.remember(
+                    address,
+                    &observed,
+                    native_read && pages.len() == 1 && pages[0].direct.len() == 1,
+                )
+            });
             if let Some(address) = fault_page
                 && let Some(page) = pages.iter().find(|page| page.address == address)
                 && !page.direct.is_empty()
@@ -147,11 +151,13 @@ impl Resources {
                 platform::frame_trace::event(
                     "nvn_native_point_loan",
                     format_args!(
-                        "page={} generation={} batch={} after_program={} bytes={}",
+                        "page={} generation={} batch={} after_program={} after_command={} report_bytes={} bytes={}",
                         pages[0].address,
                         pages[0].generation,
                         point.value(),
                         point.producer_position().unwrap(),
+                        point.producer_command().unwrap(),
+                        point.report_bytes(),
                         pages[0].direct[0].span.size()
                     ),
                 );
@@ -162,6 +168,7 @@ impl Resources {
                 scope: scopes,
                 codecs: Vec::new(),
                 point,
+                blocked_read,
             }));
         }
         // A direct publication owns exact slices and receipts, not a staging
@@ -225,6 +232,7 @@ impl Resources {
                     scope: scopes,
                     codecs: Vec::new(),
                     point: None,
+                    blocked_read: None,
                 }));
             }
         }
@@ -298,6 +306,7 @@ impl Resources {
             scope: scopes,
             codecs,
             point: None,
+            blocked_read: None,
         }))
     }
 }

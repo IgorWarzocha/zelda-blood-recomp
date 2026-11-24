@@ -1,13 +1,17 @@
 //! Retain the exact physical effects of an admitted encoding once. Interior
 //! observations consume these intervals; they never replay source effects per
 //! CPU demand. Every fused tail, bound launch and private alias bridge participates.
+mod reports;
 use super::{Compiled, Program, buffers};
 use crate::{commands::Op, hazards::Ranges};
+pub(crate) use reports::Cut as ReportCut;
+pub(super) use reports::{nominations as report_nominations, qualify as qualify_report_cuts};
 
 pub(crate) struct Effects {
     pub(crate) touches: Ranges,
     pub(crate) writes: Ranges,
     pub(crate) supported: bool,
+    pub(crate) reports_supported: bool,
 }
 
 impl Effects {
@@ -16,8 +20,10 @@ impl Effects {
             touches: Ranges::default(),
             writes: Ranges::default(),
             supported: true,
+            reports_supported: program.streams().all(|stream| stream.gate.is_none()),
         };
         for op in program.ops() {
+            effects.reports_supported &= reports::supported(op);
             effects.supported &= !matches!(
                 op,
                 Op::Scene(_)

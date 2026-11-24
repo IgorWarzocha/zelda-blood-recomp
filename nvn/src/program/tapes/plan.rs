@@ -122,9 +122,12 @@ impl<'a> Input<'a> {
         let entries = streams
             .enumerate()
             .flat_map(|(source, stream)| {
-                stream
-                    .gated_ops()
-                    .map(move |(op, gate)| Entry { source, op, gate })
+                stream.gated_ops().map(move |(op, gate)| Entry {
+                    source,
+                    op,
+                    gate,
+                    report_cut: false,
+                })
             })
             .collect::<Vec<_>>();
         let mut targets = HashMap::new();

@@ -273,6 +273,7 @@ fn event(kind: &str, narrow: bool) -> bool {
             | "nvn_wait_with_body"
             | "nvn_wait_carried"
             | "nvn_host_point_accepted"
+            | "nvn_host_point_ready"
             | "nvn_native_point_loan"
             | "nvn_native_point_publish"
             | "nvn_cpu_host_release"

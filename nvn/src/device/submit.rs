@@ -107,7 +107,6 @@ impl Device {
                 return Err(Error::Invalid("invalid observed raw release"));
             }
         }
-        let mut points = self.prepare_host_points(lists, raw, interior)?;
         let release_ranges = timestamp_spans.len() + raw.len();
         let (host_visibility, release_recorded) = if release_ranges != 0 {
             let (program, recorded) = self.raw_host_release(
@@ -144,23 +143,15 @@ impl Device {
         } else {
             None
         };
-        if !points.is_empty()
-            && (samples.programs.len() != lists.len() + usize::from(host_visibility.is_some())
-                || !samples
-                    .programs
-                    .iter()
-                    .zip(lists)
-                    .all(|(a, b)| Arc::ptr_eq(&a.0, &b.0)))
-        {
-            // A newly introduced physical companion is unqualified. Keep the
-            // existing full-tail release rather than guessing its ordering.
-            points.clear();
-        }
+        let observation_programs = samples.programs.len() - usize::from(host_visibility.is_some());
+        let points =
+            self.prepare_host_points(&samples.programs[..observation_programs], raw, interior)?;
         let probe_prefix = |index| if probe.is_some() { index } else { 0 };
         let mut buffers = Vec::with_capacity(samples.programs.len());
         let mut seed_groups = Vec::new();
         {
             let mut position = waits.positions();
+            let mut next_point = points.iter().peekable();
             for (index, program) in samples.programs.iter().enumerate() {
                 let before = buffers.len() + probe_prefix(index);
                 position(index, before);
@@ -168,17 +159,18 @@ impl Device {
                 if !encoding.seed_images.is_empty() {
                     seed_groups.push((before, encoding.seed_images.as_slice()));
                 }
-                buffers.extend(
-                    encoding.commands().map(|command| {
-                        vk::CommandBufferSubmitInfo::default().command_buffer(command)
-                    }),
-                );
-                if let Some(point) = points.iter().find(|point| point.after == index + 1) {
-                    buffers.push(
-                        vk::CommandBufferSubmitInfo::default().command_buffer(point.command()),
-                    );
+                for (command_index, command) in encoding.commands().enumerate() {
+                    buffers.push(vk::CommandBufferSubmitInfo::default().command_buffer(command));
+                    if let Some(point) = next_point.next_if(|point| {
+                        point.after == index + 1 && point.after_command == command_index + 1
+                    }) {
+                        buffers.push(
+                            vk::CommandBufferSubmitInfo::default().command_buffer(point.command()),
+                        );
+                    }
                 }
             }
+            debug_assert!(next_point.next().is_none());
             let end = samples.programs.len();
             position(end, buffers.len() + probe_prefix(end));
         }
@@ -233,10 +225,13 @@ impl Device {
                 platform::frame_trace::event(
                     "nvn_host_point_accepted",
                     format_args!(
-                        "batch={} after_program={} suffix_programs={} same_submit_info=true",
+                        "batch={} after_program={} after_command={} suffix_programs={} suffix_commands={} report_bytes={} same_submit_info=true",
                         receipt.value(),
                         point.after,
-                        lists.len() - point.after
+                        point.after_command,
+                        observation_programs - point.after,
+                        point.suffix_commands,
+                        point.report_bytes,
                     ),
                 );
             }

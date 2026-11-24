@@ -24,6 +24,7 @@ pub(in crate::graphics) struct PagePublication {
     scope: Vec<Range<u64>>,
     codecs: Vec<(Range<usize>, Packing)>,
     point: Option<nvn::HostObservation>,
+    blocked_read: Option<fault_release::BlockedRead>,
 }
 
 struct PageBytes {
@@ -248,9 +249,11 @@ impl Coherence {
                 platform::frame_trace::event(
                     "nvn_native_point_publish",
                     format_args!(
-                        "page={address} generation={generation} batch={} after_program={} physical_complete={}",
+                        "page={address} generation={generation} batch={} after_program={} after_command={} report_bytes={} physical_complete={}",
                         point.value(),
                         point.producer_position().unwrap(),
+                        point.producer_command().unwrap(),
+                        point.report_bytes(),
                         point.physical_completed().map_err(fault)?
                     ),
                 );
