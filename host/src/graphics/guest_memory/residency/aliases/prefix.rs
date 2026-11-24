@@ -204,6 +204,7 @@ impl AliasPrefix {
         images: &mut LinkImages<'_>,
         loan: &mut WordLoan<'_>,
         chosen: Option<Choices>,
+        mut image_trace: Option<&mut crate::graphics::guest_memory::lineage::MaterialImages>,
     ) -> Result<(), BootFault> {
         if chosen
             .as_ref()
@@ -273,6 +274,39 @@ impl AliasPrefix {
                             access.read,
                             access.write,
                         );
+                    }
+                }
+                if let Some(trace) = image_trace.as_deref_mut() {
+                    let mut observe = |group: rows::Group<'_>, qualified: bool| {
+                        for access in group.all() {
+                            trace.observe(
+                                point.index,
+                                access.image.surface.identity(),
+                                access
+                                    .image
+                                    .geometry
+                                    .region
+                                    .as_ref()
+                                    .ok()
+                                    .map(nvn::tiling::Region::texture_region),
+                                qualified,
+                                access.read,
+                                access.write,
+                            );
+                        }
+                    };
+                    if let Some(groups) = &groups {
+                        for &group in groups {
+                            observe(group, matches!(group, rows::Group::Segment(_)));
+                        }
+                    } else {
+                        for rows in point
+                            .materials
+                            .iter()
+                            .filter_map(|group| group.rows.as_ref())
+                        {
+                            observe(rows::Group::Material(rows), false);
+                        }
                     }
                 }
                 let operands = point.groups(groups.as_deref());

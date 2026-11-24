@@ -45,6 +45,7 @@ struct Part {
     origin: Origin,
 }
 struct Image {
+    trace: textures::TrackedImage,
     operation: usize,
     image: u64,
     region: nvn::TextureRegion,
@@ -59,6 +60,7 @@ pub(super) struct Rows {
     projections: Vec<selected::Projection>,
     parts: Vec<Part>,
     images: Vec<Image>,
+    pub(super) materials: selected::MaterialImages,
     truncated: bool,
 }
 impl Rows {
@@ -67,6 +69,8 @@ impl Rows {
             return;
         }
         self.source = program.input_read_provenance().0;
+        self.shaders = program.diagnostic_sources();
+        let selected_program = self.shaders.iter().any(selected::selected);
         self.truncated |= plan.truncated;
         // A retained native plan can precede discovery of the selected binding.
         // Reproject diagnostic nominations against its original mapping rows.
@@ -74,6 +78,9 @@ impl Rows {
             for projection in
                 selected::project(row.pool, row.caller.clone(), row.cpu, row.read, row.write)
             {
+                if !projection.write && !selected_program {
+                    continue;
+                }
                 if self.projections.len() == LIMIT {
                     self.truncated = true;
                     break;
@@ -84,14 +91,15 @@ impl Rows {
         if textures::enabled() {
             for point in program.access_points() {
                 for access in point.images.iter().flat_map(|effects| effects.accesses()) {
-                    if !textures::tracked(access.surface.identity()) {
+                    let Some(trace) = textures::tracked(access.surface.identity()) else {
                         continue;
-                    }
+                    };
                     if self.images.len() == LIMIT {
                         self.truncated = true;
                         break;
                     }
                     self.images.push(Image {
+                        trace,
                         operation: point.index,
                         image: access.surface.identity(),
                         region: access.region.clone(),
@@ -101,9 +109,6 @@ impl Rows {
                     });
                 }
             }
-        }
-        if !self.projections.is_empty() || !self.images.is_empty() {
-            self.shaders = program.diagnostic_sources();
         }
     }
 
@@ -137,46 +142,36 @@ impl Rows {
         }
     }
 
-    pub(super) fn payload(&self, pool: u64, start: u64, bytes: &[u8]) {
-        for row in &self.projections {
-            if row.pool != pool {
-                continue;
-            }
-            let l = row.cpu.start.max(start);
-            let r = row.cpu.end.min(start + bytes.len() as u64);
-            if l >= r {
-                continue;
-            }
-            let data = &bytes[(l - start) as usize..(r - start) as usize];
-            let hash = data.iter().fold(0xcbf29ce484222325u64, |h, b| {
-                (h ^ u64::from(*b)).wrapping_mul(0x100000001b3)
-            });
-            selected::emit(
-                "cpu-capture",
-                format_args!(
-                    "source={} watch={} pool={pool} cpu={l:#x} bytes={} fnv64={hash:016x} all_zero={}",
-                    self.source,
-                    row.watch,
-                    data.len(),
-                    u8::from(data.iter().all(|b| *b == 0)),
-                ),
-            );
-        }
+    pub(super) fn payload(&self, pool: u64, start: u64, bytes: &[u8], stamp: Option<(u64, u64)>) {
+        // Seed/import captures can precede this selected program's input cut.
+        // They still read the same already-nominated canonical bytes normally.
+        selected::payload(self.source, pool, start, bytes, stamp);
     }
 
     fn empty(&self) -> bool {
-        self.projections.is_empty() && self.images.is_empty() && !self.truncated
+        self.projections.is_empty()
+            && self.images.is_empty()
+            && self.materials.len() == 0
+            && !self.truncated
+            && !self.materials.truncated()
     }
-    fn emit(self, receipt: u64, gated: bool) {
+    fn emit(mut self, receipt: u64, gated: bool) -> bool {
+        self.images.retain(|row| row.trace.claim_event(false));
+        self.materials.retain_budget();
+        if self.empty() {
+            return false;
+        }
+        self.truncated |= self.materials.truncated();
         selected::emit(
             "accepted-program",
             format_args!(
-                "batch={receipt} source={} gpu_gated={} projections={} authority_parts={} images={} truncated={} shader_sources={:?}",
+                "batch={receipt} source={} gpu_gated={} projections={} authority_parts={} images={} material_images={} truncated={} shader_sources={:?}",
                 self.source,
                 u8::from(gated),
                 self.projections.len(),
                 self.parts.len(),
                 self.images.len(),
+                self.materials.len(),
                 u8::from(self.truncated),
                 self.shaders.iter().map(selected::hex).collect::<Vec<_>>(),
             ),
@@ -225,6 +220,7 @@ impl Rows {
                 ),
             );
         }
+        self.materials.emit(receipt, self.source, gated);
         for image in self.images {
             let r = image.region;
             selected::emit(
@@ -246,6 +242,7 @@ impl Rows {
                 ),
             );
         }
+        true
     }
 }
 
@@ -265,15 +262,25 @@ impl Accepted {
         }
         self.rows.push((rows, gated));
     }
-    pub(super) fn emit(self, receipt: u64) {
+    pub(super) fn emit(self, receipt: u64, device: &nvn::Device) {
         if self.truncated {
             selected::emit(
                 "accepted-truncated",
                 format_args!("batch={receipt} limit={LIMIT}"),
             );
         }
+        let mut observed = false;
         for (rows, gated) in self.rows {
-            rows.emit(receipt, gated);
+            observed |= rows.emit(receipt, gated);
+        }
+        if observed && let Some(progress) = device.work_progress()() {
+            selected::emit(
+                "accepted-batch",
+                format_args!(
+                    "batch={receipt} observed_complete={} completion=past-physical-observation",
+                    progress.completed,
+                ),
+            );
         }
     }
 }

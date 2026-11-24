@@ -257,7 +257,8 @@ pub(super) fn intersection(a: &[Range<u64>], b: &[Range<u64>]) -> Vec<Range<u64>
 }
 
 impl Region {
-    pub(crate) fn texture_region(&self) -> TextureRegion {
+    /// Original image rectangle for this immutable layout, without byte authority.
+    pub fn texture_region(&self) -> TextureRegion {
         self.image
     }
 

@@ -275,7 +275,7 @@ impl Accepted {
     }
 
     pub(super) fn emit(self, receipt: u64, device: &nvn::Device) {
-        self.lineage.emit(receipt);
+        self.lineage.emit(receipt, device);
         if self.operations == 0 {
             return;
         }

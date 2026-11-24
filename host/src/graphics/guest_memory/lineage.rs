@@ -11,6 +11,10 @@ use std::{
 
 const MAX_WATCHES: usize = 128;
 const MAX_EVENTS: usize = 16_384;
+mod captured;
+mod material_images;
+pub(in crate::graphics::guest_memory) use captured::payload;
+pub(in crate::graphics::guest_memory) use material_images::MaterialImages;
 static SOURCES: LazyLock<Vec<[u8; 32]>> = LazyLock::new(|| {
     let Some(text) = std::env::var("ZELDA_NVN_INPUT_LINEAGE").ok() else {
         return Vec::new();
@@ -46,7 +50,47 @@ static SOURCES: LazyLock<Vec<[u8; 32]>> = LazyLock::new(|| {
 });
 static EVENTS: AtomicUsize = AtomicUsize::new(0);
 type Key = ([u8; 32], &'static str, usize, u64, u64);
-static WATCHES: LazyLock<Mutex<BTreeMap<Key, u64>>> = LazyLock::new(|| Mutex::new(BTreeMap::new()));
+#[derive(Default)]
+struct Watches {
+    bindings: BTreeMap<Key, u64>,
+    canonical: BTreeMap<(u64, u64, u64, u64), ()>,
+    next: u64,
+    canonical_truncated: bool,
+}
+static WATCHES: LazyLock<Mutex<Watches>> = LazyLock::new(|| Mutex::new(Watches::default()));
+
+struct Parameter {
+    role: &'static str,
+    slot: usize,
+    bytes: u64,
+}
+static PARAMETER: LazyLock<Result<Option<Parameter>, ()>> = LazyLock::new(|| {
+    let Ok(text) = std::env::var("ZELDA_NVN_INPUT_LINEAGE_PARAMETER") else {
+        return Ok(None);
+    };
+    let parse = || {
+        let fields: Vec<_> = text.split(':').collect();
+        let [role, slot, bytes] = fields.as_slice() else {
+            return None;
+        };
+        let role = match *role {
+            "uniform" => "uniform",
+            "storage" => "storage",
+            _ => return None,
+        };
+        let slot: usize = slot.parse().ok()?;
+        let bytes = bytes.parse().ok()?;
+        (slot < if role == "uniform" { 18 } else { 16 } && (1..=4096).contains(&bytes))
+            .then_some(Parameter { role, slot, bytes })
+    };
+    if let Some(parameter) = parse() {
+        eprintln!("nvn.input_lineage parameter={text}");
+        Ok(Some(parameter))
+    } else {
+        eprintln!("nvn.input_lineage parameters_disabled reason=expected-role:slot:bytes");
+        Err(())
+    }
+});
 
 pub(in crate::graphics) fn enabled() -> bool {
     !SOURCES.is_empty()
@@ -76,7 +120,15 @@ pub(in crate::graphics) fn binding(
     start: u64,
     bytes: u64,
 ) {
-    if bytes == 0 {
+    if bytes == 0
+        || match &*PARAMETER {
+            Ok(None) => false,
+            Ok(Some(parameter)) => {
+                (role, slot, bytes) != (parameter.role, parameter.slot, parameter.bytes)
+            }
+            Err(()) => true,
+        }
+    {
         return;
     }
     let Some(end) = start.checked_add(bytes) else {
@@ -84,18 +136,27 @@ pub(in crate::graphics) fn binding(
     };
     let mut watches = WATCHES.lock().unwrap();
     let key = (source, role, slot, start, end);
-    if watches.contains_key(&key) {
+    if watches.bindings.contains_key(&key) {
         return;
     }
-    if watches.len() == MAX_WATCHES {
+    if watches.bindings.len() == MAX_WATCHES {
         emit(
             "binding-decline",
             format_args!("reason=watch-budget source={} slot={slot}", hex(&source)),
         );
         return;
     }
-    let id = watches.len() as u64 + 1;
-    watches.insert(key, id);
+    // Sources sharing one original range nominate one watch, while each binding
+    // keeps its own attribution. This label still grants no byte authority.
+    let id = watches
+        .bindings
+        .iter()
+        .find_map(|((_, _, _, lo, hi), &id)| (*lo == start && *hi == end).then_some(id))
+        .unwrap_or_else(|| {
+            watches.next += 1;
+            watches.next
+        });
+    watches.bindings.insert(key, id);
     drop(watches);
     emit(
         "binding",
@@ -126,9 +187,9 @@ pub(in crate::graphics::guest_memory) fn project(
     if !enabled() {
         return Vec::new();
     }
-    WATCHES
-        .lock()
-        .unwrap()
+    let mut watches = WATCHES.lock().unwrap();
+    let mut projected: Vec<_> = watches
+        .bindings
         .iter()
         .filter_map(|((_, _, _, start, end), &watch)| {
             // Only bounded parameter blocks are byte-traced. Larger admitted
@@ -147,5 +208,19 @@ pub(in crate::graphics::guest_memory) fn project(
                 write,
             })
         })
-        .collect()
+        .collect();
+    projected.sort_unstable_by_key(|row| (row.watch, row.cpu.start, row.cpu.end));
+    projected.dedup_by_key(|row| (row.watch, row.cpu.start, row.cpu.end));
+    for row in &projected {
+        // These are diagnostic nominations from the original canonical mapping.
+        // Keep only bounded metadata so normal captures can label the same bytes.
+        let key = (pool, row.watch, row.cpu.start, row.cpu.end);
+        if watches.canonical.len() < 2048 {
+            watches.canonical.insert(key, ());
+        } else if !watches.canonical.contains_key(&key) && !watches.canonical_truncated {
+            watches.canonical_truncated = true;
+            emit("mapping-truncated", format_args!("limit=2048"));
+        }
+    }
+    projected
 }
