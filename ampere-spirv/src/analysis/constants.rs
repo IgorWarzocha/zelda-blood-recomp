@@ -1,5 +1,5 @@
 //! Separate logical selection inputs from emitted native memory consumers.
-use std::{collections::BTreeMap, ops::Range};
+use std::{collections::BTreeMap, ops::Range, sync::Arc};
 
 use crate::{
     interface::{CBUF_COUNT, ConstantUse},
@@ -96,7 +96,7 @@ impl Banks {
         bool,
         u8,
         u8,
-        [Option<Vec<Range<u32>>>; CBUF_COUNT],
+        [Option<Arc<[Range<u32>]>>; CBUF_COUNT],
     ) {
         (
             self.logical.into_values().collect(),
@@ -104,7 +104,7 @@ impl Banks {
             self.first_instance_constant,
             self.compute_group_reads,
             self.mesh_group_reads,
-            self.ranges,
+            self.ranges.map(|ranges| ranges.map(Arc::from)),
         )
     }
 }

@@ -4,7 +4,7 @@ use super::{
     words::{Form, Input, Shadow, bounds, put},
 };
 use crate::Error;
-use std::sync::Arc;
+use std::{ops::Range, sync::Arc};
 
 #[derive(Clone)]
 enum Source {
@@ -16,10 +16,11 @@ pub(super) struct Bank {
     source: Source,
     end: usize,
     prefix: usize,
-    ignored: Option<u32>,
+    fixed: Option<Arc<[Range<u32>]>>,
+    ignored: [u32; 3],
 }
 impl Bank {
-    pub fn sparse(data: &SparseData, prefix: usize, ignored: Option<u32>) -> Result<Self, Error> {
+    pub fn sparse(data: &SparseData, prefix: usize, fixed: Option<&Arc<[Range<u32>]>>, ignored: [u32; 3]) -> Result<Self, Error> {
         if data.len() == 0 {
             return Err(Error::Invalid("empty resident bank"));
         }
@@ -30,28 +31,32 @@ impl Bank {
                 .partition_point(|(at, _)| usize::from(*at) < prefix),
             source: Source::Sparse(data.clone()),
             prefix,
+            fixed: fixed.cloned(),
             ignored,
         })
     }
-    pub fn dense(data: &Arc<[u8]>, prefix: usize, ignored: Option<u32>) -> Result<Self, Error> {
+    pub fn dense(data: &Arc<[u8]>, prefix: usize, fixed: Option<&Arc<[Range<u32>]>>, ignored: [u32; 3]) -> Result<Self, Error> {
         bounds(data.len())?;
         let prefix = prefix.min(data.len());
         Ok(Self {
             end: prefix.div_ceil(4),
             source: Source::Dense(data.clone()),
             prefix,
+            fixed: fixed.cloned(),
             ignored,
         })
     }
-    pub fn is_sparse(&self, data: &SparseData, prefix: usize, ignored: Option<u32>) -> bool {
+    pub fn is_sparse(&self, data: &SparseData, prefix: usize, fixed: Option<&Arc<[Range<u32>]>>, ignored: [u32; 3]) -> bool {
         self.prefix == prefix.min(data.len())
             && self.ignored == ignored
+            && same_fixed(self.fixed.as_ref(), fixed)
             && matches!(&self.source, Source::Sparse(owner) if owner.same_owner(data))
     }
 
-    pub fn is_dense(&self, data: &Arc<[u8]>, prefix: usize, ignored: Option<u32>) -> bool {
+    pub fn is_dense(&self, data: &Arc<[u8]>, prefix: usize, fixed: Option<&Arc<[Range<u32>]>>, ignored: [u32; 3]) -> bool {
         self.prefix == prefix.min(data.len())
             && self.ignored == ignored
+            && same_fixed(self.fixed.as_ref(), fixed)
             && matches!(&self.source, Source::Dense(owner) if Arc::ptr_eq(owner, data))
     }
     pub fn len(&self) -> usize {
@@ -61,7 +66,7 @@ impl Bank {
         }
     }
     fn words(&self) -> Words<'_> {
-        Words { bank: self, at: 0 }
+        Words { bank: self, at: 0, range: 0 }
     }
     fn same(&self, other: &Self) -> bool {
         let same_owner = match (&self.source, &other.source) {
@@ -69,14 +74,24 @@ impl Bank {
             (Source::Dense(a), Source::Dense(b)) => Arc::ptr_eq(a, b),
             _ => false,
         };
-        (same_owner && self.end == other.end && self.ignored == other.ignored)
+        (same_owner && self.end == other.end && self.ignored == other.ignored
+            && same_fixed(self.fixed.as_ref(), other.fixed.as_ref()))
             || self.words().eq(other.words())
+    }
+}
+
+fn same_fixed(a: Option<&Arc<[Range<u32>]>>, b: Option<&Arc<[Range<u32>]>>) -> bool {
+    match (a, b) {
+        (None, None) => true,
+        (Some(a), Some(b)) => Arc::ptr_eq(a, b) || a == b,
+        _ => false,
     }
 }
 
 struct Words<'a> {
     bank: &'a Bank,
     at: usize,
+    range: usize,
 }
 impl Iterator for Words<'_> {
     type Item = (u32, u32);
@@ -96,7 +111,21 @@ impl Iterator for Words<'_> {
                 }
             };
             self.at += 1;
-            if word != 0 && Some(offset) != self.bank.ignored {
+            if let Some(fixed) = &self.bank.fixed {
+                while fixed.get(self.range).is_some_and(|r| r.end <= offset) {
+                    self.range += 1;
+                }
+                let r = fixed.get(self.range)?;
+                if offset < r.start {
+                    // Skip entire unconsumed dense runs; the sparse owner
+                    // already visits only the original nonzero payload.
+                    if matches!(&self.bank.source, Source::Dense(_)) {
+                        self.at = self.at.max((r.start as usize).div_ceil(4));
+                    }
+                    continue;
+                }
+            }
+            if word != 0 && !self.bank.ignored.contains(&offset) {
                 return Some((offset, word));
             }
         }

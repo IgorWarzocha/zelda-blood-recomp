@@ -14,7 +14,7 @@ pub struct Analysis {
     pub compute_group_reads: u8,
     pub mesh_group_reads: u8, // May-read mask for graphics C0 words at 0x8e0, 0x8e4, 0x8e8, 0x8f0.
     /// Source-owned union of all fixed logical reads. None means unknown/indexed.
-    pub constant_read_ranges: [Option<Vec<std::ops::Range<u32>>>; CBUF_COUNT],
+    pub constant_read_ranges: [Option<std::sync::Arc<[std::ops::Range<u32>]>>; CBUF_COUNT],
     pub images: Vec<ImageUse>,
     /// Complete register producers; runtime still proves current queued inputs,
     /// singleton values and disjointness from this operation's writes.

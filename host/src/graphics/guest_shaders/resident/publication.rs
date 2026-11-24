@@ -183,6 +183,7 @@ impl Publication {
             });
         }
         let facts = self.facts.as_ref().unwrap();
+        let snapshot = input.artifact.stage == n::Stage::Compute && input.dispatch_snapshot_configured();
         let diagnostic_source = diagnostic.then(|| input.source.identity());
         let fade_vertex = diagnostic_source == Some(nvn::scene::FADE_VERTEX);
         let fade_fragment = diagnostic_source == Some(nvn::scene::FADE_FRAGMENT);
@@ -205,11 +206,16 @@ impl Publication {
                 device,
                 facts.scene.is_some() || fade_vertex || (fade_fragment && slot == 7),
                 facts.prefixes[slot],
-                if facts.diagnostic || facts.tagged || facts.origin_reader {
+                if facts.diagnostic || facts.tagged || facts.origin_reader || snapshot {
                     None
                 } else {
                     facts.read_ranges.as_ref()
-                        .and_then(|analysis| analysis.constant_read_ranges[slot].as_deref())
+                        .and_then(|analysis| analysis.constant_read_ranges[slot].as_ref())
+                },
+                if facts.diagnostic || facts.tagged || snapshot {
+                    None
+                } else {
+                    facts.read_ranges.as_ref().map(|a| a.compute_group_reads)
                 },
                 physical_driver_patch,
             )?;

@@ -67,7 +67,8 @@ impl Binding {
         device: &mut Device,
         extra_consumer: bool,
         native_prefix: usize,
-        fixed_reads: Option<&[std::ops::Range<u32>]>,
+        fixed_reads: Option<&Arc<[std::ops::Range<u32>]>>,
+        compute_group_reads: Option<u8>,
         physical_driver_patch: Option<(u64, u64)>,
     ) -> Result<Bound<'_>, BootFault> {
         let bank = &input.operands.banks.banks[slot];
@@ -119,8 +120,20 @@ impl Binding {
             } else {
                 native_prefix.min(bytes.len()).next_multiple_of(4)
             };
-            let ignored =
-                (slot == 0 && !extra_consumer && input.omits_first_instance()).then_some(0x644);
+            let mut ignored = [u32::MAX; 3];
+            if slot == 0 && !extra_consumer {
+                if input.omits_first_instance() {
+                    ignored[0] = 0x644;
+                } else if input.artifact.stage == n::Stage::Compute
+                    && let Some(mask) = compute_group_reads
+                {
+                    for (axis, at) in ignored.iter_mut().enumerate() {
+                        if mask & (1 << axis) == 0 {
+                            *at = 4 + axis as u32 * 4;
+                        }
+                    }
+                }
+            }
             if !matches!(self, Self::Private(_)) {
                 *self = Self::Private(Default::default());
             }
@@ -128,7 +141,7 @@ impl Binding {
                 unreachable!()
             };
             let slice = bytes
-                .publish(data, device, prefix, ignored)
+                .publish(data, device, prefix, if extra_consumer { None } else { fixed_reads }, ignored)
                 .map_err(fault)?;
             return Ok(Bound {
                 constant: immutable_constant(slice.address(), slice.size())?,
@@ -200,7 +213,7 @@ impl Binding {
                 mapped.reads.clear();
                 let mut read_bytes = 0;
                 if sparse {
-                    for r in fixed_reads.unwrap() {
+                    for r in fixed_reads.unwrap().iter() {
                         let start = u64::from(r.start);
                         let end = u64::from(r.end).min(slice.size());
                         if start < end {

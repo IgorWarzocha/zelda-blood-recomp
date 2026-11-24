@@ -88,7 +88,7 @@ impl Recorder<'_> {
                     if cursor < start {
                         pieces.push(span.slice(cursor - span.offset, start - cursor));
                     }
-                    pieces.push(scratch.slice(at + start - range.start, stop - start));
+                    pieces.push(scratch.slice(*at + (start - range.start), stop - start));
                     cursor = stop;
                 }
             }

@@ -115,11 +115,7 @@ impl PacketInputs<'_> {
                     Ok(None) => {}
                 }
                 // A capture trigger can appear after packet publication.
-                static CAPTURE_CONFIGURED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-                if *CAPTURE_CONFIGURED.get_or_init(|| {
-                    std::env::var_os("ZELDA_NVN_PASS12_TRIGGER").is_some()
-                        || std::env::var_os("ZELDA_NVN_PASS13_TRIGGER").is_some()
-                }) {
+                if self.dispatch_snapshot_configured() {
                     return 0b111;
                 }
                 0b111
@@ -139,6 +135,14 @@ impl PacketInputs<'_> {
             }
             let words = if offset == 4 { analysis.compute_group_reads } else { analysis.mesh_group_reads };
             words & full
+        })
+    }
+
+    pub(super) fn dispatch_snapshot_configured(&self) -> bool {
+        static CONFIGURED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+        *CONFIGURED.get_or_init(|| {
+            std::env::var_os("ZELDA_NVN_PASS12_TRIGGER").is_some()
+                || std::env::var_os("ZELDA_NVN_PASS13_TRIGGER").is_some()
         })
     }
 
