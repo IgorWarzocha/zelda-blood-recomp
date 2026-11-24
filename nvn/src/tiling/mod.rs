@@ -30,6 +30,7 @@ pub(crate) struct Transfer {
     image: Surface,
     raw: Arc<Buffer>,
     hazard: Range<u64>,
+    raw_runs: Vec<Range<u64>>,
     copy_alignment: u64,
     packed_end: u64,
     _mask: Option<Span>,
@@ -62,15 +63,33 @@ enum FootprintOwner {
 }
 
 impl Transfer {
-    pub(crate) fn raw_access(&self) -> (Span, bool) {
-        (
-            Span {
-                buffer: self.raw.clone(),
-                offset: self.hazard.start,
-                len: self.hazard.end - self.hazard.start,
-            },
-            self.reverse,
-        )
+    fn hazard_ranges(&self) -> &[Range<u64>] {
+        if self.raw_runs.is_empty() {
+            std::slice::from_ref(&self.hazard)
+        } else {
+            &self.raw_runs
+        }
+    }
+
+    pub(crate) fn raw_spans(&self) -> impl Iterator<Item = Span> + '_ {
+        self.hazard_ranges().iter().map(|range| Span {
+            buffer: self.raw.clone(),
+            offset: range.start,
+            len: range.end - range.start,
+        })
+    }
+
+    fn append_raw_hazards(&mut self, next: &Self) {
+        let mut ranges = self.hazard_ranges().to_vec();
+        ranges.extend_from_slice(next.hazard_ranges());
+        let ranges = merge(ranges);
+        self.hazard.start = self.hazard.start.min(next.hazard.start);
+        self.hazard.end = self.hazard.end.max(next.hazard.end);
+        self.raw_runs = if (2..=MAX_RAW_HAZARDS).contains(&ranges.len()) {
+            ranges
+        } else {
+            Vec::new()
+        };
     }
 
     pub fn image(&self) -> &Surface {
@@ -394,6 +413,7 @@ impl Recorder<'_> {
             image: image.clone(),
             raw: buffer.clone(),
             hazard: aligned..end,
+            raw_runs: word_runs(exact, raw.span.offset),
             copy_alignment: u64::from(b.bytes) * 4,
             packed_end: 0,
             _mask: masks,
@@ -425,4 +445,28 @@ fn intersects(a: &[Range<u64>], b: &[Range<u64>]) -> bool {
             .first()
             .is_some_and(|v| v.start < r.end)
     })
+}
+
+// Alias shader reads and reverse atomics touch containing 32-bit words. Keep
+// word-aligned holes out of the dependency ledger unless a very fragmented
+// mask would explode the native barrier plan. Byte ownership is still exact.
+const MAX_RAW_HAZARDS: usize = 128;
+
+fn word_runs(exact: &[Range<u64>], base: u64) -> Vec<Range<u64>> {
+    let mut rows: Vec<Range<u64>> = Vec::new();
+    for range in exact {
+        let start = (base + range.start) & !3;
+        let end = (base + range.end).next_multiple_of(4);
+        if let Some(last) = rows.last_mut()
+            && start <= last.end
+        {
+            last.end = last.end.max(end);
+            continue;
+        }
+        if rows.len() == MAX_RAW_HAZARDS {
+            return Vec::new();
+        }
+        rows.push(start..end);
+    }
+    if rows.len() == 1 { Vec::new() } else { rows }
 }

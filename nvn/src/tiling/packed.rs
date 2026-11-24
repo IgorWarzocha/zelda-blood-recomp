@@ -30,8 +30,7 @@ impl Transfer {
         };
         copy.buffer_offset = at;
         self.packed_end = end;
-        self.hazard.start = self.hazard.start.min(next.hazard.start);
-        self.hazard.end = self.hazard.end.max(next.hazard.end);
+        self.append_raw_hazards(next);
         self.chunks.append(&mut next.chunks);
         true
     }

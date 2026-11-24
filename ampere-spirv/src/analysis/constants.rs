@@ -104,7 +104,7 @@ impl Banks {
             self.first_instance_constant,
             self.compute_group_reads,
             self.mesh_group_reads,
-            self.ranges.map(|ranges| ranges.map(Arc::from)),
+            self.ranges.map(|ranges| ranges.filter(|r| !r.is_empty()).map(Arc::from)),
         )
     }
 }
