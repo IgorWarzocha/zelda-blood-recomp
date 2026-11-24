@@ -45,13 +45,19 @@ impl Policy {
         }
     }
 
+    pub fn binding_alignment(caps: &nvn::GpuCaps) -> u64 {
+        caps.limits
+            .min_uniform_buffer_offset_alignment
+            .max(caps.limits.min_storage_buffer_offset_alignment)
+    }
+
     pub fn project(&self, launch: Launch, caps: &nvn::GpuCaps) -> (u32, bool) {
+        self.project_aligned(launch, Self::binding_alignment(caps))
+    }
+
+    pub fn project_aligned(&self, launch: Launch, alignment: u64) -> (u32, bool) {
         // Data buffers honour the device's storage/uniform alignments. The
         // ordered compute argument copy is private to its eventual reader.
-        let alignment = caps
-            .limits
-            .min_uniform_buffer_offset_alignment
-            .max(caps.limits.min_storage_buffer_offset_alignment);
         let patch = launch
             .driver_patch()
             .filter(|&patch| patch != (0x644, 4) || self.first_instance_constant);

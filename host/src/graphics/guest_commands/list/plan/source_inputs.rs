@@ -1,6 +1,7 @@
 //! Immutable shader inputs only. No descriptor, guest byte, mapping, or
 //! executable selection escapes the original ordered capture.
 use super::*;
+use crate::graphics::guest_commands::draw_args::Command;
 use shader::native::Source;
 
 pub(super) const LOOKAHEAD_STEPS: usize = 128;
@@ -36,13 +37,22 @@ pub(super) fn nominate(
     lead: &crate::graphics::guest_shaders::ShaderLead,
 ) -> usize {
     for (at, step) in steps.iter().enumerate() {
-        let sources = match step {
+        let (sources, vertex) = match step {
             Step::Draw { draw, local, .. } => {
-                draw_inputs(*draw, &LaunchOperands::new(local, incoming, values))
+                let operands = LaunchOperands::new(local, incoming, values);
+                let sources = draw_inputs(*draw, &operands);
+                let vertex = sources[0].map(|_| {
+                    (
+                        operands.graphics().attributes().unwrap_or_default(),
+                        matches!(draw.command, Command::Indirect { .. }),
+                    )
+                });
+                (sources, vertex)
             }
-            Step::Dispatch { local, .. } => {
-                dispatch_inputs(&LaunchOperands::new(local, incoming, values))
-            }
+            Step::Dispatch { local, .. } => (
+                dispatch_inputs(&LaunchOperands::new(local, incoming, values)),
+                None,
+            ),
             Step::Call { .. } => {
                 // Child context is not materialized here. Resume the preview
                 // at the caller's next step after the original call returns.
@@ -50,9 +60,14 @@ pub(super) fn nominate(
             }
             _ => continue,
         };
-        for source in sources.into_iter().flatten() {
+        for (stage, source) in sources.into_iter().enumerate() {
+            let Some(source) = source else { continue };
             source.nominate_analysis();
-            lead.source(source);
+            match (stage, vertex) {
+                (0, Some((attributes, indirect))) => lead.vertex(source, attributes, indirect),
+                (0, None) => lead.installed(source),
+                _ => lead.source(source),
+            }
         }
     }
     steps.len()

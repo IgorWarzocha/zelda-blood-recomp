@@ -87,7 +87,7 @@ impl Vertices {
     }
 }
 
-fn vertex_format(format: u32) -> Result<vk::Format, BootFault> {
+pub(in crate::graphics) fn vertex_format(format: u32) -> Result<vk::Format, BootFault> {
     use vk::Format as F;
     Ok(match format {
         0x01..=0x18 | 0x25..=0x30 | 0x3d..=0x3f | 0x69..=0x6a | 0x9a => {

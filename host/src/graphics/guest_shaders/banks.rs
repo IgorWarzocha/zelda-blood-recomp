@@ -2,6 +2,7 @@
 use super::*;
 mod payload;
 mod policy;
+pub(super) use policy::Policy as ExecutableBankPolicy;
 pub(super) mod program;
 mod read;
 pub(super) use payload::Payload;

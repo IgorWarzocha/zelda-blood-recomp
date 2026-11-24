@@ -129,7 +129,7 @@ impl State {
     pub(in crate::graphics) fn start_shader_lead(&mut self, root: &Path, caps: &nvn::GpuCaps) {
         match prediction::Worker::start(
             root.to_path_buf(),
-            caps.into(),
+            caps,
             self.compilation.compiler.fork_worker(),
             Arc::clone(&self.compilation.flights),
             Arc::clone(&self.compilation.cancelled),

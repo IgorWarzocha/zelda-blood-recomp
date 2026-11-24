@@ -1,15 +1,17 @@
-//! Revisit exact observed executable declarations when the game supplies their
-//! original immutable source. No resource operand or guest order is predicted.
+//! Prepare exact observed or resource-free declarations from original inputs.
+//! No resource operand or guest order is predicted.
 use super::{artifact_flights, startup::ShaderCaps, *};
 use platform::memory::CompilationPermit;
 use std::{
-    collections::HashSet,
+    collections::{HashSet, VecDeque},
     fs::File,
     io::Read,
     path::PathBuf,
     sync::{Mutex, OnceLock, Weak, atomic::AtomicBool, mpsc},
     thread::JoinHandle,
 };
+mod source_recipe;
+use source_recipe::SourceRecipe;
 
 const ROSTER: &str = "observed-shader-roster.tsv";
 const LIMIT: usize = 4096;
@@ -113,36 +115,82 @@ struct Inbox {
 
 struct Intake {
     sent: HashSet<[u8; 32]>,
-    tx: Option<mpsc::SyncSender<Arc<n::Source>>>,
+    recent: HashSet<([u8; 32], SourceRecipe)>,
+    order: VecDeque<([u8; 32], SourceRecipe)>,
+    tx: Option<mpsc::SyncSender<Hint>>,
+}
+
+struct Hint {
+    source: Arc<n::Source>,
+    recipe: Option<SourceRecipe>,
+}
+
+impl Intake {
+    fn send(&self, source: &Arc<n::Source>, recipe: Option<SourceRecipe>) -> bool {
+        self.tx.as_ref().is_some_and(|tx| {
+            tx.try_send(Hint {
+                source: Arc::clone(source),
+                recipe,
+            })
+            .is_ok()
+        })
+    }
 }
 
 #[derive(Clone, Default)]
 pub(in crate::graphics) struct Nomination(Weak<Inbox>);
 
 impl Nomination {
+    pub fn installed(&self, source: &Arc<n::Source>) {
+        let compute = source
+            .info()
+            .is_ok_and(|info| info.stage == n::Stage::Compute);
+        self.offer(source, compute.then_some(SourceRecipe::Compute));
+    }
+
+    pub fn vertex(&self, source: &Arc<n::Source>, attributes: [u32; 16], indirect: bool) {
+        self.offer(
+            source,
+            Some(SourceRecipe::Vertex {
+                formats: attributes.map(|attr| attr as u8),
+                indirect,
+            }),
+        );
+    }
+
     pub fn source(&self, source: &Arc<n::Source>) {
+        self.offer(source, None);
+    }
+
+    fn offer(&self, source: &Arc<n::Source>, recipe: Option<SourceRecipe>) {
         let Some(inbox) = self.0.upgrade() else {
             return;
         };
-        let key = source.identity();
-        if !inbox
+        let identity = source.identity();
+        let observed = inbox
             .source_ids
             .get()
-            .is_some_and(|index| index.contains(&key))
-        {
+            .is_some_and(|index| index.contains(&identity));
+        if !observed && recipe.is_none() {
             return;
         }
         let Ok(mut intake) = inbox.intake.try_lock() else {
             return;
         };
-        if !intake.sent.contains(&key)
-            && intake
-                .tx
-                .as_ref()
-                .is_some_and(|tx| tx.try_send(Arc::clone(source)).is_ok())
-        {
-            intake.sent.insert(key);
+        if observed && !intake.sent.contains(&identity) && intake.send(source, None) {
+            intake.sent.insert(identity);
         }
+        let Some(recipe) = recipe else { return };
+        let key = (identity, recipe);
+        if intake.recent.contains(&key) || !intake.send(source, Some(recipe)) {
+            return;
+        }
+        if intake.order.len() == LIMIT {
+            let old = intake.order.pop_front().unwrap();
+            intake.recent.remove(&old);
+        }
+        intake.order.push_back(key);
+        intake.recent.insert(key);
     }
 }
 
@@ -155,20 +203,24 @@ pub(super) struct Worker {
 impl Worker {
     pub fn start(
         root: PathBuf,
-        caps: ShaderCaps,
+        caps: &nvn::GpuCaps,
         mut compiler: n::Compiler,
         flights: Arc<artifact_flights::Flights>,
         cancelled: Arc<n::OptimizerCancellation>,
     ) -> std::io::Result<Option<Self>> {
         let path = root.join(ROSTER);
-        if !path.try_exists()? || std::thread::available_parallelism().is_ok_and(|n| n.get() < 3) {
+        if std::thread::available_parallelism().is_ok_and(|n| n.get() < 3) {
             return Ok(None);
         }
+        let constant_alignment = banks::ExecutableBankPolicy::binding_alignment(caps);
+        let caps = ShaderCaps::from(caps);
         let (tx, rx) = mpsc::sync_channel(QUEUE);
         let inbox = Arc::new(Inbox {
             source_ids: OnceLock::new(),
             intake: Mutex::new(Intake {
                 sent: HashSet::new(),
+                recent: HashSet::new(),
+                order: VecDeque::new(),
                 tx: Some(tx),
             }),
         });
@@ -177,29 +229,49 @@ impl Worker {
         let thread = std::thread::Builder::new().name("nvn-shader-lead".into()).spawn(move || {
             let index = match roster(&path) {
                 Ok(index) => index,
+                Err(error) if error.downcast_ref::<std::io::Error>()
+                    .is_some_and(|error| error.kind() == std::io::ErrorKind::NotFound) =>
+                    Index::new(),
                 Err(error) => {
-                    eprintln!("native.shader_lead declined: {error}");
-                    return;
+                    eprintln!("native.shader_lead observed roster declined: {error}");
+                    Index::new()
                 }
             };
             eprintln!("native.shader_lead sources={} declarations={}", index.len(), index.values().map(Vec::len).sum::<usize>());
             worker.source_ids.get_or_init(|| index.keys().copied().collect());
-            let mut counts = [0usize; 5];
-            while let Ok(source) = rx.recv() {
+            let mut observed = [0usize; 5];
+            let mut exact = [0usize; 5];
+            while let Ok(Hint { source, recipe }) = rx.recv() {
                 if stop.stopped() {
                     break;
                 }
-                if let Some(recipes) = index.get(&source.identity()) {
+                if let Some(recipe) = recipe {
+                    let decode = if source.analysis_result_ready() {
+                        None
+                    } else if let Some(permit) = try_permit(&source) {
+                        Some(permit)
+                    } else {
+                        exact[3] += 1;
+                        continue;
+                    };
+                    let spec = recipe.exact(&source, constant_alignment);
+                    drop(decode);
+                    exact[prepare(caps, &mut compiler, &flights, &stop, &source, spec, "source")] += 1;
+                } else if let Some(recipes) = index.get(&source.identity()) {
                     for recipe in recipes {
                         if stop.stopped() {
                             break;
                         }
-                        counts[prepare(&root, caps, &mut compiler, &flights, &stop, &source, *recipe)] += 1;
+                        let spec = recipe.exact(&root, &source).ok();
+                        observed[prepare(caps, &mut compiler, &flights, &stop, &source, spec, "observed")] += 1;
                     }
                 }
             }
-            let [cached, joined, built, pressure, declined] = counts;
-            eprintln!("native.shader_lead done cached={cached} existing_flight={joined} built={built} pressure={pressure} declined={declined}");
+            for (origin, [cached, joined, built, pressure, declined]) in
+                [("observed", observed), ("source", exact)]
+            {
+                eprintln!("native.shader_lead done origin={origin} cached={cached} existing_flight={joined} built={built} pressure={pressure} declined={declined}");
+            }
         })?;
         Ok(Some(Self {
             inbox,
@@ -222,26 +294,29 @@ impl Drop for Worker {
         self.cancelled.stop();
         self.close();
         if self.thread.take().unwrap().join().is_err() {
-            eprintln!("observed native shader prediction lane panicked");
+            eprintln!("native shader lead lane panicked");
         }
     }
 }
 
+fn try_permit(source: &n::Source) -> Option<CompilationPermit> {
+    static NO_WAIT: AtomicBool = AtomicBool::new(false);
+    let estimate = CompilationPermit::cold_initial_estimate(n::cold_source_bytes(source));
+    CompilationPermit::try_acquire_isolated(estimate, &NO_WAIT)
+        .ok()
+        .filter(|permit| permit.bytes() >= estimate)
+}
+
 fn prepare(
-    root: &Path,
     caps: ShaderCaps,
     compiler: &mut n::Compiler,
     flights: &artifact_flights::Flights,
     cancelled: &Arc<n::OptimizerCancellation>,
     source: &Arc<n::Source>,
-    recipe: Recipe,
+    spec: Option<n::Specialization>,
+    origin: &'static str,
 ) -> usize {
-    static NO_WAIT: AtomicBool = AtomicBool::new(false);
-    let Ok(spec) = recipe
-        .exact(root, source)
-        .map_err(fault)
-        .and_then(|spec| caps.specialize(source, spec))
-    else {
+    let Some(spec) = spec.and_then(|spec| caps.specialize(source, spec).ok()) else {
         return 4;
     };
     let Ok(request) = n::ExecutableRequest::new(Arc::clone(source), spec) else {
@@ -253,11 +328,10 @@ fn prepare(
     {
         return 0;
     }
-    let estimate = CompilationPermit::cold_initial_estimate(n::cold_source_bytes(source));
-    let Ok(permit) = CompilationPermit::try_acquire_isolated(estimate, &NO_WAIT) else {
+    let Some(_permit) = try_permit(source) else {
         return 3;
     };
-    if permit.bytes() < estimate || cancelled.stopped() {
+    if cancelled.stopped() {
         return 3;
     }
     let (_flight, producer) = flights.claim_prediction(&request);
@@ -274,7 +348,7 @@ fn prepare(
     let outcome = if result.is_ok() { 2 } else { 4 };
     if result.is_ok() {
         eprintln!(
-            "native.shader_lead ready key={}",
+            "native.shader_lead ready origin={origin} key={}",
             startup::hex(request.identity())
         );
     }

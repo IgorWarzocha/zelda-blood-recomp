@@ -28,6 +28,7 @@ mod texture_clear;
 mod texture_copy;
 mod transfer;
 mod vertices;
+pub(super) use vertices::vertex_format;
 mod worker;
 
 use super::{
