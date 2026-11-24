@@ -1,13 +1,10 @@
 //! Physical grouping of already linked fragments within one issue cut.
 use super::{Product, Source, stream::Stream};
-use crate::{Device, Error, Program, RecordingPool, Submission, commands::Op};
+use crate::{CommandCapacity, Device, Error, Program, RecordingPool, Submission, commands::Op};
 use std::sync::Arc;
 
 mod recording;
 mod report;
-
-const MAX_FRAGMENTS: usize = 32;
-pub(super) const MAX_OPS: usize = 128;
 
 pub(super) struct Fragment {
     pub source: Arc<Source>,
@@ -32,8 +29,14 @@ impl Fragment {
         self.source.ops.len() + self.bridges.iter().map(|(_, ops)| ops.len()).sum::<usize>()
     }
 
-    fn can_group(&self) -> bool {
-        self.source.can_group()
+    fn owned_encoding_input_bytes(&self) -> usize {
+        self.launches.capacity() * std::mem::size_of::<Op>()
+            + self.bridges.capacity() * std::mem::size_of::<(usize, Vec<Op>)>()
+            + self
+                .bridges
+                .iter()
+                .map(|(_, ops)| ops.capacity() * std::mem::size_of::<Op>())
+                .sum::<usize>()
     }
 }
 
@@ -70,6 +73,9 @@ struct Stats {
     scene_sources: usize,
     window_sources: usize,
     oversize_sources: usize,
+    fragment_capacity_cuts: usize,
+    operation_capacity_cuts: usize,
+    max_group_operations: usize,
     linked_preencoded: usize,
     grouped_recordings: usize,
     max_group_members: usize,
@@ -87,7 +93,8 @@ impl Stats {
             self.timestamp_sources += usize::from(source.timestamp_count != 0);
             self.scene_sources += usize::from(source.metadata().has_scene);
             self.window_sources += usize::from(source.window_extent.is_some());
-            self.oversize_sources += usize::from(source.ops.len() > MAX_OPS);
+            self.oversize_sources +=
+                usize::from(source.ops.len() > CommandCapacity::current().group_operations);
         }
     }
 }
@@ -205,12 +212,17 @@ impl OrderedBatch {
                 Ok(true)
             }
             Linked::New(fragment, key) => {
+                let capacity = CommandCapacity::current();
                 let count = fragment.op_count();
-                let standalone = !fragment.can_group() || count > MAX_OPS;
-                if standalone
-                    || self.pending.len() == MAX_FRAGMENTS
-                    || self.pending_ops + count > MAX_OPS
-                {
+                let standalone =
+                    !fragment.source.can_group() || count > capacity.group_operations;
+                let fragments_full = self.pending.len() == capacity.group_fragments;
+                let operations_full = self.pending_ops + count > capacity.group_operations;
+                if standalone || fragments_full || operations_full {
+                    if !standalone {
+                        self.stats.fragment_capacity_cuts += usize::from(fragments_full);
+                        self.stats.operation_capacity_cuts += usize::from(operations_full);
+                    }
                     self.flush(device, false)?;
                 }
                 if self.pending.is_empty() {
@@ -232,6 +244,7 @@ impl OrderedBatch {
         }
         let members = self.pending.len();
         self.stats.max_group_members = self.stats.max_group_members.max(members);
+        self.stats.max_group_operations = self.stats.max_group_operations.max(self.pending_ops);
         if members > 1 {
             self.stats.grouped_recordings += 1;
             self.stats.fused_timestamp_sources += self

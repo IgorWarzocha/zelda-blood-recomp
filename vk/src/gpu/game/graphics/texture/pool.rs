@@ -79,6 +79,12 @@ impl Pool {
         }
     }
 
+    pub(in crate::gpu::game) fn reclaim_idle(&mut self, device: &ash::Device) -> bool {
+        let had_images = !self.images.is_empty();
+        self.trim(device, u64::MAX);
+        had_images
+    }
+
     pub(in crate::gpu::game) fn destroy(&mut self, device: &ash::Device) {
         self.trim(device, u64::MAX);
     }

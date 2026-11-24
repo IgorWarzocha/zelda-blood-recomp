@@ -1,21 +1,19 @@
 //! Submit returns after owned admission. The ready owner polls one context
 //! predecessor per queue incarnation and parks only when none can progress.
+mod credits;
 mod ready;
 use super::*;
+use credits::{Credit, Credits};
 use crate::{
     active::{self, Boot},
     native_threads::Wake,
 };
 use std::sync::{
-    Condvar, OnceLock,
+    OnceLock,
     atomic::{AtomicBool, AtomicU64, Ordering},
     mpsc::{self, Receiver, Sender},
 };
 use std::thread::JoinHandle;
-
-// Accepted inputs retain their original metadata/resource owners. This is a
-// memory bound, independent of display count or physical queue completion.
-const MAX_ACCEPTED_SUBMISSIONS: usize = 256;
 
 pub(super) struct Job {
     accepted: guest_commands::Accepted,
@@ -54,44 +52,8 @@ impl Inbox {
     }
 }
 
-#[derive(Default)]
-struct Credits {
-    state: Mutex<(usize, bool)>,
-    changed: Condvar,
-}
-
-impl Credits {
-    fn acquire(self: &Arc<Self>) -> Result<Credit, BootFault> {
-        let mut state = self.state.lock().map_err(fault)?;
-        state = self
-            .changed
-            .wait_while(state, |(count, closed)| {
-                !*closed && *count == MAX_ACCEPTED_SUBMISSIONS
-            })
-            .map_err(fault)?;
-        if state.1 {
-            return Err(fault("native NVN preparation admission closed"));
-        }
-        state.0 += 1;
-        Ok(Credit(self.clone()))
-    }
-
-    fn close(&self) {
-        self.state.lock().unwrap().1 = true;
-        self.changed.notify_all();
-    }
-}
-
-struct Credit(Arc<Credits>);
-
-impl Drop for Credit {
-    fn drop(&mut self) {
-        self.0.state.lock().unwrap().0 -= 1;
-        self.0.changed.notify_one();
-    }
-}
-
 pub(crate) struct Worker {
+    owner: SharedDevice,
     inbox: Inbox,
     join: Option<JoinHandle<()>>,
     failure: Arc<OnceLock<BootFault>>,
@@ -127,7 +89,8 @@ impl Worker {
             == Ok("1"))
         .then(Arc::<AtomicU64>::default);
         let owner_arrival = priority_arrival.clone();
-        let credits = Arc::<Credits>::default();
+        let renderer = lock_device(&device)?.renderer.retained_device();
+        let credits = Arc::new(Credits::new(renderer));
         let thread_credits = credits.clone();
         let failure = workers.failure.clone();
         let thread_failure = failure.clone();
@@ -155,6 +118,7 @@ impl Worker {
             })
             .map_err(fault)?;
         let mut worker = Self {
+            owner: device.clone(),
             inbox: Inbox {
                 sender,
                 frozen,
@@ -175,6 +139,7 @@ impl Worker {
     /// After all guest threads return, stop new continuation polls. Existing
     /// pipeline and recording owners stay live until the issuer has joined.
     pub(crate) fn freeze(&self) {
+        let _admitting = self.owner.admitting.lock().unwrap_or_else(|e| e.into_inner());
         self.inbox.frozen.store(true, Ordering::Release);
         self.inbox.credits.close();
         self.inbox.wake.notify();
@@ -190,17 +155,21 @@ impl Worker {
         let Some(join) = self.join.take() else {
             return;
         };
-        self.inbox.credits.close();
-        if !cancel {
-            // Error/unwind fallback keeps the original drain contract while
-            // issue may still be alive; only explicit retired issue may cancel.
-            self.inbox.frozen.store(false, Ordering::Release);
+        {
+            // Preserve reservation acceptance and inbox publication order.
+            let _admitting = self.owner.admitting.lock().unwrap_or_else(|e| e.into_inner());
+            self.inbox.credits.close();
+            if !cancel {
+                // Error/unwind fallback keeps the original drain contract while
+                // issue may still be alive; only explicit retired issue may cancel.
+                self.inbox.frozen.store(false, Ordering::Release);
+            }
+            let _ = self.inbox.send(if cancel {
+                Message::Cancel
+            } else {
+                Message::Drain
+            });
         }
-        let _ = self.inbox.send(if cancel {
-            Message::Cancel
-        } else {
-            Message::Drain
-        });
         if join.join().is_err() {
             let _ = self
                 .failure
@@ -227,22 +196,39 @@ pub(super) fn accept(
         .ok_or_else(|| fault("native NVN preparation worker is not installed"))?;
     let workers = active::with_rest(|rest| rest.workers.clone());
     workers.wait_host_once(cpu, || {
-        // One credit covers admission, the inbox and the suspended head.
-        // Never park under the admission order or a metadata read lease.
-        let credit = inbox.credits.acquire()?;
-        let metadata = device.metadata.read()?;
-        // Queue reservations and the worker inbox share one authoritative
-        // order. The owner is held only across short admission, not realization.
-        let _admitting = device
-            .admitting
-            .lock()
-            .map_err(|_| fault("NVN submission admission poisoned"))?;
-        let accepted = prepared.admit(device, address)?;
-        inbox.send(Message::Prepare(Job {
-            accepted,
-            _metadata: metadata,
-            _credit: credit,
-        }))
+        let mut prepared = prepared;
+        let mut request = None;
+        loop {
+            inbox.credits.refresh_if_due()?;
+            let waiter = {
+                let metadata = device.metadata.read()?;
+                // Queue reservations and the worker inbox share one authoritative
+                // order. The owner is held only across short admission.
+                let _admitting = device
+                    .admitting
+                    .lock()
+                    .map_err(|_| fault("NVN submission admission poisoned"))?;
+                match prepared.admit(device, address, |identity| {
+                    inbox.credits.request(identity, request.take())
+                })? {
+                    guest_commands::Admission::Accepted(accepted, credit) => {
+                        return inbox.send(Message::Prepare(Job {
+                            accepted,
+                            _metadata: metadata,
+                            _credit: credit,
+                        }));
+                    }
+                    guest_commands::Admission::Pending(input, waiter) => {
+                        prepared = input;
+                        waiter
+                    }
+                }
+            };
+            // The original queue identity owns this request. Neither the
+            // admission order, device owner nor a metadata lease survives here.
+            waiter.wait_ready()?;
+            request = Some(waiter);
+        }
     })
 }
 

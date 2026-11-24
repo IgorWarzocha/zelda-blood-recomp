@@ -9,6 +9,11 @@ use std::{
     },
 };
 
+const EVICTION_BATCH: usize = 32;
+// A reuse target, not an admission ceiling. Spare charge above it allows
+// transient/in-flight overlap without turning off dormant-owner reclamation.
+const REUSE_TARGET: u64 = 256 << 20;
+
 #[derive(Default)]
 pub(crate) struct Counts {
     retained: AtomicU64,
@@ -16,6 +21,7 @@ pub(crate) struct Counts {
     live_buffers: AtomicU64,
     allocations: AtomicU64,
     recycled: AtomicU64,
+    reclaimed_recycles: AtomicU64,
     lends: AtomicU64,
     publications: AtomicU64,
     written: AtomicU64,
@@ -67,10 +73,17 @@ impl Retired {
         self.charge += slot.charge;
         self.count += 1;
         self.bytes += slot.buffer.size;
-        self.sizes
+        let slots = self
+            .sizes
             .entry((slot.buffer.size, slot.shadow.form()))
-            .or_default()
-            .push_back(slot);
+            .or_default();
+        // A dormant owner can return an exclusive slot behind many older
+        // in-flight slots of this size. Lend it to the immediate retry.
+        if Arc::strong_count(&slot.buffer) == 1 {
+            slots.push_front(slot);
+        } else {
+            slots.push_back(slot);
+        }
     }
     fn take(&mut self, size: u64, form: Form) -> Option<Slot> {
         let key = (size, form);
@@ -94,16 +107,15 @@ impl Retired {
         None
     }
     fn evict(&mut self) -> Option<Slot> {
-        loop {
-            let mut size = self.sizes.last_entry()?;
-            if let Some(slot) = size.get_mut().pop_front() {
-                self.charge -= slot.charge;
-                self.count -= 1;
-                self.bytes -= slot.buffer.size;
-                return Some(slot);
-            }
+        let mut size = self.sizes.last_entry()?;
+        let slot = size.get_mut().pop_front().unwrap();
+        if size.get().is_empty() {
             size.remove();
         }
+        self.charge -= slot.charge;
+        self.count -= 1;
+        self.bytes -= slot.buffer.size;
+        Some(slot)
     }
 }
 
@@ -115,9 +127,6 @@ pub(crate) struct Store {
 }
 
 impl Store {
-    // Native bytes, bounded original bank words or dense shadow, and slot metadata.
-    const LIMIT: u64 = 256 << 20;
-
     pub(super) fn nominate(&self, owner: &Arc<dyn super::DormantInputs>) -> bool {
         self.dormant.nominate(owner)
     }
@@ -144,19 +153,26 @@ impl Store {
             .device_memory_budget()
             .is_some_and(|[used, budget]| budget.saturating_sub(used) < 256 << 20);
         let charge = size.saturating_mul(5).saturating_add(256);
-        if pressure || self.counts.retained.load(Relaxed).saturating_add(charge) > Self::LIMIT {
-            // The original dormant owners release only optional publications.
-            // No store lock or physical consumer lease crosses this callback.
-            self.dormant.reclaim();
+        // Native bytes, bounded original bank words or dense shadow, and slot metadata.
+        let limit = crate::CommandCapacity::current().publication_charge;
+        let reuse_pressure =
+            pressure || self.counts.retained.load(Relaxed).saturating_add(charge) > REUSE_TARGET;
+        // No recycler lock crosses optional-owner callbacks. The retry
+        // rechecks physical exclusivity before lending any returned slot.
+        if self.dormant.reclaim(reuse_pressure) {
             if let Some(slot) = self.retired.lock().unwrap().take(size, form) {
                 self.counts.recycled.fetch_add(1, Relaxed);
+                self.counts.reclaimed_recycles.fetch_add(1, Relaxed);
                 return Ok(Some(slot));
             }
         }
         let mut retired = self.retired.lock().unwrap();
         let mut released = Vec::new();
         let mut releasing = 0;
-        while retired.count != 0
+        // A miss never owns an unbounded destructor cohort. If the normal
+        // reservation still cannot fit after this pass, use the arena fallback.
+        while released.len() < EVICTION_BATCH
+            && retired.count != 0
             && (pressure
                 || self
                     .counts
@@ -164,7 +180,7 @@ impl Store {
                     .load(Relaxed)
                     .saturating_sub(releasing)
                     .saturating_add(charge)
-                    > Self::LIMIT)
+                    > limit)
         {
             let slot = retired.evict().unwrap();
             releasing += slot.charge;
@@ -176,7 +192,7 @@ impl Store {
             .counts
             .retained
             .fetch_update(Relaxed, Relaxed, |used| {
-                (used.saturating_add(charge) <= Self::LIMIT).then_some(used + charge)
+                (used.saturating_add(charge) <= limit).then_some(used + charge)
             })
             .is_err()
         {
@@ -255,13 +271,14 @@ impl Store {
         platform::frame_trace::event(
             "nvn_data_publication",
             format_args!(
-                "lends={} publications={} written_bytes={} initialized_bytes={} allocations={} recycled={} budget_declines={} retained_charge_bytes={} physical_live_bytes={} physical_live_buffers={} retired_slots={} retired_bytes={} retirement_checks={} retirement_busy={} unretained_publications={} unretained_payload_bytes={} {}",
+                "lends={} publications={} written_bytes={} initialized_bytes={} allocations={} recycled={} reclaim_retry_recycles={} budget_declines={} retained_charge_bytes={} physical_live_bytes={} physical_live_buffers={} retired_slots={} retired_bytes={} retirement_checks={} retirement_busy={} unretained_publications={} unretained_payload_bytes={} {}",
                 c.lends.load(Relaxed),
                 c.publications.load(Relaxed),
                 c.written.load(Relaxed),
                 c.initialized.load(Relaxed),
                 c.allocations.load(Relaxed),
                 c.recycled.load(Relaxed),
+                c.reclaimed_recycles.load(Relaxed),
                 c.declined.load(Relaxed),
                 c.retained.load(Relaxed),
                 c.live_bytes.load(Relaxed),

@@ -10,6 +10,8 @@ mod astc;
 pub mod tiling;
 pub use native_vk::graphics::GpuCaps;
 mod clear;
+mod command_capacity;
+pub use command_capacity::CommandCapacity;
 mod commands;
 mod context;
 mod descriptor;

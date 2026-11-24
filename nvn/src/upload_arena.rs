@@ -7,8 +7,11 @@ use std::mem::MaybeUninit;
 use std::{
     collections::VecDeque,
     ptr::NonNull,
-    sync::{Arc, Mutex, RwLock, Weak},
+    sync::{Arc, Mutex, OnceLock, RwLock, Weak},
 };
+
+mod pressure;
+pub(crate) use pressure::Registry;
 
 #[derive(Clone, Copy)]
 enum Lifetime {
@@ -250,7 +253,8 @@ impl Mapped {
 }
 
 pub(crate) struct Uploads {
-    pages: Mutex<Pages>,
+    pages: Arc<Mutex<Pages>>,
+    registered: OnceLock<()>,
     shader_data: bool,
     idle_limit: u64,
 }
@@ -262,7 +266,8 @@ impl Default for Uploads {
 impl Uploads {
     pub(crate) fn with_idle_limit(idle_limit: u64) -> Self {
         Self {
-            pages: Mutex::default(),
+            pages: Arc::default(),
+            registered: OnceLock::new(),
             shader_data: false,
             idle_limit,
         }
@@ -329,38 +334,68 @@ impl Uploads {
             .max(ctx.caps.limits.min_uniform_buffer_offset_alignment);
         let (current, page_size) = lifetime.page(n, align);
         let exact = matches!(lifetime, Lifetime::Retained).then_some(page_size);
+        self.registered.get_or_init(|| ctx.upload_arenas.register(&self.pages));
         let mut slot = self
             .pages
             .lock()
             .map_err(|_| Error::Invalid("native upload allocator poisoned"))?;
         slot.requests += 1;
         slot.requested_bytes += n;
-        if let Some(p) = slot.current[current].as_mut()
-            && Arc::strong_count(&p.buffer) == 1
-        {
-            p.reset();
-            slot.current_resets += 1;
-        }
-        let offset = slot.current[current]
-            .as_ref()
-            .and_then(|p| p.used.checked_next_multiple_of(align))
-            .unwrap_or(0);
-        let offset = if slot.current[current].as_ref().is_some_and(|p| {
-            exact.is_none_or(|size| p.buffer.size == size)
-                && offset <= p.buffer.size
-                && n <= p.buffer.size - offset
-        }) {
-            offset
-        } else if let Some(page) = slot.take(exact.unwrap_or(n), exact) {
-            slot.install(current, page, self.idle_limit);
-            0
-        } else {
+        let mut pressure_reclaimed = false;
+        let mut oom_reclaimed = false;
+        let offset = loop {
+            if let Some(p) = slot.current[current].as_mut()
+                && Arc::strong_count(&p.buffer) == 1
+            {
+                p.reset();
+                slot.current_resets += 1;
+            }
+            let offset = slot.current[current]
+                .as_ref()
+                .and_then(|p| p.used.checked_next_multiple_of(align))
+                .unwrap_or(0);
+            if slot.current[current].as_ref().is_some_and(|p| {
+                exact.is_none_or(|size| p.buffer.size == size)
+                    && offset <= p.buffer.size
+                    && n <= p.buffer.size - offset
+            }) {
+                break offset;
+            }
+            if let Some(page) = slot.take(exact.unwrap_or(n), exact) {
+                slot.install(current, page, self.idle_limit);
+                break 0;
+            }
             let size = page_size;
-            let buffer = if self.shader_data {
+            if !pressure_reclaimed && !oom_reclaimed {
+                let (local, host) = ctx.renderer.runtime_memory_headroom();
+                let pressured = local.is_some_and(|[used, budget]| {
+                    budget.saturating_sub(used).saturating_sub(size) <= budget / 5
+                }) || host.is_some_and(|available| available <= size.saturating_add(self.idle_limit));
+                if pressured {
+                    // No allocator lock spans cross-owner destruction. Recheck
+                    // the original size class in case another producer filled it.
+                    drop(slot);
+                    ctx.reclaim_idle_capacity("upload-growth", false);
+                    slot = self.pages.lock().map_err(|_| Error::Invalid("native upload allocator poisoned"))?;
+                    pressure_reclaimed = true;
+                    continue;
+                }
+            }
+            let result = if self.shader_data {
                 Buffer::shader_data(ctx, size)
             } else {
                 Buffer::new(ctx, size, true)
-            }?;
+            };
+            let buffer = match result {
+                Err(Error::Vulkan(ash::vk::Result::ERROR_OUT_OF_DEVICE_MEMORY)) if !oom_reclaimed => {
+                    drop(slot);
+                    ctx.reclaim_idle_capacity("upload-allocation", true);
+                    slot = self.pages.lock().map_err(|_| Error::Invalid("native upload allocator poisoned"))?;
+                    oom_reclaimed = true;
+                    continue;
+                }
+                result => result?,
+            };
             let dest = buffer.memory.mapped()?;
             assert!(
                 buffer
@@ -374,7 +409,7 @@ impl Uploads {
             );
             slot.created_pages += 1;
             slot.install(current, Page { buffer, used: 0 }, self.idle_limit);
-            0
+            break 0;
         };
         let p = slot.current[current].as_mut().unwrap();
         p.used = offset + n;

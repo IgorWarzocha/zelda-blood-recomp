@@ -3,11 +3,6 @@
 use super::*;
 use crate::graphics::guest_memory::{GateInputs, IssuePreparation, PredicatePrefix};
 
-// These bound retained ready work; they never delay publication until full.
-// Host prefix owners and logical receipts may each outnumber native programs.
-const MAX_PROGRAMS: usize = 512;
-const MAX_PREFIXES: usize = 1024;
-
 #[derive(Default)]
 pub(super) struct Ready {
     pub programs: Vec<nvn::Program>,
@@ -34,7 +29,11 @@ impl Ready {
     }
 
     pub fn full(&self) -> bool {
-        self.programs.len() >= MAX_PROGRAMS
+        self.programs.len() >= nvn::CommandCapacity::current().ready_programs
+    }
+
+    fn prefixes_full(&self) -> bool {
+        self.owners.len() + self.ends.len() >= nvn::CommandCapacity::current().ready_prefixes
     }
 
     pub fn push(&mut self, program: nvn::Program) {
@@ -123,7 +122,7 @@ impl Ready {
     ) -> Result<(), BootFault> {
         self.owned_programs += owner.programs.len();
         self.owners.push(owner);
-        if self.full() || self.owners.len() + self.ends.len() >= MAX_PREFIXES {
+        if self.full() || self.prefixes_full() {
             flush(queue, gpu, self, "ready-limit")?;
         }
         Ok(())
@@ -151,7 +150,7 @@ impl Ready {
         // reservation/sync occurrence is released. The original effect is
         // already admitted; only unobserved bookkeeping shares the tail.
         self.ends.push(end.clone());
-        if self.owners.len() + self.ends.len() >= MAX_PREFIXES {
+        if self.prefixes_full() {
             flush(queue, gpu, self, "ready-limit")?;
         }
         Ok(())
@@ -182,7 +181,8 @@ pub(super) fn ready_prefix(
             return Ok(Some(Advance::Runnable));
         }
         let start = *program;
-        let limit = end.min(start + MAX_PROGRAMS - batch.programs.len());
+        let limit =
+            end.min(start + nvn::CommandCapacity::current().ready_programs - batch.programs.len());
         *program += list.programs[start..limit]
             .iter()
             .take_while(|p| !p.has_retained_preparation())
@@ -244,7 +244,7 @@ pub(super) fn flush(
     platform::frame_trace::event(
         "nvn_issue_cut",
         format_args!(
-            "cause={cause} queue_identity={} batch={} programs={} reservation_ends={} retained_prefixes={} gpu_gates={} wait_producer={:?}",
+            "cause={cause} queue_identity={} batch={} programs={} reservation_ends={} retained_prefixes={} gpu_gates={} wait_producer={:?} ready_slot_bytes={}",
             queue.identity,
             receipt.value(),
             batch.programs.len(),
@@ -252,6 +252,9 @@ pub(super) fn flush(
             batch.owners.len(),
             batch.gpu_gates,
             producer.as_ref().map(nvn::Submission::value),
+            batch.programs.capacity() * size_of::<nvn::Program>()
+                + batch.ends.capacity() * size_of::<Issue>()
+                + batch.owners.capacity() * size_of::<Arc<Native>>(),
         ),
     );
     queue.tail = Some(receipt);

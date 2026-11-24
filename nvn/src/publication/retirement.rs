@@ -18,20 +18,24 @@ pub trait DormantInputs: Send + Sync {
 #[derive(Default)]
 pub(super) struct Retirement {
     entries: Mutex<VecDeque<Weak<dyn DormantInputs>>>,
+    sweep: Mutex<()>,
     pending: AtomicUsize,
     nominated: AtomicU64,
     reclaimed: AtomicU64,
     busy: AtomicU64,
     expired: AtomicU64,
     refused: AtomicU64,
+    index_sweeps: AtomicU64,
+    storage_sweeps: AtomicU64,
 }
 impl Retirement {
     // A weak nomination is metadata, never another physical storage owner.
     const LIMIT: usize = 16_384;
+    const BATCH: usize = 32;
 
     pub fn nominate(&self, owner: &Arc<dyn DormantInputs>) -> bool {
         let mut entries = self.entries.lock().unwrap();
-        for _ in 0..32 {
+        for _ in 0..Self::BATCH {
             if entries
                 .front()
                 .is_none_or(|entry| entry.strong_count() != 0)
@@ -55,12 +59,32 @@ impl Retirement {
         true
     }
 
-    pub fn reclaim(&self) {
+    /// Service independent nomination pressure before a reuse miss allocates.
+    /// Callbacks may return storage without holding the nomination mutex.
+    pub(super) fn reclaim(&self, storage_pressure: bool) -> bool {
+        let index_pressure = || self.pending.load(Relaxed) >= Self::LIMIT - Self::BATCH;
+        if !storage_pressure && !index_pressure() {
+            return false;
+        }
+        let Ok(_sweep) = self.sweep.try_lock() else {
+            return false;
+        };
+        if !storage_pressure && !index_pressure() {
+            return false;
+        }
         let entries: Vec<_> = {
             let mut entries = self.entries.lock().unwrap();
-            let count = entries.len().min(32);
+            let count = entries.len().min(Self::BATCH);
             entries.drain(..count).collect()
         };
+        if entries.is_empty() {
+            return false;
+        }
+        if storage_pressure {
+            self.storage_sweeps.fetch_add(1, Relaxed);
+        } else {
+            self.index_sweeps.fetch_add(1, Relaxed);
+        }
         for entry in entries {
             let Some(owner) = entry.upgrade() else {
                 self.pending.fetch_sub(1, Relaxed);
@@ -82,19 +106,22 @@ impl Retirement {
                 }
             }
         }
+        true
     }
 }
 impl std::fmt::Display for Retirement {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(
             f,
-            "dormant_nominations={} dormant_reclaimed={} dormant_busy={} dormant_expired={} dormant_refused={} dormant_pending={}",
+            "dormant_nominations={} dormant_reclaimed={} dormant_busy={} dormant_expired={} dormant_refused={} dormant_pending={} dormant_index_sweeps={} dormant_storage_sweeps={}",
             self.nominated.load(Relaxed),
             self.reclaimed.load(Relaxed),
             self.busy.load(Relaxed),
             self.expired.load(Relaxed),
             self.refused.load(Relaxed),
-            self.pending.load(Relaxed)
+            self.pending.load(Relaxed),
+            self.index_sweeps.load(Relaxed),
+            self.storage_sweeps.load(Relaxed),
         )
     }
 }

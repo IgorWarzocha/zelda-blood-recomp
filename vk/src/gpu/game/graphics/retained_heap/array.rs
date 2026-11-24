@@ -56,7 +56,7 @@ impl GraphicsHeapArray {
         if retained && heap.arrays.load(Ordering::Relaxed).saturating_add(estimate) > ARRAY_BYTES {
             return Ok(None);
         }
-        let buffer = device.owner.descriptor_heap_buffer(&device.heaps, size)?;
+        let buffer = device.owner.descriptor_heap_buffer(&device.heaps, device.physical, size)?;
         let bytes = buffer.allocation_size;
         if retained
             && heap

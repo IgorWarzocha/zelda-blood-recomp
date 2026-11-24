@@ -98,6 +98,12 @@ pub(super) struct Key {
     report_cuts: Box<[super::observation::ReportSelection]>,
 }
 
+impl Key {
+    pub(super) fn owned_bytes(&self) -> usize {
+        self.materials.capacity() * size_of::<usize>() + size_of_val(&*self.report_cuts)
+    }
+}
+
 struct Selection {
     key: Key,
     program: Program,

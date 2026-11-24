@@ -108,14 +108,6 @@ impl Reservation {
         self.issue.clone()
     }
 
-    pub(super) fn check(&self) -> Result<(), BootFault> {
-        self.point
-            .0
-            .lock()
-            .map_err(|_| fault("poisoned NVN sync"))?
-            .fence_live()
-    }
-
     pub(super) fn publish(&self) -> Result<Issue, BootFault> {
         self.point
             .0

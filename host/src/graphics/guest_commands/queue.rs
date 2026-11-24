@@ -362,6 +362,13 @@ pub(in crate::graphics) struct Prepared {
     values: std::collections::BTreeMap<u64, u64>,
 }
 
+/// A capacity decline preserves the original captured input without reserving
+/// queue position, synchronisation or native resource owners.
+pub(in crate::graphics) enum Admission<C, W> {
+    Accepted(Accepted, C),
+    Pending(Prepared, W),
+}
+
 impl Prepared {
     pub(in crate::graphics) fn capture(
         book: &super::Recorders,
@@ -384,12 +391,13 @@ impl Prepared {
         Ok(())
     }
 
-    pub(in crate::graphics) fn admit(
+    pub(in crate::graphics) fn admit<C, W>(
         self,
         owner: &crate::graphics::native_backend::SharedDevice,
         address: u64,
-    ) -> Result<Accepted, BootFault> {
-        stream::admit(self, owner, address)
+        reserve: impl FnOnce(u32) -> Result<Result<C, W>, BootFault>,
+    ) -> Result<Admission<C, W>, BootFault> {
+        stream::admit(self, owner, address, reserve)
     }
 }
 
