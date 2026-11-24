@@ -127,7 +127,7 @@ Linux configuration has X86_PAT and MTRR enabled. The protocol does not infer a
 payload's CPU cache type from its Vulkan coherent bit or depend on all payloads
 being WB.
 
-AMD64 APM Volume 2, section 7.4.1 and Table 7-3, permits a later WC load to pass
+AMD64 APM Volume 2, section 7.4.2 and Table 7-3, permits a later WC load to pass
 an earlier WB load and specifies LFENCE for that pair. A Rust acquire fence alone
 is compiler ordering on this x86 route. Linux's x86 barrier header likewise uses
 LFENCE for its mandatory read barrier and compiler ordering for ordinary SMP
@@ -151,7 +151,7 @@ Mapping and CPU-order sources:
   [VRAM manager](https://github.com/zen-kernel/zen-kernel/blob/v7.2.11-zen1/drivers/gpu/drm/amd/amdgpu/amdgpu_vram_mgr.c),
   [TTM mapping](https://github.com/zen-kernel/zen-kernel/blob/v7.2.11-zen1/drivers/gpu/drm/ttm/ttm_bo_util.c),
   and [x86 barriers](https://github.com/zen-kernel/zen-kernel/blob/v7.2.11-zen1/arch/x86/include/asm/barrier.h).
-- [AMD64 APM Volume 2, revision 3.39 (October 2022), section 7.4.1/Table 7-3, page 202](https://www.cs.wm.edu/~smherwig/readings/manuals/amd/sdm/amd64_arch_programmers_manual-vol2-system_programming.pdf)
+- [AMD64 APM Volume 2, revision 3.39 (October 2022), section 7.4.2/Table 7-3, page 202](https://www.cs.wm.edu/~smherwig/readings/manuals/amd/sdm/amd64_arch_programmers_manual-vol2-system_programming.pdf)
   (retained mirror of the AMD-authored manual).
 - [Intel SDM Volume 2A, revision 093, LFENCE](https://cdrdv2-public.intel.com/929353/253666-093-sdm-vol-2a.pdf)
   and [Rust 1.100 _mm_lfence](https://doc.rust-lang.org/1.100.0/core/arch/x86_64/fn._mm_lfence.html).
