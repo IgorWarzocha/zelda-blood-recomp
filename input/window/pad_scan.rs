@@ -163,6 +163,7 @@ fn replace(pad: &mut Pad, next: usize, was_connected: bool) {
     pad.raw_sensors = false;
     pad.rumble = false;
     pad.switch_pad = false;
+    pad.hd_until_ms = 0;
     pad.east_a = false;
     pad.labels = [PadFaceLabel::None; 4];
     pad.motion_note = false;

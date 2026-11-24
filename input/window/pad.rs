@@ -40,6 +40,9 @@ pub struct Pad {
     pub rumble: bool,
     /// Pro Controller or Joy-Con. Its HD packet replaces the two-motor mapping.
     pub switch_pad: bool,
+    /// Monotonic ms when the current HD packet should become neutral.
+    /// Zero if none. `SDL_SendGamepadEffect` does not time out on its own.
+    pub(super) hd_until_ms: u64,
     pub east_a: bool,
     pub labels: [PadFaceLabel; 4],
     pub mode: Mode,
@@ -69,6 +72,7 @@ impl Pad {
             joy: 0,
             rumble: false,
             switch_pad: false,
+            hd_until_ms: 0,
             east_a: false,
             labels: [PadFaceLabel::None; 4],
             mode: Mode::Unstarted,

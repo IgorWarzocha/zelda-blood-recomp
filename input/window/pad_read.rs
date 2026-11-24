@@ -43,6 +43,7 @@ pub fn read(pad: &mut Pad) -> Option<Physical> {
         scan(pad);
     }
     unsafe { SDL_UpdateGamepads() };
+    expire_hd(pad);
     if !alive(pad) {
         return None;
     }
@@ -65,28 +66,56 @@ pub fn read(pad: &mut Pad) -> Option<Physical> {
     })
 }
 
-pub fn rumble(pad: &Pad, low: u16, high: u16, ms: u32) -> bool {
-    // SDL_RumbleGamepad replaces an HD packet already sent to this pad.
-    if pad.mode != Mode::Gamepad || pad.raw == 0 || !pad.rumble || switch_hd(pad) {
+pub fn rumble(pad: &mut Pad, low: u16, high: u16, ms: u32) -> bool {
+    if pad.mode != Mode::Gamepad || pad.raw == 0 || !pad.rumble {
         return false;
     }
     let raw = pad.raw as *mut SDL_Gamepad;
     let ok = unsafe { SDL_RumbleGamepad(raw, low, high, ms) };
+    if ok {
+        // This replaces an HD packet, and SDL's duration stops it.
+        pad.hd_until_ms = 0;
+    }
     if envset::boolean("RUMBLE_TRIGGERS") {
         unsafe { SDL_RumbleGamepadTriggers(raw, high, high, ms) };
     }
     ok
 }
 
+const HD_NEUTRAL: [[f32; 4]; 2] = [[0.0, 160.0, 0.0, 320.0]; 2];
+
 /// Both sides' bands, or a neutral packet when `ms` is 0. Other pads return false.
-pub fn rumble_hd(pad: &Pad, sides: [[f32; 4]; 2], ms: u32) -> bool {
+pub fn rumble_hd(pad: &mut Pad, sides: [[f32; 4]; 2], ms: u32) -> bool {
     if pad.mode != Mode::Gamepad || pad.raw == 0 || !switch_hd(pad) {
         return false;
     }
-    let neutral = [[0.0, 160.0, 0.0, 320.0]; 2];
-    let packet = super::switch_rumble::packet(if ms == 0 { neutral } else { sides });
+    let packet = super::switch_rumble::packet(if ms == 0 { HD_NEUTRAL } else { sides });
     let raw = pad.raw as *mut SDL_Gamepad;
-    unsafe { SDL_SendGamepadEffect(raw, packet.as_ptr().cast(), packet.len() as std::ffi::c_int) }
+    let ok = unsafe {
+        SDL_SendGamepadEffect(raw, packet.as_ptr().cast(), packet.len() as std::ffi::c_int)
+    };
+    if ok {
+        pad.hd_until_ms = if ms == 0 {
+            0
+        } else {
+            now_ms().saturating_add(u64::from(ms))
+        };
+    }
+    ok
+}
+
+/// `SDL_RumbleGamepad` ends itself from `SDL_UpdateGamepads` after `duration_ms`.
+/// An HD packet has no duration, so the same update sends neutral when it is due.
+fn expire_hd(pad: &mut Pad) {
+    if pad.hd_until_ms == 0 || now_ms() < pad.hd_until_ms {
+        return;
+    }
+    let _ = rumble_hd(pad, HD_NEUTRAL, 0);
+    pad.hd_until_ms = 0;
+}
+
+fn now_ms() -> u64 {
+    clock::monotonic_ns() / 1_000_000
 }
 
 fn switch_hd(pad: &Pad) -> bool {
@@ -98,6 +127,7 @@ pub fn sensors(pad: &mut Pad) -> Option<([f32; 3], [f32; 3])> {
         return None;
     }
     unsafe { SDL_UpdateGamepads() };
+    expire_hd(pad);
     if !arm(pad) {
         pad.gyro_same_since_ns = 0;
         return None;
