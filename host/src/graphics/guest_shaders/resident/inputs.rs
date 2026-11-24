@@ -103,8 +103,8 @@ impl PacketInputs<'_> {
         self.artifact.stage != n::Stage::Compute && !self.artifact.interface.first_instance_constant
     }
 
-    /// Physical mirrors may omit source-proved unused words. The logical
-    /// driver patch still excludes GPU-produced values from CPU selectors.
+    /// Physical mirrors may omit source-proved unused or builtin-supplied words.
+    /// The logical driver patch still excludes GPU-produced values from CPU selectors.
     pub(super) fn driver_copy_words(&self, diagnostic: bool) -> u8 {
         let Some((offset, size)) = self.driver_patch else { return 0 };
         let full = match (offset, size) {

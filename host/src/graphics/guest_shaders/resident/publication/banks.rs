@@ -71,7 +71,9 @@ impl Binding {
         physical_driver_patch: Option<(u64, u64)>,
     ) -> Result<Bound<'_>, BootFault> {
         let bank = &input.operands.banks.banks[slot];
-        if !extra_consumer && native_prefix == 0 && matches!(bank, Bank::Bytes(_)) {
+        if !extra_consumer && native_prefix == 0 && matches!(bank, Bank::Bytes(_))
+            && !(slot == 0 && physical_driver_patch.is_some())
+        {
             *self = Self::Empty;
             return Ok(Bound::default());
         }

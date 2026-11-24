@@ -8,6 +8,16 @@ use crate::{
 
 pub(crate) const FIRST_INSTANCE_BYTE: u32 = 0x644;
 
+/// Scalar NVN C0 group counts are exactly the native compute dispatch dimensions.
+pub(crate) fn compute_group_axis(byte: u32) -> Option<u32> {
+    match byte {
+        4 => Some(0),
+        8 => Some(1),
+        12 => Some(2),
+        _ => None,
+    }
+}
+
 pub(super) struct Banks {
     stage: Stage,
     logical: BTreeMap<u8, ConstantUse>,
@@ -44,7 +54,15 @@ impl Banks {
         }
         record(&mut self.logical, bank as u8, byte, bytes, indexed);
         add_range(&mut self.ranges[bank as usize], byte, bytes, indexed);
-        // GPU-produced driver words in the original constant-bank layout.
+        // Literal scalar compute C0 group counts are provided by NumWorkgroups.
+        // The logical bank still carries the original words for source selection.
+        // Vector fast paths, dynamic indexing and subword accesses keep memory.
+        if scalar_native && !indexed && self.stage == Stage::Compute
+            && bank == 0 && bytes == 4 && compute_group_axis(byte).is_some()
+        {
+            return;
+        }
+        // GPU-produced driver words still required by physical memory reads.
         // Unknown/indexed reads cannot exclude any of these words.
         if bank == 0 {
             if self.stage == Stage::Compute {

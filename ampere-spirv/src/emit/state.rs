@@ -74,6 +74,16 @@ impl Gen {
                 1,
             );
         }
+        if native.is_some() && guest.stage == Stage::Compute
+            && prepared.analysis.constants.iter().any(|usage| usage.bank == 0)
+        {
+            // Input uvec3, BuiltIn NumWorkgroups (SPIR-V 24).
+            // The entry point already retains every declared builtin variable.
+            let pointer = module.type_pointer(1, vec3u);
+            let var = module.variable(pointer, 1);
+            module.decorate(var, 11, &[24]);
+            builtins.insert(24, var);
+        }
         if specialization.is_some_and(|spec| spec.fault_capture) {
             if guest.stage == Stage::Fragment {
                 declare_builtin(module, &mut builtins, uint_ty, vec3u, bool_ty, 19, true);
