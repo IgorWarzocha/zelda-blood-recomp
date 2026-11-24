@@ -9,7 +9,7 @@ use platform::memory::DriverKind;
 use shader::native as n;
 use std::sync::{
     Arc, Mutex,
-    atomic::{AtomicUsize, Ordering},
+    atomic::{AtomicBool, AtomicUsize, Ordering},
 };
 
 #[derive(Clone, Default)]
@@ -19,6 +19,7 @@ pub(in crate::graphics) struct DriverWork(Arc<Owner>);
 struct Owner {
     wake: Option<Arc<Wake>>,
     pool: Mutex<Option<admission::Pool>>,
+    stopped: AtomicBool,
     demand: Demand,
     restored: [AtomicUsize; 2],
     queued: [AtomicUsize; 2],
@@ -36,7 +37,31 @@ impl DriverWork {
         self.0.demand.clone()
     }
 
+    /// Called only after the live issuer joins. Original Pipeline owners may
+    /// remain retained, but no unissued consumer can demand new driver work.
+    pub fn cancel(&self) {
+        self.0.stopped.store(true, Ordering::Release);
+        if let Some(pool) = self
+            .0
+            .pool
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .as_ref()
+        {
+            pool.cancel();
+        }
+        if let Some(wake) = &self.0.wake {
+            wake.notify();
+        }
+    }
+
     pub fn start(&self, mut job: Job, cache_control: bool) -> Result<(), BootFault> {
+        if self.0.stopped.load(Ordering::Acquire) {
+            job.reject(nvn::Error::Invalid(
+                "live native pipeline preparation cancelled",
+            ));
+            return Ok(());
+        }
         let kind = job.kind();
         let pso = job.id();
         let probe = job.try_cached();
@@ -54,6 +79,12 @@ impl DriverWork {
             Err(error) => job.reject(error),
             Ok(false) => {
                 let mut pool = self.0.pool.lock().map_err(fault)?;
+                if self.0.stopped.load(Ordering::Acquire) {
+                    job.reject(nvn::Error::Invalid(
+                        "live native pipeline preparation cancelled",
+                    ));
+                    return Ok(());
+                }
                 if pool.is_none() {
                     let wake = self
                         .0

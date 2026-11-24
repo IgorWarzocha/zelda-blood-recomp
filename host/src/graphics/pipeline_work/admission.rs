@@ -74,6 +74,7 @@ impl Pool {
         for i in 0..pool.ceiling {
             let recv = recv.clone();
             let wake = wake.clone();
+            let inbox = pool.inbox.clone();
             let worker = thread::Builder::new()
                 .name(format!("nvn-native-psos-{i}"))
                 .spawn(move || {
@@ -83,7 +84,16 @@ impl Pool {
                         else {
                             break;
                         };
-                        let _ = catch_unwind(AssertUnwindSafe(|| compile(job, permit)));
+                        let _ = catch_unwind(AssertUnwindSafe(|| {
+                            if inbox.stop.load(Ordering::Acquire) {
+                                cancel(job, "cancelled_before_driver");
+                                drop(permit);
+                            } else {
+                                // An entered call retains its exact permit until
+                                // Vulkan returns; shutdown cannot interrupt it.
+                                compile(job, permit);
+                            }
+                        }));
                         wake.notify();
                     }
                 });
@@ -112,6 +122,10 @@ impl Pool {
             .map_err(fault)?;
         pool.threads.insert(0, feeder);
         Ok(pool)
+    }
+
+    pub fn cancel(&self) {
+        self.inbox.close();
     }
 
     pub fn enqueue(&self, job: Work) -> Result<(), BootFault> {
@@ -169,10 +183,15 @@ impl Inbox {
     fn close(&self) {
         let mut queue = self.queue.lock().unwrap_or_else(|e| e.into_inner());
         self.stop.store(true, Ordering::Release);
-        queue.discovered.clear();
-        queue.urgent.clear();
+        let discovered = std::mem::take(&mut queue.discovered);
+        let urgent = std::mem::take(&mut queue.urgent);
         self.ready.notify_all();
         drop(queue);
+        // Terminal publication and admission-ticket release run outside the
+        // queue owner. Active calls keep their own request and physical credit.
+        for request in urgent.into_iter().chain(discovered) {
+            cancel(request.job, "cancelled_before_admission");
+        }
         CompilationPermit::wake_waiters();
     }
 
@@ -278,6 +297,15 @@ impl Queue {
 
 fn event(phase: &str, pso: usize, kind: Kind) {
     platform::frame_trace::event(kind.trace(), format_args!("phase={phase} pso={pso}"));
+}
+
+fn cancel(job: Work, phase: &str) {
+    let pso = job.id();
+    let kind = job.kind();
+    job.reject(nvn::Error::Invalid(
+        "live native pipeline preparation cancelled",
+    ));
+    event(phase, pso, kind);
 }
 
 fn compile(job: Work, mut permit: CompilationPermit) {

@@ -68,6 +68,15 @@ impl Drop for Stream {
     }
 }
 
+/// Own the original reservation across dropping a suspended continuation.
+pub(in crate::graphics) struct Cancellation(Arc<Reservation>);
+
+impl Cancellation {
+    pub(in crate::graphics) fn cancel(self) -> Result<(), BootFault> {
+        self.0.cancel()
+    }
+}
+
 pub(in crate::graphics) struct Accepted {
     prepared: Prepared,
     buffers: Arc<BufferDirectory>,
@@ -154,6 +163,10 @@ pub(super) fn admit(
 }
 
 impl Accepted {
+    pub(in crate::graphics) fn cancellation(&self) -> Cancellation {
+        Cancellation(self.reservation.clone())
+    }
+
     pub(in crate::graphics) fn queue(&self) -> u32 {
         self.identity
     }

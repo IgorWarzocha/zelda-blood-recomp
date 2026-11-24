@@ -14,6 +14,10 @@ impl Compiler {
         self.work = work;
     }
 
+    pub fn cancel(&self) {
+        self.work.cancel();
+    }
+
     pub fn demand(&self) -> Demand {
         self.work.demand()
     }

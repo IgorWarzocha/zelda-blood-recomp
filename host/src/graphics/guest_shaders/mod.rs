@@ -57,6 +57,7 @@ struct Compilation {
     startup_graphics: std::collections::VecDeque<Arc<n::Artifact>>,
     flights: Arc<artifact_flights::Flights>,
     workers: Option<artifact_flights::Workers>,
+    cancelled: Arc<n::OptimizerCancellation>,
     material_link_hits: u64,
     material_link_builds: u64,
 }
@@ -117,6 +118,15 @@ fn rate_selector(artifact: &n::Artifact) -> nvn::graphics::rate_palette::Selecto
 }
 
 impl State {
+    /// Stop admission without joining under the preparation or SDK owner.
+    /// Normal destruction joins active compiler owners after borrowers retire.
+    pub(in crate::graphics) fn cancel_compilation(&mut self) {
+        self.compilation.cancelled.stop();
+        if let Some(workers) = &self.compilation.workers {
+            workers.cancel();
+        }
+    }
+
     pub(in crate::graphics) fn take_preparation(&mut self) -> Self {
         // SDK source installation keeps its original book. Only the serial
         // preparation actor consumes and mutates these compiled products.

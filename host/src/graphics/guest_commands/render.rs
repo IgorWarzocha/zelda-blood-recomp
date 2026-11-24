@@ -42,6 +42,10 @@ pub(super) struct Cache {
 }
 
 impl Cache {
+    pub(super) fn cancel_preparation(&self) {
+        self.pipelines.cancel();
+    }
+
     pub(super) fn demand(&self) -> Demand {
         self.pipelines.demand()
     }
