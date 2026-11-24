@@ -13,6 +13,7 @@
 - Keep original SharedSpace capture loan through seed creation and exact single-point or gated selection. Seed enters physical/word sequence once. Drop guard before descriptor/native work. Multi-point ordered body keeps only original immutable fragments; select again only because prior writers can change the producer. No reads/selectors → no guard.
 - Missing selection may lend only an established complete binding. No catalogue scan/realization. Distinguish cold selected provider from missing selector proof. Both keep original CPU condition/failure.
 - Pre-body selector proof fails if any body raw/image writer can overwrite it. Only existing successful complete-material alternative may lend. Skipped body grants no writes.
+- Conditional raw overwrite still acquires current image-to-raw representation before the action. Those alias bridges remain ungated. Exact writes invalidate word facts; an unresolved condition cannot publish an unconditional copy/fill value receipt.
 - Seeds enter both sequences at original op. Final submit uses captured fragments, never newer canonical bytes. Guarded import accepts earlier chunk first → resume suffix without reselection.
 
 - Bulk updates touch intersections + equal-owner boundary neighbours only. Preserve fragments and untouched holes. Envelope nominates, never authorizes gaps.

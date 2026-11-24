@@ -12,6 +12,7 @@ use std::sync::{
     atomic::{AtomicUsize, Ordering},
 };
 pub(crate) mod diagnostic;
+pub(crate) mod transfer;
 mod values;
 
 #[derive(Debug, Default)]
@@ -50,12 +51,12 @@ impl Gate {
     }
     pub(crate) fn read_for(&self, op: &Op) -> Option<&Use> {
         match op {
-            Op::Clear(_) => Some(&self.read),
-            Op::Launch(launch) if launch.draw().is_some() => Some(&self.read),
+            Op::Clear(_) | Op::Launch(_) => Some(&self.read),
+            op if transfer::is_action(op) => Some(&self.read),
             _ => None,
         }
     }
-    pub fn draw(&self, cmd: vk::CommandBuffer, draw: impl FnOnce()) {
+    pub fn execute(&self, cmd: vk::CommandBuffer, action: impl FnOnce()) {
         let result = &self.read.span;
         unsafe {
             (self.engine.api.fp().cmd_begin_conditional_rendering_ext)(
@@ -65,7 +66,7 @@ impl Gate {
                     .offset(result.offset),
             );
         }
-        draw();
+        action();
         unsafe { (self.engine.api.fp().cmd_end_conditional_rendering_ext)(cmd) };
     }
 }
@@ -239,6 +240,11 @@ impl Engine {
     }
 
     fn dispatch(&self, cmd: vk::CommandBuffer, words: [u64; 3], mask: u32, groups: u32) {
+        self.bind(cmd, words, mask);
+        unsafe { self.ctx.vk.cmd_dispatch(cmd, groups, 1, 1) };
+    }
+
+    fn bind(&self, cmd: vk::CommandBuffer, words: [u64; 3], mask: u32) {
         let mut bytes = [0; 28];
         for (slot, word) in bytes[..24].chunks_exact_mut(8).zip(words) {
             slot.copy_from_slice(&word.to_ne_bytes());
@@ -255,7 +261,6 @@ impl Engine {
                 0,
                 &bytes,
             );
-            self.ctx.vk.cmd_dispatch(cmd, groups, 1, 1);
         }
     }
 }

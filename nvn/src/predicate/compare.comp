@@ -5,6 +5,9 @@ layout(local_size_x = 32) in;
 layout(buffer_reference, std430, buffer_reference_align = 8) readonly buffer Word {
     uint64_t value;
 };
+layout(buffer_reference, std430, buffer_reference_align = 4) readonly buffer Word32 {
+    uint value;
+};
 layout(buffer_reference, std430, buffer_reference_align = 4) writeonly buffer Verdict {
     uint value;
 };
@@ -25,6 +28,15 @@ uint compare_words(uint64_t first, uint64_t second, uint mask) {
 
 void main() {
     uint row = gl_GlobalInvocationID.x;
+    // These actions are dispatched inside the original native condition.
+    // Each lane accesses exactly one admitted, aligned 32-bit word.
+    if ((p.mask & 48u) != 0u) {
+        if (row >= uint(p.second)) return;
+        uint64_t offset = uint64_t(row) * 4ul;
+        uint value = (p.mask & 16u) != 0u ? Word32(p.first + offset).value : uint(p.first);
+        Verdict(uint64_t(p.result) + offset).value = value;
+        return;
+    }
     if ((p.mask & 8u) == 0u) {
         if (row == 0u) p.result.value = compare_words(p.first, p.second, p.mask);
         return;

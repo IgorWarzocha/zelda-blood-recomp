@@ -120,11 +120,9 @@ impl<'a> Prepared<'a> {
         let entries = streams
             .enumerate()
             .flat_map(|(source, stream)| {
-                stream.ops().map(move |op| Entry {
-                    source,
-                    op,
-                    gate: stream.gate,
-                })
+                stream
+                    .gated_ops()
+                    .map(move |(op, gate)| Entry { source, op, gate })
             })
             .collect::<Vec<_>>();
         let regions = Regions::prepare(ctx, &entries, allow_generated)?;
@@ -442,6 +440,11 @@ fn record_prepared<'a>(
 
 impl<'a> Stream<'a> {
     pub fn ops(self) -> impl Iterator<Item = &'a Op> {
+        self.gated_ops().map(|(op, _)| op)
+    }
+
+    pub fn gated_ops(self) -> impl Iterator<Item = (&'a Op, Option<&'a crate::predicate::Gate>)> {
         ordered::interleaved(self.source, self.bridges, self.launches)
+            .map(move |(op, original)| (op, if original { self.gate } else { None }))
     }
 }
