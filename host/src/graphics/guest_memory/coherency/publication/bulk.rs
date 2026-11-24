@@ -69,24 +69,32 @@ impl State {
         aliases: &mut residency::Aliases,
         span: Range<u64>,
     ) -> Result<(), BootFault> {
-        self.guards.remove(span.clone());
-        self.versions.remove(span.clone());
+        let mut releases = aliases.host_visible.lock();
         for (range, owner) in self.raw.overlaps(span.clone()) {
             if owner.0.has_mapped_raw() {
-                aliases.discard_host_release(
-                    &owner.0.cpu_slice(range.start, range.end - range.start)?,
-                );
+                let raw = owner.0.cpu_slice(range.start, range.end - range.start)?;
+                releases
+                    .ranges
+                    .remove(raw.address()..raw.address() + raw.size());
             }
         }
-        self.raw.remove(span.clone());
-        if let Some(trace) = &aliases.postprocess_lineage {
+        let lineage = releases.lineage.clone();
+        drop(releases);
+        if let Some(trace) = lineage {
             trace.cpu_publish(&span);
         }
+        self.forget_published(span);
+        Ok(())
+    }
+
+    pub(super) fn forget_published(&mut self, span: Range<u64>) {
+        self.guards.remove(span.clone());
+        self.versions.remove(span.clone());
+        self.raw.remove(span.clone());
         if span.end - span.start == PAGE_SIZE {
             self.images.remove(&span.start);
         } else {
             self.images.extract_if(span, |_, _| true).for_each(drop);
         }
-        Ok(())
     }
 }

@@ -16,6 +16,10 @@ pub trait CpuGuardOwner: Send + Sync + 'static {
     type Attempt: Send;
     type Receipt: Send;
 
+    /// Enable a separate publication lane for ready work that never needs the
+    /// producer owner used by fallback admission or materialisation.
+    const INDEPENDENT_PUBLICATION: bool = false;
+
     fn begin(&self, fault: CpuGuardFault) -> Result<Self::Attempt, String>;
     fn advance(
         &self,
@@ -42,9 +46,15 @@ pub enum CpuGuardProgress<R> {
     /// Commit did not establish the original fault page. Requalify it, but
     /// don't extend that retry to optional neighbouring observations.
     Retry,
+    /// Run an admission that may need a contended producer owner. On
+    /// notification, resume the same attempt and lend its admitted receipt.
+    Admit(Box<dyn FnOnce() -> Result<(), String> + Send>),
     /// Materialise only after physical readiness. Accepted work runs once
     /// during shutdown too; after the commit, recheck the original page.
     Work(Box<dyn FnOnce() -> Result<(), String> + Send>),
+    /// Same completion contract as Work, but must not acquire the producer
+    /// owner, submit work, or wait on a physical receipt.
+    PublishIndependent(Box<dyn FnOnce() -> Result<(), String> + Send>),
 }
 
 /// A producer notification is a reason to recheck, never a visibility proof.

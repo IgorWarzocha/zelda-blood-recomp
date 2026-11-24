@@ -376,9 +376,9 @@ impl Resources {
             }
             Ok(())
         })();
-        let receipt = match prepare
-            .and_then(|()| aliases.submit_after_releasing(device, producer, &releases))
-        {
+        let receipt = match prepare.and_then(|()| {
+            aliases.submit_after_releasing(&self.aliases, device, producer, &releases)
+        }) {
             Ok(receipt) => receipt,
             Err(error) => {
                 if authority_pending {

@@ -23,7 +23,7 @@ impl Resources {
         &mut self,
         lineage: Option<PostprocessLineage>,
     ) {
-        self.aliases.postprocess_lineage = lineage;
+        self.aliases.host_visible.lock().lineage = lineage;
     }
 
     pub(in crate::graphics) fn postprocess_image_backings(

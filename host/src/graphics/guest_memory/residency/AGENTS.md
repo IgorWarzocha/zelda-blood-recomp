@@ -17,7 +17,7 @@
 - Seeds enter both sequences at original op. Final submit uses captured fragments, never newer canonical bytes. Guarded import accepts earlier chunk first → resume suffix without reselection.
 
 - Bulk updates touch intersections + equal-owner boundary neighbours only. Preserve fragments and untouched holes. Envelope nominates, never authorizes gaps.
-- Revoke visibility only at exact written intersections. Subtract sorted image runs once per observed interval. Preserve holes/fragments. Owner equality never substitutes for write history.
+- Exact visibility revocation precedes physical writer admission, including standalone bridges and CPU seeds. Subtract sorted image runs once per observed interval. Preserve holes/fragments. Owner equality never substitutes for write history.
 - Retain Raw/CpuSeed at cut only with complete positive accepted coverage and no pending overlap. Physical retirement ends authority. Every retained-plane write invalidates word producers/replicas.
 - Journal every exact raw write for CPU revocation. Seal before submission. Equal owner doesn't excuse a write.
 - Actual observer may bulk-publish exact coalesced raw releases after ordered alias acquisition. Writer publishes actual byte authority + guard scopes only. Keep original receipts, independent guard generations, holes. No eager release or speculative readback.

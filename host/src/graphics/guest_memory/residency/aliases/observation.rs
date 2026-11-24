@@ -2,7 +2,26 @@
 //! a host work fragment does not revoke it; any overlapping writer, CPU seed,
 //! publication or retirement removes its live interval before another loan.
 use super::*;
-use std::sync::Mutex;
+use std::sync::{Mutex, MutexGuard};
+
+/// Original exact release ledger. Every overlapping physical writer revokes
+/// here before admission. A detached CPU publication holds this owner from
+/// the live release check through the mapped copy and canonical publication.
+#[derive(Clone, Default)]
+pub(in crate::graphics::guest_memory) struct HostReleases(Arc<Mutex<ReleaseState>>);
+
+#[derive(Default)]
+pub(in crate::graphics::guest_memory) struct ReleaseState {
+    pub(in crate::graphics::guest_memory) ranges: Intervals<HostVisible>,
+    pub(in crate::graphics::guest_memory) lineage: Option<nvn::scene::PostprocessLineage>,
+}
+
+impl HostReleases {
+    pub(in crate::graphics::guest_memory) fn lock(&self) -> MutexGuard<'_, ReleaseState> {
+        // After an interrupted mutation, neither release nor absence is a proof.
+        self.0.lock().expect("poisoned NVN host release ledger")
+    }
+}
 
 #[derive(Clone)]
 pub(in crate::graphics::guest_memory) struct HostVisible(Arc<Released>);
@@ -77,7 +96,8 @@ impl Aliases {
         &self,
         range: Range<u64>,
     ) -> Option<HostVisible> {
-        let (part, original) = self.host_visible.overlaps(range.clone()).next()?;
+        let releases = self.host_visible.lock();
+        let (part, original) = releases.ranges.overlaps(range.clone()).next()?;
         (part == range).then(|| original.clone())
     }
 }

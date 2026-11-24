@@ -54,6 +54,7 @@ pub struct CpuGuardBroker {
     dispatcher: Option<JoinHandle<()>>,
     visibility: Option<JoinHandle<()>>,
     materialisation: Option<JoinHandle<()>>,
+    independent_publication: Option<JoinHandle<()>>,
 }
 
 impl CpuGuardBroker {
@@ -76,7 +77,7 @@ impl CpuGuard {
 
     /// Admission owns the first attempt but does not wait for its producer.
     /// The original receipt waits interruptibly outside publication work.
-    pub fn start_progress(&self, owner: impl CpuGuardOwner) -> io::Result<CpuGuardBroker> {
+    pub fn start_progress<O: CpuGuardOwner>(&self, owner: O) -> io::Result<CpuGuardBroker> {
         if self.0.running.swap(true, Ordering::AcqRel) {
             return Err(io::Error::other("native CPU guard broker already running"));
         }
@@ -91,6 +92,7 @@ impl CpuGuard {
             dispatcher: None,
             visibility: None,
             materialisation: None,
+            independent_publication: None,
         };
         let (send, receive) = mpsc::channel();
         let materialisation_queue = queue.clone();
@@ -101,6 +103,20 @@ impl CpuGuard {
                     owned_worker(|| visibility::materialise(materialisation_queue, receive));
                 })?,
         );
+        let independent = if O::INDEPENDENT_PUBLICATION {
+            let (send, receive) = mpsc::sync_channel(1);
+            let publication_queue = queue.clone();
+            broker.independent_publication = Some(
+                std::thread::Builder::new()
+                    .name("guest-raw-publish".into())
+                    .spawn(move || {
+                        owned_worker(|| visibility::materialise(publication_queue, receive));
+                    })?,
+            );
+            Some(send)
+        } else {
+            None
+        };
         let guard = self.clone();
         let stopped = stop.clone();
         let visibility_queue = queue.clone();
@@ -108,7 +124,9 @@ impl CpuGuard {
             std::thread::Builder::new()
                 .name("guest-page-visibility".into())
                 .spawn(move || {
-                    owned_worker(|| visibility::run(guard, stopped, visibility_queue, owner, send));
+                    owned_worker(|| {
+                        visibility::run(guard, stopped, visibility_queue, owner, send, independent)
+                    });
                 })?,
         );
         let guard = self.clone();
@@ -170,12 +188,13 @@ impl Drop for CpuGuardBroker {
     fn drop(&mut self) {
         self.stop.store(true, Ordering::Release);
         self.wake.notify();
-        // The scheduler owns the execution sender. Join it before the execution
-        // lane so accepted work drains before that lane is destroyed.
+        // The scheduler owns both senders. Join it before the execution lanes
+        // so accepted work drains before any publication owner is destroyed.
         for thread in [
             self.dispatcher.take(),
             self.visibility.take(),
             self.materialisation.take(),
+            self.independent_publication.take(),
         ]
         .into_iter()
         .flatten()

@@ -11,7 +11,7 @@ use planes::Planes;
 mod observation;
 mod preflight;
 mod publication;
-use observation::HostVisible;
+pub(in crate::graphics::guest_memory) use observation::{HostReleases, HostVisible};
 mod rows;
 pub(super) use material::MaterialPlans;
 mod prefix;
@@ -48,10 +48,8 @@ enum OwnerPlane {
 
 #[derive(Default)]
 pub(in crate::graphics::guest_memory) struct Aliases {
-    pub(in crate::graphics::guest_memory) postprocess_lineage:
-        Option<nvn::scene::PostprocessLineage>,
     current: Planes,
-    host_visible: Intervals<HostVisible>,
+    pub(in crate::graphics::guest_memory) host_visible: HostReleases,
     replicas: replicas::Replicas,
     words: Words,
     reported: u8,
@@ -82,16 +80,14 @@ pub(in crate::graphics::guest_memory) struct AliasBatch {
 }
 
 impl AliasBatch {
-    pub fn submit(&self, device: &mut nvn::Device) -> Result<nvn::Submission, BootFault> {
-        self.submit_after_releasing(device, None, &[])
-    }
-
     pub fn submit_after_releasing(
         &self,
+        aliases: &Aliases,
         device: &mut nvn::Device,
         producer: Option<&nvn::Submission>,
         raw: &[nvn::PhysicalSlice],
     ) -> Result<nvn::Submission, BootFault> {
+        aliases.revoke_writers(&self.pending);
         let receipt = self
             .programs
             .submit_after_releasing(device, producer, raw)
@@ -135,7 +131,7 @@ impl Resources {
             &[],
             WordLoan::new(self.space.as_ref(), None),
         )?;
-        let receipt = batch.submit(device)?;
+        let receipt = batch.submit_after_releasing(&self.aliases, device, None, &[])?;
         self.aliases.commit(batch, &receipt);
         Ok(())
     }
@@ -171,9 +167,11 @@ impl Aliases {
         }
         self.accept(batch.pending, Some(receipt));
         let mut released = 0;
+        let mut visible = self.host_visible.lock();
         for range in receipt.released_timestamps() {
-            released += usize::from(self.accept_raw_release(range, receipt));
+            released += usize::from(self.accept_raw_release(range, receipt, &mut visible.ranges));
         }
+        drop(visible);
         if released != 0 {
             platform::frame_trace::event(
                 "nvn_timestamp_host_release",
@@ -196,13 +194,15 @@ impl Aliases {
     ) {
         let mut committed = 0;
         let mut bytes = 0;
+        let mut visible = self.host_visible.lock();
         for span in spans {
             let start = span.address();
-            if self.accept_raw_release(start..start + span.size(), receipt) {
+            if self.accept_raw_release(start..start + span.size(), receipt, &mut visible.ranges) {
                 committed += 1;
                 bytes += span.size();
             }
         }
+        drop(visible);
         if !spans.is_empty() {
             platform::frame_trace::event(
                 "nvn_fault_host_release",
@@ -215,7 +215,12 @@ impl Aliases {
         }
     }
 
-    fn accept_raw_release(&mut self, range: Range<u64>, receipt: &nvn::Submission) -> bool {
+    fn accept_raw_release(
+        &self,
+        range: Range<u64>,
+        receipt: &nvn::Submission,
+        visible: &mut Intervals<HostVisible>,
+    ) -> bool {
         let mut cursor = range.start;
         for (part, plane) in self.current.overlaps(range.clone()) {
             if part.start != cursor || !matches!(plane, OwnerPlane::Raw | OwnerPlane::Mirrored(_)) {
@@ -226,24 +231,34 @@ impl Aliases {
         if cursor != range.end {
             return false;
         }
-        self.host_visible
-            .set(range, HostVisible::new(receipt.clone()));
+        visible.set(range, HostVisible::new(receipt.clone()));
         true
     }
 
-    fn accept(&mut self, pending: Pending, receipt: Option<&nvn::Submission>) {
-        self.host_visible.remove_overlaps(&pending.current);
-        pending.raw_writes.invalidate(&mut self.host_visible);
+    fn revoke_writers(&self, pending: &Pending) {
+        let mut visible = self.host_visible.lock();
+        visible.ranges.remove_overlaps(&pending.current);
+        pending.raw_writes.invalidate(&mut visible.ranges);
         // The producer plane can stay the same while its contents change.
         // Invalidate those writes even when no byte-ledger update was needed.
-        pending.image_writes.invalidate(&mut self.host_visible);
+        pending.image_writes.invalidate(&mut visible.ranges);
+    }
+
+    pub(in crate::graphics::guest_memory) fn revoke_cpu_seeds(&self, seeds: &[SeedRange]) {
+        let mut visible = self.host_visible.lock();
+        for seed in seeds {
+            visible.ranges.remove(seed.range.clone());
+        }
+    }
+
+    fn accept(&mut self, pending: Pending, receipt: Option<&nvn::Submission>) {
         self.current.commit(pending.current);
         self.words.commit(pending.words, receipt);
         self.replicas = pending.replicas;
     }
 
     pub fn retire(&mut self, range: Range<u64>) {
-        self.host_visible.remove(range.clone());
+        self.host_visible.lock().ranges.remove(range.clone());
         self.words.retire(range.clone());
         self.replicas.invalidate(&range, None);
         self.current.remove(range);
@@ -268,7 +283,6 @@ impl Aliases {
     }
 
     fn write_raw_plane(&mut self, range: Range<u64>, plane: OwnerPlane) {
-        self.host_visible.remove(range.clone());
         self.words.invalidate(range.clone());
         self.replicas.invalidate(&range, None);
         self.current.set(range, plane);
