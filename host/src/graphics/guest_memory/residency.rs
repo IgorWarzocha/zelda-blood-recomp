@@ -20,7 +20,9 @@ mod aliases;
 mod census;
 mod initial;
 mod intervals;
+mod mapping;
 pub(super) use intervals::Intervals;
+pub(super) use mapping::Proof as MappingProof;
 mod owners;
 mod packing;
 mod storage_identity;
@@ -28,15 +30,25 @@ pub(super) use aliases::{AliasBatch, AliasPoint, AliasPrefix, Aliases, Choices, 
 pub(super) use packing::Packing;
 pub(in crate::graphics) use storage_identity::SceneImageKey;
 
-#[derive(Clone, Default)]
+#[derive(Clone)]
 pub(super) struct Registry(Arc<Mutex<Entries>>, Arc<initial::Pending>, Arc<AtomicU64>);
+
+impl Default for Registry {
+    fn default() -> Self {
+        let entries = Entries::default();
+        let epoch = entries.published_epoch.clone();
+        Self(Arc::new(Mutex::new(entries)), Arc::default(), epoch)
+    }
+}
 
 #[derive(Default)]
 pub(super) struct Entries {
     materials: aliases::MaterialPlans,
     pub(super) owners: HashMap<u64, Owner>,
     owner_index: owners::Index,
+    // Installation and retirement share the original owner generation.
     installs: u64,
+    published_epoch: Arc<AtomicU64>,
 }
 
 pub(super) struct Owner {
@@ -50,6 +62,7 @@ pub(super) struct Owner {
     geometry: HashMap<RegionKey, Arc<Geometry>>,
     scene_key: Option<(u64, Option<SceneImageKey>)>,
     aliases: alias_geometry::Cache,
+    mapping: mapping::Epoch,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -142,13 +155,14 @@ impl Registry {
                 desc,
                 layout,
                 storage,
+                mapping: mapping::Epoch::new(),
                 pool,
                 geometry: HashMap::new(),
                 scene_key: None,
                 aliases: Default::default(),
             },
         );
-        self.2.store(set.installs, Ordering::Release);
+        set.published_epoch.store(set.installs, Ordering::Release);
         Ok(())
     }
 
@@ -159,13 +173,13 @@ impl Registry {
         targets: &mut BTreeMap<u64, Vec<ImagePage>>,
         owners: &mut Vec<u64>,
         raw: &mut Vec<super::coherency::CpuSpan>,
-    ) -> Result<bool, BootFault> {
+    ) -> Result<MappingProof, BootFault> {
         let mut surfaces = program.texture_surfaces().peekable();
         if surfaces.peek().is_none() {
-            return Ok(false);
+            return Ok(MappingProof::default());
         }
         let mut by_surface = self.0.lock().map_err(fault)?;
-        let mut virtual_owner = false;
+        let mut mappings = Vec::new();
         for surface in surfaces {
             let id = surface.identity();
             let Some(owner) = by_surface.owners.get(&id) else {
@@ -181,13 +195,8 @@ impl Registry {
             let Some(owner) = by_surface.owners.get_mut(&id) else {
                 continue;
             };
-            let pool = &owner.pool;
-            let map_revision = if pool.is_virtual() {
-                virtual_owner = true;
-                pools.descriptor_map_revision()
-            } else {
-                0
-            };
+            mappings.push(owner.mapping.proof());
+            let map_revision = owner.mapping.number();
             let region = access.region;
             // These images publish via the physical alias ledger, not a potentially
             // stale snapshot of the first surface that wrote the page.
@@ -235,7 +244,7 @@ impl Registry {
                 });
             }
         }
-        Ok(virtual_owner)
+        Ok(MappingProof::join(mappings))
     }
 }
 

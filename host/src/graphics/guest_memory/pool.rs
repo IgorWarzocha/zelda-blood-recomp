@@ -234,7 +234,7 @@ impl Pools {
             .map_err(fault)?;
         let physical_registration = native
             .as_ref()
-            .map(nvn::Pool::guest_registration)
+            .map(|pool| pool.guest_registration(serial, source))
             .transpose()
             .map_err(fault)?;
         let mut bytes = [0; 56];
@@ -341,6 +341,7 @@ impl Pools {
         object: u64,
         address: u64,
         count: u64,
+        images: &residency::Registry,
     ) -> Result<bool, BootFault> {
         let target = self.get(object)?;
         if target.flags & VIRTUAL == 0 || count > i32::MAX as u64 || (count != 0 && address == 0) {
@@ -386,12 +387,14 @@ impl Pools {
                     {
                         continue;
                     }
+                    images.mapping_changed(va..va + PAGE)?;
                     device.unmap(va).map_err(fault)?;
                     self.remove_page(va);
                     // A failed replacement still removed the old page.
                     self.descriptor_map.advance(next);
                 }
                 if let Some(p) = &source {
+                    images.mapping_changed(va..va + PAGE)?;
                     device
                         .map(va, p.native.as_ref().unwrap(), at, PAGE)
                         .map_err(fault)?;

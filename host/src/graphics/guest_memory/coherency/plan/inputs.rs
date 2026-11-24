@@ -153,7 +153,7 @@ impl IssueInputs {
         if let Some(trace) = input.trace.take() {
             self.trace.admit(trace, gpu_gated);
         }
-        for write in &input.plan.writes {
+        for write in input.plan.writes.iter() {
             self.raw
                 .set(write.range.clone(), Backing(write.pool.clone()));
             self.blocked.set(write.range.clone(), ());
@@ -195,21 +195,22 @@ impl Resources {
         program: &nvn::Program,
         pending: &IssueInputs,
     ) -> Result<(OperationInput, WordLoan<'a>), BootFault> {
-        let plan = self.plan_issue_input(program, pending)?;
+        let plan = self.plan_issue_input(device, program, pending)?;
         self.capture_planned_input(device, space, program, pending, plan, None)
     }
 
     pub(super) fn plan_issue_input(
         &mut self,
+        device: &nvn::Device,
         program: &nvn::Program,
         pending: &IssueInputs,
     ) -> Result<Arc<Plan>, BootFault> {
         let plan = self
             .coherence
             .plans
-            .select(&self.pools, &self.images, program)?;
+            .select(device, &self.pools, &self.images, program)?;
         self.coherence.authority.lock()?.check_planes(
-            plan.reads.iter().map(|(pool, range)| (pool, range)),
+            plan.buffers.reads.iter().map(|(pool, range)| (pool, range)),
             &plan.writes,
             &plan.images,
         )?;
@@ -217,7 +218,7 @@ impl Resources {
             &pending.raw,
             &pending.images,
             None,
-            plan.reads.iter().map(|(pool, range)| (pool, range)),
+            plan.buffers.reads.iter().map(|(pool, range)| (pool, range)),
             &plan.writes,
             &plan.images,
         )?;
@@ -234,14 +235,14 @@ impl Resources {
         mut memory: Option<MutexGuard<'a, memory::AddressSpace>>,
     ) -> Result<(OperationInput, WordLoan<'a>), BootFault> {
         let mut staged = Staging::new(device);
-        staged.trace_plan = input_trace::active().then_some(&plan.trace);
+        staged.trace_plan = input_trace::active().then_some(&plan.buffers.trace);
         if staged.trace_plan.is_some() {
             staged
                 .trace_rows
                 .lineage
-                .observe(&plan.trace.lineage, program);
+                .observe(&plan.buffers.trace.lineage, program);
         }
-        let needs_loan = !plan.reads.is_empty()
+        let needs_loan = !plan.buffers.reads.is_empty()
             || plan
                 .aliases
                 .iter()
@@ -252,10 +253,10 @@ impl Resources {
         if let Some(memory) = memory.as_deref_mut() {
             let _capture = platform::frame_trace::Span::begin(
                 "nvn_input_capture",
-                format_args!("reads={}", plan.reads.len()),
+                format_args!("reads={}", plan.buffers.reads.len()),
             );
             let mut observation = memory.cpu_write_observation();
-            for (pool, range) in &plan.reads {
+            for (pool, range) in &plan.buffers.reads {
                 self.coherence.capture_pending(
                     memory,
                     pool,

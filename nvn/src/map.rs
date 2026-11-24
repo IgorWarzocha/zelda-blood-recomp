@@ -45,6 +45,23 @@ impl Mapping {
         self.start <= address && address < self.end
     }
 
+    pub(crate) fn end(&self) -> u64 {
+        self.end
+    }
+
+    /// Project through this admitted affine owner, never the current map tree.
+    pub(crate) fn cpu_alias(&self, caller: u64, bytes: u64) -> Option<(u64, u64)> {
+        if caller < self.start || caller.checked_add(bytes)? > self.end {
+            return None;
+        }
+        let physical = self.buffer.buffer.address + self.buffer.offset + (caller - self.start);
+        self.buffer
+            .buffer
+            .guest_origin
+            .get()?
+            .cpu_alias(physical, bytes)
+    }
+
     pub(crate) fn current(&self) -> bool {
         self.live.load(Ordering::Acquire)
     }

@@ -44,7 +44,7 @@ pub(super) fn rejected(
     };
     let mut parts = Vec::new();
     let mut truncated = false;
-    'writes: for write in &plan.writes {
+    'writes: for write in plan.writes.iter() {
         let owner = Backing(write.pool.clone());
         if state.raw.covers(&write.range, &owner) {
             continue;

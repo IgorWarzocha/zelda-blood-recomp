@@ -1,5 +1,7 @@
 mod accesses;
+mod cpu_projection;
 pub use accesses::PhysicalAccesses;
+pub use cpu_projection::CpuAccess;
 mod buffers;
 mod compare_batch;
 pub(crate) use buffers::visit as visit_scene_buffer_uses;
