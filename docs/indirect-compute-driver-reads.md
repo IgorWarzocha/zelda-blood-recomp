@@ -1,17 +1,102 @@
-# Indirect compute: source-owned driver header reads
+# Resident GPU inputs and exact transfers
 
-Echora transfer progress: **GPU-written inputs** and **Exact transfers**. Neither item is complete.
+Echora checklist: **GPU-written inputs** and **Exact transfers**. Implementation
+and existing reference equivalence are distinguished from qualification of this
+branch. The checklist remains open until representative local evidence passes.
 
-The indirect dispatch always consumes the original resident 12-byte argument binding in device order. Previously, ordinary compute C0 materialization also allocated a private bank and copied all three group dimensions into C0 bytes 4..16 before each dispatch, even when no shader instruction could consume those words. The existing TileResolve scene exception is preserved.
+## Reference mechanisms
 
-The immutable source analysis now records a three-bit may-read mask for the original compute C0 group words. All original instructions, including vector and partial constant accesses, contribute overlapping words; indexed or unbounded C0 access conservatively retains the entire header. Logical driver-patch facts remain unchanged for CPU-side resource selection. No shader lowering or descriptor ABI changes.
+| Echora change | Active Rust owner and implementation |
+| --- | --- |
+| [dc979f0](https://github.com/Mars7x/echora/commit/dc979f0): resident uniforms | Guest constant banks bind their original physical slices in `host/src/graphics/guest_shaders/resident/publication/banks.rs`. The original shader address, declared length and mapping witnesses survive. Native launch uses record uniform reads. Host coherency `capture_pending` excludes accepted GPU authority and same-prefix GPU writes before capturing CPU holes. No CPU copy is needed to turn a resident GPU-written uniform into a shader input. |
+| [9f5ba9d](https://github.com/Mars7x/echora/commit/9f5ba9d): resident indices | `guest_commands/render/arguments.rs` binds the original index allocation, sized by direct count or its admitted tail for GPU-selected indirect count/firstIndex. `nvn/src/draw/encode.rs` binds the real Vulkan buffer and offset. The original argument buffer supplies the indirect draw; no index/count CPU observation is introduced. |
+| [e014953](https://github.com/Mars7x/echora/commit/e014953): clip dirty uploads to the binding | `nvn/src/footprint.rs`, retained mapping projection, and `guest_memory/coherency/capture.rs` capture the actually admitted CPU input holes, reusing unchanged stamps and excluding GPU-owned bytes. This pass tightens the input footprints upstream. |
+| [43ec687](https://github.com/Mars7x/echora/commit/43ec687): native range clear and copy | `nvn/src/commands.rs` resolves exact source and destination spans, uses native fill and copy, and takes a device snapshot when physically overlapping source/destination mappings require it. A full overwrite excludes earlier contents from subsequent reads in the same logical footprint. `guest_commands/transfer.rs` reads only the supplied uniform update bytes. Buffer/image copies attach actual rows, not pitch padding. |
 
-When the mask is zero, the physical patch is omitted and the normal immutable bank publication and packet-retention path can be used. For a nonzero mask, keep a fresh private bank with its original leases and record a single ordered copy over the required contiguous words. A disjoint X/Z mask uses the whole header rather than introducing a second copy command. The original indirect dispatch binding, validation, queue order and physical hazards remain unchanged. Authenticated scene paths that need the mirror, missing/failed source analysis and configured PASS12/PASS13 snapshot captures retain the previous full mirror.
+These are already-present mechanisms, not claimed newly removed work. The
+legacy renderer is not substituted for native NVN. Earlier qualified
+[global buffer read enclosures](global-buffer-read-enclosures.md) and
+[retained input projections](retained-input-projections.md) remain in use.
 
-## Local qualification
+## Additional changes on this branch
 
-- Build the compiler and host; its source identity changes, so the native compiler cache namespace may require regeneration.
-- Compare real Forest indirect-dispatch source identities and recorded operations against the baseline; distinguish removed header copies and fresh private bank allocations from generic operand copies. Count packet reuse and physical completions, not only preparation.
-- Confirm ordinary and indexed C0 accesses, group counts, shader outputs, and scene-specific diagnostics. With snapshot capture configured, check that its full driver-grid slice remains available even when the trigger file arrives after packet publication.
-- Run the agreed Forest/movie/audio/input acceptance route locally. The cloud change has no game, FPS or build qualification.
+### Shader-owned and draw-owned read footprints
 
+Source analysis retains a bounded union of all fixed constant-bank reads,
+including logical pointer/selection inputs. Subword accesses conservatively
+retain their containing words. Indexed/unknown accesses revoke the sparse
+proof. The physical bank publication accepts the source proof only when it
+matches the artifact's native constant interface, retains all original mapping
+witnesses and the declared descriptor extent, and lends the admitted read
+slices to each consumer. Thus unrelated leading bytes and interior holes no
+longer force a CPU seed or GPU dependency. Scene/fade/fault/diagnostic consumers
+and unavailable source proofs retain the prior footprint.
+
+The actual dynamic vertex declaration retains per-binding fetch bounds.
+Direct draws and the instance portion of indexed draws clip known fetch
+windows. Direct indices use their exact first/count/element width. Indirect
+draws use the original 16/20-byte records (excluding small multi-draw stride
+holes); 3D mesh arguments use the original 12-byte record. The Vulkan binding
+and mapping owners are unchanged. Unknown indexed vertex numbers are never
+read back to predict a GPU fetch; large sparse layouts keep a bounded
+conservative envelope.
+
+### Indirect compute and mesh mirrors
+
+The original GPU-produced argument binding always supplies dispatch/draw
+dimensions. Source analysis also records the may-read masks of compute C0
+bytes 4..16 and graphics C0 mesh words at 0x8e0, 0x8e4, 0x8e8, 0x8f0.
+An empty mask omits the physical C0 patch/allocation and allows ordinary
+immutable publication where the root is unchanged. Otherwise record only the
+necessary contiguous group-word patch; a disjoint X/Z mask deliberately uses
+one copy rather than two. In the NVN 1D mesh ABI, the original count still
+supplies the Vulkan triple and the original first group still patches the
+required root. The optional first group mirror in C0 is independently qualified.
+No GPU-authored argument becomes a CPU scalar. Logical driver patch unknowns
+remain unchanged for resource selection. Indexed reads, unavailable/mismatched
+source analysis, scene requirements and configured snapshot capture retain
+the previous conservative path.
+
+### Exact transfer and alias boundaries
+
+Byte-identical pitched color-image aliases now use native buffer/image copies
+in both directions, bypassing detile/retile compute, mask upload and conversion
+scratch. Full regions or bounded unions of whole format blocks qualify.
+Only the exact authoritative rows reach the native copy; arbitrary partial
+blocks, unsupported formats and layouts retain the existing masked conversion.
+Packed linear seed and ASTC routes are not replaced. Exact pitched buffer
+runs also survive into physical dependency planning, including grouped image
+readback ranges. No padding is published as a write. The actual CPU observer
+and producer-completion path is unchanged; producer observation latency is a
+separate checklist owner.
+
+## Existing real evidence and local qualification
+
+The pre-change [foliage argument receipt](../build/diagnostics/20261123T110701.096254Z-performance/foliage-argument-receipt.md)
+joined 36 indirect dispatch grids and 111 mesh argument samples, all mesh
+triples matching the original GPU count with Y/Z=1. Several foliage families
+join the final producer to the consumer at the same physical address,
+allocation and offset. This is positive evidence of existing resident
+argument consumption, not qualification of this new branch or every uniform
+and index writer.
+
+Use [graphics input lineage](graphics-input-lineage.md) and the established
+Forest route for the branch gate. Join native uniform, index and indirect
+reads to accepted producer/backing incarnations. Separate GPU-authority reads,
+CPU holes, seed copies, unchanged stamps, actual transfer bytes and physical
+retirements. Compare native argument probe results, conditional work, mapping
+revocation, alias content and actual rendered output. Confirm fixed/sparse
+constant-bank reads and direct/instanced/indexed draws; exercise pitched
+buffer-to-image and image-to-buffer copies including disjoint masks and
+partial-block fallback. Retain PASS12/PASS13 captures with their original
+grid slices. Build before running: source identity changes and a cold cache
+can confound a performance comparison. Local Forest/movie/audio/input
+qualification remains required. No game, build or FPS claim from this cloud
+pass.
+
+Remaining evidence boundary: dynamically selected indices, unbounded shader
+addresses, partial compressed/tiled representations and true CPU-visible
+observations cannot be narrowed merely from a declared binding. Investigate
+any remaining material waste revealed by their actual local producer joins;
+do not assert that every possible transfer is unnecessary or that all
+conversions can be eliminated.

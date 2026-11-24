@@ -128,12 +128,17 @@ fn add_range(ranges: &mut Option<Vec<Range<u32>>>, byte: u32, bytes: u32, indexe
     let start = byte & !3;
     let first = rows.partition_point(|r| r.end < start);
     let last = rows.partition_point(|r| r.start <= end);
-    let (start, end) = if first < last {
-        (start.min(rows[first].start), end.max(rows[last - 1].end))
+    if first < last {
+        let start = start.min(rows[first].start);
+        let end = end.max(rows[last - 1].end);
+        if first + 1 == last && rows[first].start == start && rows[first].end == end {
+            return;
+        }
+        rows[first] = start..end;
+        rows.drain(first + 1..last);
     } else {
-        (start, end)
-    };
-    rows.splice(first..last, std::iter::once(start..end));
+        rows.insert(first, start..end);
+    }
     if rows.len() > MAX_RANGES {
         *ranges = None;
     }
