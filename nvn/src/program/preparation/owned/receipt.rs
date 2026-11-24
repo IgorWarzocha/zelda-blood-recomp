@@ -74,6 +74,7 @@ pub struct PreparedMetadata<T> {
     inline: Option<Job>,
     claim: Option<Claim>,
     queued: Option<u64>,
+    promoted: bool,
     queue: Weak<WorkQueue>,
     serial: usize,
 }
@@ -115,7 +116,8 @@ impl<T> PreparedMetadata<T> {
     }
 
     fn promote(&mut self) {
-        if let Some(ticket) = self.queued.take()
+        if !std::mem::replace(&mut self.promoted, true)
+            && let Some(ticket) = self.queued
             && let Some(queue) = self.queue.upgrade()
         {
             queue.promote(ticket);
@@ -123,14 +125,24 @@ impl<T> PreparedMetadata<T> {
     }
 
     fn complete(&mut self) -> bool {
-        self.promote();
         let local = self
             .inline
             .take()
             .or_else(|| self.claim.take().and_then(|claim| take_claim(&claim)));
         let ran_here = local.is_some();
         if let Some(job) = local {
+            // Taking the shared claim proves the worker has not entered this
+            // job. Its exact inbox wrapper has no work left to run or account.
+            // If a worker already dequeued that wrapper, it alone releases the
+            // queue credit after observing the empty claim.
+            if let Some(ticket) = self.queued.take()
+                && let Some(queue) = self.queue.upgrade()
+            {
+                queue.discard_claimed(ticket);
+            }
             job();
+        } else {
+            self.promote();
         }
         if !self.ready() {
             let state = self.slot.state.lock().unwrap();
@@ -203,8 +215,8 @@ impl RecordingPool {
             None
         };
         let asynchronous = credit.is_some();
-        // If issue takes the work, its no-op queue entry is still in the
-        // inbox. Charge that entry until a worker actually removes it.
+        // The transport owns this credit until a worker takes its wrapper or
+        // ordered issue removes that exact unstarted entry after claiming it.
         let (queue_credit, credit) = if claimable {
             (credit, None)
         } else {
@@ -239,12 +251,15 @@ impl RecordingPool {
             let claim = Arc::new(Mutex::new(Some(job)));
             let worker = claim.clone();
             let queued = queue
-                .enqueue(Work::Metadata(Box::new(move || {
-                    let _credit = queue_credit;
-                    if let Some(job) = take_claim(&worker) {
-                        job();
-                    }
-                })), false)
+                .enqueue(
+                    Work::Metadata(Box::new(move || {
+                        let _credit = queue_credit;
+                        if let Some(job) = take_claim(&worker) {
+                            job();
+                        }
+                    })),
+                    false,
+                )
                 .ok();
             (None, Some(claim), queued)
         } else if asynchronous {
@@ -269,6 +284,7 @@ impl RecordingPool {
             inline,
             claim,
             queued,
+            promoted: false,
             queue: Arc::downgrade(queue),
             serial,
         }

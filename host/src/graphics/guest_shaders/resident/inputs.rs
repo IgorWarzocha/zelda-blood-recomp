@@ -41,6 +41,7 @@ impl Operands {
 
 pub(in crate::graphics::guest_shaders) struct PacketInputs<'a> {
     pub source: &'a Arc<n::Source>,
+    pub analysis: &'a Arc<n::Analysis>,
     pub artifact: &'a Arc<n::Artifact>,
     pub layout: &'a nvn::DescriptorLayout,
     pub graphics_request: Option<[u8; 32]>,
@@ -63,13 +64,18 @@ impl PacketInputs<'_> {
 
     /// Physical mirrors may omit source-proved unused or builtin-supplied words.
     /// The logical driver patch still excludes GPU-produced values from CPU selectors.
-    pub(super) fn driver_copy_words(&self, diagnostic: bool) -> u8 {
+    pub(super) fn driver_copy_words(
+        &self,
+        diagnostic: bool,
+        scene: Result<Option<n::ScenePostprocessStage>, ()>,
+        analysis: Option<&n::Analysis>,
+    ) -> u8 {
         let Some((offset, size)) = self.driver_patch else {
             return 0;
         };
         let full = match (offset, size) {
             (4, 12) if self.artifact.stage == n::Stage::Compute => {
-                match self.source.scene_postprocess_stage() {
+                match scene {
                     Ok(Some(stage)) if !scene::uses_indirect_driver_header(stage) => return 0,
                     Ok(Some(_)) | Err(_) => return 0b111,
                     Ok(None) => {}
@@ -85,14 +91,13 @@ impl PacketInputs<'_> {
             (0x644, 4) => return u8::from(self.artifact.interface.first_instance_constant),
             _ => return u8::MAX,
         };
-        if diagnostic || !self.source.analysis_result_ready() {
+        if diagnostic {
             return full;
         }
-        // Never start or join decoding under physical publication ownership.
-        self.source.analysis().map_or(full, |analysis| {
-            if analysis.native_constants != self.artifact.interface.constants {
-                return full;
-            }
+        // The original stage template already owns source analysis. Publication
+        // lends it only after source/artifact interface compatibility, without
+        // a readiness probe, decode lookup or repeated interface comparison.
+        analysis.map_or(full, |analysis| {
             let words = if offset == 4 {
                 analysis.compute_group_reads
             } else {

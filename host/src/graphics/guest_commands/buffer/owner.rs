@@ -59,7 +59,7 @@ impl Recorder {
         self.counts.note_selection(selected);
     }
 
-    pub(super) fn note_native(&mut self, waited: bool, selected: bool) {
+    pub(in crate::graphics) fn note_native(&mut self, waited: bool, selected: bool) {
         self.counts.native_calls += 1;
         self.counts.native_waits += u64::from(waited);
         self.counts.note_selection(selected);

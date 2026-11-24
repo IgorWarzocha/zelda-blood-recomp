@@ -5,31 +5,30 @@ use super::{
 use crate::{fault::BootFault, graphics::guest_commands::Recorders};
 use std::sync::{Arc, Mutex};
 
-pub(super) fn initialize(
+pub(in crate::graphics) fn initialize(
     guest: &mut GuestDevice,
-    book: &Mutex<Recorders>,
+    state: &mut Recorders,
     call: &mut Call<'_>,
-) -> Result<bool, BootFault> {
-    call.with_owner(book, "NVN recorder registry", |state, call, waited| {
-        state.note_registry(waited);
-        let x = call.cpu.x;
-        let address = x[0];
-        if state.buffers.contains_key(&address) {
-            return Err(fault(("NVN command buffer already initialized", address)));
-        }
-        let owner = guest.device_abi.reference(x[1])?;
-        let mut bytes = [0; 0xa0];
-        bytes[..4].copy_from_slice(b"CMDB");
-        bytes[0x20..0x28].copy_from_slice(&u64::MAX.to_le_bytes());
-        bytes[0x40..0x48].copy_from_slice(&x[1].to_le_bytes());
-        call.write(address, &bytes)?;
-        state.buffers.insert(
-            address,
-            Arc::new(RecorderOwner::new(owner, guest.device.sealing())),
-        );
-        call.cpu.x[0] = 1;
-        Ok(true)
-    })
+    waited: bool,
+) -> Result<(), BootFault> {
+    state.note_registry(waited);
+    let x = call.cpu.x;
+    let address = x[0];
+    if state.buffers.contains_key(&address) {
+        return Err(fault(("NVN command buffer already initialized", address)));
+    }
+    let owner = guest.device_abi.reference(x[1])?;
+    let mut bytes = [0; 0xa0];
+    bytes[..4].copy_from_slice(b"CMDB");
+    bytes[0x20..0x28].copy_from_slice(&u64::MAX.to_le_bytes());
+    bytes[0x40..0x48].copy_from_slice(&x[1].to_le_bytes());
+    call.write(address, &bytes)?;
+    state.buffers.insert(
+        address,
+        Arc::new(RecorderOwner::new(owner, guest.device.sealing())),
+    );
+    call.cpu.x[0] = 1;
+    Ok(())
 }
 
 pub(super) fn local(

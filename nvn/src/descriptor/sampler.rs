@@ -10,6 +10,11 @@ use std::{
 #[derive(Clone)]
 pub struct Sampler(pub(super) Arc<SampleState>);
 
+/// Original enabled logical device for immutable sampler/view capability facts.
+/// This scalar retains no resource, registration, byte authority or lifetime.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct SamplerViewDevice(u64);
+
 pub(super) struct SampleState {
     pub(super) ctx: Arc<Context>,
     pub(super) handle: vk::Sampler,
@@ -109,6 +114,10 @@ impl Device {
 }
 
 impl Preparation {
+    pub fn sampler_view_device(&self) -> SamplerViewDevice {
+        SamplerViewDevice(self.context().renderer.trace_owner())
+    }
+
     pub fn sampler_view_supported(
         &self,
         requirements: SamplerViewRequirements,
@@ -117,8 +126,11 @@ impl Preparation {
         swizzled: bool,
         stages: vk::ShaderStageFlags,
     ) -> Result<(), Error> {
-        self.context()
-            .renderer
+        let ctx = self.context();
+        let format =
+            crate::astc::Format::emulated(format, ctx.caps.core.texture_compression_astc_ldr != 0)
+                .map_or(format, |astc| astc.decoded());
+        ctx.renderer
             .sampler_view_supported(requirements, format, aspects, swizzled, stages)
             .map_err(|_| {
                 Error::Invalid(

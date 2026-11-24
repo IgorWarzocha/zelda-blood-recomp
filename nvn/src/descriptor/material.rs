@@ -86,7 +86,7 @@ struct Material {
     textures: effects::Effects,
     surfaces: Arc<[Surface]>,
     first_writer: usize,
-    buffers: Vec<PhysicalUse>,
+    buffers: crate::PhysicalInputs,
     sparse: BTreeSet<u32>,
     ordinals: Option<Box<[usize]>>,
     ordered: Option<Box<Ordered>>,
@@ -380,7 +380,7 @@ impl DescriptorMaterial {
         &self.0.surfaces[self.0.first_writer..]
     }
 
-    pub(crate) fn buffers(&self) -> &[PhysicalUse] {
+    pub(crate) fn buffers(&self) -> &crate::PhysicalInputs {
         &self.0.buffers
     }
 }

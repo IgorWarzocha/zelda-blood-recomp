@@ -60,20 +60,20 @@ pub(super) fn run(mut renderer: GameRenderer, receiver: mpsc::Receiver<Request>)
                 if let Some(check) = pending.as_mut().and_then(|f| f.validate.take()) {
                     check()?;
                 }
-                let frame = pending.take().ok_or(Error::Phase)?;
-                renderer.external_dependency =
-                    Some(frame.producer.queue_dependency(frame.submitted)?);
+                let frame = pending.as_ref().ok_or(Error::Phase)?;
+                let dependency = frame.producer.queue_dependency(frame.submitted)?;
                 if current.is_some() {
                     renderer.destroy_texture(IMAGE)?;
                 }
+                let frame = pending.take().ok_or(Error::Phase)?;
+                renderer.external_dependency = Some(dependency);
                 renderer.graphics.images.insert(IMAGE, frame.texture);
-                current = Some(Display {
+                let display = current.insert(Display {
                     crop: frame.crop,
                     extent: frame.extent,
                     overlay: frame.overlay,
                     needs_redraw: true,
                 });
-                let display = current.as_mut().ok_or(Error::Phase)?;
                 next_guest = Instant::now() + frame.spacing;
                 let outcome = renderer.present_host_image_overlay(
                     IMAGE,
@@ -139,7 +139,17 @@ pub(super) fn run(mut renderer: GameRenderer, receiver: mpsc::Receiver<Request>)
         renderer.lifetime.faulted.store(true, Ordering::Release);
         eprintln!("vk: independent host presentation failed: {error:?}");
         if let Some(frame) = pending {
-            let _ = (frame.reply)(Err(error));
+            frame.fail(&renderer.logical.device, error);
+        }
+        // Each accepted copy has its own callback and lifetime, including
+        // frames queued behind the failed display. Keep draining until the
+        // original sender closes so an in-flight handoff cannot race the last
+        // empty check and silently lose its callback or copy owner.
+        for request in receiver {
+            match request {
+                Request::Frame(frame) => frame.fail(&renderer.logical.device, error),
+                Request::Stop => break,
+            }
         }
     }
 }

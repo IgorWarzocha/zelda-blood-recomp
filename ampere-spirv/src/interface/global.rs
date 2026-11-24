@@ -110,7 +110,7 @@ pub struct GlobalExtent {
     pub bytes: u32,
 }
 
-/// A full-width pointer offset, adding zero-extended U32 scalar terms.
+/// A full-width pointer offset, adding scaled zero-extended U32 scalar terms.
 #[derive(Clone, Debug, Eq, PartialEq, Ord, PartialOrd)]
 pub struct GlobalDisplacement {
     pub constant: i64,
@@ -128,14 +128,23 @@ impl GlobalDisplacement {
         self.constant = self.constant.checked_add(offset)?;
         Some(self)
     }
-    pub fn with_term(mut self, term: ScalarExpr) -> Option<Self> {
+    pub fn with_term(self, term: ScalarExpr) -> Option<Self> {
+        self.with_scaled_term(term, 1)
+    }
+
+    /// Keep the wide multiply outside the scalar DAG, whose operators wrap at
+    /// 32 bits. Checked evaluation retains carry into the pointer's high word.
+    pub fn with_scaled_term(mut self, term: ScalarExpr, scale: u32) -> Option<Self> {
+        if scale == 0 {
+            return Some(self);
+        }
         if let Some(value) = term.as_constant() {
-            return self.shifted(i64::from(value));
+            return self.shifted(i64::try_from(u64::from(value) * u64::from(scale)).ok()?);
         }
         if self.terms.len() == 4 {
             return None;
         }
-        self.terms.push(term);
+        self.terms.push(term, scale);
         Some(self)
     }
     pub fn evaluate(
@@ -157,13 +166,17 @@ impl GlobalDisplacement {
             min: self.constant,
             max: self.constant,
         };
-        for term in self.terms.iter() {
+        for (term, scale) in self.terms.scaled() {
             let (min, max) = bounds(term)?;
             if min > max {
                 return None;
             }
-            range.min = range.min.checked_add(i64::from(min))?;
-            range.max = range.max.checked_add(i64::from(max))?;
+            range.min = range
+                .min
+                .checked_add(i64::from(min).checked_mul(i64::from(scale))?)?;
+            range.max = range
+                .max
+                .checked_add(i64::from(max).checked_mul(i64::from(scale))?)?;
         }
         Some(range)
     }

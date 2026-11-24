@@ -48,8 +48,8 @@ pub use descriptor::{
     Descriptor, DescriptorLayout, DescriptorMaterial, DescriptorValue, MaterialBinding,
     SampledArray, SampledArrayOwner, SampledBinding, SampledGroup, SampledImage, SampledPage,
     SampledRow, SampledRows, Sampler, SamplerArray, SamplerGroup, SamplerOptions,
-    SamplerViewRequirements, ShaderPacket, TextureInput, TextureInputOrigin, TextureQualifier,
-    binding_product_totals,
+    SamplerViewDevice, SamplerViewRequirements, ShaderPacket, TextureInput, TextureInputOrigin,
+    TextureQualifier, binding_product_totals,
 };
 pub use texture_copy::ImageReplica;
 mod pipeline;
@@ -60,8 +60,10 @@ pub use predicate::{PredicateDraw, PredicateLineage, PredicateOperand};
 pub use preparation::{BindingCoverage, Preparation, Sealing};
 pub use publication::{DataPublication, DormantInputs, ImmutableRoot, SparseData};
 mod upload_arena;
-pub use map::{BindingRow, MapVacancy, MapWitness};
-pub use physical::{AllocationWitness, PhysicalReadRole, PhysicalSlice, PhysicalUse};
+pub use map::{BindingSpan, MapVacancy, MapWitness};
+pub use physical::{
+    AllocationWitness, PhysicalInputs, PhysicalReadRole, PhysicalSlice, PhysicalUse,
+};
 pub use pipeline::{
     BindingLayout, ComputeJob, GraphicsIdentity, GraphicsJob, GraphicsStage, Pipeline,
     PipelineCompiler,

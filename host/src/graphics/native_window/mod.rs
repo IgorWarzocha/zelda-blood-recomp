@@ -17,13 +17,13 @@ use super::{
 use crate::fault::BootFault;
 use input::window::{GameWindow, GraphicsPtr};
 use std::collections::BTreeMap;
-use std::sync::{Arc, atomic::AtomicBool};
+use std::sync::{Arc, atomic::AtomicUsize};
 
 #[derive(Default)]
 pub(super) struct State {
     windows: BTreeMap<u64, Window>,
     display: frames::Display,
-    present_pending: Arc<AtomicBool>,
+    present_pending: Arc<AtomicUsize>,
 }
 
 struct Window {

@@ -85,7 +85,7 @@ impl Preparation {
                 diagnostic_sources: None,
                 roots,
                 immutable_roots: Default::default(),
-                uses: Arc::from([
+                uses: vec![
                     PhysicalUse {
                         range: slot,
                         write: false,
@@ -96,7 +96,8 @@ impl Preparation {
                         write: true,
                         read_role: crate::PhysicalReadRole::Private,
                     },
-                ]),
+                ]
+                .into(),
                 materials: Default::default(),
                 qualifiers: Default::default(),
                 null_checks: Default::default(),

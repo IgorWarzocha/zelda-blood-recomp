@@ -13,6 +13,7 @@ mod policy;
 mod properties;
 mod queues;
 pub(in crate::gpu) mod samplers;
+pub(in crate::gpu) mod vertex_input;
 use ash::vk;
 pub(super) use device::Logical;
 use device::{command_pool, open_err};
@@ -68,12 +69,13 @@ impl Logical {
         let mut maintenance8 = unsafe {
             maintenance8::query(loaded.instance(), adapter.physical, has(maintenance8::NAME))
         };
-        let mut vertex_input = policy::vertex_input(
+        let mut vertex_input = vertex_input::Features::query(
             loaded,
             adapter,
             has(ash::ext::vertex_input_dynamic_state::NAME),
         );
-        let dynamic_vertex_input = vertex_input.vertex_input_dynamic_state != 0;
+        let dynamic_vertex_input = vertex_input.dynamic();
+        let vertex_divisors = vertex_input.caps();
         let dynamic_texture_offsets = maintenance8.enabled != 0;
         let mut matrix = vk::PhysicalDeviceCooperativeMatrixFeaturesKHR::default();
         let has_matrix = has(ash::khr::cooperative_matrix::NAME);
@@ -294,7 +296,7 @@ impl Logical {
         features = fma.enable(features);
         features = policy::select(features, dynamic_texture_offsets, &mut maintenance8);
         features = policy::select(features, maintenance10, &mut depth_copy);
-        features = policy::select(features, dynamic_vertex_input, &mut vertex_input);
+        features = vertex_input.enable(features);
         features = policy::select(features, fault_reporting, &mut fault_features);
         features = policy::select(features, capture_request.is_some(), &mut capture_features);
         features = policy::select(features, conditional_rendering, &mut conditional);
@@ -428,6 +430,7 @@ impl Logical {
             vertex_input: dynamic_vertex_input.then(|| {
                 ash::ext::vertex_input_dynamic_state::Device::new(loaded.instance(), &device)
             }),
+            vertex_divisors,
             pipeline_cache_control: supported13.pipeline_creation_cache_control != 0,
             host_query_reset: supported12.host_query_reset != 0,
             texel_alignment: [

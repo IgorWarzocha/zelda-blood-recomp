@@ -158,8 +158,10 @@ impl Image {
     ) -> Result<Surface, Error> {
         let [width, height, depth] = desc.extent;
         let tiling = vk::ImageTiling::OPTIMAL;
-        let astc = crate::astc::Format::of(desc.format)
-            .filter(|_| ctx.caps.core.texture_compression_astc_ldr == 0);
+        let astc = crate::astc::Format::emulated(
+            desc.format,
+            ctx.caps.core.texture_compression_astc_ldr != 0,
+        );
         let format = astc.map_or(desc.format, |f| f.decoded());
         if astc.is_some()
             && (desc.samples != 1

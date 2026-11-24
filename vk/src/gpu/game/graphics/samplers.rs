@@ -205,6 +205,19 @@ impl RetainedDevice {
         swizzled: bool,
         stages: vk::ShaderStageFlags,
     ) -> Result<(), Error> {
+        if requirements.depth_comparison
+            && (aspects != vk::ImageAspectFlags::DEPTH
+                || !self
+                    .owner
+                    .logical
+                    .formats
+                    .optimal_features2(format)
+                    .contains(vk::FormatFeatureFlags2::SAMPLED_IMAGE_DEPTH_COMPARISON))
+        {
+            return Err(decline(
+                "sampled depth view format does not support depth comparison",
+            ));
+        }
         if requirements.custom_border {
             if aspects.contains(vk::ImageAspectFlags::STENCIL)
                 && requirements.custom_stencil_mismatch

@@ -38,7 +38,7 @@ impl Formats {
         })
     }
 
-    pub(super) fn optimal_features2(&self, format: vk::Format) -> vk::FormatFeatureFlags2 {
+    pub(in crate::gpu) fn optimal_features2(&self, format: vk::Format) -> vk::FormatFeatureFlags2 {
         let mut cache = self.optimal2.lock().unwrap_or_else(|p| p.into_inner());
         *cache.entry(format).or_insert_with(|| {
             let mut features = vk::FormatProperties3::default();

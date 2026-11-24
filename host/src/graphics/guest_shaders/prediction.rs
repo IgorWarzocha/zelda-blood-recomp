@@ -252,6 +252,7 @@ impl Worker {
         caps: &nvn::GpuCaps,
         mut compiler: n::Compiler,
         flights: Arc<artifact_flights::Flights>,
+        predictions: artifact_flights::Predictions,
         cancelled: Arc<n::OptimizerCancellation>,
     ) -> std::io::Result<Option<Self>> {
         let path = root.join(ROSTER);
@@ -298,7 +299,7 @@ impl Worker {
                 let (source, recipe) = match hint {
                     Hint::Source(source, recipe) => (source, recipe),
                     Hint::Fragment(request) => {
-                        fragments[prepare_request(&mut compiler, &flights, &stop, &request, "fragment", warm.as_mut())] += 1;
+                        fragments[prepare_request(&mut compiler, &flights, &predictions, *request, "fragment", warm.as_mut())] += 1;
                         continue;
                     }
                 };
@@ -313,21 +314,21 @@ impl Worker {
                     };
                     let spec = recipe.exact(&source, constant_alignment);
                     drop(decode);
-                    exact[prepare(caps, &mut compiler, &flights, &stop, &source, spec, "source", warm.as_mut())] += 1;
+                    exact[prepare(caps, &mut compiler, &flights, &predictions, &source, spec, "source", warm.as_mut())] += 1;
                 } else if let Some(recipes) = index.get(&source.identity()) {
                     for recipe in recipes {
                         if stop.stopped() {
                             break;
                         }
                         let spec = recipe.exact(&root, &source).ok();
-                        observed[prepare(caps, &mut compiler, &flights, &stop, &source, spec, "observed", None)] += 1;
+                        observed[prepare(caps, &mut compiler, &flights, &predictions, &source, spec, "observed", None)] += 1;
                     }
                 }
             }
-            for (origin, [cached, joined, built, pressure, declined]) in
+            for (origin, [cached, joined, queued, pressure, declined]) in
                 [("observed", observed), ("source", exact), ("fragment", fragments)]
             {
-                eprintln!("native.shader_lead done origin={origin} cached={cached} existing_flight={joined} built={built} pressure={pressure} declined={declined}");
+                eprintln!("native.shader_lead done origin={origin} cached={cached} existing_flight={joined} queued={queued} pressure={pressure} declined={declined}");
             }
         })?;
         Ok(Some(Self {
@@ -368,7 +369,7 @@ fn prepare(
     caps: ShaderCaps,
     compiler: &mut n::Compiler,
     flights: &artifact_flights::Flights,
-    cancelled: &Arc<n::OptimizerCancellation>,
+    predictions: &artifact_flights::Predictions,
     source: &Arc<n::Source>,
     spec: Option<n::Specialization>,
     origin: &'static str,
@@ -380,19 +381,19 @@ fn prepare(
     let Ok(request) = n::ExecutableRequest::new(Arc::clone(source), spec) else {
         return 4;
     };
-    prepare_request(compiler, flights, cancelled, &request, origin, warm)
+    prepare_request(compiler, flights, predictions, request, origin, warm)
 }
 
 fn prepare_request(
     compiler: &mut n::Compiler,
     flights: &artifact_flights::Flights,
-    cancelled: &Arc<n::OptimizerCancellation>,
-    request: &n::ExecutableRequest,
+    predictions: &artifact_flights::Predictions,
+    request: n::ExecutableRequest,
     origin: &'static str,
     warm: Option<&mut WarmTrace>,
 ) -> usize {
     if compiler
-        .load_executable(request)
+        .load_executable(&request)
         .is_ok_and(|hit| hit.is_some())
     {
         if let Some(warm) = warm {
@@ -400,31 +401,11 @@ fn prepare_request(
         }
         return 0;
     }
-    let source = request.source();
-    let Some(_permit) = try_permit(source) else {
-        return 3;
-    };
-    if cancelled.stopped() {
-        return 3;
+    // Keep discovering independent exact requests while the shared compiler
+    // owner performs cold work. Admission does not retain a separate producer.
+    match predictions.submit(Arc::new(request), flights, origin) {
+        Some(true) => 2,
+        Some(false) => 1,
+        None => 3,
     }
-    let (_flight, producer) = flights.claim_prediction(request);
-    let Some(producer) = producer else { return 1 };
-    let result = compiler
-        .compile_executable_with_cancel(request, cancelled)
-        .map(|(receipt, artifact)| artifact_flights::Compiled::new(receipt, artifact))
-        .map_err(|error| {
-            fault(format!(
-                "native Ampere source={:02x?}: {error}",
-                source.identity()
-            ))
-        });
-    let outcome = if result.is_ok() { 2 } else { 4 };
-    if result.is_ok() {
-        eprintln!(
-            "native.shader_lead ready origin={origin} key={} cache=built",
-            startup::hex(request.identity())
-        );
-    }
-    producer.publish(result);
-    outcome
 }

@@ -120,6 +120,11 @@ impl Output {
         if self.roles.colors.len() != d.colors.len() {
             return Err(Error::Invalid("attachment/pipeline slot count mismatch"));
         }
+        if p.dynamic_vertex_input
+            && let Some(input) = &d.vertex_input
+        {
+            input.check(&p.ctx, &d.args)?;
+        }
         if matches!(
             d.args,
             DrawArgs::Mesh { .. } | DrawArgs::MeshIndirect { .. }

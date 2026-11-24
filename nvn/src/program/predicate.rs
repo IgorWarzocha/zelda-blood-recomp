@@ -1,5 +1,5 @@
 //! Qualify original render bodies whose guest writes are covered by a device gate.
-use super::{Compiled, Product, Program};
+use super::{Compiled, Product, Program, Source};
 use crate::{
     Device, DrawArgs, LaunchMaterials,
     commands::{CopyOrigin, Op},
@@ -91,18 +91,36 @@ fn shape(program: &Program, device: &Device) -> Result<(), &'static str> {
     if body.gate.is_some() {
         return Err("draw-nested-gate");
     }
-    // Keep the optional gate's traversal bound independent of fusion policy.
-    if !body.source.can_group() || body.source.ops.len() > 128 {
-        return Err("draw-grouping");
-    }
+    // Operation shape belongs to the sealed source, including permanent
+    // declines. Reuse it without borrowing an old map, upload or image verdict.
+    (*body
+        .source
+        .predicate_shape
+        .get_or_init(|| source_shape(&body.source)))?;
     if !body.uploads_ready().is_ok_and(|ready| ready) {
         return Err("draw-upload");
     }
-    if body.source.ops.is_empty() {
+    // A skipped writer preserves the existing image version. The host also
+    // qualifies exact raw writes and rejects representation changes that
+    // cannot preserve the original version. This fact remains invocation-local.
+    if program
+        .texture_writes()
+        .iter()
+        .any(|access| !access.surface.has_contents())
+    {
+        return Err("uninitialized-target");
+    }
+    Ok(())
+}
+
+fn source_shape(source: &Source) -> Result<(), &'static str> {
+    if !source.can_group() {
+        return Err("draw-grouping");
+    }
+    if source.ops.is_empty() {
         return Err("draw-empty");
     }
-    let setup_draw = body
-        .source
+    let setup_draw = source
         .ops
         .last()
         .and_then(|op| {
@@ -115,19 +133,17 @@ fn shape(program: &Program, device: &Device) -> Result<(), &'static str> {
             .then_some(launch)
         })
         .filter(|_| {
-            body.source.ops[..body.source.ops.len() - 1]
-                .iter()
-                .all(|op| {
-                    matches!(
-                        op,
-                        Op::Copy {
-                            origin: CopyOrigin::DrawOperand,
-                            ..
-                        }
-                    )
-                })
+            source.ops[..source.ops.len() - 1].iter().all(|op| {
+                matches!(
+                    op,
+                    Op::Copy {
+                        origin: CopyOrigin::DrawOperand,
+                        ..
+                    }
+                )
+            })
         });
-    for op in &body.source.ops {
+    for op in &source.ops {
         match op {
             // Clear::encode uses LOAD plus gated ClearAttachments, never an
             // unconditional load-op clear. Launch::encode gates the actual
@@ -136,6 +152,9 @@ fn shape(program: &Program, device: &Device) -> Result<(), &'static str> {
             // the attachment loads, so unselected channels or bits and a
             // skipped predicate both keep the previous value.
             Op::Clear(_) | Op::ColorMask(_) | Op::StencilMask(_) => {}
+            // A barrier has no conditional guest value. Keep its original
+            // ordering position even when all body actions are skipped.
+            Op::Barrier(_) => {}
             Op::Launch(_) => {
                 // Non-late launches own a checked native binding. The caller
                 // qualifies each late launch's original or selected material.
@@ -161,17 +180,6 @@ fn shape(program: &Program, device: &Device) -> Result<(), &'static str> {
             other if crate::predicate::transfer::supported(other) => {}
             other => return Err(unsupported(other)),
         }
-    }
-    // A skipped writer preserves the existing image version. The host also
-    // qualifies exact raw writes and rejects representation changes that
-    // cannot preserve the original version. State setup and ordered alias
-    // copies may run outside the gate; they do not invent a new guest value.
-    if program
-        .texture_writes()
-        .iter()
-        .any(|access| !access.surface.has_contents())
-    {
-        return Err("uninitialized-target");
     }
     Ok(())
 }

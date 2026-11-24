@@ -17,15 +17,15 @@ impl MappingProof {
         }
     }
 
-    pub fn current(
+    pub fn current<'a>(
         &mut self,
         device: &Device,
-        uses: &[PhysicalUse],
+        uses: impl Iterator<Item = &'a PhysicalUse>,
         checks: &[nvn::NullCheck],
         holes: &[nvn::MapVacancy],
     ) -> bool {
         self.current_with(device, holes, || {
-            uses.iter().all(|usage| usage.range.mappings_current())
+            uses.into_iter().all(|usage| usage.range.mappings_current())
                 && checks.iter().all(nvn::NullCheck::mappings_current)
         })
     }

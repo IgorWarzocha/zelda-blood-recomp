@@ -286,7 +286,7 @@ impl DescriptorMaterial {
                 .map(|(surface, _, _)| surface)
                 .collect(),
             first_writer,
-            buffers,
+            buffers: buffers.into(),
             sparse,
             ordinals,
             ordered,

@@ -53,7 +53,7 @@ impl Launch {
         self.resources.shader_writes()
     }
 
-    pub(crate) fn imported_readonly_storage(&self) -> impl Iterator<Item = (u64, u64)> + '_ {
+    pub(crate) fn imported_readonly_storage(&self) -> impl Iterator<Item = &PhysicalSlice> + '_ {
         self.packet.uses.iter().filter_map(|usage| {
             let range = &usage.range;
             range
@@ -62,7 +62,7 @@ impl Launch {
                 .memory
                 .block
                 .imported_readonly()
-                .then(|| (range.address(), range.size()))
+                .then_some(range)
         })
     }
 

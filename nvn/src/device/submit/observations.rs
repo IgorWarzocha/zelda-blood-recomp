@@ -34,24 +34,13 @@ impl Device {
             return Ok((base_tail, Vec::new()));
         }
         let mut encodings = Vec::with_capacity(lists.len());
-        let mut has_report_cut = false;
         for program in lists {
             let encoding = program.0.encoding()?;
-            if encoding.has_scene()
-                || encoding.generated_use().is_some()
-                || !encoding.seed_images.is_empty()
-            {
+            if encoding.has_scene() || !encoding.seed_images.is_empty() {
                 decline(raw, "encoding");
                 return Ok((base_tail, Vec::new()));
             }
-            has_report_cut |= !encoding.report_cuts.is_empty();
             encodings.push(encoding);
-        }
-        // The original workload observed early completion only at real
-        // report cuts. Ordinary raw release keeps the original physical tail.
-        if !has_report_cut {
-            decline(raw, "no_report_cut");
-            return Ok((base_tail, Vec::new()));
         }
         let effects = lists
             .iter()
@@ -60,6 +49,13 @@ impl Device {
         if effects.iter().any(|effect| !effect.supported) {
             decline(raw, "effects");
             return Ok((base_tail, Vec::new()));
+        }
+        // Last-touch qualification below excludes every later writer. This
+        // union can therefore prove a prefix assembled by several programmes,
+        // including a final read-only consumer after the original raw writer.
+        let mut written = crate::hazards::Ranges::default();
+        for range in effects.iter().flat_map(|effect| effect.writes.ranges()) {
+            written.insert(range.start, range.end);
         }
         // Both ordinals refer to the retained actual physical sequence, after
         // leading counter reductions and before the final host-release companion.
@@ -73,18 +69,24 @@ impl Device {
                 continue;
             };
             let encoding = &encodings[last_touch];
-            let Some(cut) = encoding
+            let command = encoding
                 .report_cuts
                 .iter()
                 .find(|cut| cut.covers(slice) && cut.after_command < encoding.command_count())
-            else {
-                continue;
-            };
-            // The recorded cut proves complete final report writes and no
-            // later touches inside its programme. Last touch extends that
-            // proof over every later physical programme.
+                .map(|cut| cut.after_command)
+                .or_else(|| {
+                    // A final raw writer/reader already ends this programme.
+                    // No new encoding segment is needed to release it before
+                    // an unrelated later physical programme in the same call.
+                    let mut gap = false;
+                    written.gaps(start, end, |_, _| gap = true);
+                    (!gap && last_touch + 1 < lists.len()).then_some(encoding.command_count())
+                });
+            let Some(command) = command else { continue };
+            // The recorded cut or complete original programme supplies the
+            // exact prefix. Last touch excludes every later physical consumer.
             groups
-                .entry((last_touch + 1, cut.after_command))
+                .entry((last_touch + 1, command))
                 .or_default()
                 .push(slice.clone());
         }

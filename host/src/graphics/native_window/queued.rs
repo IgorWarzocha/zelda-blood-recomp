@@ -5,17 +5,32 @@ use crate::graphics::{
 };
 use std::sync::{
     Arc,
-    atomic::{AtomicBool, Ordering},
+    atomic::{AtomicUsize, Ordering},
 };
 
 pub(super) struct Credit {
-    pending: Arc<AtomicBool>,
+    pending: Arc<AtomicUsize>,
     wake: Arc<crate::native_threads::Wake>,
+}
+
+impl Credit {
+    fn claim(pending: &Arc<AtomicUsize>, wake: &Arc<crate::native_threads::Wake>) -> Option<Self> {
+        pending
+            .try_update(Ordering::AcqRel, Ordering::Acquire, |count| {
+                (count < vk::MAX_PRESENTS_IN_FLIGHT).then(|| count + 1)
+            })
+            .ok()?;
+        Some(Self {
+            pending: pending.clone(),
+            wake: wake.clone(),
+        })
+    }
 }
 
 impl Drop for Credit {
     fn drop(&mut self) {
-        self.pending.store(false, Ordering::Release);
+        let previous = self.pending.fetch_sub(1, Ordering::AcqRel);
+        debug_assert!(previous != 0);
         self.wake.notify();
     }
 }
@@ -133,10 +148,11 @@ pub(super) fn enqueue(
     }
     let [queue, window, index] = call.cpu.x[..3].try_into().unwrap();
     let pending = guest.window.present_pending.clone();
-    if pending.load(Ordering::Acquire) {
-        return call
-            .defer_present_credit(move || Ok((!pending.load(Ordering::Acquire)).then_some(None)));
-    }
+    let Some(credit) = Credit::claim(&pending, &progress.guest) else {
+        return call.defer_present_credit(move || {
+            Ok((pending.load(Ordering::Acquire) < vk::MAX_PRESENTS_IN_FLIGHT).then_some(None))
+        });
+    };
     let (owner, slot) = guest.window.present_slot(window, index)?;
     let mut job = PresentJob::new(window, owner, slot)?;
     let fixed = slot.binding.present_storage_is_fixed();
@@ -158,11 +174,18 @@ pub(super) fn enqueue(
         }
         Ok(())
     })?;
-    pending.store(true, Ordering::Release);
-    job.credit = Some(Credit {
-        pending,
-        wake: progress.guest.clone(),
-    });
+    // Each accepted intent owns one bounded transport slot until its actual
+    // display callback or failure. A prior display attempt does not prevent
+    // the next independently acquired texture from entering its own queue.
+    job.credit = Some(credit);
+    platform::frame_trace::event(
+        "nvn_queued_present",
+        format_args!(
+            "edge=admitted pending={} capacity={}",
+            pending.load(Ordering::Acquire),
+            vk::MAX_PRESENTS_IN_FLIGHT,
+        ),
+    );
     if !fixed {
         return job.issue_inline(guest, queue, index, call.cpu.pc);
     }
