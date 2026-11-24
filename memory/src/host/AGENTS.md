@@ -5,6 +5,7 @@
 - Retained buffer neighbours: validate original proof before store → renew under neighbour locks and the same AddressSpace loan. Record the CPU store with PTE guards still held.
 - Lock order: AddressSpace → history. Broker history path takes no AddressSpace lock. Save original generations before mutation. Publish history only after the complete admitted read. Never fill partial history from newer RAM.
 - Let unowned WP/COW progress independently of GPU admission. Keep each fault head's original publication and exact pending receipt; new faults interrupt the readiness wait, not the producer's work. Materialise only ready inputs. Preserve same-page order, publish the original generation and fault verdict before restore, and bound stale retries to the fault page. Drain accepted materialisation before shutdown.
+- Independent publication takes no producer owner and never submits or waits for device work. Bound dispatched work independently of the fallback worker; retain undispatched readiness at the blocked fault head.
 - Synchronous write-minor fault: preserve COW → mark dirty → resume writable. Re-arm via owned capture/harvest. Resuming WP repeats the fault. Promote to synchronous COW before GPU use and retain GPU-owned page registration.
 - Punch holes for shared decommit. Check `MADV_DONTDUMP` on guest reservations and canonical aliases. Dumps can populate sparse memfds.
 - Raw fork/clone resuming process-VM I/O → invalidate or bypass cached PID. Libc child hook covers libc fork only.

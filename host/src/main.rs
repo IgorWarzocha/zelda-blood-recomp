@@ -56,6 +56,8 @@ mod svc;
 #[allow(unsafe_code)]
 mod system_calls;
 mod ticks;
+#[allow(unsafe_code)]
+mod zstd_capture;
 
 use std::io::{self, Write};
 use std::path::Path;
@@ -142,7 +144,6 @@ fn run(
         scene,
         parameters,
     } = resolution::configure(&mut native, profile, fsr_assets)?;
-    let native = Arc::new(native);
     presentation::install(settings, profile, fsr_assets).map_err(Error::Boot)?;
     let audio = audio::host::Host::uninitialized().init().map_err(|error| {
         Error::Boot(fault::BootFault::Media {
@@ -173,6 +174,8 @@ fn run(
     out.flush().map_err(|err| Error::Report(err.to_string()))?;
     drop(out);
     let space = map::reserve(&layout)?;
+    let _zstd_capture = zstd_capture::install(&mut native, &space)?;
+    let native = Arc::new(native);
     let mut entries = Vec::new();
     entries.extend_from_slice(copy_calls::OVERRIDES);
     entries.extend_from_slice(fs_calls::OVERRIDES);

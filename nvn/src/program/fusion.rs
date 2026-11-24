@@ -301,7 +301,7 @@ impl LinkedBatch {
         device: &mut Device,
         producer: Option<&Submission>,
     ) -> Result<Submission, Error> {
-        self.submit_after_releasing(device, producer, &[])
+        self.submit_after_releasing(device, producer, &[], 0)
     }
 
     pub fn submit_after_releasing(
@@ -309,8 +309,10 @@ impl LinkedBatch {
         device: &mut Device,
         producer: Option<&Submission>,
         raw: &[crate::PhysicalSlice],
+        blocked: usize,
     ) -> Result<Submission, Error> {
-        let receipt = device.submit_after_releasing(&self.programs, producer, &self.waits, raw)?;
+        let receipt =
+            device.submit_after_releasing(&self.programs, producer, &self.waits, raw, blocked)?;
         self.accepted(&receipt);
         Ok(receipt)
     }

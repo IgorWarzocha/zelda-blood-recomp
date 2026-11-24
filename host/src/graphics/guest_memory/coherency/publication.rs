@@ -6,6 +6,8 @@ use std::collections::HashMap;
 mod admit;
 mod bulk;
 mod direct;
+mod native_raw;
+pub(in crate::graphics) use native_raw::{NativeRawPage, NativeRawPublication};
 mod readiness;
 use direct::{DirectPatch, publish_direct};
 
@@ -197,16 +199,6 @@ impl Coherence {
                 complete = false;
                 continue;
             }
-            // The original writer, guard and every direct fragment still match.
-            // Reacquire the exact point's host-read ordering on this CPU before
-            // copying its mapping, not the unrelated physical tail verdict.
-            for patch in &page.work.direct {
-                if let Some(point) = &patch.point
-                    && !point.completed().map_err(fault)?
-                {
-                    return Err(fault("accepted native host point became incomplete"));
-                }
-            }
             if let Some((bytes, ranges)) = &page.masked {
                 memory
                     .canonical_write_ranges(GuestAddr::new(address), bytes, ranges)
@@ -236,9 +228,12 @@ impl Coherence {
                             "nvn_native_point_publish",
                             format_args!(
                                 "page={address} generation={generation} batch={} after_program={} after_command={} report_bytes={} publication_start={} publication_bytes={} physical_complete={}",
-                                point.value(), point.producer_position().unwrap(),
-                                point.producer_command().unwrap(), point.report_bytes(),
-                                address + patch.at as u64, patch.span.size(),
+                                point.value(),
+                                point.producer_position().unwrap(),
+                                point.producer_command().unwrap(),
+                                point.report_bytes(),
+                                address + patch.at as u64,
+                                patch.span.size(),
                                 point.physical_completed().map_err(fault)?
                             ),
                         );

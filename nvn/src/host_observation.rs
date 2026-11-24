@@ -39,7 +39,9 @@ impl Point {
         spans: Vec<PhysicalSlice>,
         native_marker: bool,
     ) -> Result<Arc<Self>, Error> {
-        let marker = native_marker.then(|| native::Marker::new(&timeline.ctx)).transpose()?;
+        let marker = native_marker
+            .then(|| native::Marker::new(&timeline.ctx))
+            .transpose()?;
         let snapshot = fault::Snapshot::prefix(bank, value, |ctx, command| {
             native::release(ctx, command, &spans);
             if let Some(marker) = &marker {
@@ -79,7 +81,10 @@ impl Point {
         if !self.needs_timeline() {
             return Ok(None);
         }
-        let value = *self.signal.get().ok_or(Error::Invalid("unaccepted host producer point"))?;
+        let value = *self
+            .signal
+            .get()
+            .ok_or(Error::Invalid("unaccepted host producer point"))?;
         // Only Point may validate the prefix fault snapshot, after its host
         // acquire. This receipt is solely the physical semaphore wait target.
         Ok(Some(Submission {
@@ -107,7 +112,9 @@ impl Point {
             let ready = if let Some(marker) = &self.marker {
                 self.timeline.track(marker.completed())?
             } else {
-                self.signal_receipt()?.expect("timeline host point").wait_physical(0)?
+                self.signal_receipt()?
+                    .expect("timeline host point")
+                    .wait_physical(0)?
             };
             if !ready {
                 return Ok(false);
@@ -125,10 +132,11 @@ impl Point {
             if !self.observed.swap(true, Ordering::Release)
                 && let Some(ready_ns) = ready
             {
+                let physical_complete = self.timeline.completed()? >= self.value;
                 platform::frame_trace::event(
                     "nvn_host_point_ready",
                     format_args!(
-                        "batch={} after_program={} after_command={} report_bytes={} ready_ns={ready_ns}",
+                        "batch={} after_program={} after_command={} report_bytes={} ready_ns={ready_ns} physical_complete={physical_complete}",
                         self.value, self.after, self.after_command, self.report_bytes,
                     ),
                 );
@@ -184,7 +192,9 @@ impl HostObservation {
     }
 
     fn order_value(&self) -> u64 {
-        self.point.as_ref().and_then(|point| point.signal.get().copied())
+        self.point
+            .as_ref()
+            .and_then(|point| point.signal.get().copied())
             .unwrap_or_else(|| self.value())
     }
 
@@ -214,7 +224,14 @@ impl HostObservation {
             Some(point) => {
                 let complete = point.completed()?;
                 if !complete && self.physical.timeline.observed() >= self.value() {
-                    return Err(Error::Invalid("retired host producer point remained incomplete"));
+                    // Retirement can observe the tail after the point poll.
+                    // Diagnose a missing signal only with a post-tail poll.
+                    if point.completed()? {
+                        return Ok(true);
+                    }
+                    return Err(Error::Invalid(
+                        "retired host producer point remained incomplete",
+                    ));
                 }
                 Ok(complete)
             }
@@ -246,13 +263,19 @@ impl HostObservation {
             }
             let ns = remaining.as_nanos().min(u128::from(RECHECK_NS)) as u64;
             if self.physical.wait_physical(ns)? && !self.completed()? {
-                return Err(Error::Invalid("retired host producer point remained incomplete"));
+                return Err(Error::Invalid(
+                    "retired host producer point remained incomplete",
+                ));
             }
         }
     }
 
     pub(crate) fn recheck_ns(&self, ns: u64) -> u64 {
-        if self.point.as_ref().is_some_and(|point| !point.needs_timeline()) {
+        if self
+            .point
+            .as_ref()
+            .is_some_and(|point| !point.needs_timeline())
+        {
             ns.min(RECHECK_NS)
         } else {
             ns
@@ -265,14 +288,18 @@ impl Submission {
     /// Offsets are relative to this slice. The caller must still qualify each
     /// resulting interval against its current backing/alias owner.
     pub fn host_observation_boundaries(&self, slice: &PhysicalSlice) -> Vec<u64> {
-        let Some(points) = &self.host_points else { return Vec::new(); };
+        let Some(points) = &self.host_points else {
+            return Vec::new();
+        };
         let start = slice.span.offset;
         let end = start + slice.span.len;
         let mut boundaries = Vec::new();
         for point in points.iter() {
-            for original in point.spans.iter().filter(|original| {
-                Arc::ptr_eq(&original.span.buffer, &slice.span.buffer)
-            }) {
+            for original in point
+                .spans
+                .iter()
+                .filter(|original| Arc::ptr_eq(&original.span.buffer, &slice.span.buffer))
+            {
                 let lo = original.span.offset;
                 let hi = lo + original.span.len;
                 if start < lo && lo < end {

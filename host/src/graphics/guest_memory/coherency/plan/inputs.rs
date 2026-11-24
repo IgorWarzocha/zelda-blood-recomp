@@ -347,7 +347,7 @@ impl Resources {
                 .map(|write| (write.range.start, write.size()))
                 .chain(images.keys().map(|page| (*page, PAGE_SIZE))),
         )?;
-        let releases = self.coherence.fault_releases.destinations(&writes);
+        let (releases, blocked) = self.coherence.fault_releases.destinations(&writes);
         let mut armed = Vec::new();
         let mut prearmed = residency::Intervals::default();
         let mut preserved_pages = 0;
@@ -393,9 +393,9 @@ impl Resources {
             }
             Ok(())
         })();
-        let receipt = match prepare
-            .and_then(|()| aliases.submit_after_releasing(device, producer, &releases))
-        {
+        let receipt = match prepare.and_then(|()| {
+            aliases.submit_after_releasing(&self.aliases, device, producer, &releases, blocked)
+        }) {
             Ok(receipt) => receipt,
             Err(error) => {
                 if authority_pending {

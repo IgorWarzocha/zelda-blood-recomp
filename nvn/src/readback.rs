@@ -66,8 +66,8 @@ impl PhysicalSlice {
 
     /// # Safety
     /// This exact range must have an accepted host visibility release and
-    /// completed producer. Hold the GPU admission owner across copy and the
-    /// final alias/version check so no later writer can race the mapping.
+    /// completed producer. Hold an owner that excludes intersecting GPU
+    /// writes across the final alias/version check and mapped copy.
     pub unsafe fn copy_host_raw(&self, out: &mut [u8]) -> Result<(), Error> {
         let ptr = self
             .span

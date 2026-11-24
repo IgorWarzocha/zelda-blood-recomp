@@ -1,7 +1,7 @@
 //! Accept retained programs and their deferred query reductions in queue order.
 use super::*;
-pub(super) mod event_points;
 mod enqueue;
+pub(super) mod event_points;
 mod observations;
 mod waits;
 use event_points::Cuts;
@@ -20,10 +20,11 @@ impl Device {
         lists: &[Program],
         producer: Option<&Submission>,
     ) -> Result<Submission, Error> {
-        self.submit_after_releasing(lists, producer, &[], &[])
+        self.submit_after_releasing(lists, producer, &[], &[], 0)
     }
 
     /// Exact current raw destinations selected by an original CPU observer.
+    /// Only the actually blocked prefix can schedule extra producer work.
     /// The caller publishes visibility only after this submission is accepted.
     pub(crate) fn submit_after_releasing(
         &mut self,
@@ -31,10 +32,14 @@ impl Device {
         producer: Option<&Submission>,
         interior: &[(usize, Submission)],
         raw: &[crate::PhysicalSlice],
+        blocked: usize,
     ) -> Result<Submission, Error> {
         if lists.is_empty() {
             return Err(Error::Invalid("empty submission"));
         }
+        let nominated = raw
+            .get(..blocked)
+            .ok_or(Error::Invalid("blocked host release prefix"))?;
         let mut waits = Waits::new(self, lists.len(), producer, interior)?;
         self.timeline.check_alive()?;
         let mut shaders = false;
@@ -136,20 +141,24 @@ impl Device {
                 .chain(host_visibility.iter()),
             waits.positions(),
         )?;
-        let event_count = samples.programs.iter()
-            .filter(|program| program.event_signal_address().is_some()).count();
+        let event_count = samples
+            .programs
+            .iter()
+            .filter(|program| program.event_signal_address().is_some())
+            .count();
         let observation_programs = samples.programs.len() - usize::from(host_visibility.is_some());
         let (tail, host_points) = self.prepare_host_points(
-            &samples.programs[..observation_programs], raw, event_count,
+            &samples.programs[..observation_programs],
+            nominated,
+            event_count,
         )?;
-        let point_count = event_count + host_points.iter()
-            .filter(|point| point.needs_timeline()).count();
+        let point_count = event_count
+            + host_points
+                .iter()
+                .filter(|point| point.needs_timeline())
+                .count();
         let probe = if self.probe.generation.is_some() {
-            self.probe.begin(
-                &self.ctx,
-                &samples.programs,
-                tail,
-            )?
+            self.probe.begin(&self.ctx, &samples.programs, tail)?
         } else {
             None
         };
@@ -178,8 +187,9 @@ impl Device {
                     if let Some(point) = next_point.next_if(|point| {
                         point.after == index + 1 && point.after_command == command_index + 1
                     }) {
-                        buffers.push(vk::CommandBufferSubmitInfo::default()
-                            .command_buffer(point.command()));
+                        buffers.push(
+                            vk::CommandBufferSubmitInfo::default().command_buffer(point.command()),
+                        );
                         if point.needs_timeline() {
                             event_cuts.record_host(point.clone(), buffers.len());
                         }
@@ -245,13 +255,18 @@ impl Device {
                     "nvn_host_point_accepted",
                     format_args!(
                         "batch={} after_program={} after_command={} suffix_programs={} suffix_commands={} report_bytes={} timeline_point={}",
-                        receipt.value(), point.after, point.after_command,
-                        observation_programs - point.after, point.suffix_commands, point.report_bytes,
+                        receipt.value(),
+                        point.after,
+                        point.after_command,
+                        observation_programs - point.after,
+                        point.suffix_commands,
+                        point.report_bytes,
                         point.needs_timeline(),
                     ),
                 );
             }
-            self.host_points.retain(receipt.value(), host_points.clone());
+            self.host_points
+                .retain(receipt.value(), host_points.clone());
             receipt.host_points = Some(host_points);
         }
         receipt.released_timestamps = released_timestamps;

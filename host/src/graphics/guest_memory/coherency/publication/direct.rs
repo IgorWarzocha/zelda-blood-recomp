@@ -32,7 +32,12 @@ pub(super) fn lend_packed_raw(
             let release = aliases
                 .host_observation(span.address()..span.address() + span.size())
                 .ok_or_else(|| fault("raw loan lost its original release owner"))?;
-            page.direct.push(DirectPatch { at, span, release, point: None });
+            page.direct.push(DirectPatch {
+                at,
+                span,
+                release,
+                point: None,
+            });
         }
     }
     Ok(())
@@ -51,7 +56,8 @@ impl residency::Aliases {
         let start = span.address();
         let end = start + span.size();
         let mut cursor = start;
-        for (part, release) in self.host_observation_parts(start..end) {
+        let releases = self.host_visible.lock();
+        for (part, visible) in releases.ranges.overlaps(start..end) {
             if cursor < part.start {
                 gaps.push(
                     span.slice(cursor - start, part.start - cursor)
@@ -60,21 +66,7 @@ impl residency::Aliases {
             }
             let offset = part.start - start;
             let retained = span.slice(offset, part.end - part.start).map_err(fault)?;
-            let mut lo = 0;
-            // Coalesced release intervals may cover several earlier exact
-            // points. Keep their byte boundaries even when alias authority
-            // has one broad accepted release receipt.
-            for hi in release.receipt().host_observation_boundaries(&retained)
-                .into_iter().chain(std::iter::once(retained.size()))
-            {
-                patches.push(DirectPatch {
-                    at: at + (offset + lo) as usize,
-                    span: retained.slice(lo, hi - lo).map_err(fault)?,
-                    release: release.clone(),
-                    point: None,
-                });
-                lo = hi;
-            }
+            DirectPatch::append(patches, at + offset as usize, retained, visible, None)?;
             cursor = part.end;
         }
         if cursor < end {
@@ -92,8 +84,45 @@ pub(super) struct DirectPatch {
 }
 
 impl DirectPatch {
+    pub(super) fn append(
+        patches: &mut Vec<Self>,
+        at: usize,
+        span: nvn::PhysicalSlice,
+        release: &residency::HostVisible,
+        writer: Option<&nvn::Submission>,
+    ) -> Result<(), BootFault> {
+        // One coalesced alias release may cover several exact earlier points.
+        // Retain point boundaries instead of widening their readiness to the tail.
+        let offsets = release.receipt().host_observation_boundaries(&span);
+        if offsets.is_empty() {
+            let point = writer.and_then(|writer| release.native_observation(&span, writer));
+            patches.push(Self {
+                at,
+                span,
+                release: release.clone(),
+                point,
+            });
+            return Ok(());
+        }
+        let mut lo = 0;
+        for hi in offsets.into_iter().chain(std::iter::once(span.size())) {
+            let part = span.slice(lo, hi - lo).map_err(fault)?;
+            let point = writer.and_then(|writer| release.native_observation(&part, writer));
+            patches.push(Self {
+                at: at + lo as usize,
+                span: part,
+                release: release.clone(),
+                point,
+            });
+            lo = hi;
+        }
+        Ok(())
+    }
+
     pub(super) fn observation(&self) -> nvn::HostObservation {
-        self.point.clone().unwrap_or_else(|| self.release.receipt().clone().into())
+        self.point
+            .clone()
+            .unwrap_or_else(|| self.release.receipt().clone().into())
     }
 
     pub(super) fn range(&self) -> Range<u64> {
@@ -106,8 +135,17 @@ pub(super) fn publish_direct(
     page: u64,
     patches: &[DirectPatch],
 ) -> Result<(), BootFault> {
-    // The exact releases completed. Under the device owner the generation
-    // and release identity were just rechecked, excluding later writers.
+    // The caller checked completed releases and excludes intersecting writers
+    // via the SDK owner or the live release ledger throughout this copy.
+    // A point's acquire must run on the CPU that reads its mapped bytes,
+    // including when readiness and the copy use different broker lanes.
+    for patch in patches {
+        if let Some(point) = &patch.point
+            && !point.completed().map_err(fault)?
+        {
+            return Err(fault("accepted native host point became incomplete"));
+        }
+    }
     let mut bytes = [0u8; PAGE_SIZE as usize];
     if let [patch] = patches {
         let out = &mut bytes[..patch.span.size() as usize];

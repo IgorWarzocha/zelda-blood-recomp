@@ -16,7 +16,7 @@ const PAGES: usize = 4096;
 const PER_SUBMISSION: usize = 1024;
 const BLOCKED_PER_PAGE: usize = 16;
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub(super) struct Demand(Arc<Mutex<State>>);
 
 #[derive(Default)]
@@ -159,15 +159,19 @@ impl Demand {
                     .include((range.start - page) as usize, (range.end - page) as usize);
             }
         }
-        let waited = ranges.iter().filter(|_| blocked).filter_map(|(serial, range)| {
-            let key = (*serial, page);
-            let slot = state.pages.get(&key)?;
-            Some(WaitingRange {
-                key,
-                identity: Arc::downgrade(&slot.identity),
-                range: (range.start - page) as usize..(range.end - page) as usize,
+        let waited = ranges
+            .iter()
+            .filter(|_| blocked)
+            .filter_map(|(serial, range)| {
+                let key = (*serial, page);
+                let slot = state.pages.get(&key)?;
+                Some(WaitingRange {
+                    key,
+                    identity: Arc::downgrade(&slot.identity),
+                    range: (range.start - page) as usize..(range.end - page) as usize,
+                })
             })
-        }).collect::<Vec<_>>();
+            .collect::<Vec<_>>();
         let retained_pages = state.pages.len();
         drop(state);
         if !ranges.is_empty() && platform::frame_trace::event_enabled("nvn_fault_release_demand") {
@@ -179,11 +183,14 @@ impl Demand {
                 ),
             );
         }
-        waited.into_iter().map(|waited| BlockedRead {
-            state: Arc::downgrade(&self.0),
-            waited,
-            marked: AtomicBool::new(false),
-        }).collect()
+        waited
+            .into_iter()
+            .map(|waited| BlockedRead {
+                state: Arc::downgrade(&self.0),
+                waited,
+                marked: AtomicBool::new(false),
+            })
+            .collect()
     }
 
     pub(super) fn retire(&mut self, serial: u64) {
@@ -230,17 +237,18 @@ impl Demand {
         selected
     }
 
-    pub(super) fn destinations(&self, writes: &[CpuSpan]) -> Vec<nvn::PhysicalSlice> {
+    pub(super) fn destinations(&self, writes: &[CpuSpan]) -> (Vec<nvn::PhysicalSlice>, usize) {
         // Keep each exact blocked requirement in the producer nomination set,
         // even when the ordinary observed-byte runs coalesce adjacent reads.
         // Their release scopes are real and may safely overlap. The tail
         // release still covers all nominated bytes.
         let mut selected = self.blocked_destinations(writes);
+        let blocked = selected.len();
         let Ok(state) = self.0.lock() else {
-            return selected;
+            return (selected, blocked);
         };
         if state.pages.is_empty() {
-            return selected;
+            return (selected, blocked);
         }
         'writes: for write in writes {
             let pool = &write.pool;
@@ -275,7 +283,7 @@ impl Demand {
                 break;
             }
         }
-        selected
+        (selected, blocked)
     }
 }
 
@@ -283,7 +291,10 @@ fn push(selected: &mut Vec<nvn::PhysicalSlice>, pool: &Pool, range: Range<u64>) 
     let Ok(span) = pool.cpu_slice(range.start, range.end - range.start) else {
         return true;
     };
-    if selected.iter().any(|old| old.address() == span.address() && old.size() == span.size()) {
+    if selected
+        .iter()
+        .any(|old| old.address() == span.address() && old.size() == span.size())
+    {
         return true;
     }
     if selected.len() == PER_SUBMISSION {

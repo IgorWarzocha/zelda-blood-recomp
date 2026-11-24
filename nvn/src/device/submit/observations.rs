@@ -23,11 +23,14 @@ impl Device {
         raw: &[PhysicalSlice],
         event_count: usize,
     ) -> Result<(u64, Vec<Arc<Point>>), Error> {
-        let base_tail = self.submitted.checked_add(event_count as u64 + 1)
+        let base_tail = self
+            .submitted
+            .checked_add(event_count as u64 + 1)
             .ok_or(Error::Invalid("timeline exhausted"))?;
         // Exact physical positions are carried across interior waits and
         // auxiliaries. Opaque effects never acquire an inferred observation.
         if !self.can_nominate_report_points() || raw.is_empty() || lists.is_empty() {
+            decline(raw, "body");
             return Ok((base_tail, Vec::new()));
         }
         let mut ordinary = lists.len() >= 2;
@@ -39,6 +42,7 @@ impl Device {
                 || encoding.generated_use().is_some()
                 || !encoding.seed_images.is_empty()
             {
+                decline(raw, "encoding");
                 return Ok((base_tail, Vec::new()));
             }
             // Semantic report/query reductions are already part of the
@@ -48,6 +52,7 @@ impl Device {
             reports &= effect.reports_supported;
         }
         if !ordinary && !reports {
+            decline(raw, "effects");
             return Ok((base_tail, Vec::new()));
         }
         let effects = lists
@@ -104,7 +109,16 @@ impl Device {
                 .push(slice.clone());
         }
         let native_marker = self.host_points.supported;
-        let value = base_tail.checked_add(if native_marker { 0 } else { groups.len() as u64 })
+        if groups.is_empty() {
+            decline(raw, "coverage_or_last_touch");
+            return Ok((base_tail, Vec::new()));
+        }
+        let value = base_tail
+            .checked_add(if native_marker {
+                0
+            } else {
+                groups.len() as u64
+            })
             .ok_or(Error::Invalid("timeline exhausted"))?;
         let points = groups
             .into_iter()
@@ -136,7 +150,28 @@ impl Device {
                     native_marker,
                 )
             })
-            .collect::<Result<Vec<_>, Error>>()?;
-        Ok((value, points))
+            .collect::<Result<Vec<_>, Error>>();
+        match points {
+            Ok(points) => Ok((value, points)),
+            Err(Error::Vulkan(
+                vk::Result::ERROR_OUT_OF_DEVICE_MEMORY | vk::Result::ERROR_OUT_OF_HOST_MEMORY,
+            )) => {
+                platform::frame_trace::event(
+                    "nvn_host_point_decline",
+                    format_args!("reason=point_allocation ranges={}", raw.len()),
+                );
+                Ok((base_tail, Vec::new()))
+            }
+            Err(error) => self.timeline.track(Err(error)),
+        }
+    }
+}
+
+fn decline(raw: &[PhysicalSlice], reason: &str) {
+    if !raw.is_empty() {
+        platform::frame_trace::event(
+            "nvn_host_point_decline",
+            format_args!("reason={reason} ranges={}", raw.len()),
+        );
     }
 }
