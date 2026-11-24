@@ -37,7 +37,10 @@ pub(super) fn position_var(module: &mut Module, _float_ty: u32, vec4: u32) -> u3
     module.decorate(block, 2, &[]);
     module.member_decorate(block, 0, 11, 0);
     let pointer = module.type_pointer(3, block);
-    module.variable(pointer, 3)
+    let position = module.variable(pointer, 3);
+    // Equal guest position expressions must agree across depth and colour passes.
+    module.decorate(position, 18, &[]); // Invariant
+    position
 }
 
 pub(super) fn declare_slot(

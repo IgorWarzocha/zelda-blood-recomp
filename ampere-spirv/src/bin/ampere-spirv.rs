@@ -31,12 +31,15 @@ fn run() -> Result<(), String> {
         let mut cooperative = false;
         let mut vulkan_memory_model = false;
         let mut preserved_float16 = false;
+        let mut shader_fma = ampere_spirv::interface::FmaFeatures::default();
         let mut fault_capture = false;
         loop {
             match control.as_deref() {
                 Some(flag) if flag == "--cooperative-matrix" => cooperative = true,
                 Some(flag) if flag == "--vulkan-memory-model" => vulkan_memory_model = true,
                 Some(flag) if flag == "--preserved-float16" => preserved_float16 = true,
+                Some(flag) if flag == "--shader-fma16" => shader_fma.float16 = true,
+                Some(flag) if flag == "--shader-fma32" => shader_fma.float32 = true,
                 Some(flag) if flag == "--fault-capture" => fault_capture = true,
                 _ => break,
             }
@@ -44,7 +47,7 @@ fn run() -> Result<(), String> {
         }
         let (Some(control), Some(code), Some(output)) = (control, args.next(), args.next()) else {
             return Err(
-                "usage: ampere-spirv native [--cooperative-matrix] [--vulkan-memory-model] [--preserved-float16] [--fault-capture] <control> <code> <output.spv> [task-control task-code]"
+                "usage: ampere-spirv native [--cooperative-matrix] [--vulkan-memory-model] [--preserved-float16] [--shader-fma16] [--shader-fma32] [--fault-capture] <control> <code> <output.spv> [task-control task-code]"
                     .into(),
             );
         };
@@ -71,17 +74,19 @@ fn run() -> Result<(), String> {
                 cooperative_matrix: cooperative,
                 vulkan_memory_model,
                 preserved_float16,
+                shader_fma,
                 subgroup_size: if cooperative { 32 } else { 0 },
                 ..Default::default()
             },
         )
         .map_err(|e| e.to_string())?;
         eprintln!(
-            "native stage={:?} ABI={} hardware_matrix={} preserved_float16={} control_flow={:?} resource specialization absent: executed image handles fault",
+            "native stage={:?} ABI={} hardware_matrix={} preserved_float16={} shader_fma={:?} control_flow={:?} resource specialization absent: executed image handles fault",
             artifact.stage,
             artifact.abi_version,
             artifact.interface.required_features.cooperative_matrix,
             artifact.interface.required_features.preserved_float16,
+            artifact.interface.required_features.shader_fma,
             artifact.interface.control_flow
         );
         let bytes: Vec<_> = artifact

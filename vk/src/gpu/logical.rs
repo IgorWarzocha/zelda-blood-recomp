@@ -4,6 +4,7 @@ mod device;
 pub(in crate::gpu) mod dma_buf;
 mod extensions;
 mod float_controls;
+mod fma;
 mod formats;
 mod generated;
 use super::maintenance8;
@@ -13,7 +14,7 @@ mod queues;
 pub(in crate::gpu) mod samplers;
 use ash::vk;
 pub(super) use device::Logical;
-use device::command_pool;
+use device::{command_pool, open_err};
 pub(in crate::gpu) use queues::TextureCompute;
 
 use super::adapter::Adapter;
@@ -116,6 +117,8 @@ impl Logical {
         );
         let samplers = sampler_features.state();
         let floats = float_controls::contracts(loaded, adapter, supported12.shader_float16 != 0);
+        let mut fma = fma::query(loaded, adapter, has(fma::NAME), floats.preserved_float16);
+        let (shader_fma_float16, shader_fma_float32) = fma.state();
         let shader_int64 = queried_core.shader_int64 != 0;
         let conditional_rendering = has_conditional && conditional_query.conditional_rendering != 0;
         // The queried node links to the complete support chain. Request a clean
@@ -238,6 +241,7 @@ impl Logical {
             extensions.extend(fsr::features::EXTENSIONS.map(|name| name.as_ptr()));
         }
         sampler_features.extensions(&mut extensions);
+        fma.extensions(&mut extensions);
         let mut rendering = policy::v13(&supported13, native_subgroup32);
         let native_bindless = supported12.runtime_descriptor_array != 0
             && supported12.shader_sampled_image_array_non_uniform_indexing != 0;
@@ -283,6 +287,7 @@ impl Logical {
                 .push_next(&mut fsr_requirements.derivatives);
         }
         features = sampler_features.enable(features);
+        features = fma.enable(features);
         features = policy::select(features, dynamic_texture_offsets, &mut maintenance8);
         features = policy::select(features, dynamic_vertex_input, &mut vertex_input);
         features = policy::select(features, fault_reporting, &mut fault_features);
@@ -416,6 +421,8 @@ impl Logical {
             device_fault,
             shader_float16: supported12.shader_float16 != 0,
             preserved_float16: floats.preserved_float16,
+            shader_fma_float16,
+            shader_fma_float32,
             denorm_flush_32: floats.denorm_flush_32,
             shader_int8: supported12.shader_int8 != 0,
             storage_buffer8: supported12.storage_buffer8_bit_access != 0,
@@ -488,9 +495,4 @@ impl Logical {
             pipeline_capture,
         })
     }
-}
-
-fn open_err(result: vk::Result) -> Error {
-    eprintln!("vk logical device: {result:?}");
-    Error::Device
 }

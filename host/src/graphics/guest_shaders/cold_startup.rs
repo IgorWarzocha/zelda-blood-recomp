@@ -124,6 +124,7 @@ fn isolated<T>(
                 caps.subgroup_size.to_string(),
                 caps.subgroup32_stages.as_raw().to_string(),
                 u8::from(caps.preserved_float16).to_string(),
+                caps.shader_fma.bits().to_string(),
                 u8::from(caps.denorm_flush_32).to_string(),
                 u8::from(caps.dynamic_texture_offsets).to_string(),
                 u8::from(caps.cooperative_matrix).to_string(),
@@ -201,6 +202,8 @@ pub(crate) fn startup_shader_worker() -> Option<ExitCode> {
                 subgroup_size: word()?,
                 subgroup32_stages: vk::ShaderStageFlags::from_raw(word()?),
                 preserved_float16: word()? != 0,
+                shader_fma: n::FmaFeatures::from_bits(word()?)
+                    .ok_or("invalid startup FMA widths")?,
                 denorm_flush_32: word()? != 0,
                 dynamic_texture_offsets: word()? != 0,
                 cooperative_matrix: word()? != 0,

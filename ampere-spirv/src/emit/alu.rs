@@ -1,6 +1,7 @@
 //! Scalar arithmetic, comparisons and bitwise arithmetic lowering.
 use super::*;
 mod directed_mul;
+mod fma_rtz;
 mod logic;
 
 const GLSL_FIND_S_MSB: u32 = 74;
@@ -39,6 +40,7 @@ impl Gen {
     ) -> Result<u32, Error> {
         let value = match op {
             Alu::FMulDirected { round, flush } => self.directed_fmul(a, b, round, flush, sat)?,
+            Alu::FFmaRtz => self.fma_rtz(a, b, c)?,
             Alu::FMul
             | Alu::FMulDnz { .. }
             | Alu::FAdd

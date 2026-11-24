@@ -3,7 +3,8 @@ use super::*;
 use crate::native::artifact_codec::Codec;
 use std::{fs, io::Read, path::Path};
 
-const MAGIC: &[u8; 8] = b"TKNGFX07";
+const MAGIC: &[u8; 8] = b"TKNGFX08";
+const SCHEMA7_MAGIC: &[u8; 8] = b"TKNGFX07";
 const SCHEMA6_MAGIC: &[u8; 8] = b"TKNGFX06";
 const SCHEMA5_MAGIC: &[u8; 8] = b"TKNGFX05";
 const SCHEMA4_MAGIC: &[u8; 8] = b"TKNGFX04";
@@ -43,6 +44,7 @@ impl GraphicsRequest {
         dynamic_texture_offsets: bool,
         cooperative_matrix: bool,
         preserved_float16: bool,
+        shader_fma: FmaFeatures,
         denorm_flush_32: bool,
     ) -> Specialization {
         let mut spec = self.specialization.clone();
@@ -51,6 +53,7 @@ impl GraphicsRequest {
         spec.cooperative_matrix = cooperative_matrix;
         spec.vulkan_memory_model = false;
         spec.preserved_float16 = preserved_float16;
+        spec.shader_fma = shader_fma;
         spec.denorm_flush_32 = denorm_flush_32;
         // The current renderer selects its actual heap route separately.
         // Retained occupancy remains available to a descriptor-set fallback.
@@ -101,6 +104,7 @@ impl GraphicsRequest {
         if bytes.len() < 44
             || bytes.len() as u64 > MAX_BYTES
             || (&bytes[..8] != MAGIC
+                && &bytes[..8] != SCHEMA7_MAGIC
                 && &bytes[..8] != SCHEMA6_MAGIC
                 && &bytes[..8] != SCHEMA5_MAGIC
                 && &bytes[..8] != SCHEMA4_MAGIC
@@ -122,7 +126,9 @@ impl GraphicsRequest {
         let specialization = if &bytes[..8] == MAGIC {
             Specialization::get(&mut input).map_err(str::to_owned)?
         } else {
-            let schema = if &bytes[..8] == SCHEMA6_MAGIC {
+            let schema = if &bytes[..8] == SCHEMA7_MAGIC {
+                7
+            } else if &bytes[..8] == SCHEMA6_MAGIC {
                 6
             } else if &bytes[..8] == SCHEMA5_MAGIC {
                 5

@@ -96,12 +96,19 @@ fn compile_using(
     let mut vulkan_memory_model = false;
     let mut preserved_float16 = false;
     let mut denorm_flush_32 = false;
+    let mut fma_types = FmaTypes::default();
+    let mut shader_fma = FmaFeatures::default();
     let mut at = 5;
     while at < spirv.len() {
         let count = (spirv[at] >> 16) as usize;
         if count == 0 || at + count > spirv.len() {
             return Err(Error::Code);
         }
+        shader_fma = shader_fma.union(
+            fma_types
+                .instruction(&spirv[at..at + count])
+                .map_err(|_| Error::Code)?,
+        );
         cooperative_matrix |= spirv[at] & 0xffff == 17 && spirv.get(at + 1) == Some(&6022);
         vulkan_memory_model |= spirv[at] & 0xffff == 17 && spirv.get(at + 1) == Some(&5345);
         preserved_float16 |= spirv[at] & 0xffff == 17 && spirv.get(at + 1) == Some(&4464);
@@ -139,6 +146,7 @@ fn compile_using(
                 cooperative_matrix,
                 vulkan_memory_model,
                 preserved_float16,
+                shader_fma,
                 denorm_flush_32,
                 runtime_descriptor_array: specialization.runtime_image_directory(),
                 storage8: true,

@@ -48,6 +48,7 @@ struct CpuPreparationTarget {
     cooperative_matrix: bool,
     vulkan_memory_model: bool,
     preserved_float16: bool,
+    shader_fma: n::FmaFeatures,
     denorm_flush_32: bool,
     sampled_limit: u32,
 }
@@ -71,6 +72,7 @@ impl CpuPreparationTarget {
             cooperative_matrix: self.cooperative_matrix,
             vulkan_memory_model: self.vulkan_memory_model,
             preserved_float16: self.preserved_float16,
+            shader_fma: self.shader_fma,
             denorm_flush_32: self.denorm_flush_32,
             dynamic_texture_offsets: self.dynamic_texture_offsets,
         }

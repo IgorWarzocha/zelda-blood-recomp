@@ -143,6 +143,7 @@ impl Candidates {
                                 dynamic_texture_offsets: target.dynamic_texture_offsets,
                                 cooperative_matrix: target.cooperative_matrix,
                                 preserved_float16: target.preserved_float16,
+                                shader_fma: target.shader_fma,
                                 denorm_flush_32: target.denorm_flush_32,
                             },
                         )

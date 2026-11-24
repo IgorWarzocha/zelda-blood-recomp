@@ -73,14 +73,15 @@ pub(super) fn publish_outcome(
         .join("native-preparation-outcomes")
         .join(n::compiler_identity())
         .join(format!(
-            "{work}-1-{}-{}-{}-{}-{}-{}-{}",
+            "{work}-1-{}-{}-{}-{}-{}-{}-{}-{}",
             "native",
             target.compute_subgroup_size,
             u8::from(target.dynamic_texture_offsets),
             u8::from(target.cooperative_matrix),
             u8::from(target.preserved_float16),
             u8::from(target.denorm_flush_32),
-            u8::from(target.vulkan_memory_model)
+            u8::from(target.vulkan_memory_model),
+            target.shader_fma.bits()
         ))
         .join(format!("{index}.json"));
     n::publish_preparation_record(&journal, json.as_bytes()).map_err(failure)?;

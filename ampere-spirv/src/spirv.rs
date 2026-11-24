@@ -1,3 +1,4 @@
+use crate::interface::{FmaFeatures, FmaTypes};
 use std::collections::{HashMap, HashSet};
 
 /// SPIR-V 1.4 module assembled in specification order.
@@ -15,6 +16,9 @@ pub(crate) struct Module {
     word_constants: HashMap<u32, (u32, u32)>,
     specialization_ids: HashMap<u32, (u32, u32, u32)>,
     decoration_ids: HashSet<Vec<u32>>,
+    fma_features: FmaFeatures,
+    fma_types: FmaTypes,
+    fma_declared: bool,
 }
 
 impl Module {
@@ -33,7 +37,14 @@ impl Module {
             word_constants: HashMap::new(),
             specialization_ids: HashMap::new(),
             decoration_ids: HashSet::new(),
+            fma_features: FmaFeatures::default(),
+            fma_types: FmaTypes::default(),
+            fma_declared: false,
         }
+    }
+
+    pub(crate) fn enable_fma(&mut self, features: FmaFeatures) {
+        self.fma_features = features;
     }
 
     pub(crate) fn id(&mut self) -> u32 {
@@ -263,9 +274,7 @@ impl Module {
     }
 
     pub(crate) fn fmul(&mut self, ty: u32, left: u32, right: u32) -> u32 {
-        let id = self.id();
-        put(&mut self.code, 133, &[ty, id, left, right]);
-        id
+        self.with_id(133, ty, &[left, right])
     }
 
     pub(crate) fn fneg(&mut self, ty: u32, value: u32) -> u32 {
@@ -275,10 +284,28 @@ impl Module {
     }
 
     pub(crate) fn ext(&mut self, ty: u32, set: u32, operation: u32, args: &[u32]) -> u32 {
+        if operation == 50
+            && self
+                .fma_types
+                .get(ty)
+                .is_some_and(|f| self.fma_features.contains(f))
+        {
+            if !self.fma_declared {
+                self.extension("SPV_KHR_fma");
+                self.capability_raw(6030); // FMAKHR
+                self.fma_declared = true;
+            }
+            return self.with_id(4427, ty, args); // OpFmaKHR, same guest operands/modifiers
+        }
         let id = self.id();
         let mut operands = vec![ty, id, set, operation];
         operands.extend_from_slice(args);
         put(&mut self.code, 12, &operands);
+        if operation == 50 {
+            // GLSL Fma needs one consistent precision choice across shaders.
+            // NoContraction alone does not guarantee IEEE-fused target results.
+            self.decorate(id, 42, &[]);
+        }
         id
     }
 
@@ -291,6 +318,11 @@ impl Module {
         let mut operands = vec![ty, id];
         operands.extend_from_slice(rest);
         put(&mut self.code, opcode, &operands);
+        if matches!(opcode, 129 | 131 | 133 | 136 | 140..=148 | 4427) {
+            // Guest floating operations expose each rounding boundary. Keep
+            // scalar and vector arithmetic from being fused or reassociated.
+            self.decorate(id, 42, &[]); // NoContraction
+        }
         id
     }
 
@@ -428,6 +460,7 @@ impl Module {
         let mut all = vec![id];
         all.extend_from_slice(operands);
         put(&mut self.types, opcode, &all);
+        self.fma_types.declare(opcode, id, operands);
         self.type_ids.insert(key, id);
         id
     }

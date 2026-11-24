@@ -145,6 +145,8 @@ def run(args):
                                      else line for line in original.splitlines()) + "\n")
     request, _ = transport.parse_request(request_path, None, recorded_exact=True)
     target = [request[key] for key in TARGET]
+    if request["version"] == "9":
+        target.append(request["shader_fma"])
     previous = json.loads(args.compare.read_text()) if args.compare else None
     report = dict(version=1, ok=False, source_run=captured["source_run"], tools_root=str(tools_root),
                   producer_sha256=digest(args.producer), jobs_sha256=digest(args.jobs_json),

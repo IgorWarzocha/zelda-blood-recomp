@@ -73,6 +73,7 @@ struct Gen {
     one: u32,
     index0: u32,
     native: Option<native::State>,
+    fma_rtz_helper: Option<(u32, u32)>,
     shared_load_barrier: crate::blocks::BarrierSites,
     shared_branch_barrier: crate::blocks::BarrierSites,
     guard_region: Option<Guard>,
@@ -100,6 +101,11 @@ fn module_inner(
     let insts = &prepared.instructions;
     let analysis = &prepared.analysis;
     let mut module = Module::new();
+    module.enable_fma(
+        specialization
+            .map(|spec| spec.shader_fma)
+            .unwrap_or_default(),
+    );
     module.capability_shader();
     module.capability_raw(2);
     module.capability_raw(3);
@@ -170,6 +176,7 @@ fn module_inner(
     code.native_matrix_loads_emit();
     code.native_fault_report_emit();
     code.native_fault_capture_emit();
+    code.fma_rtz_emit();
     let mut interface = Vec::new();
     interface.extend(code.inputs.values().copied());
     interface.extend(code.builtins.values().copied());

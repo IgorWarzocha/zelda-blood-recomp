@@ -64,6 +64,7 @@ pub struct NativeDeviceSpecialization {
     pub cooperative_matrix: bool,
     pub vulkan_memory_model: bool,
     pub preserved_float16: bool,
+    pub shader_fma: FmaFeatures,
     pub denorm_flush_32: bool,
     pub dynamic_texture_offsets: bool,
 }
@@ -77,6 +78,7 @@ impl NativeDeviceSpecialization {
         let info = source.info()?;
         spec.subgroup_size = self.subgroup_size;
         spec.preserved_float16 = self.preserved_float16;
+        spec.shader_fma = self.shader_fma;
         spec.denorm_flush_32 = self.denorm_flush_32;
         spec.dynamic_texture_offsets = self.dynamic_texture_offsets;
         spec.runtime_sampled_images = self.sampled_limit != 0

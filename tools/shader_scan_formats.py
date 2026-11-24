@@ -168,7 +168,8 @@ def validate_native(record, native, task):
 def graphics_source(root, request):
     data = bounded(root / "native-graphics-requests" / (request + ".request"), 1 << 20)
     if (len(data) <= 44 or data[:8] not in (
-            b"TKNGFX01", b"TKNGFX02", b"TKNGFX03", b"TKNGFX04", b"TKNGFX05")
+            b"TKNGFX01", b"TKNGFX02", b"TKNGFX03", b"TKNGFX04", b"TKNGFX05",
+            b"TKNGFX06", b"TKNGFX07", b"TKNGFX08")
             or u32(data, 8) != ABI or sha(data).hex() != request):
         raise ValueError("unsupported graphics request or identity mismatch")
     return data[12:44].hex()
@@ -184,12 +185,13 @@ def zstd():
 
 
 def artifact_payload(path, expected_sha=None):
-    # Both store versions share the authenticated envelope and the prefix read
+    # All supported store versions share the authenticated envelope and prefix read
     # here: fingerprint, ABI, stage, SPIR-V and the first Interface field (flow).
     # Version 2 adds first_instance_constant later in Interface, which this
     # diagnostic reader deliberately does not interpret or admit at runtime.
+    # Version 3 adds width-specific FMA requirements after that same prefix.
     # See shader/src/native/{artifact_store,artifact_codec}.rs.
-    data = checked(path, (b"TKNSPV01", b"TKNSPV02"), 49, expected_sha)
+    data = checked(path, (b"TKNSPV01", b"TKNSPV02", b"TKNSPV03"), 49, expected_sha)
     if data[8:40].hex() != path.stem:
         raise ValueError("artifact key does not match filename")
     size = struct.unpack_from("<Q", data, 40)[0]

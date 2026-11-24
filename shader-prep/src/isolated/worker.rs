@@ -3,13 +3,13 @@ use super::*;
 
 pub(super) fn run() -> Result<(), String> {
     let args: Vec<_> = std::env::args_os().skip(2).collect();
-    if args.len() < 9 {
+    if args.len() < 10 {
         return Err("invalid native preparation job arguments".into());
     }
     let root = Path::new(&args[0]);
     let kind = args[1].to_str().ok_or("invalid job kind")?;
     let token = args[2].to_str().ok_or("invalid job token")?;
-    let vulkan_memory_model = match (kind, &args[9..]) {
+    let vulkan_memory_model = match (kind, &args[10..]) {
         ("original", [flag]) if flag == "1" => true,
         ("original", [flag]) if flag == "0" => false,
         ("exact" | "exact-record" | "candidate", []) => false, // already in the record
@@ -27,6 +27,14 @@ pub(super) fn run() -> Result<(), String> {
         vulkan_memory_model,
         preserved_float16: args[6].to_str() == Some("1"),
         denorm_flush_32: args[7].to_str() == Some("1"),
+        shader_fma: n::FmaFeatures::from_bits(
+            args[8]
+                .to_str()
+                .ok_or("invalid FMA widths")?
+                .parse()
+                .map_err(|_| "invalid FMA widths")?,
+        )
+        .ok_or("invalid FMA widths")?,
     };
     if !target.compute_subgroup_size.is_power_of_two()
         || target.compute_subgroup_size > 128
@@ -37,7 +45,7 @@ pub(super) fn run() -> Result<(), String> {
     {
         return Err("invalid native compiler target".into());
     }
-    if args[8] != "-" {
+    if args[9] != "-" {
         return Err("offline native jobs do not support fault instrumentation".into());
     }
     let mut owner = n::Compiler::default();

@@ -1,0 +1,394 @@
+{
+  "source_head": "0268e12220c5ed01d69101bf0f12261a1d4b076b",
+  "source_sha256": "c23b4a293a86372b0f032d2b05b67c0e1e4c0f8add2d834184769158d20d162b",
+  "emitter_sha256": "4a9017a9f6255e321dde0f721ef2429aa2e6ea80423de0bc9b07bd6170fbaa71",
+  "toolchain": {
+    "cargo": "cargo 1.100.0 (3acc79c0c 2026-11-05)",
+    "rustc": "rustc 1.100.0 (0ef1bc386 2026-11-09)"
+  },
+  "validator": "SPIRV-Tools v2026.4 v2026.4.rc2-0-gef96ed763",
+  "original_gate": "20261124T023311.435962Z-performance",
+  "original_failed_requests": 16,
+  "original_failed_sources": 7,
+  "original_rz_sites": 17,
+  "nvdisasm": {
+    "manifest_url": "https://developer.download.nvidia.com/compute/cuda/redist/redistrib_13.0.2.json",
+    "manifest_sha256": "fce66717a81c510ffeb89ecc3e79849ab34af3b80139f750876d9033e31d71c2",
+    "entry": {
+      "relative_path": "cuda_nvdisasm/linux-x86_64/cuda_nvdisasm-linux-x86_64-13.0.85-archive.tar.xz",
+      "sha256": "0541e0230f724a43d67288ef882c63351d0c302bf567591b7620d40f93c2c93c",
+      "md5": "c087569ce5afb128f99fadf280c98815",
+      "size": "4129456"
+    },
+    "version": "13.0.85",
+    "binary_sha256": "3c27bded09bd877807207b62db8186a0a9a359d10311ab6e2c885f9b418c9f41"
+  },
+  "scope": "The seven authenticated original failing Sources only. CLI compiler, typed requirements, shared pure-integer helper and Vulkan 1.4 SPIR-V validation. Optimizer, actual device and Forest gate remain integration-owned.",
+  "results": [
+    {
+      "source": "8489100596070ccf71700284f61b88e95914d065f555413f3906a9d5c44eea16",
+      "original": "f9099104b312b72fb19451c5b2f99b4aeb81b1eedbeedeb8af3014a56ab6b667",
+      "task": null,
+      "stage": 5,
+      "declared_control_bytes": 216,
+      "declared_gpu_bytes": 28416,
+      "instruction_bytes": 28416,
+      "input_sha256": {
+        "control.bin": "1d7ccd2dafac61925f900cc57a63bcec05acc4710464881913559c6185118e9c",
+        "code.bin": "8b2c518f05d34e5a15665c4f2c03b05dd4f50aec9f8cbd484a989b51fa9b7e98"
+      },
+      "original_rz_sites": 2,
+      "first_failing_instruction": 1064,
+      "nvdisasm_exit_code": 0,
+      "spirv_sha256": "6377e7032c5d8bf8c7f3d215b29294bbea3cc05d6612922a699fd27ec26ddf10",
+      "spirv_words": 118533,
+      "helper_functions": 1,
+      "helper_instructions": 153,
+      "helper_calls": 2,
+      "original_site_call_multiplicity": [
+        {
+          "original_instruction": 1757,
+          "emitted_calls": 1
+        },
+        {
+          "original_instruction": 1064,
+          "emitted_calls": 1
+        }
+      ],
+      "helper_dont_inline": true,
+      "helper_memory_or_float_operations": 0,
+      "exact_fma": {
+        "32": 288
+      },
+      "portable_fma": 0,
+      "integer64_multiplications": 1
+    },
+    {
+      "source": "0a61622a0113a983167e9c59f51c6e67f409140a8d9263061651f7d10e71a0cc",
+      "original": "b9c4c8345a9d943080f64fab4cc8fd2aef088ea21d25fc3f6c7a70ec5581fb75",
+      "task": null,
+      "stage": 5,
+      "declared_control_bytes": 216,
+      "declared_gpu_bytes": 59136,
+      "instruction_bytes": 58880,
+      "input_sha256": {
+        "control.bin": "c3e181d5ea4fe7ce165c586bbf6043f80786e79356da2cfab0b28932b8ddc72d",
+        "code.bin": "bf99423082cfbb9ed07b065de1a5b9e871cc4c8330390f686432bbb3364cbbf9"
+      },
+      "original_rz_sites": 3,
+      "first_failing_instruction": 1845,
+      "nvdisasm_exit_code": 0,
+      "spirv_sha256": "ba8d84144a20641343dfd821fde5e6db7016c45b4bcdc2e2b08dd31b61a37dcf",
+      "spirv_words": 249988,
+      "helper_functions": 1,
+      "helper_instructions": 153,
+      "helper_calls": 3,
+      "original_site_call_multiplicity": [
+        {
+          "original_instruction": 1845,
+          "emitted_calls": 1
+        },
+        {
+          "original_instruction": 2983,
+          "emitted_calls": 1
+        },
+        {
+          "original_instruction": 3664,
+          "emitted_calls": 1
+        }
+      ],
+      "helper_dont_inline": true,
+      "helper_memory_or_float_operations": 0,
+      "exact_fma": {
+        "32": 564
+      },
+      "portable_fma": 0,
+      "integer64_multiplications": 1
+    },
+    {
+      "source": "06202b99a06040b60ec424a4aff44dd20fbe496270344c0b36688e5d7833cdb1",
+      "original": "c1478f2506e70b13730a68dbf32e46d524af58c8d1d5d3a4fdac46ff49854ca5",
+      "task": null,
+      "stage": 5,
+      "declared_control_bytes": 216,
+      "declared_gpu_bytes": 75776,
+      "instruction_bytes": 75520,
+      "input_sha256": {
+        "control.bin": "fb8cf9b27f0696d50b103fee5dce78668f4fd23c6b08d911fd9f51f192d57925",
+        "code.bin": "af1f263b302b8641cb99a07ab6c636e380564b5e5731de3444df2878171e77d5"
+      },
+      "original_rz_sites": 3,
+      "first_failing_instruction": 2023,
+      "nvdisasm_exit_code": 0,
+      "spirv_sha256": "f58a57c7eca38a1715b3932a30b7f5891b2ff1a94489ffee0e51f5762f2b975f",
+      "spirv_words": 349357,
+      "helper_functions": 1,
+      "helper_instructions": 153,
+      "helper_calls": 4,
+      "original_site_call_multiplicity": [
+        {
+          "original_instruction": 4700,
+          "emitted_calls": 2
+        },
+        {
+          "original_instruction": 2023,
+          "emitted_calls": 1
+        },
+        {
+          "original_instruction": 3580,
+          "emitted_calls": 1
+        }
+      ],
+      "helper_dont_inline": true,
+      "helper_memory_or_float_operations": 0,
+      "exact_fma": {
+        "32": 792
+      },
+      "portable_fma": 0,
+      "integer64_multiplications": 1
+    },
+    {
+      "source": "42ea05a444ac520183709619102b0e797104530b04b9f46071f5140d75a1b329",
+      "original": "0d7e5833e318e3aa7872b9fcbcd8601c5f90ea34f5f1cc35e1e554f2f24cc99e",
+      "task": null,
+      "stage": 5,
+      "declared_control_bytes": 216,
+      "declared_gpu_bytes": 35584,
+      "instruction_bytes": 35328,
+      "input_sha256": {
+        "control.bin": "a90086137895ec9aa548f5b6d2af4ce8bc701881b333bd3622400c33b4ea65a6",
+        "code.bin": "efa973900c2e66e653a567640477cfbc42fecb1262e8c17dfd288f3a6fafb9b0"
+      },
+      "original_rz_sites": 2,
+      "first_failing_instruction": 1058,
+      "nvdisasm_exit_code": 0,
+      "spirv_sha256": "801708ef28f3fc50e5caadf8e2a7836a77df73fb489d66067669826abb57456a",
+      "spirv_words": 158897,
+      "helper_functions": 1,
+      "helper_instructions": 153,
+      "helper_calls": 2,
+      "original_site_call_multiplicity": [
+        {
+          "original_instruction": 2189,
+          "emitted_calls": 1
+        },
+        {
+          "original_instruction": 1058,
+          "emitted_calls": 1
+        }
+      ],
+      "helper_dont_inline": true,
+      "helper_memory_or_float_operations": 0,
+      "exact_fma": {
+        "32": 361
+      },
+      "portable_fma": 0,
+      "integer64_multiplications": 1
+    },
+    {
+      "source": "d55ebdbe35126662b3c640fda420c450a150ab7211f7cdfb3f572bee7550d589",
+      "original": "58d5e6605dca41921e58776a4ee814e5dbf1b6179ac5eb34730524a9fd95aa05",
+      "task": null,
+      "stage": 5,
+      "declared_control_bytes": 216,
+      "declared_gpu_bytes": 60928,
+      "instruction_bytes": 60544,
+      "input_sha256": {
+        "control.bin": "8d8a27ddf9a9fccdbd73c9d8dd0d39e373c0b653413f5d833acc3969dbb30823",
+        "code.bin": "0afcfe798b60deb42711bb53d4110e8e46478190a1331816f59fc34a02a6a487"
+      },
+      "original_rz_sites": 3,
+      "first_failing_instruction": 1937,
+      "nvdisasm_exit_code": 0,
+      "spirv_sha256": "f9c4bb5fd5e0d0d5e2c43cbe864c13cdae0a9b74538f23d6d8db3ae52611002c",
+      "spirv_words": 256445,
+      "helper_functions": 1,
+      "helper_instructions": 153,
+      "helper_calls": 3,
+      "original_site_call_multiplicity": [
+        {
+          "original_instruction": 1937,
+          "emitted_calls": 1
+        },
+        {
+          "original_instruction": 3077,
+          "emitted_calls": 1
+        },
+        {
+          "original_instruction": 3764,
+          "emitted_calls": 1
+        }
+      ],
+      "helper_dont_inline": true,
+      "helper_memory_or_float_operations": 0,
+      "exact_fma": {
+        "32": 574
+      },
+      "portable_fma": 0,
+      "integer64_multiplications": 1
+    },
+    {
+      "source": "e73c777c7912e4cf0720d348a5898d54f1390829d932112325bda34eafd9a88b",
+      "original": "a26bad8f35619307984b952a4b6ae031858e5a66fde36c01692a66a57e032771",
+      "task": null,
+      "stage": 5,
+      "declared_control_bytes": 224,
+      "declared_gpu_bytes": 43264,
+      "instruction_bytes": 43264,
+      "input_sha256": {
+        "control.bin": "92e0d13a7c8362f5343185b136985d1e7360d44bd5c1e88f9af1b12051b04e0f",
+        "code.bin": "a7f33e4671fa758507dc0657f62cac8892f58d4441502e6840e9f4ff18d3cde8"
+      },
+      "original_rz_sites": 2,
+      "first_failing_instruction": 1199,
+      "nvdisasm_exit_code": 0,
+      "spirv_sha256": "37af7fafdde731c8ec21564fd99d5606d6b2ba564b970b39f415a80a74fbe030",
+      "spirv_words": 242257,
+      "helper_functions": 1,
+      "helper_instructions": 153,
+      "helper_calls": 2,
+      "original_site_call_multiplicity": [
+        {
+          "original_instruction": 1199,
+          "emitted_calls": 1
+        },
+        {
+          "original_instruction": 2689,
+          "emitted_calls": 1
+        }
+      ],
+      "helper_dont_inline": true,
+      "helper_memory_or_float_operations": 0,
+      "exact_fma": {
+        "32": 790
+      },
+      "portable_fma": 0,
+      "integer64_multiplications": 1
+    },
+    {
+      "source": "ee881ae4135aaf78642dbbc30fe46143de33a44348e0faab1667d377effb82b9",
+      "original": "2c2644865894604b2dd6a9c6e6a26438dd15040ef9b20c44fa3546e1e5489057",
+      "task": null,
+      "stage": 5,
+      "declared_control_bytes": 224,
+      "declared_gpu_bytes": 39424,
+      "instruction_bytes": 39424,
+      "input_sha256": {
+        "control.bin": "48b89282730591236eb40f08519e3b5eee86be17ce2a3e4434457dfa202ad86b",
+        "code.bin": "1198baaf1e3fbba48aadf43819b9a6e640152e13e3d9042ccba9a724fd83a164"
+      },
+      "original_rz_sites": 2,
+      "first_failing_instruction": 1017,
+      "nvdisasm_exit_code": 0,
+      "spirv_sha256": "ab3a0450cf4a3cc955513add5e24a15acf416f5efa491436f6d930406940ffe5",
+      "spirv_words": 222382,
+      "helper_functions": 1,
+      "helper_instructions": 153,
+      "helper_calls": 2,
+      "original_site_call_multiplicity": [
+        {
+          "original_instruction": 1017,
+          "emitted_calls": 1
+        },
+        {
+          "original_instruction": 2448,
+          "emitted_calls": 1
+        }
+      ],
+      "helper_dont_inline": true,
+      "helper_memory_or_float_operations": 0,
+      "exact_fma": {
+        "32": 651
+      },
+      "portable_fma": 0,
+      "integer64_multiplications": 1
+    }
+  ],
+  "runs": [
+    {
+      "name": "rz-compiler-build",
+      "seconds": 5.36342118299217,
+      "exit_code": 0
+    },
+    {
+      "name": "rz-848910059607",
+      "seconds": 0.31680451301508583,
+      "exit_code": 0
+    },
+    {
+      "name": "rz-848910059607-val",
+      "seconds": 0.06489775900263339,
+      "exit_code": 0
+    },
+    {
+      "name": "rz-0a61622a0113",
+      "seconds": 0.36529213801259175,
+      "exit_code": 0
+    },
+    {
+      "name": "rz-0a61622a0113-val",
+      "seconds": 0.11513390499749221,
+      "exit_code": 0
+    },
+    {
+      "name": "rz-06202b99a060",
+      "seconds": 0.6158056150015909,
+      "exit_code": 0
+    },
+    {
+      "name": "rz-06202b99a060-val",
+      "seconds": 0.3156415690027643,
+      "exit_code": 0
+    },
+    {
+      "name": "rz-42ea05a444ac",
+      "seconds": 0.3656502089870628,
+      "exit_code": 0
+    },
+    {
+      "name": "rz-42ea05a444ac-val",
+      "seconds": 0.11549889098387212,
+      "exit_code": 0
+    },
+    {
+      "name": "rz-d55ebdbe3512",
+      "seconds": 0.3655264069966506,
+      "exit_code": 0
+    },
+    {
+      "name": "rz-d55ebdbe3512-val",
+      "seconds": 0.1655330909998156,
+      "exit_code": 0
+    },
+    {
+      "name": "rz-e73c777c7912",
+      "seconds": 0.06518799799960107,
+      "exit_code": 0
+    },
+    {
+      "name": "rz-e73c777c7912-val",
+      "seconds": 0.16530444798991084,
+      "exit_code": 0
+    },
+    {
+      "name": "rz-ee881ae4135a",
+      "seconds": 0.03310616998351179,
+      "exit_code": 0
+    },
+    {
+      "name": "rz-ee881ae4135a-val",
+      "seconds": 0.1652253769862,
+      "exit_code": 0
+    }
+  ],
+  "original_gate_compiler": "618e45e98e16c9f5d8ea7d3ba4ef92bae45b15d6a4813034e0aba84456ddb832",
+  "notes": [
+    "Every original archive/native identity and declared source span was re-authenticated before qualification.",
+    "All 17 original FFMA.RZ sites have DNZ/FTZ/SAT clear and are authoritatively decoded by NVIDIA nvdisasm.",
+    "Each raw module has one 153-instruction DontInline integer helper with one uint64 multiply and no memory or float operations.",
+    "06202b99 original instruction 4700 is emitted in two existing BlockDispatch continuations. Register operand/destination identities match both calls to the same original site. Original site count and emitted call count are distinct.",
+    "The private receipt initially asserted one emitted call per original site. After the original register mapping established the duplicated continuation, only the four remaining compiles/validations were run with the same frozen binary. No source rebuild or completed shader checks were repeated.",
+    "No original payload, disassembly, emitted shader, synthetic input or numerical test fixture is published.",
+    "The regenerated production optimiser/device/Forest gate remains integration-owned."
+  ]
+}
