@@ -41,3 +41,17 @@ Host callbacks return stop, fault and reserved fibre targets as replies. Rust
 completes their processing and returns an action before assembly follows
 it. A native entry, not a Rust callback, owns each resumable frame. Never
 invoke a switching or jumping gateway through a Rust guest-operation helper.
+
+## Optional original-call observations
+
+A diagnostic archive built with `--features original-call-observer` also exports
+`cg_install_observer` when linked with `link_guest.py --original-call-observer`.
+Install once before any guest worker starts. The selector copies at most eight
+original public function entries and a process-lived read-only callback.
+It forces their full Cpu publication, then an assembly wrapper observes the
+original call and ordinary return without entering another bridge Frame.
+The observer cannot schedule, switch owners, mutate Cpu or guest memory, or
+admit GPU/CPU pages. Its complete FP environment is preserved. A stop or
+nonlocal jump may leave an entry without a return observation. Normal archives
+omit the selector, gateway route and export. See
+[the capture contract](../../docs/zstd-original-call-capture.md).

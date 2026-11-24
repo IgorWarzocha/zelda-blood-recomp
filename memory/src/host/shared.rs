@@ -1,8 +1,10 @@
 //! A stable device/publication view of watched guest pages.
 use std::ffi::c_void;
+use std::fs::File;
 use std::io;
-use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
+use std::os::fd::{AsRawFd, FromRawFd};
 use std::os::raw::c_int;
+use std::os::unix::fs::FileExt;
 
 use super::{MAP_NORESERVE, PROT_READ, PROT_WRITE, exclude_from_core, mmap, mmap_failed, munmap};
 
@@ -14,7 +16,7 @@ unsafe extern "C" {
 }
 
 pub(super) struct Shared {
-    fd: OwnedFd,
+    fd: File,
     canonical: u64,
     len: u64,
 }
@@ -26,7 +28,7 @@ impl Shared {
         if fd < 0 {
             return Err(io::Error::last_os_error());
         }
-        let fd = unsafe { OwnedFd::from_raw_fd(fd) };
+        let fd = unsafe { File::from_raw_fd(fd) };
         if unsafe { ftruncate(fd.as_raw_fd(), size) } != 0 {
             return Err(io::Error::last_os_error());
         }
@@ -60,6 +62,23 @@ impl Shared {
 
     pub fn address(&self, offset: u64) -> u64 {
         self.canonical + offset
+    }
+
+    /// Observe the retained original backing through the kernel. Concurrent
+    /// native stores may be observed, but never create a Rust data race. This
+    /// neither accesses guest PTEs nor grants CPU/GPU ownership. The caller
+    /// retains mapping and guard/history owners and supplies readable bounds.
+    pub(super) fn read(&self, offset: u64, out: &mut [u8]) -> io::Result<()> {
+        if offset
+            .checked_add(out.len() as u64)
+            .is_none_or(|end| end > self.len)
+        {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "shared read outside backing",
+            ));
+        }
+        self.fd.read_exact_at(out, offset)
     }
 
     /// Shared mappings retain bytes after MADV_DONTNEED. Punching the backing

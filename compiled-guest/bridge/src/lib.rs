@@ -15,6 +15,12 @@ mod gateway;
 #[path = "../../src/image_abi.rs"]
 mod image_abi;
 mod jump;
+#[cfg(feature = "original-call-observer")]
+mod observation;
+#[cfg(feature = "original-call-observer")]
+#[path = "../../src/observation_abi.rs"]
+#[allow(dead_code)]
+mod observation_abi;
 mod patches;
 #[cfg(feature = "fp-lane-census")]
 mod probe;

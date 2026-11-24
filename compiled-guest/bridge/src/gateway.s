@@ -51,6 +51,10 @@ bridge_finish_action:
     je .Ltail
     cmpq $2, %rdx
     je .Ljump
+    .if {observation_enabled}
+    cmpq $3, %rdx
+    je bridge_observed_call
+    .endif
     movq %rdx, %rdi
     movq %rax, %rsi
     call .Lswap_stack

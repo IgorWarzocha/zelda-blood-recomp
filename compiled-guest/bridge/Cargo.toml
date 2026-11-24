@@ -11,6 +11,7 @@ crate-type = ["staticlib"]
 
 [features]
 fp-lane-census = []
+original-call-observer = []
 
 [dependencies]
 cpu = { path = "../../cpu" }

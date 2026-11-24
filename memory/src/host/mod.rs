@@ -13,6 +13,7 @@ mod bytes;
 mod canonical;
 mod cpu_io;
 mod cpu_watch;
+mod diagnostic_read;
 mod guard;
 mod guard_linux;
 mod native_watch;
@@ -31,6 +32,7 @@ pub use cpu_watch::{
     CpuSourceBytes, CpuSourceChanges, CpuSourceStamp, CpuSourceStatus, CpuWriteCheckpoint,
     CpuWriteObservation, CpuWriteStamp,
 };
+pub use diagnostic_read::{CpuReadIdentity, CpuReadLoan};
 pub use guard::{
     CpuGuard, CpuGuardBroker, CpuGuardFault, CpuGuardOwner, CpuGuardProgress, CpuGuardWake,
 };
