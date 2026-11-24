@@ -2,6 +2,7 @@
 use super::*;
 pub(super) mod event_points;
 mod enqueue;
+mod observations;
 mod waits;
 use event_points::Cuts;
 use waits::Waits;
@@ -135,13 +136,19 @@ impl Device {
                 .chain(host_visibility.iter()),
             waits.positions(),
         )?;
+        let event_count = samples.programs.iter()
+            .filter(|program| program.event_signal_address().is_some()).count();
+        let tail = self.submitted.checked_add(event_count as u64 + 1)
+            .ok_or(Error::Invalid("timeline exhausted"))?;
+        let observation_programs = samples.programs.len() - usize::from(host_visibility.is_some());
+        let host_points = self.prepare_host_points(
+            &samples.programs[..observation_programs], raw, interior, tail,
+        )?;
         let probe = if self.probe.generation.is_some() {
             self.probe.begin(
                 &self.ctx,
                 &samples.programs,
-                self.submitted.saturating_add(
-                    1 + samples.programs.iter().filter(|p| p.event_signal_address().is_some()).count() as u64,
-                ),
+                tail,
             )?
         } else {
             None
@@ -152,6 +159,7 @@ impl Device {
         let mut event_cuts = Cuts::default();
         {
             let mut position = waits.positions();
+            let mut next_point = host_points.iter().peekable();
             for (index, program) in samples.programs.iter().enumerate() {
                 let before = buffers.len() + probe_prefix(index);
                 position(index, before);
@@ -159,25 +167,34 @@ impl Device {
                 if !encoding.seed_images.is_empty() {
                     seed_groups.push((before, encoding.seed_images.as_slice()));
                 }
-                buffers.extend(
-                    encoding.commands().map(|command| {
-                        vk::CommandBufferSubmitInfo::default().command_buffer(command)
-                    }),
-                );
+                for (command_index, command) in encoding.commands().enumerate() {
+                    buffers.push(vk::CommandBufferSubmitInfo::default().command_buffer(command));
+                    if let Some(point) = next_point.next_if(|point| {
+                        point.after == index + 1 && point.after_command == command_index + 1
+                    }) {
+                        buffers.push(vk::CommandBufferSubmitInfo::default()
+                            .command_buffer(point.command()));
+                    }
+                }
                 event_cuts.record(
                     program.event_signal_address(),
                     buffers.len() + probe_prefix(index + 1),
                     encoding.has_shaders,
                 );
             }
+            if next_point.next().is_some() || event_cuts.len() != event_count {
+                return Err(Error::Invalid("producer point lost its original position"));
+            }
             let end = samples.programs.len();
             position(end, buffers.len() + probe_prefix(end));
         }
-        let program_commands = buffers.len();
+        let before_probe = buffers.len();
+        let host_point_commands = host_points.len();
+        let program_commands = before_probe - host_point_commands;
         if let Some(sample) = &probe {
             sample.interleave(&mut buffers);
         }
-        let probe_commands = buffers.len() - program_commands;
+        let probe_commands = buffers.len() - before_probe;
         if scene {
             for program in lists {
                 program.0.encoding()?.claim_scene()?;
@@ -193,6 +210,8 @@ impl Device {
         let seed_acquire = self.seed_acquires(seed_groups.into_iter())?;
         let waits = waits.into_inner();
         let wait_positions = waits.len();
+        let host_points: Arc<[_]> = host_points.into();
+        debug_assert!(host_points.is_empty() || waits.iter().all(|(at, _)| *at == 0));
         let mut receipt = match self.enqueue_seed_consumer(
             buffers,
             seed_acquire,
@@ -206,6 +225,7 @@ impl Device {
             Err(error) => {
                 self.probe.discard_lineage();
                 if matches!(error, Error::Vulkan(vk::Result::ERROR_DEVICE_LOST)) {
+                    self.host_points.retain(u64::MAX, host_points);
                     self.pending
                         .extend(samples.programs.into_iter().map(|p| (u64::MAX, p)));
                     if let Some(sample) = probe {
@@ -215,6 +235,21 @@ impl Device {
                 return Err(error);
             }
         };
+        debug_assert_eq!(receipt.value(), tail);
+        if !host_points.is_empty() {
+            for point in host_points.iter() {
+                platform::frame_trace::event(
+                    "nvn_host_point_accepted",
+                    format_args!(
+                        "batch={} after_program={} after_command={} suffix_programs={} suffix_commands={} report_bytes={} same_submit_info=true",
+                        receipt.value(), point.after, point.after_command,
+                        observation_programs - point.after, point.suffix_commands, point.report_bytes,
+                    ),
+                );
+            }
+            self.host_points.retain(receipt.value(), host_points.clone());
+            receipt.host_points = Some(host_points);
+        }
         receipt.released_timestamps = released_timestamps;
         if release_ranges != 0 {
             self.host_raw_cut = Some(receipt.clone());
@@ -267,7 +302,7 @@ impl Device {
         platform::frame_trace::event(
             "nvn_command_chain_submit",
             format_args!(
-                "batch={} original_programs={} issued_programs={programs} program_commands={program_commands} generated_commands={} probe_commands={probe_commands}",
+                "batch={} original_programs={} issued_programs={programs} program_commands={program_commands} generated_commands={} probe_commands={probe_commands} host_point_commands={host_point_commands}",
                 receipt.value,
                 lists.len(),
                 exclusive.len(),

@@ -162,6 +162,7 @@ impl Prepared {
                 verdict: faults.last.clone(),
                 released_timestamps: None,
                 event_points: None,
+                host_points: None,
             };
             platform::frame_trace::event(
                 "nvn_event_producer_point",

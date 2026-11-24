@@ -81,6 +81,7 @@ pub struct Submission {
     pub(crate) value: u64,
     pub(crate) verdict: Option<Arc<Snapshot>>,
     pub(crate) released_timestamps: Option<Arc<[u64]>>,
+    pub(crate) host_points: Option<Arc<[Arc<crate::host_observation::Point>]>>,
     // Latest original event signal for each exact physical word. The
     // individual receipts have no nested event map or whole-tail ownership.
     pub(crate) event_points: Option<Arc<std::collections::BTreeMap<u64, Submission>>>,

@@ -23,6 +23,7 @@ impl Device {
         lists: &[Program],
         raw: &[PhysicalSlice],
         interior: &[(usize, Submission)],
+        value: u64,
     ) -> Result<Vec<Arc<Point>>, Error> {
         // Keep one original VkSubmitInfo2 and its original whole-tail owners.
         // Unsupported companions never acquire an inferred observation position.
@@ -103,10 +104,6 @@ impl Device {
                 .1
                 .push(slice.clone());
         }
-        let value = self
-            .submitted
-            .checked_add(1)
-            .ok_or(Error::Invalid("timeline exhausted"))?;
         groups
             .into_iter()
             .map(|((after, command), (report, spans))| {

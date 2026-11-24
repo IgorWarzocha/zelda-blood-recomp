@@ -190,6 +190,7 @@ impl Device {
             verdict: self.faults.last.clone(),
             released_timestamps: None,
             event_points,
+            host_points: None,
         })
     }
 }
