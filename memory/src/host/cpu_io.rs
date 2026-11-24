@@ -1,6 +1,7 @@
 //! Nonfaulting kernel copies for callers retaining the address-space mutex.
 use super::{Fail, HostMap, IoVec, process_identity, process_vm_readv, process_vm_writev};
 use std::ffi::c_void;
+use std::mem::MaybeUninit;
 
 // Below Linux IOV_MAX, with bounded temporary metadata and retained pages.
 pub(super) const READ_BATCH_LIMIT: usize = 64;
@@ -8,7 +9,7 @@ pub(super) const READ_BATCH_LIMIT: usize = 64;
 impl HostMap {
     /// Read caller-owned canonical sources without granting CPU admission.
     /// The caller retains history ownership and COW protection for the batch.
-    pub(super) fn read_many(parts: &mut [(u64, &mut [u8])]) -> std::io::Result<()> {
+    pub(super) fn read_many(parts: &mut [(u64, &mut [MaybeUninit<u8>])]) -> std::io::Result<()> {
         use std::io::{Error, ErrorKind};
         if parts.is_empty() {
             return Ok(());

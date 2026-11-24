@@ -40,6 +40,8 @@ pub(in crate::graphics::guest_memory) struct TextureResidency {
     pub surfaces: std::collections::HashSet<u64>,
     pub packed_seeds: usize,
     pub packed_cpu_bytes: u64,
+    pub sampled_histories: usize,
+    pub sampled_history_bytes: u64,
 }
 
 impl Textures {
@@ -60,6 +62,10 @@ impl Textures {
                     initial::SeedResidency::Packed(bytes) => {
                         census.packed_seeds += 1;
                         census.packed_cpu_bytes += bytes;
+                    }
+                    initial::SeedResidency::History(bytes) => {
+                        census.sampled_histories += 1;
+                        census.sampled_history_bytes += bytes;
                     }
                     initial::SeedResidency::Image(id) => {
                         census.surfaces.insert(id);

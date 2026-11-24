@@ -65,8 +65,11 @@ impl Resources {
                 "nvn.image_census live={all:?} absent_sdk_object={without_object:?} no_current_affine_backing={non_affine:?} repeated_backing_layout={repeated:?}"
             );
             eprintln!(
-                "nvn.image_census retained_sdk_cpu_seeds={} retained_sdk_packed_bytes={}",
-                sdk.packed_seeds, sdk.packed_cpu_bytes
+                "nvn.image_census retained_sdk_cpu_seeds={} retained_sdk_packed_bytes={} retained_sdk_sampled_histories={} retained_sdk_sampled_history_bytes={}",
+                sdk.packed_seeds,
+                sdk.packed_cpu_bytes,
+                sdk.sampled_histories,
+                sdk.sampled_history_bytes
             );
             for (format, (total, guest_bytes, cpu)) in formats.into_iter().take(12) {
                 eprintln!(

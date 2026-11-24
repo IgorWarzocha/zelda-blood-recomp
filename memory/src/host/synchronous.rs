@@ -4,7 +4,7 @@ use super::{
     cpu_watch::{GenerationMapping, ReadGeneration},
     native_watch,
 };
-use std::{io, sync::Arc};
+use std::{io, mem::MaybeUninit, sync::Arc};
 
 mod dirty;
 mod generations;
@@ -352,24 +352,21 @@ impl CpuGuard {
         &self,
         generation: &ReadGeneration,
         addr: u64,
-        size: u64,
-    ) -> io::Result<Option<Arc<Vec<u8>>>> {
-        addr.checked_add(size)
+        out: &mut [MaybeUninit<u8>],
+    ) -> io::Result<bool> {
+        addr.checked_add(out.len() as u64)
             .ok_or_else(|| io::Error::other("generation read overflow"))?;
-        let count =
-            usize::try_from(size).map_err(|_| io::Error::other("generation read too large"))?;
-        let mut bytes = vec![0; count];
         self.check_healthy()?;
-        if !generation.read_saved(addr, &mut bytes)? {
+        if !generation.read_saved(addr, out)? {
             // Canonical bytes still need their pre-write history boundary.
             // Allocation and reads of already-retained pages do not.
             let _state = self.state()?;
-            if !generation.read_into(addr, &mut bytes)? {
-                return Ok(None);
+            if !generation.read_into(addr, out)? {
+                return Ok(false);
             }
         }
         self.check_healthy()?;
-        Ok(Some(Arc::new(bytes)))
+        Ok(true)
     }
 }
 

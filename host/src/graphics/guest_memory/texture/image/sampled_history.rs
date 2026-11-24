@@ -1,6 +1,7 @@
 //! Optional samples keep their first admitted CPU version without a packed copy.
 use super::*;
 use memory::{CpuReadGeneration, CpuWriteObservation, GuestAddr, PAGE_SIZE};
+use std::mem::MaybeUninit;
 use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
 
 // A live capture may save every page it covers. Separately bound permanent
@@ -23,7 +24,7 @@ impl HistoryBudget {
         // Worst-case original bytes and saved-page/tree ownership.
         let charge = pages.checked_mul(PAGE_SIZE + 512)?.checked_add(1024)?;
         self.0
-            .fetch_update(Relaxed, Relaxed, |used| {
+            .try_update(Relaxed, Relaxed, |used| {
                 used.checked_add(charge)
                     .filter(|&next| next <= HISTORY_LIMIT)
             })
@@ -45,6 +46,7 @@ pub(super) struct History {
     generation: CpuReadGeneration,
     addr: GuestAddr,
     bytes: u64,
+    serial: u64,
     _credit: Credit,
 }
 
@@ -53,11 +55,51 @@ impl History {
         self.bytes
     }
 
+    pub(super) fn retained_len(&self) -> u64 {
+        self.generation.retained_len() as u64
+    }
+
+    pub(super) fn fill<'out>(
+        &self,
+        out: &'out mut [MaybeUninit<u8>],
+    ) -> Result<&'out [u8], BootFault> {
+        if out.len() as u64 != self.bytes {
+            return Err(fault("NVN sampled history destination changed size"));
+        }
+        self.generation
+            .read_at_capture_into(self.addr, out)
+            .map_err(|detail| BootFault::Memory { detail })?
+            .ok_or_else(|| fault("NVN sampled image lost its original CPU generation"))
+    }
+
     pub(super) fn read(&self) -> Result<Arc<Vec<u8>>, BootFault> {
         self.generation
             .read_at_capture(self.addr, self.bytes)
             .map_err(|detail| BootFault::Memory { detail })?
             .ok_or_else(|| fault("NVN sampled image lost its original CPU generation"))
+    }
+
+    pub(super) fn report_read(&self, route: &'static str) {
+        platform::frame_trace::event(
+            "nvn_sampled_history_read",
+            format_args!("history={} bytes={} route={route}", self.serial, self.bytes),
+        );
+    }
+}
+
+impl Drop for History {
+    fn drop(&mut self) {
+        if platform::frame_trace::event_enabled("nvn_sampled_history_retire") {
+            platform::frame_trace::event(
+                "nvn_sampled_history_retire",
+                format_args!(
+                    "history={} bytes={} saved_logical_bytes={}",
+                    self.serial,
+                    self.bytes,
+                    self.generation.saved_bytes(),
+                ),
+            );
+        }
     }
 }
 
@@ -118,22 +160,39 @@ impl TextureBinding {
             decline("history-budget", size);
             return Ok(false);
         };
-        let Some(generation) =
-            CpuReadGeneration::capture_cpu_owned(&self.owner.space, addr, size, PROMOTION_LIMIT)
-                .map_err(|detail| BootFault::Memory { detail })?
-        else {
-            decline("source-or-promotion", size);
-            return Ok(false);
+        let generation = match CpuReadGeneration::capture_cpu_owned(
+            &self.owner.space,
+            addr,
+            size,
+            PROMOTION_LIMIT,
+        ) {
+            Ok(Some(generation)) => generation,
+            Ok(None) => {
+                decline("source-or-promotion", size);
+                return Ok(false);
+            }
+            Err(_) => {
+                // History was not admitted. Keep the original checked read
+                // and its fault, instead of making a watch error a guest one.
+                decline("watch-error", size);
+                return Ok(false);
+            }
         };
+        static SERIAL: AtomicU64 = AtomicU64::new(1);
+        let serial = SERIAL.fetch_add(1, Relaxed);
         let seed = Arc::new(CpuSeed::history(History {
             generation,
             addr,
             bytes: size,
+            serial,
             _credit: credit,
         }));
         platform::frame_trace::event(
             "nvn_sampled_history_capture",
-            format_args!("seed={:p} bytes={size}", Arc::as_ptr(&seed)),
+            format_args!(
+                "history={serial} seed={:p} bytes={size}",
+                Arc::as_ptr(&seed)
+            ),
         );
         state.captured = Some(seed);
         Ok(true)

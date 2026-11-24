@@ -41,6 +41,7 @@ impl Packed {
 
 pub(super) enum SeedResidency {
     Packed(u64),
+    History(u64),
     Image(u64),
 }
 
@@ -55,6 +56,9 @@ impl CpuSeed {
 
     pub(super) fn residency(&self) -> Result<SeedResidency, BootFault> {
         Ok(match &*self.state.lock().map_err(fault)? {
+            SeedState::Packed(Packed::History(history)) => {
+                SeedResidency::History(history.retained_len())
+            }
             SeedState::Packed(packed) => SeedResidency::Packed(packed.packed_len()),
             SeedState::Image(surface) => SeedResidency::Image(surface.identity()),
         })
@@ -79,23 +83,37 @@ impl CpuSeed {
                 let (native, info) = owner.native_texture()?;
                 owner.prepare_initial_surface(device, native, bytes, info)?
             }
-            Packed::Mapped(seed) => {
-                match device.create_captured_texture_seed(seed).map_err(fault)? {
-                    Some(surface) => surface,
-                    None => device
-                        .prepare_initial_captured_texture(seed)
-                        .map_err(fault)?,
-                }
-            }
+            Packed::Mapped(seed) => mapped_surface(device, seed)?,
             Packed::History(history) => {
-                let bytes = history.read()?;
                 let (native, info) = owner.native_texture()?;
-                let surface = owner.prepare_initial_surface(device, native, &bytes, info)?;
-                platform::frame_trace::event(
-                    "nvn_sampled_history_read",
-                    format_args!("seed={:p} bytes={}", Arc::as_ptr(self), bytes.len()),
-                );
-                surface
+                let mut error = None;
+                let seed = device
+                    .reserve_packed_texture_seed(
+                        native.clone(),
+                        &owner.desc,
+                        &owner.layout,
+                        length(history.bytes())?,
+                    )
+                    .and_then(|slot| {
+                        slot.capture(|out| match history.fill(out) {
+                            Ok(bytes) => Some(bytes),
+                            Err(failure) => {
+                                error = Some(failure);
+                                None
+                            }
+                        })
+                    });
+                if let Some(failure) = error {
+                    return Err(failure);
+                }
+                if let Some(seed) = seed {
+                    history.report_read("mapped");
+                    mapped_surface(device, &seed)?
+                } else {
+                    let bytes = history.read()?;
+                    history.report_read("ram");
+                    owner.prepare_initial_surface(device, native, &bytes, info)?
+                }
             }
         };
         owner.install_surface(&surface, false)?;
@@ -129,6 +147,16 @@ impl CpuSeed {
         }
         Ok(())
     }
+}
+
+fn mapped_surface(
+    device: &nvn::Preparation,
+    seed: &nvn::tiling::PackedSeed,
+) -> Result<nvn::Surface, BootFault> {
+    if let Some(surface) = device.create_captured_texture_seed(seed).map_err(fault)? {
+        return Ok(surface);
+    }
+    device.prepare_initial_captured_texture(seed).map_err(fault)
 }
 
 impl TextureBinding {

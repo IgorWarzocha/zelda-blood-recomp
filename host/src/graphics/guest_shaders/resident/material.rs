@@ -65,7 +65,7 @@ impl Material {
         device: &Device,
     ) -> Result<(), BootFault> {
         if self.inputs.get().is_none() {
-            for input in self.input_steps(device) {
+            for input in self.input_steps(device.caps().partial_descriptors) {
                 input.admit(device)?;
             }
             let _ = self.inputs.set(());
@@ -80,7 +80,7 @@ impl Material {
         if self.inputs.get().is_none() {
             let mut rows = 0;
             let mut bytes = 0u64;
-            for input in self.input_steps(device) {
+            for input in self.input_steps(device.caps().partial_descriptors) {
                 if let Some(size) = input.admit(device)? {
                     rows += 1;
                     bytes = bytes.saturating_add(size);
@@ -98,8 +98,7 @@ impl Material {
         Ok(())
     }
 
-    fn input_steps(&self, device: &Device) -> impl Iterator<Item = Input<'_>> {
-        let sparse = device.caps().partial_descriptors;
+    fn input_steps<'a>(&'a self, sparse: bool) -> impl Iterator<Item = Input<'a>> {
         self.descriptors
             .images
             .iter()
@@ -110,7 +109,7 @@ impl Material {
                     .as_ref()
                     .filter(|_| sparse && group.declaration.runtime_array(true))
                     .and_then(|plan| plan.deferred(index));
-                let image = move |(&id, (view, access)): (&u32, &(CheckedView, u32))| {
+                let image = move |(&id, (view, access)): (&u32, &'a (CheckedView, u32))| {
                     let CheckedView::Image(image) = view else {
                         return None;
                     };

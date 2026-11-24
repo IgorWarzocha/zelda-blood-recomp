@@ -65,13 +65,20 @@ fn preserve_batch(registry: &mut PendingGenerations, pages: &mut Vec<Page<'_>>) 
     {
         let mut copies: Vec<_> = pages
             .iter_mut()
-            .map(|page| (page.source, page.bytes.as_mut_slice()))
+            .map(|page| {
+                (
+                    page.source,
+                    &mut page.bytes.spare_capacity_mut()[..PAGE_SIZE as usize],
+                )
+            })
             .collect();
         HostMap::read_many(&mut copies)?;
     }
     // A failed or partial read grants no saved-page authority. Publish all
     // original bytes before retiring any intervals from this complete batch.
     for page in pages.iter_mut() {
+        // The complete read above initialized every output, not a prefix.
+        unsafe { page.bytes.set_len(PAGE_SIZE as usize) };
         let bytes = Arc::new(std::mem::take(&mut page.bytes));
         for owner in page.owners {
             owner.generation.save(page.address, bytes.clone())?;
@@ -148,7 +155,7 @@ impl Synchronous {
                 pages.push(Page {
                     address,
                     source,
-                    bytes: vec![0; PAGE_SIZE as usize],
+                    bytes: Vec::with_capacity(PAGE_SIZE as usize),
                     owners,
                 });
                 if pages.len() == READ_BATCH_LIMIT {
