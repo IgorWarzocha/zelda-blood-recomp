@@ -8,6 +8,7 @@ mod dependencies;
 mod encode;
 mod fusion;
 mod images;
+mod observation;
 mod ordered;
 mod outputs;
 mod predicate;
@@ -312,6 +313,7 @@ pub(crate) struct Compiled {
     product: Product,
     pub ctx: Arc<Context>,
     checked: AtomicU64,
+    observation: std::sync::OnceLock<observation::Effects>,
 }
 
 enum Product {

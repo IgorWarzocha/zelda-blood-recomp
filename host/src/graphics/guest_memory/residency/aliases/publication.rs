@@ -192,12 +192,10 @@ impl Aliases {
             .map(|visible| visible.receipt().clone())
     }
 
-    pub(in crate::graphics::guest_memory) fn host_release_parts(
+    pub(in crate::graphics::guest_memory) fn host_observation_parts(
         &self,
         range: Range<u64>,
-    ) -> impl Iterator<Item = (Range<u64>, &nvn::Submission)> {
-        self.host_visible
-            .overlaps(range)
-            .map(|(part, visible)| (part, visible.receipt()))
+    ) -> impl Iterator<Item = (Range<u64>, &super::HostVisible)> {
+        self.host_visible.overlaps(range)
     }
 }

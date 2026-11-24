@@ -86,6 +86,7 @@ The title/menu trace joined 36 of 36 explicit waits to their actual present writ
 - [ ] **Trace the work before present.** Attribute the actual GPU work and dependencies ahead of late presents. A prompt wake or an earlier marker cannot make an unfinished producer finish sooner.
 - [ ] **Real completion and reuse.** Do not let guest frame parameters or storage be overwritten before the actual prior consumer is done. Reference: `66d8fe1`.
 - [ ] **In-batch observations.** Investigate whether a real early observation can carry visibility, completion and fault verdict at its original producer cut without another physical submission. Echora's host-observable event is one design, not permission to signal completion early. Reference: `af6ca5a`.
+  The bounded native-read ownership protocol, supported implementation and remaining query/report class are described in [host producer points](host-producer-points.md). Its acceptance requires an original CPU publication before the same physical batch retires; the broader item remains open.
 - [ ] **Invalidation and owner release.** Separate mapped-range invalidation from actual CPU observation. Wait for required producers outside broad SDK and memory ownership. References: `ef4935b`, `9ce2e37`.
 - [ ] **Close the loop.** Integrate compatible work, run the shortest representative real route and continue until the forest meets the acceptance target or a concrete external blocker is established.
 

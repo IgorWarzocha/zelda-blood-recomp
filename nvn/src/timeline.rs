@@ -81,6 +81,7 @@ pub struct Submission {
     pub(crate) value: u64,
     pub(crate) verdict: Option<Arc<Snapshot>>,
     pub(crate) released_timestamps: Option<Arc<[u64]>>,
+    pub(crate) host_points: Option<Arc<[Arc<crate::host_observation::Point>]>>,
 }
 impl Submission {
     pub fn value(&self) -> u64 {

@@ -50,6 +50,7 @@ impl Compiled {
             product,
             ctx,
             checked: AtomicU64::new(revision),
+            observation: Default::default(),
         }))
     }
 
@@ -174,6 +175,7 @@ impl Compiled {
             }),
             ctx: ctx.clone(),
             checked: AtomicU64::new(revision),
+            observation: Default::default(),
         })))
     }
 }
