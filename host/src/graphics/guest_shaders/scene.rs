@@ -358,3 +358,15 @@ fn compatible(old: &TextureView, new: &TextureView) -> bool {
         && old.swizzle == new.swizzle
         && new.usage.contains(old.usage)
 }
+
+/// Scene companions keep their existing draw-boundary path. This only decides
+/// when to drain a preparation batch; it never selects or enables a draw.
+pub(in crate::graphics) fn scene_boundary(
+    source: Option<&Arc<n::Source>>,
+) -> Result<bool, BootFault> {
+    let Some(source) = source else {
+        return Ok(false);
+    };
+    Ok(source.scene_postprocess_stage().map_err(fault)?.is_some()
+        || source.original_identity().map_err(fault)? == ORIGIN_SOURCE)
+}

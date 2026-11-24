@@ -85,23 +85,6 @@ impl Pending {
 impl Compilation {
     // Compatibility callers with no resumable stage path consume the exact
     // same product, without holding a procedure, material or flight lock.
-    pub fn compile(
-        &mut self,
-        source: &Arc<n::Source>,
-        specialization: &n::Specialization,
-        device: &nvn::GpuCaps,
-    ) -> Result<ProductLink, BootFault> {
-        match self.request(source, specialization.clone())? {
-            Selection::Ready(product) => Ok(product),
-            Selection::Pending(pending) => {
-                pending.flight.wait()?;
-                let product = pending.resolve(device)?;
-                pending.install(self);
-                Ok(product)
-            }
-        }
-    }
-
     pub fn request(
         &mut self,
         source: &Arc<n::Source>,

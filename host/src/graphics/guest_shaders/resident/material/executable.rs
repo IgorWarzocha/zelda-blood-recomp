@@ -129,53 +129,6 @@ impl Material {
         }
         Ok(())
     }
-
-    pub(in crate::graphics::guest_shaders) fn executable(
-        &self,
-        compilation: &mut Compilation,
-        source: &Arc<n::Source>,
-        graphics: Option<&Arc<GraphicsInterface>>,
-        readonly_constant_banks: u32,
-        qualified_constant_domain: bool,
-        caps: &nvn::GpuCaps,
-    ) -> Result<(Arc<n::Artifact>, Arc<StageLink>), BootFault> {
-        if let Some(result) = self.cached_executable(
-            compilation,
-            source,
-            graphics,
-            readonly_constant_banks,
-            qualified_constant_domain,
-            caps,
-        )? {
-            compilation.material_link_hits += 1;
-            return Ok(result);
-        }
-        let stage = source.info().map_err(fault)?.stage;
-        let mut specialization = n::Specialization {
-            readonly_constant_banks,
-            qualified_constant_domain,
-            ..Default::default()
-        };
-        if let Some(graphics) = graphics {
-            graphics.specialize(stage, &mut specialization);
-        }
-        self.descriptors.specialize(&mut specialization);
-        let specialization =
-            super::super::super::startup::capability_spec(source, specialization, caps)?;
-        let (artifact, link, artifact_use) = compilation.compile(source, &specialization, caps)?;
-        compilation.material_link_builds += 1;
-        self.remember_executable(
-            source,
-            graphics,
-            readonly_constant_banks,
-            qualified_constant_domain,
-            caps,
-            &artifact,
-            &link,
-            artifact_use,
-        )?;
-        Ok((artifact, link))
-    }
 }
 
 impl Executables {

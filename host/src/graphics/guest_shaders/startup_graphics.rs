@@ -8,7 +8,6 @@ pub(in crate::graphics) struct GraphicsStartupProduct {
     pub(super) source: [u8; 32],
     pub(super) spec: n::Specialization,
     pub(super) artifact: Arc<n::Artifact>,
-    pub(super) hit: bool,
 }
 
 impl GraphicsStartupProduct {
@@ -26,16 +25,6 @@ pub(in crate::graphics) struct GraphicsStartupWorker {
 }
 
 impl GraphicsStartupWorker {
-    pub(in crate::graphics) fn fork(&self) -> Self {
-        Self {
-            compiler: self.compiler.fork_worker(),
-            sources: sources::Sources::new(Arc::clone(&self.root)),
-            root: Arc::clone(&self.root),
-            caps: self.caps,
-            flights: self.flights.clone(),
-        }
-    }
-
     pub(in crate::graphics) fn prepare(
         &mut self,
         key: [u8; 32],
@@ -57,7 +46,7 @@ impl GraphicsStartupWorker {
         }
         let demand = n::ExecutableRequest::new(Arc::new(source), spec).map_err(fault)?;
         let (flight, producer) = self.flights.claim(&demand);
-        let (hit, artifact) = if let Some(producer) = producer {
+        let artifact = if let Some(producer) = producer {
             let product = cold_startup::requested_product(
                 &mut self.compiler,
                 &self.root,
@@ -67,10 +56,10 @@ impl GraphicsStartupWorker {
                 cancel,
             );
             match product {
-                Ok((hit, built)) => {
+                Ok((_, built)) => {
                     let artifact = built.artifact.clone();
                     producer.publish(Ok(built));
-                    (hit, artifact)
+                    artifact
                 }
                 Err(error) => {
                     producer.publish(Err(error.clone()));
@@ -78,13 +67,12 @@ impl GraphicsStartupWorker {
                 }
             }
         } else {
-            (true, flight.wait()?.artifact)
+            flight.wait()?.artifact
         };
         Ok(Some(GraphicsStartupProduct {
             source: demand.source().identity(),
             spec: demand.specialization().clone(),
             artifact,
-            hit,
         }))
     }
 }

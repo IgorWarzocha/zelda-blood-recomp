@@ -33,12 +33,6 @@ impl Preparation {
         }
     }
 
-    pub(in crate::graphics) fn factory(&self) -> impl Fn() -> Self + Send + Sync + use<> {
-        let owner = self.owner.clone();
-        let native = self.native.clone();
-        move || Self::new(owner.clone(), native.clone())
-    }
-
     pub(in crate::graphics) fn fork(&self) -> Self {
         Self::new(self.owner.clone(), self.native.clone())
     }
@@ -131,10 +125,6 @@ impl Preparation {
         barrier: nvn::Barrier,
     ) -> Result<nvn::Program, nvn::Error> {
         self.native.barrier_program_scoped(barrier)
-    }
-
-    pub fn barrier_program(&self) -> Result<nvn::Program, nvn::Error> {
-        self.native.barrier_program()
     }
 }
 

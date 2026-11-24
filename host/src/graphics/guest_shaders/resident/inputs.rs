@@ -12,20 +12,6 @@ pub(in crate::graphics::guest_shaders) struct Operands {
 }
 
 impl Operands {
-    pub fn capture(
-        prior: Option<&Self>,
-        banks: Banks,
-        windows: Vec<roots::Window>,
-        hints: Vec<Option<u64>>,
-        slots: u32,
-    ) -> Self {
-        Self {
-            banks: Self::admit_banks(prior.map(|old| &old.banks), banks, slots),
-            windows: lend(prior.map(|old| &old.windows), windows),
-            hints: lend(prior.map(|old| &old.hints), hints),
-        }
-    }
-
     pub fn admit_banks(prior: Option<&Arc<Banks>>, mut banks: Banks, mut slots: u32) -> Arc<Banks> {
         if let Some(prior) = prior {
             let mut changed = false;
@@ -53,13 +39,6 @@ impl Operands {
     }
 }
 
-fn lend<T: PartialEq>(prior: Option<&Arc<[T]>>, next: Vec<T>) -> Arc<[T]> {
-    match prior {
-        Some(owner) if owner.as_ref() == next => owner.clone(),
-        _ => next.into(),
-    }
-}
-
 pub(in crate::graphics::guest_shaders) struct PacketInputs<'a> {
     pub source: &'a Arc<n::Source>,
     pub artifact: &'a Arc<n::Artifact>,
@@ -77,27 +56,6 @@ pub(in crate::graphics::guest_shaders) struct PacketInputs<'a> {
     pub bank_plan: Option<crate::graphics::guest_shaders::banks::program::PacketPlan>,
 }
 
-impl<'a> From<&'a Recipe> for PacketInputs<'a> {
-    fn from(recipe: &'a Recipe) -> Self {
-        Self {
-            source: &recipe.source,
-            artifact: &recipe.artifact,
-            layout: &recipe.layout,
-            graphics_request: recipe.graphics_request,
-            rate_selector: recipe.rate_selector,
-            runtime_directory: recipe.runtime_directory,
-            operands: &recipe.operands,
-            pointer_witness: &recipe.pointer_witness,
-            material: &recipe.material,
-            words: recipe.words,
-            driver_patch: recipe.driver_patch,
-            patch_first_group: recipe.patch_first_group,
-            witnesses: &recipe.witnesses,
-            bank_plan: None,
-        }
-    }
-}
-
 impl PacketInputs<'_> {
     pub(super) fn omits_first_instance(&self) -> bool {
         self.artifact.stage != n::Stage::Compute && !self.artifact.interface.first_instance_constant
@@ -106,7 +64,9 @@ impl PacketInputs<'_> {
     /// Physical mirrors may omit source-proved unused or builtin-supplied words.
     /// The logical driver patch still excludes GPU-produced values from CPU selectors.
     pub(super) fn driver_copy_words(&self, diagnostic: bool) -> u8 {
-        let Some((offset, size)) = self.driver_patch else { return 0 };
+        let Some((offset, size)) = self.driver_patch else {
+            return 0;
+        };
         let full = match (offset, size) {
             (4, 12) if self.artifact.stage == n::Stage::Compute => {
                 match self.source.scene_postprocess_stage() {
@@ -133,7 +93,11 @@ impl PacketInputs<'_> {
             if analysis.native_constants != self.artifact.interface.constants {
                 return full;
             }
-            let words = if offset == 4 { analysis.compute_group_reads } else { analysis.mesh_group_reads };
+            let words = if offset == 4 {
+                analysis.compute_group_reads
+            } else {
+                analysis.mesh_group_reads
+            };
             words & full
         })
     }

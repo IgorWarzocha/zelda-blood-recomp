@@ -2,8 +2,8 @@
 mod candidates;
 pub(super) mod indexed;
 mod plan;
-use super::{banks::Bank, *};
-pub(super) use plan::{Bounds as AccessBounds, Program as AccessProgram, windows};
+use super::*;
+pub(super) use plan::{Bounds as AccessBounds, Program as AccessProgram};
 use std::{
     cmp::Reverse,
     collections::{BTreeMap, BTreeSet, BinaryHeap},
@@ -112,29 +112,6 @@ pub(super) fn disjoint(windows: &[ResolvedWindow]) -> Vec<n::MemorySpan> {
         }
     }
     spans
-}
-
-/// Keep the compiler's slot order, including unknown slots. Never chase a
-/// guest pointer for a hint. The shader checks width/address/access and falls
-/// through to the same admitted directory on every miss.
-pub(super) fn hint_pointers(
-    analysis: &n::Analysis,
-    banks: &Banks,
-    source: &n::Source,
-    launch: Launch,
-) -> Vec<Option<u64>> {
-    analysis
-        .global_hint_keys()
-        .iter()
-        .map(|key| {
-            if key.path.depth != 0 {
-                return None;
-            }
-            let lo = banks.word(source, launch, key.bank, key.byte)?;
-            let hi = banks.word(source, launch, key.bank, key.byte.checked_add(4)?)?;
-            Some(u64::from(lo) | (u64::from(hi) << 32))
-        })
-        .collect()
 }
 
 pub(super) fn hint_spans(pointers: &[Option<u64>], spans: &[n::MemorySpan]) -> Vec<n::MemorySpan> {

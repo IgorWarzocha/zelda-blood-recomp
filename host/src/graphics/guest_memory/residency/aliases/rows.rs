@@ -140,10 +140,6 @@ impl Rows {
             .any(|segment| surfaces.contains(&segment.surface()))
     }
 
-    pub fn all(&self) -> impl Iterator<Item = &Access> + Clone {
-        self.segments().flat_map(|s| s.all.iter())
-    }
-
     pub fn writers(&self) -> impl Iterator<Item = &Access> {
         self.segments().flat_map(|s| s.writes())
     }

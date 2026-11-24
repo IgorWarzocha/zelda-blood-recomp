@@ -172,7 +172,7 @@ impl State {
                 );
                 continue;
             }
-            let mut read = || -> Result<_, BootFault> {
+            let read = || -> Result<_, BootFault> {
                 let source = match sources.entry(request.identity) {
                     std::collections::hash_map::Entry::Occupied(known) => known.get().clone(),
                     std::collections::hash_map::Entry::Vacant(missing) => {

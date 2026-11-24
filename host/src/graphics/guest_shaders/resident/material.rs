@@ -59,20 +59,6 @@ impl Material {
         }
     }
 
-    /// Preserve the ordered acquisition cut before native packet jobs.
-    pub(in crate::graphics::guest_shaders) fn admit_inputs(
-        &self,
-        device: &Device,
-    ) -> Result<(), BootFault> {
-        if self.inputs.get().is_none() {
-            for input in self.input_steps(device.caps().partial_descriptors) {
-                input.admit(device)?;
-            }
-            let _ = self.inputs.set(());
-        }
-        Ok(())
-    }
-
     pub(in crate::graphics::guest_shaders) async fn admit_inputs_ordered(
         &self,
         device: &Device,

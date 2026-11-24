@@ -1,6 +1,6 @@
 use super::*;
 use crate::map::SharedSpace;
-use memory::{AddressSpace, GuestAddr};
+use memory::GuestAddr;
 
 /// An ordinary CPU-visible event's original pool incarnation. Observe or
 /// modify under the device owner so retirement cannot interleave with the

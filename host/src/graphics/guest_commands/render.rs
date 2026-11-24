@@ -1,8 +1,6 @@
 //! Assemble one native graphics launch from retained stage and target products.
 mod arguments;
 mod assembly;
-mod capture;
-pub(super) use capture::Captured;
 mod fade;
 mod geometry;
 use geometry::{Geometry, OriginOperands};
@@ -10,11 +8,9 @@ mod template;
 pub(super) use template::{DrawInvocation, DrawTemplate};
 mod pipelines;
 mod rate;
-mod stages;
 use super::{
     BootFault,
     attachments::Attachments,
-    bindings::Registers,
     draw_args::{Command, Draw},
     fault,
     graphics::GraphicsRead,
@@ -25,7 +21,7 @@ use super::{
 };
 use crate::graphics::{
     guest_memory::ReadResources as Resources,
-    guest_shaders::{self, GraphicsInterface, Launch, RootWords, StagePacket, StageRequest},
+    guest_shaders::{self, GraphicsInterface, Launch, RootWords, StagePacket},
     native_backend::{DeviceModes, Preparation as Device},
     native_scene::Marker,
 };
@@ -89,85 +85,6 @@ pub(super) enum SceneDraw {
 }
 
 impl Cache {
-    pub fn record(
-        &mut self,
-        next: Draw,
-        graphics: &dyn GraphicsRead,
-        register: &Registers,
-        modes: DeviceModes,
-        shaders: &mut guest_shaders::State,
-        resources: &Resources,
-        device: &mut Device,
-        recording: &mut Recording,
-        requirements: &mut Requirements,
-        scene_enabled: bool,
-        samples: Option<&nvn::Samples>,
-        records: &nvn::RecordingPool,
-    ) -> Result<Option<SceneDraw>, BootFault> {
-        let Some(mut captured) = self.capture(
-            next, graphics, register, shaders, resources, device, records, None,
-        )?
-        else {
-            return Ok(None);
-        };
-        let mut stages: pipelines::StageSet<Arc<StagePacket>> = Default::default();
-        for (output, captured) in stages.iter_mut().zip(&mut captured.stages) {
-            if let Some(captured) = captured.take() {
-                *output = Some(shaders.materialize_packet(device, resources, captured, records)?);
-            }
-        }
-        self.record_captured(
-            captured,
-            stages,
-            graphics,
-            register,
-            modes,
-            resources,
-            device,
-            recording,
-            requirements,
-            scene_enabled,
-            samples,
-        )
-    }
-
-    pub(in crate::graphics::guest_commands) fn record_captured(
-        &mut self,
-        captured: Captured,
-        stages: pipelines::StageSet<Arc<StagePacket>>,
-        graphics: &dyn GraphicsRead,
-        register: &Registers,
-        modes: DeviceModes,
-        resources: &Resources,
-        device: &mut Device,
-        recording: &mut Recording,
-        requirements: &mut Requirements,
-        scene_enabled: bool,
-        samples: Option<&nvn::Samples>,
-    ) -> Result<Option<SceneDraw>, BootFault> {
-        let sources = [if captured.geometry.mesh { 7 } else { 0 }, 1]
-            .map(|slot| register.stages[slot].source.as_ref());
-        self.record_ready(
-            captured.geometry,
-            stages,
-            graphics,
-            sources,
-            Some(OriginOperands {
-                texture: register.stages[1].bindings.textures[10],
-                camera: register.stages[1].bindings.ubo[0],
-                directory: register.patch.texture_pool.as_ref(),
-            }),
-            None,
-            modes,
-            resources,
-            device,
-            recording,
-            requirements,
-            scene_enabled,
-            samples,
-        )
-    }
-
     fn record_ready(
         &mut self,
         geometry: Geometry,
@@ -186,7 +103,6 @@ impl Cache {
     ) -> Result<Option<SceneDraw>, BootFault> {
         let Geometry {
             next,
-            mesh: _,
             topology,
             attachments,
             area,

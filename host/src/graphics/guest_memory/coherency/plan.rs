@@ -15,7 +15,7 @@ mod issue;
 mod planes;
 mod preservation;
 pub(in crate::graphics) use gate::{GateInputs, IssuePreparation};
-pub(in crate::graphics) use inputs::{IssueInputs, OperationInput};
+pub(super) use inputs::IssueInputs;
 
 type Reads = Vec<(Arc<Pool>, Range<u64>)>;
 type Writes = Vec<CpuSpan>;

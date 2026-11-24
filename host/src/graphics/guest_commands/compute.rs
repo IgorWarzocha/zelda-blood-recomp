@@ -3,7 +3,6 @@
 use super::{BootFault, Call, fault, requirements::Requirements};
 use crate::graphics::native_backend::Preparation as Device;
 use crate::graphics::{
-    guest_memory::ReadResources as Resources,
     guest_shaders::{self, Launch, RootWords, StagePacket},
     native_scene::{Dispatch as SceneDispatch, Marker},
 };

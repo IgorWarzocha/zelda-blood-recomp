@@ -247,15 +247,3 @@ impl Drop for Workers {
         }
     }
 }
-
-pub(super) fn compile(compiler: &mut n::Compiler, request: &n::ExecutableRequest) -> Result {
-    compiler
-        .compile_executable(request)
-        .map(|(receipt, artifact)| Compiled::new(receipt, artifact))
-        .map_err(|error| {
-            fault(format!(
-                "native Ampere source={:02x?}: {error}",
-                request.source().identity()
-            ))
-        })
-}

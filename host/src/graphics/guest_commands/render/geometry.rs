@@ -3,7 +3,6 @@ use super::*;
 
 pub(super) struct Geometry {
     pub next: Draw,
-    pub mesh: bool,
     pub topology: vk::PrimitiveTopology,
     pub attachments: Arc<Attachments>,
     pub area: vk::Rect2D,
@@ -109,7 +108,6 @@ impl Cache {
         let (args, index) = arguments::physical_args(device, next.command, &mut mesh_words)?;
         Ok(Geometry {
             next,
-            mesh,
             topology,
             attachments,
             area,

@@ -35,7 +35,9 @@ impl Payload {
     ) -> Result<nvn::PhysicalSlice, nvn::Error> {
         match self {
             Self::Dense(bytes) => publication.publish_bytes(device, bytes, prefix, fixed, ignored),
-            Self::Sparse(patch) => publication.publish_sparse(device, patch, prefix, fixed, ignored),
+            Self::Sparse(patch) => {
+                publication.publish_sparse(device, patch, prefix, fixed, ignored)
+            }
         }
     }
 

@@ -49,8 +49,4 @@ impl Graphics {
         self.palettes[index] = Some(word);
         Ok(())
     }
-
-    pub(in crate::graphics::guest_commands) fn rate_source(&self) -> Option<&TextureBinding> {
-        self.rate_image.as_ref()?.as_ref().map(|i| i.0.as_ref())
-    }
 }

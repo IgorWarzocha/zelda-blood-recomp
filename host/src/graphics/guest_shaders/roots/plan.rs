@@ -45,92 +45,6 @@ impl Counts {
     }
 }
 
-pub(in crate::graphics::guest_shaders) fn windows(
-    analysis: &n::Analysis,
-    bindings: &Bindings,
-    banks: &Banks,
-    source: &n::Source,
-    launch: Launch,
-    program: &n::ScalarProgram,
-) -> Vec<Window> {
-    let access = analysis.global_access & ACCESS;
-    if access == 0 {
-        return Vec::new();
-    }
-    let info = analysis.program;
-    let bound: Vec<_> = bindings.ubo[..usize::from(info.driver.uniform_buffers)]
-        .iter()
-        .map(|&range| Window {
-            range,
-            access: access & n::ACCESS_READ,
-        })
-        .chain(
-            bindings.ssbo[..usize::from(info.driver.storage_buffers)]
-                .iter()
-                .map(|&range| Window { range, access }),
-        )
-        .filter(|w| w.range.address != 0 && w.range.size != 0 && w.access != 0)
-        .collect();
-    // Missing geometry does not invent one invocation. Constant expressions
-    // and source-bounded scalar values still resolve without any builtin.
-    let (groups, local) = match launch {
-        Launch::Compute(groups) => (groups, info.local_size),
-        _ => ([0; 3], [0; 3]),
-    };
-    let mut evaluator = None;
-    let mut windows = Vec::new();
-    let mut enclosed = Vec::new();
-    let mut counts = Counts::default();
-    let represented = analysis.indexed_global_roots.iter().fold(
-        analysis.unresolved_global_access & ACCESS,
-        |accesses, root| accesses | root.access & access,
-    );
-    let source_unknown = (analysis.unresolved_global_access | access & !represented) & access;
-    let bound_access = common_bound_access(&bound);
-    for root in &analysis.indexed_global_roots {
-        let permission = root.access & access;
-        if permission == 0 {
-            continue;
-        }
-        if root.access & ACCESS & !((source_unknown | counts.fallback()) & bound_access) == 0 {
-            counts.covered(permission);
-            continue;
-        }
-        match admit(
-            root,
-            banks,
-            source,
-            launch,
-            &bound,
-            evaluator.get_or_insert_with(|| program.evaluator(groups, local)),
-            &mut windows,
-            &mut enclosed,
-        ) {
-            Ok(Precision::EnclosedRead) => counts.enclosed_reads += 1,
-            Ok(Precision::Exact) => {
-                for (i, bit) in [n::ACCESS_READ, n::ACCESS_WRITE].into_iter().enumerate() {
-                    counts.exact[i] += u64::from(permission & bit != 0);
-                }
-            }
-            Err(failure) => counts.failed(failure, permission),
-        }
-    }
-    // Only the converged indexed analysis proves coverage. The older roots
-    // are may-candidates, including consumers whose other producers are unknown.
-    let fallback = source_unknown | counts.fallback();
-    if fallback & n::ACCESS_READ == 0 {
-        windows.append(&mut enclosed);
-    }
-    windows.extend(bound.iter().filter_map(|window| {
-        let access = window.access & fallback;
-        (access != 0).then_some(Window { access, ..*window })
-    }));
-    candidates::append(analysis, banks, source, launch, program, &mut windows);
-    let windows = coalesce(windows);
-    trace(source, source_unknown, fallback, &counts, &bound, &windows);
-    windows
-}
-
 /// Refinement cannot add an interval when fallback already covers every bound
 /// it is allowed to choose, with all of the permissions it would emit. Uniform
 /// READ bounds must not cover a WRITE refinement merely by containing its bytes.
@@ -138,44 +52,6 @@ fn common_bound_access(bound: &[Window]) -> u32 {
     bound
         .iter()
         .fold(ACCESS, |access, window| access & window.access)
-}
-
-fn admit(
-    root: &n::IndexedGlobalRoot,
-    banks: &Banks,
-    source: &n::Source,
-    launch: Launch,
-    bound: &[Window],
-    evaluator: &mut n::ScalarEvaluator,
-    windows: &mut Vec<Window>,
-    enclosed: &mut Vec<Window>,
-) -> Result<Precision, Failure> {
-    // GPU table loads and even currently CPU-readable guest bytes can change
-    // in an earlier queued command. They need an original queued authority
-    // witness, which candidate/history capture deliberately does not provide.
-    if root.path.depth != 0 {
-        return Err(Failure::Authority);
-    }
-    let len = match banks.banks.get(usize::from(root.bank)) {
-        Some(Bank::Bytes(bytes)) => bytes.len(),
-        Some(Bank::Source { len, .. }) => *len,
-        _ => return Err(Failure::Authority),
-    };
-    let byte = root.byte as usize;
-    if root.stride == 0 || !byte.is_multiple_of(4) || len < 8 || byte > len - 8 {
-        return Err(Failure::Boundary);
-    }
-    admit_range(
-        root,
-        (byte, len),
-        banks,
-        source,
-        launch,
-        bound,
-        evaluator,
-        windows,
-        enclosed,
-    )
 }
 
 enum Precision {

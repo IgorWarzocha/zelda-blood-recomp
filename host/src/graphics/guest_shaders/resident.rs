@@ -1,10 +1,9 @@
-//! Materialize a changed recipe once. Root addresses name retained physical
+//! Materialize captured stage operands. Root addresses name retained physical
 //! slices; recorders consume only the resulting typed buffer/view owners.
 use super::{
     banks::Bank,
     pools::CheckedView,
     roots::{self, ResolvedWindow},
-    stages::Recipe,
     *,
 };
 use crate::graphics::guest_memory::DescriptorWitness;
@@ -112,21 +111,6 @@ impl StagePacket {
             subgroup32: self.subgroup32,
             full_subgroups: self.artifact.interface.required_features.cooperative_matrix,
         }
-    }
-}
-
-impl Recipe {
-    pub(super) fn packet(
-        &self,
-        cache: &NativeCache,
-        device: &mut Device,
-        _records: Option<&nvn::RecordingPool>,
-    ) -> Result<Arc<StagePacket>, BootFault> {
-        self.resident
-            .lock()
-            .map_err(fault)?
-            .packet(&PacketInputs::from(self), cache, device)
-            .map(|(packet, _)| packet)
     }
 }
 

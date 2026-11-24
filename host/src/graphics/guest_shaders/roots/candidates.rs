@@ -1,26 +1,6 @@
 //! May-origins can add admission candidates, but cannot remove fallback access.
 use super::*;
 
-pub(super) fn append(
-    analysis: &n::Analysis,
-    banks: &Banks,
-    source: &n::Source,
-    launch: Launch,
-    program: &n::ScalarProgram,
-    windows: &mut Vec<Window>,
-) {
-    append_origins(
-        analysis,
-        direct_candidates(analysis, banks),
-        banks,
-        source,
-        launch,
-        program,
-        (&[], 0),
-        windows,
-    )
-}
-
 fn append_origins<'a>(
     analysis: &n::Analysis,
     origins: impl Iterator<Item = (u8, u32, u32, n::PointerPath, &'a n::GlobalExtent)>,
@@ -104,33 +84,6 @@ fn append_origins<'a>(
         });
     }
     windows.extend(extra);
-}
-
-fn direct_candidates<'a>(
-    analysis: &'a n::Analysis,
-    banks: &'a Banks,
-) -> impl Iterator<Item = (u8, u32, u32, n::PointerPath, &'a n::GlobalExtent)> + 'a {
-    analysis
-        .global_roots
-        .iter()
-        .map(|r| (r.bank, r.byte, r.access, r.path, &r.extent))
-        .chain(analysis.indexed_global_roots.iter().filter_map(|r| {
-            // A singleton pointer does not bound an invocation-dependent
-            // leaf. Only admit accesses with a fixed leaf displacement here.
-            if r.path.depth != 0 || !r.extent.displacement.as_ref()?.terms.is_empty() {
-                return None;
-            }
-            let len = match banks.banks.get(usize::from(r.bank))? {
-                Bank::Bytes(bytes) => bytes.len(),
-                Bank::Source { len, .. } => *len,
-                _ => return None,
-            } as u64;
-            let end = u64::from(r.byte) + 8;
-            // A congruence can have just one complete pointer in this bank
-            // without being a fixed offset in the guest instruction.
-            (end <= len && end + u64::from(r.stride) > len)
-                .then_some((r.bank, r.byte, r.access, r.path, &r.extent))
-        }))
 }
 
 enum Origin {

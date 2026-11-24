@@ -86,51 +86,6 @@ pub(super) struct Descriptors<V> {
     sampler_uses: sampler_uses::Uses,
 }
 
-impl<V: Clone> Descriptors<V> {
-    pub fn handle_words(
-        source: &n::Source,
-        analysis: &n::Analysis,
-        banks: &Banks,
-        launch: Launch,
-        program: &n::ScalarProgram,
-    ) -> Vec<Option<u32>> {
-        let mut read_word = |bank, byte| banks.word(source, launch, bank, byte);
-        analysis
-            .images
-            .iter()
-            .map(|usage| match usage.handle {
-                n::ImageHandle::Constant { bank, byte } => read_word(bank, byte),
-                n::ImageHandle::Register { .. } => analysis
-                    .image_handle_sources
-                    .iter()
-                    .find(|producer| producer.instruction == usage.instruction)
-                    .and_then(|producer| match &producer.value {
-                        n::ImageHandleValue::Scalar(term) => {
-                            // Driver tables, source constants and pushed words
-                            // already belong to this exact queued operation.
-                            // Resolve their uniform expressions before expanding
-                            // a register-derived handle to the whole directory.
-                            term.eval_queued_uniform(&mut read_word).or_else(|| {
-                                // A varying value needs the actual direct
-                                // compute domain. Never invent one for graphics
-                                // or read GPU-patched indirect driver words.
-                                if let Launch::Compute(groups) = launch {
-                                    program
-                                        .evaluator(groups, analysis.program.local_size)
-                                        .evaluate(term, &mut read_word)
-                                        .and_then(|(min, max)| (min == max).then_some(min))
-                                } else {
-                                    None
-                                }
-                            })
-                        }
-                        n::ImageHandleValue::Loaded(_) => None,
-                    }),
-            })
-            .collect()
-    }
-}
-
 impl Descriptors<CheckedView> {
     pub fn select(
         analysis: &n::Analysis,

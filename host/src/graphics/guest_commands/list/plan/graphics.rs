@@ -59,8 +59,6 @@ macro_rules! graphics_read {
                 sample_mask: u32,
                 alpha_ref: f32,
                 line_width: f32,
-                point_size: f32,
-                patch_size: u32,
                 depth_bias: [f32; 3],
                 attributes: [u32; 16],
                 streams: [Stream; 16],
