@@ -1,27 +1,38 @@
-//! Open the first gamepad, and the virtual pad from `TOTK_TEST_PAD`.
-//! A Valve controller that Steam Input also represents is opened only for its gyro.
+//! Open the button pad, and a Valve controller only for its gyro.
+//!
+//! A newly listed button pad takes over. The open one stays until then, and a
+//! failed open of the arrival does not drop it. Valve pads beside Steam Input
+//! are not button pads: their buttons already arrive through that pad.
 
 use sdl3_sys::gamepad::{
     SDL_CloseGamepad, SDL_GAMEPAD_BUTTON_EAST, SDL_GAMEPAD_BUTTON_LABEL_A,
     SDL_GAMEPAD_BUTTON_LABEL_B, SDL_GAMEPAD_BUTTON_LABEL_CIRCLE, SDL_GAMEPAD_BUTTON_LABEL_CROSS,
     SDL_GAMEPAD_BUTTON_LABEL_SQUARE, SDL_GAMEPAD_BUTTON_LABEL_TRIANGLE, SDL_GAMEPAD_BUTTON_LABEL_X,
     SDL_GAMEPAD_BUTTON_LABEL_Y, SDL_GAMEPAD_BUTTON_NORTH, SDL_GAMEPAD_BUTTON_SOUTH,
-    SDL_GAMEPAD_BUTTON_WEST, SDL_Gamepad, SDL_GamepadHasSensor, SDL_GetGamepadButtonLabel,
-    SDL_GetGamepadName, SDL_GetGamepadProperties, SDL_GetGamepadSteamHandle, SDL_GetGamepadVendor,
-    SDL_GetGamepads, SDL_OpenGamepad, SDL_PROP_GAMEPAD_CAP_RUMBLE_BOOLEAN,
+    SDL_GAMEPAD_BUTTON_WEST, SDL_GAMEPAD_TYPE_NINTENDO_SWITCH_JOYCON_LEFT,
+    SDL_GAMEPAD_TYPE_NINTENDO_SWITCH_JOYCON_PAIR, SDL_GAMEPAD_TYPE_NINTENDO_SWITCH_JOYCON_RIGHT,
+    SDL_GAMEPAD_TYPE_NINTENDO_SWITCH_PRO, SDL_Gamepad, SDL_GamepadConnected, SDL_GamepadHasSensor,
+    SDL_GetGamepadButtonLabel, SDL_GetGamepadID, SDL_GetGamepadName, SDL_GetGamepadProperties,
+    SDL_GetGamepadType, SDL_PROP_GAMEPAD_CAP_RUMBLE_BOOLEAN, SDL_RumbleGamepad,
+    SDL_RumbleGamepadTriggers,
 };
 use sdl3_sys::init::{SDL_INIT_GAMEPAD, SDL_Init};
 use sdl3_sys::properties::SDL_GetBooleanProperty;
 use sdl3_sys::sensor::{SDL_SENSOR_ACCEL, SDL_SENSOR_GYRO};
-use sdl3_sys::stdinc::SDL_free;
 
 use super::log::{c_string, sdl_error};
 use super::pad::{Mode, Pad};
+use super::pad_choose::Identity;
+use super::pad_devices;
 use super::pad_read;
 use super::steam_pads;
 use super::virtual_pad::attach_test_pad;
+use crate::clock;
 use crate::envset;
 use crate::map::PadFaceLabel;
+use crate::motion::MotionFusion;
+
+const RESCAN_MS: u64 = 1000;
 
 pub fn ensure(pad: &mut Pad) {
     if pad.mode != Mode::Unstarted {
@@ -54,76 +65,92 @@ pub fn ensure(pad: &mut Pad) {
 }
 
 pub fn scan(pad: &mut Pad) {
-    let gone = pad.raw != 0 && !pad_read::button_connected(pad);
-    close(pad, gone);
-    let mut count = 0;
-    let ids = unsafe { SDL_GetGamepads(&mut count) };
-    if ids.is_null() {
-        pad.seen_n = 0;
+    let now = clock::monotonic_ns() / 1_000_000;
+    pad.next_scan_ms = now + RESCAN_MS;
+    let Some(list) = pad_devices::snapshot(&mut pad.devices, pad.raw, pad.motion) else {
+        if connected_id(pad) == 0 && pad.raw != 0 {
+            replace(pad, 0, false);
+        }
+        return;
+    };
+    let current = connected_id(pad);
+    let preferred = envset::value("PAD_DEVICE");
+    let selectable: Vec<Identity> = list
+        .iter()
+        .filter(|device| !device.motion_only)
+        .map(|device| Identity {
+            id: device.id,
+            key: device.key.clone(),
+        })
+        .collect();
+    let wanted = pad.selection.choose(&selectable, &preferred, current);
+    if current != 0 && current == wanted {
+        remember_steam(pad, &list, current);
+        attach_motion(pad, &list);
         return;
     }
-    let list = unsafe { std::slice::from_raw_parts(ids, count as usize) };
-    remember(pad, list);
-    let mut opened = Vec::with_capacity(list.len());
-    for id in list {
-        let raw = unsafe { SDL_OpenGamepad(*id) };
-        if raw.is_null() {
-            continue;
-        }
-        let vendor = unsafe { SDL_GetGamepadVendor(raw) };
-        let steam = unsafe { SDL_GetGamepadSteamHandle(raw) };
-        let sensors = unsafe {
-            SDL_GamepadHasSensor(raw, SDL_SENSOR_GYRO)
-                && SDL_GamepadHasSensor(raw, SDL_SENSOR_ACCEL)
-        };
-        opened.push(Opened {
-            raw: raw as usize,
-            vendor,
-            steam,
-            sensors,
-        });
+    let mut next = pad_devices::open_id(&mut pad.devices, wanted);
+    if next == 0 && current != 0 {
+        // A failed arrival must not discard a pad that still works.
+        return;
     }
-    unsafe { SDL_free(ids as *mut _) };
-    select(pad, opened);
+    if next == 0 {
+        for device in &selectable {
+            if device.id == wanted {
+                continue;
+            }
+            next = pad_devices::open_id(&mut pad.devices, device.id);
+            if next != 0 {
+                break;
+            }
+        }
+    }
+    replace(pad, next, current != 0);
     if pad.raw == 0 {
         return;
     }
+    remember_steam(pad, &list, id_of(pad.raw));
+    attach_motion(pad, &list);
     describe(pad);
 }
 
-struct Opened {
-    raw: usize,
-    vendor: u16,
-    steam: u64,
-    sensors: bool,
+fn connected_id(pad: &Pad) -> u32 {
+    if pad_read::button_connected(pad) {
+        id_of(pad.raw)
+    } else {
+        0
+    }
 }
 
-/// A gamepad id that was not in the last scan. Used when a Steam Input pad is
-/// already open and its Valve controller shows up afterwards.
-pub(super) fn valve_arrived(pad: &Pad) -> bool {
-    let mut count = 0;
-    let ids = unsafe { SDL_GetGamepads(&mut count) };
-    if ids.is_null() {
-        return false;
+fn connected(raw: usize) -> bool {
+    raw != 0 && unsafe { SDL_GamepadConnected(raw as *mut SDL_Gamepad) }
+}
+
+fn id_of(raw: usize) -> u32 {
+    if raw == 0 {
+        0
+    } else {
+        unsafe { SDL_GetGamepadID(raw as *mut SDL_Gamepad) }.0
     }
-    let list = unsafe { std::slice::from_raw_parts(ids, count as usize) };
-    let fresh = list
+}
+
+fn remember_steam(pad: &mut Pad, list: &[pad_devices::Listed], id: u32) {
+    pad.steam = list
         .iter()
-        .any(|id| !pad.seen[..pad.seen_n as usize].contains(&id.0));
-    unsafe { SDL_free(ids as *mut _) };
-    fresh
+        .find(|device| device.id == id)
+        .map(|device| device.steam)
+        .unwrap_or(0);
 }
 
-fn remember(pad: &mut Pad, ids: &[sdl3_sys::joystick::SDL_JoystickID]) {
-    let n = ids.len().min(pad.seen.len());
-    for (slot, id) in ids.iter().take(n).enumerate() {
-        pad.seen[slot] = id.0;
-    }
-    pad.seen_n = n as u8;
-}
-
-fn close(pad: &mut Pad, announce: bool) {
+fn replace(pad: &mut Pad, next: usize, was_connected: bool) {
     let had = pad.raw != 0;
+    if had && pad.rumble {
+        let raw = pad.raw as *mut SDL_Gamepad;
+        unsafe {
+            SDL_RumbleGamepad(raw, 0, 0, 0);
+            SDL_RumbleGamepadTriggers(raw, 0, 0, 0);
+        }
+    }
     if pad.motion != 0 {
         unsafe { SDL_CloseGamepad(pad.motion as *mut SDL_Gamepad) };
         pad.motion = 0;
@@ -135,64 +162,67 @@ fn close(pad: &mut Pad, announce: bool) {
     pad.steam = 0;
     pad.raw_sensors = false;
     pad.rumble = false;
+    pad.switch_pad = false;
+    pad.hd_until_ms = 0;
     pad.east_a = false;
     pad.labels = [PadFaceLabel::None; 4];
+    pad.motion_note = false;
     pad_read::forget_sensors(pad);
-    if announce && had {
-        eprintln!("input: gamepad disconnected");
+    if had {
+        eprintln!(
+            "{}",
+            if was_connected {
+                "input: gamepad released for selection change"
+            } else {
+                "input: gamepad disconnected"
+            }
+        );
+        MotionFusion::gamepad().restart();
     }
+    pad.raw = next;
 }
 
-fn select(pad: &mut Pad, opened: Vec<Opened>) {
-    let stand_in = opened.iter().any(|pad| pad.steam != 0);
-    let button_at = opened
+fn attach_motion(pad: &mut Pad, list: &[pad_devices::Listed]) {
+    let button = list.iter().find(|device| device.id == id_of(pad.raw));
+    let needs_valve = button.is_some_and(|device| device.steam != 0 && !device.sensors);
+    if !needs_valve {
+        close_motion(pad);
+        return;
+    }
+    let Some(motion) = list
         .iter()
-        .position(|pad| !steam_pads::motion_only(pad.vendor, pad.steam, stand_in));
-    let motion_at = button_at.and_then(|button_at| {
-        let button = &opened[button_at];
-        if button.steam == 0 || button.sensors {
-            return None;
-        }
-        let with_sensors = opened.iter().position(|pad| {
-            steam_pads::motion_only(pad.vendor, pad.steam, true) && pad.sensors
-        });
-        if with_sensors.is_none() {
-            if let Some(silent) = opened
-                .iter()
-                .find(|pad| steam_pads::motion_only(pad.vendor, pad.steam, true))
-            {
+        .find(|device| device.motion_only && device.sensors)
+    else {
+        close_motion(pad);
+        if !pad.motion_note && list.iter().any(|device| device.motion_only) {
+            pad.motion_note = true;
+            let silent = list.iter().find(|device| device.motion_only);
+            if let Some(silent) = silent {
                 eprintln!(
                     "input: \"{}\": no motion sensors through SDL, so motion controls can't read it; its buttons come through Steam Input's pad",
-                    gamepad_name(silent.raw)
+                    pad_devices::name(silent.id)
                 );
             }
         }
-        with_sensors
-    });
-    let keep_button = button_at.map(|index| opened[index].raw).unwrap_or(0);
-    let keep_motion = motion_at.map(|index| opened[index].raw).unwrap_or(0);
-    pad.steam = button_at.map(|index| opened[index].steam).unwrap_or(0);
-    for candidate in &opened {
-        if candidate.raw != keep_button && candidate.raw != keep_motion {
-            unsafe { SDL_CloseGamepad(candidate.raw as *mut SDL_Gamepad) };
-        }
+        return;
+    };
+    if pad.motion != 0 && id_of(pad.motion) == motion.id && connected(pad.motion) {
+        return;
     }
-    pad.raw = keep_button;
-    pad.motion = keep_motion;
-    if keep_motion != 0 {
+    close_motion(pad);
+    pad.motion = pad_devices::open_id(&mut pad.devices, motion.id);
+    if pad.motion != 0 {
         eprintln!(
             "input: \"{}\": motion only, its buttons come through Steam Input's pad",
-            gamepad_name(keep_motion)
+            pad_devices::name(motion.id)
         );
     }
 }
 
-fn gamepad_name(raw: usize) -> String {
-    let name = c_string(unsafe { SDL_GetGamepadName(raw as *mut SDL_Gamepad) });
-    if name.is_empty() {
-        "gamepad".to_string()
-    } else {
-        name
+fn close_motion(pad: &mut Pad) {
+    if pad.motion != 0 {
+        unsafe { SDL_CloseGamepad(pad.motion as *mut SDL_Gamepad) };
+        pad.motion = 0;
     }
 }
 
@@ -205,6 +235,11 @@ fn describe(pad: &mut Pad) {
             false,
         )
     };
+    let kind = unsafe { SDL_GetGamepadType(raw) };
+    pad.switch_pad = kind == SDL_GAMEPAD_TYPE_NINTENDO_SWITCH_PRO
+        || kind == SDL_GAMEPAD_TYPE_NINTENDO_SWITCH_JOYCON_LEFT
+        || kind == SDL_GAMEPAD_TYPE_NINTENDO_SWITCH_JOYCON_RIGHT
+        || kind == SDL_GAMEPAD_TYPE_NINTENDO_SWITCH_JOYCON_PAIR;
     pad.east_a = unsafe {
         SDL_GetGamepadButtonLabel(raw, SDL_GAMEPAD_BUTTON_EAST) == SDL_GAMEPAD_BUTTON_LABEL_A
     };
@@ -243,7 +278,13 @@ fn describe(pad: &mut Pad) {
     eprintln!(
         "input: gamepad \"{}\" ({}, {}{}, east button {})",
         c_string(unsafe { SDL_GetGamepadName(raw) }),
-        if pad.rumble { "rumble" } else { "no rumble" },
+        if pad.switch_pad && envset::value("RUMBLE_HD") != "off" {
+            "HD rumble"
+        } else if pad.rumble {
+            "rumble"
+        } else {
+            "no rumble"
+        },
         if motion {
             "gyro and accelerometer"
         } else if pad.motion != 0 {

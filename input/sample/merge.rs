@@ -17,12 +17,27 @@ use crate::window::pad_read;
 const STICK_DIR: i32 = 16384;
 
 pub fn poll(block_game: bool) -> super::types::NpadSample {
-    let sample = merge();
+    let mut sample = merge();
     if block_game
         && (hold::blocking(&hold::TEXT, sample.buttons.0)
             || hold::blocking(&hold::MENU, sample.buttons.0))
     {
         return neutral();
+    }
+    // This game's controllers read bits 16..19 as the D-pad and take stick
+    // direction from the axes. The host menu derives the bits after the guest
+    // word is built, so a stick can still move that menu.
+    if !block_game {
+        directions(
+            &mut sample.buttons,
+            sample.left,
+            crate::map::Action::StickLLeft,
+        );
+        directions(
+            &mut sample.buttons,
+            sample.right,
+            crate::map::Action::StickRLeft,
+        );
     }
     sample
 }
@@ -82,8 +97,6 @@ fn merge() -> super::types::NpadSample {
     }
     left = sticks[0];
     right = sticks[1];
-    directions(&mut buttons, left, crate::map::Action::StickLLeft);
-    directions(&mut buttons, right, crate::map::Action::StickRLeft);
     super::types::NpadSample {
         buttons,
         left,

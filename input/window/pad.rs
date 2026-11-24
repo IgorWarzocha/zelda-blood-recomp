@@ -2,6 +2,8 @@
 
 use std::sync::{Mutex, OnceLock};
 
+use super::pad_choose::Selection;
+use super::pad_devices::Cached;
 use crate::map::{PAD_COUNT, PadFaceLabel, PadId};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -28,11 +30,19 @@ pub struct Pad {
     pub steam: u64,
     /// `raw` itself has a gyro and accelerometer.
     pub raw_sensors: bool,
-    /// Instance ids from the last scan. A new id is a controller arriving later.
-    pub seen: [u32; 16],
-    pub seen_n: u8,
+    /// Button-pad choice across scans. The device cache sits beside it so a
+    /// known instance is not opened again on the poll.
+    pub(super) selection: Selection,
+    pub(super) devices: Vec<Cached>,
+    /// The missing-gyro note was already printed for this button pad.
+    pub(super) motion_note: bool,
     pub joy: usize,
     pub rumble: bool,
+    /// Pro Controller or Joy-Con. Its HD packet replaces the two-motor mapping.
+    pub switch_pad: bool,
+    /// Monotonic ms when the current HD packet should become neutral.
+    /// Zero if none. `SDL_SendGamepadEffect` does not time out on its own.
+    pub(super) hd_until_ms: u64,
     pub east_a: bool,
     pub labels: [PadFaceLabel; 4],
     pub mode: Mode,
@@ -56,10 +66,13 @@ impl Pad {
             motion: 0,
             steam: 0,
             raw_sensors: false,
-            seen: [0; 16],
-            seen_n: 0,
+            selection: Selection::new(),
+            devices: Vec::new(),
+            motion_note: false,
             joy: 0,
             rumble: false,
+            switch_pad: false,
+            hd_until_ms: 0,
             east_a: false,
             labels: [PadFaceLabel::None; 4],
             mode: Mode::Unstarted,

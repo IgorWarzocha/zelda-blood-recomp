@@ -14,7 +14,8 @@ use sdl3_sys::gamepad::{
     SDL_GAMEPAD_BUTTON_START, SDL_GAMEPAD_BUTTON_WEST, SDL_Gamepad, SDL_GamepadConnected,
     SDL_GamepadHasSensor, SDL_GetGamepadAxis, SDL_GetGamepadButton, SDL_GetGamepadID,
     SDL_GetGamepadName, SDL_GetGamepadSensorData, SDL_GetGamepadSensorDataRate, SDL_RumbleGamepad,
-    SDL_RumbleGamepadTriggers, SDL_SetGamepadSensorEnabled, SDL_UpdateGamepads,
+    SDL_RumbleGamepadTriggers, SDL_SendGamepadEffect, SDL_SetGamepadSensorEnabled,
+    SDL_UpdateGamepads,
 };
 use sdl3_sys::sensor::{SDL_SENSOR_ACCEL, SDL_SENSOR_GYRO};
 
@@ -25,7 +26,6 @@ use crate::envset;
 use crate::map::{PAD_COUNT, PadId};
 
 const TRIGGER_ON: i32 = 16384;
-const RESCAN_MS: u64 = 1000;
 /// Identical gyro bits for longer than this mean the sensor has stopped.
 const GYRO_STILL_NS: u64 = 1_200_000_000;
 /// Minimum gap between sensor releases.
@@ -37,15 +37,13 @@ pub fn read(pad: &mut Pad) -> Option<Physical> {
         return None;
     }
     let now = clock::monotonic_ns() / 1_000_000;
-    // This path opens a pad and keeps it. A Steam Input pad has no gyro; the
-    // Valve controller that does can be enumerated after that pad is already open.
-    if now >= pad.next_scan_ms && (!settled(pad) || awaiting_valve(pad)) {
-        pad.next_scan_ms = now + RESCAN_MS;
-        if !settled(pad) || super::pad_scan::valve_arrived(pad) {
-            scan(pad);
-        }
+    // Same one-second cadence with or without a pad. A new button pad takes
+    // over; a known instance is not opened again.
+    if now >= pad.next_scan_ms {
+        scan(pad);
     }
     unsafe { SDL_UpdateGamepads() };
+    expire_hd(pad);
     if !alive(pad) {
         return None;
     }
@@ -68,16 +66,69 @@ pub fn read(pad: &mut Pad) -> Option<Physical> {
     })
 }
 
-pub fn rumble(pad: &Pad, low: u16, high: u16, ms: u32) -> bool {
+pub fn rumble(pad: &mut Pad, low: u16, high: u16, ms: u32) -> bool {
     if pad.mode != Mode::Gamepad || pad.raw == 0 || !pad.rumble {
         return false;
     }
     let raw = pad.raw as *mut SDL_Gamepad;
     let ok = unsafe { SDL_RumbleGamepad(raw, low, high, ms) };
+    if ok {
+        // This replaces an HD packet, and SDL's duration stops it.
+        pad.hd_until_ms = 0;
+    }
     if envset::boolean("RUMBLE_TRIGGERS") {
         unsafe { SDL_RumbleGamepadTriggers(raw, high, high, ms) };
     }
     ok
+}
+
+const HD_NEUTRAL: [[f32; 4]; 2] = [[0.0, 160.0, 0.0, 320.0]; 2];
+
+/// Both sides' bands, or a neutral packet when `ms` is 0. Other pads return false.
+/// `RUMBLE_HD` selects this path. It does not cancel a packet already sent.
+pub fn rumble_hd(pad: &mut Pad, sides: [[f32; 4]; 2], ms: u32) -> bool {
+    if pad.mode != Mode::Gamepad || !switch_hd(pad) {
+        return false;
+    }
+    let ok = send_hd(pad, if ms == 0 { HD_NEUTRAL } else { sides });
+    if ok {
+        pad.hd_until_ms = if ms == 0 {
+            0
+        } else {
+            now_ms().saturating_add(u64::from(ms))
+        };
+    }
+    ok
+}
+
+fn send_hd(pad: &Pad, sides: [[f32; 4]; 2]) -> bool {
+    if pad.raw == 0 {
+        return false;
+    }
+    let packet = super::switch_rumble::packet(sides);
+    let raw = pad.raw as *mut SDL_Gamepad;
+    unsafe { SDL_SendGamepadEffect(raw, packet.as_ptr().cast(), packet.len() as std::ffi::c_int) }
+}
+
+/// `SDL_RumbleGamepad` ends itself from `SDL_UpdateGamepads` after `duration_ms`.
+/// An HD packet has no duration, so the same update sends neutral when it is due.
+/// The setting is not consulted: turning it off must not strand a packet already sent.
+/// A failed send leaves the deadline so the next poll tries again.
+fn expire_hd(pad: &mut Pad) {
+    if pad.hd_until_ms == 0 || now_ms() < pad.hd_until_ms {
+        return;
+    }
+    if send_hd(pad, HD_NEUTRAL) {
+        pad.hd_until_ms = 0;
+    }
+}
+
+fn now_ms() -> u64 {
+    clock::monotonic_ns() / 1_000_000
+}
+
+fn switch_hd(pad: &Pad) -> bool {
+    pad.switch_pad && envset::value("RUMBLE_HD") != "off"
 }
 
 pub fn sensors(pad: &mut Pad) -> Option<([f32; 3], [f32; 3])> {
@@ -85,6 +136,7 @@ pub fn sensors(pad: &mut Pad) -> Option<([f32; 3], [f32; 3])> {
         return None;
     }
     unsafe { SDL_UpdateGamepads() };
+    expire_hd(pad);
     if !arm(pad) {
         pad.gyro_same_since_ns = 0;
         return None;
@@ -119,17 +171,8 @@ pub fn has_motion(pad: &Pad) -> bool {
         }
 }
 
-pub(super) fn settled(pad: &Pad) -> bool {
-    alive(pad) && (pad.motion == 0 || gamepad_connected(pad.motion))
-}
-
 pub(super) fn button_connected(pad: &Pad) -> bool {
     gamepad_connected(pad.raw)
-}
-
-/// Steam Input is the button pad and its gyro is still missing.
-fn awaiting_valve(pad: &Pad) -> bool {
-    pad.steam != 0 && pad.motion == 0 && !pad.raw_sensors
 }
 
 fn sensor_raw(pad: &Pad) -> *mut SDL_Gamepad {

@@ -20,7 +20,8 @@ pub enum StickSide {
     Right,
 }
 
-/// Bits of [`Action`]. Stick directions occupy bits 16..23 once a sample derives them.
+/// Bits of [`Action`]. The host menu derives stick directions into bits 16..23.
+/// The guest npad word leaves those bits clear.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Hash)]
 pub struct NpadButtons(pub u64);
 

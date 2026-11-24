@@ -11,6 +11,7 @@ pub(super) struct Vibration {
     at: [Option<u64>; 2],
     allowed: bool,
     sent: [u16; 2],
+    sent_hd: [[f32; 4]; 2],
     sent_at: Option<u64>,
     absence_logged: bool,
 }
@@ -22,6 +23,7 @@ impl Default for Vibration {
             at: [None; 2],
             allowed: true,
             sent: [0; 2],
+            sent_hd: [NEUTRAL; 2],
             sent_at: None,
             absence_logged: false,
         }
@@ -113,6 +115,9 @@ impl Vibration {
     fn update(&mut self) -> Result<(), Error> {
         let now = clock::monotonic_ns();
         let mut bands = [0.0f32; 2];
+        let mut hd = [NEUTRAL; 2];
+        let strength = setting("RUMBLE_STRENGTH", 130.0).clamp(0.0, 300.0) / 100.0;
+        let curve = setting("RUMBLE_CURVE", 0.6).clamp(0.2, 1.5);
         for side in 0..2 {
             if !self.allowed || self.at[side].is_none_or(|at| now.saturating_sub(at) > 250_000_000)
             {
@@ -122,24 +127,32 @@ impl Vibration {
             let (al, ah, sl, sh) = (clamp(al), clamp(ah), light(fl), light(fh));
             bands[0] = bands[0].max(((al * (1.0 - sl)).powi(2) + (ah * (1.0 - sh)).powi(2)).sqrt());
             bands[1] = bands[1].max(((al * sl).powi(2) + (ah * sh).powi(2)).sqrt());
+            hd[side] = [
+                shaped(al, curve, strength),
+                fl,
+                shaped(ah, curve, strength),
+                fh,
+            ];
         }
-        let strength = setting("RUMBLE_STRENGTH", 130.0).clamp(0.0, 300.0) / 100.0;
-        let curve = setting("RUMBLE_CURVE", 0.6).clamp(0.2, 1.5);
         let motors = bands.map(|amplitude| rumble_motor(clamp(amplitude), curve, strength));
         let on = motors != [0; 2];
+        let changed = motors != self.sent || hd != self.sent_hd;
         let gap = self.sent_at.map_or(u64::MAX, |at| now.saturating_sub(at));
-        if if motors != self.sent {
+        if if changed {
             on && gap < 10_000_000
         } else {
             !on || gap < 50_000_000
         } {
             return Ok(());
         }
-        let accepted = Sampler::new().rumble(Rumble {
-            low: motors[0],
-            high: motors[1],
-            duration_ms: if on { 250 } else { 0 },
-        });
+        let duration_ms = if on { 250 } else { 0 };
+        let mut sampler = Sampler::new();
+        let accepted = sampler.rumble_hd(hd, duration_ms)
+            || sampler.rumble(Rumble {
+                low: motors[0],
+                high: motors[1],
+                duration_ms,
+            });
         if !accepted && !self.absence_logged {
             // Logical vibration handles also exist for keyboard-only play, as in the reference.
             eprintln!(
@@ -148,6 +161,7 @@ impl Vibration {
             self.absence_logged = true;
         }
         self.sent = motors;
+        self.sent_hd = hd;
         self.sent_at = Some(now);
         Ok(())
     }
@@ -163,6 +177,9 @@ fn setting(key: &str, fallback: f32) -> f32 {
         .and_then(|value| value.parse::<f32>().ok())
         .filter(|value| value.is_finite())
         .unwrap_or(fallback)
+}
+fn shaped(amplitude: f32, curve: f32, strength: f32) -> f32 {
+    rumble_motor(amplitude, curve, strength) as f32 / 65535.0
 }
 fn clamp(value: f32) -> f32 {
     if value > 0.0 { value.min(1.0) } else { 0.0 }
