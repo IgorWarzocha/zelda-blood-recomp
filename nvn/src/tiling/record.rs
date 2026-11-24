@@ -24,9 +24,10 @@ pub(super) fn buffer(
 }
 
 impl Transfer {
-    pub(super) fn raw_barrier(&self) -> vk::BufferMemoryBarrier2<'static> {
-        let range = &self.hazard;
-        buffer(self.raw.handle, range.start, range.end - range.start)
+    pub(super) fn raw_barriers(&self) -> impl Iterator<Item = vk::BufferMemoryBarrier2<'static>> + '_ {
+        self.hazard_ranges().iter().map(|range| {
+            buffer(self.raw.handle, range.start, range.end - range.start)
+        })
     }
 
     pub(super) fn image_barrier(&self) -> vk::ImageMemoryBarrier2<'static> {
@@ -69,20 +70,29 @@ impl Transfer {
             .src_access_mask(general)
             .dst_stage_mask(COPY)
             .dst_access_mask(image_access)];
-        // This range orders device accesses. It grants no raw ownership and
-        // does not change the exact transfer mask or publication footprint.
-        let raw = self.raw_barrier();
-        let before_raw = [raw
-            .src_stage_mask(ALL)
-            .src_access_mask(general)
-            .dst_stage_mask(COMPUTE)
-            .dst_access_mask(raw_access)];
+        // These word-aligned ranges order actual device accesses; the mask
+        // remains the exact byte-authority proof. Keep the common dense case
+        // on the stack and reuse the same barriers for the release below.
+        let mut single = [self.raw_barriers().next().unwrap()];
+        let mut fragmented = Vec::new();
+        let raw = if self.raw_runs.is_empty() {
+            &mut single[..]
+        } else {
+            fragmented.extend(self.raw_barriers());
+            &mut fragmented[..]
+        };
+        for before in raw.iter_mut() {
+            before.src_stage_mask = ALL;
+            before.src_access_mask = general;
+            before.dst_stage_mask = COMPUTE;
+            before.dst_access_mask = raw_access;
+        }
         unsafe {
             d.cmd_pipeline_barrier2(
                 cmd,
                 &vk::DependencyInfo::default()
                     .image_memory_barriers(&before_image)
-                    .buffer_memory_barriers(&before_raw),
+                    .buffer_memory_barriers(raw),
             );
         }
         if img.astc.is_none() {
@@ -187,11 +197,12 @@ impl Transfer {
                 }
             }
         }
-        let after_raw = [raw
-            .src_stage_mask(COMPUTE)
-            .src_access_mask(raw_access)
-            .dst_stage_mask(ALL)
-            .dst_access_mask(general)];
+        for after in raw.iter_mut() {
+            after.src_stage_mask = COMPUTE;
+            after.src_access_mask = raw_access;
+            after.dst_stage_mask = ALL;
+            after.dst_access_mask = general;
+        }
         let after_image = [image
             .src_stage_mask(COPY)
             .src_access_mask(image_access)
@@ -202,7 +213,7 @@ impl Transfer {
                 cmd,
                 &vk::DependencyInfo::default()
                     .image_memory_barriers(&after_image)
-                    .buffer_memory_barriers(&after_raw),
+                    .buffer_memory_barriers(raw),
             );
         }
     }

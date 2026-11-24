@@ -5,7 +5,7 @@ use crate::{
     texture::{aspects, block_geometry},
 };
 use ash::vk;
-use std::sync::Arc;
+use std::{ops::Range, sync::Arc};
 #[derive(Copy, Clone, Eq, PartialEq, Hash)]
 pub struct TextureRegion {
     pub level: u32,
@@ -80,10 +80,34 @@ impl TextureRegion {
 pub(crate) struct TransferRegions {
     pub image: Surface,
     pub buffer: Span,
+    /// Exact relative buffer runs. Empty means the full contiguous span.
+    pub ranges: Vec<Range<u64>>,
     pub read: bool,
     pub regions: Vec<vk::BufferImageCopy>,
 }
 impl TransferRegions {
+    pub fn buffer_spans(&self, mut visit: impl FnMut(&Span)) {
+        if self.ranges.is_empty() {
+            visit(&self.buffer);
+        } else {
+            for range in &self.ranges {
+                visit(&self.buffer.slice(range.start, range.end - range.start));
+            }
+        }
+    }
+
+    /// Callers build runs in byte order while qualifying the copy. Adjacent
+    /// rows/slices share one hazard span, with padding left unclaimed.
+    pub fn push_run(runs: &mut Vec<Range<u64>>, start: u64, end: u64) {
+        if let Some(last) = runs.last_mut()
+            && last.end == start
+        {
+            last.end = end;
+        } else {
+            runs.push(start..end);
+        }
+    }
+
     pub fn record(&self, cmd: vk::CommandBuffer) {
         let i = &self.image.0;
         i.barrier(
@@ -148,6 +172,7 @@ impl Recorder<'_> {
                 image: image.clone(),
                 regions: vec![r.copy.buffer_offset(buffer.offset)],
                 read: false,
+                ranges: Vec::new(),
                 buffer,
             }));
         }

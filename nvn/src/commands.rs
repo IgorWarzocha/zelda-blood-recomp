@@ -10,6 +10,7 @@ use crate::{
     surface::{ImageCopy, Transfer},
 };
 use std::{collections::BTreeMap, sync::Arc};
+mod overlapping;
 
 #[derive(Clone, Copy)]
 pub(crate) enum CopyOrigin {
@@ -226,15 +227,7 @@ impl Recorder<'_> {
         let src = self.resolve_access(source, size, true, false, false)?;
         let dst = self.resolve_access(destination, size, false, true, true)?;
         if src.iter().any(|s| dst.iter().any(|d| s.overlaps(d))) {
-            // A later mapped piece can alias an earlier one. Snapshot all source
-            // bytes before the first write, on the device rather than through RAM.
-            let scratch = Span {
-                buffer: Buffer::new(self.ctx, size, false)?,
-                offset: 0,
-                len: size,
-            };
-            self.copy_spans(&src, std::slice::from_ref(&scratch), CopyOrigin::Guest);
-            self.copy_spans(&[scratch], &dst, CopyOrigin::Guest);
+            self.copy_overlapping(&src, &dst)?;
         } else {
             self.copy_spans(&src, &dst, CopyOrigin::Guest)
         }

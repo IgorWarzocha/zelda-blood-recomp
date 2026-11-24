@@ -68,14 +68,17 @@ impl Recorder<'_> {
                 .and_then(|n| n.checked_mul(h))
                 .ok_or(Error::Invalid("Vulkan image height overflow"))?;
         }
+        let mut ranges = Vec::new();
         if row == tight && pitch == dense {
             self.attach(&source, !download, download, download)?;
         } else {
             // GPU never accesses the row/slice padding. Do not transfer guest CPU ownership of those holes.
             for z in 0..u64::from(deep) {
                 for y in 0..rows {
+                    let offset = z * pitch + y * row;
+                    TransferRegions::push_run(&mut ranges, offset, offset + tight);
                     self.attach(
-                        &source.slice(z * pitch + y * row, tight)?,
+                        &source.slice(offset, tight)?,
                         !download,
                         download,
                         download,
@@ -87,6 +90,7 @@ impl Recorder<'_> {
         self.ops.push(Op::Regions(TransferRegions {
             image: image.clone(),
             buffer: source.span,
+            ranges,
             read: download,
             regions: vec![r.copy],
         }));

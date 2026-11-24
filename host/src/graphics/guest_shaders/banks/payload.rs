@@ -30,11 +30,12 @@ impl Payload {
         publication: &mut nvn::DataPublication,
         device: &nvn::Preparation,
         prefix: usize,
-        ignored: Option<u32>,
+        fixed: Option<&Arc<[std::ops::Range<u32>]>>,
+        ignored: [u32; 3],
     ) -> Result<nvn::PhysicalSlice, nvn::Error> {
         match self {
-            Self::Dense(bytes) => publication.publish_bytes(device, bytes, prefix, ignored),
-            Self::Sparse(patch) => publication.publish_sparse(device, patch, prefix, ignored),
+            Self::Dense(bytes) => publication.publish_bytes(device, bytes, prefix, fixed, ignored),
+            Self::Sparse(patch) => publication.publish_sparse(device, patch, prefix, fixed, ignored),
         }
     }
 
