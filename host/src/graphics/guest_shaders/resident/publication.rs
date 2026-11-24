@@ -225,6 +225,7 @@ impl Publication {
             device,
             input.artifact.stage != n::Stage::Compute,
         )?;
+        windows.trace_admission(input.source);
         let window_start = uses.len();
         uses.extend_from_slice(&windows.uses);
         holes.extend_from_slice(&windows.holes);

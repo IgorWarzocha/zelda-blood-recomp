@@ -55,6 +55,18 @@ impl PhysicalSlice {
             .map(|mapping| crate::MapWitness(Arc::clone(mapping)))
     }
 
+    /// Retain full geometry only for one original mapping. An affine slice
+    /// deliberately keeps every original row and cannot become this loan.
+    pub fn binding_row(&self) -> Option<crate::BindingRow> {
+        if self.private_data || self.draw_operand || !self.writable {
+            return None;
+        }
+        match &self.origin {
+            Origin::Row(row) => Some(crate::BindingRow(row.clone())),
+            _ => None,
+        }
+    }
+
     /// Check the original mapping incarnations without copying their owners.
     /// This grants no current-byte, alias, device or vacant-range authority.
     pub fn mappings_current(&self) -> bool {

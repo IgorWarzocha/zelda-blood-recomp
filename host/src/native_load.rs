@@ -64,7 +64,8 @@ pub(crate) fn open(
         .finish(exefs)
         .map_err(|error| fault(error.to_string()))?;
     // SAFETY: the initial DSO owner has not been published to workers.
-    unsafe { guest.prepare_hot_text(path, fs::hash_file) }
+    let headroom = || platform::memory::memory_headroom().map(|p| p.available_bytes);
+    unsafe { guest.prepare_hot_text(path, profile, fs::hash_file, headroom) }
         .map_err(|error| fault(error.to_string()))?;
     eprintln!(
         "host: compiled guest verified ({} functions)",

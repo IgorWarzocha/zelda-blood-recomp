@@ -2,6 +2,7 @@
 
 from bisect import bisect_right
 from collections import Counter
+from contextlib import contextmanager
 from dataclasses import dataclass
 from hashlib import file_digest
 import json
@@ -13,13 +14,19 @@ from elftools.elf.elffile import ELFFile
 
 
 HUGE = 2 * 1024 * 1024
-HOT_RX_MAX_PAGES = 8
+# Keep in step with the loader's private resident RX budget.
+HOT_RX_MAX_PAGES = 16
 SHN_XINDEX = 0xffff
 ALIGN_LINK = ['-Wl,-z,max-page-size=0x200000', '-Wl,-z,separate-loadable-segments',
               '-Wl,-z,text', '-Wl,--build-id=sha1', '-Wl,--no-relax', '-Wl,--icf=none']
 GUEST_SYMBOL = re.compile(r'(?:f_|cg_core_)[0-9a-f]+')
+OBSERVER_SYMBOLS = {'cg_install_observer', 'bridge_observed_call'}
 SAMPLE = re.compile(r'\s*(\d+)/(\d+)\s+(\d+)\.(\d{9}):\s+cpu-clock:u:\s*'
                     r'([0-9a-f]+)\s+\((.*)\)\s*')
+
+
+class NoLayoutBenefit(ValueError):
+    pass
 
 
 def read_json(path):
@@ -55,7 +62,7 @@ class Image:
     functions: dict
 
 
-def inspect(path, aligned=False):
+def inspect(path, aligned=False, *, ordinary_native=False):
     with path.open('rb') as file:
         elf = ELFFile(file)
         if (elf.elfclass != 64 or not elf.little_endian or elf['e_type'] != 'ET_DYN'
@@ -91,15 +98,18 @@ def inspect(path, aligned=False):
             raise ValueError('layout requires an exact build ID and the original symbol table')
         functions = {}
         for symbol in table.iter_symbols():
-            if not GUEST_SYMBOL.fullmatch(symbol.name):
+            name = symbol.name
+            if ordinary_native and name in OBSERVER_SYMBOLS and symbol['st_shndx'] != 'SHN_UNDEF':
+                raise ValueError(f'native layout excludes original-call observer code in {path}')
+            if not GUEST_SYMBOL.fullmatch(name):
                 continue
             start, size = symbol['st_value'], symbol['st_size']
             if (symbol['st_info']['type'] != 'STT_FUNC' or not size
                     or not rx.p_vaddr <= start < start + size <= rx.p_vaddr + rx.p_filesz):
                 continue
-            if symbol.name in functions:
-                raise ValueError(f'ambiguous guest function: {symbol.name}')
-            functions[symbol.name] = start, size
+            if name in functions:
+                raise ValueError(f'ambiguous guest function: {name}')
+            functions[name] = start, size
         if not functions:
             raise ValueError('layout found no guest functions in the RX load')
         return Image(ids.pop(), rx, functions)
@@ -133,7 +143,23 @@ def verify_native_objects(paths):
                 raise ValueError(f'native object lacks independent guest executable sections: {path}')
 
 
-def capture_profile(capture, dso):
+@contextmanager
+def sample_stream(raw):
+    command = ['perf', 'script', '-i', raw, '-G', '--no-inline', '--no-demangle', '--ns',
+               '-F', 'pid,tid,time,event,ip,dso']
+    with subprocess.Popen(command, stdout=subprocess.PIPE, text=True) as process:
+        try:
+            yield process.stdout
+        except BaseException:
+            if process.poll() is None:
+                process.terminate()
+            process.wait()
+            raise
+        if code := process.wait():
+            raise subprocess.CalledProcessError(code, command)
+
+
+def capture_profile(capture, dso, *, ordinary_native=False):
     """Count sampled leaf IPs only, from the original bounded raw recording."""
     run = read_json(capture / 'run.json')
     profile = capture / 'cpu-profile-private'
@@ -145,13 +171,15 @@ def capture_profile(capture, dso):
         sha = file_digest(source, 'sha256').hexdigest()
     if sha != original['sha256']:
         raise ValueError('profile DSO bytes do not match the run manifest')
-    image = inspect(dso)
+    image = inspect(dso, ordinary_native=ordinary_native)
     build_ids = subprocess.check_output(['perf', 'buildid-list', '-i', raw], text=True)
     recorded = {fields[0] for line in build_ids.splitlines()
                 if len(fields := line.split(maxsplit=1)) == 2 and fields[1] == original['path']}
     owners = [owner for owner in maps['executable_owners'] if owner['path'] == original['path']]
     if (recorded != {image.build_id} or len(owners) != 1
-            or maps['status'] != 'captured' or maps['pid'] != sync['pid']):
+            or maps['status'] != 'captured' or maps['pid'] != sync['pid']
+            or maps['process_start_ticks'] != sync['process_start_ticks']
+            or maps['clock'] != sync['clock']):
         raise ValueError('profile recording does not identify one exact DSO owner')
     owner = owners[0]
     rx = image.rx
@@ -181,27 +209,25 @@ def capture_profile(capture, dso):
     if any(left[1] > right[0] for left, right in zip(spans, spans[1:])):
         raise ValueError('ambiguous overlapping guest function extents in profile DSO')
     starts = [span[0] for span in spans]
-    stream = subprocess.check_output(
-        ['perf', 'script', '-i', raw, '-G', '--no-inline', '--no-demangle', '--ns',
-         '-F', 'pid,tid,time,event,ip,dso'], text=True)
     counts = Counter()
     direct = outside = 0
-    for line in stream.splitlines():
-        row = SAMPLE.fullmatch(line)
-        if not row or int(row[1]) != sync['pid'] or int(row[2]) not in tids:
-            continue
-        if not begin <= int(row[3]) * 10**9 + int(row[4]) < end or row[6] != original['path']:
-            continue
-        ip = int(row[5], 16)
-        offset = ip - owner['start'] + owner['file_offset']
-        if not (owner['start'] <= ip < owner['end'] and rx.p_offset <= offset < rx.p_offset + rx.p_filesz):
-            outside += 1
-            continue
-        direct += 1
-        vma = offset - rx.p_offset + rx.p_vaddr
-        pos = bisect_right(starts, vma) - 1
-        if pos >= 0 and vma < spans[pos][1]:
-            counts[spans[pos][2]] += 1
+    with sample_stream(raw) as stream:
+        for line in stream:
+            row = SAMPLE.fullmatch(line)
+            if not row or int(row[1]) != sync['pid'] or int(row[2]) not in tids:
+                continue
+            if not begin <= int(row[3]) * 10**9 + int(row[4]) < end or row[6] != original['path']:
+                continue
+            ip = int(row[5], 16)
+            offset = ip - owner['start'] + owner['file_offset']
+            if not (owner['start'] <= ip < owner['end'] and rx.p_offset <= offset < rx.p_offset + rx.p_filesz):
+                outside += 1
+                continue
+            direct += 1
+            vma = offset - rx.p_offset + rx.p_vaddr
+            pos = bisect_right(starts, vma) - 1
+            if pos >= 0 and vma < spans[pos][1]:
+                counts[spans[pos][2]] += 1
     if outside or not counts:
         raise ValueError(f'profile has {sum(counts.values())} eligible guest samples '
                          f'and {outside} DSO IPs outside its exact map')
@@ -211,9 +237,9 @@ def capture_profile(capture, dso):
     return image, counts, receipt
 
 
-def order_file(work, profile, control):
+def order_file(work, profile, control, *, ordinary_native=False):
     original, counts, receipt = profile
-    control = inspect(control, aligned=True)
+    control = inspect(control, aligned=True, ordinary_native=ordinary_native)
     order = []
     for name, count in sorted(counts.items(), key=lambda item: (-item[1], item[0])):
         # A strong native shim and an identically named baseline C body are
@@ -248,9 +274,9 @@ def footprint(image, order):
                                          if start + size <= 128 * 1024 * 1024))
 
 
-def verify_order(work, planned, ordered_path, control_path):
+def verify_order(work, planned, ordered_path, control_path, *, ordinary_native=False):
     _, order, control, receipt = planned
-    ordered = inspect(ordered_path, aligned=True)
+    ordered = inspect(ordered_path, aligned=True, ordinary_native=ordinary_native)
     sizes = lambda image: {name: size for name, (_, size) in image.functions.items()}
     if sizes(control) != sizes(ordered):
         raise ValueError('reordering changed guest function symbols or sizes')
@@ -263,7 +289,7 @@ def verify_order(work, planned, ordered_path, control_path):
     before, after = footprint(control, order), footprint(ordered, order)
     if (ordered.build_id == control.build_id
             or after['prefix_90pct_2mib_pages'] >= before['prefix_90pct_2mib_pages']):
-        raise ValueError('ordered link did not shrink the sampled 90% RX prefix')
+        raise NoLayoutBenefit('ordered link did not shrink the sampled 90% RX prefix')
     for record, product in ((before, control_path), (after, ordered_path)):
         with product.open('rb') as file:
             record['sha256'] = file_digest(file, 'sha256').hexdigest()

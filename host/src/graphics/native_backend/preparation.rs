@@ -10,6 +10,7 @@ pub(in crate::graphics) struct Preparation {
     mappings: Cell<usize>,
     cold_images: Cell<usize>,
     coverage: Cell<[usize; 3]>,
+    windows: Cell<[usize; 8]>,
 }
 
 #[derive(Clone, Copy)]
@@ -17,6 +18,7 @@ pub(in crate::graphics) struct Counts {
     pub mappings: usize,
     pub cold_images: usize,
     pub coverage: [usize; 3],
+    pub windows: [usize; 8],
 }
 
 impl Preparation {
@@ -27,6 +29,7 @@ impl Preparation {
             mappings: Cell::new(0),
             cold_images: Cell::new(0),
             coverage: Cell::new([0; 3]),
+            windows: Cell::new([0; 8]),
         }
     }
 
@@ -49,6 +52,15 @@ impl Preparation {
             *out += value;
         }
         self.coverage.set(coverage);
+        self.window_work(counts.windows);
+    }
+
+    pub(in crate::graphics) fn window_work(&self, work: [usize; 8]) {
+        let mut windows = self.windows.get();
+        for (out, value) in windows.iter_mut().zip(work) {
+            *out += value;
+        }
+        self.windows.set(windows);
     }
 
     fn mapped<T>(
@@ -78,6 +90,7 @@ impl Preparation {
             mappings: self.mappings.get(),
             cold_images: self.cold_images.get(),
             coverage: self.coverage.get(),
+            windows: self.windows.get(),
         }
     }
 

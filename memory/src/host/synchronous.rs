@@ -10,6 +10,7 @@ mod dirty;
 mod generations;
 mod preservation;
 mod receipts;
+mod spans;
 
 #[derive(Default)]
 pub(super) struct Synchronous {
@@ -32,28 +33,8 @@ impl Synchronous {
         next != 0 && hi <= self.ranges[next - 1].1
     }
 
-    pub(super) fn spans(&self, lo: u64, hi: u64) -> Vec<(u64, u64, bool)> {
-        let mut at = lo;
-        let mut spans = Vec::new();
-        if lo >= hi {
-            return spans;
-        }
-        let first = self.ranges.partition_point(|&(_, end)| end <= lo);
-        for &(start, end) in &self.ranges[first..] {
-            if start >= hi {
-                break;
-            }
-            if at < start {
-                spans.push((at, start.min(hi), false));
-            }
-            let end = end.min(hi);
-            spans.push((at.max(start), end, true));
-            at = end;
-        }
-        if at < hi {
-            spans.push((at, hi, false));
-        }
-        spans
+    pub(super) fn spans(&self, lo: u64, hi: u64) -> spans::Spans<'_> {
+        spans::Spans::new(&self.ranges, lo, hi)
     }
 
     fn promote(
@@ -70,7 +51,10 @@ impl Synchronous {
             if self.covers(lo, hi) {
                 continue;
             }
-            for (start, end, sync) in self.spans(lo, hi) {
+            // Promotion mutates this very interval owner. Keep its original
+            // partition until every selected registration transition finishes.
+            let spans: Vec<_> = self.spans(lo, hi).collect();
+            for (start, end, sync) in spans {
                 if !sync {
                     if let Err(error) = native_watch::promote(async_fd, sync_fd, start, end - start)
                     {
@@ -121,7 +105,9 @@ impl Synchronous {
         let end = addr
             .checked_add(size)
             .ok_or_else(|| io::Error::other("COW write overflow"))?;
-        for (lo, hi, sync) in self.spans(addr & !(PAGE_SIZE - 1), round_end(end)?) {
+        for (lo, hi, sync) in
+            spans::Spans::new(&self.ranges, addr & !(PAGE_SIZE - 1), round_end(end)?)
+        {
             if sync {
                 self.expire_first_write(lo, hi);
                 self.dirty.insert(lo, hi);
@@ -165,7 +151,7 @@ impl CpuGuard {
         let end = addr
             .checked_add(size)
             .ok_or_else(|| io::Error::other("watch range overflow"))?;
-        Ok(self.state()?.sync.spans(addr, end))
+        Ok(self.state()?.sync.spans(addr, end).collect())
     }
 
     /// Observe revoked asynchronous pages at this history-locked cut instead
@@ -183,22 +169,20 @@ impl CpuGuard {
             .checked_add(size)
             .ok_or_else(|| io::Error::other("watch range overflow"))?;
         let state = self.state()?;
-        let spans = state.sync.spans(addr, end);
-        if !state.pages.overlaps(addr, end) {
-            return Ok(spans);
+        let mut spans = state.sync.spans(addr, end).peekable();
+        // Synchronous dirtiness survives PTE revocation, so an entirely
+        // synchronous observation needs no GPU-guard catalogue query at all.
+        if spans.peek().is_some_and(|&(_, hi, sync)| sync && hi == end)
+            || !state.pages.overlaps(addr, end)
+        {
+            return Ok(spans.collect());
         }
-        let mut observed = Vec::with_capacity(spans.len());
+        let mut observed = Vec::new();
         for (lo, hi, synchronous) in spans {
             if synchronous {
                 observed.push((lo, hi, true));
             } else {
-                observed.extend(
-                    state
-                        .pages
-                        .gaps(lo, hi)
-                        .into_iter()
-                        .map(|(lo, hi)| (lo, hi, false)),
-                );
+                observed.extend(state.pages.gaps(lo, hi).map(|(lo, hi)| (lo, hi, false)));
             }
         }
         Ok(observed)
@@ -209,15 +193,18 @@ impl CpuGuard {
             .checked_add(size)
             .ok_or_else(|| io::Error::other("watch arm overflow"))?;
         let mut state = self.state()?;
-        for (lo, hi, sync) in state.sync.spans(addr, end) {
+        let Synchronous {
+            ranges, writable, ..
+        } = &mut state.sync;
+        for (lo, hi, sync) in spans::Spans::new(ranges, addr, end) {
             // Explicit topology/permission changes require a real re-arm.
             // Record uncertainty before an ioctl that may only partly succeed.
             if sync {
-                state.sync.writable.insert(lo, hi);
+                writable.insert(lo, hi);
             }
             native_watch::write_protect(self.fd(sync), lo, hi - lo, true)?;
             if sync {
-                state.sync.writable.remove(lo, hi);
+                writable.remove(lo, hi);
             }
         }
         Ok(())

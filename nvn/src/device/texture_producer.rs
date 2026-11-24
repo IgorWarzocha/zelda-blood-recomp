@@ -1,9 +1,11 @@
 //! The private texture queue owns its producer resources independently of
 //! ordered graphics issue. Only its accepted Surface carries first-use work.
+mod source;
+
 use super::aux_commands::Commands;
 use crate::{
     Error, Preparation, Surface, TextureInfo,
-    allocation::{Buffer, Span},
+    allocation::Buffer,
     astc::Decoder,
     context::Context,
     guest_layout::{Layout, TexDesc},
@@ -13,17 +15,20 @@ use crate::{
     upload_arena::Uploads,
 };
 use ash::vk::{self, PipelineStageFlags2 as P};
+use source::{IDLE_CAPTURES, Input, Source};
 use std::{
     collections::VecDeque,
     sync::{Arc, Mutex, TryLockError, atomic::Ordering},
 };
 
-const SLOTS: usize = 16;
+const BASE_SLOTS: usize = 16;
+const SLOTS: usize = 2 * BASE_SLOTS;
 // Bound admitted source, scratch and encoded-plane bytes until the command
 // retires. Final images and later plane users own their storage separately.
-const LIVE_BYTES: u64 = 128 << 20;
+const BASE_LIVE_BYTES: u64 = 128 << 20;
+const LIVE_BYTES: u64 = 2 * BASE_LIVE_BYTES;
+const SMALL_SCRATCH: u64 = 16 << 20;
 const IDLE_SCRATCH: u64 = 32 << 20;
-const IDLE_CAPTURES: u64 = 16 << 20;
 
 struct Producer {
     value: u64,
@@ -32,34 +37,6 @@ struct Producer {
     _raw: Source,
     scratch: Option<Arc<Buffer>>,
     bytes: u64,
-}
-
-enum Source {
-    Copied(Span),
-    Captured(Arc<capture::Packed>),
-}
-
-impl Source {
-    fn span(&self) -> &Span {
-        match self {
-            Self::Copied(span) => span,
-            Self::Captured(input) => input.span(),
-        }
-    }
-}
-
-enum Input<'a> {
-    Cpu(&'a [u8]),
-    Captured(&'a Arc<capture::Packed>),
-}
-
-impl Input<'_> {
-    fn bytes(&self) -> usize {
-        match self {
-            Self::Cpu(bytes) => bytes.len(),
-            Self::Captured(input) => input.bytes().len(),
-        }
-    }
 }
 
 pub(crate) struct Seeds {
@@ -194,33 +171,67 @@ impl Lane {
             0
         };
         let live = need + plan.encoded + padded as u64;
-        if self.pending.len() == SLOTS || self.live_bytes + live > LIVE_BYTES {
+        if self.busy(live).is_some() {
             self.retire(timeline, family)?;
-            if self.pending.len() == SLOTS || self.live_bytes + live > LIVE_BYTES {
-                decline("busy");
+            if let Some(reason) = self.busy(live) {
+                platform::frame_trace::event(
+                    "nvn_texture_lane_decline",
+                    format_args!(
+                        "reason={reason} packed_bytes={bytes} request={live} slots={} live_bytes={}",
+                        self.pending.len(),
+                        self.live_bytes
+                    ),
+                );
                 return Ok(None);
             }
         }
         let ctx = &timeline.ctx;
-        // The GPU-written plane adds local residency even after the job
-        // retires. Decline before allocating either destination on pressure.
-        if plan.encoded != 0
-            && !ctx
-                .renderer
-                .device_memory_budget()
-                .is_some_and(|[used, limit]| {
-                    used.saturating_add(plan.encoded) < limit.saturating_sub(limit / 5)
-                })
-        {
-            decline("encoded-local-budget");
-            return Ok(None);
+        let idle_scratch = self.idle_scratch.iter().position(|b| b.size == need);
+        // The GPU-written encoded plane outlives the job. Large detiles
+        // also add a fresh local scratch allocation; neither can spend the
+        // shared desktop's reserve. A normal small/reused scratch path is unchanged.
+        let expanded = need > SMALL_SCRATCH
+            || self.pending.len() >= BASE_SLOTS
+            || self.live_bytes + live > BASE_LIVE_BYTES;
+        let expansion = if expanded && idle_scratch.is_none() {
+            need
+        } else {
+            0
+        };
+        let extra_local = plan.encoded + expansion;
+        if extra_local != 0 {
+            let budget = ctx.renderer.device_memory_budget();
+            if !budget.is_some_and(|[used, limit]| {
+                used.saturating_add(extra_local) < limit.saturating_sub(limit / 5)
+            }) {
+                let reason = if plan.encoded != 0 {
+                    "encoded-local-budget"
+                } else {
+                    "scratch-local-budget"
+                };
+                let [used, limit] = budget.unwrap_or_default();
+                platform::frame_trace::event(
+                    "nvn_texture_lane_decline",
+                    format_args!(
+                        "reason={reason} packed_bytes={bytes} local_request={extra_local} used={used} budget={limit}"
+                    ),
+                );
+                return Ok(None);
+            }
         }
         let value = self
             .submitted
             .checked_add(1)
             .filter(|v| *v < crate::surface::INLINE_SEED)
             .ok_or(Error::Invalid("texture producer timeline exhausted"))?;
-        let image = Image::allocate(ctx, info)?;
+        let image = match Image::allocate(ctx, info) {
+            Ok(image) => image,
+            Err(Error::Vulkan(vk::Result::ERROR_OUT_OF_DEVICE_MEMORY)) if expanded => {
+                decline("image-local-allocation");
+                return Ok(None);
+            }
+            Err(error) => return Err(error),
+        };
         let decode = if plan.encoded != 0 {
             match self.astc.device_seed(&image, plan.encoded_parts()) {
                 Ok(decode) => Some(decode),
@@ -233,33 +244,25 @@ impl Lane {
         } else {
             None
         };
-        let (raw, capture) = match input {
-            Input::Cpu(bytes) => (
-                Source::Copied(self.captures.fill(
-                    ctx,
-                    padded,
-                    |e| e,
-                    |out| {
-                        let (data, tail) = out.split_at_mut(bytes.len());
-                        data.write_copy_of_slice(bytes);
-                        tail.write_copy_of_slice(&[0; 3][..tail.len()]);
-                        // The shader's final word is initialized in full.
-                        Ok(unsafe { out.assume_init_ref() })
-                    },
-                )?),
-                "copied",
-            ),
-            Input::Captured(input) => (Source::Captured(input.clone()), "mapped"),
-        };
         let scratch = if need != 0 {
-            let scratch = match self.idle_scratch.iter().position(|b| b.size == need) {
+            let scratch = match idle_scratch {
                 Some(index) => self.idle_scratch.swap_remove(index),
-                None => Buffer::new(ctx, need, false)?,
+                None => match Buffer::new(ctx, need, false) {
+                    Ok(buffer) => buffer,
+                    Err(Error::Vulkan(vk::Result::ERROR_OUT_OF_DEVICE_MEMORY))
+                        if expansion != 0 =>
+                    {
+                        decline("scratch-local-allocation");
+                        return Ok(None);
+                    }
+                    Err(error) => return Err(error),
+                },
             };
             Some(scratch)
         } else {
             None
         };
+        let (raw, capture) = input.source(ctx, &self.captures)?;
         let kernel = (scratch.is_some() || decode.is_some())
             .then(|| tiling.kernel(ctx))
             .transpose()?;
@@ -335,6 +338,16 @@ impl Lane {
             ),
         );
         Ok(Some(image))
+    }
+
+    fn busy(&self, request: u64) -> Option<&'static str> {
+        if self.pending.len() >= SLOTS {
+            Some("busy-slots")
+        } else if self.live_bytes + request > LIVE_BYTES {
+            Some("busy-bytes")
+        } else {
+            None
+        }
     }
 }
 

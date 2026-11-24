@@ -67,7 +67,11 @@ fn run(
         return Ok(None);
     };
     let limit = start.saturating_add(STREAM_PAGES * PAGE_SIZE).min(view.end);
-    let (_, end, synchronous) = state.sync.spans(start, limit)[0];
+    let (_, end, synchronous) = state
+        .sync
+        .spans(start, limit)
+        .next()
+        .expect("registered native stream has a nonempty span");
     // A neighbouring GPU guard or queued fault keeps its own publication and
     // event order. No unrelated page is admitted by widening this CPU access.
     let end = state

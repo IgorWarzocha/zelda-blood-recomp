@@ -2,7 +2,9 @@
 use crate::{Error, Pool, allocation::Span};
 
 mod query;
+mod row;
 pub(crate) use query::Parts;
+pub use row::BindingRow;
 mod shared;
 pub(crate) use shared::Maps;
 use std::{
@@ -15,6 +17,8 @@ use std::{
 
 pub(crate) struct Mapping {
     live: AtomicBool,
+    owner: Epoch,
+    inserted: u64,
     pub start: u64,
     end: u64,
     buffer: Span,
@@ -161,6 +165,8 @@ impl Index {
             start,
             Arc::new(Mapping {
                 live: AtomicBool::new(true),
+                owner: self.epoch.clone(),
+                inserted,
                 start,
                 end,
                 buffer: Span {

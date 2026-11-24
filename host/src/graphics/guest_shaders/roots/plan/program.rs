@@ -178,6 +178,7 @@ impl Program {
         };
         let mut evaluator = None;
         let mut windows = Vec::new();
+        let mut enclosed = Vec::new();
         let mut counts = Counts {
             covered: self.covered,
             ..Default::default()
@@ -199,10 +200,12 @@ impl Program {
                     bound,
                     evaluator.get_or_insert_with(|| program.evaluator(groups, local)),
                     &mut windows,
+                    &mut enclosed,
                 )
             });
             match result {
-                Ok(()) => {
+                Ok(Precision::EnclosedRead) => counts.enclosed_reads += 1,
+                Ok(Precision::Exact) => {
                     for (i, bit) in [n::ACCESS_READ, n::ACCESS_WRITE].into_iter().enumerate() {
                         counts.exact[i] += u64::from(root.permission & bit != 0);
                     }
@@ -211,6 +214,9 @@ impl Program {
             }
         }
         let fallback = self.source_unknown | counts.fallback();
+        if fallback & n::ACCESS_READ == 0 {
+            windows.append(&mut enclosed);
+        }
         let candidate_start = windows.len();
         self.candidates.append(
             analysis,
