@@ -64,7 +64,9 @@ impl Kernel {
         if let Some(owner) = &t.native_owner {
             owner.store(
                 t.current_core
-                    .filter(|_| t.phase == Phase::Running && t.prefix.preempt == 0)
+                    .filter(|_| {
+                        t.phase == Phase::Running && t.prefix.preempt == 0 && !t.affinity_handoff
+                    })
                     .map_or(0, |core| core.index() + 1),
                 Ordering::Release,
             );

@@ -1,7 +1,8 @@
 //! Thread priority, core mask, id, and preemption-synchronize SVCs.
 
+use crate::core::{CoreMaskUpdate, IdealCoreArg};
 use crate::handle::Handle;
-use crate::id::{AffinityMask, Fault, KernelError, KernelResult, Priority, ThreadId};
+use crate::id::{AffinityMask, CoreId, Fault, KernelError, KernelResult, Priority, ThreadId};
 use crate::phase::Finish;
 use crate::step::Exec;
 use crate::svc::{Registers, SvcHandled};
@@ -70,33 +71,47 @@ impl crate::Kernel {
             regs.x[0] = u64::from(KernelResult::BadHandle.code());
             return Ok(Exec::Done(SvcHandled::Kernel));
         };
-        let ideal = regs.x[1] as u32 as i32;
+        let update = CoreMaskUpdate::from_guest(regs.x[1] as u32 as i32, regs.x[2]);
         let before = self.thread(id)?.affinity;
         {
             let thread = self.thread_mut(id)?;
-            if ideal >= 0 {
-                thread.ideal_core = ideal;
-            } else if ideal == -1 {
-                thread.ideal_core = 0;
+            match update.ideal {
+                IdealCoreArg::Index(core) => thread.ideal_core = core as i32,
+                IdealCoreArg::ProcessDefault => thread.ideal_core = i32::from(CoreId::MAIN.index()),
+                IdealCoreArg::ProcessIdeal => {
+                    thread.ideal_core = i32::from(CoreId::MAIN.index());
+                    thread.affinity = AffinityMask::single(CoreId::MAIN);
+                }
+                IdealCoreArg::Keep => {}
             }
-            if regs.x[2] != 0 {
-                thread.affinity = AffinityMask::new(regs.x[2]);
+            if !matches!(update.ideal, IdealCoreArg::ProcessIdeal) && update.affinity != 0 {
+                thread.affinity = AffinityMask::new(update.affinity);
             }
         }
         self.cores.reindex(id, before, self.thread(id)?.affinity);
-        let migrate = {
+        let off_core = {
             let thread = self.thread(id)?;
-            id == caller
-                && thread
-                    .current_core
-                    .is_some_and(|core| !thread.affinity.allows(core))
+            thread
+                .current_core
+                .is_some_and(|core| !thread.affinity.allows(core))
         };
-        if migrate {
+        // The caller is in this SVC and moves immediately. Any other owner,
+        // whether the mask came from `-2` or an explicit value, yields at its
+        // own checkpoint. That handoff does not replace `prefix.preempt`.
+        if off_core && id == caller {
+            self.thread_mut(id)?.affinity_handoff = false;
             self.core_put(id)?;
             if !self.core_take(id)? {
                 self.park_result(id, 0)?;
                 return Ok(Exec::Parked);
             }
+        } else if off_core {
+            self.revoke_native_owner(id);
+            self.revoke_native_return(id);
+            self.thread_mut(id)?.affinity_handoff = true;
+            self.native_wake(id);
+        } else if self.thread(id)?.affinity_handoff {
+            self.thread_mut(id)?.affinity_handoff = false;
         }
         self.core_kick()?;
         regs.x[0] = 0;

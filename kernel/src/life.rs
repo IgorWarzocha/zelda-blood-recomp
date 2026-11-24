@@ -4,7 +4,9 @@
 //! onto a core. `ExitThread` releases the core and wakes synchronization waiters.
 
 use crate::handle::Handle;
-use crate::id::{AffinityMask, CreateCore, Fault, KernelError, KernelResult, Priority, ThreadId};
+use crate::id::{
+    AffinityMask, CoreId, CreateCore, Fault, KernelError, KernelResult, Priority, ThreadId,
+};
 use crate::phase::{After, Finish, Phase};
 use crate::spawn::NewThread;
 use crate::step::Exec;
@@ -33,8 +35,9 @@ impl crate::Kernel {
             arg: 0,
             stack_top: base + MAIN_STACK_BYTES,
             priority: Priority::MAIN,
-            ideal: 0,
-            affinity: AffinityMask::new(7),
+            ideal: i32::from(CoreId::MAIN.index()),
+            // Horizon starts the main thread on its ideal core alone.
+            affinity: AffinityMask::single(CoreId::MAIN),
             started: true,
             is_main: true,
         })?;

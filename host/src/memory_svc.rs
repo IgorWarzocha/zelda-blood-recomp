@@ -10,6 +10,28 @@ use crate::active;
 use crate::fault::BootFault;
 
 pub(crate) fn answer(regs: &mut Registers, imm: u32) -> Result<(), BootFault> {
+    // SetHeapSize, UnmapMemory and UnmapPhysicalMemory can discard freed pages
+    // with madvise, which can run for milliseconds. UnmapMemory's stack move
+    // also copies guest bytes. Heap growth and calls that change nothing use
+    // this same wrapper. The virtual core is given up first. The address-space
+    // lock is taken after that and stays held until the call finishes, so a
+    // discarded range cannot be mapped again over pages still being dropped.
+    // The SVC result is kept while the core returns.
+    let discards = matches!(imm, 0x01 | 0x05 | 0x2d);
+    let away = if discards {
+        leave_core(regs.pc)?
+    } else {
+        false
+    };
+    let result = apply(regs, imm);
+    if discards {
+        finish_discard(regs.pc, away, result)
+    } else {
+        result
+    }
+}
+
+fn apply(regs: &mut Registers, imm: u32) -> Result<(), BootFault> {
     let result = match imm {
         0x01 => heap(regs)?,
         0x02 => permission(regs)?,
@@ -22,6 +44,30 @@ pub(crate) fn answer(regs: &mut Registers, imm: u32) -> Result<(), BootFault> {
     };
     regs.x[0] = u64::from(result);
     Ok(())
+}
+
+fn leave_core(pc: u64) -> Result<bool, BootFault> {
+    let thread = active::with_rest(|rest| rest.thread);
+    active::with_kernel(|kernel| {
+        kernel
+            .core_away(thread)
+            .map_err(|detail| BootFault::Kernel { pc, detail })
+    })
+}
+
+fn finish_discard<T>(pc: u64, away: bool, result: Result<T, BootFault>) -> Result<T, BootFault> {
+    let resumed = if away {
+        let thread = active::with_rest(|rest| rest.thread);
+        active::with_kernel(|kernel| {
+            kernel
+                .core_back(thread)
+                .map_err(|detail| BootFault::Kernel { pc, detail })
+        })
+    } else {
+        Ok(())
+    };
+    // Restore the core on failure too, retaining the original service fault.
+    result.and_then(|value| resumed.map(|()| value))
 }
 
 fn heap(regs: &mut Registers) -> Result<u32, BootFault> {
