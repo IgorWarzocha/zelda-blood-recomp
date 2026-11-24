@@ -16,6 +16,8 @@ Whole-game acceptance still means 60 FPS movies and playable 60 FPS Forest, with
 
 ### Rust guest execution
 
+The native build now has parallel emission within each module (`017c4697`, PR #312), with shared admission data, private compiler contexts and one aggregate worker budget. The complete real emission and link took 64.456 s against 357.604 s before, a 5.55x improvement. All 297,415 entries remained, and the linked library was byte-for-byte identical to the serial product. This establishes build throughput and output equivalence. Runtime acceptance of that guest-library candidate remains a separate gate.
+
 - [ ] **Direct hot guest calls.** Follow real sampled call chains across native regions, dispatch and SDK stubs. Remove intermediate lookups, trampolines and avoidable state exchange where the target and effects are proved. References: `1d1f03e`, `72b2b3b`.
 - [ ] **Cross-region continuations.** Extend native execution across artificial region boundaries where the real control flow permits it. Preserve preemption, overrides, faults, dynamic targets and the original fallback. Reference: `a222681`. The normal Rust product resolves all 297,415 declared entries and reaches the Forest (`58438764`). The current gate is execution evidence for the relevant control-transfer classes, beyond static admission.
   - `bf55fdca` keeps the sampled Zstd sequence procedure in one native core while retaining its 13 public entries and the guards at the original boundaries. The `225925` Forest capture sampled an admitted successor that no longer crosses the bridge. Other hot calls and continuations remain open.
