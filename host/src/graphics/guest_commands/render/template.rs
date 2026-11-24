@@ -34,6 +34,46 @@ impl Default for DrawTemplate {
 }
 
 impl DrawTemplate {
+    pub(in crate::graphics::guest_commands) fn knows_fragment(&self, source: &Arc<Source>) -> bool {
+        self.state
+            .try_lock()
+            .map_or(true, |state| state.stages[1].knows_source(source))
+    }
+
+    pub(in crate::graphics::guest_commands) fn fragment_launch(next: Draw) -> Launch {
+        stages::fragment_launch(next)
+    }
+
+    pub(in crate::graphics::guest_commands) fn preview_fragment(
+        &self,
+        source: &Arc<Source>,
+        operands: &LaunchOperands<'_>,
+        launch: Launch,
+        owner: &mut super::super::list::Realize<'_>,
+    ) {
+        let Some(targets) = operands.graphics().targets() else {
+            return;
+        };
+        let Ok(formats) = Attachments::shader_formats(targets) else {
+            return;
+        };
+        let mut interface = GraphicsInterface::default();
+        interface.color_formats(formats);
+        let Ok(procedure) = self.stage(1, source, &Arc::new(interface), owner.shaders) else {
+            return;
+        };
+        owner.shaders.preview_fragment(
+            &procedure.program,
+            owner.resources,
+            &operands.bindings(1),
+            launch,
+            operands.textures(),
+            operands.samplers(),
+            owner.device.caps(),
+            owner.recording_pool,
+        );
+    }
+
     pub(in crate::graphics::guest_commands) fn nominate_inputs(
         &self,
         generation: u64,

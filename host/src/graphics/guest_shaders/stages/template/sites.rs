@@ -21,6 +21,12 @@ impl StageProcedures {
         self.0.iter().map(|owner| owner.site.clone())
     }
 
+    pub fn knows_source(&self, source: &Arc<n::Source>) -> bool {
+        self.0
+            .iter()
+            .any(|owner| Arc::ptr_eq(&owner.program.source, source))
+    }
+
     pub fn lend(
         &mut self,
         source: &Arc<n::Source>,

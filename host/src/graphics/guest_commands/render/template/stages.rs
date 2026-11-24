@@ -9,15 +9,7 @@ pub(super) struct Input {
     pub launch: Launch,
 }
 
-pub(super) fn inputs(
-    next: Draw,
-    operands: &LaunchOperands<'_>,
-    shaders: &mut guest_shaders::State,
-) -> [Option<Result<Input, BootFault>>; 4] {
-    let mesh = next.topology.is_none();
-    let task = (mesh && operands.graphics().geometry_mode() == Some(1))
-        .then(|| operands.source(6))
-        .flatten();
+fn launch(next: Draw, slot: usize, initial: usize) -> (Launch, u32) {
     let mut driver = [0; 6];
     driver[0] = match next.command {
         Command::Direct { first_instance, .. } | Command::Indexed { first_instance, .. } => {
@@ -31,6 +23,34 @@ pub(super) fn inputs(
     } else {
         0
     };
+    driver[5] = if slot == initial { first } else { 0 };
+    let launch = match next.command {
+        Command::Indirect { .. } => Launch::GraphicsIndirect(driver),
+        Command::MeshIndirect {
+            one_dimensional, ..
+        } => Launch::MeshIndirect {
+            first_in_driver: one_dimensional && slot == initial,
+            first_in_root: one_dimensional && slot >= 6,
+        },
+        _ => Launch::Graphics(driver),
+    };
+    (launch, if slot >= 6 { first } else { 0 })
+}
+
+pub(super) fn fragment_launch(next: Draw) -> Launch {
+    // Fragment is neither possible producer of the mesh first-group words.
+    launch(next, 1, 7).0
+}
+
+pub(super) fn inputs(
+    next: Draw,
+    operands: &LaunchOperands<'_>,
+    shaders: &mut guest_shaders::State,
+) -> [Option<Result<Input, BootFault>>; 4] {
+    let mesh = next.topology.is_none();
+    let task = (mesh && operands.graphics().geometry_mode() == Some(1))
+        .then(|| operands.source(6))
+        .flatten();
     let initial = if task.is_some() { 6 } else { 7 };
     let mut inputs = std::array::from_fn(|_| None);
     for (output, slot) in [(0, 0), (1, 1), (2, 6), (3, 7)] {
@@ -48,23 +68,13 @@ pub(super) fn inputs(
         } else {
             source.clone()
         };
-        driver[5] = if slot == initial { first } else { 0 };
-        let launch = match next.command {
-            Command::Indirect { .. } => Launch::GraphicsIndirect(driver),
-            Command::MeshIndirect {
-                one_dimensional, ..
-            } => Launch::MeshIndirect {
-                first_in_driver: one_dimensional && slot == initial,
-                first_in_root: one_dimensional && slot >= 6,
-            },
-            _ => Launch::Graphics(driver),
-        };
+        let (launch, first_mesh_group) = launch(next, slot, initial);
         inputs[output] = Some(Ok(Input {
             output,
             slot,
             source,
             launch,
-            first_mesh_group: if slot >= 6 { first } else { 0 },
+            first_mesh_group,
         }));
     }
     inputs

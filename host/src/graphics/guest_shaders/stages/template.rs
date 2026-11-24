@@ -7,6 +7,7 @@ use crate::graphics::{
 };
 use std::sync::{Mutex, Weak};
 mod executable;
+mod fragment_lead;
 mod geometry;
 mod invocation;
 mod program;

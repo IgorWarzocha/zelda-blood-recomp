@@ -5,6 +5,7 @@ use crate::graphics::guest_commands::draw_args::Command;
 use shader::native::Source;
 
 pub(super) const LOOKAHEAD_STEPS: usize = 128;
+const FRAGMENT_LEADS: usize = 12;
 
 type Sources<'a> = [Option<&'a Arc<Source>>; 4];
 
@@ -33,14 +34,43 @@ pub(super) fn dispatch_inputs<'a>(operands: &LaunchOperands<'a>) -> Sources<'a> 
 pub(super) fn nominate(
     steps: &[Step],
     incoming: &Context,
-    values: &BTreeMap<u64, u64>,
+    runtime: &mut Realization<'_>,
     lead: &crate::graphics::guest_shaders::ShaderLead,
 ) -> usize {
+    if !lead.live() {
+        return nominate_inner(steps, incoming, runtime.values, lead, None);
+    }
+    let values = runtime.values;
+    runtime.run(|owner| nominate_inner(steps, incoming, values, lead, Some(owner)))
+}
+
+fn nominate_inner(
+    steps: &[Step],
+    incoming: &Context,
+    values: &BTreeMap<u64, u64>,
+    lead: &crate::graphics::guest_shaders::ShaderLead,
+    mut owner: Option<&mut Realize<'_>>,
+) -> usize {
+    let mut fragments = Vec::new();
     for (at, step) in steps.iter().enumerate() {
         let (sources, vertex) = match step {
-            Step::Draw { draw, local, .. } => {
+            Step::Draw { draw, local, site } => {
                 let operands = LaunchOperands::new(local, incoming, values);
                 let sources = draw_inputs(*draw, &operands);
+                if fragments.len() < FRAGMENT_LEADS
+                    && let Some(fragment) = sources[1]
+                    && let Some(owner) = owner.as_deref_mut()
+                    && fragment.analysis_result_ready()
+                    && (!owner.shaders.has_fragment_product(fragment)
+                        || !site.knows_fragment(fragment))
+                {
+                    let launch = render::DrawTemplate::fragment_launch(*draw);
+                    let key = (Arc::as_ptr(local), launch);
+                    if !fragments.contains(&key) {
+                        fragments.push(key);
+                        site.preview_fragment(fragment, &operands, launch, owner);
+                    }
+                }
                 let vertex = sources[0].map(|_| {
                     (
                         operands.graphics().attributes().unwrap_or_default(),

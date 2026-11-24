@@ -115,25 +115,37 @@ struct Inbox {
 
 struct Intake {
     sent: HashSet<[u8; 32]>,
-    recent: HashSet<([u8; 32], SourceRecipe)>,
-    order: VecDeque<([u8; 32], SourceRecipe)>,
+    recent: HashSet<Recent>,
+    order: VecDeque<Recent>,
     tx: Option<mpsc::SyncSender<Hint>>,
 }
 
-struct Hint {
-    source: Arc<n::Source>,
-    recipe: Option<SourceRecipe>,
+#[derive(Clone, Copy, Eq, Hash, PartialEq)]
+enum Recent {
+    Source([u8; 32], SourceRecipe),
+    Fragment([u8; 32]),
+}
+
+enum Hint {
+    Source(Arc<n::Source>, Option<SourceRecipe>),
+    Fragment(Box<n::ExecutableRequest>),
 }
 
 impl Intake {
-    fn send(&self, source: &Arc<n::Source>, recipe: Option<SourceRecipe>) -> bool {
-        self.tx.as_ref().is_some_and(|tx| {
-            tx.try_send(Hint {
-                source: Arc::clone(source),
-                recipe,
-            })
-            .is_ok()
-        })
+    fn send(&self, hint: Hint) -> bool {
+        self.tx.as_ref().is_some_and(|tx| tx.try_send(hint).is_ok())
+    }
+
+    fn candidate(&mut self, key: Recent, hint: impl FnOnce() -> Hint) {
+        if self.recent.contains(&key) || !self.send(hint()) {
+            return;
+        }
+        if self.order.len() == LIMIT {
+            let old = self.order.pop_front().unwrap();
+            self.recent.remove(&old);
+        }
+        self.order.push_back(key);
+        self.recent.insert(key);
     }
 }
 
@@ -142,10 +154,14 @@ pub(in crate::graphics) struct Nomination(Weak<Inbox>);
 
 impl Nomination {
     pub fn installed(&self, source: &Arc<n::Source>) {
-        let compute = source
-            .info()
-            .is_ok_and(|info| info.stage == n::Stage::Compute);
-        self.offer(source, compute.then_some(SourceRecipe::Compute));
+        let stage = source.info().ok().map(|info| info.stage);
+        if stage == Some(n::Stage::Fragment) && self.live() {
+            source.nominate_analysis();
+        }
+        self.offer(
+            source,
+            (stage == Some(n::Stage::Compute)).then_some(SourceRecipe::Compute),
+        );
     }
 
     pub fn vertex(&self, source: &Arc<n::Source>, attributes: [u32; 16], indirect: bool) {
@@ -160,6 +176,22 @@ impl Nomination {
 
     pub fn source(&self, source: &Arc<n::Source>) {
         self.offer(source, None);
+    }
+
+    pub(super) fn fragment(&self, request: n::ExecutableRequest) {
+        let Some(inbox) = self.0.upgrade() else {
+            return;
+        };
+        let Ok(mut intake) = inbox.intake.try_lock() else {
+            return;
+        };
+        intake.candidate(Recent::Fragment(request.identity()), || {
+            Hint::Fragment(Box::new(request))
+        });
+    }
+
+    pub(in crate::graphics) fn live(&self) -> bool {
+        self.0.strong_count() != 0
     }
 
     fn offer(&self, source: &Arc<n::Source>, recipe: Option<SourceRecipe>) {
@@ -177,20 +209,16 @@ impl Nomination {
         let Ok(mut intake) = inbox.intake.try_lock() else {
             return;
         };
-        if observed && !intake.sent.contains(&identity) && intake.send(source, None) {
+        if observed
+            && !intake.sent.contains(&identity)
+            && intake.send(Hint::Source(source.clone(), None))
+        {
             intake.sent.insert(identity);
         }
         let Some(recipe) = recipe else { return };
-        let key = (identity, recipe);
-        if intake.recent.contains(&key) || !intake.send(source, Some(recipe)) {
-            return;
-        }
-        if intake.order.len() == LIMIT {
-            let old = intake.order.pop_front().unwrap();
-            intake.recent.remove(&old);
-        }
-        intake.order.push_back(key);
-        intake.recent.insert(key);
+        intake.candidate(Recent::Source(identity, recipe), || {
+            Hint::Source(source.clone(), Some(recipe))
+        });
     }
 }
 
@@ -241,10 +269,18 @@ impl Worker {
             worker.source_ids.get_or_init(|| index.keys().copied().collect());
             let mut observed = [0usize; 5];
             let mut exact = [0usize; 5];
-            while let Ok(Hint { source, recipe }) = rx.recv() {
+            let mut fragments = [0usize; 5];
+            while let Ok(hint) = rx.recv() {
                 if stop.stopped() {
                     break;
                 }
+                let (source, recipe) = match hint {
+                    Hint::Source(source, recipe) => (source, recipe),
+                    Hint::Fragment(request) => {
+                        fragments[prepare_request(&mut compiler, &flights, &stop, &request, "fragment")] += 1;
+                        continue;
+                    }
+                };
                 if let Some(recipe) = recipe {
                     let decode = if source.analysis_result_ready() {
                         None
@@ -268,7 +304,7 @@ impl Worker {
                 }
             }
             for (origin, [cached, joined, built, pressure, declined]) in
-                [("observed", observed), ("source", exact)]
+                [("observed", observed), ("source", exact), ("fragment", fragments)]
             {
                 eprintln!("native.shader_lead done origin={origin} cached={cached} existing_flight={joined} built={built} pressure={pressure} declined={declined}");
             }
@@ -322,22 +358,33 @@ fn prepare(
     let Ok(request) = n::ExecutableRequest::new(Arc::clone(source), spec) else {
         return 4;
     };
+    prepare_request(compiler, flights, cancelled, &request, origin)
+}
+
+fn prepare_request(
+    compiler: &mut n::Compiler,
+    flights: &artifact_flights::Flights,
+    cancelled: &Arc<n::OptimizerCancellation>,
+    request: &n::ExecutableRequest,
+    origin: &'static str,
+) -> usize {
     if compiler
-        .load_executable(&request)
+        .load_executable(request)
         .is_ok_and(|hit| hit.is_some())
     {
         return 0;
     }
+    let source = request.source();
     let Some(_permit) = try_permit(source) else {
         return 3;
     };
     if cancelled.stopped() {
         return 3;
     }
-    let (_flight, producer) = flights.claim_prediction(&request);
+    let (_flight, producer) = flights.claim_prediction(request);
     let Some(producer) = producer else { return 1 };
     let result = compiler
-        .compile_executable_with_cancel(&request, cancelled)
+        .compile_executable_with_cancel(request, cancelled)
         .map(|(receipt, artifact)| artifact_flights::Compiled::new(receipt, artifact))
         .map_err(|error| {
             fault(format!(

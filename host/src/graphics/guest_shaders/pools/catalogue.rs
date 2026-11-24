@@ -76,6 +76,41 @@ pub(in crate::graphics::guest_shaders) struct Catalogues {
 }
 
 impl Catalogues {
+    pub(super) fn retained(
+        &self,
+        resources: &Resources,
+        witness: &DescriptorWitness,
+    ) -> Option<Arc<Catalogue>> {
+        let key = witness.key();
+        self.entries.iter().find_map(|(candidate, entry)| {
+            (*candidate == key)
+                .then(|| entry.clone_for_metadata(resources.descriptor_scope()))
+                .flatten()
+        })
+    }
+
+    pub(super) fn retained_wide(
+        catalogue: &Catalogue,
+        request: ViewRequest,
+    ) -> Option<Arc<[WideGroup]>> {
+        catalogue.wide[usize::from(request == ViewRequest::SampledArray2D)]
+            .get()
+            .cloned()
+    }
+
+    pub(super) fn retained_samplers(
+        &self,
+        resources: &Resources,
+        witness: &DescriptorWitness,
+    ) -> Option<Arc<SamplerRows>> {
+        let key = witness.key();
+        self.samplers.iter().find_map(|(candidate, entry)| {
+            (*candidate == key)
+                .then(|| entry.clone_for_metadata(resources.descriptor_scope()))
+                .flatten()
+        })
+    }
+
     pub(super) fn get(
         &mut self,
         resources: &Resources,

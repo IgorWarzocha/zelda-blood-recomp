@@ -136,11 +136,7 @@ impl<V: Clone> Rows<V> {
         {
             return false;
         }
-        if self.iter().all(|(id, (view, access))| {
-            rows.entries
-                .get(id)
-                .is_some_and(|(candidate, wide)| *wide == *access && same(view, candidate))
-        }) {
+        if self.contained_in(rows, same) {
             *self = Self::Catalogue(rows.clone());
             return true;
         }
@@ -150,6 +146,29 @@ impl<V: Clone> Rows<V> {
             self.insert(id, *access, view);
         }
         false
+    }
+
+    pub(super) fn cover_retained(
+        &mut self,
+        rows: &Arc<CatalogueRows<V>>,
+        same: impl Fn(&V, &V) -> bool,
+    ) -> bool {
+        match self {
+            Self::Catalogue(current) => Arc::ptr_eq(current, rows),
+            Self::Direct(_) if self.contained_in(rows, same) => {
+                *self = Self::Catalogue(rows.clone());
+                true
+            }
+            _ => false,
+        }
+    }
+
+    fn contained_in(&self, rows: &CatalogueRows<V>, same: impl Fn(&V, &V) -> bool) -> bool {
+        self.iter().all(|(id, (view, access))| {
+            rows.entries
+                .get(id)
+                .is_some_and(|(candidate, wide)| *wide == *access && same(view, candidate))
+        })
     }
 
     fn owned(&mut self) -> &mut Entries<V> {

@@ -21,6 +21,26 @@ pub(super) struct Attachments {
 }
 
 impl Attachments {
+    /// A shader format classification is not a native attachment or a byte
+    /// observation. Leave all actual attachment faults at ordered geometry.
+    pub(super) fn shader_formats(targets: &Targets) -> Result<Vec<vk::Format>, BootFault> {
+        if let Some(native) = targets.native.get() {
+            return Ok(native.formats.to_vec());
+        }
+        let mut bounds = None;
+        targets
+            .colors
+            .iter()
+            .map(|binding| {
+                binding
+                    .as_ref()
+                    .map_or(Ok(vk::Format::UNDEFINED), |binding| {
+                        Ok(prepare_color(binding, &mut bounds)?.info().format)
+                    })
+            })
+            .collect()
+    }
+
     pub fn get(device: &mut Device, targets: &Targets) -> Result<Arc<Self>, BootFault> {
         if let Some(hit) = targets.native.get() {
             return Ok(hit.clone());
@@ -37,10 +57,7 @@ impl Attachments {
         let mut colors = Vec::with_capacity(attachments.colors.len());
         for binding in attachments.colors.iter() {
             if let Some(binding) = binding {
-                let image = prepare(binding, &mut bounds)?;
-                if image.info().aspects != vk::ImageAspectFlags::COLOR {
-                    return Err(fault("NVN color attachment is not a color image"));
-                }
+                let image = prepare_color(binding, &mut bounds)?;
                 formats.push(image.info().format);
                 colors.push(Some(image.realize_prepared(device)?));
             } else {
@@ -134,6 +151,17 @@ impl Attachments {
             extent: vk::Extent2D { width, height },
         })
     }
+}
+
+fn prepare_color(
+    binding: &TextureBinding,
+    bounds: &mut Option<([u32; 2], u32)>,
+) -> Result<PreparedTextureView, BootFault> {
+    let image = prepare(binding, bounds)?;
+    if image.info().aspects != vk::ImageAspectFlags::COLOR {
+        return Err(fault("NVN color attachment is not a color image"));
+    }
+    Ok(image)
 }
 
 fn prepare(

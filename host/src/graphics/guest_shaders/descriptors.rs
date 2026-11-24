@@ -121,7 +121,11 @@ impl Descriptors<CheckedView> {
                     let Some(group) = result.group(stage, usage, wide.class, false)? else {
                         continue;
                     };
-                    if group.elements.cover(&wide.rows, CheckedView::same) {
+                    if directory.is_compile_only() {
+                        if !group.elements.cover_retained(&wide.rows, CheckedView::same) {
+                            return Err(fault("shader lead would expand an image catalogue"));
+                        }
+                    } else if group.elements.cover(&wide.rows, CheckedView::same) {
                         catalogues.lend(group.elements.len());
                     }
                     group.declaration.count = group.elements.len() as u32;
@@ -158,7 +162,15 @@ impl Descriptors<CheckedView> {
                         && word == Some(0)
                         && usage.kind == n::ImageKind::Sampled
                         && let Some((class, view)) = directory.null_sample(usage)?
-                        && result.add(stage, usage, id, class, &view, true)?
+                        && result.add(
+                            stage,
+                            usage,
+                            id,
+                            class,
+                            &view,
+                            true,
+                            directory.is_compile_only(),
+                        )?
                         && consumes_sampler(usage)
                     {
                         sampler_ids.insert(0);
@@ -166,7 +178,15 @@ impl Descriptors<CheckedView> {
                     }
                     continue;
                 };
-                if !result.add(stage, usage, id, *class, view, false)? {
+                if !result.add(
+                    stage,
+                    usage,
+                    id,
+                    *class,
+                    view,
+                    false,
+                    directory.is_compile_only(),
+                )? {
                     continue;
                 }
                 if class.shape != n::ImageShape::Buffer && consumes_sampler(usage) {
@@ -211,7 +231,9 @@ impl Descriptors<CheckedView> {
                     rows,
                 )
             });
-        result.capture_sampler_uses(analysis, words)?;
+        if !directory.is_compile_only() {
+            result.capture_sampler_uses(analysis, words)?;
+        }
         Ok(result)
     }
 }
@@ -225,10 +247,22 @@ impl<V: Clone> Descriptors<V> {
         class: ImageClass,
         view: &V,
         null: bool,
+        compile_only: bool,
     ) -> Result<bool, BootFault> {
         let Some(group) = self.group(stage, usage, class, null)? else {
             return Ok(false);
         };
+        if compile_only
+            && group.elements.catalogue().is_some()
+            && group
+                .elements
+                .get(&id)
+                .is_none_or(|(_, access)| *access & usage.access != usage.access)
+        {
+            return Err(fault(
+                "shader lead would expand a direct image row into a catalogue",
+            ));
+        }
         group.elements.insert(id, usage.access, view);
         group.declaration.count = group.elements.len() as u32;
         Ok(true)

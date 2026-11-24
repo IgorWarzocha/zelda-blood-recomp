@@ -299,6 +299,25 @@ impl<T: Send + 'static> Cached<T> {
         }
     }
 
+    /// A compile-only projection can inspect a product under the same immutable
+    /// book without subscribing it to a new execution scope.
+    pub(in crate::graphics) fn clone_for_metadata(&self, scope: &Scope) -> Option<T>
+    where
+        T: Clone,
+    {
+        match &self.0 {
+            Product::Independent(product) => Some(product.clone()),
+            Product::Tracked(slot) if scope.qualifies(&slot.qualifications) => slot
+                .state
+                .lock()
+                .unwrap()
+                .product
+                .as_ref()
+                .map(|(product, _)| product.clone()),
+            _ => None,
+        }
+    }
+
     pub fn with_scope<R>(
         &mut self,
         scope: &Scope,

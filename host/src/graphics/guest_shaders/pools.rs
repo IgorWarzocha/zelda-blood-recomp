@@ -55,6 +55,7 @@ pub(super) struct Pools<'a> {
     samplers: Option<&'a DescriptorPool>,
     opaque_images: OnceCell<Arc<Catalogue>>,
     records: &'a nvn::RecordingPool,
+    retained_only: bool,
 }
 
 impl<'a> Pools<'a> {
@@ -70,7 +71,17 @@ impl<'a> Pools<'a> {
             samplers,
             opaque_images: OnceCell::new(),
             records,
+            retained_only: false,
         }
+    }
+
+    pub fn compile_only(mut self) -> Self {
+        self.retained_only = true;
+        self
+    }
+
+    pub fn is_compile_only(&self) -> bool {
+        self.retained_only
     }
 
     pub fn stamps(&self, required: [bool; 2]) -> Result<[Option<DescriptorStamp>; 2], BootFault> {
@@ -153,7 +164,13 @@ impl<'a> Pools<'a> {
             return Ok(None);
         };
         if self.opaque_images.get().is_none() {
-            let catalogue = cache.get(self.resources, pool, witness)?;
+            let catalogue = if self.retained_only {
+                cache
+                    .retained(self.resources, witness)
+                    .ok_or_else(|| fault("shader lead lacks a retained image catalogue"))?
+            } else {
+                cache.get(self.resources, pool, witness)?
+            };
             let _ = self.opaque_images.set(catalogue);
         }
         Ok(self.opaque_images.get().map(Arc::as_ref))
@@ -168,6 +185,10 @@ impl<'a> Pools<'a> {
         let Some(catalogue) = self.catalogue(cache, witness)? else {
             return Ok(Arc::default());
         };
+        if self.retained_only {
+            return Catalogues::retained_wide(catalogue, request)
+                .ok_or_else(|| fault("shader lead lacks a retained typed image group"));
+        }
         cache.wide(catalogue, request, self.records)
     }
 
@@ -176,6 +197,9 @@ impl<'a> Pools<'a> {
         cache: &mut Catalogues,
         witness: Option<&DescriptorWitness>,
     ) -> Result<Vec<u32>, BootFault> {
+        if self.retained_only {
+            return Err(fault("shader lead cannot enumerate opaque image selectors"));
+        }
         Ok(self
             .catalogue(cache, witness)?
             .map_or_else(Vec::new, Catalogue::ids))
@@ -196,6 +220,12 @@ impl<'a> Pools<'a> {
         let Some((pool, witness)) = self.samplers.zip(witness) else {
             return Ok(None);
         };
+        if self.retained_only {
+            return cache
+                .retained_samplers(self.resources, witness)
+                .map(Some)
+                .ok_or_else(|| fault("shader lead lacks retained typed samplers"));
+        }
         Ok(Some(cache.samplers(self.resources, pool, witness)?))
     }
 }

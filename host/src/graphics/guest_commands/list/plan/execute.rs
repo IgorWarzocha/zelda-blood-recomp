@@ -32,7 +32,7 @@ impl ExecutionPlan {
                 }
                 if at == previewed {
                     let end = (at + source_inputs::LOOKAHEAD_STEPS).min(self.steps.len());
-                    previewed += source_inputs::nominate(&self.steps[at..end], incoming, runtime.values, &shader_lead);
+                    previewed += source_inputs::nominate(&self.steps[at..end], incoming, runtime, &shader_lead);
                 }
                 match step {
                     Step::Inputs(addresses) => {
