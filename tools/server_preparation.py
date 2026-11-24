@@ -15,7 +15,7 @@ import uuid
 from server_preparation_transport import (
     HEX, atomic_text, parse_request, publish_header, remote_command,
 )
-from server_preparation_setup import capped_command
+from server_preparation_setup import SetupObsolete, capped_command
 from offline_preparation_progress import phase_meaning
 import cpu_envelope
 
@@ -108,28 +108,30 @@ class Session:
         if self.error is not None:
             raise RuntimeError(f"server shader preparation failed: {self.error}") from self.error
 
-    def _check(self):
+    def _check(self, setup=None):
         if self.stop.is_set() or (self.directory / "cancelled").exists():
             raise Cancelled()
         if self.lease is not None and self.lease.poll() is not None and not self.remote_cancelled:
             raise RuntimeError(f"remote transport lease exited {self.lease.returncode}; see lease.err")
+        if setup is not None and setup.is_set():
+            raise SetupObsolete()
 
-    def _spawn(self, command, **kwargs):
+    def _spawn(self, command, *, setup=None, **kwargs):
         with self.lock:
-            self._check()
+            self._check(setup)
             process = subprocess.Popen(command, start_new_session=True, **kwargs)
             self.processes.add(process)
         return process
 
-    def run(self, command, *, stdout=None):
+    def run(self, command, *, stdout=None, setup=None):
         with (self.directory / "transport.log").open("ab", buffering=0) as log:
             log.write((shlex.join(command) + "\n").encode())
-            process = self._spawn(command, stdin=subprocess.DEVNULL,
+            process = self._spawn(command, setup=setup, stdin=subprocess.DEVNULL,
                                   stdout=stdout if stdout is not None else log, stderr=log)
             try:
                 while process.poll() is None:
-                    self._check()
-                    self.stop.wait(0.1)
+                    self._check(setup)
+                    (self.stop if setup is None else setup).wait(0.1)
                 if process.returncode:
                     raise RuntimeError(f"command exited {process.returncode}: {shlex.join(command)}")
             finally:
@@ -152,9 +154,9 @@ class Session:
         with self.lock:
             self.processes.discard(process)
 
-    def ssh(self, script):
+    def ssh(self, script, *, setup=None):
         self.run(["ssh", *self.ssh_options, self.server,
-                  capped_command("sh -c " + shlex.quote(script), self.cpu_limit, self.remote_slice)])
+                  capped_command("sh -c " + shlex.quote(script), self.cpu_limit, self.remote_slice)], setup=setup)
 
     def _owned_command(self, command, *, cold_token=None):
         # setsid can fork when SSH's command is already a process-group leader.
@@ -167,7 +169,7 @@ class Session:
         return ["ssh", *self.ssh_options, self.server,
                 capped_command(script, self.cpu_limit, self.remote_slice)]
 
-    def _acquire_lease(self):
+    def _acquire_lease(self, *, setup=None):
         script = remote_command(["python3", self.remote + "/helper.py", "control", self.remote_root,
                                  self.remote, self.remote_cache + "/native-source", str(self.cpu_limit), self.remote_slice])
         cleanup = ("rc=$?; trap - EXIT; systemctl --user stop " + shlex.quote(self.remote_slice) +
@@ -178,8 +180,8 @@ class Session:
                    capped_command(script, self.cpu_limit, self.remote_slice) + ")")
         command = ["ssh", *self.ssh_options, self.server, wrapper]
         with (self.directory / "lease.err").open("ab", buffering=0) as errors:
-            self.lease = self._spawn(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=errors)
-        header = self._lease_header()
+            self.lease = self._spawn(command, setup=setup, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=errors)
+        header = self._lease_header(setup=setup)
         if header.get("kind") != "lease" or header.get("version") != 1 or header.get("cpu_limit") != self.cpu_limit:
             raise ValueError("invalid remote lease handshake")
         if (type(header.get("cpus")) is not int or header["cpus"] < 1 or
@@ -189,11 +191,11 @@ class Session:
         publish_header(self.directory / "quota.tsv", header, ("cpu_limit", "cpus", "quota_percent", "slice", "common_parent"))
         self.remote_cpus = header["cpus"]
 
-    def _lease_read(self):
+    def _lease_read(self, *, setup=None):
         with selectors.DefaultSelector() as selector:
             selector.register(self.lease.stdout, selectors.EVENT_READ)
             while True:
-                self._check()
+                self._check(setup)
                 if selector.select(timeout=0.1):
                     chunk = os.read(self.lease.stdout.fileno(), 65536)
                     if not chunk:
@@ -201,11 +203,11 @@ class Session:
                     self.lease_buffer.extend(chunk)
                     return
 
-    def _lease_header(self):
+    def _lease_header(self, *, setup=None):
         while (end := self.lease_buffer.find(b"\n")) < 0:
             if len(self.lease_buffer) > 4096:
                 raise ValueError("oversize remote transport header")
-            self._lease_read()
+            self._lease_read(setup=setup)
         header = bytes(self.lease_buffer[:end])
         del self.lease_buffer[:end + 1]
         return json.loads(header)
@@ -228,8 +230,8 @@ class Session:
                 del self.lease_buffer[:count]
                 size -= count
 
-    def _owned(self, command):
-        self.run(self._owned_command(command))
+    def _owned(self, command, *, setup=None):
+        self.run(self._owned_command(command), setup=setup)
 
     def _worker(self):
         try:

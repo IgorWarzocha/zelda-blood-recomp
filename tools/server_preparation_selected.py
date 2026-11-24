@@ -15,7 +15,7 @@ import time
 
 from server_preparation_desktop import Desktop
 from server_preparation_packet import CONTROL, CONTROL_BYTES, INPUT, MAX_BYTES, MAX_FILES
-from server_preparation_setup import open_producer
+from server_preparation_setup import SetupObsolete, open_producer
 from server_preparation_transport import HEX, atomic_text, publish_files, remote_command, safe_destination
 from server_producer import ensure
 from server_verified_files import VerifiedFiles
@@ -101,10 +101,13 @@ class Selected:
         self.counts = Counter()
         self.served = Counter()
         self.planned = {}
-        self.remote_turn = not session.desktop_only
+        self.setup = threading.Event()
         self.plan_done = False
         self.total = 0
         self.active = {"desktop"}
+        self.busy = set()
+        self.server_verified = False
+        self.node_outcomes = {"desktop": Counter(), "server": Counter()}
         self.archive = None
         self.status_at = self.journal_sync_at = 0
 
@@ -149,6 +152,7 @@ class Selected:
                 self.journal_sync_at = now
         with self.lock:
             self.served[node] += 1
+            self.node_outcomes[node][state] += 1
             outcome = "typed" if state == "typed" else (
                 "unavailable" if fingerprint is None else "compute" if kind == "original" else kind)
             self.counts[outcome] += 1
@@ -267,68 +271,106 @@ class Selected:
         with self.ready:
             while True:
                 self.session._check()
-                reserved = next((job for job in self.pending if remote_eligible(job[2])), None) if self.remote_turn else None
-                has_work = any(remote_eligible(job[2]) if node == "server" else job is not reserved
-                               for job in self.pending)
-                if has_work or self.plan_done:
+                limit = BATCH
+                shared = set()
+                if node == "server" or "server" in self.active:
+                    shared = {job[0] for job in self.pending if remote_eligible(job[2])}
+                if self.pending and (node == "desktop" or shared):
                     break
+                if self.plan_done:
+                    self.active.discard(node)
+                    if node == "desktop" and "server" not in self.active:
+                        # No unclaimed or local in-flight work remains. Cancel
+                        # only setup, never a verified node's accepted batch.
+                        self.setup.set()
+                    self.ready.notify_all()
+                    return [], {}
                 self.ready.wait(0.25)
+            other = "server" if node == "desktop" else "desktop"
+            idle_peer = other in self.active and other not in self.busy
+            # Partition the work already available when both nodes can take it.
+            # A sole shared job is immediately claimable; no fill-to-publish cut.
+            if idle_peer and len(shared) > 1:
+                limit = min(BATCH, (len(shared) + 1) // 2)
             items, files = [], {}
+            shared_claimed = 0
             for job in list(self.pending):
-                _, _, inputs = job
+                canonical, _, inputs = job
                 if node == "server" and not remote_eligible(files | inputs):
                     continue
-                if node == "desktop" and job is reserved:
+                if canonical in shared and shared_claimed == limit:
                     continue
                 self.pending.remove(job)
                 items.append(job)
                 files.update(inputs)
+                shared_claimed += canonical in shared
                 if len(items) == BATCH:
                     break
-            if node == "server":
-                self.remote_turn = False
+            self.busy.add(node)
             self.ready.notify_all()
             return items, files
+
+    def await_server_work(self):
+        # Only a cache miss can reach a server build. Don't start one for a
+        # warm or exhausted selection, and don't reserve a job while it builds.
+        with self.ready:
+            while True:
+                self.session._check(self.setup)
+                if any(remote_eligible(job[2]) for job in self.pending):
+                    return
+                if self.plan_done:
+                    raise SetupObsolete()
+                self.ready.wait(0.25)
 
     def run_node(self, node):
         session = self.session
         if node == "server":
-            with self.ready:
-                while not any(remote_eligible(job[2]) for job in self.pending):
-                    session._check()
-                    if self.plan_done:
-                        session._status("preparing", server_phase="not needed")
-                        return
-                    self.ready.wait(0.25)
-            identity, revision, source, base = open_producer(session, self.request)
-            ensure(session, identity, revision, source, base)
-            with self.lock:
-                self.active.add("server")
-                session._status("preparing", server_phase="preparing")
+            try:
+                identity, revision, source, base = open_producer(session, self.request, self.setup)
+                ensure(session, identity, revision, source, base, self.setup, self.await_server_work)
+                with self.ready:
+                    self.server_verified = True
+                    session._check(self.setup)
+                    self.active.add("server")
+                    session._status("preparing", server_phase="preparing")
+                    self.ready.notify_all()
+            except SetupObsolete:
+                session._cancel_remote()
+                if session.cleanup_error:
+                    raise session.cleanup_error
+                session._status("preparing", server_phase="not needed")
+                return
         with closing(VerifiedFiles(session.source_root)) as verified:
             while True:
                 session._check()
                 jobs, files = self.claim(node)
                 if not jobs:
-                    with self.lock:
-                        self.active.discard(node)
                     return
-                expected = {canonical for canonical, _, _ in jobs}
-                manifest = "".join(f"{canonical}\t{line}\n" for canonical, line, _ in jobs)
-                with tempfile.TemporaryDirectory(prefix="selected-", dir=session.directory) as tmp:
-                    if node == "server":
-                        request = self.request | {"source_root": session.remote_cache + "/native-source"}
-                        command = session._owned_command(remote_command(
-                            ["python3", session.remote + "/packet.py", session.remote]))
-                        with tempfile.TemporaryFile(dir=tmp) as packed:
-                            packet(request, manifest, files, packed)
-                            self.consume_batch(command, node, packed, expected, verified)
-                    else:
-                        path = Path(tmp) / "batch.tsv"
-                        path.write_text(manifest)
-                        command = self.desktop.command([
-                            session.cpu_executable, "--compile-selected", session.directory / "request.tsv", path])
-                        self.consume_batch(command, node, None, expected, verified)
+                try:
+                    self.run_batch(node, jobs, files, verified)
+                finally:
+                    with self.ready:
+                        self.busy.remove(node)
+                        self.ready.notify_all()
+
+    def run_batch(self, node, jobs, files, verified):
+        session = self.session
+        expected = {canonical for canonical, _, _ in jobs}
+        manifest = "".join(f"{canonical}\t{line}\n" for canonical, line, _ in jobs)
+        with tempfile.TemporaryDirectory(prefix="selected-", dir=session.directory) as tmp:
+            if node == "server":
+                request = self.request | {"source_root": session.remote_cache + "/native-source"}
+                command = session._owned_command(remote_command(
+                    ["python3", session.remote + "/packet.py", session.remote]))
+                with tempfile.TemporaryFile(dir=tmp) as packed:
+                    packet(request, manifest, files, packed)
+                    self.consume_batch(command, node, packed, expected, verified)
+            else:
+                path = Path(tmp) / "batch.tsv"
+                path.write_text(manifest)
+                command = self.desktop.command([
+                    session.cpu_executable, "--compile-selected", session.directory / "request.tsv", path])
+                self.consume_batch(command, node, None, expected, verified)
 
     def consume_batch(self, command, node, incoming, expected, verified):
         for event in receipts(self.session, command, node, incoming):
@@ -374,7 +416,9 @@ class Selected:
         if self.pending or sum(self.counts.values()) != self.total:
             raise ValueError("not all selected canonical work has an outcome")
         for name in nodes:
-            session.node_reports[name] = dict(completed_jobs=self.served[name], verified=True)
+            session.node_reports[name] = dict(completed_jobs=self.served[name],
+                verified=name == "desktop" or self.server_verified,
+                outcomes=dict(self.node_outcomes[name]))
         session._status("offline-finished", selection_ready=not self.counts["unavailable"],
                         selected_requests=len(self.planned), canonical_jobs=len(self.owners),
                         completed_jobs=self.total, unavailable_jobs=self.counts["unavailable"],
