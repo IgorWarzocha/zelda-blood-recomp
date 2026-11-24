@@ -275,6 +275,7 @@ impl Gen {
             stage: guest.stage,
             fragment_interpolation: guest.fragment_interpolation,
             native,
+            fma_rtz_helper: None,
             shared_load_barrier,
             shared_branch_barrier,
             guard_region: None,

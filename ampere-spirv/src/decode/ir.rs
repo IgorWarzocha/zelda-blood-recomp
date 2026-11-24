@@ -124,6 +124,8 @@ pub(crate) enum Alu {
     },
     FAdd,
     FFma,
+    /// Single-round, denormal-preserving FFMA.RZ without DNZ or saturation.
+    FFmaRtz,
     /// FFMA.DNZ. A zero factor yields +0 added to c.
     FFmaDnz {
         flush: bool,

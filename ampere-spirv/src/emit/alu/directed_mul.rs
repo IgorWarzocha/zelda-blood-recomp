@@ -17,8 +17,8 @@ impl Gen {
         let select =
             |g: &mut Self, cond, yes, no| g.module.with_id(169, g.uint_ty, &[cond, yes, no]);
         let wide = |g: &mut Self, op, a, b| g.module.with_id(op, wide_ty, &[a, b]);
-        let a = self.directed_fmul_operand(a)?;
-        let b = self.directed_fmul_operand(b)?;
+        let a = self.float_operand_bits(a)?;
+        let b = self.float_operand_bits(b)?;
         let sign_mask = self.uconst(0x8000_0000);
         let sign = u(self, 198, a, b);
         let sign = u(self, 199, sign, sign_mask);
@@ -159,7 +159,7 @@ impl Gen {
         }
     }
 
-    fn directed_fmul_operand(&mut self, operand: Operand) -> Result<u32, Error> {
+    pub(super) fn float_operand_bits(&mut self, operand: Operand) -> Result<u32, Error> {
         // Apply source modifiers to bits, without a host operation that could
         // flush a denormal before the guest instruction's own FTZ decision.
         let mut bits = self.operand(

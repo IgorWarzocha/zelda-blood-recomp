@@ -57,21 +57,20 @@ pub(super) fn float_bin(
 }
 
 pub(super) fn float_tri(word: Word, guard: Guard, mode: Error) -> Result<Inst, Error> {
-    // Bit 76 is FFMA.DNZ; bit 80 is FTZ. Directed rounding (78-79) is
-    // unproved for both ordinary and DNZ FFMA, so never silently emit RNE.
+    // NVIDIA's original PASS13 disassembly proves bits 78-79 = 3 is FFMA.RZ.
+    // Its preserving non-DNZ/non-SAT form has an exact integer implementation.
     let dnz = word.bits(76, 1) != 0;
-    if word.bits(78, 2) != 0 {
-        return Err(mode);
-    }
+    let flush = word.bits(80, 1) != 0;
+    let sat = word.bits(77, 1) != 0;
+    let op = match word.bits(78, 2) {
+        0 if dnz => Alu::FFmaDnz { flush },
+        0 => Alu::FFma,
+        3 if !dnz && !flush && !sat => Alu::FFmaRtz,
+        _ => return Err(mode),
+    };
     Ok(Inst::Alu {
         dest: Dest::Reg(word.bits(16, 8) as u8),
-        op: if dnz {
-            Alu::FFmaDnz {
-                flush: word.bits(80, 1) != 0,
-            }
-        } else {
-            Alu::FFma
-        },
+        op,
         a: source(word, 0, true).map_err(|()| mode)?,
         b: source(word, 1, true).map_err(|()| mode)?,
         c: source(word, 2, true).map_err(|()| mode)?,
