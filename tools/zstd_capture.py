@@ -3,6 +3,7 @@
 import argparse
 import hashlib
 import json
+import os
 from pathlib import Path
 import struct
 
@@ -162,7 +163,8 @@ def main():
                   "Missing return observations do not establish error results or mutations.",
     }
     out = args.out or args.directory / "analysis.json"
-    with out.open("x") as stream:
+    descriptor = os.open(out, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    with os.fdopen(descriptor, "w") as stream:
         json.dump(summary, stream, indent=2)
         stream.write("\n")
     print(json.dumps({
