@@ -4,6 +4,8 @@ use crate::{Error, gpu::game::submission::DeviceLifetime};
 use ash::vk;
 use std::sync::Arc;
 mod border;
+mod requirements;
+pub use requirements::SamplerViewRequirements;
 
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 pub struct SamplerOptions {
@@ -197,15 +199,16 @@ impl RetainedDevice {
     /// Qualify an actual sampled view before using newly admitted sampler modes.
     pub fn sampler_view_supported(
         &self,
-        options: SamplerOptions,
-        border: vk::BorderColor,
+        requirements: SamplerViewRequirements,
         format: vk::Format,
         aspects: vk::ImageAspectFlags,
         swizzled: bool,
         stages: vk::ShaderStageFlags,
     ) -> Result<(), Error> {
-        if let Some(words) = options.custom_border {
-            if aspects.contains(vk::ImageAspectFlags::STENCIL) && words[0] != words[1] {
+        if requirements.custom_border {
+            if aspects.contains(vk::ImageAspectFlags::STENCIL)
+                && requirements.custom_stencil_mismatch
+            {
                 return Err(decline(
                     "stencil custom border needs matching R/G words or a format-specific sampler",
                 ));
@@ -227,17 +230,11 @@ impl RetainedDevice {
                 ));
             }
         }
-        if swizzled
-            && !self.caps.samplers.border_swizzle_from_image
-            && (options.custom_border.is_some()
-                || matches!(
-                    border,
-                    vk::BorderColor::FLOAT_OPAQUE_BLACK | vk::BorderColor::INT_OPAQUE_BLACK
-                ))
+        if swizzled && !self.caps.samplers.border_swizzle_from_image && requirements.border_swizzle
         {
             return Err(decline("border image-component swizzle is not enabled"));
         }
-        if options.reduction != vk::SamplerReductionMode::WEIGHTED_AVERAGE {
+        if requirements.minmax {
             if aspects.contains(vk::ImageAspectFlags::STENCIL) {
                 return Err(decline(
                     "min/max filtering is not supported on stencil views",

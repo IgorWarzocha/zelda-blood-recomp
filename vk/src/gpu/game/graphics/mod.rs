@@ -6,7 +6,7 @@
 mod retained_device;
 mod samplers;
 pub use crate::gpu::logical::samplers::SamplerCapabilities;
-pub use samplers::{QualifiedSampler, RetainedSampler, SamplerOptions};
+pub use samplers::{QualifiedSampler, RetainedSampler, SamplerOptions, SamplerViewRequirements};
 pub(in crate::gpu::game) mod retained_heap;
 mod retained_present;
 pub use crate::gpu::logical::dma_buf::GraphicsStorageImport;
