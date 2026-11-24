@@ -81,49 +81,45 @@ pub(super) fn invoke(
     name: &str,
     can_retry: bool,
 ) -> Result<Option<Deferred>, BootFault> {
-    match device.metadata.try_write()? {
-        Some(metadata) => {
+    crate::native_threads::with_host_owners(cpu, |cpu| {
+        if let Some(_metadata) = device.metadata.try_write()? {
+            // The outer host-owner scope keeps this lease ahead of restoration,
+            // including a contended nested owner or a dispatch failure.
             return admit(
                 cpu,
                 &device.gpu,
                 "native NVN device",
                 can_retry,
-                |gpu, call| {
-                    let result = gpu.dispatch(owner, name, call);
-                    // admit may relinquish the vCPU while acquiring gpu. Drop
-                    // the lease before its core-back/checkpoint, including on
-                    // dispatch error. Deferred work runs after admission ends.
-                    drop(metadata);
-                    result
-                },
+                |gpu, call| gpu.dispatch(owner, name, call),
             );
         }
-        None => {}
-    }
-    // Only the ABI register payload crosses the wait. Copying Cpu ownership
-    // links would alias the live thread/fiber state used by wait_host_once.
-    let mut registers = cpu::Cpu::new();
-    registers.x = cpu.x;
-    registers.v = cpu.v;
-    let workers = active::with_rest(|rest| rest.workers.clone());
-    let result = workers.wait_host_once(cpu, || {
-        let waiting =
-            platform::frame_trace::Span::begin("nvn_metadata_wait", format_args!("name={name}"));
-        let _metadata = device.metadata.write()?;
-        drop(waiting);
-        // This lock order is shared with preparation: no caller waits for
-        // metadata while holding GuestDevice. The GPU worker takes no lease.
-        let mut gpu = lock_device(device)?;
-        let mut call = Call {
-            cpu: &mut registers,
-            deferred: None,
-            can_retry,
-        };
-        gpu.dispatch(owner, name, &mut call)?;
-        Ok(call.deferred)
-    });
-    // A handler may have committed ABI results before reporting a fault.
-    cpu.x = registers.x;
-    cpu.v = registers.v;
-    result
+        // Only the ABI register payload crosses the wait. Copying Cpu ownership
+        // links would alias the live thread/fiber state used by wait_host_once.
+        let mut registers = cpu::Cpu::new();
+        registers.x = cpu.x;
+        registers.v = cpu.v;
+        let workers = active::with_rest(|rest| rest.workers.clone());
+        let result = workers.wait_host_once(cpu, || {
+            let waiting = platform::frame_trace::Span::begin(
+                "nvn_metadata_wait",
+                format_args!("name={name}"),
+            );
+            let _metadata = device.metadata.write()?;
+            drop(waiting);
+            // This lock order is shared with preparation: no caller waits for
+            // metadata while holding GuestDevice. The GPU worker takes no lease.
+            let mut gpu = lock_device(device)?;
+            let mut call = Call {
+                cpu: &mut registers,
+                deferred: None,
+                can_retry,
+            };
+            gpu.dispatch(owner, name, &mut call)?;
+            Ok(call.deferred)
+        });
+        // A handler may have committed ABI results before reporting a fault.
+        cpu.x = registers.x;
+        cpu.v = registers.v;
+        result
+    })
 }
