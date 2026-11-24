@@ -55,6 +55,13 @@ impl ReservedWork {
                         ready.reservation_end(&self.reservation.end, queue, gpu)?;
                         return Ok(Advance::Complete);
                     }
+                    Published::Cancelled => {
+                        flush(queue, gpu, ready, "realization-cancelled")?;
+                        return Ok(Advance::Blocked(Block::Issue(
+                            "preparation-cancelled",
+                            self.reservation.end.trace_key() as u64,
+                        )));
+                    }
                     Published::Failed(error) => {
                         flush(queue, gpu, ready, "realization-failure")?;
                         gpu.resources.report_live_images();

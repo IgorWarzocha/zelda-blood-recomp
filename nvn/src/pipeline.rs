@@ -9,6 +9,8 @@ use std::{
     collections::BTreeMap,
     sync::{Arc, OnceLock},
 };
+mod compute_job;
+pub use compute_job::ComputeJob;
 mod deferred;
 mod diagnostic;
 mod layout;

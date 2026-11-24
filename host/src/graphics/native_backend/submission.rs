@@ -8,7 +8,7 @@ use crate::{
 };
 use std::sync::{
     Condvar, OnceLock,
-    atomic::{AtomicU64, Ordering},
+    atomic::{AtomicBool, AtomicU64, Ordering},
     mpsc::{self, Receiver, Sender},
 };
 use std::thread::JoinHandle;
@@ -23,21 +23,28 @@ pub(super) struct Job {
     _credit: Credit,
 }
 
+pub(super) enum Message {
+    Prepare(Job),
+    Drain,
+    Cancel,
+}
+
 #[derive(Clone)]
 pub(super) struct Inbox {
-    sender: Sender<Option<Job>>,
+    sender: Sender<Message>,
+    frozen: Arc<AtomicBool>,
     wake: Arc<Wake>,
     credits: Arc<Credits>,
     priority_arrival: Option<Arc<AtomicU64>>,
 }
 
 impl Inbox {
-    fn send(&self, job: Option<Job>) -> Result<(), BootFault> {
+    fn send(&self, message: Message) -> Result<(), BootFault> {
         let preferred = self.priority_arrival.as_ref().filter(|_| {
-            job.as_ref()
-                .is_some_and(|job| job.accepted.queue() == guest_commands::PREFERRED_QUEUE)
+            matches!(&message, Message::Prepare(job)
+                if job.accepted.queue() == guest_commands::PREFERRED_QUEUE)
         });
-        self.sender.send(job).map_err(fault)?;
+        self.sender.send(message).map_err(fault)?;
         if let Some(arrival) = preferred {
             // The job is already readable before requesting a fresh sweep.
             arrival.fetch_add(1, Ordering::Release);
@@ -114,6 +121,8 @@ impl Worker {
         let (sender, receiver) = mpsc::channel();
         let wake = Arc::<Wake>::default();
         let owner_wake = wake.clone();
+        let frozen = Arc::<AtomicBool>::default();
+        let owner_frozen = frozen.clone();
         let priority_arrival = (std::env::var("ZELDA_NVN_READY_PREEMPT_QUEUE1").as_deref()
             == Ok("1"))
         .then(Arc::<AtomicU64>::default);
@@ -128,7 +137,14 @@ impl Worker {
             .name("nvn-prepare".into())
             .spawn(move || {
                 let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                    drive(boot, owner, receiver, owner_wake, owner_arrival)
+                    drive(
+                        boot,
+                        owner,
+                        receiver,
+                        owner_wake,
+                        owner_arrival,
+                        owner_frozen,
+                    )
                 }))
                 .unwrap_or_else(|_| Err(fault("native NVN preparation worker panicked")));
                 thread_credits.close();
@@ -141,6 +157,7 @@ impl Worker {
         let mut worker = Self {
             inbox: Inbox {
                 sender,
+                frozen,
                 wake,
                 credits,
                 priority_arrival,
@@ -149,20 +166,41 @@ impl Worker {
             failure,
         };
         if device.submissions.set(worker.inbox.clone()).is_err() {
-            worker.stop_and_join();
+            worker.stop_and_join(false);
             return Err(fault("native NVN preparation worker already installed"));
         }
         Ok(worker)
     }
 
-    fn stop_and_join(&mut self) {
+    /// After all guest threads return, stop new continuation polls. Existing
+    /// pipeline and recording owners stay live until the issuer has joined.
+    pub(crate) fn freeze(&self) {
+        self.inbox.frozen.store(true, Ordering::Release);
+        self.inbox.credits.close();
+        self.inbox.wake.notify();
+    }
+
+    /// The native issue worker must already be joined. No consumer can turn
+    /// an intentional unissued cancellation into a guest completion or fault.
+    pub(crate) fn cancel_and_join(mut self) {
+        self.stop_and_join(true);
+    }
+
+    fn stop_and_join(&mut self, cancel: bool) {
         let Some(join) = self.join.take() else {
             return;
         };
-        // Keep issue and page-publication services alive until accepted work
-        // has either finished or reported its original failure.
         self.inbox.credits.close();
-        let _ = self.inbox.send(None);
+        if !cancel {
+            // Error/unwind fallback keeps the original drain contract while
+            // issue may still be alive; only explicit retired issue may cancel.
+            self.inbox.frozen.store(false, Ordering::Release);
+        }
+        let _ = self.inbox.send(if cancel {
+            Message::Cancel
+        } else {
+            Message::Drain
+        });
         if join.join().is_err() {
             let _ = self
                 .failure
@@ -173,7 +211,7 @@ impl Worker {
 
 impl Drop for Worker {
     fn drop(&mut self) {
-        self.stop_and_join();
+        self.stop_and_join(false);
     }
 }
 
@@ -200,7 +238,7 @@ pub(super) fn accept(
             .lock()
             .map_err(|_| fault("NVN submission admission poisoned"))?;
         let accepted = prepared.admit(device, address)?;
-        inbox.send(Some(Job {
+        inbox.send(Message::Prepare(Job {
             accepted,
             _metadata: metadata,
             _credit: credit,
@@ -211,11 +249,12 @@ pub(super) fn accept(
 fn drive(
     mut boot: Boot,
     device: SharedDevice,
-    receiver: Receiver<Option<Job>>,
+    receiver: Receiver<Message>,
     wake: Arc<Wake>,
     priority_arrival: Option<Arc<AtomicU64>>,
+    frozen: Arc<AtomicBool>,
 ) -> Result<(), BootFault> {
     let _active = active::install(&mut boot);
-    let actor = guest_commands::PreparationActor::new(&device, priority_arrival)?;
+    let actor = guest_commands::PreparationActor::new(&device, priority_arrival, frozen)?;
     ready::drive(&actor, &device, receiver, &wake)
 }

@@ -45,6 +45,7 @@ mod npdm;
 mod place;
 mod plan;
 mod presentation;
+mod profile_owner;
 #[allow(unsafe_code)]
 mod query_svc;
 mod report;
@@ -85,6 +86,16 @@ fn main() -> ExitCode {
                 ExitCode::from(1)
             }
         },
+        Ok(args::Command::PreparePipelines { profile, cancel }) => {
+            match graphics::prepare_pipelines(&profile, cancel) {
+                Ok(true) => ExitCode::SUCCESS,
+                Ok(false) => ExitCode::from(2),
+                Err(error) => {
+                    eprintln!("offline pipeline preparation: {error}");
+                    ExitCode::from(1)
+                }
+            }
+        }
         Ok(args::Command::Launch {
             exefs,
             romfs,
@@ -120,6 +131,7 @@ fn run(
     native: &Path,
     profile: &Path,
 ) -> Result<(), Error> {
+    let _profile = profile_owner::Lease::acquire(profile).map_err(Error::Boot)?;
     if let Err(error) = platform::time::precise_timers() {
         eprintln!("host: precise timer slack unavailable: {error}; OS timer coalescing retained");
     }

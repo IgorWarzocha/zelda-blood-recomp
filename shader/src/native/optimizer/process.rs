@@ -25,6 +25,7 @@ impl Drop for Owned {
 }
 
 pub(super) fn run(path: &str, options: &[&str], input: &[u8]) -> Result<Vec<u8>, String> {
+    super::check_cancel().map_err(|error| error.to_string())?;
     let budget = platform::host::CompilerToolBudget::acquire()
         .map_err(|error| format!("compiler tool memory admission: {error}"))?;
     let mut command = Command::new(path);
@@ -44,6 +45,9 @@ pub(super) fn run(path: &str, options: &[&str], input: &[u8]) -> Result<Vec<u8>,
             .map_err(|error| format!("start {path}: {error}"))?,
         reaped: false,
     };
+    let pid = owned.child.id();
+    let cancellation = super::cancellation::ChildRegistration::new(&mut owned.child)
+        .map_err(|error| format!("supervise {path}: {error}"))?;
     let mut stdin = owned
         .child
         .stdin
@@ -100,6 +104,15 @@ pub(super) fn run(path: &str, options: &[&str], input: &[u8]) -> Result<Vec<u8>,
         Ok::<_, String>((status, output, error, written))
     })?;
     if !status.success() {
+        if cancellation.is_some()
+            && platform::host::ChildInterrupt::killed(status)
+            && super::cancellation::stopped()
+        {
+            eprintln!(
+                "native.optimizer_cancel child={pid} reaped=true pipes_joined=true status={status}"
+            );
+            return Err("native shader compilation cancelled".into());
+        }
         return Err(format!(
             "{path} exited {status}: {}",
             String::from_utf8_lossy(&error)

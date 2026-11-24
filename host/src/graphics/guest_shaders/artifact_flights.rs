@@ -1,7 +1,7 @@
 //! One compiler flight per canonical executable, independent of live layouts.
 use super::*;
 use std::{
-    sync::{Condvar, Mutex, OnceLock, Weak, mpsc},
+    sync::{Condvar, Mutex, OnceLock, Weak},
     task::{Context, Poll, Waker},
     thread::JoinHandle,
 };
@@ -114,34 +114,104 @@ impl Drop for Producer {
 
 type Job = (Arc<n::ExecutableRequest>, Producer);
 
+#[derive(Default)]
+struct Queue {
+    jobs: std::collections::VecDeque<Job>,
+    closed: bool,
+}
+
+struct Inbox {
+    queue: Mutex<Queue>,
+    ready: Condvar,
+    cancelled: Arc<n::OptimizerCancellation>,
+}
+
+impl Inbox {
+    fn next(&self) -> Option<Job> {
+        let mut queue = self.queue.lock().unwrap_or_else(|e| e.into_inner());
+        loop {
+            if queue.closed || self.cancelled.stopped() {
+                return None;
+            }
+            if let Some(job) = queue.jobs.pop_front() {
+                return Some(job);
+            }
+            queue = self.ready.wait(queue).unwrap_or_else(|e| e.into_inner());
+        }
+    }
+
+    fn cancel(&self) {
+        let queued = {
+            let mut queue = self.queue.lock().unwrap_or_else(|e| e.into_inner());
+            if queue.closed {
+                return;
+            }
+            queue.closed = true;
+            std::mem::take(&mut queue.jobs)
+        };
+        self.ready.notify_all();
+        self.cancelled.stop();
+        eprintln!(
+            "native.artifact_cancel queued={}; active producers retain cleanup",
+            queued.len()
+        );
+        // Producer destruction publishes the original flight's terminal result.
+        // Wakers may reenter scheduling, so no queue lock spans this release.
+        drop(queued);
+    }
+}
+
+struct Lane(Arc<Inbox>);
+
+impl Drop for Lane {
+    fn drop(&mut self) {
+        // A panicked lane must not leave accepted producers in a queue
+        // whose consumer disappeared. Normal cancellation is idempotent.
+        self.0.cancel();
+    }
+}
+
 /// Live work is admitted by bounded ordered consumers, never by speculative
-/// inventory. A fixed compiler cohort also bounds external optimizer children.
+/// inventory. Closing this owner withdraws queued jobs instead of draining them.
 pub(super) struct Workers {
-    send: Option<mpsc::Sender<Job>>,
+    inbox: Arc<Inbox>,
     lanes: Vec<JoinHandle<()>>,
 }
 
 impl Workers {
-    pub fn start(compiler: &n::Compiler) -> std::result::Result<Self, BootFault> {
-        let (send, receive) = mpsc::channel::<Job>();
-        let receive = Arc::new(Mutex::new(receive));
+    pub fn start(
+        compiler: &n::Compiler,
+        cancelled: Arc<n::OptimizerCancellation>,
+    ) -> std::result::Result<Self, BootFault> {
         let mut workers = Self {
-            send: Some(send),
+            inbox: Arc::new(Inbox {
+                queue: Mutex::default(),
+                ready: Condvar::new(),
+                cancelled,
+            }),
             lanes: Vec::new(),
         };
         for index in 0..2 {
-            let receive = receive.clone();
+            let inbox = workers.inbox.clone();
             let mut compiler = compiler.fork_worker();
             workers.lanes.push(
                 std::thread::Builder::new()
                     .name(format!("native-stage-live-{index}"))
                     .spawn(move || {
-                        loop {
-                            let job = receive.lock().unwrap().recv();
-                            let Ok((request, producer)) = job else {
-                                return;
-                            };
-                            producer.publish(compile(&mut compiler, &request));
+                        let _lane = Lane(inbox.clone());
+                        while let Some((request, producer)) = inbox.next() {
+                            // A taken request may race the permanent stop. The
+                            // compiler checks the same owner before cold work.
+                            let result = compiler
+                                .compile_executable_with_cancel(&request, &inbox.cancelled)
+                                .map(|(receipt, artifact)| Compiled::new(receipt, artifact))
+                                .map_err(|error| {
+                                    fault(format!(
+                                        "native Ampere source={:02x?}: {error}",
+                                        request.source().identity()
+                                    ))
+                                });
+                            producer.publish(result);
                         }
                     })
                     .map_err(fault)?,
@@ -150,16 +220,26 @@ impl Workers {
         Ok(workers)
     }
 
+    pub fn cancel(&self) {
+        self.inbox.cancel();
+    }
+
     pub fn submit(&self, request: Arc<n::ExecutableRequest>, producer: Producer) {
-        // If a lane has failed, dropping SendError publishes cancellation for
-        // this exact receipt rather than leaving a waiter behind.
-        let _ = self.send.as_ref().unwrap().send((request, producer));
+        let job = (request, producer);
+        let mut queue = self.inbox.queue.lock().unwrap_or_else(|e| e.into_inner());
+        if queue.closed || self.inbox.cancelled.stopped() {
+            drop(queue);
+            drop(job);
+            return;
+        }
+        queue.jobs.push_back(job);
+        self.inbox.ready.notify_one();
     }
 }
 
 impl Drop for Workers {
     fn drop(&mut self) {
-        drop(self.send.take());
+        self.cancel();
         for worker in self.lanes.drain(..) {
             if worker.join().is_err() {
                 eprintln!("required native shader compilation lane panicked");

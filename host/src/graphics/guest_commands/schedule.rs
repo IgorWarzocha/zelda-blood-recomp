@@ -201,7 +201,7 @@ impl Prefix {
                     let records = gpu
                         .recording_pool
                         .ok_or_else(|| fault("pending NVN program without a recording pool"))?;
-                    match recording.poll(gpu.device, records, |pso| gpu.demand.graphics(pso)) {
+                    match recording.poll(gpu.device, records, |pso| gpu.demand.pipeline(pso)) {
                         Ok(Some(program)) => {
                             native.push(program);
                             None
