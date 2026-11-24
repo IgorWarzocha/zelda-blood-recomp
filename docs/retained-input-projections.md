@@ -89,13 +89,26 @@ frame 3600 took 244.24 ms from admission to the accepted present copy. The
 The capture contains dropped records, so only retained positive joins support
 attribution.
 
+The accepted `20261124T021716.569397Z-performance` capture also retains the
+issuer chain `effect_rows -> material -> alias_points -> Plans::select ->
+plan_issue_input -> qualify_gpu_gated_draw`. In its configured 30-second causal
+interval, the CPU sample contains 2,583 issuer samples. `Plans::select` is the
+leaf in 40 samples, and `alias_points` appears in 54 retained stacks. These
+counts overlap and are not invocation counts or measured service time. The
+causal trace dropped 275,142 records, so it cannot establish missing edges.
+
 `nvn_input_plan` reports actual plan requests, complete loans, builds, native
 projection rows, original mapping fragments and retained buffer loans.
 `nvn_alias_geometry` also reports material/effect storage loans across broad
 generation changes. Those counters establish the reached mechanism, not frame
 rate or physical transfer savings.
 
-The integrator owns the assembled scoped/release and real Forest gates. This
-pass records progress under retained mapping/effects, precise invalidation,
+The scoped host check passed at source revision `d6d2ca5d` with installed
+Cargo/Rust 1.100.0 and an isolated target. The native and host artifact receipts
+identify this worktree's actual source paths. Before/after source hashes match.
+All touched handwritten files remain below 500 lines.
+
+The integrator owns the assembled release and real Forest gates. This pass
+records progress under retained mapping/effects, precise invalidation,
 GPU-written inputs, independent preparation and actual device supply. It does
 not close their wider scopes or claim the final 60 FPS target.
