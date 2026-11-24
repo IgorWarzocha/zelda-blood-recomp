@@ -54,7 +54,7 @@ pub use predicate::{PredicateDraw, PredicateLineage, PredicateOperand};
 pub use preparation::{BindingCoverage, Preparation, Sealing};
 pub use publication::{DataPublication, DormantInputs, ImmutableRoot, SparseData};
 mod upload_arena;
-pub use map::{MapVacancy, MapWitness};
+pub use map::{BindingRow, MapVacancy, MapWitness};
 pub use physical::{AllocationWitness, PhysicalReadRole, PhysicalSlice, PhysicalUse};
 pub use pipeline::{
     BindingLayout, GraphicsIdentity, GraphicsJob, GraphicsStage, Pipeline, PipelineCompiler,

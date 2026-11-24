@@ -1,10 +1,13 @@
 //! Retain the admitted affine directory separately from invocation root words.
 use super::*;
+mod rows;
+mod totals;
 
 #[derive(Default)]
 pub(super) struct Windows {
     current: Option<Arc<Resolved>>,
     proof: MappingProof,
+    rows: rows::Rows,
     ranges: HashMap<Range, Admission>,
     data: nvn::DataPublication,
     imported: Option<(Arc<[n::MemorySpan]>, PhysicalSlice)>,
@@ -29,20 +32,25 @@ impl Windows {
     pub fn bind(
         &mut self,
         input: &Arc<[roots::Window]>,
-        device: &mut Device,
+        device: &Device,
         graphics: bool,
     ) -> Result<Arc<Resolved>, BootFault> {
+        let mut work = totals::Work::new(device);
         if let Some(current) = &self.current
             && Arc::ptr_eq(&current.input, input)
             && self
                 .proof
                 .current(device, &current.uses, &[], &current.holes)
         {
+            work.product_lends = 1;
             return Ok(current.clone());
         }
         self.current = None;
         let proof = MappingProof::capture(device);
         let mut prior = std::mem::take(&mut self.ranges);
+        let mut ranges = HashMap::<Range, Admission>::new();
+        let mut rows = std::mem::take(&mut self.rows);
+        rows.begin(device);
         // Canonical source windows are already disjoint, and splitting a
         // requested interval around holes preserves that order. Indexed
         // refinements that overlap still use the original precedence sweep.
@@ -53,44 +61,29 @@ impl Windows {
                 .checked_add(first.size)
                 .is_some_and(|end| end <= pair[1].range.address)
         });
-        let mut uses = Vec::<PhysicalUse>::new();
+        let mut uses = Vec::<PhysicalUse>::with_capacity(input.len());
         let mut holes = Vec::new();
         let mut by_range = HashMap::new();
-        let mut resolved = Vec::new();
+        let mut resolved = Vec::with_capacity(input.len());
         for window in input.iter() {
-            use std::collections::hash_map::Entry;
-            let mapping = match self.ranges.entry(window.range) {
-                Entry::Occupied(entry) => entry.into_mut(),
-                Entry::Vacant(entry) => {
-                    let admission = if let Some(mut old) = prior.remove(&window.range)
-                        && old.proof.current_with(device, &old.mapped.holes, || {
-                            old.mapped.mappings_current()
-                        }) {
-                        old
-                    } else {
-                        Admission {
-                            proof: MappingProof::capture(device),
-                            mapped: mappings::WindowMapping::resolve(device, window.range)?,
-                        }
-                    };
-                    holes.extend_from_slice(&admission.mapped.holes);
-                    entry.insert(admission)
-                }
-            };
-            let write = window.access & n::ACCESS_WRITE != 0;
-            for (range, slice) in mapping.mapped.pieces() {
+            let piece_uses = &mut work.piece_uses;
+            let mut piece = |range, slice: PhysicalSlice| {
+                let write = window.access & n::ACCESS_WRITE != 0;
                 let physical = if disjoint {
+                    let physical = slice.address();
+                    *piece_uses += 1;
                     uses.push(PhysicalUse {
-                        range: slice.clone(),
+                        range: slice,
                         write,
                         read_role: nvn::PhysicalReadRole::Storage,
                     });
-                    slice.address()
+                    physical
                 } else {
                     let index = *by_range.entry(range).or_insert_with(|| {
                         let index = uses.len();
+                        *piece_uses += 1;
                         uses.push(PhysicalUse {
-                            range: slice.clone(),
+                            range: slice,
                             write,
                             read_role: nvn::PhysicalReadRole::Storage,
                         });
@@ -104,6 +97,47 @@ impl Windows {
                     physical,
                     access: window.access,
                 });
+            };
+            if let Some(slice) = rows.bind(device, window.range) {
+                work.row_loans += 1;
+                piece(window.range, slice);
+                continue;
+            }
+            use std::collections::hash_map::Entry;
+            let mapping = match ranges.entry(window.range) {
+                Entry::Occupied(entry) => entry.into_mut(),
+                Entry::Vacant(entry) => {
+                    let admission = if let Some(mut old) = prior.remove(&window.range)
+                        && old.proof.current_with(device, &old.mapped.holes, || {
+                            old.mapped.mappings_current()
+                        }) {
+                        work.exact_lends += 1;
+                        old
+                    } else {
+                        work.coverage_queries += 1;
+                        Admission {
+                            proof: MappingProof::capture(device),
+                            mapped: mappings::WindowMapping::resolve(device, window.range)?,
+                        }
+                    };
+                    let mapped = match admission.mapped.into_row(device) {
+                        Ok((row, slice)) => {
+                            rows.admit(row);
+                            work.row_admissions += 1;
+                            piece(window.range, slice);
+                            continue;
+                        }
+                        Err(mapped) => mapped,
+                    };
+                    holes.extend_from_slice(&mapped.holes);
+                    entry.insert(Admission {
+                        proof: admission.proof,
+                        mapped,
+                    })
+                }
+            };
+            for (range, slice) in mapping.mapped.pieces() {
+                piece(range, slice.clone());
             }
         }
         let spans: Arc<[n::MemorySpan]> = if disjoint {
@@ -119,6 +153,7 @@ impl Windows {
         } else {
             roots::disjoint(&resolved).into()
         };
+        work.directory_rows = spans.len();
         let memory = if spans.is_empty() {
             (0, 0)
         } else {
@@ -141,10 +176,11 @@ impl Windows {
             spans: published,
             memory,
         });
+        work.product_builds = 1;
         if memory.1 == 0 || self.imported.is_some() || self.data.retained() {
             self.current = Some(current.clone());
-        } else {
-            self.ranges.clear();
+            self.rows = rows.finish();
+            self.ranges = ranges;
         }
         Ok(current)
     }
