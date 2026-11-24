@@ -242,7 +242,7 @@ impl Record {
         if p.stencil != vk::Format::UNDEFINED {
             samples &= limits.framebuffer_stencil_sample_counts;
         }
-        let line = f32::from_bits(p.line);
+        let line = self.graphics.line_width.unwrap_or(1.);
         let polygon = (p.polygon >> 3) & 3;
         samples.contains(p.samples)
             && (p.depth == vk::Format::UNDEFINED
@@ -250,7 +250,7 @@ impl Record {
                 || p.depth == p.stencil)
             && self.colors.len() <= limits.max_color_attachments as usize
             && (!p.clamp || caps.core.depth_clamp != 0)
-            && (p.depth_bounds.is_none() || caps.core.depth_bounds != 0)
+            && (!p.depth_bounds || caps.core.depth_bounds != 0)
             && (polygon == 2 || caps.core.fill_mode_non_solid != 0)
             && line.is_finite()
             && line > 0.0
@@ -294,8 +294,19 @@ pub(in crate::graphics::guest_commands::render::pipelines) fn publish(
     links: &[[u8; 32]],
     key: &Key,
     fetch: &Fetch,
+    graphics: &dyn GraphicsRead,
 ) -> Result<Option<Observation>, BootFault> {
     let f = &key.fixed;
+    // Keep the complete first observed request on disk. Dynamic values no
+    // longer multiply executable keys, but remain original draw operands.
+    let stencil_values = std::array::from_fn::<_, 2, _>(|face| {
+        let [read, write, reference] = graphics.stencil(face);
+        [
+            read.unwrap_or(u32::MAX),
+            write.unwrap_or(u32::MAX),
+            reference.unwrap_or(0),
+        ]
+    });
     let mut payload = Vec::new();
     let put = |v: u32, out: &mut Vec<u8>| out.extend_from_slice(&v.to_le_bytes());
     put(links.len() as u32, &mut payload);
@@ -332,17 +343,16 @@ pub(in crate::graphics::guest_commands::render::pipelines) fn publish(
         put(v, &mut payload);
     }
     payload.extend_from_slice(&f.depth_stencil.to_le_bytes());
-    for v in f
-        .stencil_values
+    for v in stencil_values
         .into_iter()
         .flatten()
-        .chain(f.bias)
-        .chain(f.blend_color)
+        .chain(graphics.depth_bias().unwrap_or_default().map(f32::to_bits))
+        .chain(graphics.blend_color().unwrap_or_default().map(f32::to_bits))
         .chain([
             f.clamp as u32,
             f.discard as u32,
             f.restart as u32,
-            f.line,
+            graphics.line_width().unwrap_or(1.).to_bits(),
             0,
             key.colors.len() as u32,
         ])
@@ -360,8 +370,12 @@ pub(in crate::graphics::guest_commands::render::pipelines) fn publish(
     {
         put(v, &mut payload);
     }
-    let version = if let Some(bounds) = f.depth_bounds {
-        for word in bounds {
+    let version = if f.depth_bounds {
+        for word in graphics
+            .depth_bounds()
+            .flatten()
+            .expect("keyed depth bounds")
+        {
             put(word, &mut payload);
         }
         BOUNDED

@@ -158,6 +158,16 @@ impl Launch {
         if !continue_rendering {
             draw.begin(&p.ctx, cmd, self.attachment_stores());
         }
+        if let Some(declaration) = p.raster_values {
+            declaration.encode(
+                draw.raster_values
+                    .as_ref()
+                    .expect("admitted raster parameters"),
+                &p.ctx.vk,
+                cmd,
+                None,
+            );
+        }
         draw.encode_fixed(&p.ctx, cmd, p.dynamic_vertex_input, None);
         Ok(())
     }

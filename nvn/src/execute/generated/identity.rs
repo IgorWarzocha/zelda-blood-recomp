@@ -19,6 +19,7 @@ pub(crate) struct GeneratedIdentity {
     area: vk::Rect2D,
     viewport: [u32; 6],
     scissor: vk::Rect2D,
+    raster_values: Option<crate::RasterValues>,
     vertex: Option<VertexDeclaration>,
     stores: AttachmentStores,
 }
@@ -85,6 +86,7 @@ impl GeneratedIdentity {
             area: draw.area,
             viewport: viewport(&draw.viewport),
             scissor: draw.scissor,
+            raster_values: draw.raster_values,
             vertex,
             stores: launch.attachment_stores(),
         })
@@ -116,6 +118,7 @@ impl GeneratedIdentity {
             && self.area == draw.area
             && self.viewport == viewport(&draw.viewport)
             && self.scissor == draw.scissor
+            && self.raster_values == draw.raster_values
             && self.colors.len() == draw.colors.len()
             && self
                 .colors
