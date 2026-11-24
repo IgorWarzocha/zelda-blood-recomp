@@ -2,6 +2,10 @@
 use super::*;
 
 pub(crate) const IN_FLIGHT: usize = 3;
+/// Bound for a video timeline wait. The worker blocks in [`Av1Decoder::wait`]
+/// before `Drop` runs, so teardown uses the same bound there. A GPU that never
+/// signals stays within this (echora e1b9f7b9a961).
+pub(super) const TIMELINE_WAIT_NS: u64 = 5_000_000_000;
 // Guest slots retain released pictures; worker output and GPU admission each
 // retain three more, plus the current publication. Clones exert real pressure.
 const READBACKS: usize = crate::codec::SLOTS + 2 * IN_FLIGHT + 2;
@@ -27,7 +31,7 @@ pub(crate) struct ReadbackTicket {
 
 impl Av1Decoder {
     pub(super) fn wait(&self, value: u64) -> Result<(), String> {
-        self.wait_for(value, u64::MAX)
+        self.wait_for(value, TIMELINE_WAIT_NS)
             .map_err(vk_error("vkWaitSemaphores (video consumer)"))
     }
 

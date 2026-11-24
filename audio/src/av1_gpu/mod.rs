@@ -107,7 +107,7 @@ impl Drop for Av1Decoder {
         // A GPU that never signals gets 5 s (echora e1b9f7b9a961). The session
         // and device stay allocated: destroying them while a submission may
         // still use them is not allowed. Device loss retires the work.
-        match self.wait_for(self.submitted, 5_000_000_000) {
+        match self.wait_for(self.submitted, admission::TIMELINE_WAIT_NS) {
             Ok(()) | Err(vk::Result::ERROR_DEVICE_LOST) => {}
             Err(_) => {
                 std::mem::forget(self.video.clone());
