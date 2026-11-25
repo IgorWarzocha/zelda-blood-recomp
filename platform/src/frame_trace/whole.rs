@@ -198,7 +198,7 @@ fn event(kind: &str, narrow: bool) -> bool {
             | "nvn_ordered_batch"
             | "nvn_link_recording"
             | "nvn_tape_command_pool"
-            | "nvn_tape_token_changes"
+            | "nvn_tape_fragment_changes"
             | "nvn_tape_root_slots"
             | "nvn_ordered_material"
             | "nvn_word_projection"
