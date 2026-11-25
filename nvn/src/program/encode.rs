@@ -85,7 +85,7 @@ pub(super) fn record_op<'a>(
         Op::SampleBoundary(..) | Op::SampleReport(..) => {
             unreachable!("semantic output is scheduled")
         }
-        Op::SampleReduce(reduction) => reduction.record(cmd),
+        Op::SampleReduce(queries) => crate::samples::reduce(queries, cmd),
         Op::Timestamp(_) => unreachable!("timestamp already encoded"),
         Op::Launch(_) => unreachable!("launch already encoded"),
         Op::Scene(scene) => {

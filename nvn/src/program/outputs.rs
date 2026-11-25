@@ -25,22 +25,16 @@ use crate::{
     Error,
     commands::Op,
     context::Context,
-    hazards::Hazards,
-    samples::{Boundary, Recording, Reduction},
+    hazards::{Hazards, Scope, UseRef},
+    samples::Recording,
     timestamp::Batch,
 };
-use ash::vk;
-use std::sync::Arc;
-
-struct Item<'a, 'b> {
-    op: &'a Op,
-    timestamp: Option<&'b Batch>,
-    reduction: Option<Arc<Reduction>>,
-}
+use ash::vk::{self, AccessFlags2 as A, PipelineStageFlags2 as P};
+use step::Step;
 
 #[derive(Default)]
-pub(super) struct Pending<'a, 'b> {
-    items: Vec<Item<'a, 'b>>,
+pub(super) struct Pending<'a> {
+    items: Vec<Step<'a>>,
     writes: Writes,
     // Sample reports, timestamps, resets, physical flushes, peak pending items.
     pub work: Work,
@@ -50,47 +44,20 @@ pub(super) struct Pending<'a, 'b> {
     pub reports: Vec<ReportBatch>,
 }
 
-impl<'a, 'b> Pending<'a, 'b> {
+impl<'a> Pending<'a> {
     pub fn queue(
         &mut self,
         cmd: vk::CommandBuffer,
         op: &'a Op,
-        timestamp: Option<&'b Batch>,
+        timestamp: Option<&'a Batch>,
         samples: &mut Recording,
-    ) -> Result<bool, Error> {
-        let reduction = match op {
-            Op::SampleReport(owner, report) => {
-                self.work[0] += 1;
-                // Exact source timestamp, before later draws or helper output.
-                timestamp
-                    .ok_or(Error::Invalid("sample report timestamp batch"))?
-                    .sample(cmd, report);
-                samples.observe(owner, Boundary::Report)?
-            }
-            Op::Timestamp(report) => {
-                self.work[1] += 1;
-                timestamp
-                    .ok_or(Error::Invalid("retained timestamp batch"))?
-                    .sample(cmd, report);
-                None
-            }
-            Op::SampleBoundary(owner, boundary) => {
-                self.work[2] += u64::from(matches!(boundary, Boundary::Reset));
-                samples.observe(owner, *boundary)?
-            }
-            _ => return Ok(false),
-        };
-        if matches!(op, Op::SampleBoundary(_, Boundary::Report)) && reduction.is_none() {
-            return Ok(true);
+    ) -> Result<(), Error> {
+        if let Some(step) = Step::capture(cmd, op, timestamp, samples, &mut self.work)? {
+            self.writes.record(op);
+            self.items.push(step);
+            self.work[4] = self.work[4].max(self.items.len() as u64);
         }
-        self.writes.record(op);
-        self.items.push(Item {
-            op,
-            timestamp,
-            reduction,
-        });
-        self.work[4] = self.work[4].max(self.items.len() as u64);
-        Ok(true)
+        Ok(())
     }
 
     pub fn before(&self, op: &Op, gate: Option<&crate::predicate::Gate>) -> Option<Cause> {
@@ -184,21 +151,26 @@ impl<'a, 'b> Pending<'a, 'b> {
         } else {
             // Counter-only streams do not require a calibrated timestamp engine.
             // The normal report path above always has its original engine.
-            for item in self.items.drain(..) {
-                let uses = buffers::uses(item.op, None);
-                let dependencies = seen.dependencies_iter(uses.iter());
+            for step in self.items.drain(..) {
+                let span = step.counter.unwrap().words();
+                let uses = [UseRef {
+                    span,
+                    scope: Scope::new(
+                        P::CLEAR | P::COMPUTE_SHADER,
+                        A::TRANSFER_WRITE | A::SHADER_STORAGE_READ | A::SHADER_STORAGE_WRITE,
+                        true,
+                    ),
+                }];
+                let dependencies = seen.dependencies_iter(uses.iter().copied());
                 synchronize_buffers(ctx, cmd, &dependencies, buffer_work);
-                if let Some(reduction) = &item.reduction {
-                    reduction.record(cmd);
-                }
-                if let Op::SampleBoundary(owner, Boundary::Reset) = item.op {
-                    let span = owner.words();
+                crate::samples::reduce(step.queries.as_slice(), cmd);
+                if step.reset {
                     unsafe {
                         ctx.vk
                             .cmd_fill_buffer(cmd, span.buffer.handle, span.offset, span.len, 0);
                     }
                 }
-                seen.record_iter(uses.iter());
+                seen.record_iter(uses.iter().copied());
             }
         }
         self.writes.clear();

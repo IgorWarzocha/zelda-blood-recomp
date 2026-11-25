@@ -8,29 +8,29 @@ use crate::{
     program::{
         outputs::{
             COHORT_WORK, Cause, FUSED_COMPARE, ReportWork, TIMESTAMP_COPIES, Work, copies,
-            count_flush, step::Step,
+            count_flush,
+            step::{MAX_QUERY_VALUES, Step},
         },
         rendering::{Cut, Rendering},
     },
-    samples::{Boundary, Recording},
+    samples::Recording,
     timestamp::{Batch, Engine},
 };
 use ash::vk::{self, AccessFlags2 as A, PipelineStageFlags2 as P};
 use std::sync::Arc;
 
 const MAX_STEPS: usize = 256;
-const MAX_QUERY_VALUES: usize = 4096;
 
-pub(super) struct Pending {
+pub(super) struct Pending<'a> {
     engine: Arc<Engine>,
     buffer_stages: P,
-    steps: Vec<(usize, Step)>,
+    steps: Vec<(usize, Step<'a>)>,
     pending_items: usize,
     pub work: Work,
     pub report_work: ReportWork,
     pub tables: Vec<Table>,
 }
-impl Pending {
+impl<'a> Pending<'a> {
     pub fn new(engine: Arc<Engine>, buffer_stages: P) -> Self {
         Self {
             engine,
@@ -47,80 +47,25 @@ impl Pending {
         &mut self,
         cmd: vk::CommandBuffer,
         entry: usize,
-        op: &Op,
-        timestamp: Option<&Batch>,
+        op: &'a Op,
+        timestamp: Option<&'a Batch>,
         samples: &mut Recording,
     ) -> Result<(), Error> {
-        let engine = &self.engine;
-        let read = |report: &crate::timestamp::Report| {
-            let batch = timestamp.ok_or(Error::Invalid("native tape timestamp batch"))?;
-            if !Arc::ptr_eq(batch.engine(), engine) {
-                return Err(Error::Invalid("native tape timestamp engine"));
-            }
-            // Sampling remains at the original operation, before deferred
-            // output dependencies or any later guest draw.
-            batch.sample(cmd, report);
-            Ok((batch.read(report), report.dst.clone()))
-        };
-        let (counter, report, reduction, reset) = match op {
-            Op::SampleReport(owner, report) => {
-                self.work[0] += 1;
-                let report = read(report)?;
-                let reduction = samples.observe(owner, Boundary::Report)?;
-                (Some(owner.clone()), Some(report), reduction, false)
-            }
-            Op::Timestamp(report) => {
-                self.work[1] += 1;
-                (None, Some(read(report)?), None, false)
-            }
-            Op::SampleBoundary(owner, boundary) => {
-                self.work[2] += u64::from(matches!(boundary, Boundary::Reset));
-                (
-                    Some(owner.clone()),
-                    None,
-                    samples.observe(owner, *boundary)?,
-                    matches!(boundary, Boundary::Reset),
-                )
-            }
-            _ => return Err(Error::Invalid("non-output in native tape report queue")),
-        };
-        let count = reduction.as_ref().map_or(0, |r| r.queries().len());
-        if !reset && report.is_none() && count == 0 {
-            return Ok(());
+        if matches!(op, Op::Timestamp(_) | Op::SampleReport(..))
+            && timestamp.is_some_and(|batch| !Arc::ptr_eq(batch.engine(), &self.engine))
+        {
+            return Err(Error::Invalid("native tape timestamp engine"));
         }
+        let Some(mut step) = Step::capture(cmd, op, timestamp, samples, &mut self.work)? else {
+            return Ok(());
+        };
         self.pending_items += 1;
         self.work[4] = self.work[4].max(self.pending_items as u64);
-        let stamp = usize::from(report.is_some());
-        let mut first = 0;
-        while count - first + stamp > MAX_QUERY_VALUES {
-            let end = (first + MAX_QUERY_VALUES).min(count);
+        while let Some(prefix) = step.prefix() {
             self.report_work[6] += 1;
-            self.steps.push((
-                entry,
-                Step {
-                    counter: counter.clone(),
-                    report: None,
-                    reduction: reduction.clone(),
-                    queries: first..end,
-                    reset: false,
-                },
-            ));
-            first = end;
+            self.steps.push((entry, prefix));
         }
-        // The issue ledger still sees empty observations. Only their absent
-        // physical reduction disappears from the command table.
-        if reset || report.is_some() || first != count {
-            self.steps.push((
-                entry,
-                Step {
-                    counter,
-                    report,
-                    reduction,
-                    queries: first..count,
-                    reset,
-                },
-            ));
-        }
+        self.steps.push((entry, step));
         Ok(())
     }
 
@@ -165,7 +110,7 @@ impl Pending {
         &mut self,
         ctx: &Arc<Context>,
         cmd: vk::CommandBuffer,
-        steps: &[(usize, Step)],
+        steps: &[(usize, Step<'_>)],
         compare: Option<Compare>,
         buffer_work: &mut [u64; 4],
     ) -> Result<(), Error> {

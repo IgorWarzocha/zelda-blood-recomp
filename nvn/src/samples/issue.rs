@@ -11,7 +11,6 @@ pub(crate) struct Ledger {
 
 #[derive(Clone)]
 struct Pending {
-    owner: Samples,
     queries: Vec<Query>,
     ids: HashSet<usize>,
 }
@@ -64,7 +63,6 @@ impl Ledger {
                 let pending = plan
                     .counter(self, query.owner().identity())
                     .get_or_insert_with(|| Pending {
-                        owner: query.owner().clone(),
                         queries: Vec::new(),
                         ids: HashSet::new(),
                     });
@@ -103,9 +101,8 @@ impl Prepared {
         let Some(pending) = self.counter(ledger, id).take() else {
             return Ok(());
         };
-        let reduction = Reduction::new(pending.owner, pending.queries)?;
         self.programs.push(device.compile(|r| {
-            r.ops.push(Op::SampleReduce(reduction));
+            r.ops.push(Op::SampleReduce(pending.queries));
             Ok(())
         })?);
         Ok(())
