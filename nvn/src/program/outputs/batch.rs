@@ -28,11 +28,45 @@ pub(super) struct Batch {
     pub patches: Vec<Patch>,
     // Counter identity is fixed by the original sample owner, including tapes.
     pub reset: Option<Span>,
+    // One counter-only row already owns a contiguous run of original results.
+    pub dense: bool,
 }
 
 pub(super) enum Target<'a> {
     Ordinary(&'a mut Hazards),
     Retained(&'a Arc<Context>, P),
+}
+
+impl Target<'_> {
+    fn compute(
+        &mut self,
+        ctx: &Context,
+        cmd: vk::CommandBuffer,
+        uses: &[Use],
+        buffer_work: &mut [u64; 4],
+    ) {
+        match self {
+            Self::Ordinary(seen) => {
+                let dependencies = seen.access(|visit| {
+                    for use_ in uses {
+                        visit(&use_.span, use_.scope);
+                    }
+                });
+                synchronize_buffers(ctx, cmd, &dependencies, buffer_work);
+            }
+            Self::Retained(_, stages) => {
+                data::memory(
+                    ctx,
+                    cmd,
+                    *stages,
+                    A::MEMORY_WRITE,
+                    P::COMPUTE_SHADER,
+                    A::SHADER_STORAGE_READ | A::SHADER_STORAGE_WRITE,
+                );
+                buffer_work[1] += 1;
+            }
+        }
+    }
 }
 
 pub(in crate::program) struct Compare {
@@ -105,6 +139,30 @@ impl Batch {
             }
             return Ok(false);
         }
+        let engine = pending
+            .engine
+            .as_ref()
+            .ok_or(Error::Invalid("native tape report engine"))?;
+        if comparison.is_none() && self.dense {
+            // Original query pages already provide dense storage. The fixed
+            // counter and query owners survive this recording and tape replay;
+            // guest report destinations and fused comparisons keep their tables.
+            target.compute(ctx, cmd, &self.uses, buffer_work);
+            let (copy_calls, query_values, _) =
+                copies::record(ctx, cmd, self.copies, buffer_work);
+            engine.sum_commands(
+                cmd,
+                self.words[1],
+                self.pointers[0],
+                self.words[6] as u32,
+                self.words[0] == 0,
+            );
+            pending.report_work[0] += 1;
+            pending.report_work[1] += copy_calls;
+            pending.report_work[2] += query_values;
+            pending.report_work[4] = pending.report_work[4].max(1);
+            return Ok(false);
+        }
         let comparison = comparison.filter(|_| self.count() < MAX_ROWS);
         let compared = comparison.is_some();
         let count = self.count() + usize::from(compared);
@@ -135,43 +193,24 @@ impl Batch {
             .as_ref()
             .map_or([0; 3], |plan| plan.work(&self.words));
         let bytes = self.words.len() as u64 * 8;
-        let engine = pending
-            .engine
-            .as_ref()
-            .ok_or(Error::Invalid("native tape report engine"))?;
         let address = match target {
-            Target::Ordinary(seen) => {
+            Target::Ordinary(_) => {
                 let table = engine.report_data(&self.words)?;
-                // All rows describe this one report dispatch. Hazards admits
-                // them together before replacing any prior writer history.
-                let dependencies = seen.access(|visit| {
-                    for use_ in &self.uses {
-                        visit(&use_.span, use_.scope);
-                    }
-                });
-                synchronize_buffers(ctx, cmd, &dependencies, buffer_work);
                 let address = table.buffer.address + table.offset;
                 pending.reports.push(table);
                 address
             }
-            Target::Retained(owner, stages) => {
+            Target::Retained(owner, _) => {
                 let table = Table::capture(owner, self.words, self.patches, cohort)?;
-                // Current guest addresses are patched operands, never fixed
-                // buffer handles in a reusable native dependency.
-                data::memory(
-                    ctx,
-                    cmd,
-                    *stages,
-                    A::MEMORY_WRITE,
-                    P::COMPUTE_SHADER,
-                    A::SHADER_STORAGE_READ | A::SHADER_STORAGE_WRITE,
-                );
-                buffer_work[1] += 1;
                 let address = table.address();
                 pending.tables.push(table);
                 address
             }
         };
+        // Admit all rows together before replacing any prior writer history.
+        // Retained guest addresses stay patched shader operands, so only their
+        // admitted access domains belong to the reusable native dependency.
+        target.compute(ctx, cmd, &self.uses, buffer_work);
         let (copy_calls, query_values, timestamp_copies) =
             copies::record(ctx, cmd, self.copies, buffer_work);
         engine.report_commands_address(cmd, address, count as u32);

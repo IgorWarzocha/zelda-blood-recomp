@@ -162,9 +162,9 @@ impl Engine {
         // Exact counters do not require a clock or Float64. Both capability
         // variants execute the same report table; only calibration is optional.
         let code: &[u8] = if ctx.timestamps.is_some() {
-            include_bytes!("reports.comp.spv")
+            include_bytes!(concat!(env!("OUT_DIR"), "/reports.comp.spv"))
         } else {
-            include_bytes!("reports-counts.comp.spv")
+            include_bytes!(concat!(env!("OUT_DIR"), "/reports-counts.comp.spv"))
         };
         let words = code
             .chunks_exact(4)
@@ -196,8 +196,27 @@ impl Engine {
     }
 
     pub(crate) fn report_commands_address(&self, cmd: vk::CommandBuffer, address: u64, count: u32) {
-        let words = [address, u64::from(count)];
-        let push: [u8; 16] = std::array::from_fn(|i| words[i / 8].to_ne_bytes()[i % 8]);
+        self.commands(cmd, &[address, u64::from(count), 0]);
+    }
+
+    pub(crate) fn sum_commands(
+        &self,
+        cmd: vk::CommandBuffer,
+        counter: u64,
+        source: u64,
+        count: u32,
+        reset: bool,
+    ) {
+        let mode = if reset { 2u64 } else { 1u64 };
+        self.commands(cmd, &[counter, u64::from(count) | mode << 32, source]);
+    }
+
+    fn commands(&self, cmd: vk::CommandBuffer, words: &[u64]) {
+        // The shared pipeline accepts the original fixed counter/result
+        // addresses directly or the existing table and its dynamic patches.
+        let push = unsafe {
+            std::slice::from_raw_parts(words.as_ptr().cast::<u8>(), std::mem::size_of_val(words))
+        };
         unsafe {
             self.ctx
                 .vk
@@ -207,7 +226,7 @@ impl Engine {
                 self.layout,
                 vk::ShaderStageFlags::COMPUTE,
                 0,
-                &push,
+                push,
             );
             self.ctx.vk.cmd_dispatch(cmd, 1, 1, 1);
         }

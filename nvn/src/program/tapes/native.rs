@@ -39,8 +39,7 @@ pub(super) fn record<'a>(
 ) -> Result<(), Error> {
     let entry = entries[0];
     let Kind::NativeDraw {
-        count,
-        last,
+        query,
         scope,
         gate,
         copy_gate,
@@ -104,29 +103,7 @@ pub(super) fn record<'a>(
         buffers[1] += 1;
         *helper_wrote = false;
     }
-    let mut continued = true;
-    if *count != 0 {
-        let group = entries[..*count as usize].iter().map(|entry| {
-            let Op::Launch(launch) = entry.op else {
-                unreachable!()
-            };
-            launch.as_ref()
-        });
-        let continuation = group
-            .clone()
-            .try_for_each(|launch| rendering.continuation(launch, images));
-        continued = continuation.is_ok();
-        if let Err(cut) = continuation {
-            rendering.end(ctx, cmd, cut);
-        }
-        for (offset, launch) in group.enumerate() {
-            let [published, scoped, removed] =
-                images.launch(cmd, launch.image_uses(), continued || offset != 0);
-            *published_reads += published;
-            rendering.work[2] += scoped;
-            rendering.work[3] += removed;
-        }
-    }
+    let continued = query.prepare(ctx, cmd, entries, rendering, images, published_reads);
     let heap = launch.resident_heap_identity();
     let conditional = ash::ext::conditional_rendering::Device::new(&ctx.instance, &ctx.vk);
     launch.encode(
@@ -136,9 +113,7 @@ pub(super) fn record<'a>(
         rendering.prior_draw(),
         None,
         || {
-            if *count != 0 {
-                samples.begin_draw(cmd, launch.samples.as_ref())?;
-            }
+            query.begin(cmd, launch, samples)?;
             if let Some(gate) = gate {
                 unsafe {
                     (conditional.fp().cmd_begin_conditional_rendering_ext)(
@@ -155,65 +130,8 @@ pub(super) fn record<'a>(
     if gate.is_some() {
         unsafe { (conditional.fp().cmd_end_conditional_rendering_ext)(cmd) };
     }
-    if *last {
-        samples.end_draw(cmd);
-    }
+    query.end(cmd, samples);
     rendering.accept(launch, DrawScope::from_continued(continued), heap);
     dependencies.record(entry.op);
     Ok(())
-}
-
-/// Queries count the same compatible adjacent draws regardless of which
-/// native encoding consumes them. Ordinary indirect does not undo batching.
-pub(super) fn group_queries(kinds: &mut [Kind], entries: &[Entry<'_>]) {
-    let mut head = 0;
-    for at in 1..kinds.len() {
-        let compatible = match (&kinds[head], &kinds[at]) {
-            (
-                Kind::NativeDraw {
-                    fixed,
-                    count,
-                    counter,
-                    gate,
-                    ..
-                },
-                Kind::NativeDraw {
-                    counter: next_counter,
-                    gate: next_gate,
-                    copy_gate: false,
-                    gate_flush: false,
-                    flush: false,
-                    ..
-                },
-            ) if head + *count as usize == at && counter == next_counter && gate == next_gate => {
-                let (Op::Launch(a), Op::Launch(b)) = (entries[head].op, entries[at].op) else {
-                    unreachable!()
-                };
-                fixed.compatible_query(b)
-                    && !super::regions::feedback(a, b)
-                    && !super::regions::feedback(b, a)
-            }
-            _ => false,
-        };
-        if compatible {
-            let Op::Launch(launch) = entries[at].op else {
-                unreachable!()
-            };
-            let Kind::NativeDraw { count, scope, .. } = &mut kinds[head] else {
-                unreachable!()
-            };
-            *count += 1;
-            scope.join(launch.buffer_scope());
-            let Kind::NativeDraw { last, .. } = &mut kinds[at - 1] else {
-                unreachable!()
-            };
-            *last = false;
-            let Kind::NativeDraw { count, .. } = &mut kinds[at] else {
-                unreachable!()
-            };
-            *count = 0;
-        } else {
-            head = at;
-        }
-    }
 }

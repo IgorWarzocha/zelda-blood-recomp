@@ -175,8 +175,14 @@ impl Pending {
                 (report.dst.buffer.address + report.dst.offset, epoch, tick)
             });
             let first = batch.pointers.len();
-            for query in chunk {
+            let mut dense = batch.words.is_empty() && report.is_none();
+            for (at, query) in chunk.iter().enumerate() {
                 let (pool, slot, raw) = query.result();
+                if dense && at != 0 {
+                    let base = &batch.copies[0].raw;
+                    dense = Arc::ptr_eq(&raw.buffer, &base.buffer)
+                        && raw.offset == base.offset + at as u64 * 8;
+                }
                 batch.pointers.push(raw.buffer.address + raw.offset);
                 batch.copies.push(Copy {
                     pool,
@@ -185,6 +191,7 @@ impl Pending {
                     raw,
                 });
             }
+            batch.dense = dense && !chunk.is_empty();
             batch.words.extend([
                 kind,
                 counter_address,

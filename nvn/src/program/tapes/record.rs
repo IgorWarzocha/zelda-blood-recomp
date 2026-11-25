@@ -45,10 +45,7 @@ pub(super) fn record(
         .iter()
         .zip(&input.kinds)
         .filter_map(|(entry, kind)| {
-            if matches!(
-                kind,
-                Kind::NativeDraw { count: 1.., .. } | Kind::Draw { count: 1.., .. }
-            ) {
+            if kind.query().is_some_and(super::queries::Query::head) {
                 let Op::Launch(launch) = entry.op else {
                     unreachable!()
                 };
@@ -184,6 +181,7 @@ pub(super) fn record(
             )?,
             Kind::Draw {
                 count,
+                query,
                 scope,
                 gate,
                 copy_gate,
@@ -241,26 +239,13 @@ pub(super) fn record(
                     buffers[1] += 1;
                     helper_wrote = false;
                 }
-                let continuation = region
-                    .clone()
-                    .try_for_each(|i| rendering.continuation(input.launch(entries, i), &images));
-                let continued = continuation.is_ok();
-                if let Err(cut) = continuation {
-                    rendering.end(ctx, cmd, cut);
-                }
-                for (offset, i) in region.clone().enumerate() {
-                    let [published, scoped, removed] = images.launch(
-                        cmd,
-                        input.launch(entries, i).image_uses(),
-                        continued || offset != 0,
-                    );
-                    published_reads += published;
-                    rendering.work[2] += scoped;
-                    rendering.work[3] += removed;
-                }
+                let continued = query.prepare(
+                    ctx, cmd, &entries[at..], &mut rendering, &mut images,
+                    &mut published_reads,
+                );
                 let heap = launch.resident_heap_identity();
                 launch.begin_generated(cmd, continued, continued && rendering.same_heap(heap))?;
-                samples.begin_draw(cmd, launch.samples.as_ref())?;
+                query.begin(cmd, launch, &mut samples)?;
                 if let Some(gate) = gate {
                     unsafe {
                         (conditional.fp().cmd_begin_conditional_rendering_ext)(
@@ -281,7 +266,7 @@ pub(super) fn record(
                         (conditional.fp().cmd_end_conditional_rendering_ext)(cmd);
                     }
                 }
-                samples.end_draw(cmd);
+                query.end(cmd, &mut samples);
                 for (offset, i) in region.enumerate() {
                     rendering.accept(
                         input.launch(entries, i),

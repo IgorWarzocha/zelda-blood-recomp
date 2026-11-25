@@ -20,6 +20,7 @@ pub(super) enum Kind {
     Draw {
         fixed: Option<Arc<GeneratedIdentity>>,
         count: u32,
+        query: super::queries::Query,
         max_draw_count: u32,
         scope: BufferScope,
         counter: usize,
@@ -31,8 +32,7 @@ pub(super) enum Kind {
         images: Images,
     },
     NativeDraw {
-        count: u32,
-        last: bool,
+        query: super::queries::Query,
         fixed: Box<NativeDrawIdentity>,
         images: Images,
         scope: BufferScope,
@@ -166,8 +166,7 @@ impl Identity {
                     if let Some(fixed) = native {
                         out.native_draws += 1;
                         let kind = Kind::NativeDraw {
-                            count: 1,
-                            last: true,
+                            query: Default::default(),
                             fixed: Box::new(fixed),
                             images,
                             scope: launch.buffer_scope(),
@@ -191,6 +190,7 @@ impl Identity {
                     Kind::Draw {
                         fixed: Some(fixed),
                         count: 1,
+                        query: Default::default(),
                         max_draw_count: launch.generated_draw_count().max(1),
                         scope: launch.buffer_scope(),
                         counter: launch.samples.as_ref().map_or(0, |owner| owner.identity()),
@@ -289,7 +289,6 @@ impl Identity {
             return Ok(None);
         }
         out.compares = super::super::compare_batch::Batch::plan(entries);
-        super::native::group_queries(&mut out.kinds, entries);
         super::regions::form(
             &mut out,
             entries,
@@ -297,6 +296,7 @@ impl Identity {
                 .generated_commands
                 .map_or(1, |caps| caps.max_sequences),
         );
+        super::queries::form(&mut out.kinds, entries);
         for kind in &out.kinds {
             if let Kind::Draw {
                 fixed: Some(fixed), ..

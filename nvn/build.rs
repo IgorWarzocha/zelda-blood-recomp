@@ -1,4 +1,4 @@
-//! Build the masked color and stencil clear shaders. No guest inputs.
+//! Compile native clear and report executors from their checked-in sources.
 use std::{env, path::PathBuf, process::Command};
 
 fn main() {
@@ -12,7 +12,7 @@ fn main() {
             .arg("-o")
             .arg(out.join(name))
             .output()
-            .expect("glslangValidator is required to build the clear shaders");
+            .expect("glslangValidator is required to build native shaders");
         assert!(
             result.status.success(),
             "{source}: {}{}",
@@ -30,4 +30,10 @@ fn main() {
     }
     compile("shaders/stencil_clear.vert", "stencil-clear.vert.spv", &[]);
     compile("shaders/stencil_clear.frag", "stencil-clear.frag.spv", &[]);
+    compile("src/timestamp/reports.comp", "reports.comp.spv", &[]);
+    compile(
+        "src/timestamp/reports.comp",
+        "reports-counts.comp.spv",
+        &["-DNVN_COUNTERS_ONLY=1"],
+    );
 }

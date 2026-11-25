@@ -12,6 +12,7 @@ mod matching;
 mod native;
 mod plan;
 mod prepare;
+mod queries;
 mod record;
 mod regions;
 use super::{

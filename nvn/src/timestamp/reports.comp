@@ -15,6 +15,9 @@ layout(buffer_reference, std430, buffer_reference_align = 8) readonly buffer Epo
 layout(buffer_reference, std430, buffer_reference_align = 8) readonly buffer Table {
     uint64_t words[];
 };
+layout(buffer_reference, std430, buffer_reference_align = 8) buffer Counter {
+    uint64_t total;
+};
 // Different original operands can address the same physical word. Volatile
 // accesses and the per-step memory barrier preserve that original alias order.
 layout(buffer_reference, std430, buffer_reference_align = 8) buffer Value {
@@ -26,6 +29,8 @@ layout(buffer_reference, std430, buffer_reference_align = 4) buffer Value32 {
 layout(push_constant) uniform Params {
     Table table;
     uint count;
+    uint mode;
+    uint64_t source;
 } p;
 
 uint64_t sum(uint at, uint64_t total) {
@@ -71,6 +76,16 @@ void cohort(uint64_t directory) {
 }
 
 void main() {
+    if (p.mode != 0) {
+        if (gl_LocalInvocationIndex != 0) return;
+        Counter counter = Counter(uint64_t(p.table));
+        Table values = Table(p.source);
+        uint64_t total = p.mode == 2 ? 0ul : counter.total;
+        for (uint q = 0; q < p.count; ++q)
+            total += values.words[q];
+        counter.total = total;
+        return;
+    }
     uint64_t directory = p.table.words[7];
     if (directory != 0ul) {
         cohort(directory);
