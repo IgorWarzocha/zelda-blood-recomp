@@ -1,8 +1,8 @@
 //! Query and image-acquire groups follow guest compatibility, independently
 //! of how each original draw is encoded into native commands.
 use super::{plan::Kind, regions::feedback};
-use crate::{Error, commands::Op, context::Context, execute::Launch, samples::Recording};
 use crate::program::{images::Images, rendering::Rendering, stream::Entry};
+use crate::{Error, commands::Op, context::Context, execute::Launch, samples::Recording};
 use ash::vk;
 
 #[derive(Default)]
@@ -31,16 +31,21 @@ impl Query {
             return true;
         }
         let group = entries[..self.count as usize].iter().map(|entry| {
-            let Op::Launch(launch) = entry.op else { unreachable!() };
+            let Op::Launch(launch) = entry.op else {
+                unreachable!()
+            };
             launch.as_ref()
         });
-        let continuation = group.clone().try_for_each(|launch| rendering.continuation(launch, images));
+        let continuation = group
+            .clone()
+            .try_for_each(|launch| rendering.continuation(launch, images));
         let continued = continuation.is_ok();
         if let Err(cut) = continuation {
             rendering.end(ctx, cmd, cut);
         }
         for (offset, launch) in group.enumerate() {
-            let [published, scoped, removed] = images.launch(cmd, launch.image_uses(), continued || offset != 0);
+            let [published, scoped, removed] =
+                images.launch(cmd, launch.image_uses(), continued || offset != 0);
             *published_reads += published;
             rendering.work[2] += scoped;
             rendering.work[3] += removed;
@@ -107,7 +112,16 @@ pub(super) fn form(kinds: &mut [Kind], entries: &[Entry<'_>]) {
                 _ => unreachable!(),
             };
             match &mut kinds[first] {
-                Kind::Draw { query, scope: joined, .. } | Kind::NativeDraw { query, scope: joined, .. } => {
+                Kind::Draw {
+                    query,
+                    scope: joined,
+                    ..
+                }
+                | Kind::NativeDraw {
+                    query,
+                    scope: joined,
+                    ..
+                } => {
                     query.count += count;
                     joined.join(scope);
                 }
@@ -125,7 +139,9 @@ pub(super) fn form(kinds: &mut [Kind], entries: &[Entry<'_>]) {
 
 fn compatible(first: &Kind, next: &Kind, a: Entry<'_>, b: Entry<'_>) -> bool {
     let (counter, gate) = match first {
-        Kind::Draw { counter, gate, .. } | Kind::NativeDraw { counter, gate, .. } => (counter, gate),
+        Kind::Draw { counter, gate, .. } | Kind::NativeDraw { counter, gate, .. } => {
+            (counter, gate)
+        }
         _ => return false,
     };
     if !matches!(next,
@@ -135,9 +151,13 @@ fn compatible(first: &Kind, next: &Kind, a: Entry<'_>, b: Entry<'_>) -> bool {
     ) {
         return false;
     }
-    let (Op::Launch(a), Op::Launch(b)) = (a.op, b.op) else { unreachable!() };
+    let (Op::Launch(a), Op::Launch(b)) = (a.op, b.op) else {
+        unreachable!()
+    };
     let state = match first {
-        Kind::Draw { fixed: Some(fixed), .. } => fixed.matches_proof(b),
+        Kind::Draw {
+            fixed: Some(fixed), ..
+        } => fixed.matches_proof(b),
         Kind::NativeDraw { fixed, .. } => fixed.compatible_query(b),
         _ => false,
     };

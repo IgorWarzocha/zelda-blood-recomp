@@ -65,9 +65,10 @@ impl Hazards {
             let mut source = Scope::default();
             let mut conflicts = Ranges::default();
             let visible = prior.visible.get(&scope.stages);
+            let visible_read = !scope.write && visible.is_some_and(|ranges| ranges.covers(a, b));
             // A write discards visibility over every affected byte. Complete
             // read coverage can therefore bypass all writer-scope walks.
-            if scope.write || !visible.is_some_and(|ranges| ranges.covers(a, b)) {
+            if !visible_read {
                 for (writer, ranges) in &prior.writers {
                     ranges.intersections(a, b, |a, b| {
                         let mut missing = |a, b| {
@@ -106,7 +107,7 @@ impl Hazards {
             );
             // Every returned read barrier publishes all reads at these exact
             // stages. Overlapping rows can borrow that same pending barrier.
-            if !scope.write && !prior.writers.is_empty() {
+            if !scope.write && !visible_read && !prior.writers.is_empty() {
                 prior.visible.entry(scope.stages).or_default().insert(a, b);
             }
             if READ_ONLY {

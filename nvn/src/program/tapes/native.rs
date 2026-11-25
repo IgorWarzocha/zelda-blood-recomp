@@ -72,14 +72,8 @@ pub(super) fn record<'a>(
     if *copy_gate {
         rendering.end(ctx, cmd, Cut::Command(Command::GateCopy));
         let mirror = predicate.address + u64::from(gate.unwrap()) * 4;
-        let (table, engine) = super::compares::copy_gate(
-            ctx,
-            cmd,
-            entry.gate.unwrap(),
-            at,
-            mirror,
-            buffer_stages,
-        )?;
+        let (table, engine) =
+            super::compares::copy_gate(ctx, cmd, entry.gate.unwrap(), at, mirror, buffer_stages)?;
         compare_engine.get_or_insert_with(|| engine.clone());
         tables.push(table);
         *helper_wrote = true;

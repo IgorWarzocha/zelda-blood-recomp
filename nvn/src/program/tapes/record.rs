@@ -240,7 +240,11 @@ pub(super) fn record(
                     helper_wrote = false;
                 }
                 let continued = query.prepare(
-                    ctx, cmd, &entries[at..], &mut rendering, &mut images,
+                    ctx,
+                    cmd,
+                    &entries[at..],
+                    &mut rendering,
+                    &mut images,
                     &mut published_reads,
                 );
                 let heap = launch.resident_heap_identity();

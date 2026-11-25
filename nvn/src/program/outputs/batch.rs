@@ -148,8 +148,7 @@ impl Batch {
             // counter and query owners survive this recording and tape replay;
             // guest report destinations and fused comparisons keep their tables.
             target.compute(ctx, cmd, &self.uses, buffer_work);
-            let (copy_calls, query_values, _) =
-                copies::record(ctx, cmd, self.copies, buffer_work);
+            let (copy_calls, query_values, _) = copies::record(ctx, cmd, self.copies, buffer_work);
             engine.sum_commands(
                 cmd,
                 self.words[1],
