@@ -49,14 +49,8 @@ impl<'a> LinkImages<'a> {
             Entry::Occupied(rows) => Ok(rows.get().clone()),
             Entry::Vacant(slot) => {
                 let mut entries = self.registry.0.lock().map_err(fault)?;
-                let mut effects = Vec::new();
-                for source in material.texture_effects() {
-                    let product = entries.effect_rows(self.pools, source, false)?;
-                    if product.effect.len() != 0 {
-                        effects.push(product.effect);
-                    }
-                }
-                Ok(slot.insert(rows::material(effects)).clone())
+                let product = entries.material(self.pools, material)?;
+                Ok(slot.insert(product.effects).clone())
             }
         }
     }
