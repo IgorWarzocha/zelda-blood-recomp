@@ -2,11 +2,7 @@
 //! Every original conditional consumer stays at its original operation.
 use super::{buffers, encode::synchronize_buffers, outputs::Writes, stream::Entry};
 use crate::{
-    Error,
-    allocation::Span,
-    commands::Op,
-    context::Context,
-    hazards::Hazards,
+    Error, allocation::Span, commands::Op, context::Context, hazards::Hazards,
     predicate::Comparison,
 };
 use ash::vk;
@@ -121,7 +117,7 @@ impl Batch {
         );
         // Publish the whole cohort to real conditional readers once. Later
         // ordinary accesses still see the original exact storage writes.
-        let dependencies = seen.reads(|visit| {
+        let dependencies = seen.read_only(|visit| {
             for compare in compares() {
                 let use_ = compare.gate().read();
                 visit(&use_.span, use_.scope);
@@ -142,21 +138,40 @@ pub(super) struct Validation<'a> {
 
 impl<'a> Validation<'a> {
     pub fn new(batches: &'a [Batch]) -> Self {
-        Self { batches, row: 0, crossed: Crossed::default() }
+        Self {
+            batches,
+            row: 0,
+            crossed: Crossed::default(),
+        }
     }
 
-    pub fn check(&mut self, at: usize, entry: Entry<'_>, entries: &[Entry<'_>], pending: &Writes) -> bool {
-        let Some(batch) = self.batches.first() else { return true };
+    pub fn check(
+        &mut self,
+        at: usize,
+        entry: Entry<'_>,
+        entries: &[Entry<'_>],
+        pending: &Writes,
+    ) -> bool {
+        let Some(batch) = self.batches.first() else {
+            return true;
+        };
         if at < batch.head {
             return true;
         }
         // Every moved comparison must already have its earlier report inputs
         // ready at the head, not merely at its original later position.
-        if at == batch.head && batch.rows.iter().any(|&row| pending.touches(entries[row].op)) {
+        if at == batch.head
+            && batch
+                .rows
+                .iter()
+                .any(|&row| pending.touches(entries[row].op))
+        {
             return false;
         }
         if batch.rows[self.row] == at {
-            let Some(compare) = comparison(entry.op) else { return false };
+            let Some(compare) = comparison(entry.op) else {
+                return false;
+            };
             if entry.report_cut || self.crossed.conflicts(compare) {
                 return false;
             }

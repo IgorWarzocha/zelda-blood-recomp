@@ -6,8 +6,8 @@ mod draws;
 mod exact;
 mod facts;
 mod identity;
-mod images;
 mod idle;
+mod images;
 mod matching;
 mod native;
 mod plan;
@@ -179,12 +179,18 @@ impl Cache {
             .filter(|_| !template.preprocessed);
         work[40] = u64::from(preprocess.is_some());
         work[41] = if preprocess.is_some() {
-            template.actions.as_ref().map_or(0, TapeActions::explicit_draws)
+            template
+                .actions
+                .as_ref()
+                .map_or(0, TapeActions::explicit_draws)
         } else {
             0
         };
         work[42] = if preprocess.is_none() {
-            template.actions.as_ref().map_or(0, TapeActions::explicit_draws)
+            template
+                .actions
+                .as_ref()
+                .map_or(0, TapeActions::explicit_draws)
         } else {
             0
         };
@@ -211,7 +217,12 @@ impl Lease {
         self.template
             .as_ref()
             .filter(|template| !template.preprocessed)
-            .map_or(0, |template| template.actions.as_ref().map_or(0, TapeActions::explicit_draws))
+            .map_or(0, |template| {
+                template
+                    .actions
+                    .as_ref()
+                    .map_or(0, TapeActions::explicit_draws)
+            })
     }
 
     pub(super) fn mark_physical_retirement(&mut self) {

@@ -74,7 +74,9 @@ impl Replicas {
                 current.readers.reserve_exact(more);
                 self.membership_slots += current.readers.capacity() - old;
             }
-            current.readers.insert(at, Arc::downgrade(&group.effect.ready));
+            current
+                .readers
+                .insert(at, Arc::downgrade(&group.effect.ready));
         }
         group.effect.ready.store(self.identity, Ordering::Relaxed);
         true

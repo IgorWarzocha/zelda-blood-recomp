@@ -128,9 +128,10 @@ impl Identity {
                     }
                 }
                 Op::Launch(launch) => {
-                    let native = (dynamic_indirect.binary_search(&at).is_err() || !NativeDrawIdentity::dynamic_supported(launch))
-                        .then(|| NativeDrawIdentity::capture(launch))
-                        .flatten();
+                    let native = (dynamic_indirect.binary_search(&at).is_err()
+                        || !NativeDrawIdentity::dynamic_supported(launch))
+                    .then(|| NativeDrawIdentity::capture(launch))
+                    .flatten();
                     if native.is_none() && ctx.generated.is_none() {
                         return Err(Decline::Capability);
                     }
@@ -320,8 +321,6 @@ impl Identity {
             _ => unreachable!(),
         }
     }
-
-
 }
 
 /// Nominate an existing native plan from original scalar shape. Equality and

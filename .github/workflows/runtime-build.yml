@@ -50,7 +50,30 @@ jobs:
         run: |
           rustup toolchain install 1.100.0 --profile minimal --component rustfmt
           sudo apt-get update
-          sudo apt-get install -y glslang-tools pkg-config libvulkan-dev cmake ninja-build
+          sudo apt-get install -y glslang-tools pkg-config libvulkan-dev cmake ninja-build libdav1d-dev libopus-dev libvpx-dev libasound2-dev libpulse-dev libudev-dev libx11-dev libxext-dev libxrandr-dev libxcursor-dev libxfixes-dev libxi-dev libxss-dev libxtst-dev libxkbcommon-dev libdrm-dev libgbm-dev libegl1-mesa-dev libgl1-mesa-dev libwayland-dev libdecor-0-dev
+      - uses: actions/cache@v4
+        id: sdl
+        with:
+          path: .build-tools/sdl
+          key: sdl3-f00dc919ca35b9756316e86c4777392de442f9b2-linux
+      - uses: actions/checkout@v4
+        if: steps.sdl.outputs.cache-hit != 'true'
+        with:
+          repository: libsdl-org/SDL
+          ref: f00dc919ca35b9756316e86c4777392de442f9b2
+          path: .build-tools/sdl-source
+          persist-credentials: false
+      - name: Build shared SDL library
+        if: steps.sdl.outputs.cache-hit != 'true'
+        run: |
+          cmake -S .build-tools/sdl-source -B .build-tools/sdl-build -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX="$GITHUB_WORKSPACE/.build-tools/sdl" -DCMAKE_INSTALL_LIBDIR=lib -DSDL_SHARED=ON -DSDL_STATIC=OFF -DSDL_TEST_LIBRARY=OFF -DSDL_TESTS=OFF
+          cmake --build .build-tools/sdl-build --parallel 4
+          cmake --install .build-tools/sdl-build
+      - uses: actions/cache/save@v4
+        if: steps.sdl.outputs.cache-hit != 'true'
+        with:
+          path: .build-tools/sdl
+          key: sdl3-f00dc919ca35b9756316e86c4777392de442f9b2-linux
       - uses: actions/cache@v4
         id: spirv
         with:
@@ -79,8 +102,8 @@ jobs:
       - name: Select exact shared compiler inputs
         run: |
           echo "$GITHUB_WORKSPACE/.build-tools/spirv/bin" >> "$GITHUB_PATH"
-          echo "PKG_CONFIG_PATH=$GITHUB_WORKSPACE/.build-tools/spirv/lib/pkgconfig" >> "$GITHUB_ENV"
-          echo "LIBRARY_PATH=$GITHUB_WORKSPACE/.build-tools/spirv/lib" >> "$GITHUB_ENV"
+          echo "PKG_CONFIG_PATH=$GITHUB_WORKSPACE/.build-tools/spirv/lib/pkgconfig:$GITHUB_WORKSPACE/.build-tools/sdl/lib/pkgconfig" >> "$GITHUB_ENV"
+          echo "LIBRARY_PATH=$GITHUB_WORKSPACE/.build-tools/spirv/lib:$GITHUB_WORKSPACE/.build-tools/sdl/lib" >> "$GITHUB_ENV"
           echo "LD_LIBRARY_PATH=$GITHUB_WORKSPACE/.build-tools/spirv/lib" >> "$GITHUB_ENV"
           echo "CPLUS_INCLUDE_PATH=$GITHUB_WORKSPACE/.build-tools/spirv/include" >> "$GITHUB_ENV"
       - name: Preserve shared compiler before Rust compilation

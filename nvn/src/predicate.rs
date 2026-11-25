@@ -237,7 +237,9 @@ impl Engine {
             |out| {
                 let mut words = rows.flatten();
                 for slot in out.chunks_exact_mut(8) {
-                    let word = words.next().ok_or(Error::Invalid("short predicate batch"))?;
+                    let word = words
+                        .next()
+                        .ok_or(Error::Invalid("short predicate batch"))?;
                     slot.write_copy_of_slice(&word.to_ne_bytes());
                 }
                 if words.next().is_some() {

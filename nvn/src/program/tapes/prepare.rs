@@ -130,10 +130,15 @@ impl Cache {
                 // Carry the already-observed operand variability with the
                 // existing live plan, including while its command is in flight.
                 // No separate policy cache or per-draw reuse threshold.
-                for identity in idle.active.get(&hash).into_iter().flatten().filter_map(Weak::upgrade) {
+                for identity in idle
+                    .active
+                    .get(&hash)
+                    .into_iter()
+                    .flatten()
+                    .filter_map(Weak::upgrade)
+                {
                     identity.dynamic_draws(entries, &mut dynamic_indirect);
                 }
-
             }
             if selected.is_none() && platform::frame_trace::event_enabled("nvn_ordered_batch") {
                 let reason = idle
@@ -180,7 +185,12 @@ impl Cache {
                     work[14] = 1;
                     return Ok(None);
                 };
-                work[46..50].copy_from_slice(&draws.actions.as_ref().map_or([0; 4], TapeActions::recording_work));
+                work[46..50].copy_from_slice(
+                    &draws
+                        .actions
+                        .as_ref()
+                        .map_or([0; 4], TapeActions::recording_work),
+                );
                 work[ROOT_WORK].copy_from_slice(&draws.root_work);
                 work[4..6].copy_from_slice(&draws.publication);
                 let mut template = record::record(
@@ -214,9 +224,10 @@ impl Cache {
         if reused {
             let (counts, explicit_changed) = if let Some(actions) = &mut template.actions {
                 actions.publish(
-                (0..template.identity.draws.len()).map(|i| template.identity.launch(entries, i)),
-                changes.as_deref_mut(),
-                (&mut work[ROOT_WORK]).try_into().unwrap(),
+                    (0..template.identity.draws.len())
+                        .map(|i| template.identity.launch(entries, i)),
+                    changes.as_deref_mut(),
+                    (&mut work[ROOT_WORK]).try_into().unwrap(),
                 )?
             } else {
                 ([0; 2], false)

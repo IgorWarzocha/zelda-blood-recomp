@@ -78,7 +78,9 @@ impl Batch {
         // An isolated reset has no query input or timestamp conversion. Keep
         // the native fill instead of uploading a table and dispatching the report shader.
         // A fused comparison or a real report cohort still uses one dispatch.
-        if comparison.is_none() && let Some(reset) = self.reset.take() {
+        if comparison.is_none()
+            && let Some(reset) = self.reset.take()
+        {
             let scope = Scope::new(P::CLEAR, A::TRANSFER_WRITE, true);
             match target {
                 Target::Ordinary(seen) => {
@@ -86,12 +88,20 @@ impl Batch {
                     synchronize_buffers(ctx, cmd, &dependencies, buffer_work);
                 }
                 Target::Retained(_, stages) => {
-                    data::memory(ctx, cmd, *stages, A::MEMORY_WRITE, scope.stages, scope.access);
+                    data::memory(
+                        ctx,
+                        cmd,
+                        *stages,
+                        A::MEMORY_WRITE,
+                        scope.stages,
+                        scope.access,
+                    );
                     buffer_work[1] += 1;
                 }
             }
             unsafe {
-                ctx.vk.cmd_fill_buffer(cmd, reset.buffer.handle, reset.offset, reset.len, 0);
+                ctx.vk
+                    .cmd_fill_buffer(cmd, reset.buffer.handle, reset.offset, reset.len, 0);
             }
             return Ok(false);
         }

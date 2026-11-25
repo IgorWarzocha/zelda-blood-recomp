@@ -181,7 +181,11 @@ pub(super) fn record_prepared<'a>(
                     dependencies.before(op, ctx, cmd, &mut rendering);
                     rendering.end(ctx, cmd, Cut::Command(Command::Compare));
                     outputs.reports.push(batch.record(
-                        ctx, cmd, &entries, &mut seen, &mut buffer_work,
+                        ctx,
+                        cmd,
+                        &entries,
+                        &mut seen,
+                        &mut buffer_work,
                     )?);
                     rendering.compare_preamble(batch.rows.len() as u64);
                     emitted = Some(batch.rows.iter().copied().peekable());

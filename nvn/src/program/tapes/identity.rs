@@ -34,16 +34,24 @@ impl Identity {
                 .map(|batch| vec_bytes(&batch.rows))
                 .sum::<usize>()
             + vec_bytes(&self.charges)) as u64
-            + self.kinds.iter().map(|kind| match kind {
-                Kind::NativeDraw { fixed, images, .. } => fixed.bytes() + images.bytes() as u64,
-                Kind::Draw { images, .. } => images.bytes() as u64,
-                _ => 0,
-            }).sum::<u64>()
+            + self
+                .kinds
+                .iter()
+                .map(|kind| match kind {
+                    Kind::NativeDraw { fixed, images, .. } => fixed.bytes() + images.bytes() as u64,
+                    Kind::Draw { images, .. } => images.bytes() as u64,
+                    _ => 0,
+                })
+                .sum::<u64>()
     }
 
     /// Borrow encoding choices from the actual prior operations at a cold
     /// replacement. One changing draw cannot promote unrelated fixed draws.
-    pub fn dynamic_draws(&self, entries: &[super::super::stream::Entry<'_>], out: &mut Vec<usize>) -> bool {
+    pub fn dynamic_draws(
+        &self,
+        entries: &[super::super::stream::Entry<'_>],
+        out: &mut Vec<usize>,
+    ) -> bool {
         if self.kinds.len() != entries.len() {
             return false;
         }
@@ -55,7 +63,8 @@ impl Identity {
                     if let Some(fixed) = fixed {
                         indirect_group = Some(fixed);
                     }
-                    if indirect_group.is_some_and(|fixed| fixed.indirect() && fixed.matches_proof(launch))
+                    if indirect_group
+                        .is_some_and(|fixed| fixed.indirect() && fixed.matches_proof(launch))
                         && crate::execute::NativeDrawIdentity::eligible(launch)
                     {
                         out.push(at);
@@ -63,7 +72,9 @@ impl Identity {
                 }
                 (Kind::NativeDraw { fixed, .. }, crate::commands::Op::Launch(launch)) => {
                     indirect_group = None;
-                    if fixed.dynamic_operands(launch) && crate::execute::NativeDrawIdentity::dynamic_supported(launch) {
+                    if fixed.dynamic_operands(launch)
+                        && crate::execute::NativeDrawIdentity::dynamic_supported(launch)
+                    {
                         out.push(at);
                         changed = true;
                     }
@@ -81,7 +92,9 @@ impl Identity {
                     fixed.as_ref().map_or(0, |fixed| fixed.expired())
                         | (u8::from(images.expired()) << 4)
                 }
-                Kind::NativeDraw { fixed, images, .. } => u8::from(!fixed.live() || images.expired()) << 4,
+                Kind::NativeDraw { fixed, images, .. } => {
+                    u8::from(!fixed.live() || images.expired()) << 4
+                }
                 Kind::Dispatch { fixed, .. } => u8::from(!fixed.live()) << 4,
                 Kind::Copy { owners, .. } => {
                     u8::from(owners.iter().any(|owner| owner.strong_count() == 0)) << 4

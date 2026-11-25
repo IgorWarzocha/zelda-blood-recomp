@@ -31,18 +31,32 @@ pub(super) fn record(
     engine: Option<Arc<Engine>>,
     draws: super::draws::Draws,
 ) -> Result<Template, Error> {
-    let command = Command::new(ctx, draws.actions.as_ref().is_some_and(|actions| actions.explicit_draws() != 0))?;
+    let command = Command::new(
+        ctx,
+        draws
+            .actions
+            .as_ref()
+            .is_some_and(|actions| actions.explicit_draws() != 0),
+    )?;
     let cmd = command.buffer();
     let predicate = Storage::new(ctx, (input.gates.len() as u64 * 4).max(16), None)?;
     let conditional = ash::ext::conditional_rendering::Device::new(&ctx.instance, &ctx.vk);
-    let owners = entries.iter().zip(&input.kinds).filter_map(|(entry, kind)| {
-        if matches!(kind, Kind::NativeDraw { count: 1.., .. } | Kind::Draw { count: 1.., .. }) {
-            let Op::Launch(launch) = entry.op else { unreachable!() };
-            launch.samples.as_ref()
-        } else {
-            None
-        }
-    });
+    let owners = entries
+        .iter()
+        .zip(&input.kinds)
+        .filter_map(|(entry, kind)| {
+            if matches!(
+                kind,
+                Kind::NativeDraw { count: 1.., .. } | Kind::Draw { count: 1.., .. }
+            ) {
+                let Op::Launch(launch) = entry.op else {
+                    unreachable!()
+                };
+                launch.samples.as_ref()
+            } else {
+                None
+            }
+        });
     let mut samples = Recording::new(owners, None)?;
     let entry = input.entry.entry(&ctx.caps);
     let buffer_stages = entry.as_ref().map_or(P::empty(), |entry| {
@@ -89,7 +103,13 @@ pub(super) fn record(
             dependencies.before(op, ctx, cmd, &mut rendering);
             rendering.end(ctx, cmd, Cut::Command(CommandCut::Compare));
             let (table, owner) = super::compares::record(
-                ctx, cmd, &input, entries, batch, predicate.address, buffer_stages,
+                ctx,
+                cmd,
+                &input,
+                entries,
+                batch,
+                predicate.address,
+                buffer_stages,
             )?;
             tables.push(table);
             compare_engine.get_or_insert(owner);
@@ -98,7 +118,10 @@ pub(super) fn record(
             emitted = Some(batch.rows.iter().copied().peekable());
             helper_wrote = true;
         }
-        if emitted.as_mut().is_some_and(|rows| rows.next_if_eq(&at).is_some()) {
+        if emitted
+            .as_mut()
+            .is_some_and(|rows| rows.next_if_eq(&at).is_some())
+        {
             dependencies.record(op);
             continue;
         }
@@ -141,10 +164,23 @@ pub(super) fn record(
                 dependencies.record(op);
             }
             Kind::NativeDraw { .. } => super::native::record(
-                ctx, cmd, &entries[at..], kind, at, &predicate, buffer_stages,
-                &mut outputs, &mut rendering, &mut dependencies, &mut images,
-                &mut samples, &mut buffers, &mut published_reads,
-                &mut helper_wrote, &mut tables, &mut compare_engine,
+                ctx,
+                cmd,
+                &entries[at..],
+                kind,
+                at,
+                &predicate,
+                buffer_stages,
+                &mut outputs,
+                &mut rendering,
+                &mut dependencies,
+                &mut images,
+                &mut samples,
+                &mut buffers,
+                &mut published_reads,
+                &mut helper_wrote,
+                &mut tables,
+                &mut compare_engine,
             )?,
             Kind::Draw {
                 count,
@@ -173,25 +209,15 @@ pub(super) fn record(
                 dependencies.before(op, ctx, cmd, &mut rendering);
                 if *copy_gate {
                     rendering.end(ctx, cmd, Cut::Command(CommandCut::GateCopy));
-                    let source = &entry.gate.unwrap().read().span;
                     let mirror = predicate.address + u64::from(gate.unwrap()) * 4;
-                    let table = Table::new(
+                    let (table, owner) = super::compares::copy_gate(
                         ctx,
-                        &[
-                            5,
-                            source.buffer.address + source.offset,
-                            mirror,
-                            0,
-                            0,
-                            0,
-                            0,
-                            0,
-                        ],
-                        vec![Patch::Gate { entry: at, word: 1 }],
+                        cmd,
+                        entry.gate.unwrap(),
+                        at,
+                        mirror,
+                        buffer_stages,
                     )?;
-                    helper_before(ctx, cmd, buffer_stages);
-                    let owner = entry.gate.unwrap().engine();
-                    owner.record_batch(cmd, table.address(), 1);
                     compare_engine.get_or_insert_with(|| owner.clone());
                     tables.push(table);
                     helper_wrote = true;
@@ -245,7 +271,11 @@ pub(super) fn record(
                         );
                     }
                 }
-                draws.actions.as_ref().unwrap().record(draw_index, cmd, command.preprocess());
+                draws
+                    .actions
+                    .as_ref()
+                    .unwrap()
+                    .record(draw_index, cmd, command.preprocess());
                 if gate.is_some() {
                     unsafe {
                         (conditional.fp().cmd_end_conditional_rendering_ext)(cmd);
@@ -300,7 +330,7 @@ pub(super) fn record(
                 dependencies.before(op, ctx, cmd, &mut rendering);
                 rendering.end(ctx, cmd, Cut::Command(CommandCut::Compare));
                 let table = Table::new(ctx, &words, vec![Patch::Compare { entry: at, word: 1 }])?;
-                helper_before(ctx, cmd, buffer_stages);
+                super::compares::helper_before(ctx, cmd, buffer_stages);
                 comparison.engine().record_batch(cmd, table.address(), 1);
                 compare_engine.get_or_insert_with(|| comparison.engine().clone());
                 tables.push(table);
@@ -436,7 +466,10 @@ pub(super) fn record(
         + std::mem::size_of::<Template>() as u64
         + identity.private_bytes()
         + predicate.leased_bytes()
-        + draws.actions.as_ref().map_or(0, crate::generated::TapeActions::retained_bytes)
+        + draws
+            .actions
+            .as_ref()
+            .map_or(0, crate::generated::TapeActions::retained_bytes)
         + (tables.capacity() * std::mem::size_of::<Table>()) as u64
         + tables.iter().map(Table::bytes).sum::<u64>()
         + timestamps.retained_bytes()
@@ -461,15 +494,4 @@ pub(super) fn record(
         last_use: 0,
         protected: false,
     })
-}
-
-pub(super) fn helper_before(ctx: &Context, cmd: vk::CommandBuffer, stages: P) {
-    data::memory(
-        ctx,
-        cmd,
-        stages,
-        A::MEMORY_WRITE,
-        P::COMPUTE_SHADER,
-        A::SHADER_STORAGE_READ | A::SHADER_STORAGE_WRITE,
-    );
 }

@@ -88,7 +88,17 @@ impl Identity {
                         .is_some_and(|owner| images.matches(owner))
                 }
                 (
-                    Kind::NativeDraw { fixed, images, scope, counter, gate: id, copy_gate, gate_flush, flush, .. },
+                    Kind::NativeDraw {
+                        fixed,
+                        images,
+                        scope,
+                        counter,
+                        gate: id,
+                        copy_gate,
+                        gate_flush,
+                        flush,
+                        ..
+                    },
                     Op::Launch(launch),
                 ) => {
                     group = None;
@@ -108,7 +118,8 @@ impl Identity {
                         return Some(22);
                     }
                     if !*flush && pending.touches(op)
-                        || !*gate_flush && *copy_gate
+                        || !*gate_flush
+                            && *copy_gate
                             && pending.overlaps(&entry.gate.unwrap().read().span)
                     {
                         return Some(24);
@@ -116,7 +127,9 @@ impl Identity {
                     if *flush || *gate_flush {
                         pending.clear();
                     }
-                    launch.image_owner().is_some_and(|owner| images.matches(owner))
+                    launch
+                        .image_owner()
+                        .is_some_and(|owner| images.matches(owner))
                 }
                 (
                     Kind::Dispatch {
