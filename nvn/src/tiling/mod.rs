@@ -299,7 +299,8 @@ impl Recorder<'_> {
         let mut seed_bytes_avoided = 0u64;
         let mut windows = Vec::with_capacity(region.chunks.len());
         for chunk in &region.chunks {
-            let Some((window, partial)) = window::Window::select(region, chunk, exact, masked) else {
+            let Some((window, partial)) = window::Window::select(region, chunk, exact, masked)
+            else {
                 continue;
             };
             previous_bytes += u64::from(chunk.size);
@@ -311,7 +312,9 @@ impl Recorder<'_> {
         }
         let any_masked = windows.iter().any(|(_, partial)| *partial);
         if !reverse && any_masked && !info.usage.contains(vk::ImageUsageFlags::TRANSFER_SRC) {
-            return Err(Error::Invalid("masked GPU alias requires original image contents"));
+            return Err(Error::Invalid(
+                "masked GPU alias requires original image contents",
+            ));
         }
         let masks = if any_masked {
             let mut bytes = Vec::with_capacity(exact.len() * 8);
