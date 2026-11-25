@@ -5,7 +5,6 @@ use crate::{
 use ash::vk;
 use std::sync::Arc;
 mod buffers;
-pub(crate) use buffers::BufferEffects;
 mod diagnostic;
 mod dispatch;
 mod encode;
@@ -36,6 +35,9 @@ pub(crate) struct Launch {
     pipeline: Pipeline,
     packet: ShaderPacket,
     action: Action,
+    buffer_stages: vk::PipelineStageFlags2,
+    buffer_writes: bool,
+    buffer_operands: Option<Arc<[crate::hazards::Use]>>,
     resources: plan::Invocation,
     plan: Option<plan::WeakPlan>,
     predicate: std::sync::OnceLock<Result<(), &'static str>>,
@@ -51,7 +53,7 @@ impl Launch {
         }
     }
     pub(crate) fn shader_storage_writes(&self) -> bool {
-        self.resources.shader_writes()
+        self.buffer_writes || self.resources.shader_writes()
     }
 
     pub(crate) fn imported_readonly_storage(&self) -> impl Iterator<Item = &PhysicalSlice> + '_ {
@@ -130,6 +132,9 @@ impl Launch {
             pipeline: self.pipeline.clone(),
             packet,
             action: self.action.clone(),
+            buffer_stages: self.buffer_stages,
+            buffer_writes: self.buffer_writes,
+            buffer_operands: self.buffer_operands.clone(),
         }))
     }
     /// A gated selection is lent only to the original source/material choice.
@@ -178,10 +183,14 @@ impl Launch {
         }
     }
     pub(crate) fn buffer_uses(&self) -> impl Iterator<Item = crate::hazards::UseRef<'_>> + Clone {
-        self.resources.buffers().iter()
+        buffers::uses(&self.packet, self.buffer_stages).chain(
+            self.buffer_operands
+                .iter()
+                .flat_map(|rows| rows.iter().map(crate::hazards::Use::borrow)),
+        )
     }
-    pub(crate) fn physical_accesses(&self) -> crate::PhysicalAccesses {
-        crate::PhysicalAccesses::launch(self.resources.buffers())
+    pub(crate) fn physical_accesses(self: &Arc<Self>) -> crate::PhysicalAccesses {
+        crate::PhysicalAccesses::launch(self)
     }
     pub(crate) fn image_uses(&self) -> &[ImageUse] {
         self.resources.images()
@@ -266,10 +275,10 @@ impl Recorder<'_> {
         for check in packet.null_checks.iter().flat_map(|checks| checks.iter()) {
             check.record(self)?;
         }
-        let mut capture = BufferEffects::default();
-        capture.packet(self, packet, p, graphics)?;
+        let buffer_writes = buffers::admit(self, packet, p, graphics)?;
+        let mut operands = Vec::new();
         match &action {
-            Action::Indirect(s) => capture.indirect(self, s)?,
+            Action::Indirect(s) => buffers::indirect(&mut operands, self, s)?,
             Action::Draw(d) => {
                 d.check()?;
                 if p.0.dynamic_vertex_input && d.vertex_input.is_none() {
@@ -284,7 +293,7 @@ impl Recorder<'_> {
                     declaration.check(values, &p.0.ctx.caps)?;
                 }
                 p.0.output.as_ref().unwrap().check(d, &p.0)?;
-                capture.draw(self, d, p.0.dynamic_vertex_input)?;
+                buffers::draw(&mut operands, self, d, p.0.dynamic_vertex_input)?;
                 if d.targets()
                     .any(|v| !Arc::ptr_eq(self.ctx, &v.surface().0.ctx))
                 {
@@ -293,7 +302,7 @@ impl Recorder<'_> {
             }
             _ => {}
         }
-        let resources = LaunchPlan::prepare(plan, p, packet, &action, capture)?;
+        let resources = LaunchPlan::prepare(plan, p, packet, &action)?;
         self.ops.push(Op::Launch(Arc::new(Launch {
             resources,
             plan: plan.map(LaunchPlan::downgrade),
@@ -304,6 +313,9 @@ impl Recorder<'_> {
             pipeline: p.clone(),
             packet: packet.clone(),
             action,
+            buffer_stages: buffers::shader_stages(p.0.stages),
+            buffer_writes,
+            buffer_operands: (!operands.is_empty()).then(|| operands.into()),
         })));
         if !p.installed()
             && !self

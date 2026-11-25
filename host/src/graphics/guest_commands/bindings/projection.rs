@@ -1,6 +1,5 @@
 //! Read consumed slots from original local owners and the incoming owner.
-use super::{Mask, Registers, Slot, Stage, Value};
-use crate::graphics::guest_commands::list::Context;
+use super::{Registers, Slot, Stage, Value};
 use crate::{
     fault::BootFault,
     graphics::{
@@ -9,13 +8,10 @@ use crate::{
     },
 };
 use std::{collections::BTreeMap, sync::Arc};
-mod owners;
-pub(in crate::graphics::guest_commands) use owners::BindingOwners;
 
 #[derive(Clone, Copy)]
 pub(in crate::graphics) struct BindingProjection<'a> {
-    local: &'a [Context],
-    owners: &'a owners::StageOwners,
+    local: &'a Registers,
     incoming: &'a Registers,
     values: &'a BTreeMap<u64, u64>,
     stage: usize,
@@ -23,14 +19,13 @@ pub(in crate::graphics) struct BindingProjection<'a> {
 
 impl<'a> BindingProjection<'a> {
     pub(in crate::graphics::guest_commands) fn new(
-        owners: &'a BindingOwners,
+        local: &'a Registers,
         incoming: &'a Registers,
         values: &'a BTreeMap<u64, u64>,
         stage: usize,
     ) -> Self {
         Self {
-            local: &owners.local,
-            owners: owners.stage(stage),
+            local,
             incoming,
             values,
             stage,
@@ -38,11 +33,20 @@ impl<'a> BindingProjection<'a> {
     }
 
     fn owner(&self, slot: Slot) -> &'a Stage {
-        self.owners
-            .owner(slot)
-            .map_or(&self.incoming.stages[self.stage], |index| {
-                &self.local[index].registers.stages[self.stage]
-            })
+        if self.local.patch.writes[self.stage]
+            .as_ref()
+            .is_some_and(|written| written.contains(slot))
+        {
+            &self.local.stages[self.stage]
+        } else {
+            &self.incoming.stages[self.stage]
+        }
+    }
+
+    pub(in crate::graphics::guest_commands) fn source(
+        &self,
+    ) -> Option<&'a Arc<shader::native::Source>> {
+        self.owner(Slot::Program).source.as_ref()
     }
 
     fn handle(&self, slot: Slot) -> Result<u64, BootFault> {
@@ -60,19 +64,33 @@ impl<'a> BindingProjection<'a> {
 
 impl BindingRead for BindingProjection<'_> {
     fn buffer_owners(&self, consumed: u64) -> Option<BufferOwners<'_>> {
-        let (local, inherited) = self.owners.buffer_routes(consumed);
+        let written = self.local.patch.writes[self.stage]
+            .as_ref()
+            .map_or(0, |mask| mask.words()[0])
+            & consumed;
         let mut owners = self.incoming.stages[self.stage]
             .bindings
-            .inherited_buffers(inherited);
-        owners.local = local;
+            .inherited_buffers(consumed & !written);
+        owners.local = (written != 0).then_some((written, &self.local.stages[self.stage].bindings));
         Some(owners)
     }
 
     fn writes(&self) -> Option<BindingWrites> {
-        Some(
-            self.owners
-                .written(self.incoming.patch.writes[self.stage].as_deref()),
-        )
+        let word = |i: usize| {
+            self.local.patch.writes[self.stage]
+                .as_ref()
+                .map_or(0, |mask| mask.words()[i])
+                | self.incoming.patch.writes[self.stage]
+                    .as_ref()
+                    .map_or(0, |mask| mask.words()[i])
+        };
+        Some(BindingWrites {
+            buffers: word(0),
+            image: word(1) as u32,
+            textures: u128::from(word(2)) | u128::from(word(3)) << 64,
+            samplers: u128::from(word(4)) | u128::from(word(5)) << 64,
+            roots: std::array::from_fn(|i| word(6 + i)),
+        })
     }
 
     fn uniform(&self, slot: usize) -> Result<Range, BootFault> {
@@ -164,36 +182,15 @@ impl OutputBindings {
 impl Registers {
     /// Check only symbols selected by the original overlay. A later explicit
     /// write masks an earlier deferred value, even if that value is unavailable.
-    pub(in crate::graphics::guest_commands) fn deferred_projection_addresses(
-        owners: &[Context],
-    ) -> Vec<u64> {
-        let mut addresses = Vec::new();
-        let active = std::array::from_fn::<_, 8, _>(|stage| {
-            owners
-                .iter()
-                .any(|owner| owner.registers.stages[stage].deferred.is_some())
-        });
-        let mut overwritten = [Mask::EMPTY; 8];
-        // Visit in reverse source order and restore the original order below.
-        // One cumulative mask replaces a later-layer search for every symbol.
-        for owner in owners.iter().rev() {
-            for (stage, values) in owner.registers.stages.iter().enumerate().rev() {
-                if !active[stage] {
-                    continue;
-                }
-                if let Some(symbols) = &values.deferred {
-                    for (slot, address) in symbols.iter().rev() {
-                        if !overwritten[stage].contains(*slot) {
-                            addresses.push(*address);
-                        }
-                    }
-                }
-                if let Some(writes) = &owner.registers.patch.writes[stage] {
-                    overwritten[stage] = overwritten[stage].union(writes);
-                }
-            }
-        }
-        addresses.reverse();
-        addresses
+    pub(in crate::graphics::guest_commands) fn deferred_addresses(
+        &self,
+    ) -> impl Iterator<Item = u64> + '_ {
+        // Registers::merge already removed every shadowed symbol while
+        // composing the immutable local. Membership has no observation side
+        // effects and all missing symbols fault at the original Inputs step.
+        self.stages
+            .iter()
+            .filter_map(|stage| stage.deferred.as_ref())
+            .flat_map(|symbols| symbols.values().copied())
     }
 }

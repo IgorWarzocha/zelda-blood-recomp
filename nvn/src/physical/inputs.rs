@@ -42,12 +42,15 @@ impl Group {
     }
 
     pub fn effect_rows(&self) -> impl Iterator<Item = &PhysicalUse> + Clone {
-        let indices: &[usize] = match self.plan.get().and_then(Option::as_deref) {
-            Some(plan) => &plan.effects,
-            None if self.rows.len() == 1 && plan::effect(&self.rows[0]) => &[0],
-            _ => &[],
-        };
-        indices.iter().map(|&index| &self.rows[index])
+        let (indices, rows): (&[usize], &[PhysicalUse]) =
+            match self.plan.get().and_then(Option::as_deref) {
+                Some(plan) => (&plan.effects, &[]),
+                None => (&[], &self.rows),
+            };
+        indices
+            .iter()
+            .map(|&index| &self.rows[index])
+            .chain(rows.iter().filter(|row| plan::effect(row)))
     }
 }
 
