@@ -83,6 +83,13 @@ pub(super) fn record_prepared<'a>(
     let mut seen = Hazards::default();
     let mut images = Images::default();
     let mut rendering = Rendering::ordinary(rate_reopens);
+    let batches = if marks.is_none() {
+        compare_batch::Batch::plan(&entries)
+    } else {
+        Vec::new()
+    };
+    let mut batches = batches.iter().peekable();
+    let mut emitted = None;
     let mut report_cuts = Vec::new();
     let mut entry_index = 0;
     let mut first_segment = true;
@@ -170,7 +177,23 @@ pub(super) fn record_prepared<'a>(
                     entry_index = range.end;
                     return Ok(Some(Boundary::Retained));
                 }
+                if let Some(batch) = batches.next_if(|batch| batch.head == entry_index) {
+                    dependencies.before(op, ctx, cmd, &mut rendering);
+                    rendering.end(ctx, cmd, Cut::Command(Command::Compare));
+                    outputs.reports.push(batch.record(
+                        ctx, cmd, &entries, &mut seen, &mut buffer_work,
+                    )?);
+                    rendering.compare_preamble(batch.rows.len() as u64);
+                    emitted = Some(batch.rows.iter().copied().peekable());
+                }
+                let moved = emitted
+                    .as_mut()
+                    .is_some_and(|rows| rows.next_if_eq(&entry_index).is_some());
                 entry_index += 1;
+                if moved {
+                    dependencies.record(op);
+                    continue;
+                }
                 let mut ops = entries[entry_index..]
                     .iter()
                     .take_while(|next| next.source == entry.source && !next.report_cut)

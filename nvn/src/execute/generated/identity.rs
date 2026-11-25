@@ -43,6 +43,10 @@ impl Launch {
 }
 
 impl GeneratedIdentity {
+    pub(crate) fn indirect(&self) -> bool {
+        self.shape.kind.indirect()
+    }
+
     pub(crate) fn expired(&self) -> u8 {
         u8::from(self.pipeline.strong_count() == 0)
             | (u8::from(self.heap.as_ref().is_some_and(|heap| !heap.live())) << 1)

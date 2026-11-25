@@ -85,7 +85,7 @@ impl Shape {
             + u32::from(self.kind.indexed()) * 16
             + self.kind.bytes()
     }
-    fn supported(&self, device: &native_vk::graphics::RetainedDevice) -> bool {
+    pub(crate) fn supported(&self, device: &native_vk::graphics::RetainedDevice) -> bool {
         let Some(caps) = device.caps.generated_commands else {
             return false;
         };

@@ -1,12 +1,15 @@
 //! One retired native product serves complete programmes and embedded draw spans.
 mod command;
+mod compares;
 pub(super) mod data;
 mod draws;
 mod exact;
 mod facts;
 mod identity;
+mod images;
 mod idle;
 mod matching;
+mod native;
 mod plan;
 mod prepare;
 mod record;
@@ -45,7 +48,7 @@ struct Template {
     facts: facts::Facts,
     exact: Option<exact::Key>,
     timestamps: Batches,
-    actions: TapeActions,
+    actions: Option<TapeActions>,
     tables: Vec<Table>,
     _predicate: Storage,
     _engine: Option<Arc<Engine>>,
@@ -166,7 +169,7 @@ impl Cache {
         changes: Option<Box<changes::Changes>>,
     ) -> Product {
         work[usize::from(reused)] = 1;
-        work[2] = template.identity.draws.len() as u64;
+        work[2] = template.identity.draws.len() as u64 + template.identity.native_draws;
         work[3] = template.identity.kinds.len() as u64;
         work[44] = template.identity.dispatches;
         work[45] = template.identity.replicas;
@@ -176,12 +179,12 @@ impl Cache {
             .filter(|_| !template.preprocessed);
         work[40] = u64::from(preprocess.is_some());
         work[41] = if preprocess.is_some() {
-            template.actions.explicit_draws()
+            template.actions.as_ref().map_or(0, TapeActions::explicit_draws)
         } else {
             0
         };
         work[42] = if preprocess.is_none() {
-            template.actions.explicit_draws()
+            template.actions.as_ref().map_or(0, TapeActions::explicit_draws)
         } else {
             0
         };
@@ -208,7 +211,7 @@ impl Lease {
         self.template
             .as_ref()
             .filter(|template| !template.preprocessed)
-            .map_or(0, |template| template.actions.explicit_draws())
+            .map_or(0, |template| template.actions.as_ref().map_or(0, TapeActions::explicit_draws))
     }
 
     pub(super) fn mark_physical_retirement(&mut self) {

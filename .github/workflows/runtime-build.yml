@@ -11,7 +11,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        source: [baseline]
+        source: [candidate]
     steps:
       - uses: actions/checkout@v4
         with:
@@ -54,6 +54,12 @@ jobs:
           echo "LIBRARY_PATH=$GITHUB_WORKSPACE/.build-tools/spirv/lib" >> "$GITHUB_ENV"
           echo "LD_LIBRARY_PATH=$GITHUB_WORKSPACE/.build-tools/spirv/lib" >> "$GITHUB_ENV"
           echo "CPLUS_INCLUDE_PATH=$GITHUB_WORKSPACE/.build-tools/spirv/include" >> "$GITHUB_ENV"
+      - name: Capture formatting changes without changing build source
+        run: |
+          rustfmt +1.100.0 --edition 2024 --config skip_children=true 'host/src/graphics/guest_memory/residency/aliases/replicas.rs' 'host/src/graphics/guest_memory/residency/aliases/replicas/groups.rs' 'nvn/src/execute.rs' 'nvn/src/execute/buffers.rs' 'nvn/src/execute/generated/identity.rs' 'nvn/src/execute/native_draw.rs' 'nvn/src/generated/mod.rs' 'nvn/src/hazards.rs' 'nvn/src/hazards/buffers.rs' 'nvn/src/physical/inputs.rs' 'nvn/src/physical/inputs/plan.rs' 'nvn/src/predicate.rs' 'nvn/src/program.rs' 'nvn/src/program/buffers.rs' 'nvn/src/program/compare_batch.rs' 'nvn/src/program/encode.rs' 'nvn/src/program/outputs/batch.rs' 'nvn/src/program/outputs/capture.rs' 'nvn/src/program/rendering.rs' 'nvn/src/program/stream.rs' 'nvn/src/program/stream/recording.rs' 'nvn/src/program/tapes.rs' 'nvn/src/program/tapes/compares.rs' 'nvn/src/program/tapes/draws.rs' 'nvn/src/program/tapes/identity.rs' 'nvn/src/program/tapes/images.rs' 'nvn/src/program/tapes/matching.rs' 'nvn/src/program/tapes/native.rs' 'nvn/src/program/tapes/plan.rs' 'nvn/src/program/tapes/prepare.rs' 'nvn/src/program/tapes/record.rs' 'nvn/src/program/tapes/regions.rs'
+          git diff --binary > runtime-formatting.patch
+          git restore -- 'host/src/graphics/guest_memory/residency/aliases/replicas.rs' 'host/src/graphics/guest_memory/residency/aliases/replicas/groups.rs' 'nvn/src/execute.rs' 'nvn/src/execute/buffers.rs' 'nvn/src/execute/generated/identity.rs' 'nvn/src/execute/native_draw.rs' 'nvn/src/generated/mod.rs' 'nvn/src/hazards.rs' 'nvn/src/hazards/buffers.rs' 'nvn/src/physical/inputs.rs' 'nvn/src/physical/inputs/plan.rs' 'nvn/src/predicate.rs' 'nvn/src/program.rs' 'nvn/src/program/buffers.rs' 'nvn/src/program/compare_batch.rs' 'nvn/src/program/encode.rs' 'nvn/src/program/outputs/batch.rs' 'nvn/src/program/outputs/capture.rs' 'nvn/src/program/rendering.rs' 'nvn/src/program/stream.rs' 'nvn/src/program/stream/recording.rs' 'nvn/src/program/tapes.rs' 'nvn/src/program/tapes/compares.rs' 'nvn/src/program/tapes/draws.rs' 'nvn/src/program/tapes/identity.rs' 'nvn/src/program/tapes/images.rs' 'nvn/src/program/tapes/matching.rs' 'nvn/src/program/tapes/native.rs' 'nvn/src/program/tapes/plan.rs' 'nvn/src/program/tapes/prepare.rs' 'nvn/src/program/tapes/record.rs' 'nvn/src/program/tapes/regions.rs'
+          git diff --exit-code
       - name: Build host and emit optimised MIR
         run: |
           rustc +1.100.0 --version --verbose
@@ -65,6 +71,8 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: runtime-mir-${{ matrix.source }}
-          path: target/release/**/*.mir
+          path: |
+            target/release/**/*.mir
+            runtime-formatting.patch
           if-no-files-found: ignore
           retention-days: 7

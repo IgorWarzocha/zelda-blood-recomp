@@ -35,11 +35,13 @@ pub(crate) fn visit(op: &Op, mut add: impl FnMut(&Span, Scope)) {
                 add(&use_.span, use_.scope);
             }
         }
-        Op::SampleBoundary(owner, _) => add(
+        Op::SampleBoundary(owner, boundary) => add(
             owner.words(),
             Scope::new(
-                P::COMPUTE_SHADER,
-                A::SHADER_STORAGE_READ | A::SHADER_STORAGE_WRITE,
+                P::COMPUTE_SHADER
+                    | if matches!(boundary, crate::samples::Boundary::Reset) { P::CLEAR } else { P::empty() },
+                A::SHADER_STORAGE_READ | A::SHADER_STORAGE_WRITE
+                    | if matches!(boundary, crate::samples::Boundary::Reset) { A::TRANSFER_WRITE } else { A::empty() },
                 true,
             ),
         ),

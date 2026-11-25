@@ -1,11 +1,11 @@
 //! Current operand admission identifies only the native structure that can change.
 use super::super::stream::Entry;
-use super::identity::Identity;
+use super::{identity::Identity, images::Images};
 use crate::{
     allocation::Buffer,
     commands::Op,
     context::Context,
-    execute::{DispatchIdentity, GeneratedIdentity, ImageUse, Launch},
+    execute::{DispatchIdentity, GeneratedIdentity, Launch, NativeDrawIdentity},
     hazards::{BufferScope, Scope},
     samples::Boundary,
 };
@@ -28,7 +28,19 @@ pub(super) enum Kind {
         gate_flush: bool,
         flush: bool,
         // The binding owns these canonical roles. Idle tapes keep no Surface.
-        images: Weak<[ImageUse]>,
+        images: Images,
+    },
+    NativeDraw {
+        count: u32,
+        last: bool,
+        fixed: Box<NativeDrawIdentity>,
+        images: Images,
+        scope: BufferScope,
+        counter: usize,
+        gate: Option<u32>,
+        copy_gate: bool,
+        gate_flush: bool,
+        flush: bool,
     },
     Dispatch {
         fixed: DispatchIdentity,
@@ -75,19 +87,19 @@ impl Identity {
         ctx: &Context,
         entries: &[Entry<'_>],
         sources: Vec<u32>,
+        dynamic_indirect: &[usize],
     ) -> Result<Option<Self>, Decline> {
-        if ctx.generated.is_none() {
-            return Err(Decline::Capability);
-        }
         let mut out = Self {
             kinds: Vec::new(),
             draws: Vec::new(),
+            native_draws: 0,
             regions: 0,
             record_bytes: 0,
             dispatches: 0,
             replicas: 0,
             sources,
             gates: Vec::new(),
+            compares: Vec::new(),
             entry: BufferScope::default(),
             charges: Vec::new(),
         };
@@ -116,9 +128,12 @@ impl Identity {
                     }
                 }
                 Op::Launch(launch) => {
-                    let Some(shape) = launch.generated_shape() else {
-                        return Err(Decline::Arguments);
-                    };
+                    let native = (dynamic_indirect.binary_search(&at).is_err() || !NativeDrawIdentity::dynamic_supported(launch))
+                        .then(|| NativeDrawIdentity::capture(launch))
+                        .flatten();
+                    if native.is_none() && ctx.generated.is_none() {
+                        return Err(Decline::Capability);
+                    }
                     if !launch.readonly_storage() {
                         return Err(Decline::Storage);
                     }
@@ -146,7 +161,26 @@ impl Identity {
                     if flush || gate_flush {
                         pending.clear();
                     }
-                    let images = Arc::downgrade(launch.image_owner().ok_or(Decline::Arguments)?);
+                    let images = Images::capture(launch.image_owner().ok_or(Decline::Arguments)?);
+                    if let Some(fixed) = native {
+                        out.native_draws += 1;
+                        let kind = Kind::NativeDraw {
+                            count: 1,
+                            last: true,
+                            fixed: Box::new(fixed),
+                            images,
+                            scope: launch.buffer_scope(),
+                            counter: launch.samples.as_ref().map_or(0, |owner| owner.identity()),
+                            gate,
+                            copy_gate,
+                            gate_flush,
+                            flush,
+                        };
+                        out.entry.join(super::super::buffers::scope(entry.op, None));
+                        out.kinds.push(kind);
+                        continue;
+                    }
+                    let shape = launch.generated_shape().ok_or(Decline::Arguments)?;
                     let fixed = launch
                         .generated_identity()
                         .ok_or(Decline::Arguments)?
@@ -250,9 +284,11 @@ impl Identity {
             out.entry.join(super::super::buffers::scope(entry.op, None));
             out.kinds.push(kind);
         }
-        if out.draws.is_empty() {
+        if out.draws.is_empty() && out.native_draws == 0 {
             return Ok(None);
         }
+        out.compares = super::super::compare_batch::Batch::plan(entries);
+        super::native::group_queries(&mut out.kinds, entries);
         super::regions::form(
             &mut out,
             entries,
@@ -268,6 +304,11 @@ impl Identity {
                 fixed.charges(&mut out.charges);
             }
         }
+        for kind in &out.kinds {
+            if let Kind::NativeDraw { fixed, .. } = kind {
+                fixed.charges(&mut out.charges);
+            }
+        }
         out.charges.sort_unstable_by_key(|(owner, _)| *owner);
         out.charges.dedup_by_key(|(owner, _)| *owner);
         Ok(Some(out))
@@ -280,11 +321,7 @@ impl Identity {
         }
     }
 
-    pub fn region_draws(&self) -> impl Iterator<Item = usize> + '_ {
-        self.draws.iter().enumerate().filter_map(|(i, &at)| {
-            matches!(self.kinds[at], Kind::Draw { count, .. } if count != 0).then_some(i)
-        })
-    }
+
 }
 
 /// Nominate an existing native plan from original scalar shape. Equality and

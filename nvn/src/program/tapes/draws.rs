@@ -5,7 +5,7 @@ use crate::{Error, context::Context, generated::TapeActions};
 use std::sync::Arc;
 
 pub(super) struct Draws {
-    pub actions: TapeActions,
+    pub actions: Option<TapeActions>,
     pub publication: [u64; 2],
     pub root_work: [u64; 6],
 }
@@ -16,6 +16,13 @@ impl Draws {
         entries: &[Entry<'_>],
         input: &Identity,
     ) -> Result<Option<Self>, Error> {
+        if input.draws.is_empty() {
+            return Ok(Some(Self {
+                actions: None,
+                publication: [0; 2],
+                root_work: [0; 6],
+            }));
+        }
         let inputs = input.draws.iter().enumerate().map(|(i, &at)| {
             let launch = input.launch(entries, i);
             let Kind::Draw { count, gate, .. } = input.kinds[at] else {
@@ -33,7 +40,7 @@ impl Draws {
             &mut root_work,
         )?;
         Ok(Some(Self {
-            actions,
+            actions: Some(actions),
             publication,
             root_work,
         }))

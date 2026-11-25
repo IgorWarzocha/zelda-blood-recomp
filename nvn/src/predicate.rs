@@ -32,6 +32,7 @@ pub struct PredicateDraw(pub(crate) Program);
 pub(crate) struct Engine {
     ctx: Arc<Context>,
     values: Mutex<values::Arena>,
+    batches: crate::upload_arena::Uploads,
     pipeline: vk::Pipeline,
     layout: vk::PipelineLayout,
     api: ash::ext::conditional_rendering::Device,
@@ -200,6 +201,7 @@ impl Engine {
         let mut engine = Self {
             ctx: ctx.clone(),
             values: Default::default(),
+            batches: crate::upload_arena::Uploads::shader_data(),
             layout,
             pipeline: vk::Pipeline::null(),
             api: ash::ext::conditional_rendering::Device::new(&ctx.instance, &ctx.vk),
@@ -222,6 +224,28 @@ impl Engine {
                 .create_compute_pipeline(layout, &shader, "nvn.predicate")
         }?;
         Ok(engine)
+    }
+
+    pub(crate) fn batch_data(
+        &self,
+        rows: impl ExactSizeIterator<Item = [u64; 8]>,
+    ) -> Result<Span, Error> {
+        self.batches.fill(
+            &self.ctx,
+            rows.len() * 64,
+            |error| error,
+            |out| {
+                let mut words = rows.flatten();
+                for slot in out.chunks_exact_mut(8) {
+                    let word = words.next().ok_or(Error::Invalid("short predicate batch"))?;
+                    slot.write_copy_of_slice(&word.to_ne_bytes());
+                }
+                if words.next().is_some() {
+                    return Err(Error::Invalid("oversize predicate batch"));
+                }
+                Ok(unsafe { out.assume_init_ref() })
+            },
+        )
     }
 
     pub(crate) fn record_batch(&self, cmd: vk::CommandBuffer, table: u64, count: u32) {
@@ -282,6 +306,10 @@ impl Comparison {
 
     pub(crate) fn result(&self) -> &Span {
         &self.gate.read.span
+    }
+
+    pub(crate) fn gate(&self) -> &Gate {
+        &self.gate
     }
     pub(crate) fn result_scope(&self) -> Scope {
         let mut scope = Scope::new(P::COMPUTE_SHADER, A::SHADER_STORAGE_WRITE, true);

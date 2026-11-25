@@ -1,6 +1,6 @@
 //! The sealed command encoder is shared by ordinary and sampled commands.
 use super::{
-    Source, buffers, dependencies,
+    Source, buffers, compare_batch, dependencies,
     encode::record_op,
     images::Images,
     ordered, outputs,
@@ -148,7 +148,7 @@ impl<'a> Prepared<'a> {
     ) -> Result<(), Error> {
         let mut at = 0;
         while at < self.entries.len() {
-            let count = tapes::draw_count(&self.entries[at..]);
+            let count = tapes::draw_count(ctx, &self.entries[at..]);
             if count == 0 {
                 if let Op::Launch(launch) = self.entries[at].op
                     && launch.draw().is_some()

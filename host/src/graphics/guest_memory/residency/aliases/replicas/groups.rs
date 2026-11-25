@@ -44,6 +44,7 @@ impl Replicas {
                 self.membership_slots += replica.readers.capacity();
             }
         }
+        let identity = Arc::as_ptr(&group.effect.ready) as usize;
         for access in group.all().filter(|a| a.read) {
             let image = &access.image;
             let Some(current) = self
@@ -52,6 +53,15 @@ impl Replicas {
                 .filter(|r| r.surface == image.surface.identity())
             else {
                 return false;
+            };
+            // Invalidating one dependency clears the shared flag, but other
+            // replicas retain its original link. Their Weak pins its identity
+            // even while the flag is false, so that link can be reused safely.
+            let Err(at) = current
+                .readers
+                .binary_search_by_key(&identity, |reader| reader.as_ptr() as usize)
+            else {
+                continue;
             };
             if current.readers.len() == current.readers.capacity() {
                 let old = current.readers.capacity();
@@ -64,7 +74,7 @@ impl Replicas {
                 current.readers.reserve_exact(more);
                 self.membership_slots += current.readers.capacity() - old;
             }
-            current.readers.push(Arc::downgrade(&group.effect.ready));
+            current.readers.insert(at, Arc::downgrade(&group.effect.ready));
         }
         group.effect.ready.store(self.identity, Ordering::Relaxed);
         true

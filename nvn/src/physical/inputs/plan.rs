@@ -4,15 +4,21 @@ use super::{
     super::{Origin, PhysicalUse},
     Effects,
 };
-use crate::{BufferAccess, Error, Recorder, context::Context, map::Mapping};
+use crate::{BufferAccess, Error, Recorder, allocation::Span, context::Context, map::Mapping};
+use ash::vk::Handle;
 use std::{collections::HashSet, sync::Arc};
+
+pub(super) struct Effect {
+    pub span: Span,
+    pub write: bool,
+}
 
 pub(crate) struct Plan {
     context: Arc<Context>,
     mappings: Box<[Arc<Mapping>]>,
     uploads: Box<[Arc<crate::program::shader_data::Receipt>]>,
     logical: Box<[BufferAccess]>,
-    pub effects: Box<[usize]>,
+    pub(super) effects: Box<[Effect]>,
     pub scope: Effects,
 }
 
@@ -26,7 +32,7 @@ impl Plan {
         let mut logical = crate::footprint::Footprint::default();
         let mut effects = Vec::new();
         let mut scope = Effects::default();
-        for (index, input) in rows.iter().enumerate() {
+        for input in rows {
             let slice = &input.range;
             // Invalid static inputs retain the original row-by-row path so a
             // later static fault cannot overtake an earlier stale mapping.
@@ -51,9 +57,35 @@ impl Plan {
             let current = Effects::of(input);
             scope.join(current);
             if current.present {
-                effects.push(index);
+                effects.push(Effect {
+                    span: slice.span.clone(),
+                    write: input.write,
+                });
             }
         }
+        // The input group owns these immutable physical ranges. Coalesce at
+        // that boundary once, so aliases, recording and tape entry all borrow
+        // the same compact effects instead of revisiting overlapping rows.
+        // Read and write roles stay separate, and no gap is filled.
+        effects.sort_unstable_by_key(|effect| {
+            (
+                effect.span.buffer.handle.as_raw(),
+                effect.write,
+                effect.span.offset,
+            )
+        });
+        effects.dedup_by(|next, previous| {
+            if next.span.buffer.handle != previous.span.buffer.handle
+                || next.write != previous.write
+                || next.span.offset > previous.span.offset + previous.span.len
+            {
+                return false;
+            }
+            let end =
+                (previous.span.offset + previous.span.len).max(next.span.offset + next.span.len);
+            previous.span.len = end - previous.span.offset;
+            true
+        });
         Some(Self {
             context,
             mappings: mappings.into_boxed_slice(),
@@ -98,7 +130,7 @@ impl Plan {
         std::mem::size_of::<Self>()
             + rows.len()
                 * (2 * std::mem::size_of::<BufferAccess>()
-                    + std::mem::size_of::<usize>()
+                    + std::mem::size_of::<Effect>()
                     + std::mem::size_of::<Arc<crate::program::shader_data::Receipt>>())
             + rows
                 .iter()

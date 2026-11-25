@@ -36,6 +36,13 @@ impl Ranges {
         self.0.is_empty()
     }
 
+    pub(crate) fn covers(&self, a: u64, b: u64) -> bool {
+        self.0
+            .range(..=a)
+            .next_back()
+            .is_some_and(|(_, end)| *end >= b)
+    }
+
     pub(crate) fn ranges(&self) -> impl Iterator<Item = std::ops::Range<u64>> + '_ {
         self.0.iter().map(|(&start, &end)| start..end)
     }

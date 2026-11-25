@@ -4,13 +4,13 @@ use super::super::stream::{Entry, Prepared};
 use super::*;
 use crate::commands::Op;
 
-pub(in crate::program) fn draw_count(entries: &[Entry<'_>]) -> usize {
+pub(in crate::program) fn draw_count(ctx: &Context, entries: &[Entry<'_>]) -> usize {
     entries
         .iter()
         .take_while(|entry| {
             !entry.report_cut
                 && matches!(entry.op, Op::Launch(launch)
-                if launch.generated_identity().is_some()
+                if (crate::execute::NativeDrawIdentity::eligible(launch) || ctx.generated.is_some() && launch.generated_identity().is_some())
                 && launch.readonly_storage())
         })
         .count()
@@ -85,6 +85,7 @@ impl Cache {
     ) -> Result<Option<Product>, Error> {
         let hash = plan::key(entries, &sources);
         let mut discarded = Vec::new();
+        let mut dynamic_indirect = Vec::new();
         let (prior, last_use) = {
             let mut idle = self
                 .idle
@@ -106,8 +107,9 @@ impl Cache {
                     {
                         return Some(rows.swap_remove(index));
                     }
+                    let changed = row.identity.dynamic_draws(entries, &mut dynamic_indirect);
                     let expired = row.identity.expired();
-                    if expired != 0 {
+                    if expired != 0 || changed {
                         discarded.push((rows.swap_remove(index), expired));
                     } else {
                         index += 1;
@@ -117,10 +119,21 @@ impl Cache {
             });
             for (template, expired) in &discarded {
                 idle.remove(template);
-                idle.note_expired(*expired);
+                if *expired != 0 {
+                    idle.note_expired(*expired);
+                }
             }
             if let Some(template) = &selected {
                 idle.remove(template);
+            }
+            if selected.is_none() {
+                // Carry the already-observed operand variability with the
+                // existing live plan, including while its command is in flight.
+                // No separate policy cache or per-draw reuse threshold.
+                for identity in idle.active.get(&hash).into_iter().flatten().filter_map(Weak::upgrade) {
+                    identity.dynamic_draws(entries, &mut dynamic_indirect);
+                }
+
             }
             if selected.is_none() && platform::frame_trace::event_enabled("nvn_ordered_batch") {
                 let reason = idle
@@ -149,7 +162,9 @@ impl Cache {
         let mut template = match prior {
             Some(template) => template,
             None => {
-                let input = match Identity::new(ctx, entries, sources) {
+                dynamic_indirect.sort_unstable();
+                dynamic_indirect.dedup();
+                let input = match Identity::new(ctx, entries, sources, &dynamic_indirect) {
                     Ok(Some(input)) => Arc::new(input),
                     Ok(None) => {
                         work[12] = 1;
@@ -165,7 +180,7 @@ impl Cache {
                     work[14] = 1;
                     return Ok(None);
                 };
-                work[46..50].copy_from_slice(&draws.actions.recording_work());
+                work[46..50].copy_from_slice(&draws.actions.as_ref().map_or([0; 4], TapeActions::recording_work));
                 work[ROOT_WORK].copy_from_slice(&draws.root_work);
                 work[4..6].copy_from_slice(&draws.publication);
                 let mut template = record::record(
@@ -197,11 +212,15 @@ impl Cache {
             && platform::frame_trace::event_enabled(changes::EVENT))
         .then(Box::<changes::Changes>::default);
         if reused {
-            let (counts, explicit_changed) = template.actions.publish(
+            let (counts, explicit_changed) = if let Some(actions) = &mut template.actions {
+                actions.publish(
                 (0..template.identity.draws.len()).map(|i| template.identity.launch(entries, i)),
                 changes.as_deref_mut(),
                 (&mut work[ROOT_WORK]).try_into().unwrap(),
-            )?;
+                )?
+            } else {
+                ([0; 2], false)
+            };
             template.preprocessed &= !explicit_changed;
             work[4..6].copy_from_slice(&counts);
             template.facts.reports[COHORT_WORK].fill(0);

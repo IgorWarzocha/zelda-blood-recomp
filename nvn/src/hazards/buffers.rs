@@ -36,10 +36,27 @@ pub(crate) struct Hazards(HashMap<vk::Buffer, Buffer>);
 impl Hazards {
     pub(crate) fn access(
         &mut self,
+        visit: impl FnMut(&mut dyn FnMut(&Span, Scope)),
+    ) -> Vec<vk::BufferMemoryBarrier2<'static>> {
+        self.access_inner::<false>(visit)
+    }
+
+    /// No current buffer writer can depend on the readers admitted in this
+    /// visit. Publish their visibility and reader history together.
+    pub(crate) fn read_only(
+        &mut self,
+        visit: impl FnMut(&mut dyn FnMut(&Span, Scope)),
+    ) -> Vec<vk::BufferMemoryBarrier2<'static>> {
+        self.access_inner::<true>(visit)
+    }
+
+    fn access_inner<const READ_ONLY: bool>(
+        &mut self,
         mut visit: impl FnMut(&mut dyn FnMut(&Span, Scope)),
     ) -> Vec<vk::BufferMemoryBarrier2<'static>> {
         let mut barriers = Vec::new();
         visit(&mut |span, scope| {
+            debug_assert!(!READ_ONLY || !scope.write);
             if span.len == 0 {
                 return;
             }
@@ -48,20 +65,24 @@ impl Hazards {
             let mut source = Scope::default();
             let mut conflicts = Ranges::default();
             let visible = prior.visible.get(&scope.stages);
-            for (writer, ranges) in &prior.writers {
-                ranges.intersections(a, b, |a, b| {
-                    let mut missing = |a, b| {
-                        source.join(*writer);
-                        conflicts.insert(a, b);
-                    };
-                    if !scope.write
-                        && let Some(visible) = visible
-                    {
-                        visible.gaps(a, b, missing);
-                    } else {
-                        missing(a, b);
-                    }
-                });
+            // A write discards visibility over every affected byte. Complete
+            // read coverage can therefore bypass all writer-scope walks.
+            if scope.write || !visible.is_some_and(|ranges| ranges.covers(a, b)) {
+                for (writer, ranges) in &prior.writers {
+                    ranges.intersections(a, b, |a, b| {
+                        let mut missing = |a, b| {
+                            source.join(*writer);
+                            conflicts.insert(a, b);
+                        };
+                        if !scope.write
+                            && let Some(visible) = visible
+                        {
+                            visible.gaps(a, b, missing);
+                        } else {
+                            missing(a, b);
+                        }
+                    });
+                }
             }
             if scope.write {
                 for (reader, ranges) in &prior.readers {
@@ -88,7 +109,13 @@ impl Hazards {
             if !scope.write && !prior.writers.is_empty() {
                 prior.visible.entry(scope.stages).or_default().insert(a, b);
             }
+            if READ_ONLY {
+                prior.readers.entry(scope).or_default().insert(a, b);
+            }
         });
+        if READ_ONLY {
+            return barriers;
+        }
         // Clear old history and visibility for the complete current write set.
         // No current writer may discard another current writer or read scope.
         visit(&mut |span, scope| {

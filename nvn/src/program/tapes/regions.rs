@@ -3,7 +3,7 @@ use super::super::stream::Entry;
 use super::{identity::Identity, plan::Kind};
 use crate::execute::Launch;
 
-fn feedback(first: &Launch, next: &Launch) -> bool {
+pub(super) fn feedback(first: &Launch, next: &Launch) -> bool {
     next.image_uses().iter().any(|read| {
         !read.attachment_only
             && first.image_uses().iter().any(|target| {

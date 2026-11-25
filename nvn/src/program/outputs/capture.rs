@@ -129,6 +129,8 @@ impl Pending {
                 self.batches.push(batch::Batch::default());
             }
             let batch = self.batches.last_mut().unwrap();
+            batch.reset = (batch.words.is_empty() && reset && report.is_none() && chunk.is_empty())
+                .then(|| counter.unwrap().words().clone());
             let kind = if reset {
                 0
             } else if report.is_some() {

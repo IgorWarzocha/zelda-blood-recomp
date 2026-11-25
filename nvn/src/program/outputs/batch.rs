@@ -26,6 +26,8 @@ pub(super) struct Batch {
     pub copies: Vec<copies::Copy>,
     uses: Vec<Use>,
     pub patches: Vec<Patch>,
+    // Counter identity is fixed by the original sample owner, including tapes.
+    pub reset: Option<Span>,
 }
 
 pub(super) enum Target<'a> {
@@ -73,6 +75,26 @@ impl Batch {
         buffer_work: &mut [u64; 4],
         comparison: Option<Comparison<'_>>,
     ) -> Result<bool, Error> {
+        // An isolated reset has no query input or timestamp conversion. Keep
+        // the native fill instead of uploading a table and dispatching the report shader.
+        // A fused comparison or a real report cohort still uses one dispatch.
+        if comparison.is_none() && let Some(reset) = self.reset.take() {
+            let scope = Scope::new(P::CLEAR, A::TRANSFER_WRITE, true);
+            match target {
+                Target::Ordinary(seen) => {
+                    let dependencies = seen.access(|visit| visit(&reset, scope));
+                    synchronize_buffers(ctx, cmd, &dependencies, buffer_work);
+                }
+                Target::Retained(_, stages) => {
+                    data::memory(ctx, cmd, *stages, A::MEMORY_WRITE, scope.stages, scope.access);
+                    buffer_work[1] += 1;
+                }
+            }
+            unsafe {
+                ctx.vk.cmd_fill_buffer(cmd, reset.buffer.handle, reset.offset, reset.len, 0);
+            }
+            return Ok(false);
+        }
         let comparison = comparison.filter(|_| self.count() < MAX_ROWS);
         let compared = comparison.is_some();
         let count = self.count() + usize::from(compared);

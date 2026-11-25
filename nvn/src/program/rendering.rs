@@ -89,6 +89,11 @@ impl<'a> Rendering<'a> {
         self.current.is_some()
     }
 
+    pub(super) fn compare_preamble(&mut self, count: u64) {
+        self.cuts[PREAMBLE] += count;
+        self.cuts[PREAMBLE + 1] += 1;
+    }
+
     pub(super) fn continuation(&self, launch: &Launch, images: &Images) -> Result<(), Cut> {
         let (Some(prior), Some(next)) = (self.current, launch.draw()) else {
             return Err(Cut::Target);

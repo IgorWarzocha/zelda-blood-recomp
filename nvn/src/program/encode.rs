@@ -22,12 +22,17 @@ pub(super) fn record_op<'a>(
     gate: Option<&crate::predicate::Gate>,
     before_execute: impl FnOnce(),
 ) -> Result<(), Error> {
-    let dependencies = seen.access(|visit| {
+    let visit = |visit: &mut dyn FnMut(&crate::allocation::Span, crate::hazards::Scope)| {
         buffers::visit_execution(op, gate, &mut *visit);
         if let Some(use_) = gate.and_then(|gate| gate.read_for(op)) {
             visit(&use_.span, use_.scope);
         }
-    });
+    };
+    let dependencies = if matches!(op, Op::Launch(launch) if !launch.buffer_scope().scope.write) {
+        seen.read_only(visit)
+    } else {
+        seen.access(visit)
+    };
     let continuation = if let Op::Launch(launch) = op
         && launch.draw().is_some()
     {

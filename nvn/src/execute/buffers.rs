@@ -86,9 +86,9 @@ pub(super) fn uses(packet: &ShaderPacket, stages: P) -> impl Iterator<Item = Use
     inputs(packet)
         .flat_map(crate::PhysicalInputs::groups)
         .flat_map(|group| group.effect_rows())
-        .map(move |usage| UseRef {
-            span: &usage.range.span,
-            scope: shader_scope(stages, usage.write),
+        .map(move |(span, write)| UseRef {
+            span,
+            scope: shader_scope(stages, write),
         })
 }
 

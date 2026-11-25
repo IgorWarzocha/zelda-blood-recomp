@@ -12,6 +12,8 @@ pub(crate) use dispatch::DispatchIdentity;
 mod generated;
 pub(crate) use generated::GeneratedIdentity;
 mod images;
+mod native_draw;
+pub(crate) use native_draw::NativeDrawIdentity;
 pub(crate) mod plan;
 pub use plan::LaunchPlan;
 mod window_trace;

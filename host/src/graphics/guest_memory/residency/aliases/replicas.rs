@@ -12,6 +12,8 @@ struct Ready {
     /// A foreign read acquisition must revoke this before
     /// admitting its replica, so a retained producer has no stale read aliases.
     producer: bool,
+    // Sorted by the original flag allocation. Re-admitting an effect must
+    // reuse a surviving subscription rather than reactivate duplicate links.
     readers: Vec<Weak<AtomicU64>>,
 }
 

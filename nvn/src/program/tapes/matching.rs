@@ -28,8 +28,12 @@ impl Identity {
         let same_gate =
             |id: u32, entry: Entry<'_>| gate(entries[self.gates[id as usize]]) == gate(entry);
         let mut pending = Writes::default();
+        let mut compares = super::super::compare_batch::Validation::new(&self.compares);
         let mut group: Option<(&Arc<GeneratedIdentity>, BufferScope)> = None;
-        for (entry, kind) in entries.iter().zip(&self.kinds) {
+        for (at, (entry, kind)) in entries.iter().zip(&self.kinds).enumerate() {
+            if !compares.check(at, *entry, entries, &pending) {
+                return Some(24);
+            }
             let op = entry.op;
             let valid = match (kind, op) {
                 (
@@ -81,7 +85,38 @@ impl Identity {
                     }
                     launch
                         .image_owner()
-                        .is_some_and(|owner| std::ptr::eq(images.as_ptr(), Arc::as_ptr(owner)))
+                        .is_some_and(|owner| images.matches(owner))
+                }
+                (
+                    Kind::NativeDraw { fixed, images, scope, counter, gate: id, copy_gate, gate_flush, flush, .. },
+                    Op::Launch(launch),
+                ) => {
+                    group = None;
+                    if !launch.readonly_storage() || !fixed.matches(launch) {
+                        return Some(21);
+                    }
+                    if !scope.covers(launch.buffer_scope()) {
+                        return Some(23);
+                    }
+                    if *counter != launch.samples.as_ref().map_or(0, |owner| owner.identity())
+                        || match (id, entry.gate) {
+                            (Some(id), Some(_)) => !same_gate(*id, *entry),
+                            (None, None) => false,
+                            _ => true,
+                        }
+                    {
+                        return Some(22);
+                    }
+                    if !*flush && pending.touches(op)
+                        || !*gate_flush && *copy_gate
+                            && pending.overlaps(&entry.gate.unwrap().read().span)
+                    {
+                        return Some(24);
+                    }
+                    if *flush || *gate_flush {
+                        pending.clear();
+                    }
+                    launch.image_owner().is_some_and(|owner| images.matches(owner))
                 }
                 (
                     Kind::Dispatch {

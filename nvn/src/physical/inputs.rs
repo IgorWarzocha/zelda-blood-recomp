@@ -71,16 +71,20 @@ impl Group {
             .transpose()
     }
 
-    pub fn effect_rows(&self) -> impl Iterator<Item = &PhysicalUse> + Clone {
-        let (indices, rows): (&[usize], &[PhysicalUse]) =
+    pub fn effect_rows(&self) -> impl Iterator<Item = (&crate::allocation::Span, bool)> + Clone {
+        let (effects, rows): (&[plan::Effect], &[PhysicalUse]) =
             match self.plan.get().and_then(Option::as_deref) {
                 Some(plan) => (&plan.effects, &[]),
                 None => (&[], &self.rows),
             };
-        indices
+        effects
             .iter()
-            .map(|&index| &self.rows[index])
-            .chain(rows.iter().filter(|row| plan::effect(row)))
+            .map(|effect| (&effect.span, effect.write))
+            .chain(
+                rows.iter()
+                    .filter(|row| plan::effect(row))
+                    .map(|row| (&row.range.span, row.write)),
+            )
     }
 }
 
