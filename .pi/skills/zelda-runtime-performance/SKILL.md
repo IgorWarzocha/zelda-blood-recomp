@@ -326,7 +326,9 @@ recorded window samples. Use `--preview IMAGE` only when the scene needs inspect
 
 For unattended comparisons, run both sides with `tools/run-game.py performance
 --private-display`. Gamescope presents the game on the real GPU without taking
-the desktop workspace. Compare matched guest presents, not compositor redraws.
+the desktop workspace. Three automatic A presses are the default; use
+`--movie-only` for an input-free intro or a separately controlled input route.
+Compare matched guest presents, not compositor redraws.
 An inactive desktop workspace can throttle presents while movie delivery continues.
 Use the physical display for scanout pacing and input-to-screen acceptance.
 If either run is interrupted, compare only the shared prefix.

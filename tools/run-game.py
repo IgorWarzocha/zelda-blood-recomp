@@ -111,7 +111,7 @@ def main():
     parser.add_argument("--memory-gib", type=int, help="optional tighter game RAM limit in GiB; aggregate run capped at 75 percent of physical RAM")
     parser.add_argument("--watch-address", type=lambda value: int(value, 0),
                         help="load mode: log hardware write-watchpoint hits at this guest address")
-    parser.add_argument("--seconds", type=int, help="runtime budget from first guest present (default: performance 60, load 180)")
+    parser.add_argument("--seconds", type=int, help="runtime budget from first guest present (default: 180, or 60 for movie-only performance)")
     parser.add_argument("--preparation-seconds", type=int, default=3600,
                         help="separate startup preparation ceiling (default 3600)")
     parser.add_argument("--observe-after-visual-failure-seconds", type=int, default=0,
@@ -119,9 +119,11 @@ def main():
     parser.add_argument("--input-delay", type=float, default=30,
                         help="seconds before pressing A, from pipeline readiness in load mode "
                              "or first guest present in performance mode (default 30)")
-    parser.add_argument("--input-pulses", type=int,
-                        help="bounded automatic A presses (3 for Continue, first save, Load); "
-                             "performance mode does not send input unless requested")
+    inputs = parser.add_mutually_exclusive_group()
+    inputs.add_argument("--input-pulses", type=int, default=3,
+                        help="automatic A presses (default 3: Continue, first save, Load)")
+    inputs.add_argument("--movie-only", dest="input_pulses", action="store_const", const=None,
+                        help="disable automatic input for movie-only or externally controlled runs")
     parser.add_argument("--interrupt-at", type=int,
                         help="launch under GDB and interrupt at this wall-clock second for all-thread stacks")
     parser.add_argument("--game-root", type=Path, default=ROOT.parent / "zelda_pc/build")
@@ -141,7 +143,7 @@ def main():
         parser.error("--gpu-telemetry-after must be finite and between 0 and 3600 seconds")
     if args.gpu_dpm_compare and not args.gpu_telemetry_pci:
         parser.error("--gpu-dpm-compare requires --gpu-telemetry-pci")
-    seconds = args.seconds if args.seconds is not None else (60 if args.mode == "performance" else 180)
+    seconds = args.seconds if args.seconds is not None else run_capture.default_seconds(args)
     if seconds < 1:
         parser.error("--seconds must be positive")
     if args.preparation_seconds < 1:
@@ -225,7 +227,7 @@ def main():
                     native_code=native_identity,
                     flags={k: v for k, v in env.items() if k.startswith("ZELDA_")})
     (out / "run.json").write_text(json.dumps(manifest, indent=2))
-    live_input = out / "live-input.txt" if args.mode == "load" or args.input_pulses else None
+    live_input = out / "live-input.txt" if args.input_pulses else None
     if live_input is not None:
         button(live_input, False)
         env["DKB_LIVE_INPUT"] = str(live_input)

@@ -99,7 +99,7 @@ class Capture:
                            end_ns=int(source["finished"]["monotonic_ns_bounds"][1]))
 
     def retain(self, row, name):
-        path = self.visual / f"{name}.png"
+        path = self.visual / f"{name}{Path(row['image']).suffix}"
         shutil.copyfile(self.run / row["image"], path)
         return dict(row, private_image=str(path.relative_to(self.run)))
 
@@ -223,6 +223,8 @@ def main():
                     "--gpu-operation-causal-profile", "performance"} <= set(command)
             or any(arg.split("=")[0] == "--input-pulses" for arg in command)):
         parser.error("use the direct private performance runner with whole-on-trigger, causal GPU profile and no automatic inputs")
+    if "--movie-only" not in command:
+        command.append("--movie-only")
     with live_input() as live:
         probe = live.with_name("probe-phase")
         os.environ.update(DKB_LIVE_INPUT=str(live), ZELDA_NVN_PROBE_PHASE_FILE=str(probe))

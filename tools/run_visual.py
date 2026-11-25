@@ -190,7 +190,7 @@ class VisualGate:
     def failure_details(self):
         return {k: v for k, v in self.failure.items() if k != "elapsed"}
 
-    def inspect(self, path, elapsed):
+    def inspect(self, path, elapsed, image_name=None):
         if self.present_at is None:
             return
         try:
@@ -198,7 +198,8 @@ class VisualGate:
         except (OSError, ValueError) as error:
             return self.fail(elapsed, "game image capture unreadable", error=str(error))
         self.last_sample = elapsed
-        evidence.update(elapsed=elapsed, image=path.name)
+        image_name = image_name or path.name
+        evidence.update(elapsed=elapsed, image=image_name)
         with (self.out / "visual-samples.jsonl").open("a") as stream:
             stream.write(json.dumps(evidence) + "\n")
         kind = evidence["classification"]
@@ -206,7 +207,7 @@ class VisualGate:
             self.blank_since = None
             self.blank_kind = None
             if self.movie_at is not None:
-                self.checkpoint("video-nonblank-observed", elapsed, image=path.name,
+                self.checkpoint("video-nonblank-observed", elapsed, image=image_name,
                                 meaning="pixel content only; scene correctness unverified")
             return
         if self.blank_kind != kind:
@@ -226,7 +227,7 @@ class VisualGate:
             blank_budget = transition_budget
             if evidence["loading_indicator"]:
                 self.checkpoint("unverified-loading-indicator", elapsed,
-                                image=path.name, transition_budget_seconds=transition_budget,
+                                image=image_name, transition_budget_seconds=transition_budget,
                                 meaning="visible loading indicator; scene and gameplay unverified")
             compile_starts = [*self.required_compiles.values(),
                               *(job["started"] for job in self.artifact_compiles.values()),
@@ -237,7 +238,7 @@ class VisualGate:
                         elapsed - self.compile_completed_at < self.grace)
             if (preparing or settling) and elapsed - self.blank_since < transition_budget:
                 self.checkpoint("unverified-required-shader-preparation", elapsed,
-                                image=path.name, pipeline_ids=list(self.required_compiles),
+                                image=image_name, pipeline_ids=list(self.required_compiles),
                                 artifact_jobs=self.artifact_compiles.copy(),
                                 remote_jobs=self.remote_compiles.copy(),
                                 compile_budget_seconds=compile_budget,
@@ -246,7 +247,7 @@ class VisualGate:
                 return
             if elapsed - self.blank_since >= self.grace:
                 self.checkpoint("unverified-interactive-transition", elapsed,
-                                image=path.name, blank_budget_seconds=blank_budget,
+                                image=image_name, blank_budget_seconds=blank_budget,
                                 meaning="black output after input; loading and gameplay unverified")
         fade_elapsed = self.media_seconds >= self.grace
         startup_expired = elapsed - self.present_at >= self.startup_seconds
@@ -264,7 +265,7 @@ class VisualGate:
                       f"no usable image within {self.startup_seconds:g}s startup budget; "
                       "movie delivery too slow or unverified, not proven rendering failure")
             return self.fail(elapsed, reason,
-                             image=path.name, blank_seconds=elapsed - self.blank_since,
+                             image=image_name, blank_seconds=elapsed - self.blank_since,
                              nonblank_source_observed=self.visible_source_at is not None,
                              delivered_movie_seconds=self.media_seconds,
                              statistics={k: v for k, v in evidence.items() if k != "elapsed"})

@@ -1,6 +1,8 @@
-"""Sparse visual checks of the owned game window, with bounded PNG retention."""
+"""Sparse visual checks of the owned game window, with bounded WebP retention."""
 import json
 import subprocess
+
+from PIL import Image
 
 import run_window
 import run_gamescope
@@ -45,17 +47,22 @@ class WindowCapture:
         # A manual request can follow a periodic sample within the same second.
         while (self.out / f"window-{mark}.json").exists():
             mark += 1
-        path = self.out / f"window-{mark}.png"
+        path = self.out / f"window-{mark}.webp"
+        raw = self.out / f"window-{mark}.capture.png"
         capture_source = dict(started=run_window.timestamp())
         try:
             if self.gamescope_backend:
-                code = run_gamescope.capture(window, path, stderr)
+                code = run_gamescope.capture(window, raw, stderr)
             else:
-                code = subprocess.run(["grim", "-T", str(window["stableId"]), str(path)],
+                code = subprocess.run(["grim", "-T", str(window["stableId"]), str(raw)],
                                       stdout=subprocess.DEVNULL, stderr=stderr, timeout=4).returncode
             capture_source.update(finished=run_window.timestamp(), exit_code=code)
             if code == 0:
-                gate.inspect(path, elapsed)
+                with Image.open(raw) as source:
+                    image = source.convert("RGB")
+                    image.thumbnail((1280, 720), Image.Resampling.LANCZOS)
+                    image.save(path, "WEBP", quality=80, method=3)
+                gate.inspect(raw, elapsed, image_name=path.name)
                 self.retain(path, gate, requested)
             else:
                 path.unlink(missing_ok=True)
@@ -63,6 +70,12 @@ class WindowCapture:
             path.unlink(missing_ok=True)
             capture_source.update(finished=run_window.timestamp(), failure="capture-timeout")
             gate.fail(elapsed, "game-window capture timed out")
+        except (OSError, ValueError) as error:
+            path.unlink(missing_ok=True)
+            capture_source.update(exit_code=None, failure=str(error))
+            gate.fail(elapsed, "game-window capture encoding failed", error=str(error))
+        finally:
+            raw.unlink(missing_ok=True)
         memory = memory_snapshot(pid)
         (self.out / f"window-{mark}.json").write_text(json.dumps(
             dict(elapsed=elapsed, requested=requested, window=window, memory=memory,

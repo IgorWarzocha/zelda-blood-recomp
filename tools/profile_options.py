@@ -82,6 +82,10 @@ def main():
     command = args.command[1:] if args.command[:1] == ["--"] else args.command
     if not command or args.title_after_present < 0:
         parser.error("provide a profiler command and nonnegative title offset")
+    if any(arg.split("=")[0] == "--input-pulses" for arg in command):
+        parser.error("Options route owns input; do not request automatic pulses")
+    if "--movie-only" not in command:
+        command.append("--movie-only")
     delay = args.causal_after_options
     if delay is not None:
         if not math.isfinite(delay) or not 0 <= delay <= 8:

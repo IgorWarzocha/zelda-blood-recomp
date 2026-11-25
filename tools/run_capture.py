@@ -2,6 +2,10 @@
 import math
 
 
+def default_seconds(args):
+    return 60 if args.mode == "performance" and args.input_pulses is None else 180
+
+
 def arguments(parser):
     causal = parser.add_mutually_exclusive_group()
     causal.add_argument("--frame-causal-movie", action="store_true",
@@ -33,7 +37,7 @@ def validate(parser, args):
     if whole is not None:
         if args.mode != "performance" or not args.frame_causal_manual or not 1 <= whole <= 120:
             parser.error("--frame-causal-whole-seconds requires performance mode, --frame-causal-manual and 1-120 seconds")
-        budget = args.seconds if args.seconds is not None else (60 if args.mode == "performance" else 180)
+        budget = args.seconds if args.seconds is not None else default_seconds(args)
         if budget < whole + 2:
             parser.error("--seconds must be at least --frame-causal-whole-seconds + 2 for actual GPU-result draining")
     delay = args.frame_causal_on_input

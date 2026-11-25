@@ -115,7 +115,9 @@ def replay(run, intervals, leaf_limit):
 
 
 def scene_preview(run, output):
-    windows = sorted(run.glob("window-*.png"), key=lambda path: int(path.stem.removeprefix("window-")))
+    windows = sorted((path for path in (*run.glob("window-*.png"), *run.glob("window-*.webp"))
+                      if re.fullmatch(r"window-\d+", path.stem)),
+                     key=lambda path: int(path.stem.removeprefix("window-")))
     if not windows:
         raise ValueError(f"no existing window capture in {run}")
     subprocess.run(["magick", str(windows[-1]), "-resize", "560x", str(output)], check=True)
