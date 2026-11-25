@@ -208,7 +208,7 @@ impl PostprocessLineage {
                 }
                 if let Op::Launch(launch) = command {
                     let mut matched = false;
-                    for descriptor in launch.materials().iter().flat_map(|m| m.diagnostic_descriptors()) {
+                    for descriptor in launch.materials().iter().flatten().flat_map(|m| m.diagnostic_descriptors()) {
                         let view = match &descriptor.value {
                             DescriptorValue::Texture(view)
                             | DescriptorValue::OrderedSampled(view)
@@ -234,7 +234,7 @@ impl PostprocessLineage {
                     match command {
                         Op::Launch(launch) => Some(launch.materials()),
                         _ => None,
-                    }.into_iter().flat_map(|materials| materials.iter())
+                    }.into_iter().flat_map(|materials| materials.iter().flatten())
                     .flat_map(|material| material.texture_accesses()),
                 ) {
                     let id = use_.surface.identity();

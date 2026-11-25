@@ -1,6 +1,9 @@
 //! Immutable shader inputs keep their address until actual values change.
 //! Buffer ownership, including every native Span, excludes overwrite in flight.
-use crate::{Error, PhysicalSlice, Preparation, allocation::Span};
+use crate::{
+    Error, PhysicalInputs, PhysicalReadRole, PhysicalSlice, PhysicalUse, Preparation,
+    allocation::Span,
+};
 use std::sync::Arc;
 mod bank;
 mod retirement;
@@ -33,10 +36,12 @@ impl ImmutableRoot {
 pub struct DataPublication {
     current: Option<Slot>,
     store: std::sync::Weak<Store>,
+    inputs: PhysicalInputs,
 }
 
 impl Drop for DataPublication {
     fn drop(&mut self) {
+        self.inputs = PhysicalInputs::default();
         if let (Some(slot), Some(store)) = (self.current.take(), self.store.upgrade()) {
             store.retire(slot);
         }
@@ -50,6 +55,32 @@ impl Preparation {
 }
 
 impl DataPublication {
+    /// Keep the physical row with the original value publication. This is an
+    /// input-group loan only; publish still checks every changed bank view.
+    pub fn inputs(&mut self, slice: PhysicalSlice, read_role: PhysicalReadRole) -> PhysicalInputs {
+        if self
+            .inputs
+            .last()
+            .is_none_or(|old| old.read_role != read_role || !old.range.same_range(&slice))
+        {
+            let inputs: PhysicalInputs = vec![PhysicalUse {
+                range: slice,
+                write: false,
+                read_role,
+            }]
+            .into();
+            if self.current.as_ref().is_none_or(|slot| {
+                !Arc::ptr_eq(&slot.buffer, &inputs.last().unwrap().range.span.buffer)
+                    || inputs.last().unwrap().range.span.offset != 0
+                    || inputs.last().unwrap().range.size() != slot.len as u64
+            }) {
+                return inputs;
+            }
+            self.inputs = inputs;
+        }
+        self.inputs.clone()
+    }
+
     pub fn nominate_dormant_inputs(&self, owner: &Arc<dyn DormantInputs>) -> bool {
         self.store
             .upgrade()
@@ -164,6 +195,9 @@ impl DataPublication {
         input: impl words::Input,
     ) -> Result<PhysicalSlice, Error> {
         let store = &device.0.publications;
+        // Only consumers may prevent exclusive overwrite. The publication's
+        // own optional row group must not masquerade as an in-flight lease.
+        self.inputs = PhysicalInputs::default();
         if let Some(slot) = &self.current {
             if !Arc::ptr_eq(&slot.buffer.ctx, device.context()) {
                 return Err(Error::WrongDevice);

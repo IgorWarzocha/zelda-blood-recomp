@@ -4,7 +4,6 @@ use nvn::{
     DescriptorMaterial, DescriptorValue, Device, Draw, ShaderPacket, Surface, TextureInfo,
     TextureView, TextureViewInfo, abi as vk, scene::SceneFrame,
 };
-use std::sync::Arc;
 
 pub(super) struct Composite {
     pub draw: Draw,
@@ -28,8 +27,8 @@ struct Targets {
 
 struct Descriptors {
     hdr: u64,
-    original: Arc<[DescriptorMaterial]>,
-    promoted: Arc<[DescriptorMaterial]>,
+    original: [Option<DescriptorMaterial>; 8],
+    promoted: [Option<DescriptorMaterial>; 8],
 }
 
 #[derive(PartialEq)]
@@ -157,8 +156,13 @@ pub(super) fn plan(
         && known
             .original
             .iter()
+            .flatten()
             .map(DescriptorMaterial::identity)
-            .eq(shader.materials.iter().map(DescriptorMaterial::identity))
+            .eq(shader
+                .materials
+                .iter()
+                .flatten()
+                .map(DescriptorMaterial::identity))
     {
         known.promoted.clone()
     } else {
@@ -212,17 +216,15 @@ pub(super) fn plan(
 }
 
 fn replace_descriptors(
-    original: &[DescriptorMaterial],
+    original: &[Option<DescriptorMaterial>; 8],
     frame: &SceneFrame,
-) -> Result<Arc<[DescriptorMaterial]>, BootFault> {
+) -> Result<[Option<DescriptorMaterial>; 8], BootFault> {
     let mut replaced = false;
-    let mut materials = Vec::with_capacity(original.len());
-    for stage in original {
-        if let Some(stage) = replace_stage(stage, frame)? {
+    let mut materials = original.clone();
+    for stage in materials.iter_mut().flatten() {
+        if let Some(replacement) = replace_stage(stage, frame)? {
             replaced = true;
-            materials.push(stage);
-        } else {
-            materials.push(stage.clone());
+            *stage = replacement;
         }
     }
     if !replaced {
@@ -230,7 +232,7 @@ fn replace_descriptors(
             "FSR original composite does not sample the captured HDR allocation",
         ));
     }
-    Ok(materials.into())
+    Ok(materials)
 }
 
 fn replace_stage(

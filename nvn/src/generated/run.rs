@@ -4,7 +4,7 @@ use super::{
     layout::{Execution, Layout, Slot},
     storage::{PREDICATE_OFFSET, RECORD_OFFSET},
 };
-use crate::{Error, Pipeline, context::Context};
+use crate::{Error, Pipeline, context::Context, execute::Launch};
 use ash::vk;
 use std::sync::{
     Arc,
@@ -24,7 +24,7 @@ impl Run {
         ctx: &Context,
         pipeline: &Pipeline,
         shape: &Shape,
-        records: &[u8],
+        launches: &[&Launch],
         count: u32,
         prefer: impl Fn(&dyn std::any::Any) -> bool,
     ) -> Result<Option<Arc<Self>>, Error> {
@@ -40,7 +40,7 @@ impl Run {
         if count == 0 || count > caps.max_sequences {
             return Ok(None);
         }
-        if u64::from(shape.stride()) * u64::from(count) != records.len() as u64 {
+        if launches.len() != count as usize {
             return Err(Error::Invalid("generated record count/stride"));
         }
         let Some(executable) = pipeline.executable()? else {
@@ -50,9 +50,27 @@ impl Run {
             return Ok(None);
         };
         let mut slot = layout.lease(pipeline, count, prefer)?;
-        let mut written =
-            slot.stream
-                .write_changed(records, shape.stride() as usize, &mut slot.previous)?;
+        let stride = shape.stride() as usize;
+        let mut written = 0;
+        for (index, launch) in launches.iter().enumerate() {
+            let start = RECORD_OFFSET + index * stride;
+            written += slot
+                .stream
+                .publish(&mut slot.previous, start..start + stride, |row| {
+                    let (stages, heap) = launch.generated_push()?;
+                    row.write(unsafe {
+                        std::slice::from_raw_parts(
+                            stages.as_ptr().cast(),
+                            std::mem::size_of_val(stages),
+                        )
+                    })?;
+                    row.write(heap)?;
+                    launch
+                        .draw()
+                        .ok_or(Error::Invalid("generated non-draw launch"))?
+                        .visit_generated_inputs(|_, bytes| row.write(bytes).map(|_| ()))
+                })?;
+        }
         if slot.previous_count != count {
             slot.stream.write_count(count)?;
             slot.previous_count = count;
@@ -61,7 +79,7 @@ impl Run {
         layout
             .stats
             .input_bytes
-            .fetch_add(records.len() as u64 + 4, Relaxed);
+            .fetch_add(u64::from(shape.stride()) * u64::from(count) + 4, Relaxed);
         layout
             .stats
             .written_bytes

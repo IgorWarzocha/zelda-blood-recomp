@@ -143,6 +143,7 @@ impl Source {
                     point
                         .materials
                         .iter()
+                        .flatten()
                         .position(|material| {
                             material
                                 .import_surfaces()
@@ -170,9 +171,15 @@ impl Source {
                         &self.ops,
                     ));
                 }
-                if let Some(material) = point.materials.iter().position(|m| query.material(m)) {
+                if let Some((material, owner)) = point
+                    .materials
+                    .iter()
+                    .flatten()
+                    .enumerate()
+                    .find(|(_, m)| query.material(m))
+                {
                     return Some(ResourceMatch::at(
-                        point.materials[material].resource_role(query),
+                        owner.resource_role(query),
                         Some(point.index),
                         Some(material),
                         &self.ops,
@@ -221,7 +228,7 @@ impl Source {
                         .physical
                         .iter()
                         .any(|r| query.physical(r.address, r.size))
-                        || point.materials.iter().any(|m| query.material(m))
+                        || point.materials.iter().flatten().any(|m| query.material(m))
                 })
         };
         if self.metadata.get().is_some() {

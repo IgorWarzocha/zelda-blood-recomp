@@ -1,7 +1,7 @@
 //! Independent report lanes at an existing resolve cut. A lane starts with a
 //! reset (or has only timestamps), so it cannot read another lane's SUM.
 const ROW: usize = 8;
-const DIRECTORY: usize = 7;
+pub(in crate::program) const DIRECTORY: usize = 7;
 
 pub(in crate::program) struct Plan {
     directory: usize,

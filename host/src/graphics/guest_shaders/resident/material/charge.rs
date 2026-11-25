@@ -1,6 +1,5 @@
 //! Refresh after lazy realization, not on every unchanged recipe hit.
 use super::*;
-use nvn::metadata::arc;
 use std::mem::size_of;
 use std::sync::atomic::Ordering;
 impl Material {
@@ -17,12 +16,10 @@ impl Material {
             + self.executables.capacity_bytes()
             + self.qualify.as_ref().map_or(0, |p| p.private_bytes());
         for native in self.native.iter().filter_map(OnceLock::get) {
-            bytes += arc(&native.materials)
-                + native
-                    .materials
-                    .iter()
-                    .map(DescriptorMaterial::private_metadata_bytes)
-                    .sum::<usize>()
+            bytes += native
+                .material
+                .as_ref()
+                .map_or(0, DescriptorMaterial::private_metadata_bytes)
                 + native
                     .selector
                     .as_ref()
@@ -41,7 +38,7 @@ impl Material {
         self.native
             .iter()
             .filter_map(OnceLock::get)
-            .flat_map(|native| native.materials.iter())
+            .filter_map(|native| native.material.as_ref())
             .flat_map(DescriptorMaterial::shared_texture_effects)
     }
     pub(in crate::graphics::guest_shaders) fn storage(&self) -> Vec<nvn::AllocationWitness> {

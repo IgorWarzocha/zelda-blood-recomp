@@ -143,7 +143,6 @@ impl<'a, 'b> Pending<'a, 'b> {
         }
         launch
             .buffer_uses()
-            .iter()
             .any(|u| self.writes.overlaps(&u.span))
             .then_some(Cause::Draw)
     }
@@ -187,7 +186,7 @@ impl<'a, 'b> Pending<'a, 'b> {
             // The normal report path above always has its original engine.
             for item in self.items.drain(..) {
                 let uses = buffers::uses(item.op, None);
-                let dependencies = seen.dependencies(&uses);
+                let dependencies = seen.dependencies_iter(uses.iter());
                 synchronize_buffers(ctx, cmd, &dependencies, buffer_work);
                 if let Some(reduction) = &item.reduction {
                     reduction.record(cmd);
@@ -199,7 +198,7 @@ impl<'a, 'b> Pending<'a, 'b> {
                             .cmd_fill_buffer(cmd, span.buffer.handle, span.offset, span.len, 0);
                     }
                 }
-                seen.record(&uses);
+                seen.record_iter(uses.iter());
             }
         }
         self.writes.clear();

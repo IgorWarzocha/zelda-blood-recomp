@@ -73,20 +73,21 @@ impl Plan {
 }
 
 impl Slots {
-    pub fn pack(
+    pub fn publish(
         &mut self,
         slots: Range<usize>,
         operands: &[OrdinalOperand],
-        record: &mut [u8],
+        roots: &[u8],
+        mut emit: impl FnMut(&[u8]) -> Result<(), Error>,
         work: &mut [u64],
     ) -> Result<(), Error> {
+        let mut first = 0;
         for slot in &mut self.slots[slots] {
             let Some(operand) = operands.get(slot.binding) else {
                 continue;
             };
-            let at = 64 + slot.binding * 8;
-            let pointer = &mut record[at..at + 8];
-            let original = u64::from_ne_bytes((&*pointer).try_into().unwrap());
+            let at = slot.binding * 8;
+            let original = u64::from_ne_bytes(roots[at..at + 8].try_into().unwrap());
             let Some(words) = operand.values.as_ref().filter(|words| {
                 operand.address == original
                     && words.last().is_some_and(|(last, _)| *last < slot.capacity)
@@ -101,11 +102,13 @@ impl Slots {
                 publish(&mut self.storage, slot, words, &mut work[1])?;
                 slot.last = Some(words.clone());
             }
-            pointer.copy_from_slice(&(self.storage.address + slot.offset as u64).to_ne_bytes());
+            emit(&roots[first..at])?;
+            emit(&(self.storage.address + slot.offset as u64).to_ne_bytes())?;
+            first = at + 8;
             work[0] += 1;
             work[2] -= 1;
         }
-        Ok(())
+        emit(&roots[first..])
     }
 
     pub fn retained_bytes(&self) -> u64 {

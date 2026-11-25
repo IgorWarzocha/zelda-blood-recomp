@@ -1,7 +1,7 @@
 //! Generated records change addresses and arguments while the draw region owns
 //! its pipeline, dynamic declaration and attachment state.
 use super::*;
-use crate::generated::DrawKind;
+use crate::generated::{DrawKind, Field};
 
 impl Draw {
     pub(crate) fn generated_kind(
@@ -81,14 +81,17 @@ impl Draw {
     /// Vertex slices retain the exact guest BindVertexBuffer range. Direct
     /// index slices retain the declared count times index width. Neither guest
     /// contract extends to the rest of the host allocation behind that range.
-    pub(crate) fn append_generated_inputs(&self, out: &mut Vec<u8>) -> Result<(), Error> {
+    pub(crate) fn visit_generated_inputs(
+        &self,
+        mut emit: impl FnMut(Field, &[u8]) -> Result<(), Error>,
+    ) -> Result<(), Error> {
         for (binding, slice) in self.vertices.iter() {
             let stride = self
                 .vertex_input
                 .as_ref()
                 .and_then(|input| input.stride(*binding))
                 .ok_or(Error::Invalid("generated vertex stride"))?;
-            buffer(out, slice, stride)?;
+            buffer(&mut emit, Field::Vertex, slice, stride)?;
         }
         match self.args {
             DrawArgs::Direct {
@@ -97,7 +100,11 @@ impl Draw {
                 first,
                 first_instance,
             } => {
-                words(out, [count, instances, first, first_instance]);
+                words(
+                    &mut emit,
+                    Field::Arguments,
+                    [count, instances, first, first_instance],
+                )?;
             }
             DrawArgs::Indexed {
                 count,
@@ -110,9 +117,10 @@ impl Draw {
                     .index
                     .as_ref()
                     .ok_or(Error::Invalid("generated index buffer"))?;
-                buffer(out, slice, kind.as_raw() as u32)?;
+                buffer(&mut emit, Field::Index, slice, kind.as_raw() as u32)?;
                 words(
-                    out,
+                    &mut emit,
+                    Field::Arguments,
                     [
                         count,
                         instances,
@@ -120,9 +128,9 @@ impl Draw {
                         vertex_offset as u32,
                         first_instance,
                     ],
-                );
+                )?;
             }
-            DrawArgs::Mesh { groups } => words(out, groups),
+            DrawArgs::Mesh { groups } => words(&mut emit, Field::Arguments, groups)?,
             _ => return Err(Error::Invalid("unsupported generated draw arguments")),
         }
         Ok(())
@@ -133,15 +141,24 @@ fn native_size(slice: &PhysicalSlice) -> Option<u32> {
     slice.size().try_into().ok()
 }
 
-fn buffer(out: &mut Vec<u8>, slice: &PhysicalSlice, last: u32) -> Result<(), Error> {
+fn buffer(
+    emit: &mut impl FnMut(Field, &[u8]) -> Result<(), Error>,
+    field: Field,
+    slice: &PhysicalSlice,
+    last: u32,
+) -> Result<(), Error> {
     let size = native_size(slice).ok_or(Error::Invalid("generated buffer range"))?;
-    out.extend_from_slice(&slice.address().to_ne_bytes());
-    words(out, [size, last]);
-    Ok(())
+    emit(field, &slice.address().to_ne_bytes())?;
+    words(emit, field, [size, last])
 }
 
-fn words<const N: usize>(out: &mut Vec<u8>, words: [u32; N]) {
-    for word in words {
-        out.extend_from_slice(&word.to_ne_bytes());
-    }
+fn words<const N: usize>(
+    emit: &mut impl FnMut(Field, &[u8]) -> Result<(), Error>,
+    field: Field,
+    words: [u32; N],
+) -> Result<(), Error> {
+    // Native scalar words have no padding; borrow their initialized bytes.
+    emit(field, unsafe {
+        std::slice::from_raw_parts(words.as_ptr().cast(), N * 4)
+    })
 }

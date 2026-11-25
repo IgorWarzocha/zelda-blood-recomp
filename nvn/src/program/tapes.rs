@@ -267,9 +267,7 @@ impl Cache {
         .then(Box::<changes::Changes>::default);
         if reused {
             let (counts, explicit_changed) = template.actions.publish(
-                |i, row| input.pack(i, row),
-                |i| input.launch(i).immutable_stage_roots(),
-                |i| input.launch(i).ordinal_operands(),
+                (0..input.draws.len()).map(|i| input.launch(i)),
                 changes.as_deref_mut(),
                 (&mut work[ROOT_WORK]).try_into().unwrap(),
             )?;

@@ -54,6 +54,7 @@ pub(crate) fn ops_refer(ops: &[Op], query: &impl ResourceQuery) -> bool {
                 || launch
                     .materials()
                     .iter()
+                    .flatten()
                     .any(|material| query.material(material)))
         {
             return true;
@@ -71,6 +72,7 @@ impl ShaderPacket {
     pub fn refers_to(&self, query: &impl ResourceQuery) -> bool {
         self.materials
             .iter()
+            .flatten()
             .any(|material| query.material(material))
             || self
                 .uses

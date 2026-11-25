@@ -76,14 +76,22 @@ is incomplete. Binding alone is not proof of use.
 
 Follow the implicated boundary into an applicable skill for proof reuse, GPU dataflow, concurrency or generated code.
 
-Rank coherent architecture changes by how much work or waiting they can remove
-from a real frame. Include the related producers, representations, consumers
-and ownership handoffs in the implementation batch. Target general semantic
-classes; a scene, address or shader hash is only evidence of an exercised case.
-Measure uncertainties that change the design, rather than requiring a new
-benchmark between compatible edits. Keep commits at useful ownership or rollback
-boundaries and validate the assembled batch once. Use separate experiments when
-they resolve a material uncertainty or a regression exposed by that result.
+Rank coherent changes by the work or waiting they remove from a real frame.
+Before adding retained state, name the machinery to delete across its producers,
+representations, consumers and ownership handoffs. Inspect production MIR before
+and after the change, following values through those owners to the consuming
+operations. Verify that the original work disappears instead of moving behind
+another helper or cache. Target semantic classes; a scene, address or shader hash
+is only evidence of an exercised case. Measure uncertainties that change the
+design. Keep commits at useful ownership or rollback boundaries and validate the
+assembled batch once. Use separate experiments for material uncertainty or a
+regression exposed by that result.
+
+Report actual base-to-tip additions and deletions in handwritten production code,
+separately from docs, tests and generated output. A net-positive exception needs
+a named larger mechanism it removes. The assembled deletion-first batch must
+reduce handwritten production lines. Count removal from the real base, excluding
+unpublished prototypes and formatting churn.
 
 Before expanding prediction or a cache, join actual cold requests to the exact missing identity. A seen program can miss because a live resource count changed executable shape. Find the changing key field first; prediction hits and compiled candidates are not installed or executed work.
 
@@ -98,8 +106,7 @@ When subsystem reductions leave displayed FPS nearly unchanged, reassess the
 central architecture and critical path. Keep the pass broad: separate immutable
 command structure from changing operands and replace repeated preparation
 across owners together. A profile is direction and validation, not a quota
-limiting implementation to one observed function. A retained plan must bypass the superseded work rather than
-wrap it in another cache. Keep demonstrated work removal as architectural progress even when a
+limiting implementation to one observed function. Keep demonstrated work removal as architectural progress even when a
 below-target run is flat or slightly slower. Existing code is provisional:
 replace obstructive designs and accumulate compatible savings. Report achieved
 frame rate separately, without claiming that the target has already been met.

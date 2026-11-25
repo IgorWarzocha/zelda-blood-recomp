@@ -8,6 +8,8 @@ use std::{ops::Deref, sync::OnceLock};
 pub(in crate::graphics::guest_memory) struct AliasPoints {
     points: Vec<AliasPoint>,
     writers: OnceLock<ImageWriters>,
+    raw_writers: OnceLock<RawWriters>,
+    selectors: bool,
 }
 
 impl Deref for AliasPoints {
@@ -18,6 +20,21 @@ impl Deref for AliasPoints {
 }
 
 impl AliasPoints {
+    pub(in crate::graphics::guest_memory) fn has_word_selectors(&self) -> bool {
+        self.selectors
+    }
+
+    pub(super) fn raw_writers(&self, program: &nvn::Program) -> &RawWriters {
+        self.raw_writers.get_or_init(|| {
+            RawWriters::new(
+                program
+                    .access_points()
+                    .iter()
+                    .flat_map(|point| point.physical.iter()),
+            )
+        })
+    }
+
     pub(super) fn image_writers(&self) -> &ImageWriters {
         self.writers.get_or_init(|| {
             ImageWriters::new(
@@ -44,6 +61,7 @@ impl Registry {
         let mut rows = Vec::new();
         let mut mappings = Vec::new();
         let mut missing = false;
+        let mut selectors = false;
         let mut entries = self.0.lock().map_err(fault)?;
         for (source_point, point) in program.access_points().iter().enumerate() {
             let mut writers_complete = true;
@@ -60,6 +78,7 @@ impl Registry {
             for dir in point
                 .materials
                 .iter()
+                .flatten()
                 .filter(|dir| dir.texture_accesses().len() != 0 || dir.ordered_count() != 0)
             {
                 let product = entries.material(pools, dir)?;
@@ -75,6 +94,7 @@ impl Registry {
                             point
                                 .materials
                                 .iter()
+                                .flatten()
                                 .filter(|m| m.identity() == dir.identity())
                                 .count()
                                 == 1
@@ -88,9 +108,17 @@ impl Registry {
                 }
             }
             if !point.physical.is_empty() || !images.is_empty() || !materials.is_empty() {
+                let word_selectors = materials.iter().any(|group| group.qualifier.is_some());
+                let selection = word_selectors
+                    || materials
+                        .iter()
+                        .any(|group| group.material.ordered_count() != 0);
+                selectors |= word_selectors;
                 let mut derived = AliasPoint {
                     index: point.index,
                     source_point,
+                    raw_writers: OnceLock::new(),
+                    selection,
                     images,
                     materials,
                     writers: None,
@@ -115,6 +143,8 @@ impl Registry {
             points: AliasPoints {
                 points: rows,
                 writers: OnceLock::new(),
+                raw_writers: OnceLock::new(),
+                selectors,
             },
             mapping: MappingProof::join(mappings),
             missing,

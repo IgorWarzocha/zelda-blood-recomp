@@ -225,7 +225,7 @@ impl<'a> Input<'a> {
                     let Some(shape) = launch.generated_shape() else {
                         return Ok(Err(Decline::Arguments));
                     };
-                    if launch.buffer_uses().iter().any(|u| u.scope.write)
+                    if launch.buffer_uses().any(|u| u.scope.write)
                         || launch
                             .image_uses()
                             .iter()
@@ -397,10 +397,6 @@ impl<'a> Input<'a> {
             Op::Launch(launch) => launch,
             _ => unreachable!(),
         }
-    }
-
-    pub fn pack(&self, draw: usize, row: &mut Vec<u8>) -> Result<(), Error> {
-        self.launch(draw).append_generated(row)
     }
 }
 

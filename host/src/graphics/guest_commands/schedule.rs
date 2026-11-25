@@ -1,6 +1,11 @@
 //! A queue's accepted logical work may outlive the submitting CPU call.
 //! Keep the cursor over sealed Vulkan programs and sparse ordering points.
-use super::{BootFault, Point, State, fault, list::Native, queue::Queue, sync::Issue};
+use super::{
+    BootFault, Point, State, fault,
+    list::Native,
+    queue::Queue,
+    sync::{Issue, SyncAction},
+};
 use crate::graphics::{
     guest_memory::{OrderedPredicate, Resources},
     native_scene::{self, Materialize},
@@ -58,11 +63,6 @@ pub(super) struct Prefix {
     retiring: retirement::Cuts,
 }
 
-enum SyncAction {
-    Fence(Issue),
-    Wait(Option<Issue>),
-}
-
 impl Prefix {
     pub fn new(
         native: Arc<Native>,
@@ -72,18 +72,7 @@ impl Prefix {
     ) -> Result<Self, BootFault> {
         // Logical fence Issues already belong to this accepted producer.
         // Qualify the whole fragment before consuming its ordered occurrences.
-        plan.check(native.points.iter().map(|(_, point)| point))?;
-        let mut syncs = VecDeque::new();
-        for (_, point) in &native.points {
-            match point {
-                Point::Fence(sync) => {
-                    let issue = plan.fence(sync)?;
-                    syncs.push_back(SyncAction::Fence(issue));
-                }
-                Point::Wait(sync) => syncs.push_back(SyncAction::Wait(plan.wait(sync)?)),
-                _ => {}
-            }
-        }
+        let syncs = plan.bind(native.points.iter().map(|(_, point)| point))?;
         Ok(Self {
             predicate: Default::default(),
             native,

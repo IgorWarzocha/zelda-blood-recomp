@@ -107,7 +107,7 @@ impl Binding {
         for image in self.images.iter() {
             watch.image(&image.surface);
         }
-        for material in self.materials.iter() {
+        for material in self.materials.iter().flatten() {
             material.watch_launch_plan(watch);
         }
     }
