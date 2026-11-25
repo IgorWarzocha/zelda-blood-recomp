@@ -1,6 +1,6 @@
 //! Install one calibration before each accepted execution of timestamp work.
 use super::{Engine, buffer_barrier};
-use crate::{Error, allocation::Buffer};
+use crate::{Error, allocation::Buffer, context::Context};
 use ash::vk;
 use std::{collections::VecDeque, ptr::NonNull, sync::Arc};
 use vk::{AccessFlags2 as A, PipelineStageFlags2 as P};
@@ -18,22 +18,19 @@ pub(crate) struct Clock {
 }
 
 impl Clock {
-    pub fn new(engine: Arc<Engine>, now: fn() -> u64, hz: u64) -> Self {
-        let support = engine
-            .ctx
-            .timestamps
-            .as_ref()
-            .expect("qualified timestamp clock");
-        let scale = support.period * hz as f64 / 1_000_000_000.0;
-        Self {
-            engine,
+    pub fn new(ctx: &Arc<Context>, now: fn() -> u64, hz: u64) -> Result<Self, Error> {
+        let support = ctx.timestamps.as_ref().ok_or(Error::Invalid(
+            "requires device-calibrated Vulkan timestamps and Float64",
+        ))?;
+        Ok(Self {
+            engine: Arc::new(Engine::new(ctx)?),
             now,
             hz,
-            scale,
+            scale: support.period * hz as f64 / 1_000_000_000.0,
             pending: VecDeque::new(),
             free: Vec::new(),
             failed: None,
-        }
+        })
     }
 
     pub fn prepare(&mut self) -> Result<Slot, Error> {

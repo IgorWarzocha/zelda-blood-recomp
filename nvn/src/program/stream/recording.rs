@@ -2,7 +2,7 @@
 use super::*;
 
 enum Boundary {
-    Retained,
+    Generated(usize),
     Report(usize),
 }
 
@@ -17,10 +17,8 @@ pub(super) fn record_prepared<'a>(
 ) -> Result<Recorded, Error> {
     let Prepared {
         entries,
-        native,
+        mut regions,
         report_cuts: planned,
-        declined,
-        refusals,
         ..
     } = prepared;
     let mut planned = planned.into_iter().peekable();
@@ -29,45 +27,49 @@ pub(super) fn record_prepared<'a>(
     for stream in streams.clone() {
         summary.collect(stream, &mut buffer_uses);
     }
+    for region in regions.selected.values() {
+        region.external_reads(&mut buffer_uses);
+    }
     // Acquire the original combined external inputs once. Report observations
     // retain this same physical owner, query lease and exact hazard history;
     // only their completed output position can be observed before the tail.
     let mut mark_index = 0;
+    let mut query_owners = Vec::new();
     // Only an ordinary unpredicated primary owns the adjacent-scope proof.
-    let mut rate_reopens = native.is_empty() && marks.is_none();
+    let mut rate_reopens = regions.selected.is_empty() && marks.is_none();
     let mut at = 0;
-    let mut retained = native.iter().peekable();
-    let query_owners = std::iter::from_fn(|| {
-        while at < entries.len() {
-            if let Some((range, _)) = retained.next_if(|(range, _)| range.start == at) {
-                at = range.end;
-                continue;
-            }
-            let entry = entries[at];
-            at += 1;
-            rate_reopens &= entry.gate.is_none();
-            if let Op::Launch(launch) = entry.op
-                && let Some(owner) = &launch.samples
-            {
-                return Some(owner);
-            }
+    while at < entries.len() {
+        if let Some(region) = regions.selected.get(&at) {
+            at += region.len();
+            continue;
         }
-        None
-    });
-    let mut samples = crate::samples::Recording::new(query_owners, query_slots)?;
-    let mut leases = Vec::with_capacity(native.len());
-    let mut native = native.into_iter().peekable();
+        rate_reopens &= entries[at].gate.is_none();
+        if let Op::Launch(launch) = entries[at].op
+            && let Some(owner) = &launch.samples
+        {
+            query_owners.push(owner.clone());
+        }
+        at += 1;
+    }
+    let mut samples = crate::samples::Recording::new(&query_owners, query_slots)?;
     let mut outputs = outputs::Pending::default();
     let mut dependencies = dependencies::Pending::default();
     let mut seen = Hazards::default();
     let mut images = Images::default();
     let mut rendering = Rendering::ordinary(rate_reopens);
+    let batches = if marks.is_none() {
+        compare_batch::Batch::plan(&entries)
+    } else {
+        Vec::new()
+    };
+    let mut batches = batches.iter().peekable();
+    let mut emitted = None;
+    let mut compare_tables = Vec::new();
     let mut report_cuts = Vec::new();
     let mut entry_index = 0;
     let mut first_segment = true;
     let mut native_work = [0; 10];
-    native_work[5] = u64::from(native.peek().is_none());
-    let mut generated_work = declined;
+    native_work[5] = u64::from(regions.selected.is_empty());
     let entry_barriers = access::entry(&buffer_uses.finish(), &ctx.caps);
     summary.buffer_work[0] = entry_barriers.len() as u64;
     loop {
@@ -92,12 +94,8 @@ pub(super) fn record_prepared<'a>(
                 let entry = entries[entry_index];
                 let op = entry.op;
                 let timestamps = timestamps.for_source(entry.source);
-                if let Some((range, _)) = native.peek().filter(|(r, _)| r.start == entry_index) {
-                    let draws = &entries[range.clone()];
-                    if let Some(cause) = draws
-                        .iter()
-                        .find_map(|entry| outputs.before(entry.op, entry.gate))
-                    {
+                if let Some(region) = regions.selected.get(&entry_index) {
+                    if let Some(cause) = region.before_outputs(&outputs) {
                         outputs.flush(
                             ctx,
                             cmd,
@@ -109,44 +107,41 @@ pub(super) fn record_prepared<'a>(
                         )?;
                     }
                     dependencies.before(op, ctx, cmd, &mut rendering);
-                    rendering.end(ctx, cmd, Cut::Command(Command::IslandEntry));
-                    // The tape's retained entry barrier publishes these exact
-                    // read stages. Keep their original ranges for subsequent
-                    // write-after-read hazards, without rebuilding barriers.
-                    for entry in draws {
-                        let Op::Launch(launch) = entry.op else {
-                            unreachable!()
-                        };
-                        for use_ in launch.buffer_uses() {
-                            seen.acquired_read(use_.span, use_.scope);
-                        }
-                        if let Some(gate) = entry.gate {
-                            seen.acquired_read(
-                                &gate.read().span,
-                                crate::hazards::Scope::new(
-                                    vk::PipelineStageFlags2::COMPUTE_SHADER,
-                                    vk::AccessFlags2::SHADER_STORAGE_READ,
-                                    false,
-                                ),
-                            );
-                        }
-                        // Changing shader images can follow an opaque writer
-                        // in this outer stream. Fixed attachment effects and
-                        // all internal transitions belong to the tape body.
-                        images.launch(
-                            cmd,
-                            launch
-                                .image_uses()
-                                .iter()
-                                .filter(|use_| !use_.attachment_only),
-                            false,
-                        );
-                    }
+                    region.admit(
+                        ctx,
+                        cmd,
+                        &mut seen,
+                        &mut images,
+                        &mut rendering,
+                        &mut summary.published_reads,
+                        &mut summary.buffer_work,
+                    );
                     dependencies.record(op);
-                    entry_index = range.end;
-                    return Ok(Some(Boundary::Retained));
+                    let index = entry_index;
+                    entry_index += region.len();
+                    return Ok(Some(Boundary::Generated(index)));
                 }
+                if let Some(batch) = batches.next_if(|batch| batch.head == entry_index) {
+                    dependencies.before(op, ctx, cmd, &mut rendering);
+                    rendering.end(ctx, cmd, Cut::Command(Command::Compare));
+                    compare_tables.push(batch.record(
+                        ctx,
+                        cmd,
+                        &entries,
+                        &mut seen,
+                        &mut summary.buffer_work,
+                    )?);
+                    rendering.compare_preamble(batch.rows.len() as u64);
+                    emitted = Some(batch.rows.iter().copied().peekable());
+                }
+                let moved = emitted
+                    .as_mut()
+                    .is_some_and(|rows| rows.next_if_eq(&entry_index).is_some());
                 entry_index += 1;
+                if moved {
+                    dependencies.record(op);
+                    continue;
+                }
                 let mut ops = entries[entry_index..]
                     .iter()
                     .take_while(|next| next.source == entry.source && !next.report_cut)
@@ -221,41 +216,23 @@ pub(super) fn record_prepared<'a>(
                         dependencies.record(op);
                         continue;
                     }
-                    if matches!(op, Op::SampleReduce(_)) {
-                        if let Some(marks) = marks {
-                            marks.ready(ctx, cmd, mark_index);
-                        }
-                        outputs.queue(cmd, op, None, &mut samples)?;
-                        // Issued slots must be copied before a following native
-                        // command resets them, even without a counter reader.
-                        outputs.flush(
-                            ctx,
-                            cmd,
-                            &mut seen,
-                            &mut rendering,
-                            &mut summary.buffer_work,
-                            outputs::Cause::AliasOrOpaque,
-                            None,
-                        )?;
-                    } else {
-                        record_op(
-                            ctx,
-                            cmd,
-                            op,
-                            &mut seen,
-                            &mut images,
-                            &mut rendering,
-                            &mut summary.published_reads,
-                            &mut summary.buffer_work,
-                            &mut samples,
-                            entry.gate,
-                            || {
-                                if let Some(marks) = marks {
-                                    marks.ready(ctx, cmd, mark_index);
-                                }
-                            },
-                        )?;
-                    }
+                    record_op(
+                        ctx,
+                        cmd,
+                        op,
+                        &mut seen,
+                        &mut images,
+                        &mut rendering,
+                        &mut summary.published_reads,
+                        &mut summary.buffer_work,
+                        &mut samples,
+                        entry.gate,
+                        || {
+                            if let Some(marks) = marks {
+                                marks.ready(ctx, cmd, mark_index);
+                            }
+                        },
+                    )?;
                     dependencies.record(op);
                 }
                 if entry.report_cut {
@@ -303,13 +280,13 @@ pub(super) fn record_prepared<'a>(
                     );
                 }
             }
-            summary.reader_releases += releases.len() as u64;
+            summary.reader_releases = releases.len() as u64;
             if let Some(marks) = marks {
                 marks.finish(ctx, cmd);
             }
             Ok(None)
         })?;
-        match boundary {
+        let index = match boundary {
             None => break,
             Some(Boundary::Report(index)) => {
                 let cut = planned
@@ -321,41 +298,30 @@ pub(super) fn record_prepared<'a>(
                 report_cuts.push(cut);
                 continue;
             }
-            Some(Boundary::Retained) => {}
+            Some(Boundary::Generated(index)) => index,
+        };
+        let region = regions.selected.get_mut(&index).unwrap();
+        let body = region.executable(ctx)?;
+        chain.generated(body.command);
+        native_work[usize::from(body.reused)] += 1;
+        native_work[7] += u64::from(body.replaced);
+        native_work[8] += u64::from(body.query.is_some());
+        native_work[9] += u64::from(region.has_predicate());
+        if let Some(query) = body.query {
+            samples.adopt_region(query)?;
         }
-        let (_, product) = native.next().unwrap();
-        chain.retained(&product);
-        let recorded = product.recorded;
-        samples.adopt(&recorded.samples)?;
-        for surface in &recorded.writes {
-            images.write(surface.0.handle);
-        }
-        for (sum, value) in native_work.iter_mut().zip(recorded.native_work) {
-            *sum += value;
-        }
-        for (sum, value) in generated_work.iter_mut().zip(recorded.generated_work) {
-            *sum += value;
-        }
-        for (sum, value) in rendering.work.iter_mut().zip(recorded.rendering_work) {
-            *sum += value;
-        }
-        for (sum, value) in rendering.cuts.iter_mut().zip(recorded.rendering_cuts) {
-            *sum += value;
-        }
-        for (sum, value) in summary.buffer_work.iter_mut().zip(recorded.buffer_work) {
-            *sum += value;
-        }
-        summary.published_reads += recorded.published_reads;
-        summary.reader_releases += recorded.reader_releases;
-        rendering.finished_region();
-        leases.push(product.lease);
+        region.account(&mut rendering);
     }
     let samples = Arc::new(samples.finish()?);
     Ok(Recorded {
         samples,
-        tapes: leases,
-        generated_work,
-        generated_refusals: refusals,
+        generated: regions
+            .selected
+            .values()
+            .map(|region| region.run.clone())
+            .collect(),
+        generated_work: regions.work,
+        generated_refusals: regions.refusals,
         native_work,
         rendering_work: rendering.work,
         rendering_cuts: rendering.cuts,
@@ -364,6 +330,7 @@ pub(super) fn record_prepared<'a>(
         report_work: outputs.report_work,
         reports: outputs.reports,
         report_cuts,
+        compare_tables,
         dependency_work: dependencies.work,
         copy_work: summary.copy_work,
         detile_work: summary.detile_work,

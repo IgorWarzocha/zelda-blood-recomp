@@ -1,17 +1,15 @@
-//! One retired native product serves complete programmes and embedded draw spans.
+//! Retired whole-programme slots separate native structure from current input authority.
 mod command;
+mod compares;
 mod data;
 mod draws;
 mod exact;
 mod facts;
 mod identity;
 mod idle;
-mod matching;
 mod outputs;
 mod plan;
-mod prepare;
 mod record;
-mod regions;
 use super::{
     outputs::COHORT_WORK,
     stream::{Recorded, Stream},
@@ -27,9 +25,8 @@ use crate::{
 use ash::vk;
 pub(crate) use command::Recycler as CommandRecycler;
 use data::Table;
-use identity::Identity;
 use idle::Idle;
-pub(super) use prepare::draw_count;
+use plan::Input;
 use std::sync::{Arc, Mutex, Weak};
 
 const ROOT_WORK: std::ops::Range<usize> = 50..56;
@@ -49,7 +46,7 @@ struct Template {
     actions: TapeActions,
     tables: Vec<Table>,
     _predicate: Storage,
-    _engine: Option<Arc<Engine>>,
+    _engine: Arc<Engine>,
     _compare_engine: Option<Arc<crate::predicate::Engine>>,
     hash: u64,
     bytes: u64,
@@ -78,11 +75,6 @@ pub(super) struct Product {
     pub preprocess: Option<vk::CommandBuffer>,
     pub timestamps: Batches,
     pub recorded: Recorded,
-}
-
-pub(super) enum Preparation<'a> {
-    Retained(Product),
-    Ordinary(super::stream::Prepared<'a>),
 }
 
 impl Cache {
@@ -159,6 +151,179 @@ impl Cache {
         }
     }
 
+    pub(super) fn prepare<'a>(
+        self: &Arc<Self>,
+        ctx: &Arc<Context>,
+        streams: impl Iterator<Item = Stream<'a>> + Clone,
+        clock: Option<&Arc<Engine>>,
+        work: &mut [u64; WORK],
+    ) -> Result<Option<Product>, Error> {
+        let Some(engine) = clock else {
+            work[13] = 1;
+            return Ok(None);
+        };
+        let exact_key = exact::key(streams.clone());
+        if let Some(key) = exact_key.as_deref()
+            && let Some(template) = self.exact(key, engine, work)?
+        {
+            let invocation = template.exact.as_ref().unwrap();
+            let counts = invocation.counts;
+            let seeds = invocation.seeds();
+            work[43] = 1;
+            return Ok(Some(
+                self.product(template, counts, seeds, true, work, None),
+            ));
+        }
+        let input = match Input::new(ctx, streams.clone())? {
+            Ok(Some(input)) => input,
+            Ok(None) => {
+                work[12] = 1;
+                return Ok(None);
+            }
+            Err(reason) => {
+                work[6 + reason as usize] = 1;
+                return Ok(None);
+            }
+        };
+        let counts = exact::Counts::from(&input);
+        let mut discarded = Vec::new();
+        let (prior, last_use) = {
+            let mut idle = self
+                .idle
+                .lock()
+                .map_err(|_| Error::Invalid("retained tape cache poisoned"))?;
+            idle.clock = idle.clock.saturating_add(1);
+            let last_use = idle.clock;
+            let selected = idle.rows.get_mut(&input.hash).and_then(|rows| {
+                for index in (0..rows.len()).rev() {
+                    if !rows[index].identity.live() {
+                        discarded.push(rows.swap_remove(index));
+                    }
+                }
+                rows.iter()
+                    .position(|row| {
+                        Arc::ptr_eq(&row._engine, engine) && row.identity.matches(&input)
+                    })
+                    .map(|index| rows.swap_remove(index))
+            });
+            for template in discarded.iter().chain(selected.iter()) {
+                idle.remove(template);
+            }
+            for template in &discarded {
+                idle.note_expired(template.identity.expired());
+            }
+            if selected.is_none() && platform::frame_trace::event_enabled("nvn_ordered_batch") {
+                let reason = idle
+                    .active
+                    .get(&input.hash)
+                    .into_iter()
+                    .flatten()
+                    .filter_map(Weak::upgrade)
+                    .filter(|identity| identity.live())
+                    .map(|identity| identity.difference(&input).unwrap_or(25))
+                    .max()
+                    .unwrap_or(19);
+                work[reason] += 1;
+            }
+            if idle.rows.get(&input.hash).is_some_and(Vec::is_empty) {
+                idle.rows.remove(&input.hash);
+            }
+            idle.report(work);
+            (selected, last_use)
+        };
+        // Expired fixed operands cannot be revived; release native owners unlocked.
+        drop(discarded);
+        let reused = prior.is_some();
+        let mut template = match prior {
+            Some(template) => template,
+            None => {
+                let timestamps = Batches::new(streams.map(|stream| stream.source), Some(engine))?;
+                let Some(draws) = draws::Draws::new(ctx, &input)? else {
+                    work[14] = 1;
+                    return Ok(None);
+                };
+                work[46..50].copy_from_slice(&draws.actions.recording_work());
+                work[ROOT_WORK].copy_from_slice(&draws.root_work);
+                work[4..6].copy_from_slice(&draws.publication);
+                let mut template = record::record(ctx, &input, timestamps, engine.clone(), draws)?;
+                template.registry = Arc::downgrade(self);
+                let mut idle = self
+                    .idle
+                    .lock()
+                    .map_err(|_| Error::Invalid("retained tape cache poisoned"))?;
+                idle.active
+                    .entry(input.hash)
+                    .or_default()
+                    .push(Arc::downgrade(&template.identity));
+                idle.live += 1;
+                idle.largest = idle.largest.max(template.total_bytes());
+                template
+            }
+        };
+        template.last_use = last_use;
+        let mut changes = (reused
+            && template.physically_retired
+            && platform::frame_trace::event_enabled(changes::EVENT))
+        .then(Box::<changes::Changes>::default);
+        if reused {
+            let (counts, explicit_changed) = template.actions.publish(
+                (0..input.draws.len()).map(|i| input.launch(i)),
+                changes.as_deref_mut(),
+                (&mut work[ROOT_WORK]).try_into().unwrap(),
+            )?;
+            template.preprocessed &= !explicit_changed;
+            work[4..6].copy_from_slice(&counts);
+            template.facts.reports[COHORT_WORK].fill(0);
+            for table in &mut template.tables {
+                let counts = table.update(&input.entries)?;
+                work[4] += counts[0];
+                work[5] += counts[1];
+                for (sum, value) in template.facts.reports[COHORT_WORK]
+                    .iter_mut()
+                    .zip(table.cohort_work())
+                {
+                    *sum += value;
+                }
+            }
+            work[17] = work[4];
+            work[18] = work[5];
+        } else {
+            let table_bytes = template.tables.iter().map(Table::input_bytes).sum::<u64>();
+            work[4] += table_bytes;
+            work[5] += table_bytes;
+            work[15] = work[4];
+            work[16] = work[5];
+        }
+        let seeds = input.seed_images.lend();
+        template.exact = exact_key.map(|key| exact::Invocation::new(key, counts, &seeds));
+        Ok(Some(
+            self.product(template, counts, seeds, reused, work, changes),
+        ))
+    }
+
+    fn exact(
+        &self,
+        key: &[u64],
+        engine: &Arc<Engine>,
+        work: &mut [u64; WORK],
+    ) -> Result<Option<Template>, Error> {
+        let mut idle = self
+            .idle
+            .lock()
+            .map_err(|_| Error::Invalid("retained tape cache poisoned"))?;
+        let found = idle.take_exact(key, engine);
+        let Some(mut template) = found else {
+            return Ok(None);
+        };
+        // The complete sequence of live Sources owns every matched operand.
+        // Their original mapping/material/alias admission still ran before
+        // linking. The exact key adds no independent authority.
+        idle.clock = idle.clock.saturating_add(1);
+        template.last_use = idle.clock;
+        idle.report(work);
+        Ok(Some(template))
+    }
+
     fn product(
         self: &Arc<Self>,
         mut template: Template,
@@ -207,13 +372,6 @@ impl Cache {
 }
 
 impl Lease {
-    pub(super) fn preprocess_draws(&self) -> u64 {
-        self.template
-            .as_ref()
-            .filter(|template| !template.preprocessed)
-            .map_or(0, |template| template.actions.explicit_draws())
-    }
-
     pub(super) fn mark_physical_retirement(&mut self) {
         if let Some(template) = self.template.as_mut() {
             template.physically_retired = true;

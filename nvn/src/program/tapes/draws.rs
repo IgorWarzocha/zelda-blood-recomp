@@ -1,6 +1,5 @@
 //! Admit each exact action shape once to the private whole-tape arena.
-use super::super::stream::Entry;
-use super::{identity::Identity, plan::Kind};
+use super::plan::{Input, Kind};
 use crate::{Error, context::Context, generated::TapeActions};
 use std::sync::Arc;
 
@@ -11,31 +10,23 @@ pub(super) struct Draws {
 }
 
 impl Draws {
-    pub fn new(
-        ctx: &Arc<Context>,
-        entries: &[Entry<'_>],
-        input: &Identity,
-    ) -> Result<Option<Self>, Error> {
-        let inputs = input.draws.iter().enumerate().map(|(i, &at)| {
-            let launch = input.launch(entries, i);
-            let Kind::Draw { count, gate, .. } = input.kinds[at] else {
-                unreachable!()
-            };
+    pub fn new(ctx: &Arc<Context>, input: &Input<'_>) -> Result<Option<Self>, Error> {
+        let inputs = input.draws.iter().enumerate().map(|(i, draw)| {
+            let launch = input.launch(i);
             (
                 launch.generated_pipeline(),
                 launch.generated_shape().unwrap(),
-                gate.is_none(),
-                count,
+                matches!(input.kinds[draw.at], Kind::Draw { gate: None, .. }),
                 launch.immutable_stage_roots(),
                 launch.ordinal_operands(),
             )
         });
-        let Some(mut actions) = TapeActions::new(ctx, input.regions, inputs)? else {
+        let Some(mut actions) = TapeActions::new(ctx, inputs)? else {
             return Ok(None);
         };
         let mut root_work = [0; 6];
         let (publication, _) = actions.publish(
-            (0..input.draws.len()).map(|i| input.launch(entries, i)),
+            (0..input.draws.len()).map(|i| input.launch(i)),
             None,
             &mut root_work,
         )?;

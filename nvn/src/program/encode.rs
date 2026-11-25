@@ -22,12 +22,11 @@ pub(super) fn record_op<'a>(
     gate: Option<&crate::predicate::Gate>,
     before_execute: impl FnOnce(),
 ) -> Result<(), Error> {
-    let dependencies = seen.access(|visit| {
-        buffers::visit_execution(op, gate, &mut *visit);
-        if let Some(use_) = gate.and_then(|gate| gate.read_for(op)) {
-            visit(&use_.span, use_.scope);
-        }
-    });
+    let uses = buffers::uses(op, gate);
+    let predicate = gate
+        .and_then(|gate| gate.read_for(op))
+        .map(crate::hazards::Use::borrow);
+    let dependencies = seen.dependencies_iter(uses.iter().chain(predicate));
     let continuation = if let Op::Launch(launch) = op
         && launch.draw().is_some()
     {
@@ -48,6 +47,7 @@ pub(super) fn record_op<'a>(
         rendering.end(ctx, cmd, cut);
     }
     synchronize_buffers(ctx, cmd, &dependencies, buffer_work);
+    seen.record_iter(uses.iter().chain(predicate));
     if let Op::Launch(l) = op {
         let [published, scoped, removed] = images.launch(cmd, l.image_uses(), continue_rendering);
         *published_reads += published;
@@ -82,9 +82,10 @@ pub(super) fn record_op<'a>(
     }
     match op {
         Op::Compare(comparison) => comparison.record(cmd),
-        Op::SampleBoundary(..) | Op::SampleReport(..) | Op::SampleReduce(_) => {
+        Op::SampleBoundary(..) | Op::SampleReport(..) => {
             unreachable!("semantic output is scheduled")
         }
+        Op::SampleReduce(reduction) => reduction.record(cmd),
         Op::Timestamp(_) => unreachable!("timestamp already encoded"),
         Op::Launch(_) => unreachable!("launch already encoded"),
         Op::Scene(scene) => {

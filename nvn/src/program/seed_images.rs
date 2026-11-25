@@ -18,4 +18,8 @@ impl SeedImages {
     pub fn finish(self) -> Vec<Surface> {
         self.0.into_values().collect()
     }
+
+    pub fn lend(&self) -> Vec<Surface> {
+        self.0.values().cloned().collect()
+    }
 }

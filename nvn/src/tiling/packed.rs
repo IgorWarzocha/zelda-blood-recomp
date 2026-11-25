@@ -9,7 +9,7 @@ impl Transfer {
     pub(super) fn append_full(&mut self, next: &mut Self) -> bool {
         if self.packed_end == 0
             || !Arc::ptr_eq(&self.image.0, &next.image.0)
-            || !Arc::ptr_eq(&self.raw.buffer, &next.raw.buffer)
+            || !Arc::ptr_eq(&self.raw, &next.raw)
         {
             return false;
         }

@@ -1,6 +1,9 @@
 //! Pack a consecutive run without crossing a pending report consumer.
 use super::{Hazards, Images, Op, outputs};
-use crate::{hazards::Scope, tiling::DetileRun};
+use crate::{
+    hazards::{Scope, Use},
+    tiling::DetileRun,
+};
 use ash::vk;
 use std::iter::Peekable;
 
@@ -46,7 +49,9 @@ pub(super) fn record(
     );
     for transfer in run.transfers() {
         debug_assert!(transfer.to_image());
-        transfer.visit_raw(|span| seen.acquired_read(span, scope));
+        for span in transfer.raw_spans() {
+            seen.record(&[Use { span, scope }]);
+        }
         images.write(transfer.image().0.handle);
     }
 }

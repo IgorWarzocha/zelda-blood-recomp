@@ -29,16 +29,33 @@ pub(crate) struct Cache {
 
 #[derive(Default)]
 struct Shard {
-    order: BTreeSet<(u64, u64)>,
-    evicted_keys: VecDeque<u64>,
-    evicted_index: BTreeSet<u64>,
-    rows: HashMap<u64, Entry>,
+    order: BTreeSet<(u64, Key)>,
+    evicted_keys: VecDeque<Key>,
+    evicted_index: BTreeSet<Key>,
+    rows: HashMap<Key, Entry>,
     host: usize,
     heap: u64,
 }
 
+#[derive(Clone, Copy, Eq, PartialEq, Ord, PartialOrd, Hash)]
+pub(super) enum Key {
+    Local(u64),
+    Binding(u64),
+}
+impl Key {
+    fn shard(self) -> usize {
+        let (Self::Local(hash) | Self::Binding(hash)) = self;
+        (hash % SHARDS as u64) as usize
+    }
+}
+
+pub(super) enum Product {
+    Local(Arc<Local>),
+    Binding(Arc<Binding>),
+}
+
 struct Entry {
-    value: Arc<Binding>,
+    value: Product,
     installed: u64,
     site: usize,
     use_clock: u64,
@@ -85,7 +102,7 @@ impl Drop for Entry {
 }
 
 impl Shard {
-    fn remove(&mut self, key: u64) -> Option<Entry> {
+    fn remove(&mut self, key: Key) -> Option<Entry> {
         let entry = self.rows.remove(&key)?;
         self.order.remove(&(entry.use_clock, key));
         self.host -= entry.host;
@@ -93,7 +110,7 @@ impl Shard {
         Some(entry)
     }
 
-    fn evict(&mut self, key: u64, retired: &mut Vec<Entry>) {
+    fn evict(&mut self, key: Key, retired: &mut Vec<Entry>) {
         let mut entry = self.remove(key).unwrap();
         entry._backing.release();
         retired.push(entry);
@@ -105,7 +122,7 @@ impl Shard {
             }
         }
     }
-    fn touch(&mut self, key: u64, clock: u64) {
+    fn touch(&mut self, key: Key, clock: u64) {
         // Cohorts at this granularity have no useful recency ordering amongst
         // themselves. Avoid churning two tree nodes for hot repeated uses.
         let entry = self.rows.get_mut(&key).unwrap();
@@ -119,42 +136,40 @@ impl Shard {
 }
 
 impl Cache {
-    pub(super) fn binding(
+    pub(super) fn product<T>(
         &self,
-        key: u64,
+        key: Key,
         site: usize,
         action: &Action,
-        lend: impl Fn(&Binding) -> bool,
-        build: impl FnOnce() -> Result<Arc<Binding>, Error>,
-    ) -> Result<Arc<Binding>, Error> {
-        let shard = &self.shards[(key % SHARDS as u64) as usize];
+        lend: impl Fn(&Product) -> Option<T>,
+        build: impl FnOnce() -> Result<(T, Product), Error>,
+    ) -> Result<T, Error> {
+        let shard = &self.shards[key.shard()];
         let mut state = shard
             .lock()
             .map_err(|_| Error::Invalid("launch working set poisoned"))?;
         if let Some((hit, origin)) = state
             .rows
             .get(&key)
-            .filter(|entry| lend(&entry.value))
-            .map(|entry| (entry.value.clone(), entry.site))
+            .and_then(|entry| Some((lend(&entry.value)?, entry.site)))
         {
             if site != origin {
-                stats::shared_site();
+                stats::shared_site(matches!(key, Key::Binding(_)));
             }
             state.touch(key, self.tick());
             return Ok(hit);
         }
         // Native allocation/descriptor work never holds the hash shard.
         drop(state);
-        let result = build()?;
+        let (result, product) = build()?;
         let mut state = shard.lock().unwrap();
         if let Some((hit, origin)) = state
             .rows
             .get(&key)
-            .filter(|entry| lend(&entry.value))
-            .map(|entry| (entry.value.clone(), entry.site))
+            .and_then(|entry| Some((lend(&entry.value)?, entry.site)))
         {
             if site != origin {
-                stats::shared_site();
+                stats::shared_site(matches!(key, Key::Binding(_)));
             }
             state.touch(key, self.tick());
             stats::raced();
@@ -167,8 +182,7 @@ impl Cache {
         if state.evicted_index.contains(&key) {
             stats::repeat_eviction();
         }
-        let host = result.bytes();
-        let heap = result.bound.as_ref().map_or(0, |b| b.retained_heap_bytes());
+        let (host, heap) = product.bytes();
         if host > HOST_LIMIT || heap > HEAP_LIMIT {
             stats::decline("oversize");
             return Ok(result);
@@ -197,7 +211,9 @@ impl Cache {
         });
         let mut watch = lifetime::Watch::default();
         Local::watch_targets(action, &mut watch);
-        result.watch_into(&mut watch);
+        if let Product::Binding(binding) = &product {
+            binding.watch_into(&mut watch);
+        }
         let host = host
             + std::mem::size_of::<Entry>()
             + watch.len()
@@ -244,7 +260,7 @@ impl Cache {
         state.rows.insert(
             key,
             Entry {
-                value: result.clone(),
+                value: product,
                 installed,
                 site,
                 use_clock,
@@ -266,7 +282,7 @@ impl Cache {
 
     fn reclaim_backing(
         &self,
-        key: u64,
+        key: Key,
         local: &mut Shard,
         watch: &lifetime::Watch<'_>,
         retired: &mut Vec<Entry>,
@@ -281,7 +297,7 @@ impl Cache {
             let mut peer = None;
             let mut oldest = local.order.first().map_or(u64::MAX, |&(clock, _)| clock);
             for (i, shard) in self.shards.iter().enumerate() {
-                if i == (key % SHARDS as u64) as usize {
+                if i == key.shard() {
                     continue;
                 }
                 // Admissions can hold distinct shards simultaneously. Never
@@ -339,6 +355,18 @@ impl BackingLease {
             owner: self.owner.clone(),
             keys,
         });
+    }
+}
+
+impl Product {
+    fn bytes(&self) -> (usize, u64) {
+        match self {
+            Self::Local(value) => (value.bytes(), 0),
+            Self::Binding(value) => (
+                value.bytes(),
+                value.bound.as_ref().map_or(0, |b| b.retained_heap_bytes()),
+            ),
+        }
     }
 }
 

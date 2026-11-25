@@ -10,12 +10,19 @@ pub(crate) struct Effects {
     pub(super) leading: Vec<(Samples, Boundary)>,
     pub(crate) slots: Vec<Query>,
     pub(super) trailing: Vec<Query>,
-    resolved: (usize, usize),
+    reductions: Vec<Arc<Reduction>>,
 }
 
 impl Effects {
     pub(crate) fn resolved_work(&self) -> (usize, usize) {
-        self.resolved
+        self.reductions
+            .iter()
+            .fold((0, 0), |(queries, batches), reduction| {
+                (
+                    queries + reduction.query_count(),
+                    batches + reduction.batch_count(),
+                )
+            })
     }
 }
 
@@ -23,35 +30,27 @@ pub(crate) struct Recording {
     active: Option<Query>,
     next: usize,
     ordinary_slots: usize,
-    pending: BTreeMap<usize, Vec<Query>>,
+    pending: BTreeMap<usize, (Samples, Vec<Query>)>,
     boundaries: HashMap<usize, Boundary>,
     effects: Effects,
 }
 
 impl Recording {
-    pub(crate) fn new<'a>(
-        mut owners: impl Iterator<Item = &'a Samples>,
-        borrowed: Option<&[Query]>,
-    ) -> Result<Self, Error> {
+    pub(crate) fn new(owners: &[Samples], borrowed: Option<&[Query]>) -> Result<Self, Error> {
         let slots = if let Some(slots) = borrowed {
-            if slots
-                .iter()
-                .any(|q| owners.next().is_none_or(|owner| !q.owner().same(owner)))
-                || owners.next().is_some()
+            if slots.len() != owners.len()
+                || slots
+                    .iter()
+                    .zip(owners)
+                    .any(|(q, owner)| !q.owner().same(owner))
             {
                 return Err(Error::Invalid("diagnostic sample query mismatch"));
             }
             slots.to_vec()
         } else {
-            let mut slots = Vec::new();
-            let mut owners = owners.peekable();
-            while let Some(owner) = owners.next() {
-                let mut count = 1;
-                while owners.next_if(|next| owner.same(next)).is_some() {
-                    count += 1;
-                }
-                slots.reserve(count);
-                Query::append(owner, count, &mut slots)?;
+            let mut slots = Vec::with_capacity(owners.len());
+            for run in owners.chunk_by(Samples::same) {
+                Query::append(&run[0], run.len(), &mut slots)?;
             }
             slots
         };
@@ -117,19 +116,19 @@ impl Recording {
         Ok(())
     }
 
-    /// A retained draw span issued these original queries at this position.
-    /// Its primary owns their resets; outer reports consume the same leases.
-    pub(crate) fn adopt(&mut self, effects: &Effects) -> Result<(), Error> {
-        if self.active.is_some() || !effects.leading.is_empty() {
-            return Err(Error::Invalid("sample effects are not a draw span"));
+    /// The retained primary issued this exact aggregate query at the current
+    /// logical position. Register its current semantic lease with the same
+    /// report/reset ledger as an ordinary draw, without resetting it here.
+    pub(crate) fn adopt_region(&mut self, query: Query) -> Result<(), Error> {
+        if self.active.is_some() {
+            return Err(Error::Invalid("generated query inside guest draw"));
         }
-        self.effects.slots.extend(effects.slots.iter().cloned());
-        for query in &effects.trailing {
-            self.pending
-                .entry(query.owner().identity())
-                .or_default()
-                .push(query.clone());
-        }
+        self.effects.slots.push(query.clone());
+        self.pending
+            .entry(query.owner().identity())
+            .or_insert_with(|| (query.owner().clone(), Vec::new()))
+            .1
+            .push(query);
         Ok(())
     }
 
@@ -138,7 +137,8 @@ impl Recording {
             query.end(cmd);
             self.pending
                 .entry(query.owner().identity())
-                .or_default()
+                .or_insert_with(|| (query.owner().clone(), Vec::new()))
+                .1
                 .push(query);
         }
     }
@@ -147,20 +147,23 @@ impl Recording {
         &mut self,
         owner: &Samples,
         boundary: Boundary,
-    ) -> Result<Vec<Query>, Error> {
+    ) -> Result<Option<Arc<Reduction>>, Error> {
         if self.active.is_some() {
             return Err(Error::Invalid("sample observation inside guest draw"));
         }
         if self.boundaries.insert(owner.identity(), boundary).is_none() {
             self.effects.leading.push((owner.clone(), boundary));
         }
-        let queries = match self.pending.remove(&owner.identity()) {
-            Some(queries) if matches!(boundary, Boundary::Report) => queries,
-            _ => Vec::new(),
+        let reduction = match self.pending.remove(&owner.identity()) {
+            Some((owner, queries)) if matches!(boundary, Boundary::Report) => {
+                Some(Reduction::new(owner, queries)?)
+            }
+            _ => None,
         };
-        self.effects.resolved.0 += queries.len();
-        self.effects.resolved.1 += queries.len().div_ceil(BATCH_QUERIES);
-        Ok(queries)
+        if let Some(reduction) = &reduction {
+            self.effects.reductions.push(reduction.clone());
+        }
+        Ok(reduction)
     }
 
     pub(crate) fn finish(mut self) -> Result<Effects, Error> {
@@ -169,7 +172,7 @@ impl Recording {
         }
         self.effects
             .trailing
-            .extend(self.pending.into_values().flatten());
+            .extend(self.pending.into_values().flat_map(|(_, q)| q));
         Ok(self.effects)
     }
 }

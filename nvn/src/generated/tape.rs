@@ -1,5 +1,5 @@
 //! A whole tape owns one argument stream and disjoint preprocess ranges.
-//! Compatible adjacent records share one native action and preprocess range.
+//! Draw boundaries do not dictate allocations, but still dictate execution.
 use super::{
     Field, Shape,
     changes::Changes,
@@ -26,7 +26,6 @@ struct Scratch {
 
 struct Action {
     fixed: usize,
-    count: u32,
     stream: Range<usize>,
     scratch: Option<Scratch>,
     roots: Range<usize>,
@@ -36,7 +35,6 @@ struct Action {
 pub(crate) struct TapeActions {
     fixed: Vec<Fixed>,
     actions: Vec<Action>,
-    regions: u64,
     explicit: u64,
     stream: Storage,
     scratch: Vec<Storage>,
@@ -48,13 +46,11 @@ pub(crate) struct TapeActions {
 impl TapeActions {
     pub(crate) fn new<'a>(
         ctx: &Arc<Context>,
-        regions: u64,
         inputs: impl ExactSizeIterator<
             Item = (
                 &'a Pipeline,
                 &'a Shape,
                 bool,
-                u32,
                 &'a [(u8, ImmutableRoot)],
                 &'a [OrdinalOperand],
             ),
@@ -63,33 +59,25 @@ impl TapeActions {
         let Some(engine) = &ctx.generated else {
             return Ok(None);
         };
-        let Some(caps) = ctx
+        if ctx
             .caps
             .generated_commands
-            .filter(|caps| caps.max_sequences != 0)
-        else {
+            .is_none_or(|caps| caps.max_sequences == 0)
+        {
             return Ok(None);
-        };
+        }
         let mut qualifications = HashMap::new();
         let mut fixed = Vec::new();
         let mut scratch_groups = Vec::<vk::MemoryRequirements>::new();
         let mut type_groups = HashMap::new();
-        let mut actions = Vec::<Action>::with_capacity(inputs.len());
+        let mut actions = Vec::with_capacity(inputs.len());
         let mut end = 0usize;
         let mut explicit_draws = 0;
         let mut roots = roots::Plan::default();
         let mut ordinals = ordinals::Plan::default();
-        for (pipeline, shape, explicit, count, inputs, tables) in inputs {
-            if count > caps.max_sequences {
-                return Ok(None);
-            }
-            let key = (Arc::as_ptr(&pipeline.0), shape, explicit, count);
-            let (index, required, group) = if count == 0 {
-                let head = actions
-                    .last()
-                    .ok_or(Error::Invalid("generated tape region head"))?;
-                (head.fixed, vk::MemoryRequirements::default(), None)
-            } else if let Some(&entry) = qualifications.get(&key) {
+        for (pipeline, shape, explicit, inputs, tables) in inputs {
+            let key = (Arc::as_ptr(&pipeline.0), shape, explicit);
+            let (index, required, group) = if let Some(&entry) = qualifications.get(&key) {
                 entry
             } else {
                 if !Arc::ptr_eq(ctx, &pipeline.0.ctx) {
@@ -101,7 +89,7 @@ impl TapeActions {
                 let Some(layout) = engine.layout(shape, explicit)? else {
                     return Ok(None);
                 };
-                let required = layout.requirements(executable, count);
+                let required = layout.requirements(executable, 1);
                 let group = if required.size == 0 {
                     None
                 } else {
@@ -157,7 +145,6 @@ impl TapeActions {
             };
             actions.push(Action {
                 fixed: index,
-                count,
                 stream: end..next,
                 scratch,
                 roots: if explicit {
@@ -190,7 +177,6 @@ impl TapeActions {
         Ok(Some(Self {
             fixed,
             actions,
-            regions,
             explicit: explicit_draws,
             stream,
             scratch,
@@ -287,7 +273,6 @@ impl TapeActions {
         preprocess: Option<vk::CommandBuffer>,
     ) {
         let action = &self.actions[draw];
-        assert_ne!(action.count, 0, "generated tape region tail");
         let fixed = &self.fixed[action.fixed];
         let scratch = action.scratch.as_ref().map_or([0; 2], |range| {
             [
@@ -302,13 +287,15 @@ impl TapeActions {
             Execution {
                 indirect: [
                     self.stream.address + action.stream.start as u64,
-                    u64::from(fixed.layout.shape.stride()) * u64::from(action.count),
+                    action.stream.len() as u64,
                 ],
                 scratch,
-                // Exact ordered sequences, without a count load. The original
-                // guest gate applies to every draw in this region.
+                // One exact sequence; no count load or driver-injected
+                // count predicate. The original guest gate is unchanged.
+                count_address: 0,
+                capacity: 1,
             },
-            action.count,
+            1,
         );
     }
 
@@ -331,7 +318,7 @@ impl TapeActions {
             1,
             self.scratch.len() as u64,
             self.fixed.len() as u64,
-            self.regions,
+            self.actions.len() as u64,
         ]
     }
 }

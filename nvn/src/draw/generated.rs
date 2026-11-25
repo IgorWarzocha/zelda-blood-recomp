@@ -34,6 +34,50 @@ impl Draw {
         Ok(kind)
     }
 
+    pub(crate) fn same_generated_state(&self, next: &Self, dynamic_vertex_input: bool) -> bool {
+        let same_input = !dynamic_vertex_input
+            || self
+                .vertex_input
+                .as_ref()
+                .zip(next.vertex_input.as_ref())
+                .is_some_and(|(a, b)| a.same_declaration(b));
+        let same_view = |a: &Option<TextureView>, b: &Option<TextureView>| match (a, b) {
+            (Some(a), Some(b)) => a.same_view(b),
+            (None, None) => true,
+            _ => false,
+        };
+        same_input
+            && self.area == next.area
+            && [
+                self.viewport.x,
+                self.viewport.y,
+                self.viewport.width,
+                self.viewport.height,
+                self.viewport.min_depth,
+                self.viewport.max_depth,
+            ]
+            .map(f32::to_bits)
+                == [
+                    next.viewport.x,
+                    next.viewport.y,
+                    next.viewport.width,
+                    next.viewport.height,
+                    next.viewport.min_depth,
+                    next.viewport.max_depth,
+                ]
+                .map(f32::to_bits)
+            && self.scissor == next.scissor
+            && self.raster_values == next.raster_values
+            && self.colors.same_slots_by(&next.colors, same_view)
+            && same_view(&self.depth, &next.depth)
+            && same_view(&self.stencil, &next.stencil)
+            && match (&self.rate, &next.rate) {
+                (Some(a), Some(b)) => a.same_plan(b),
+                (None, None) => true,
+                _ => false,
+            }
+    }
+
     /// Vertex slices retain the exact guest BindVertexBuffer range. Direct
     /// index slices retain the declared count times index width. Neither guest
     /// contract extends to the rest of the host allocation behind that range.

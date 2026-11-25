@@ -180,14 +180,15 @@ impl Launch {
     pub(crate) fn buffer_uses(&self) -> impl Iterator<Item = crate::hazards::UseRef<'_>> + Clone {
         self.resources.buffers().iter()
     }
+    pub(crate) fn buffer_effects(&self) -> &BufferEffects {
+        self.resources.buffers()
+    }
+
     pub(crate) fn physical_accesses(&self) -> crate::PhysicalAccesses {
         crate::PhysicalAccesses::launch(self.resources.buffers())
     }
     pub(crate) fn image_uses(&self) -> &[ImageUse] {
         self.resources.images()
-    }
-    pub(crate) fn image_owner(&self) -> Option<&Arc<[ImageUse]>> {
-        self.resources.binding().map(|binding| &binding.images)
     }
     pub(crate) fn attachment_stores(&self) -> crate::output::AttachmentStores {
         self.resources.attachment_stores()

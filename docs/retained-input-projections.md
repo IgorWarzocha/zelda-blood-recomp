@@ -216,16 +216,9 @@ receipts remain required. Exact logical effects enter that recorder's existing
 ordered footprint, including earlier full overwrites. `BufferEffects` lends
 selected original rows with the actual pipeline stage scope and current direct
 operands; tape witnesses weakly nominate that same `InputGroup`. The hazard owner
-borrows these rows without a group or launch effect union. Dependency admission
-remembers prior-writer read visibility during the same traversal, then discards
-old history over every current write before inserting concurrent effects. Whole
-programmes and supported draw spans share the original tape planner, native
-command, storage and physical lease. Mixed streams lend original read rows to
-outer hazard history under the tape entry dependency and admit current sampled
-images after ordinary writers. Fixed attachment roles and internal transitions
-belong to the tape. The separate region unions, executable, slot pool and weak
-query rebinding are gone. Source-entry unions retain their external admission
-role. Dynamic
+borrows these rows without a group or launch effect union. It checks prior writes
+for all reads before publishing the operation's current reads and writes,
+preserving overlapping groups. Source and region entry unions remain. Dynamic
 vertex, index and indirect ranges keep their original admission. Scene and fade
 consumers borrow the same original rows; the stored length preserves operand
 ordinals and the final root boundary.

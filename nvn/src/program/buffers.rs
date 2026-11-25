@@ -1,5 +1,10 @@
 //! Preserve each helper's actual buffer consumers beside retained launch uses.
-use crate::{allocation::Span, commands::Op, hazards::Scope};
+use crate::{
+    allocation::Span,
+    commands::Op,
+    execute::BufferEffects,
+    hazards::{Scope, Use, UseRef},
+};
 use ash::vk;
 use vk::{AccessFlags2 as A, PipelineStageFlags2 as P};
 
@@ -35,24 +40,13 @@ pub(crate) fn visit(op: &Op, mut add: impl FnMut(&Span, Scope)) {
         }
         Op::SampleBoundary(owner, _) => add(
             owner.words(),
+            // Report batches use compute; clockless reset-only streams use fill.
             Scope::new(
-                P::COMPUTE_SHADER,
-                A::SHADER_STORAGE_READ | A::SHADER_STORAGE_WRITE,
+                P::CLEAR | P::COMPUTE_SHADER,
+                A::TRANSFER_WRITE | A::SHADER_STORAGE_READ | A::SHADER_STORAGE_WRITE,
                 true,
             ),
         ),
-        Op::SampleReduce(queries) => {
-            if let Some(query) = queries.first() {
-                add(
-                    query.owner().words(),
-                    Scope::new(
-                        P::COMPUTE_SHADER,
-                        A::SHADER_STORAGE_READ | A::SHADER_STORAGE_WRITE,
-                        true,
-                    ),
-                );
-            }
-        }
         Op::SampleReport(owner, report) => {
             add(
                 owner.words(),
@@ -81,7 +75,9 @@ pub(crate) fn visit(op: &Op, mut add: impl FnMut(&Span, Scope)) {
                     A::empty()
                 };
             let scope = Scope::new(P::COMPUTE_SHADER, access, write);
-            transfer.visit_raw(|span| add(span, scope));
+            for span in transfer.raw_spans() {
+                add(&span, scope);
+            }
         }
         Op::ReadBlocks(blocks) => add(&blocks.target, write),
         Op::Astc(decode) => decode.spans(|span| {
@@ -120,7 +116,8 @@ pub(crate) fn visit(op: &Op, mut add: impl FnMut(&Span, Scope)) {
         | Op::InitializeImage(_)
         | Op::Barrier(_)
         | Op::HostRead(_)
-        | Op::HostRaw(_) => {}
+        | Op::HostRaw(_)
+        | Op::SampleReduce(_) => {}
     }
 }
 
@@ -144,5 +141,40 @@ pub(super) fn visit_execution(
         }
     } else {
         visit(op, add);
+    }
+}
+
+pub(super) struct Effects<'a> {
+    launch: Option<&'a BufferEffects>,
+    direct: Vec<Use>,
+}
+impl Effects<'_> {
+    pub fn iter(&self) -> impl Iterator<Item = UseRef<'_>> + Clone {
+        self.launch
+            .into_iter()
+            .flat_map(BufferEffects::iter)
+            .chain(self.direct.iter().map(Use::borrow))
+    }
+}
+
+pub(super) fn uses<'a>(op: &'a Op, gate: Option<&crate::predicate::Gate>) -> Effects<'a> {
+    if let Op::Launch(launch) = op {
+        return Effects {
+            launch: Some(launch.buffer_effects()),
+            direct: Vec::new(),
+        };
+    }
+    let mut direct = Vec::new();
+    visit_execution(op, gate, |span, scope| {
+        if span.len != 0 {
+            direct.push(Use {
+                span: span.clone(),
+                scope,
+            });
+        }
+    });
+    Effects {
+        launch: None,
+        direct,
     }
 }

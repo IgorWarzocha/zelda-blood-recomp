@@ -16,17 +16,12 @@ impl Batches {
         sources: impl Iterator<Item = &'a Source>,
         clock: Option<&Arc<Engine>>,
     ) -> Result<Self, Error> {
-        Self::from_counts(sources.map(|source| source.timestamp_count), clock)
-    }
-
-    pub fn from_counts(
-        sources: impl Iterator<Item = u32>,
-        clock: Option<&Arc<Engine>>,
-    ) -> Result<Self, Error> {
         let mut batches = Vec::new();
         let mut sources = sources
             .enumerate()
-            .filter(|(_, count)| *count != 0)
+            .filter_map(|(index, source)| {
+                (source.timestamp_count != 0).then_some((index, source.timestamp_count))
+            })
             .peekable();
         let mut group = Vec::new();
         while let Some(first) = sources.next() {

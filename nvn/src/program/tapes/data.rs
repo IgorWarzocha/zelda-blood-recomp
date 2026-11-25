@@ -1,5 +1,5 @@
 //! Stable device tables retain scalar operands, never current guest input leases.
-use super::super::{outputs::cohort, stream::Entry};
+use super::super::{outputs::cohort, regions::Entry};
 use crate::{Error, commands::Op, context::Context, generated::storage::Storage};
 use ash::vk;
 use std::sync::Arc;
@@ -49,7 +49,7 @@ impl Table {
         patches: Vec<Patch>,
         cohort: Option<cohort::Plan>,
     ) -> Result<Self, Error> {
-        let mut storage = Storage::new(ctx, words.len() as u64 * 8, None)?;
+        let mut storage = Storage::new(ctx, 16 + words.len() as u64 * 8, None)?;
         storage.write_words(0, &words)?;
         Ok(Self {
             storage,
@@ -60,7 +60,7 @@ impl Table {
     }
 
     pub fn address(&self) -> u64 {
-        self.storage.address
+        self.storage.address + 16
     }
     pub fn input_bytes(&self) -> u64 {
         self.words.len() as u64 * 8

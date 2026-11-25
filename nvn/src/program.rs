@@ -3,6 +3,7 @@ mod cpu_projection;
 pub use accesses::PhysicalAccesses;
 pub use cpu_projection::CpuAccess;
 mod buffers;
+mod compare_batch;
 pub(crate) use buffers::visit as visit_scene_buffer_uses;
 mod build;
 mod dependencies;
@@ -16,6 +17,7 @@ mod predicate;
 mod preparation;
 pub(crate) mod probe;
 mod raw;
+mod regions;
 mod rendering;
 mod seed_images;
 pub(crate) mod shader_data;
@@ -70,10 +72,10 @@ impl Program {
     pub(crate) fn retire_physical(mut self) -> RetiredProgram {
         if let Some(compiled) = Arc::get_mut(&mut self.0)
             && let Product::Ready(encoding) = &mut compiled.product
+            && let Some(mut tape) = encoding._tape.take()
         {
-            for mut tape in encoding._tapes.drain(..) {
-                tape.mark_physical_retirement();
-            }
+            tape.mark_physical_retirement();
+            drop(tape);
         }
         RetiredProgram { _program: self }
     }
@@ -327,7 +329,8 @@ enum Product {
 
 pub(crate) struct Encoding {
     pub(crate) samples: Arc<crate::samples::Effects>,
-    _tapes: Vec<tapes::Lease>,
+    _generated: Vec<Arc<crate::generated::Run>>,
+    _tape: Option<tapes::Lease>,
     pub(crate) tape_work: [u64; tapes::WORK],
     pub(crate) generated_work: [u64; 10],
     pub(crate) generated_refusals: [u64; 9],
@@ -340,6 +343,7 @@ pub(crate) struct Encoding {
     pub(crate) report_work: [u64; 11],
     _reports: Vec<outputs::ReportBatch>,
     pub(crate) report_cuts: Vec<observation::ReportCut>,
+    _compare_tables: Vec<crate::allocation::Span>,
     pub(crate) dependency_work: [u64; 12],
     pub(crate) copy_work: [u64; 5],
     pub(crate) detile_work: [u64; 2],
@@ -360,7 +364,7 @@ impl Drop for Compiled {
     fn drop(&mut self) {
         if let Product::Ready(encoding) = &mut self.product {
             // Return native structure before destroying the current source graph.
-            encoding._tapes.clear();
+            drop(encoding._tape.take());
             for slot in encoding.slots.drain(..) {
                 self.ctx.retire_program_storage(slot);
             }

@@ -342,9 +342,9 @@ fn label(p: &Compiled) -> String {
     let (mut resolved, mut batches) = (0, 0);
     for op in p.ops() {
         *ops.entry(kind(op)).or_insert(0) += 1;
-        if let Op::SampleReduce(queries) = op {
-            resolved += queries.len();
-            batches += queries.len().div_ceil(crate::samples::BATCH_QUERIES);
+        if let Op::SampleReduce(reduction) = op {
+            resolved += reduction.query_count();
+            batches += reduction.batch_count();
         }
     }
     if let Ok(encoding) = p.encoding() {

@@ -3,14 +3,16 @@
 mod issue;
 pub(crate) mod query;
 mod recording;
+mod reduction;
 use crate::{Device, Error, PhysicalSlice, Recorder, commands::Op, context::Context};
 use ash::vk;
 pub(crate) use issue::Ledger;
 use query::{Query, Slots};
 pub(crate) use recording::{Effects, Recording};
+pub(crate) use reduction::Reduction;
 use std::sync::{Arc, Mutex};
 
-pub(crate) const BATCH_QUERIES: usize = 128;
+const BATCH_QUERIES: usize = 128;
 
 #[derive(Clone, Copy)]
 pub(crate) enum Boundary {
@@ -24,8 +26,10 @@ pub struct Samples(Arc<Inner>);
 struct Inner {
     ctx: Arc<Context>,
     words: PhysicalSlice,
+    scratch: crate::allocation::Span,
     slots: Mutex<Slots>,
-    engine: Arc<crate::timestamp::Engine>,
+    layout: vk::PipelineLayout,
+    sum: vk::Pipeline,
 }
 
 impl Device {
@@ -34,24 +38,52 @@ impl Device {
         if ctx.caps.core.occlusion_query_precise == 0 {
             return Ok(None);
         }
-        let pool = self.pool(8, false)?;
-        let inner = Inner {
+        let pool = self.pool((BATCH_QUERIES as u64 + 1) * 8, false)?;
+        let mut inner = Inner {
             ctx: ctx.clone(),
             words: pool.slice(0, 8)?,
+            scratch: pool.slice(8, BATCH_QUERIES as u64 * 8)?.span,
             slots: Default::default(),
-            engine: self.report_engine()?,
+            sum: vk::Pipeline::null(),
+            layout: vk::PipelineLayout::null(),
         };
+        let push = [vk::PushConstantRange::default()
+            .stage_flags(vk::ShaderStageFlags::COMPUTE)
+            .size(24)];
+        let code = ash::util::read_spv(&mut std::io::Cursor::new(include_bytes!("sum.comp.spv")))
+            .map_err(|_| Error::Invalid("invalid sample sum shader"))?;
+        unsafe {
+            inner.layout = ctx.vk.create_pipeline_layout(
+                &vk::PipelineLayoutCreateInfo::default().push_constant_ranges(&push),
+                None,
+            )?;
+            let stage = native_vk::graphics::DeviceShaderStage {
+                stage: vk::ShaderStageFlags::COMPUTE,
+                spirv: &code,
+                specialization: &[],
+                subgroup32: false,
+                full_subgroups: false,
+            };
+            inner.sum =
+                ctx.renderer
+                    .create_compute_pipeline(inner.layout, &stage, "nvn.sample_sum")?;
+        }
         let init = self.compile(|r| r.clear_physical(&inner.words, 0))?;
         self.submit(&[init])?;
         Ok(Some(Samples(Arc::new(inner))))
     }
 }
 
-impl Samples {
-    pub(crate) fn engine(&self) -> &Arc<crate::timestamp::Engine> {
-        &self.0.engine
+impl Drop for Inner {
+    fn drop(&mut self) {
+        unsafe {
+            self.ctx.vk.destroy_pipeline(self.sum, None);
+            self.ctx.vk.destroy_pipeline_layout(self.layout, None);
+        }
     }
+}
 
+impl Samples {
     pub(crate) fn words(&self) -> &crate::allocation::Span {
         &self.0.words.span
     }
