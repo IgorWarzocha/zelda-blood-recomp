@@ -1,6 +1,6 @@
 use crate::{
     DescriptorMaterial, Draw, Error, MaterialBinding, PhysicalSlice, Pipeline, Recorder,
-    ShaderPacket, Surface, commands::Op, descriptor::Bound,
+    ShaderPacket, commands::Op, descriptor::Bound,
 };
 use ash::vk;
 use std::sync::Arc;
@@ -37,6 +37,7 @@ pub(crate) struct Launch {
     action: Action,
     buffer_stages: vk::PipelineStageFlags2,
     buffer_writes: bool,
+    buffer_scope: crate::hazards::BufferScope,
     buffer_operands: Option<Arc<[crate::hazards::Use]>>,
     resources: plan::Invocation,
     plan: Option<plan::WeakPlan>,
@@ -134,6 +135,7 @@ impl Launch {
             action: self.action.clone(),
             buffer_stages: self.buffer_stages,
             buffer_writes: self.buffer_writes,
+            buffer_scope: self.buffer_scope,
             buffer_operands: self.buffer_operands.clone(),
         }))
     }
@@ -189,6 +191,12 @@ impl Launch {
                 .flat_map(|rows| rows.iter().map(crate::hazards::Use::borrow)),
         )
     }
+    pub(crate) fn buffer_scope(&self) -> crate::hazards::BufferScope {
+        self.buffer_scope
+    }
+    pub(crate) fn readonly_storage(&self) -> bool {
+        !self.buffer_scope.scope.write && !self.resources.shader_writes()
+    }
     pub(crate) fn physical_accesses(self: &Arc<Self>) -> crate::PhysicalAccesses {
         crate::PhysicalAccesses::launch(self)
     }
@@ -213,17 +221,6 @@ impl Launch {
         match &self.action {
             Action::Draw(draw) => Some(draw),
             _ => None,
-        }
-    }
-
-    pub(crate) fn physical_image_writes(&self, mut visit: impl FnMut(&Surface)) {
-        for image in self
-            .resources
-            .images()
-            .iter()
-            .filter(|image| image.writes())
-        {
-            visit(&image.surface);
         }
     }
 
@@ -275,10 +272,11 @@ impl Recorder<'_> {
         for check in packet.null_checks.iter().flat_map(|checks| checks.iter()) {
             check.record(self)?;
         }
-        let buffer_writes = buffers::admit(self, packet, p, graphics)?;
+        let (buffer_stages, buffer_writes, mut buffer_scope) =
+            buffers::admit(self, packet, p, graphics)?;
         let mut operands = Vec::new();
         match &action {
-            Action::Indirect(s) => buffers::indirect(&mut operands, self, s)?,
+            Action::Indirect(s) => buffers::indirect(&mut operands, &mut buffer_scope, self, s)?,
             Action::Draw(d) => {
                 d.check()?;
                 if p.0.dynamic_vertex_input && d.vertex_input.is_none() {
@@ -293,7 +291,13 @@ impl Recorder<'_> {
                     declaration.check(values, &p.0.ctx.caps)?;
                 }
                 p.0.output.as_ref().unwrap().check(d, &p.0)?;
-                buffers::draw(&mut operands, self, d, p.0.dynamic_vertex_input)?;
+                buffers::draw(
+                    &mut operands,
+                    &mut buffer_scope,
+                    self,
+                    d,
+                    p.0.dynamic_vertex_input,
+                )?;
                 if d.targets()
                     .any(|v| !Arc::ptr_eq(self.ctx, &v.surface().0.ctx))
                 {
@@ -313,8 +317,9 @@ impl Recorder<'_> {
             pipeline: p.clone(),
             packet: packet.clone(),
             action,
-            buffer_stages: buffers::shader_stages(p.0.stages),
+            buffer_stages,
             buffer_writes,
+            buffer_scope,
             buffer_operands: (!operands.is_empty()).then(|| operands.into()),
         })));
         if !p.installed()

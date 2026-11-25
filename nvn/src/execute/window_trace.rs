@@ -168,21 +168,21 @@ struct Arguments<'a>(&'a DrawArgs);
 impl fmt::Display for Arguments<'_> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self.0 {
-            DrawArgs::Direct {
-                count,
-                instances,
-                first,
+            DrawArgs::Direct(vk::DrawIndirectCommand {
+                vertex_count: count,
+                instance_count: instances,
+                first_vertex: first,
                 first_instance,
-            } => {
+            }) => {
                 write!(f, "direct:{count}:{instances}:{first}:{first_instance}")
             }
-            DrawArgs::Indexed {
-                count,
-                instances,
-                first,
+            DrawArgs::Indexed(vk::DrawIndexedIndirectCommand {
+                index_count: count,
+                instance_count: instances,
+                first_index: first,
                 vertex_offset,
                 first_instance,
-            } => {
+            }) => {
                 write!(
                     f,
                     "indexed:{count}:{instances}:{first}:{vertex_offset}:{first_instance}"

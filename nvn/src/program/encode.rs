@@ -91,51 +91,52 @@ pub(super) fn record_op<'a>(
             scene.record(cmd)?;
             scene.images(|surface, _, write| {
                 if write {
-                    images.write(surface.0.handle);
+                    images.write(surface);
                 } else {
-                    images.other_read(surface.0.handle);
+                    images.other_read(surface);
                 }
             });
         }
         Op::TileTransfer(t) => {
             t.record(cmd);
             if t.to_image() {
-                images.write(t.image().0.handle);
+                images.write(t.image());
             } else {
-                images.other_read(t.image().0.handle);
+                images.other_read(t.image());
             }
         }
         Op::ReadBlocks(r) => {
             r.record(cmd);
             // This reads retained compressed blocks, not the decoded Vulkan image.
+            images.seed(&r.image);
         }
         Op::Astc(d) => {
             d.record(cmd);
-            images.write(d.image().0.handle);
+            images.write(d.image());
         }
         Op::CopyImage(c) => {
             c.record(cmd);
-            images.other_read(c.src.0.handle);
-            images.write(c.dst.0.handle);
+            images.other_read(&c.src);
+            images.write(&c.dst);
         }
         Op::Regions(r) => {
             r.record(cmd);
             if r.read {
-                images.copy_read(r.image.0.handle);
+                images.copy_read(&r.image);
             } else {
-                images.write(r.image.0.handle);
+                images.write(&r.image);
             }
         }
         Op::Clear(c) => {
             let s = c.view.surface();
             let (stages, access) = c.destination();
             s.0.barrier(cmd, false, stages, access);
-            images.write(s.0.handle);
+            images.write(s);
             c.encode(cmd, gate);
         }
         Op::ClearTexture(c) => {
             c.encode(cmd);
-            images.write(c.surface.0.handle);
+            images.write(&c.surface);
         }
         Op::ColorMask(c) => {
             let s = c.view.surface();
@@ -145,7 +146,7 @@ pub(super) fn record_op<'a>(
                 vk::PipelineStageFlags2::COLOR_ATTACHMENT_OUTPUT,
                 vk::AccessFlags2::COLOR_ATTACHMENT_READ | vk::AccessFlags2::COLOR_ATTACHMENT_WRITE,
             );
-            images.write(s.0.handle);
+            images.write(s);
             c.encode(cmd, gate);
         }
         Op::StencilMask(c) => {
@@ -158,7 +159,7 @@ pub(super) fn record_op<'a>(
                 vk::AccessFlags2::DEPTH_STENCIL_ATTACHMENT_READ
                     | vk::AccessFlags2::DEPTH_STENCIL_ATTACHMENT_WRITE,
             );
-            images.write(s.0.handle);
+            images.write(s);
             c.encode(cmd, gate);
         }
         Op::InitializeImage(surface) => {
@@ -168,14 +169,14 @@ pub(super) fn record_op<'a>(
                 vk::PipelineStageFlags2::ALL_COMMANDS,
                 vk::AccessFlags2::MEMORY_READ | vk::AccessFlags2::MEMORY_WRITE,
             );
-            images.write(surface.0.handle);
+            images.initialize(surface);
         }
         Op::Image(copy) => {
             copy.record(cmd, images.copied(copy.surface.0.handle));
             if copy.transfer == Transfer::Read {
-                images.copy_read(copy.surface.0.handle);
+                images.copy_read(&copy.surface);
             } else {
-                images.write(copy.surface.0.handle);
+                images.write(&copy.surface);
             }
         }
         Op::Copy { src, dst, .. } => {

@@ -1,5 +1,9 @@
 //! Preserve each helper's actual buffer consumers beside retained launch uses.
-use crate::{allocation::Span, commands::Op, hazards::Scope};
+use crate::{
+    allocation::Span,
+    commands::Op,
+    hazards::{BufferScope, Scope},
+};
 use ash::vk;
 use vk::{AccessFlags2 as A, PipelineStageFlags2 as P};
 
@@ -143,4 +147,13 @@ pub(super) fn visit_execution(
     } else {
         visit(op, add);
     }
+}
+
+pub(super) fn scope(op: &Op, gate: Option<&crate::predicate::Gate>) -> BufferScope {
+    if let Op::Launch(launch) = op {
+        return launch.buffer_scope();
+    }
+    let mut result = BufferScope::default();
+    visit_execution(op, gate, |span, scope| result.add(span, scope));
+    result
 }

@@ -1,25 +1,17 @@
 //! Reuse the recorded partition and native operands. Changed physical ranges
 //! still prove every deferred-output dependency at its original operation.
 use super::super::{buffers, outputs::Writes, stream::Entry};
-use super::{
-    identity::Identity,
-    plan::{self, Kind},
-};
-use crate::{commands::Op, context::Context, execute::GeneratedIdentity, samples::Boundary};
-use ash::vk::{AccessFlags2 as A, Handle, PipelineStageFlags2 as P};
+use super::{identity::Identity, plan::Kind};
+use crate::{commands::Op, execute::GeneratedIdentity, hazards::BufferScope, samples::Boundary};
+use ash::vk::Handle;
 use std::{collections::HashSet, sync::Arc};
 
 impl Identity {
-    pub fn matches(&self, ctx: &Context, entries: &[Entry<'_>], sources: &[u32]) -> bool {
-        self.difference(ctx, entries, sources).is_none()
+    pub fn matches(&self, entries: &[Entry<'_>], sources: &[u32]) -> bool {
+        self.difference(entries, sources).is_none()
     }
 
-    pub fn difference(
-        &self,
-        ctx: &Context,
-        entries: &[Entry<'_>],
-        sources: &[u32],
-    ) -> Option<usize> {
+    pub fn difference(&self, entries: &[Entry<'_>], sources: &[u32]) -> Option<usize> {
         if self.sources != sources || self.kinds.len() != entries.len() {
             return Some(20);
         }
@@ -36,15 +28,15 @@ impl Identity {
         let same_gate =
             |id: u32, entry: Entry<'_>| gate(entries[self.gates[id as usize]]) == gate(entry);
         let mut pending = Writes::default();
-        let mut group: Option<&Arc<GeneratedIdentity>> = None;
-        let mut scope = [0; 4];
+        let mut group: Option<(&Arc<GeneratedIdentity>, BufferScope)> = None;
         for (entry, kind) in entries.iter().zip(&self.kinds) {
             let op = entry.op;
-            let buffer_writes = entry_scope(ctx, *entry, &mut scope);
             let valid = match (kind, op) {
                 (
                     Kind::Draw {
                         fixed,
+                        max_draw_count,
+                        scope,
                         counter,
                         gate: id,
                         copy_gate,
@@ -56,13 +48,17 @@ impl Identity {
                     Op::Launch(launch),
                 ) => {
                     if let Some(fixed) = fixed {
-                        group = Some(fixed);
+                        group = Some((fixed, *scope));
                     }
                     if launch.draw().is_none()
-                        || buffer_writes
-                        || group.is_none_or(|fixed| !fixed.matches_proof(launch))
+                        || !launch.readonly_storage()
+                        || launch.generated_draw_count() > *max_draw_count
+                        || group.is_none_or(|(fixed, _)| !fixed.matches_proof(launch))
                     {
                         return Some(21);
+                    }
+                    if !group.unwrap().1.covers(launch.buffer_scope()) {
+                        return Some(23);
                     }
                     if *counter != launch.samples.as_ref().map_or(0, |owner| owner.identity())
                         || match (id, entry.gate) {
@@ -91,7 +87,6 @@ impl Identity {
                     Kind::Dispatch {
                         fixed,
                         scope,
-                        writes,
                         flush,
                     },
                     Op::Launch(launch),
@@ -99,16 +94,7 @@ impl Identity {
                     if entry.gate.is_some() || launch.needs_materials() || !fixed.matches(launch) {
                         return Some(21);
                     }
-                    let mut current = [0; 2];
-                    let mut writer = false;
-                    for use_ in launch.buffer_uses() {
-                        current[0] |= use_.scope.stages.as_raw();
-                        current[1] |= use_.scope.access.as_raw();
-                        writer |= use_.scope.write;
-                    }
-                    if writer && !*writes
-                        || current.iter().zip(scope).any(|(now, old)| now & !old != 0)
-                    {
+                    if !scope.covers(launch.buffer_scope()) {
                         return Some(23);
                     }
                     flush_or_disjoint(&mut pending, *flush, op)
@@ -203,13 +189,11 @@ impl Identity {
             if !valid {
                 return Some(24);
             }
-        }
-        if scope
-            .iter()
-            .zip(&self.entry)
-            .any(|(now, old)| now & !old != 0)
-        {
-            return Some(23);
+            // Launch admission retains every changing scope. Only a matched
+            // helper rechecks its fixed-arity current operands.
+            if !matches!(op, Op::Launch(_)) && !self.entry.covers(buffers::scope(op, None)) {
+                return Some(23);
+            }
         }
         None
     }
@@ -230,39 +214,4 @@ fn flush_or_disjoint(pending: &mut Writes, flush: bool, op: &Op) -> bool {
     } else {
         !pending.touches(op)
     }
-}
-
-pub(super) fn entry_scope(ctx: &Context, entry: Entry<'_>, out: &mut [u64; 4]) -> bool {
-    let writers = plan::shaders(&ctx.caps) | P::ALL_TRANSFER;
-    let readers = writers | P::VERTEX_ATTRIBUTE_INPUT | P::INDEX_INPUT | P::DRAW_INDIRECT;
-    let mut writes = false;
-    buffers::visit(entry.op, |span, scope| {
-        writes |= scope.write;
-        out[0] |= (if scope.write {
-            readers
-                | if span.buffer.conditional {
-                    P::CONDITIONAL_RENDERING_EXT
-                } else {
-                    P::empty()
-                }
-        } else {
-            writers
-        })
-        .as_raw();
-        out[1] |= (if scope.write {
-            A::MEMORY_READ | A::MEMORY_WRITE
-        } else {
-            A::MEMORY_WRITE
-        })
-        .as_raw();
-        out[2] |= scope.stages.as_raw();
-        out[3] |= scope.access.as_raw();
-    });
-    if matches!(entry.op, Op::Launch(launch) if launch.draw().is_some()) && entry.gate.is_some() {
-        out[0] |= writers.as_raw();
-        out[1] |= A::MEMORY_WRITE.as_raw();
-        out[2] |= P::COMPUTE_SHADER.as_raw();
-        out[3] |= A::SHADER_STORAGE_READ.as_raw();
-    }
-    writes
 }
