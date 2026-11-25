@@ -124,6 +124,21 @@ impl Storage {
         }
         Ok(())
     }
+
+    /// Publish an exact admitted word patch into an exclusive table. The words
+    /// themselves are its only host shadow; no byte repack or second copy is needed.
+    pub(crate) fn write_words(&mut self, first: usize, words: &[u64]) -> Result<(), Error> {
+        let offset = first
+            .checked_mul(8)
+            .and_then(|offset| offset.checked_add(RECORD_OFFSET))
+            .ok_or(Error::Invalid("generated table word offset"))?;
+        // Every u64 is fully initialized, has no padding, and was previously
+        // serialized using to_ne_bytes. Borrowing its bytes preserves that ABI.
+        let bytes = unsafe {
+            std::slice::from_raw_parts(words.as_ptr().cast::<u8>(), std::mem::size_of_val(words))
+        };
+        self.write_private(offset, bytes)
+    }
     pub(crate) fn write_changed(
         &mut self,
         bytes: &[u8],
