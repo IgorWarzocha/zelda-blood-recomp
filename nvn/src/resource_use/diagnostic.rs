@@ -45,28 +45,6 @@ impl ResourceMatch {
     }
 }
 
-impl Recording {
-    /// Failure-only companion to `refers_to`; never replaces the admission guard.
-    pub fn resource_match(&self, query: &impl crate::ResourceQuery) -> Option<ResourceMatch> {
-        if self.used.values().any(|mapping| mapping.referred_by(query)) {
-            return Some(ResourceMatch::at("mapping", None, None, &self.ops));
-        }
-        if let Some(row) = self
-            .physical
-            .iter()
-            .find(|row| query.physical(row.access.address, row.access.size))
-        {
-            return Some(ResourceMatch::at(
-                "physical_access",
-                Some(row.index),
-                None,
-                &self.ops,
-            ));
-        }
-        ops_match(&self.ops, query)
-    }
-}
-
 pub(crate) fn ops_match(ops: &[Op], query: &impl ResourceQuery) -> Option<ResourceMatch> {
     for (index, op) in ops.iter().enumerate() {
         if let Op::Launch(launch) = op {

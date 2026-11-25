@@ -197,7 +197,7 @@ pub(super) fn ready_prefix(
         if *program == end {
             break;
         }
-        match list.programs[*program].prepared() {
+        match list.programs[*program].prepared(Some(&|pso| gpu.demand.pipeline(pso))) {
             Ok(Some(ready)) => {
                 batch.push(ready);
                 *program += 1;

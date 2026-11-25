@@ -1,6 +1,6 @@
 //! Operation ranges borrow the original immutable physical row book.
 use super::ordered::{PhysicalAccess, Positioned};
-use crate::{execute::BufferEffects, hazards::UseRef};
+use crate::{execute::Launch, hazards::UseRef};
 use std::{
     ops::{Deref, Range},
     sync::Arc,
@@ -53,7 +53,7 @@ enum Owner {
     #[default]
     Empty,
     Recording(Arc<Rows>, Range<usize>),
-    Launch(Arc<BufferEffects>),
+    Launch(Arc<Launch>),
 }
 
 impl PhysicalAccesses {
@@ -66,12 +66,10 @@ impl PhysicalAccesses {
         }
     }
 
-    pub(crate) fn launch(uses: &Arc<BufferEffects>) -> Self {
-        if uses.iter().next().is_none() {
-            Self::default()
-        } else {
-            Self(Owner::Launch(uses.clone()))
-        }
+    pub(crate) fn launch(launch: &Arc<Launch>) -> Self {
+        // Source owns this metadata beside the same Op::Launch. The loan
+        // cannot extend executable or descriptor lifetime beyond that source.
+        Self(Owner::Launch(launch.clone()))
     }
 
     fn rows(&self) -> &[Positioned] {
@@ -86,7 +84,7 @@ impl PhysicalAccesses {
             Owner::Launch(uses) => Some(uses),
             _ => None,
         };
-        uses.into_iter().flat_map(|uses| uses.iter())
+        uses.into_iter().flat_map(|launch| launch.buffer_uses())
     }
 
     pub fn iter(&self) -> impl Iterator<Item = PhysicalAccess> + Clone + '_ {
