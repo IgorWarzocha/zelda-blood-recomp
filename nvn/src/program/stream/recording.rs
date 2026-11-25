@@ -62,14 +62,6 @@ pub(super) fn record_prepared<'a>(
     let mut seen = Hazards::default();
     let mut images = Images::default();
     let mut rendering = Rendering::ordinary(rate_reopens);
-    let batches = if marks.is_none() {
-        compare_batch::Batch::plan(&entries)
-    } else {
-        Vec::new()
-    };
-    let mut batches = batches.iter().peekable();
-    let mut emitted = None;
-    let mut compare_tables = Vec::new();
     let mut report_cuts = Vec::new();
     let mut entry_index = 0;
     let mut first_segment = true;
@@ -154,27 +146,7 @@ pub(super) fn record_prepared<'a>(
                     entry_index = range.end;
                     return Ok(Some(Boundary::Retained));
                 }
-                if let Some(batch) = batches.next_if(|batch| batch.head == entry_index) {
-                    dependencies.before(op, ctx, cmd, &mut rendering);
-                    rendering.end(ctx, cmd, Cut::Command(Command::Compare));
-                    compare_tables.push(batch.record(
-                        ctx,
-                        cmd,
-                        &entries,
-                        &mut seen,
-                        &mut summary.buffer_work,
-                    )?);
-                    rendering.compare_preamble(batch.rows.len() as u64);
-                    emitted = Some(batch.rows.iter().copied().peekable());
-                }
-                let moved = emitted
-                    .as_mut()
-                    .is_some_and(|rows| rows.next_if_eq(&entry_index).is_some());
                 entry_index += 1;
-                if moved {
-                    dependencies.record(op);
-                    continue;
-                }
                 let mut ops = entries[entry_index..]
                     .iter()
                     .take_while(|next| next.source == entry.source && !next.report_cut)
@@ -249,23 +221,41 @@ pub(super) fn record_prepared<'a>(
                         dependencies.record(op);
                         continue;
                     }
-                    record_op(
-                        ctx,
-                        cmd,
-                        op,
-                        &mut seen,
-                        &mut images,
-                        &mut rendering,
-                        &mut summary.published_reads,
-                        &mut summary.buffer_work,
-                        &mut samples,
-                        entry.gate,
-                        || {
-                            if let Some(marks) = marks {
-                                marks.ready(ctx, cmd, mark_index);
-                            }
-                        },
-                    )?;
+                    if matches!(op, Op::SampleReduce(_)) {
+                        if let Some(marks) = marks {
+                            marks.ready(ctx, cmd, mark_index);
+                        }
+                        outputs.queue(cmd, op, None, &mut samples)?;
+                        // Issued slots must be copied before a following native
+                        // command resets them, even without a counter reader.
+                        outputs.flush(
+                            ctx,
+                            cmd,
+                            &mut seen,
+                            &mut rendering,
+                            &mut summary.buffer_work,
+                            outputs::Cause::AliasOrOpaque,
+                            None,
+                        )?;
+                    } else {
+                        record_op(
+                            ctx,
+                            cmd,
+                            op,
+                            &mut seen,
+                            &mut images,
+                            &mut rendering,
+                            &mut summary.published_reads,
+                            &mut summary.buffer_work,
+                            &mut samples,
+                            entry.gate,
+                            || {
+                                if let Some(marks) = marks {
+                                    marks.ready(ctx, cmd, mark_index);
+                                }
+                            },
+                        )?;
+                    }
                     dependencies.record(op);
                 }
                 if entry.report_cut {
@@ -374,7 +364,6 @@ pub(super) fn record_prepared<'a>(
         report_work: outputs.report_work,
         reports: outputs.reports,
         report_cuts,
-        compare_tables,
         dependency_work: dependencies.work,
         copy_work: summary.copy_work,
         detile_work: summary.detile_work,

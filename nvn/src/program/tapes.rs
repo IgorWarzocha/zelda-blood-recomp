@@ -1,12 +1,12 @@
 //! One retired native product serves complete programmes and embedded draw spans.
 mod command;
-mod compares;
 mod data;
 mod draws;
 mod exact;
 mod facts;
 mod identity;
 mod idle;
+mod matching;
 mod outputs;
 mod plan;
 mod prepare;
@@ -27,8 +27,8 @@ use crate::{
 use ash::vk;
 pub(crate) use command::Recycler as CommandRecycler;
 use data::Table;
+use identity::Identity;
 use idle::Idle;
-use plan::Input;
 pub(super) use prepare::draw_count;
 use std::sync::{Arc, Mutex, Weak};
 

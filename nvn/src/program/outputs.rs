@@ -22,14 +22,9 @@ use super::{
     rendering::{Cut, Rendering},
 };
 use crate::{
-    Error,
-    commands::Op,
-    context::Context,
-    hazards::{Hazards, Scope},
-    samples::Recording,
-    timestamp::Batch,
+    Error, commands::Op, context::Context, hazards::Hazards, samples::Recording, timestamp::Batch,
 };
-use ash::vk::{self, AccessFlags2 as A, PipelineStageFlags2 as P};
+use ash::vk;
 use step::Step;
 
 #[derive(Default)]
@@ -139,47 +134,26 @@ impl<'a> Pending<'a> {
         let engine = self
             .items
             .iter()
-            .find_map(|item| item.timestamp.map(|batch| batch.engine().clone()));
-        let mut compared = false;
-        if let Some(engine) = engine {
-            let mut recorder = batch::Recorder::new(
-                ctx,
-                cmd,
-                engine,
-                seen,
-                buffer_work,
-                &mut self.report_work,
-                &mut self.reports,
-            );
-            for item in self.items.drain(..) {
-                recorder.append(item)?;
-            }
-            compared = recorder.finish(compare)?;
-        } else {
-            // Counter-only streams do not require a calibrated timestamp engine.
-            // The normal report path above always has its original engine.
-            for step in self.items.drain(..) {
-                let span = step.counter.unwrap().words();
-                let dependencies = seen.access(|visit| {
-                    visit(
-                        span,
-                        Scope::new(
-                            P::CLEAR | P::COMPUTE_SHADER,
-                            A::TRANSFER_WRITE | A::SHADER_STORAGE_READ | A::SHADER_STORAGE_WRITE,
-                            true,
-                        ),
-                    );
-                });
-                synchronize_buffers(ctx, cmd, &dependencies, buffer_work);
-                if step.reset {
-                    unsafe {
-                        ctx.vk
-                            .cmd_fill_buffer(cmd, span.buffer.handle, span.offset, span.len, 0);
-                    }
-                }
-                crate::samples::reduce(step.queries.as_slice(), cmd);
-            }
+            .find_map(|item| {
+                item.timestamp
+                    .map(Batch::engine)
+                    .or_else(|| item.counter.map(crate::Samples::engine))
+            })
+            .expect("query output executor")
+            .clone();
+        let mut recorder = batch::Recorder::new(
+            ctx,
+            cmd,
+            engine,
+            seen,
+            buffer_work,
+            &mut self.report_work,
+            &mut self.reports,
+        );
+        for item in self.items.drain(..) {
+            recorder.append(item)?;
         }
+        let compared = recorder.finish(compare)?;
         self.writes.clear();
         self.work[FUSED_COMPARE] += u64::from(compared);
         Ok(compared)

@@ -1,5 +1,6 @@
 //! One native action consumes adjacent compatible original draw records.
-use super::plan::{Input, Kind};
+use super::super::stream::Entry;
+use super::{identity::Identity, plan::Kind};
 use crate::execute::Launch;
 
 fn feedback(first: &Launch, next: &Launch) -> bool {
@@ -13,7 +14,7 @@ fn feedback(first: &Launch, next: &Launch) -> bool {
     })
 }
 
-pub(super) fn form(input: &mut Input<'_>, limit: u32) {
+pub(super) fn form(input: &mut Identity, entries: &[Entry<'_>], limit: u32) {
     input.regions = input.draws.len() as u64;
     let mut head = 0;
     for next in 1..input.draws.len() {
@@ -40,8 +41,8 @@ pub(super) fn form(input: &mut Input<'_>, limit: u32) {
                 flush: false,
                 ..
             } if next_gate == gate && next_counter == counter);
-        let first_launch = input.launch(head);
-        let next_launch = input.launch(next);
+        let first_launch = input.launch(entries, head);
+        let next_launch = input.launch(entries, next);
         if adjacent
             && first_launch
                 .generated_identity()
@@ -56,9 +57,10 @@ pub(super) fn form(input: &mut Input<'_>, limit: u32) {
                 unreachable!()
             };
             *count += 1;
-            let Kind::Draw { count, .. } = &mut input.kinds[tail] else {
+            let Kind::Draw { fixed, count, .. } = &mut input.kinds[tail] else {
                 unreachable!()
             };
+            *fixed = None;
             *count = 0;
             input.regions -= 1;
         } else {

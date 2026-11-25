@@ -15,7 +15,7 @@ pub(super) struct Facts {
     pub dependencies: [u64; 12],
     pub copies: [u64; 5],
     pub buffers: [u64; 4],
-    pub fixed_dispatch_reads: u64,
+    pub published_reads: u64,
     pub writes: Vec<Weak<Image>>,
 }
 
@@ -54,7 +54,6 @@ impl Facts {
             report_work: self.reports,
             reports: Vec::new(),
             report_cuts: Vec::new(),
-            compare_tables: Vec::new(),
             dependency_work: self.dependencies,
             copy_work: self.copies,
             detile_work: [0; 2],
@@ -68,7 +67,7 @@ impl Facts {
             has_shaders: true,
             scene: Vec::new(),
             window_writes: Default::default(),
-            published_reads: counts.published_reads + self.fixed_dispatch_reads,
+            published_reads: self.published_reads,
             reader_releases: self.writes.len() as u64,
         }
     }

@@ -1,6 +1,6 @@
 //! The sealed command encoder is shared by ordinary and sampled commands.
 use super::{
-    Source, buffers, compare_batch, dependencies,
+    Source, buffers, dependencies,
     encode::record_op,
     images::Images,
     ordered, outputs,
@@ -55,7 +55,6 @@ pub(super) struct Recorded {
     pub report_work: outputs::ReportWork,
     pub reports: Vec<outputs::ReportBatch>,
     pub report_cuts: Vec<super::observation::ReportCut>,
-    pub compare_tables: Vec<crate::allocation::Span>,
     pub dependency_work: [u64; 12],
     pub copy_work: [u64; 5],
     pub detile_work: [u64; 2],

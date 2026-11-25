@@ -186,6 +186,9 @@ impl Launch {
     pub(crate) fn image_uses(&self) -> &[ImageUse] {
         self.resources.images()
     }
+    pub(crate) fn image_owner(&self) -> Option<&Arc<[ImageUse]>> {
+        self.resources.binding().map(|binding| &binding.images)
+    }
     pub(crate) fn attachment_stores(&self) -> crate::output::AttachmentStores {
         self.resources.attachment_stores()
     }

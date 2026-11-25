@@ -11,11 +11,25 @@ use ash::vk::{self, AccessFlags2 as A, PipelineStageFlags2 as P};
 
 pub(in crate::program) const MAX_QUERY_VALUES: usize = 4096;
 
+enum Queries<'a> {
+    Pending(std::vec::IntoIter<Query>),
+    Issued(&'a [Query]),
+}
+
+impl Queries<'_> {
+    fn as_slice(&self) -> &[Query] {
+        match self {
+            Self::Pending(queries) => queries.as_slice(),
+            Self::Issued(queries) => queries,
+        }
+    }
+}
+
 pub(in crate::program) struct Step<'a> {
     pub counter: Option<&'a Samples>,
     pub report: Option<&'a Report>,
     pub timestamp: Option<&'a Batch>,
-    pub queries: std::vec::IntoIter<Query>,
+    queries: Queries<'a>,
     pub reset: bool,
 }
 
@@ -27,6 +41,15 @@ impl<'a> Step<'a> {
         samples: &mut Recording,
         work: &mut Work,
     ) -> Result<Option<Self>, Error> {
+        if let Op::SampleReduce(queries) = op {
+            return Ok(queries.first().map(|query| Self {
+                counter: Some(query.owner()),
+                report: None,
+                timestamp: None,
+                queries: Queries::Issued(queries),
+                reset: false,
+            }));
+        }
         let (counter, report, reset) = match op {
             Op::SampleReport(owner, report) => {
                 work[0] += 1;
@@ -66,7 +89,7 @@ impl<'a> Step<'a> {
                 counter,
                 report,
                 timestamp,
-                queries: queries.into_iter(),
+                queries: Queries::Pending(queries.into_iter()),
                 reset,
             }),
         )
@@ -79,7 +102,7 @@ impl<'a> Step<'a> {
         if self.reset
             || !previous.reset
             || previous.report.is_some()
-            || previous.queries.len() != 0
+            || !previous.queries.as_slice().is_empty()
             || !self
                 .counter
                 .zip(previous.counter)
@@ -98,12 +121,20 @@ impl<'a> Step<'a> {
         if self.query_values() <= MAX_QUERY_VALUES {
             return None;
         }
-        let queries = self
-            .queries
-            .by_ref()
-            .take(MAX_QUERY_VALUES)
-            .collect::<Vec<_>>()
-            .into_iter();
+        let queries = match &mut self.queries {
+            Queries::Pending(queries) => Queries::Pending(
+                queries
+                    .by_ref()
+                    .take(MAX_QUERY_VALUES)
+                    .collect::<Vec<_>>()
+                    .into_iter(),
+            ),
+            Queries::Issued(queries) => {
+                let (prefix, rest) = queries.split_at(MAX_QUERY_VALUES);
+                *queries = rest;
+                Queries::Issued(prefix)
+            }
+        };
         Some(Self {
             counter: self.counter,
             report: None,
@@ -114,7 +145,7 @@ impl<'a> Step<'a> {
     }
 
     pub fn query_values(&self) -> usize {
-        self.queries.len() + usize::from(self.report.is_some())
+        self.queries.as_slice().len() + usize::from(self.report.is_some())
     }
 
     pub fn track(&self, uses: &mut Uses) {
@@ -177,7 +208,7 @@ impl<'a> Step<'a> {
             epoch,
             tick,
             first as u64,
-            self.queries.len() as u64,
+            self.queries.as_slice().len() as u64,
             0,
         ]);
     }

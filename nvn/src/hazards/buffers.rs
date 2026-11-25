@@ -36,27 +36,10 @@ pub(crate) struct Hazards(HashMap<vk::Buffer, Buffer>);
 impl Hazards {
     pub(crate) fn access(
         &mut self,
-        visit: impl FnMut(&mut dyn FnMut(&Span, Scope)),
-    ) -> Vec<vk::BufferMemoryBarrier2<'static>> {
-        self.admit::<false>(visit)
-    }
-
-    /// Independent read-only regions need no current-write discard or second
-    /// history pass. Original rows remain owned by their admitted launches.
-    pub(crate) fn reads(
-        &mut self,
-        visit: impl FnMut(&mut dyn FnMut(&Span, Scope)),
-    ) -> Vec<vk::BufferMemoryBarrier2<'static>> {
-        self.admit::<true>(visit)
-    }
-
-    fn admit<const READ_ONLY: bool>(
-        &mut self,
         mut visit: impl FnMut(&mut dyn FnMut(&Span, Scope)),
     ) -> Vec<vk::BufferMemoryBarrier2<'static>> {
         let mut barriers = Vec::new();
         visit(&mut |span, scope| {
-            debug_assert!(!READ_ONLY || !scope.write);
             if span.len == 0 {
                 return;
             }
@@ -105,13 +88,7 @@ impl Hazards {
             if !scope.write && !prior.writers.is_empty() {
                 prior.visible.entry(scope.stages).or_default().insert(a, b);
             }
-            if READ_ONLY {
-                prior.readers.entry(scope).or_default().insert(a, b);
-            }
         });
-        if READ_ONLY {
-            return barriers;
-        }
         // Clear old history and visibility for the complete current write set.
         // No current writer may discard another current writer or read scope.
         visit(&mut |span, scope| {

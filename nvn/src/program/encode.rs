@@ -82,10 +82,9 @@ pub(super) fn record_op<'a>(
     }
     match op {
         Op::Compare(comparison) => comparison.record(cmd),
-        Op::SampleBoundary(..) | Op::SampleReport(..) => {
+        Op::SampleBoundary(..) | Op::SampleReport(..) | Op::SampleReduce(_) => {
             unreachable!("semantic output is scheduled")
         }
-        Op::SampleReduce(queries) => crate::samples::reduce(queries, cmd),
         Op::Timestamp(_) => unreachable!("timestamp already encoded"),
         Op::Launch(_) => unreachable!("launch already encoded"),
         Op::Scene(scene) => {

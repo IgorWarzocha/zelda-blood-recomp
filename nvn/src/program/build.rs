@@ -164,7 +164,6 @@ impl Compiled {
                 report_work: recorded.report_work,
                 _reports: recorded.reports,
                 report_cuts: recorded.report_cuts,
-                _compare_tables: recorded.compare_tables,
                 dependency_work: recorded.dependency_work,
                 copy_work: recorded.copy_work,
                 detile_work: recorded.detile_work,

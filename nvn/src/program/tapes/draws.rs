@@ -1,5 +1,6 @@
 //! Admit each exact action shape once to the private whole-tape arena.
-use super::plan::{Input, Kind};
+use super::super::stream::Entry;
+use super::{identity::Identity, plan::Kind};
 use crate::{Error, context::Context, generated::TapeActions};
 use std::sync::Arc;
 
@@ -10,9 +11,13 @@ pub(super) struct Draws {
 }
 
 impl Draws {
-    pub fn new(ctx: &Arc<Context>, input: &Input<'_>) -> Result<Option<Self>, Error> {
+    pub fn new(
+        ctx: &Arc<Context>,
+        entries: &[Entry<'_>],
+        input: &Identity,
+    ) -> Result<Option<Self>, Error> {
         let inputs = input.draws.iter().enumerate().map(|(i, &at)| {
-            let launch = input.launch(i);
+            let launch = input.launch(entries, i);
             let Kind::Draw { count, gate, .. } = input.kinds[at] else {
                 unreachable!()
             };
@@ -30,7 +35,7 @@ impl Draws {
         };
         let mut root_work = [0; 6];
         let (publication, _) = actions.publish(
-            (0..input.draws.len()).map(|i| input.launch(i)),
+            (0..input.draws.len()).map(|i| input.launch(entries, i)),
             None,
             &mut root_work,
         )?;
