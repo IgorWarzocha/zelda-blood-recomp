@@ -2,3 +2,4 @@
 - Same token → same physical index. Normal issue ledger resolves previous unread precise result before reset; GPU completion alone is insufficient.
 - Free index only after template and all invocation/result users return. Distinct slot per source occurrence except exclusive sequential binding of same retained command.
 - Counter-owned result pages keep exact copy addresses live. Rebind only to original counter; retain current result buffer without counter-to-cache cycle.
+- Recording owns query leases in Effects.slots. Pending reports move original query vectors and borrow the source counter, report and timestamp Batch until table encoding. Sources, Effects and Batches survive accepted execution, including diagnostic substitution. Retain only report table storage separately; no reduction owner or duplicate per-report retirement inventory.

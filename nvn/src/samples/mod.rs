@@ -9,10 +9,10 @@ use ash::vk;
 pub(crate) use issue::Ledger;
 use query::{Query, Slots};
 pub(crate) use recording::{Effects, Recording};
-pub(crate) use reduction::Reduction;
+pub(crate) use reduction::record as reduce;
 use std::sync::{Arc, Mutex};
 
-const BATCH_QUERIES: usize = 128;
+pub(crate) const BATCH_QUERIES: usize = 128;
 
 #[derive(Clone, Copy)]
 pub(crate) enum Boundary {

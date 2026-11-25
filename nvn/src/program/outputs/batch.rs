@@ -1,6 +1,7 @@
 //! Owned, bounded helper work at an existing observer or completion cut.
 use super::{
-    COHORT_WORK, Item, ReportWork, TIMESTAMP_COPIES, cohort, copies, step::Step,
+    COHORT_WORK, ReportWork, TIMESTAMP_COPIES, cohort, copies,
+    step::{MAX_QUERY_VALUES, Step},
     synchronize_buffers,
 };
 use crate::{
@@ -9,22 +10,18 @@ use crate::{
     commands::Op,
     context::Context,
     hazards::{Hazards, Uses},
-    samples::Boundary,
     timestamp::Engine,
 };
 use ash::vk;
 use std::sync::Arc;
 
 const MAX_STEPS: usize = 256;
-const MAX_QUERY_VALUES: usize = 4096;
 
-/// All physical addresses and query leases survive until the encoding retires.
-pub(in crate::program) struct ReportBatch {
-    _table: Span,
-    _steps: Vec<Step>,
-}
+/// Sources, sample Effects and timestamp Batches retain the original operands.
+/// The table is the only additional storage owned by the physical encoding.
+pub(in crate::program) type ReportBatch = Span;
 
-pub(super) struct Recorder<'a> {
+pub(super) struct Recorder<'a, 'b> {
     ctx: &'a Context,
     cmd: vk::CommandBuffer,
     engine: Arc<Engine>,
@@ -32,11 +29,11 @@ pub(super) struct Recorder<'a> {
     buffer_work: &'a mut [u64; 4],
     work: &'a mut ReportWork,
     completed: &'a mut Vec<ReportBatch>,
-    steps: Vec<Step>,
+    steps: Vec<Step<'b>>,
     query_values: usize,
 }
 
-impl<'a> Recorder<'a> {
+impl<'a, 'b> Recorder<'a, 'b> {
     pub fn new(
         ctx: &'a Context,
         cmd: vk::CommandBuffer,
@@ -59,55 +56,15 @@ impl<'a> Recorder<'a> {
         }
     }
 
-    pub fn append(&mut self, item: Item<'_, '_>) -> Result<(), Error> {
-        let (counter, report, reset) = match item.op {
-            Op::SampleBoundary(owner, boundary) => (
-                Some(owner.clone()),
-                None,
-                matches!(boundary, Boundary::Reset),
-            ),
-            Op::SampleReport(owner, report) => (
-                Some(owner.clone()),
-                Some((item.timestamp.unwrap().read(report), report.dst.clone())),
-                false,
-            ),
-            Op::Timestamp(report) => (
-                None,
-                Some((item.timestamp.unwrap().read(report), report.dst.clone())),
-                false,
-            ),
-            _ => unreachable!("queued semantic output"),
-        };
-        let count = item.reduction.as_ref().map_or(0, |r| r.queries().len());
-        let mut first = 0;
-        let stamp = usize::from(report.is_some());
-        while count - first + stamp > MAX_QUERY_VALUES {
-            let end = (first + MAX_QUERY_VALUES).min(count);
+    pub fn append(&mut self, mut step: Step<'b>) -> Result<(), Error> {
+        while let Some(prefix) = step.prefix() {
             self.work[6] += 1;
-            self.push(Step {
-                counter: counter.clone(),
-                report: None,
-                reduction: item.reduction.clone(),
-                queries: first..end,
-                reset: false,
-            })?;
-            first = end;
+            self.push(prefix)?;
         }
-        // A counter-only observation without new queries has no physical work.
-        // Its original issue-ledger leading boundary is still retained separately.
-        if reset || report.is_some() || first != count {
-            self.push(Step {
-                counter,
-                report,
-                reduction: item.reduction,
-                queries: first..count,
-                reset,
-            })?;
-        }
-        Ok(())
+        self.push(step)
     }
 
-    fn push(&mut self, step: Step) -> Result<(), Error> {
+    fn push(&mut self, step: Step<'b>) -> Result<(), Error> {
         let values = step.query_values();
         if self.steps.len() == MAX_STEPS || self.query_values + values > MAX_QUERY_VALUES {
             self.work[5] += 1;
@@ -184,10 +141,7 @@ impl<'a> Recorder<'a> {
         self.work[3] += bytes.len() as u64;
         self.work[4] = self.work[4].max(count as u64);
         self.work[TIMESTAMP_COPIES] += timestamp_copies;
-        self.completed.push(ReportBatch {
-            _table: table,
-            _steps: steps,
-        });
+        self.completed.push(table);
         Ok(compared.is_some())
     }
 }

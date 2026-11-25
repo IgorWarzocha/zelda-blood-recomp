@@ -10,19 +10,12 @@ pub(crate) struct Effects {
     pub(super) leading: Vec<(Samples, Boundary)>,
     pub(crate) slots: Vec<Query>,
     pub(super) trailing: Vec<Query>,
-    reductions: Vec<Arc<Reduction>>,
+    resolved: (usize, usize),
 }
 
 impl Effects {
     pub(crate) fn resolved_work(&self) -> (usize, usize) {
-        self.reductions
-            .iter()
-            .fold((0, 0), |(queries, batches), reduction| {
-                (
-                    queries + reduction.query_count(),
-                    batches + reduction.batch_count(),
-                )
-            })
+        self.resolved
     }
 }
 
@@ -30,7 +23,7 @@ pub(crate) struct Recording {
     active: Option<Query>,
     next: usize,
     ordinary_slots: usize,
-    pending: BTreeMap<usize, (Samples, Vec<Query>)>,
+    pending: BTreeMap<usize, Vec<Query>>,
     boundaries: HashMap<usize, Boundary>,
     effects: Effects,
 }
@@ -126,8 +119,7 @@ impl Recording {
         self.effects.slots.push(query.clone());
         self.pending
             .entry(query.owner().identity())
-            .or_insert_with(|| (query.owner().clone(), Vec::new()))
-            .1
+            .or_default()
             .push(query);
         Ok(())
     }
@@ -137,8 +129,7 @@ impl Recording {
             query.end(cmd);
             self.pending
                 .entry(query.owner().identity())
-                .or_insert_with(|| (query.owner().clone(), Vec::new()))
-                .1
+                .or_default()
                 .push(query);
         }
     }
@@ -147,23 +138,20 @@ impl Recording {
         &mut self,
         owner: &Samples,
         boundary: Boundary,
-    ) -> Result<Option<Arc<Reduction>>, Error> {
+    ) -> Result<Vec<Query>, Error> {
         if self.active.is_some() {
             return Err(Error::Invalid("sample observation inside guest draw"));
         }
         if self.boundaries.insert(owner.identity(), boundary).is_none() {
             self.effects.leading.push((owner.clone(), boundary));
         }
-        let reduction = match self.pending.remove(&owner.identity()) {
-            Some((owner, queries)) if matches!(boundary, Boundary::Report) => {
-                Some(Reduction::new(owner, queries)?)
-            }
-            _ => None,
+        let queries = match self.pending.remove(&owner.identity()) {
+            Some(queries) if matches!(boundary, Boundary::Report) => queries,
+            _ => Vec::new(),
         };
-        if let Some(reduction) = &reduction {
-            self.effects.reductions.push(reduction.clone());
-        }
-        Ok(reduction)
+        self.effects.resolved.0 += queries.len();
+        self.effects.resolved.1 += queries.len().div_ceil(BATCH_QUERIES);
+        Ok(queries)
     }
 
     pub(crate) fn finish(mut self) -> Result<Effects, Error> {
@@ -172,7 +160,7 @@ impl Recording {
         }
         self.effects
             .trailing
-            .extend(self.pending.into_values().flat_map(|(_, q)| q));
+            .extend(self.pending.into_values().flatten());
         Ok(self.effects)
     }
 }

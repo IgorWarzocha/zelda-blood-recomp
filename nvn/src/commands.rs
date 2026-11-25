@@ -57,7 +57,7 @@ pub(crate) enum Op {
     Launch(Arc<crate::execute::Launch>),
     SampleBoundary(crate::Samples, crate::samples::Boundary),
     SampleReport(crate::Samples, crate::timestamp::Report),
-    SampleReduce(Arc<crate::samples::Reduction>),
+    SampleReduce(Vec<crate::samples::query::Query>),
     Copy {
         src: Span,
         dst: Span,

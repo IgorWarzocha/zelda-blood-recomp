@@ -13,7 +13,7 @@ use ash::{ext, vk};
 use std::sync::Arc;
 
 pub(crate) use epoch::Clock;
-pub(crate) use query::{Batch, Read};
+pub(crate) use query::Batch;
 pub(crate) use storage::POOLED_SLOTS;
 
 pub(crate) struct Support {
