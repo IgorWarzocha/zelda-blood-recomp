@@ -22,14 +22,9 @@ use super::{
     rendering::{Cut, Rendering},
 };
 use crate::{
-    Error,
-    commands::Op,
-    context::Context,
-    hazards::{Hazards, Scope, UseRef},
-    samples::Recording,
-    timestamp::Batch,
+    Error, commands::Op, context::Context, hazards::Hazards, samples::Recording, timestamp::Batch,
 };
-use ash::vk::{self, AccessFlags2 as A, PipelineStageFlags2 as P};
+use ash::vk;
 use step::Step;
 
 #[derive(Default)]
@@ -52,7 +47,14 @@ impl<'a> Pending<'a> {
         timestamp: Option<&'a Batch>,
         samples: &mut Recording,
     ) -> Result<(), Error> {
-        if let Some(step) = Step::capture(cmd, op, timestamp, samples, &mut self.work)? {
+        if let Some(mut step) = Step::capture(cmd, op, timestamp, samples, &mut self.work)? {
+            if self
+                .items
+                .last()
+                .is_some_and(|previous| step.absorb_reset(previous))
+            {
+                self.items.pop();
+            }
             self.writes.record(op);
             self.items.push(step);
             self.work[4] = self.work[4].max(self.items.len() as u64);
@@ -132,47 +134,26 @@ impl<'a> Pending<'a> {
         let engine = self
             .items
             .iter()
-            .find_map(|item| item.timestamp.map(|batch| batch.engine().clone()));
-        let mut compared = false;
-        if let Some(engine) = engine {
-            let mut recorder = batch::Recorder::new(
-                ctx,
-                cmd,
-                engine,
-                seen,
-                buffer_work,
-                &mut self.report_work,
-                &mut self.reports,
-            );
-            for item in self.items.drain(..) {
-                recorder.append(item)?;
-            }
-            compared = recorder.finish(compare)?;
-        } else {
-            // Counter-only streams do not require a calibrated timestamp engine.
-            // The normal report path above always has its original engine.
-            for step in self.items.drain(..) {
-                let span = step.counter.unwrap().words();
-                let uses = [UseRef {
-                    span,
-                    scope: Scope::new(
-                        P::CLEAR | P::COMPUTE_SHADER,
-                        A::TRANSFER_WRITE | A::SHADER_STORAGE_READ | A::SHADER_STORAGE_WRITE,
-                        true,
-                    ),
-                }];
-                let dependencies = seen.dependencies_iter(uses.iter().copied());
-                synchronize_buffers(ctx, cmd, &dependencies, buffer_work);
-                crate::samples::reduce(step.queries.as_slice(), cmd);
-                if step.reset {
-                    unsafe {
-                        ctx.vk
-                            .cmd_fill_buffer(cmd, span.buffer.handle, span.offset, span.len, 0);
-                    }
-                }
-                seen.record_iter(uses.iter().copied());
-            }
+            .find_map(|item| {
+                item.timestamp
+                    .map(Batch::engine)
+                    .or_else(|| item.counter.map(crate::Samples::engine))
+            })
+            .expect("query output executor")
+            .clone();
+        let mut recorder = batch::Recorder::new(
+            ctx,
+            cmd,
+            engine,
+            seen,
+            buffer_work,
+            &mut self.report_work,
+            &mut self.reports,
+        );
+        for item in self.items.drain(..) {
+            recorder.append(item)?;
         }
+        let compared = recorder.finish(compare)?;
         self.writes.clear();
         self.work[FUSED_COMPARE] += u64::from(compared);
         Ok(compared)

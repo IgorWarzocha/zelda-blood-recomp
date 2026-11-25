@@ -14,7 +14,6 @@ pub(crate) use retention::Cache;
 mod stats;
 use interface::Interface;
 use local::Local;
-use retention::{Key, Product};
 
 #[derive(Clone, Default)]
 pub struct LaunchPlan(Arc<Mutex<State>>);
@@ -34,7 +33,6 @@ struct State {
 }
 
 pub(super) struct Invocation {
-    local: Arc<Local>,
     accesses: Arc<TextureEffects>,
     inputs: Arc<buffers::BufferEffects>,
     binding: Option<Arc<Binding>>,
@@ -44,7 +42,10 @@ pub(super) struct Binding {
     interface: Interface,
     materials: [Option<DescriptorMaterial>; 8],
     layouts: Option<crate::DescriptorLayout>,
-    local: Arc<Local>,
+    local: Local,
+    // These effects reference only the same attachment/rate surfaces already
+    // retained by images. They share this binding's original budget and lifetime.
+    accesses: Arc<TextureEffects>,
     pub bound: Option<Arc<Bound>>,
     pub images: Arc<[ImageUse]>,
     stores: crate::output::AttachmentStores,
@@ -99,38 +100,7 @@ impl LaunchPlan {
         capture: buffers::BufferEffects,
     ) -> Result<Invocation, Error> {
         stats::request(plan.is_some());
-        let cache = plan.and_then(|_| device_cache(p));
-        let site = plan.map_or(0, LaunchPlan::identity);
-        let local_key = cache.as_ref().map_or(0, |_| Local::key(p, action));
-        let (local, built) = if let Some(cache) = &cache {
-            cache.product(
-                Key::Local(local_key),
-                site,
-                action,
-                |product| match product {
-                    Product::Local(local) if local.matches(p, action) => {
-                        stats::local_hit(local.lends_roles(p), false);
-                        Some((local.clone(), None))
-                    }
-                    _ => None,
-                },
-                || {
-                    stats::local_build();
-                    let (local, effects) = Local::new(p, action);
-                    let value = Arc::new(local);
-                    Ok(((value.clone(), Some(effects)), Product::Local(value)))
-                },
-            )?
-        } else {
-            let (local, effects) = Local::new(p, action);
-            (Arc::new(local), Some(effects))
-        };
-        let accesses = match built {
-            Some(effects) => effects,
-            None => local.effects()?,
-        };
-        // Exact current buffer operands belong to this invocation. Its packet
-        // and action retain their admitted slices through physical completion.
+        // Current buffer operands remain with their original invocation.
         let inputs = Arc::new(capture);
         let binding = if packet
             .materials
@@ -141,18 +111,13 @@ impl LaunchPlan {
             stats::deferred();
             None
         } else {
-            Some(Self::bind(
-                plan,
-                cache.as_deref(),
-                local_key,
-                p,
-                packet,
-                action,
-                local.clone(),
-            )?)
+            Some(Self::bind(plan, p, packet, action, None)?)
         };
+        let accesses = binding.as_ref().map_or_else(
+            || Local::effects(p, action),
+            |binding| binding.accesses.clone(),
+        );
         Ok(Invocation {
-            local,
             accesses,
             inputs,
             binding,
@@ -161,22 +126,21 @@ impl LaunchPlan {
 
     fn bind(
         plan: Option<&Self>,
-        cache: Option<&Cache>,
-        local_key: u64,
         p: &Pipeline,
         packet: &ShaderPacket,
         action: &Action,
-        local: Arc<Local>,
+        accesses: Option<&Arc<TextureEffects>>,
     ) -> Result<Arc<Binding>, Error> {
+        let cache = plan.and_then(|_| device_cache(p));
         let Some(cache) = cache else {
-            return Ok(Arc::new(Binding::new(p, packet, action, local)?));
+            return Ok(Arc::new(Binding::new(p, packet, action, accesses)?));
         };
         let layouts = action.binding_layouts();
         // The working set or an admitted invocation owns this binding. Current
         // material, layout, targets and device schema still qualify the loan.
         if let Some(binding) = plan.and_then(|plan| plan.0.lock().unwrap().binding.upgrade())
             && binding
-                .matches(p, &packet.materials, layouts, action, &local)
+                .matches(p, &packet.materials, layouts, action)
                 .is_ok()
         {
             stats::binding_hit(binding.interface.lends_schema(p));
@@ -185,7 +149,7 @@ impl LaunchPlan {
         let mut key = std::hash::DefaultHasher::new();
         use std::hash::{Hash, Hasher};
         (
-            local_key,
+            Local::key(p, action),
             Interface::key(p),
             layouts.map(crate::DescriptorLayout::launch_key),
         )
@@ -194,29 +158,23 @@ impl LaunchPlan {
             material.launch_key().hash(&mut key);
         }
         let miss = std::cell::Cell::new(stats::BindingMiss::Empty);
-        let binding = cache.product(
-            Key::Binding(key.finish()),
+        let binding = cache.binding(
+            key.finish(),
             plan.map_or(0, Self::identity),
             action,
-            |product| match product {
-                Product::Binding(binding) => {
-                    match binding.matches(p, &packet.materials, layouts, action, &local) {
-                        Ok(()) => {
-                            stats::binding_hit(binding.interface.lends_schema(p));
-                            Some(binding.clone())
-                        }
-                        Err(reason) => {
-                            miss.set(reason);
-                            None
-                        }
-                    }
+            |binding| match binding.matches(p, &packet.materials, layouts, action) {
+                Ok(()) => {
+                    stats::binding_hit(binding.interface.lends_schema(p));
+                    true
                 }
-                _ => None,
+                Err(reason) => {
+                    miss.set(reason);
+                    false
+                }
             },
             || {
                 stats::binding_build(miss.get());
-                let value = Arc::new(Binding::new(p, packet, action, local.clone())?);
-                Ok((value.clone(), Product::Binding(value)))
+                Ok(Arc::new(Binding::new(p, packet, action, accesses)?))
             },
         )?;
         if let Some(plan) = plan {
@@ -235,7 +193,7 @@ impl Binding {
         p: &Pipeline,
         packet: &ShaderPacket,
         action: &Action,
-        local: Arc<Local>,
+        accesses: Option<&Arc<TextureEffects>>,
     ) -> Result<Self, Error> {
         let (images, stores) = images::collect(p, packet, action);
         let shader_writes = images.iter().any(|u| u.writes() && !u.attachment_only);
@@ -247,7 +205,10 @@ impl Binding {
             images,
             stores,
             shader_writes,
-            local,
+            local: Local::new(p, action),
+            accesses: accesses
+                .cloned()
+                .unwrap_or_else(|| Local::effects(p, action)),
         })
     }
 
@@ -257,13 +218,12 @@ impl Binding {
         materials: &[Option<DescriptorMaterial>; 8],
         layouts: Option<&crate::DescriptorLayout>,
         action: &Action,
-        local: &Arc<Local>,
     ) -> Result<(), stats::BindingMiss> {
         use stats::BindingMiss as M;
         if !self.interface.matches(p) {
             return Err(M::Schema);
         }
-        if !Arc::ptr_eq(&self.local, local) && !self.local.matches(p, action) {
+        if !self.local.matches(p, action) {
             return Err(M::Targets);
         }
         if self.layouts.as_ref() != layouts {
@@ -286,7 +246,8 @@ impl Binding {
 
     fn bytes(&self) -> usize {
         std::mem::size_of::<Self>()
-            + self.local.bytes()
+            + self.local.metadata_bytes()
+            + self.accesses.retained_metadata_bytes()
             + self
                 .materials
                 .iter()
@@ -311,19 +272,15 @@ impl Invocation {
     ) -> Result<Self, Error> {
         // Ordered resolution changes only read-only sampled rows. The exact
         // admitted buffer operands and attachment effects remain this invocation's.
-        let cache = plan.and_then(|_| device_cache(p));
         Ok(Self {
-            local: self.local.clone(),
             accesses: self.accesses.clone(),
             inputs: self.inputs.clone(),
             binding: Some(LaunchPlan::bind(
                 plan,
-                cache.as_deref(),
-                Local::key(p, action),
                 p,
                 packet,
                 action,
-                self.local.clone(),
+                Some(&self.accesses),
             )?),
         })
     }

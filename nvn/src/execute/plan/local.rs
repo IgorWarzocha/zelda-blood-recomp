@@ -1,7 +1,7 @@
-//! Attachment/rate effects depend on exact target views, area and write roles.
+//! A binding owns the original attachment effects and these weak target facts.
 use super::*;
 use crate::{
-    TextureAccess, TextureEffects, TextureRegion, TextureView, WeakSurface,
+    TextureEffects, TextureView,
     draw::WeakColorTargets,
     image_footprint::ImageFootprint,
     output::{Output, Roles},
@@ -12,8 +12,6 @@ use std::sync::OnceLock;
 
 pub(super) struct Local {
     draw: Option<Targets>,
-    geometry: Box<[Effect]>,
-    live: Mutex<Weak<TextureEffects>>,
 }
 
 struct Targets {
@@ -25,14 +23,6 @@ struct Targets {
     rate: Option<Weak<View>>,
     area: vk::Rect2D,
     runs: bool,
-}
-
-struct Effect {
-    surface: WeakSurface,
-    region: TextureRegion,
-    read: bool,
-    write: bool,
-    overwrite: bool,
 }
 
 fn weak(v: &TextureView) -> Weak<View> {
@@ -90,25 +80,10 @@ impl Local {
         key(draw.rate.as_ref().map(|r| r.source())).hash(&mut hash);
         hash.finish()
     }
-    pub fn new(p: &Pipeline, action: &Action) -> (Self, Arc<TextureEffects>) {
-        let mut accesses = ImageFootprint::default();
+    pub fn new(p: &Pipeline, action: &Action) -> Self {
         let draw = if let Action::Draw(d) = action {
-            if let Some(rate) = &d.rate {
-                accesses.view(
-                    rate.source(),
-                    None,
-                    1,
-                    vk::ImageAspectFlags::COLOR,
-                    false,
-                    false,
-                );
-            }
-            let output = p.0.output.as_ref().unwrap();
-            output.attachments(d, |view, aspect, write| {
-                accesses.view(view, Some(d.area), 1, aspect, write, false);
-            });
             Some(Targets {
-                roles: output.roles().clone(),
+                roles: p.0.output.as_ref().unwrap().roles().clone(),
                 color_owner: d.colors.downgrade(),
                 colors: d.colors.iter().map(|v| v.as_ref().map(weak)).collect(),
                 depth: d.depth.as_ref().map(weak),
@@ -120,63 +95,35 @@ impl Local {
         } else {
             None
         };
+        Self { draw }
+    }
+
+    pub fn effects(p: &Pipeline, action: &Action) -> Arc<TextureEffects> {
+        let mut accesses = ImageFootprint::default();
+        if let Action::Draw(draw) = action {
+            if let Some(rate) = &draw.rate {
+                accesses.view(
+                    rate.source(),
+                    None,
+                    1,
+                    vk::ImageAspectFlags::COLOR,
+                    false,
+                    false,
+                );
+            }
+            p.0.output
+                .as_ref()
+                .unwrap()
+                .attachments(draw, |view, aspect, write| {
+                    accesses.view(view, Some(draw.area), 1, aspect, write, false);
+                });
+        }
         let rows = accesses.finish();
-        let effects = if rows.is_empty() {
+        if rows.is_empty() {
             empty()
         } else {
             Arc::new(TextureEffects::new(rows))
-        };
-        let geometry = effects
-            .accesses()
-            .iter()
-            .map(|row| Effect {
-                surface: row.surface.downgrade(),
-                region: row.region,
-                read: row.read,
-                write: row.write,
-                overwrite: row.overwrite,
-            })
-            .collect();
-        (
-            Self {
-                draw,
-                geometry,
-                live: Mutex::new(Arc::downgrade(&effects)),
-            },
-            effects,
-        )
-    }
-
-    /// Exact target matching has already proved that these incarnations are
-    /// kept alive by the admitted action. The idle recipe retains no backing.
-    pub fn effects(&self) -> Result<Arc<TextureEffects>, Error> {
-        if self.geometry.is_empty() {
-            return Ok(empty());
         }
-        let mut live = self.live.lock().unwrap();
-        if let Some(effects) = live.upgrade() {
-            return Ok(effects);
-        }
-        let rows = self
-            .geometry
-            .iter()
-            .map(|row| {
-                Ok(TextureAccess {
-                    surface: row
-                        .surface
-                        .upgrade()
-                        .ok_or(Error::Invalid("matched launch target expired"))?,
-                    region: row.region,
-                    read: row.read,
-                    write: row.write,
-                    overwrite: row.overwrite,
-                })
-            })
-            .collect::<Result<_, Error>>()?;
-        let effects = Arc::new(TextureEffects::new(rows));
-        *live = Arc::downgrade(&effects);
-        stats::local_rehydrate();
-        Ok(effects)
     }
 
     pub fn matches(&self, p: &Pipeline, action: &Action) -> bool {
@@ -202,19 +149,9 @@ impl Local {
         }
     }
 
-    /// Called only after matching the complete current target dependencies.
-    pub fn lends_roles(&self, p: &Pipeline) -> bool {
-        self.draw
-            .as_ref()
-            .zip(p.0.output.as_ref())
-            .is_some_and(|(d, output)| !Arc::ptr_eq(&d.roles, output.roles()))
-    }
-
-    pub fn bytes(&self) -> usize {
-        std::mem::size_of::<Self>()
-            + std::mem::size_of_val(self.geometry.as_ref())
-            + self.draw.as_ref().map_or(0, |d| {
-                std::mem::size_of_val(d.colors.as_ref()) + d.roles.bytes()
-            })
+    pub fn metadata_bytes(&self) -> usize {
+        self.draw.as_ref().map_or(0, |d| {
+            std::mem::size_of_val(d.colors.as_ref()) + d.roles.bytes()
+        })
     }
 }

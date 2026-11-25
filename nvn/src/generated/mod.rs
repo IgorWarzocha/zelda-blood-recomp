@@ -4,12 +4,10 @@ pub(crate) mod changes;
 mod layout;
 mod ordinals;
 mod roots;
-mod run;
 pub(crate) mod storage;
 mod tape;
 use crate::Error;
 use ash::vk;
-pub(crate) use run::Run;
 use std::{
     collections::{HashMap, VecDeque},
     sync::{
@@ -94,13 +92,6 @@ struct Cache {
 #[derive(Default)]
 struct Stats {
     layouts: AtomicU64,
-    reused: AtomicU64,
-    allocated: AtomicU64,
-    evicted: AtomicU64,
-    idle_bytes: AtomicU64,
-    input_bytes: AtomicU64,
-    written_bytes: AtomicU64,
-    prepared: AtomicU64,
     recorded: AtomicU64,
     sequences: AtomicU64,
     declined: AtomicU64,
@@ -152,17 +143,10 @@ impl Drop for Engine {
     fn drop(&mut self) {
         let s = &self.stats;
         eprintln!(
-            "nvn generated: layouts={} slots_new={} slots_reused={} slots_evicted={} idle_bytes={} prepared_regions={} recorded_regions={} recorded_sequences={} input_bytes={} written_bytes={} declined_layouts={}",
+            "nvn generated: layouts={} recorded_regions={} recorded_sequences={} declined_layouts={}",
             s.layouts.load(Relaxed),
-            s.allocated.load(Relaxed),
-            s.reused.load(Relaxed),
-            s.evicted.load(Relaxed),
-            s.idle_bytes.load(Relaxed),
-            s.prepared.load(Relaxed),
             s.recorded.load(Relaxed),
             s.sequences.load(Relaxed),
-            s.input_bytes.load(Relaxed),
-            s.written_bytes.load(Relaxed),
             s.declined.load(Relaxed)
         );
     }

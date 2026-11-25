@@ -46,6 +46,10 @@ void main() {
     // original word and optional retained tape mirror are owned by this row.
     Table table = Table(p.first);
     uint at = row * 8u;
+    if (table.words[at] == 5ul) {
+        Verdict(table.words[at + 2]).value = Word32(table.words[at + 1]).value;
+        return;
+    }
     uint value = compare_words(table.words[at + 2], table.words[at + 3], uint(table.words[at + 1]));
     Verdict(table.words[at + 4]).value = value;
     uint64_t mirror = table.words[at + 5];

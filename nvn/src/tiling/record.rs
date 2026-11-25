@@ -24,10 +24,11 @@ pub(super) fn buffer(
 }
 
 impl Transfer {
-    pub(super) fn raw_barriers(&self) -> impl Iterator<Item = vk::BufferMemoryBarrier2<'static>> + '_ {
-        self.hazard_ranges().iter().map(|range| {
-            buffer(self.raw.handle, range.start, range.end - range.start)
-        })
+    pub(super) fn raw_barriers(
+        &self,
+    ) -> impl Iterator<Item = vk::BufferMemoryBarrier2<'static>> + '_ {
+        self.hazard_ranges()
+            .map(|range| buffer(self.raw.buffer.handle, range.start, range.end - range.start))
     }
 
     pub(super) fn image_barrier(&self) -> vk::ImageMemoryBarrier2<'static> {

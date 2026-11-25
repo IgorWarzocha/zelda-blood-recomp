@@ -29,21 +29,29 @@ pub(crate) struct Recording {
 }
 
 impl Recording {
-    pub(crate) fn new(owners: &[Samples], borrowed: Option<&[Query]>) -> Result<Self, Error> {
+    pub(crate) fn new<'a>(
+        mut owners: impl Iterator<Item = &'a Samples>,
+        borrowed: Option<&[Query]>,
+    ) -> Result<Self, Error> {
         let slots = if let Some(slots) = borrowed {
-            if slots.len() != owners.len()
-                || slots
-                    .iter()
-                    .zip(owners)
-                    .any(|(q, owner)| !q.owner().same(owner))
+            if slots
+                .iter()
+                .any(|q| owners.next().is_none_or(|owner| !q.owner().same(owner)))
+                || owners.next().is_some()
             {
                 return Err(Error::Invalid("diagnostic sample query mismatch"));
             }
             slots.to_vec()
         } else {
-            let mut slots = Vec::with_capacity(owners.len());
-            for run in owners.chunk_by(Samples::same) {
-                Query::append(&run[0], run.len(), &mut slots)?;
+            let mut slots = Vec::new();
+            let mut owners = owners.peekable();
+            while let Some(owner) = owners.next() {
+                let mut count = 1;
+                while owners.next_if(|next| owner.same(next)).is_some() {
+                    count += 1;
+                }
+                slots.reserve(count);
+                Query::append(owner, count, &mut slots)?;
             }
             slots
         };
@@ -109,18 +117,19 @@ impl Recording {
         Ok(())
     }
 
-    /// The retained primary issued this exact aggregate query at the current
-    /// logical position. Register its current semantic lease with the same
-    /// report/reset ledger as an ordinary draw, without resetting it here.
-    pub(crate) fn adopt_region(&mut self, query: Query) -> Result<(), Error> {
-        if self.active.is_some() {
-            return Err(Error::Invalid("generated query inside guest draw"));
+    /// A retained draw span issued these original queries at this position.
+    /// Its primary owns their resets; outer reports consume the same leases.
+    pub(crate) fn adopt(&mut self, effects: &Effects) -> Result<(), Error> {
+        if self.active.is_some() || !effects.leading.is_empty() {
+            return Err(Error::Invalid("sample effects are not a draw span"));
         }
-        self.effects.slots.push(query.clone());
-        self.pending
-            .entry(query.owner().identity())
-            .or_default()
-            .push(query);
+        self.effects.slots.extend(effects.slots.iter().cloned());
+        for query in &effects.trailing {
+            self.pending
+                .entry(query.owner().identity())
+                .or_default()
+                .push(query.clone());
+        }
         Ok(())
     }
 

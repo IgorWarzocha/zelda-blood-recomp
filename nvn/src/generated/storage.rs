@@ -1,4 +1,4 @@
-//! Exclusive argument/preprocess storage, recycled only after its consuming Run returns.
+//! Exclusive argument/preprocess storage owned by the retained native tape lease.
 use crate::{
     Error,
     allocation::{Memory, Request, allocate},
@@ -6,11 +6,6 @@ use crate::{
 };
 use ash::vk;
 use std::{ops::Range, sync::Arc};
-
-/// Count bytes 0..4 belong to the CPU. Predicate bytes 4..8 belong to the
-/// ordered GPU copy. Records begin at 16 and never overwrite either word.
-pub(crate) const RECORD_OFFSET: usize = 16;
-pub(crate) const PREDICATE_OFFSET: u64 = 4;
 
 pub(crate) struct Storage {
     pub handle: vk::Buffer,
@@ -128,15 +123,6 @@ impl Storage {
             }
         }
     }
-    pub(crate) fn write_count(&mut self, count: u32) -> Result<(), Error> {
-        if self.size < RECORD_OFFSET as u64 {
-            return Err(Error::Invalid("generated count storage bounds"));
-        }
-        let mapped = self.memory.mapped()?;
-        unsafe { mapped.as_ptr().cast::<u32>().write_unaligned(count) };
-        Ok(())
-    }
-
     /// The caller owns a disjoint range in an unissued or retired arena.
     pub(super) fn write_private(&mut self, offset: usize, data: &[u8]) -> Result<(), Error> {
         if offset
@@ -157,7 +143,6 @@ impl Storage {
     pub(crate) fn write_words(&mut self, first: usize, words: &[u64]) -> Result<(), Error> {
         let offset = first
             .checked_mul(8)
-            .and_then(|offset| offset.checked_add(RECORD_OFFSET))
             .ok_or(Error::Invalid("generated table word offset"))?;
         // Every u64 is fully initialized, has no padding, and was previously
         // serialized using to_ne_bytes. Borrowing its bytes preserves that ABI.
