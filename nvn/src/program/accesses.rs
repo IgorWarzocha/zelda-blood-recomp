@@ -1,6 +1,6 @@
 //! Operation ranges borrow the original immutable physical row book.
 use super::ordered::{PhysicalAccess, Positioned};
-use crate::hazards::Use;
+use crate::{execute::BufferEffects, hazards::UseRef};
 use std::{
     ops::{Deref, Range},
     sync::Arc,
@@ -53,7 +53,7 @@ enum Owner {
     #[default]
     Empty,
     Recording(Arc<Rows>, Range<usize>),
-    Launch(Arc<[Use]>),
+    Launch(Arc<BufferEffects>),
 }
 
 impl PhysicalAccesses {
@@ -66,8 +66,8 @@ impl PhysicalAccesses {
         }
     }
 
-    pub(crate) fn launch(uses: &Arc<[Use]>) -> Self {
-        if uses.is_empty() {
+    pub(crate) fn launch(uses: &Arc<BufferEffects>) -> Self {
+        if uses.iter().next().is_none() {
             Self::default()
         } else {
             Self(Owner::Launch(uses.clone()))
@@ -81,17 +81,17 @@ impl PhysicalAccesses {
         }
     }
 
-    fn uses(&self) -> &[Use] {
-        match &self.0 {
-            Owner::Launch(uses) => uses,
-            _ => &[],
-        }
+    fn uses(&self) -> impl Iterator<Item = UseRef<'_>> + Clone {
+        let uses = match &self.0 {
+            Owner::Launch(uses) => Some(uses),
+            _ => None,
+        };
+        uses.into_iter().flat_map(|uses| uses.iter())
     }
 
     pub fn iter(&self) -> impl Iterator<Item = PhysicalAccess> + Clone + '_ {
         self.rows().iter().map(|row| row.access).chain(
             self.uses()
-                .iter()
                 .filter_map(|u| u.span.buffer.guest_origin.get().map(|_| launch_access(u))),
         )
     }
@@ -119,7 +119,7 @@ impl PhysicalAccesses {
                 .filter(|origin| origin.contains(value.address, value.size))
                 .map(|_| value)
         });
-        recording.chain(self.uses().iter().filter_map(move |u| {
+        recording.chain(self.uses().filter_map(move |u| {
             if writers && !u.scope.write {
                 return None;
             }
@@ -130,7 +130,7 @@ impl PhysicalAccesses {
     }
 }
 
-fn launch_access(u: &Use) -> PhysicalAccess {
+fn launch_access(u: UseRef<'_>) -> PhysicalAccess {
     PhysicalAccess {
         address: u.span.buffer.address + u.span.offset,
         size: u.span.len,

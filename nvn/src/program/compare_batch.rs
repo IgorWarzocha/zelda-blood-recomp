@@ -96,7 +96,7 @@ impl Batch {
     pub fn comparisons<'a, 'b>(
         &'b self,
         entries: &'b [Entry<'a>],
-    ) -> impl ExactSizeIterator<Item = &'a Comparison> + 'b {
+    ) -> impl ExactSizeIterator<Item = &'a Comparison> + Clone + 'b {
         self.rows
             .iter()
             .map(|&at| comparison(entries[at].op).unwrap())
@@ -127,7 +127,7 @@ impl Batch {
         seen.record(&uses);
         // Publish the whole cohort to real conditional readers once. Later
         // ordinary accesses still see the original exact storage writes.
-        let reads = || compares().map(Comparison::gate_read);
+        let reads = || compares().map(|compare| compare.gate_read().borrow());
         synchronize_buffers(ctx, cmd, &seen.dependencies_iter(reads()), work);
         seen.record_iter(reads());
         Ok(table)

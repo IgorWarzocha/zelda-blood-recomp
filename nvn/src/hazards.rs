@@ -2,7 +2,7 @@
 use std::collections::BTreeMap;
 pub(crate) mod access;
 mod buffers;
-pub(crate) use access::{Scope, Use, Uses};
+pub(crate) use access::{Scope, Use, UseRef, Uses};
 pub(crate) use buffers::Hazards;
 #[derive(Default)]
 pub(crate) struct Ranges(BTreeMap<u64, u64>);

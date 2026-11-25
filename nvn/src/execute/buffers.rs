@@ -2,9 +2,10 @@
 use super::ShaderPacket;
 use crate::{
     Draw, DrawArgs, Error, InputRole, PhysicalReadRole, PhysicalSlice, Pipeline, Recorder,
-    hazards::{Scope, Use, Uses},
+    hazards::{Scope, Use, UseRef},
 };
 use ash::vk;
+use std::sync::Arc;
 use vk::{AccessFlags2 as A, PipelineStageFlags2 as P, ShaderStageFlags as S};
 
 pub(super) fn shader_stages(stages: S) -> P {
@@ -36,13 +37,13 @@ pub(super) fn shader_stages(stages: S) -> P {
 }
 
 #[derive(Default)]
-pub(super) struct Capture {
-    uses: Uses,
-    pub operands: usize,
+pub(crate) struct BufferEffects {
+    pub groups: Vec<(Arc<[Use]>, P)>,
+    pub direct: Vec<Use>,
     pub shader_writes: bool,
 }
 
-impl Capture {
+impl BufferEffects {
     fn add(
         &mut self,
         recorder: &mut Recorder<'_>,
@@ -56,9 +57,13 @@ impl Capture {
         // retain the allocation through physical completion. No GPU writer
         // exists for these exact bytes, including across retained replays.
         if !(range.is_private_data() && !range.writable && !scope.write) {
-            self.operands += 1;
             self.shader_writes |= scope.write;
-            self.uses.add(&range.span, scope);
+            if range.span.len != 0 {
+                self.direct.push(Use {
+                    span: range.span.clone(),
+                    scope,
+                });
+            }
         }
         Ok(())
     }
@@ -71,7 +76,7 @@ impl Capture {
         graphics: bool,
     ) -> Result<(), Error> {
         self.inputs(recorder, &packet.uses, pipeline, graphics)?;
-        for material in packet.materials.iter() {
+        for material in packet.materials.iter().flatten() {
             self.inputs(recorder, material.buffers(), pipeline, graphics)?;
         }
         Ok(())
@@ -89,13 +94,9 @@ impl Capture {
         for (rows, plan) in inputs.groups() {
             if !trace_roles && let Some(plan) = plan {
                 plan.admit(recorder)?;
-                self.operands += plan.operands;
                 self.shader_writes |= plan.shader_writes;
-                for usage in &plan.uses {
-                    self.uses.add(
-                        &usage.span,
-                        Scope::new(stages, usage.scope.access, usage.scope.write),
-                    );
+                if !plan.uses.is_empty() {
+                    self.groups.push((plan.uses.clone(), stages));
                 }
                 continue;
             }
@@ -205,8 +206,16 @@ impl Capture {
         )
     }
 
-    pub fn finish(self) -> Vec<Use> {
-        self.uses.finish()
+    pub fn iter(&self) -> impl Iterator<Item = UseRef<'_>> + Clone {
+        self.groups
+            .iter()
+            .flat_map(|(group, stages)| {
+                group.iter().map(move |usage| UseRef {
+                    span: &usage.span,
+                    scope: Scope::new(*stages, usage.scope.access, usage.scope.write),
+                })
+            })
+            .chain(self.direct.iter().map(Use::borrow))
     }
 }
 

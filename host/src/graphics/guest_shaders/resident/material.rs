@@ -20,7 +20,7 @@ pub(in crate::graphics::guest_shaders) struct Material {
 }
 
 pub(super) struct Native {
-    pub materials: Arc<[DescriptorMaterial]>,
+    pub material: Option<DescriptorMaterial>,
     pub selector: Option<Arc<qualification::Selector>>,
 }
 
@@ -350,7 +350,7 @@ impl Material {
             && arrays.is_empty()
         {
             Native {
-                materials: Arc::default(),
+                material: None,
                 selector: None,
             }
         } else {
@@ -362,7 +362,7 @@ impl Material {
                 .as_ref()
                 .and_then(|plan| plan.realize(&self.descriptors, &material));
             Native {
-                materials: Arc::new([material]),
+                material: Some(material),
                 selector,
             }
         };

@@ -36,7 +36,7 @@ impl StageSite {
         input: &resident::PacketInputs<'_>,
         cache: &resident::NativeCache,
         device: &mut Preparation,
-    ) -> Result<(Arc<StagePacket>, Option<resident::PacketBuild>), BootFault> {
+    ) -> Result<Arc<StagePacket>, BootFault> {
         let result = self
             .0
             .publication

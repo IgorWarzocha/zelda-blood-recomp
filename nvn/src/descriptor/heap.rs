@@ -62,7 +62,7 @@ impl std::hash::Hash for Key {
 
 pub(crate) struct HeapBound {
     pub snapshot: GraphicsHeapSnapshot,
-    _materials: Arc<[DescriptorMaterial]>,
+    _materials: [Option<DescriptorMaterial>; 8],
 }
 
 pub(super) fn error(e: native_vk::Error) -> Error {
@@ -116,14 +116,11 @@ impl HeapPlan {
         self: &Arc<Self>,
         ctx: &Arc<Context>,
         schema: &BTreeMap<u32, BindingLayout>,
-        materials: &Arc<[DescriptorMaterial]>,
+        materials: &[Option<DescriptorMaterial>; 8],
         layouts: &super::DescriptorLayout,
     ) -> Result<Arc<Bound>, Error> {
         let mut owners = [0; 8];
-        if materials.len() > owners.len() {
-            return Err(Error::Invalid("too many descriptor materials"));
-        }
-        for (owner, stage) in owners.iter_mut().zip(materials.iter()) {
+        for (owner, stage) in owners.iter_mut().zip(materials.iter().flatten()) {
             *owner = stage.identity();
         }
         let key = Key {
@@ -143,11 +140,12 @@ impl HeapPlan {
         let live = layouts.qualify(self, schema)?;
         // The original material serializes its own publication. This weak
         // combination index never owns row admission or device allocation.
-        let snapshot = if let Some(snapshot) = self.compose(ctx, schema, materials, &live)? {
+        let rows = materials.iter().flatten();
+        let snapshot = if let Some(snapshot) = self.compose(ctx, schema, rows.clone(), &live)? {
             snapshot
         } else {
             super::material::products::fallback();
-            self.snapshot(ctx, schema, materials, &live)?
+            self.snapshot(ctx, schema, rows, &live)?
         };
         let bound = Arc::new(Bound::Heap(HeapBound {
             snapshot,
@@ -169,11 +167,11 @@ impl HeapPlan {
         Ok(bound)
     }
 
-    fn compose(
+    fn compose<'a>(
         &self,
         ctx: &Arc<Context>,
         schema: &BTreeMap<u32, BindingLayout>,
-        materials: &[DescriptorMaterial],
+        materials: impl Iterator<Item = &'a DescriptorMaterial> + Clone,
         live: &Arc<super::layout::Qualified>,
     ) -> Result<Option<GraphicsHeapSnapshot>, Error> {
         if !self.vk.uses_resident_heap() {
@@ -182,7 +180,7 @@ impl HeapPlan {
         // A binding split between materials must retain the original joint
         // admission. It cannot be qualified as a complete independent product.
         let mut supplied = std::collections::BTreeSet::new();
-        for material in materials {
+        for material in materials.clone() {
             for &binding in material.binding_ids() {
                 if !supplied.insert(binding) {
                     return Ok(None);
@@ -192,7 +190,7 @@ impl HeapPlan {
         if supplied.len() != schema.len() || supplied.iter().any(|b| !schema.contains_key(b)) {
             return Ok(None);
         }
-        let mut products = Vec::with_capacity(materials.len());
+        let mut products = Vec::new();
         for material in materials {
             if material.binding_ids().is_empty() {
                 continue;

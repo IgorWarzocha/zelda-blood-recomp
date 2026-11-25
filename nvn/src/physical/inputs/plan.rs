@@ -11,8 +11,7 @@ pub(crate) struct Plan {
     mappings: Box<[Arc<Mapping>]>,
     uploads: Box<[Arc<crate::program::shader_data::Receipt>]>,
     logical: Box<[BufferAccess]>,
-    pub uses: Box<[Use]>,
-    pub operands: usize,
+    pub uses: Arc<[Use]>,
     pub shader_writes: bool,
 }
 
@@ -25,7 +24,6 @@ impl Plan {
         let mut seen_uploads = HashSet::new();
         let mut logical = crate::footprint::Footprint::default();
         let mut uses = Uses::default();
-        let mut operands = 0;
         let mut shader_writes = false;
         for input in rows {
             let slice = &input.range;
@@ -50,7 +48,6 @@ impl Plan {
                 logical.use_operand(start, end, true, input.write, false, None);
             }
             if !(slice.is_private_data() && !slice.writable && !input.write) {
-                operands += 1;
                 shader_writes |= input.write;
                 uses.add(
                     &slice.span,
@@ -73,8 +70,7 @@ impl Plan {
             mappings: mappings.into_boxed_slice(),
             uploads: uploads.into_boxed_slice(),
             logical: logical.seal().0.into_boxed_slice(),
-            uses: uses.finish().into_boxed_slice(),
-            operands,
+            uses: uses.finish().into(),
             shader_writes,
         })
     }

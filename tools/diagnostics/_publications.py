@@ -1,6 +1,6 @@
 """Physical publication work from cumulative samples around displayed endpoints.
 
-Component publications and complete stage-packet reuse are separate populations.
+Historical complete-packet reuse is reported only when that instrumentation exists.
 The sampled counter span is never silently treated as the requested display span.
 """
 import bisect
@@ -100,7 +100,12 @@ def summarize(events, boundaries, display, intervals=None):
         "driver", "banks", "windows", "hints", "mapping"))
     sites = ("template_requests", "template_builds", "template_lends", "site_builds",
              "site_lends", "site_returns", "site_interface_lends", "site_evictions")
-    packets = _samples(events, "nvn_stage_template", PACKETS, (), window, reasons + sites)
+    historical_packets = any(event == "nvn_stage_template" and "[detail_truncated]" not in detail
+                             and ("packet_lends=" in detail or "packet_builds=" in detail)
+                             for _, _, event, detail in events)
+    packets = (_samples(events, "nvn_stage_template", PACKETS, (), window, reasons + sites)
+               if historical_packets else dict(available=False, qualified=False,
+                   reason="whole-packet owner counters retired or unavailable in this capture"))
     control_prefix = "control_procedure_"
     control = _samples(events, "nvn_recording_owners", tuple(control_prefix + key for key in (
         "nominated", "lends", "cells_lent", "budget_declines", "device_misses", "length_misses",
@@ -156,8 +161,9 @@ def summarize(events, boundaries, display, intervals=None):
             "Dormant input nominations are weak and bounded separately. Reclaimed counts original "
             "site products released under physical publication pressure; it is not freed VRAM. "
             "Current submitted consumers retain their Spans until actual completion.",
-            "Full PhysicalPacket lends bypass component publication calls. Component and packet lend "
-            "fractions therefore have separate populations and potentially different sample spans.",
+            *(["Historical whole-packet lends bypass component publication calls; their fractions "
+               "have separate populations and potentially different sample spans."]
+              if historical_packets else []),
             "written_bytes counts actual changed 32-bit writes, including removed-word clearing and "
             "fallback nonzero words. initialized_bytes counts new aligned buffer zeroing and every "
             "fallback payload zeroing. Their sum is explicit host writes, not measured PCIe traffic.",
@@ -202,8 +208,9 @@ def report(summary):
             print(f"Publications: {label} sampled gauge min/peak/end={sample['gauges']}.")
         if sample["invalid_snapshots"]:
             print(f"Publications: {label} truncated capture snapshots={sample['invalid_snapshots']}.")
-    print("Publications: component and whole-packet lends have separate populations. "
-          "Explicit host writes = written + initialized; fallback payload is already included. "
+    if summary["packets"]["available"]:
+        print("Publications: historical component and whole-packet lends have separate populations.")
+    print("Publications: explicit host writes = written + initialized; fallback payload is already included. "
           "Retired bytes include busy storage; gauge peaks are sampled; no measured PCIe traffic.")
     if summary["display_issues"] or summary["display_limits"]:
         print(f"Publications: display restrictions; issues={summary['display_issues']} "

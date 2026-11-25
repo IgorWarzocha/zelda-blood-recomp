@@ -93,7 +93,7 @@ impl Audit {
                 for g in p
                     .access_points()
                     .iter()
-                    .flat_map(|a| a.materials.iter())
+                    .flat_map(|a| a.materials.iter().flatten())
                     .filter(|g| seen.insert(g.identity()))
                 {
                     material_rows += g.texture_accesses().len();
@@ -174,7 +174,7 @@ impl Audit {
                 surfaces.len(),
                 &formats[..formats.len().min(8)]
             );
-            for g in point.materials.iter() {
+            for g in point.materials.iter().flatten() {
                 let rows = g.texture_accesses();
                 let matched: HashSet<_> = rows
                     .clone()

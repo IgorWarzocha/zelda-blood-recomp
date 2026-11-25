@@ -33,6 +33,20 @@ pub(crate) struct Use {
     pub(crate) scope: Scope,
 }
 
+#[derive(Clone, Copy)]
+pub(crate) struct UseRef<'a> {
+    pub(crate) span: &'a Span,
+    pub(crate) scope: Scope,
+}
+impl Use {
+    pub(crate) fn borrow(&self) -> UseRef<'_> {
+        UseRef {
+            span: &self.span,
+            scope: self.scope,
+        }
+    }
+}
+
 #[derive(Default)]
 pub(crate) struct Uses(HashMap<vk::Buffer, (Arc<Buffer>, Vec<(u64, u64, Scope)>)>);
 

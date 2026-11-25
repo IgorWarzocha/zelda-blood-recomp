@@ -225,7 +225,7 @@ impl<'a> Input<'a> {
                     let Some(shape) = launch.generated_shape() else {
                         return Ok(Err(Decline::Arguments));
                     };
-                    if launch.buffer_uses().iter().any(|u| u.scope.write)
+                    if launch.buffer_uses().any(|u| u.scope.write)
                         || launch
                             .image_uses()
                             .iter()

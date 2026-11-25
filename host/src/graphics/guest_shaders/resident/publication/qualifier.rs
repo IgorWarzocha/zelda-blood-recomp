@@ -8,7 +8,7 @@ pub(super) struct Qualifier {
     spans: std::sync::Weak<std::sync::OnceLock<Arc<[n::MemorySpan]>>>,
     banks: Vec<(usize, Bank, [u64; 3])>,
     driver_patch: Option<(u64, u64)>,
-    bound: Arc<[Arc<dyn nvn::TextureQualifier>]>,
+    bound: Option<Arc<dyn nvn::TextureQualifier>>,
 }
 impl Qualifier {
     pub fn bind(
@@ -17,10 +17,10 @@ impl Qualifier {
         input: &PacketInputs<'_>,
         constants: &[n::ConstantBank; n::CBUF_COUNT],
         spans: &root_data::Spans,
-    ) -> Arc<[Arc<dyn nvn::TextureQualifier>]> {
+    ) -> Option<Arc<dyn nvn::TextureQualifier>> {
         let Some(selector) = selector else {
             *self = Self::default();
-            return Arc::default();
+            return None;
         };
         let constant = |slot: usize| {
             let value = constants[slot];
@@ -51,9 +51,7 @@ impl Qualifier {
                 constant(slot),
             ));
         }
-        self.bound = selector
-            .bind(input, constants, spans.clone())
-            .map_or_else(Arc::default, |qualifier| Arc::<[_]>::from([qualifier]));
+        self.bound = selector.bind(input, constants, spans.clone());
         self.selector = Arc::downgrade(selector);
         self.source = Arc::downgrade(input.source);
         self.spans = Arc::downgrade(spans);

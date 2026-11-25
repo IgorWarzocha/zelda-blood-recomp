@@ -248,7 +248,7 @@ impl Cache {
             &invocation.graphics,
             invocation.sources.each_ref().map(Option::as_ref),
             origin,
-            Some(&invocation.template),
+            &invocation.template,
             modes,
             resources,
             device,

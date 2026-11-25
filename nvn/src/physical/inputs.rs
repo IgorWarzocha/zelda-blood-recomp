@@ -20,7 +20,6 @@ enum Inputs {
 struct Owner {
     groups: Box<[Arc<Group>]>,
     len: usize,
-    flat: OnceLock<Box<[PhysicalUse]>>,
 }
 
 struct Group {
@@ -66,7 +65,6 @@ impl PhysicalInputs {
         Self(Inputs::Joined(Arc::new(Owner {
             groups: groups.into_boxed_slice(),
             len,
-            flat: OnceLock::new(),
         })))
     }
 
@@ -86,22 +84,10 @@ impl PhysicalInputs {
         self.original_groups().last()?.rows.last()
     }
 
-    pub fn iter(&self) -> impl ExactSizeIterator<Item = &PhysicalUse> + Clone {
-        Iter {
-            groups: self.original_groups().iter(),
-            rows: [].iter(),
-            remaining: self.len(),
-        }
-    }
-
-    /// Contiguous indexing is reserved for scene transformations. Ordinary
-    /// admission, lifetime queries and recording consume the original groups.
-    pub fn as_slice(&self) -> &[PhysicalUse] {
-        match &self.0 {
-            Inputs::Empty => &[],
-            Inputs::One(group) => &group.rows,
-            Inputs::Joined(owner) => owner.flat.get_or_init(|| self.iter().cloned().collect()),
-        }
+    pub fn iter(&self) -> impl Iterator<Item = &PhysicalUse> + Clone {
+        self.original_groups()
+            .iter()
+            .flat_map(|group| group.rows.iter())
     }
 
     fn original_groups(&self) -> &[Arc<Group>] {
@@ -133,7 +119,6 @@ impl PhysicalInputs {
                 std::mem::size_of::<Owner>()
                     + 2 * std::mem::size_of::<usize>()
                     + std::mem::size_of_val(owner.groups.as_ref())
-                    + owner.len * std::mem::size_of::<PhysicalUse>()
             }
             _ => 0,
         };
@@ -154,30 +139,3 @@ impl PhysicalInputs {
                 .sum::<usize>()
     }
 }
-
-#[derive(Clone)]
-struct Iter<'a> {
-    groups: std::slice::Iter<'a, Arc<Group>>,
-    rows: std::slice::Iter<'a, PhysicalUse>,
-    remaining: usize,
-}
-
-impl<'a> Iterator for Iter<'a> {
-    type Item = &'a PhysicalUse;
-
-    fn next(&mut self) -> Option<Self::Item> {
-        loop {
-            if let Some(row) = self.rows.next() {
-                self.remaining -= 1;
-                return Some(row);
-            }
-            self.rows = self.groups.next()?.rows.iter();
-        }
-    }
-
-    fn size_hint(&self) -> (usize, Option<usize>) {
-        (self.remaining, Some(self.remaining))
-    }
-}
-
-impl ExactSizeIterator for Iter<'_> {}

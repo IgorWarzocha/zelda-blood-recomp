@@ -66,8 +66,8 @@ pub struct AccessPoint {
     pub index: usize,
     pub physical: PhysicalAccesses,
     pub images: Option<Arc<TextureEffects>>,
-    pub materials: Arc<[DescriptorMaterial]>,
-    pub qualifiers: Arc<[Arc<dyn crate::TextureQualifier>]>,
+    pub materials: [Option<DescriptorMaterial>; 8],
+    pub qualifiers: Vec<Arc<dyn crate::TextureQualifier>>,
 }
 
 /// Representation transfer inserted immediately before one sealed native op.
@@ -362,7 +362,6 @@ pub(super) fn collect(
     let mut has_scene = false;
     let mut cursor = 0;
     let mut operation_views = 0;
-    let empty_qualifiers = Arc::default();
     for (index, op) in ops.iter().enumerate() {
         has_scene |= matches!(op, Op::Scene(_));
         if matches!(op, Op::Timestamp(_)) {
@@ -386,6 +385,7 @@ pub(super) fn collect(
                     || launch
                         .materials()
                         .iter()
+                        .flatten()
                         .any(|m| m.texture_accesses().len() != 0))
                 .then(|| launch.materials())
             }
@@ -415,7 +415,7 @@ pub(super) fn collect(
         // only for writes. Alias planning still gets *every* use at its op.
         for group in materials
             .into_iter()
-            .flat_map(|groups| groups.iter())
+            .flat_map(|groups| groups.iter().flatten())
             .filter(|g| seen_materials.insert(g.identity()))
         {
             for surfaces in group.import_surfaces() {
@@ -454,8 +454,8 @@ pub(super) fn collect(
             images,
             materials: materials.cloned().unwrap_or_default(),
             qualifiers: match op {
-                Op::Launch(launch) => launch.qualifiers().clone(),
-                _ => Arc::clone(&empty_qualifiers),
+                Op::Launch(launch) => launch.qualifiers().to_vec(),
+                _ => Vec::new(),
             },
         });
     }

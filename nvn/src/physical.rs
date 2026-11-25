@@ -235,7 +235,7 @@ pub struct PhysicalUse {
     pub read_role: PhysicalReadRole,
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 pub enum PhysicalReadRole {
     Private,
     Uniform,

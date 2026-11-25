@@ -146,7 +146,7 @@ fn views(out: &mut String, at: At, launch: &Launch) {
         return;
     }
     let mut count = 0;
-    for (material, bound) in launch.materials().iter().enumerate() {
+    for (material, bound) in launch.materials().iter().flatten().enumerate() {
         for descriptor in bound.diagnostic_descriptors() {
             if count == MAX_DESCRIPTORS {
                 writeln!(

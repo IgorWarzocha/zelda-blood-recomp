@@ -65,7 +65,7 @@ fn same_samples(a: &Launch, b: &Launch) -> bool {
 fn independent(launch: &Launch) -> bool {
     // Direct records may change every address. Each current invocation still
     // proves that no draw requires an intervening memory dependency.
-    !launch.buffer_uses().iter().any(|u| u.scope.write)
+    !launch.buffer_uses().any(|u| u.scope.write)
         && launch
             .image_uses()
             .iter()
@@ -288,9 +288,9 @@ impl<'a> Region<'a> {
             cmd,
             Cut::Command(super::rendering::Command::IslandEntry),
         );
-        let dependencies = seen.dependencies_iter(self.buffers.iter());
+        let dependencies = seen.dependencies(&self.buffers);
         synchronize_buffers(ctx, cmd, &dependencies, buffer_work);
-        seen.record_iter(self.buffers.iter());
+        seen.record(&self.buffers);
         let [published, scoped, removed] = images.launch(cmd, &self.images, false);
         *published_reads += published;
         rendering.work[2] += scoped;
