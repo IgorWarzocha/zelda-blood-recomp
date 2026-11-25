@@ -9,10 +9,8 @@ pub(crate) fn visit(op: &Op, mut add: impl FnMut(&Span, Scope)) {
     match op {
         Op::Compare(comparison) => {
             add(comparison.result(), comparison.result_scope());
-            for operand in &comparison.operands {
-                if let crate::PredicateOperand::Device(slice) = operand {
-                    add(&slice.span, comparison.read_scope());
-                }
+            for span in comparison.reads() {
+                add(span, comparison.read_scope());
             }
         }
         Op::EventSignal(signal) => add(

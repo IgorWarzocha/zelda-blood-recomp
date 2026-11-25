@@ -178,7 +178,7 @@ pub(super) fn record_prepared<'a>(
                         marks.after_outputs(ctx, cmd, mark_index);
                         marks.ready(ctx, cmd, mark_index);
                     }
-                    outputs.queue(cmd, op, timestamps, &mut samples)?;
+                    outputs.queue(cmd, op, timestamps, &mut samples, None)?;
                 } else {
                     if let Some(cause) = outputs.before(op, entry.gate) {
                         // The row reads the exact original operands after the
@@ -225,7 +225,7 @@ pub(super) fn record_prepared<'a>(
                         if let Some(marks) = marks {
                             marks.ready(ctx, cmd, mark_index);
                         }
-                        outputs.queue(cmd, op, None, &mut samples)?;
+                        outputs.queue(cmd, op, None, &mut samples, None)?;
                         // Issued slots must be copied before a following native
                         // command resets them, even without a counter reader.
                         outputs.flush(
