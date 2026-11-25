@@ -67,13 +67,11 @@ impl LinkedBatch {
                     *sum += value;
                 }
                 if encoding.first_linked_use() {
-                    if let Some(changes) = encoding
-                        ._tape
-                        .as_ref()
-                        .and_then(|lease| lease.changes.as_deref())
-                    {
-                        tape_changes.merge(changes);
-                        matched_companion_draws += encoding.tape_work[41];
+                    for lease in &encoding._tapes {
+                        if let Some(changes) = lease.changes.as_deref() {
+                            tape_changes.merge(changes);
+                            matched_companion_draws += lease.preprocess_draws();
+                        }
                     }
                     first_use += 1;
                     tapes[43] += encoding.tape_work[43];

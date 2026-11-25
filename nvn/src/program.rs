@@ -17,7 +17,6 @@ mod predicate;
 mod preparation;
 pub(crate) mod probe;
 mod raw;
-mod regions;
 mod rendering;
 mod seed_images;
 pub(crate) mod shader_data;
@@ -72,10 +71,10 @@ impl Program {
     pub(crate) fn retire_physical(mut self) -> RetiredProgram {
         if let Some(compiled) = Arc::get_mut(&mut self.0)
             && let Product::Ready(encoding) = &mut compiled.product
-            && let Some(mut tape) = encoding._tape.take()
         {
-            tape.mark_physical_retirement();
-            drop(tape);
+            for mut tape in encoding._tapes.drain(..) {
+                tape.mark_physical_retirement();
+            }
         }
         RetiredProgram { _program: self }
     }
@@ -329,8 +328,7 @@ enum Product {
 
 pub(crate) struct Encoding {
     pub(crate) samples: Arc<crate::samples::Effects>,
-    _generated: Vec<Arc<crate::generated::Run>>,
-    _tape: Option<tapes::Lease>,
+    _tapes: Vec<tapes::Lease>,
     pub(crate) tape_work: [u64; tapes::WORK],
     pub(crate) generated_work: [u64; 10],
     pub(crate) generated_refusals: [u64; 9],
@@ -364,7 +362,7 @@ impl Drop for Compiled {
     fn drop(&mut self) {
         if let Product::Ready(encoding) = &mut self.product {
             // Return native structure before destroying the current source graph.
-            drop(encoding._tape.take());
+            encoding._tapes.clear();
             for slot in encoding.slots.drain(..) {
                 self.ctx.retire_program_storage(slot);
             }

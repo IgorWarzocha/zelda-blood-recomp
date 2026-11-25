@@ -32,10 +32,10 @@ impl Facts {
         native[8] = self.samples.slots.len() as u64;
         Recorded {
             samples: self.samples.clone(),
-            generated: Vec::new(),
+            tapes: Vec::new(),
             generated_work: [
                 draws,
-                draws,
+                counts.regions,
                 draws,
                 counts.record_bytes,
                 0,
@@ -43,7 +43,7 @@ impl Facts {
                 0,
                 0,
                 0,
-                draws,
+                counts.regions,
             ],
             generated_refusals: [0; 9],
             native_work: native,

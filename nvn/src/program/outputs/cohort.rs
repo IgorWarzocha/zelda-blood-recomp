@@ -36,7 +36,7 @@ impl Plan {
                 1 | 3 if phases.last().is_some_and(|&(_, owner)| owner == counter) => {}
                 _ => return None,
             }
-            if matches!(step[0], 2 | 3) {
+            if step[2] != 0 {
                 report_words.push(row * ROW + 2);
             }
         }

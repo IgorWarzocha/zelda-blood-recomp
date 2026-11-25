@@ -8,7 +8,7 @@ use ash::vk::{self, AccessFlags2 as A, PipelineStageFlags2 as P};
 use std::sync::Arc;
 
 pub(super) fn plan(input: &mut Input<'_>) {
-    for batch in super::super::compare_batch::Batch::plan(&input.entries) {
+    for batch in super::super::compare_batch::Batch::plan(input.entries) {
         for &at in &batch.rows {
             let Kind::Compare { anchor, .. } = &mut input.kinds[at] else {
                 unreachable!()

@@ -1,22 +1,17 @@
 //! Current operand admission identifies only the native structure that can change.
-use super::super::{buffers, regions::Entry, stream::Stream};
-use crate::{
-    Error,
-    commands::Op,
-    context::Context,
-    execute::{GeneratedIdentity, Launch},
-    samples::Boundary,
-};
+use super::super::{buffers, stream::Entry};
+use crate::{commands::Op, context::Context, execute::Launch, samples::Boundary};
 use ash::vk::{self, AccessFlags2 as A, Handle, PipelineStageFlags2 as P};
 use std::{
     collections::{HashMap, HashSet},
     hash::{DefaultHasher, Hash, Hasher},
-    sync::Arc,
 };
 
 #[derive(Clone, PartialEq, Eq, Hash)]
 pub(super) enum Kind {
     Draw {
+        count: u32,
+        counter: usize,
         gate: Option<u32>,
         copy_gate: bool,
         gate_flush: bool,
@@ -34,8 +29,8 @@ pub(super) enum Kind {
         anchor: Option<usize>,
     },
     Timestamp((u32, bool)),
-    Report((u32, bool)),
-    Boundary(bool),
+    Report((u32, bool), usize),
+    Boundary((usize, bool)),
     Barrier([u32; 3]),
     ImageReplica {
         targets: [u64; 2],
@@ -77,14 +72,11 @@ impl Kind {
     }
 }
 
-pub(super) struct Draw {
-    pub at: usize,
-    pub fixed: Arc<GeneratedIdentity>,
-}
 pub(super) struct Input<'a> {
-    pub entries: Vec<Entry<'a>>,
+    pub entries: &'a [Entry<'a>],
     pub kinds: Vec<Kind>,
-    pub draws: Vec<Draw>,
+    pub draws: Vec<usize>,
+    pub regions: u64,
     pub record_bytes: u64,
     pub dispatches: u64,
     pub replicas: u64,
@@ -110,40 +102,15 @@ pub(super) enum Decline {
 impl<'a> Input<'a> {
     pub fn new(
         ctx: &Context,
-        streams: impl Iterator<Item = Stream<'a>> + Clone,
-    ) -> Result<Result<Option<Self>, Decline>, Error> {
+        entries: &'a [Entry<'a>],
+        sources: Vec<u32>,
+    ) -> Result<Option<Self>, Decline> {
         if ctx.generated.is_none() {
-            return Ok(Err(Decline::Capability));
+            return Err(Decline::Capability);
         }
-        if streams.clone().any(|s| s.source.window_extent.is_some()) {
-            return Ok(Err(Decline::Window));
-        }
-        if streams.clone().any(|s| !s.report_cuts.is_empty()) {
-            let (mut entries, mut cuts) =
-                super::super::observation::report_entries(streams.clone());
-            super::super::observation::qualify_report_cuts(&mut entries, &mut cuts, true);
-            if !cuts.is_empty() {
-                // A whole tape cannot expose an interior host observation.
-                // Ordinary recording can reuse independent draw regions around
-                // that boundary. A terminal or disqualified demand keeps tape
-                // eligibility and the original full-programme boundary.
-                return Ok(Err(Decline::Operation));
-            }
-        }
-        let mut sources = Vec::new();
-        let mut entries = Vec::new();
         let mut targets = HashMap::new();
-        for (source, stream) in streams.enumerate() {
-            sources.push(stream.source.timestamp_count);
-            for (op, gate) in stream.gated_ops() {
-                collect_targets(op, &mut targets);
-                entries.push(Entry {
-                    source,
-                    op,
-                    gate,
-                    report_cut: false,
-                });
-            }
+        for entry in entries {
+            collect_targets(entry.op, &mut targets);
         }
         // An early shader read can name a fixed attachment first bound later.
         // Interpret uses only once the first-seen target map is complete.
@@ -151,6 +118,7 @@ impl<'a> Input<'a> {
             entries,
             kinds: Vec::new(),
             draws: Vec::new(),
+            regions: 0,
             record_bytes: 0,
             dispatches: 0,
             replicas: 0,
@@ -172,7 +140,7 @@ impl<'a> Input<'a> {
             // Fixed tape transfers are Vulkan copies/fills, which ignore a
             // condition. The ordinary encoder executes these with a shader.
             if entry.gate.is_some() && crate::predicate::transfer::is_action(entry.op) {
-                return Ok(Err(Decline::Operation));
+                return Err(Decline::Operation);
             }
             buffers::visit(entry.op, |span, scope| {
                 let extra = if span.buffer.conditional {
@@ -198,7 +166,7 @@ impl<'a> Input<'a> {
             let kind = match entry.op {
                 Op::Launch(launch) if launch.draw().is_none() => {
                     if entry.gate.is_some() || launch.needs_materials() {
-                        return Ok(Err(Decline::Operation));
+                        return Err(Decline::Operation);
                     }
                     let mut scope = [0; 2];
                     let mut writes = false;
@@ -223,7 +191,7 @@ impl<'a> Input<'a> {
                 }
                 Op::Launch(launch) => {
                     let Some(shape) = launch.generated_shape() else {
-                        return Ok(Err(Decline::Arguments));
+                        return Err(Decline::Arguments);
                     };
                     if launch.buffer_uses().any(|u| u.scope.write)
                         || launch
@@ -231,7 +199,7 @@ impl<'a> Input<'a> {
                             .iter()
                             .any(|u| !u.attachment_only && u.writes())
                     {
-                        return Ok(Err(Decline::Storage));
+                        return Err(Decline::Storage);
                     }
                     let flush = pending.touches(entry.op);
                     let (gate, copy_gate) = if let Some(gate) = entry.gate {
@@ -266,19 +234,18 @@ impl<'a> Input<'a> {
                         } else if u.shader_read {
                             out.published_reads += 1;
                         } else {
-                            return Ok(Err(Decline::Storage));
+                            return Err(Decline::Storage);
                         }
                     }
                     images.sort_unstable();
-                    let Some(fixed) = launch.generated_identity() else {
-                        return Ok(Err(Decline::Arguments));
-                    };
+                    if launch.generated_identity().is_none() {
+                        return Err(Decline::Arguments);
+                    }
                     out.record_bytes += u64::from(shape.stride());
-                    out.draws.push(Draw {
-                        at,
-                        fixed: fixed.clone(),
-                    });
+                    out.draws.push(at);
                     Kind::Draw {
+                        count: 1,
+                        counter: launch.samples.as_ref().map_or(0, |owner| owner.identity()),
                         gate,
                         copy_gate,
                         gate_flush,
@@ -288,7 +255,7 @@ impl<'a> Input<'a> {
                 }
                 Op::Compare(comparison) => {
                     if comparison.tape_words(0).is_none() {
-                        return Ok(Err(Decline::Diagnostic));
+                        return Err(Decline::Diagnostic);
                     }
                     let flush = pending.touches(entry.op);
                     if flush {
@@ -308,13 +275,13 @@ impl<'a> Input<'a> {
                     pending.record(entry.op);
                     Kind::Timestamp(report.position())
                 }
-                Op::SampleReport(_, report) => {
+                Op::SampleReport(owner, report) => {
                     pending.record(entry.op);
-                    Kind::Report(report.position())
+                    Kind::Report(report.position(), owner.identity())
                 }
-                Op::SampleBoundary(_, boundary) => {
+                Op::SampleBoundary(owner, boundary) => {
                     pending.record(entry.op);
-                    Kind::Boundary(matches!(boundary, Boundary::Reset))
+                    Kind::Boundary((owner.identity(), matches!(boundary, Boundary::Reset)))
                 }
                 Op::Barrier(barrier) => {
                     if barrier.global_scope() {
@@ -367,36 +334,48 @@ impl<'a> Input<'a> {
                         flush,
                     }
                 }
-                _ => return Ok(Err(Decline::Operation)),
+                _ => return Err(Decline::Operation),
             };
             out.kinds.push(kind);
         }
         if out.draws.is_empty() {
-            return Ok(Ok(None));
+            return Ok(None);
         }
         out.predicates = gates.len() as u32;
         super::compares::plan(&mut out);
+        super::regions::form(
+            &mut out,
+            ctx.caps
+                .generated_commands
+                .map_or(1, |caps| caps.max_sequences),
+        );
         let mut hash = DefaultHasher::new();
         out.sources.hash(&mut hash);
         for kind in &out.kinds {
             kind.hash_structure(&mut hash);
         }
-        for draw in &out.draws {
-            let launch = match out.entries[draw.at].op {
+        for &at in &out.draws {
+            let launch = match out.entries[at].op {
                 Op::Launch(launch) => launch,
                 _ => unreachable!(),
             };
             (std::sync::Arc::as_ptr(&launch.generated_pipeline().0) as usize).hash(&mut hash);
         }
         out.hash = hash.finish();
-        Ok(Ok(Some(out)))
+        Ok(Some(out))
     }
 
     pub fn launch(&self, draw: usize) -> &'a Launch {
-        match self.entries[self.draws[draw].at].op {
+        match self.entries[self.draws[draw]].op {
             Op::Launch(launch) => launch,
             _ => unreachable!(),
         }
+    }
+
+    pub fn region_draws(&self) -> impl Iterator<Item = usize> + '_ {
+        self.draws.iter().enumerate().filter_map(|(i, &at)| {
+            matches!(self.kinds[at], Kind::Draw { count, .. } if count != 0).then_some(i)
+        })
     }
 }
 

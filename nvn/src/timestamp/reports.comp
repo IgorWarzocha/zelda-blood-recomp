@@ -56,8 +56,8 @@ void cohort(uint64_t directory) {
         for (uint row = first; row < end; ++row) {
             uint at = row * 8;
             uint kind = uint(p.table.words[at]);
-            if (kind == 1 || kind == 3) total = sum(at, total);
-            if (kind == 2 || kind == 3) report(at, kind == 2 ? 0ul : total);
+            if (kind != 2) total = sum(at, total);
+            if (p.table.words[at + 2] != 0ul) report(at, kind == 2 ? 0ul : total);
         }
         if ((phase >> 32) != 0ul)
             Value(p.table.words[first * 8 + 1]).word = total;
@@ -85,15 +85,14 @@ void main() {
             Value32(p.table.words[at + 5]).word = result;
         } else if (kind == 5) {
             Value32(p.table.words[at + 2]).word = Value32(counter).word;
-        } else if (kind == 0) {
-            Value(counter).word = 0ul;
         } else {
             uint64_t total = 0ul;
             if (counter != 0ul) {
-                total = sum(at, Value(counter).word);
-                if (p.table.words[at + 6] != 0ul) Value(counter).word = total;
+                if (kind != 0) total = Value(counter).word;
+                total = sum(at, total);
+                if (kind == 0 || p.table.words[at + 6] != 0ul) Value(counter).word = total;
             }
-            if (kind >= 2) report(at, total);
+            if (p.table.words[at + 2] != 0ul) report(at, total);
         }
         memoryBarrierBuffer();
     }

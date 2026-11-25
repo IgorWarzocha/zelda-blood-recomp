@@ -90,8 +90,11 @@ impl TransferRegions {
         if self.ranges.is_empty() {
             visit(&self.buffer);
         } else {
+            let mut span = self.buffer.clone();
             for range in &self.ranges {
-                visit(&self.buffer.slice(range.start, range.end - range.start));
+                span.offset = self.buffer.offset + range.start;
+                span.len = range.end - range.start;
+                visit(&span);
             }
         }
     }

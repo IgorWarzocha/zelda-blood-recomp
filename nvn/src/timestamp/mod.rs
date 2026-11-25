@@ -165,7 +165,12 @@ impl Engine {
 }
 
 impl Engine {
-    pub(crate) fn report_data(&self, bytes: &[u8]) -> Result<Span, Error> {
+    pub(crate) fn report_data(&self, words: &[u64]) -> Result<Span, Error> {
+        // Fully initialised u64 words have no padding. This borrows the same
+        // native-endian representation previously copied with to_ne_bytes.
+        let bytes = unsafe {
+            std::slice::from_raw_parts(words.as_ptr().cast::<u8>(), std::mem::size_of_val(words))
+        };
         self.reports.capture(&self.ctx, bytes)
     }
 

@@ -86,28 +86,6 @@ impl Launch {
         self.generated_qualification().as_ref().err().copied()
     }
 
-    /// All invocation values may change. Only state not represented by the
-    /// generated record is fixed across this executable region.
-    pub(crate) fn compatible_generated(&self, next: &Self) -> bool {
-        if !Arc::ptr_eq(&self.pipeline.0, &next.pipeline.0)
-            || self.attachment_stores() != next.attachment_stores()
-        {
-            return false;
-        }
-        let Some((draw, next_draw)) = self.draw().zip(next.draw()) else {
-            return false;
-        };
-        let Some((heap, next_heap)) = self.generated_heap().zip(next.generated_heap()) else {
-            return false;
-        };
-        let Some(shape) = self.generated_shape() else {
-            return false;
-        };
-        draw.same_generated_state(next_draw, self.pipeline.0.dynamic_vertex_input)
-            && next.generated_shape() == Some(shape)
-            && heap.resident_heap_identity() == next_heap.resident_heap_identity()
-    }
-
     pub(crate) fn generated_push(&self) -> Result<(&[u64], &[u8]), Error> {
         let roots = self
             .generated_roots()

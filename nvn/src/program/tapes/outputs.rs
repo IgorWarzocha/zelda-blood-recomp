@@ -22,7 +22,7 @@ use std::sync::Arc;
 const MAX_STEPS: usize = 256;
 
 pub(super) struct Pending<'a> {
-    engine: Arc<Engine>,
+    engine: Option<&'a Arc<Engine>>,
     buffer_stages: P,
     steps: Vec<(usize, Step<'a>)>,
     pending_items: usize,
@@ -31,7 +31,7 @@ pub(super) struct Pending<'a> {
     pub tables: Vec<Table>,
 }
 impl<'a> Pending<'a> {
-    pub fn new(engine: Arc<Engine>, buffer_stages: P) -> Self {
+    pub fn new(engine: Option<&'a Arc<Engine>>, buffer_stages: P) -> Self {
         Self {
             engine,
             buffer_stages,
@@ -52,13 +52,23 @@ impl<'a> Pending<'a> {
         samples: &mut Recording,
     ) -> Result<(), Error> {
         if matches!(op, Op::Timestamp(_) | Op::SampleReport(..))
-            && timestamp.is_some_and(|batch| !Arc::ptr_eq(batch.engine(), &self.engine))
+            && timestamp.is_some_and(|batch| {
+                self.engine
+                    .is_none_or(|engine| !Arc::ptr_eq(batch.engine(), engine))
+            })
         {
             return Err(Error::Invalid("native tape timestamp engine"));
         }
         let Some(mut step) = Step::capture(cmd, op, timestamp, samples, &mut self.work)? else {
             return Ok(());
         };
+        if self
+            .steps
+            .last()
+            .is_some_and(|(_, previous)| step.absorb_reset(previous))
+        {
+            self.steps.pop();
+        }
         self.pending_items += 1;
         self.work[4] = self.work[4].max(self.pending_items as u64);
         while let Some(prefix) = step.prefix() {
@@ -162,6 +172,7 @@ impl<'a> Pending<'a> {
         let (copy_calls, query_values, timestamp_copies) =
             copies::record(ctx, cmd, copies, buffer_work);
         self.engine
+            .ok_or(Error::Invalid("native tape report engine"))?
             .report_commands_address(cmd, table.address(), count as u32);
         self.report_work[0] += 1;
         self.report_work[1] += copy_calls;

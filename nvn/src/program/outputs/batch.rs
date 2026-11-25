@@ -123,22 +123,21 @@ impl<'a, 'b> Recorder<'a, 'b> {
                 *sum += value;
             }
         }
-        let bytes = words
-            .iter()
-            .flat_map(|word| word.to_ne_bytes())
-            .collect::<Vec<_>>();
-        let table = self.engine.report_data(&bytes)?;
+        let table = self.engine.report_data(&words)?;
         let uses = uses.finish();
-        let dependencies = self.seen.dependencies(&uses);
+        let dependencies = self.seen.access(|visit| {
+            for use_ in &uses {
+                visit(&use_.span, use_.scope);
+            }
+        });
         synchronize_buffers(self.ctx, self.cmd, &dependencies, self.buffer_work);
         let (copy_calls, query_values, timestamp_copies) =
             copies::record(self.ctx, self.cmd, copies, self.buffer_work);
         self.engine.report_commands(self.cmd, &table, count as u32);
-        self.seen.record(&uses);
         self.work[0] += 1;
         self.work[1] += copy_calls;
         self.work[2] += query_values;
-        self.work[3] += bytes.len() as u64;
+        self.work[3] += words.len() as u64 * 8;
         self.work[4] = self.work[4].max(count as u64);
         self.work[TIMESTAMP_COPIES] += timestamp_copies;
         self.completed.push(table);

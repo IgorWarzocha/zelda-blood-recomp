@@ -1,7 +1,7 @@
 //! Fixed Vulkan operands have weak incarnation witnesses. Shader operands do not.
 use super::plan::{Input, Kind};
 use crate::{
-    Error, Samples,
+    Error,
     allocation::Buffer,
     commands::Op,
     execute::{DispatchIdentity, GeneratedIdentity},
@@ -9,12 +9,13 @@ use crate::{
 use std::sync::{Arc, Weak};
 
 pub(super) struct Identity {
+    // Counter IDs remain pinned by Facts.samples: query slots own draw
+    // counters, and leading observations own every report/reset counter.
     kinds: Vec<Kind>,
     sources: Vec<u32>,
     entry: [u64; 4],
     graphics: Vec<Arc<GeneratedIdentity>>,
     dispatch: Vec<(usize, DispatchIdentity)>,
-    counters: Vec<Option<Samples>>,
     transfers: Vec<(usize, TransferOwners)>,
     replicas: Vec<(usize, [crate::WeakSurface; 2])>,
     pub charges: Vec<(usize, u64)>,
@@ -30,7 +31,6 @@ impl Identity {
             + vec_bytes(&self.sources)
             + vec_bytes(&self.graphics)
             + vec_bytes(&self.dispatch)
-            + vec_bytes(&self.counters)
             + vec_bytes(&self.transfers)
             + vec_bytes(&self.replicas)
             + vec_bytes(&self.charges)
@@ -64,14 +64,16 @@ impl Identity {
     }
 
     pub fn capture(input: &Input<'_>) -> Result<Self, Error> {
-        let graphics: Vec<_> = input.draws.iter().map(|draw| draw.fixed.clone()).collect();
+        let graphics: Vec<_> = input
+            .region_draws()
+            .map(|i| input.launch(i).generated_identity().unwrap().clone())
+            .collect();
         let mut charges = Vec::new();
         for identity in &graphics {
             identity.charges(&mut charges);
         }
         charges.sort_unstable_by_key(|(owner, _)| *owner);
         charges.dedup_by_key(|(owner, _)| *owner);
-        let mut counters = Vec::new();
         let mut transfers = Vec::new();
         let mut replicas = Vec::new();
         let mut dispatch = Vec::new();
@@ -86,7 +88,6 @@ impl Identity {
                         .ok_or(Error::Invalid("retained tape dispatch qualification"))?,
                 ));
             }
-            counters.push(counter(entry.op).cloned());
             if let Some(owners) = TransferOwners::capture(entry.op) {
                 transfers.push((at, owners));
             }
@@ -100,7 +101,6 @@ impl Identity {
             entry: input.entry,
             graphics,
             dispatch,
-            counters,
             transfers,
             replicas,
             charges,
@@ -114,29 +114,17 @@ impl Identity {
     pub fn difference(&self, input: &Input<'_>) -> Option<usize> {
         if self.sources != input.sources
             || self.kinds.len() != input.kinds.len()
-            || self.graphics.len() != input.draws.len()
+            || self.graphics.len() as u64 != input.regions
         {
             return Some(20);
         }
         if !self
             .graphics
             .iter()
-            .enumerate()
-            .all(|(i, id)| Arc::ptr_eq(id, &input.draws[i].fixed) || id.matches(input.launch(i)))
+            .zip(input.region_draws())
+            .all(|(id, i)| id.matches_proof(input.launch(i)))
         {
             return Some(21);
-        }
-        if !self
-            .counters
-            .iter()
-            .zip(&input.entries)
-            .all(|(old, entry)| match (old, counter(entry.op)) {
-                (None, None) => true,
-                (Some(old), Some(now)) => old.same(now),
-                _ => false,
-            })
-        {
-            return Some(22);
         }
         if self.entry != input.entry {
             return Some(23);
@@ -157,14 +145,6 @@ impl Identity {
             return Some(24);
         }
         None
-    }
-}
-
-fn counter(op: &Op) -> Option<&Samples> {
-    match op {
-        Op::Launch(launch) => launch.samples.as_ref(),
-        Op::SampleReport(owner, _) | Op::SampleBoundary(owner, _) => Some(owner),
-        _ => None,
     }
 }
 
