@@ -72,8 +72,28 @@ impl<'a> Step<'a> {
         )
     }
 
-    /// Move an oversized observation's original prefix without cloning query
-    /// leases. Only its final step publishes the report and original reset.
+    /// No observer crossed these adjacent deferred effects. Apply the reset
+    /// directly to this observation's accumulator instead of transporting a row
+    /// that stores zero only for the following row to load it again.
+    pub fn absorb_reset(&mut self, previous: &Self) -> bool {
+        if self.reset
+            || !previous.reset
+            || previous.report.is_some()
+            || previous.queries.len() != 0
+            || !self
+                .counter
+                .zip(previous.counter)
+                .is_some_and(|(a, b)| a.same(b))
+        {
+            return false;
+        }
+        self.reset = true;
+        self.timestamp = self.timestamp.or(previous.timestamp);
+        true
+    }
+
+    /// Oversized observations reset at their first bounded prefix and publish
+    /// the report at the last. Query handles move once without cloning.
     pub fn prefix(&mut self) -> Option<Self> {
         if self.query_values() <= MAX_QUERY_VALUES {
             return None;
@@ -89,7 +109,7 @@ impl<'a> Step<'a> {
             report: None,
             timestamp: self.timestamp,
             queries,
-            reset: false,
+            reset: std::mem::take(&mut self.reset),
         })
     }
 

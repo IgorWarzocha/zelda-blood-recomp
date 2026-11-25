@@ -28,10 +28,10 @@ impl Images {
     }
 
     // Returns published shader reads, scoped acquires, and attachment acquires removed.
-    pub(super) fn launch(
+    pub(super) fn launch<'a>(
         &mut self,
         cmd: vk::CommandBuffer,
-        uses: &[ImageUse],
+        uses: impl IntoIterator<Item = &'a ImageUse>,
         continue_rendering: bool,
     ) -> [u64; 3] {
         let mut work = [0; 3];

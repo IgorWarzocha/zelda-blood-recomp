@@ -103,16 +103,17 @@ impl Compiled {
         };
         let streams = std::iter::once(stream).chain(tail.iter().map(|f| f.stream()));
         let mut tape_work = [0; tapes::WORK];
-        let retained = tapes
+        let preparation = tapes
             .map(|cache| {
                 ctx.allocate_required("tape", || {
                     tape_work.fill(0);
                     cache.prepare(ctx, streams.clone(), clock, &mut tape_work)
                 })
             })
-            .transpose()?
-            .flatten();
-        let (commands, recorded, timestamps, tape) = if let Some(product) = retained {
+            .transpose()?;
+        let (commands, recorded, timestamps) = if let Some(tapes::Preparation::Retained(product)) =
+            preparation
+        {
             let handles = product
                 .preprocess
                 .into_iter()
@@ -123,20 +124,22 @@ impl Compiled {
                 generated: handles.clone(),
                 handles,
             };
-            (
-                commands,
-                product.recorded,
-                product.timestamps,
-                Some(product.lease),
-            )
+            let mut recorded = product.recorded;
+            recorded.tapes.push(product.lease);
+            (commands, recorded, product.timestamps)
         } else {
+            let prepared = match preparation {
+                Some(tapes::Preparation::Ordinary(prepared)) => prepared,
+                None => stream::Prepared::new(streams.clone(), true),
+                Some(tapes::Preparation::Retained(_)) => unreachable!(),
+            };
             let timestamps = timestamps::Batches::new(
                 std::iter::once(&*source).chain(tail.iter().map(|f| &*f.source)),
                 clock,
             )?;
             let (commands, recorded) =
-                stream::record_owned(ctx, streams, &timestamps, tapes.is_some())?;
-            (commands, recorded, timestamps, None)
+                stream::record_owned(ctx, streams, prepared, &timestamps, tapes, &mut tape_work)?;
+            (commands, recorded, timestamps)
         };
         Ok(Program(Arc::new(Self {
             source,
@@ -148,8 +151,7 @@ impl Compiled {
             tail,
             product: Product::Ready(Encoding {
                 samples: recorded.samples,
-                _generated: recorded.generated,
-                _tape: tape,
+                _tapes: recorded.tapes,
                 tape_work,
                 generated_work: recorded.generated_work,
                 generated_refusals: recorded.generated_refusals,

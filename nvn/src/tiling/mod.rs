@@ -15,9 +15,7 @@ pub use region::Region;
 pub(crate) use workspace::{Cache, Workspace};
 
 use crate::{
-    Error, PhysicalSlice, Recorder, Surface, TextureRegion,
-    allocation::{Buffer, Span},
-    commands::Op,
+    Error, PhysicalSlice, Recorder, Surface, TextureRegion, allocation::Span, commands::Op,
     texture::block_geometry,
 };
 use ash::vk;
@@ -28,8 +26,7 @@ pub(crate) struct Transfer {
     addresses: [u64; 3],
     workspace: Arc<Workspace>,
     image: Surface,
-    raw: Arc<Buffer>,
-    hazard: Range<u64>,
+    raw: Span,
     raw_runs: Vec<Range<u64>>,
     copy_alignment: u64,
     packed_end: u64,
@@ -63,28 +60,33 @@ enum FootprintOwner {
 }
 
 impl Transfer {
-    fn hazard_ranges(&self) -> &[Range<u64>] {
+    fn hazard_ranges(&self) -> impl Iterator<Item = Range<u64>> + '_ {
+        self.raw_runs
+            .is_empty()
+            .then(|| self.raw.offset..self.raw.offset + self.raw.len)
+            .into_iter()
+            .chain(self.raw_runs.iter().cloned())
+    }
+
+    pub(crate) fn visit_raw(&self, mut visit: impl FnMut(&Span)) {
         if self.raw_runs.is_empty() {
-            std::slice::from_ref(&self.hazard)
+            visit(&self.raw);
         } else {
-            &self.raw_runs
+            let mut span = self.raw.clone();
+            for range in &self.raw_runs {
+                span.offset = range.start;
+                span.len = range.end - range.start;
+                visit(&span);
+            }
         }
     }
 
-    pub(crate) fn raw_spans(&self) -> impl Iterator<Item = Span> + '_ {
-        self.hazard_ranges().iter().map(|range| Span {
-            buffer: self.raw.clone(),
-            offset: range.start,
-            len: range.end - range.start,
-        })
-    }
-
     fn append_raw_hazards(&mut self, next: &Self) {
-        let mut ranges = self.hazard_ranges().to_vec();
-        ranges.extend_from_slice(next.hazard_ranges());
+        let ranges = self.hazard_ranges().chain(next.hazard_ranges()).collect();
         let ranges = merge(ranges);
-        self.hazard.start = self.hazard.start.min(next.hazard.start);
-        self.hazard.end = self.hazard.end.max(next.hazard.end);
+        let end = (self.raw.offset + self.raw.len).max(next.raw.offset + next.raw.len);
+        self.raw.offset = self.raw.offset.min(next.raw.offset);
+        self.raw.len = end - self.raw.offset;
         self.raw_runs = if (2..=MAX_RAW_HAZARDS).contains(&ranges.len()) {
             ranges
         } else {
@@ -411,8 +413,11 @@ impl Recorder<'_> {
             addresses,
             workspace,
             image: image.clone(),
-            raw: buffer.clone(),
-            hazard: aligned..end,
+            raw: Span {
+                buffer: buffer.clone(),
+                offset: aligned,
+                len: end - aligned,
+            },
             raw_runs: word_runs(exact, raw.span.offset),
             copy_alignment: u64::from(b.bytes) * 4,
             packed_end: 0,

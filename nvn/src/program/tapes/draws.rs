@@ -11,17 +11,21 @@ pub(super) struct Draws {
 
 impl Draws {
     pub fn new(ctx: &Arc<Context>, input: &Input<'_>) -> Result<Option<Self>, Error> {
-        let inputs = input.draws.iter().enumerate().map(|(i, draw)| {
+        let inputs = input.draws.iter().enumerate().map(|(i, &at)| {
             let launch = input.launch(i);
+            let Kind::Draw { count, gate, .. } = input.kinds[at] else {
+                unreachable!()
+            };
             (
                 launch.generated_pipeline(),
                 launch.generated_shape().unwrap(),
-                matches!(input.kinds[draw.at], Kind::Draw { gate: None, .. }),
+                gate.is_none(),
+                count,
                 launch.immutable_stage_roots(),
                 launch.ordinal_operands(),
             )
         });
-        let Some(mut actions) = TapeActions::new(ctx, inputs)? else {
+        let Some(mut actions) = TapeActions::new(ctx, input.regions, inputs)? else {
             return Ok(None);
         };
         let mut root_work = [0; 6];

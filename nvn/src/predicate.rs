@@ -46,6 +46,10 @@ pub(crate) struct Gate {
 }
 
 impl Gate {
+    pub(crate) fn engine(&self) -> &Arc<Engine> {
+        &self.engine
+    }
+
     pub(crate) fn read(&self) -> &Use {
         &self.read
     }

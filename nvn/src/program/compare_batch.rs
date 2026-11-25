@@ -1,12 +1,12 @@
 //! Independent private verdicts may execute together at the first compare.
 //! Every original conditional consumer stays at its original operation.
-use super::{buffers, encode::synchronize_buffers, outputs::Writes, regions::Entry};
+use super::{buffers, encode::synchronize_buffers, outputs::Writes, stream::Entry};
 use crate::{
     Error,
     allocation::Span,
     commands::Op,
     context::Context,
-    hazards::{Hazards, Ranges, Scope, Uses},
+    hazards::{Hazards, Ranges, Scope},
     predicate::Comparison,
 };
 use ash::vk;
@@ -113,23 +113,26 @@ impl Batch {
         let compares = || self.comparisons(entries);
         let engine = compares().next().unwrap().engine();
         let table = engine.batch_data(compares().map(|compare| compare.tape_words(0).unwrap()))?;
-        let mut uses = Uses::default();
-        for &at in &self.rows {
-            buffers::visit(entries[at].op, |span, scope| uses.add(span, scope));
-        }
-        let uses = uses.finish();
-        synchronize_buffers(ctx, cmd, &seen.dependencies(&uses), work);
+        let dependencies = seen.access(|visit| {
+            for &at in &self.rows {
+                buffers::visit(entries[at].op, &mut *visit);
+            }
+        });
+        synchronize_buffers(ctx, cmd, &dependencies, work);
         engine.record_batch(
             cmd,
             table.buffer.address + table.offset,
             self.rows.len() as u32,
         );
-        seen.record(&uses);
         // Publish the whole cohort to real conditional readers once. Later
         // ordinary accesses still see the original exact storage writes.
-        let reads = || compares().map(|compare| compare.gate_read().borrow());
-        synchronize_buffers(ctx, cmd, &seen.dependencies_iter(reads()), work);
-        seen.record_iter(reads());
+        let dependencies = seen.reads(|visit| {
+            for compare in compares() {
+                let use_ = compare.gate_read();
+                visit(&use_.span, use_.scope);
+            }
+        });
+        synchronize_buffers(ctx, cmd, &dependencies, work);
         Ok(table)
     }
 }

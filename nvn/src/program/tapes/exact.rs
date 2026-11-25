@@ -21,6 +21,7 @@ pub(super) fn key<'a>(streams: impl Iterator<Item = Stream<'a>>) -> Option<Vec<u
 #[derive(Clone, Copy)]
 pub(super) struct Counts {
     pub draws: u64,
+    pub regions: u64,
     pub entries: u64,
     pub dispatches: u64,
     pub replicas: u64,
@@ -32,6 +33,7 @@ impl From<&Input<'_>> for Counts {
     fn from(input: &Input<'_>) -> Self {
         Self {
             draws: input.draws.len() as u64,
+            regions: input.regions,
             entries: input.entries.len() as u64,
             dispatches: input.dispatches,
             replicas: input.replicas,
@@ -75,7 +77,11 @@ impl Idle {
         let (_, _, hash, command) = *self.exact.get(key)?;
         let rows = self.rows.get_mut(&hash)?;
         let at = rows.iter().position(|row| {
-            row.command.buffer().as_raw() == command && Arc::ptr_eq(&row._engine, engine)
+            row.command.buffer().as_raw() == command
+                && row
+                    ._engine
+                    .as_ref()
+                    .is_some_and(|old| Arc::ptr_eq(old, engine))
         })?;
         let tape = rows.swap_remove(at);
         if rows.is_empty() {
