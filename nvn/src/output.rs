@@ -76,8 +76,12 @@ impl Output {
     }
     pub(crate) fn runs(d: &Draw) -> bool {
         match d.args {
-            DrawArgs::Direct(args) => args.vertex_count != 0 && args.instance_count != 0,
-            DrawArgs::Indexed(args) => args.index_count != 0 && args.instance_count != 0,
+            DrawArgs::Direct {
+                count, instances, ..
+            }
+            | DrawArgs::Indexed {
+                count, instances, ..
+            } => count != 0 && instances != 0,
             DrawArgs::Mesh { groups } => !groups.contains(&0),
             DrawArgs::Indirect { count, .. } => count != 0,
             DrawArgs::MeshIndirect { .. } => true,

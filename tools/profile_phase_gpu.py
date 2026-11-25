@@ -12,9 +12,7 @@ KEY = re.compile(r"[0-9a-f]{64}")
 ENCODING_WORK = frozenset((
     "sample_query", "sample_results", "sample_sums",
     "render_scope", "render_continued", "image_scoped_acquire", "attachment_acquire_removed",
-    # Older captures counted entry ranges before native entry scopes replaced them.
-    "buffer_entry_ranges", "buffer_entry_dependencies",
-    "buffer_dependency_points", "buffer_dependency_ranges",
+    "buffer_entry_ranges", "buffer_dependency_points", "buffer_dependency_ranges",
     "buffer_dependency_bytes",
 ))
 

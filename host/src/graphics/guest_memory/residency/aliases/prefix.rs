@@ -300,7 +300,7 @@ impl AliasPrefix {
                         }
                     };
                     for group in point.material_groups(selected.as_ref()) {
-                        observe(group, group.selected);
+                        observe(group, matches!(group, rows::Group::Segment(_)));
                     }
                 }
                 let operands = point.groups(selected.as_ref());

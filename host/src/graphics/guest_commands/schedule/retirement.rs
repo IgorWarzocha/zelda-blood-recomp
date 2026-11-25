@@ -38,17 +38,23 @@ impl Cuts {
 }
 
 impl Point {
-    fn pool_use(&self, query: &PoolUse<'_>) -> bool {
-        match self {
+    fn pool_use(&self, query: &PoolUse<'_>) -> Result<bool, BootFault> {
+        Ok(match self {
             Self::Event(action) => action.word().backing_serial() == query.serial(),
             Self::Scene(marker) => marker.refers_to(query),
+            Self::Pipeline(recording) => recording.refers_to(query)?,
             Self::Conditional { test, .. } => test.refers_to(query),
             _ => false,
-        }
+        })
     }
 }
 
-fn last_use(list: &Native, program: usize, point: usize, query: &PoolUse<'_>) -> Option<usize> {
+fn last_use(
+    list: &Native,
+    program: usize,
+    point: usize,
+    query: &PoolUse<'_>,
+) -> Result<Option<usize>, BootFault> {
     let last_program = list.programs[program..]
         .iter()
         .rposition(|p| p.refers_to(query))
@@ -61,11 +67,11 @@ fn last_use(list: &Native, program: usize, point: usize, query: &PoolUse<'_>) ->
         if last_program.is_some_and(|program| program >= after) {
             break;
         }
-        if operation.pool_use(query) {
-            return Some(after);
+        if operation.pool_use(query)? {
+            return Ok(Some(after));
         }
     }
-    last_program
+    Ok(last_program)
 }
 
 /// Inspect only after the original admission query has already rejected this
@@ -78,10 +84,16 @@ fn failure_context(list: &Native, query: &PoolUse<'_>) -> String {
         if program_cut.is_some_and(|cut| cut >= index + 1) {
             break;
         }
-        if !operation.pool_use(query) {
-            continue;
+        match operation.pool_use(query) {
+            Ok(false) => continue,
+            Err(_) => return format!("point={index} dependency_query_failed"),
+            Ok(true) => {}
         }
         return match operation {
+            Point::Pipeline(pending) => match pending.resource_match(query) {
+                Ok(dependency) => format!("point={index} pipeline={dependency:?}"),
+                Err(_) => format!("point={index} pipeline_dependency_query_failed"),
+            },
             Point::Event(_) => format!("point={index} kind=event"),
             Point::Conditional { .. } => format!("point={index} kind=predicate"),
             Point::Scene(marker) => {
@@ -111,8 +123,9 @@ impl Prefix {
     pub(in crate::graphics::guest_commands) fn cut(
         &mut self,
         query: &PoolUse<'_>,
-    ) -> Option<PoolIssue> {
-        last_use(&self.native, self.program, self.point, query).map(|end| self.retiring.arm(end))
+    ) -> Result<Option<PoolIssue>, BootFault> {
+        Ok(last_use(&self.native, self.program, self.point, query)?
+            .map(|end| self.retiring.arm(end)))
     }
 
     pub(in crate::graphics::guest_commands) fn check_new(
@@ -120,7 +133,7 @@ impl Prefix {
         resources: &Resources,
     ) -> Result<(), BootFault> {
         resources.for_closing(|query| {
-            if let Some(cut) = last_use(native, 0, 0, query) {
+            if let Some(cut) = last_use(native, 0, 0, query)? {
                 return Err(fault((
                     "NVN submission uses pool already closing",
                     query.serial(),

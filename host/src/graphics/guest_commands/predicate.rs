@@ -25,7 +25,7 @@ impl Condition {
                 return Err("capability");
             }
             let body = body
-                .prepared(None)
+                .prepared()
                 .map_err(|_| "draw-preparation-error")?
                 .ok_or("draw-preparation-pending")?;
             let operands = words

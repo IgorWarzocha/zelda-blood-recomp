@@ -27,60 +27,27 @@ pub(crate) struct Group {
     plan: OnceLock<Option<Box<Plan>>>,
 }
 
-#[derive(Clone, Copy, Default)]
-pub(crate) struct Effects {
-    pub shader_writes: bool,
-    pub present: bool,
-    pub write: bool,
-    pub conditional_write: bool,
-}
-
-impl Effects {
-    pub fn of(input: &PhysicalUse) -> Self {
-        let present = plan::effect(input);
-        Self {
-            shader_writes: input.write,
-            present,
-            write: present && input.write,
-            conditional_write: present && input.write && input.range.span.buffer.conditional,
-        }
-    }
-
-    pub fn join(&mut self, other: Self) {
-        self.shader_writes |= other.shader_writes;
-        self.present |= other.present;
-        self.write |= other.write;
-        self.conditional_write |= other.conditional_write;
-    }
-}
-
 impl Group {
-    /// A successful loan retains the effects from the original admission walk.
-    pub fn admit(
-        &self,
-        recorder: &mut crate::Recorder<'_>,
-    ) -> Result<Option<Effects>, crate::Error> {
+    /// None preserves ordered row admission; a successful loan reports shader writes.
+    pub fn admit(&self, recorder: &mut crate::Recorder<'_>) -> Result<Option<bool>, crate::Error> {
         if let [row] = self.rows.as_ref() {
             recorder.admit_physical(&row.range, true, row.write, false, crate::InputRole::Other)?;
-            return Ok(Some(Effects::of(row)));
+            return Ok(Some(row.write));
         }
         self.plan
             .get_or_init(|| Plan::new(&self.rows).map(Box::new))
             .as_ref()
-            .map(|plan| plan.admit(recorder).map(|_| plan.scope))
+            .map(|plan| plan.admit(recorder).map(|_| plan.shader_writes))
             .transpose()
     }
 
     pub fn effect_rows(&self) -> impl Iterator<Item = &PhysicalUse> + Clone {
-        let (indices, rows): (&[usize], &[PhysicalUse]) =
-            match self.plan.get().and_then(Option::as_deref) {
-                Some(plan) => (&plan.effects, &[]),
-                None => (&[], &self.rows),
-            };
-        indices
-            .iter()
-            .map(|&index| &self.rows[index])
-            .chain(rows.iter().filter(|row| plan::effect(row)))
+        let indices: &[usize] = match self.plan.get().and_then(Option::as_deref) {
+            Some(plan) => &plan.effects,
+            None if self.rows.len() == 1 && plan::effect(&self.rows[0]) => &[0],
+            _ => &[],
+        };
+        indices.iter().map(|&index| &self.rows[index])
     }
 }
 

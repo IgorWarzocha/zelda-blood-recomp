@@ -143,7 +143,7 @@ impl DescriptorMaterial {
                 Vec::new(),
                 self.0.samplers.to_vec(),
                 self.0.arrays.to_vec(),
-                Some(&self.0),
+                Some(self.0.heap_arrays.clone()),
             );
             (material, omitted_deferred)
         };

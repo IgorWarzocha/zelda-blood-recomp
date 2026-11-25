@@ -1,6 +1,7 @@
 //! Equal sealed source occurrences with no live replacements lend the
 //! already-recorded tape and operands. The idle index retains no Source.
 use super::*;
+use crate::{Surface, WeakSurface};
 use ash::vk::Handle;
 
 pub(super) type Key = Arc<[u64]>;
@@ -15,6 +16,58 @@ pub(super) fn key<'a>(streams: impl Iterator<Item = Stream<'a>>) -> Option<Vec<u
             .then_some(stream.source.identity)
         })
         .collect()
+}
+
+#[derive(Clone, Copy)]
+pub(super) struct Counts {
+    pub draws: u64,
+    pub regions: u64,
+    pub entries: u64,
+    pub dispatches: u64,
+    pub replicas: u64,
+    pub record_bytes: u64,
+}
+
+impl From<&Identity> for Counts {
+    fn from(input: &Identity) -> Self {
+        Self {
+            draws: input.draws.len() as u64,
+            regions: input.regions,
+            entries: input.kinds.len() as u64,
+            dispatches: input.dispatches,
+            replicas: input.replicas,
+            record_bytes: input.record_bytes,
+        }
+    }
+}
+
+pub(super) struct Invocation {
+    pub key: Key,
+    pub counts: Counts,
+    seed_images: Box<[WeakSurface]>,
+}
+
+impl Invocation {
+    pub fn new(key: Vec<u64>, counts: Counts, seed_images: &[Surface]) -> Self {
+        Self {
+            key: key.into(),
+            counts,
+            seed_images: seed_images.iter().map(Surface::downgrade).collect(),
+        }
+    }
+
+    pub fn seeds(&self) -> Vec<Surface> {
+        self.seed_images
+            .iter()
+            .filter_map(WeakSurface::upgrade)
+            .filter(|surface| surface.pending_seed().is_some())
+            .collect()
+    }
+
+    pub fn bytes(&self) -> u64 {
+        (std::mem::size_of_val(self.key.as_ref())
+            + std::mem::size_of_val(self.seed_images.as_ref())) as u64
+    }
 }
 
 impl Idle {

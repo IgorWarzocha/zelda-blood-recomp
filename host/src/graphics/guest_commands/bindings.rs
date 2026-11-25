@@ -10,7 +10,7 @@ mod projection;
 pub(super) mod scalar;
 mod slots;
 pub(in crate::graphics) use projection::BindingProjection;
-pub(in crate::graphics::guest_commands) use projection::OutputBindings;
+pub(in crate::graphics::guest_commands) use projection::{BindingOwners, OutputBindings};
 use slots::Mask;
 pub(super) use slots::ShaderNeeds;
 

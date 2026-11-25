@@ -1,9 +1,6 @@
 //! Static shape is retained by the exact input group. Every recorder still
 //! admits its original live mapping incarnations and ordered logical effects.
-use super::{
-    super::{Origin, PhysicalUse},
-    Effects,
-};
+use super::super::{Origin, PhysicalUse};
 use crate::{BufferAccess, Error, Recorder, context::Context, map::Mapping};
 use std::{collections::HashSet, sync::Arc};
 
@@ -13,7 +10,7 @@ pub(crate) struct Plan {
     uploads: Box<[Arc<crate::program::shader_data::Receipt>]>,
     logical: Box<[BufferAccess]>,
     pub effects: Box<[usize]>,
-    pub scope: Effects,
+    pub shader_writes: bool,
 }
 
 impl Plan {
@@ -25,7 +22,7 @@ impl Plan {
         let mut seen_uploads = HashSet::new();
         let mut logical = crate::footprint::Footprint::default();
         let mut effects = Vec::new();
-        let mut scope = Effects::default();
+        let mut shader_writes = false;
         for (index, input) in rows.iter().enumerate() {
             let slice = &input.range;
             // Invalid static inputs retain the original row-by-row path so a
@@ -48,9 +45,8 @@ impl Plan {
                 let end = start.checked_add(slice.size())?;
                 logical.use_operand(start, end, true, input.write, false, None);
             }
-            let current = Effects::of(input);
-            scope.join(current);
-            if current.present {
+            shader_writes |= input.write;
+            if effect(input) {
                 effects.push(index);
             }
         }
@@ -60,7 +56,7 @@ impl Plan {
             uploads: uploads.into_boxed_slice(),
             logical: logical.seal().0.into_boxed_slice(),
             effects: effects.into_boxed_slice(),
-            scope,
+            shader_writes,
         })
     }
 

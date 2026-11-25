@@ -4,7 +4,8 @@ pub use diagnostic::ResourceMatch;
 pub(crate) use diagnostic::ops_match;
 
 use crate::{
-    DescriptorMaterial, Draw, ShaderPacket, Surface, commands::Op, image_footprint::ImageFootprint,
+    DescriptorMaterial, Draw, Recording, ShaderPacket, Surface, commands::Op,
+    image_footprint::ImageFootprint,
 };
 
 #[derive(Clone, Copy)]
@@ -24,6 +25,22 @@ pub trait ResourceQuery {
         Self: Sized,
     {
         material.refers_to(self)
+    }
+}
+
+impl Recording {
+    pub fn refers_to(&self, query: &impl ResourceQuery) -> bool {
+        if self.used.values().any(|mapping| mapping.referred_by(query)) {
+            return true;
+        }
+        if self
+            .physical
+            .iter()
+            .any(|op| query.physical(op.access.address, op.access.size))
+        {
+            return true;
+        }
+        ops_refer(&self.ops, query)
     }
 }
 

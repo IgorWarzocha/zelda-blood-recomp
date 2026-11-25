@@ -1,21 +1,5 @@
 # Retained input projections
 
-## Sealed local register owners
-
-A sealed command plan retains each ordinary launch's original sparse `Context`.
-Only nested immutable locals compose at plan compilation, using the existing
-copy-on-write register tables and explicit write masks. Each supported invocation
-reads the selected slot directly from that local or its current incoming queue
-state. Graphics fields use the same two owners. No per-draw context merge, owner
-vector, slot-selector compiler or dense selector page is retained.
-
-The original register composition removes overwritten deferred symbols. The
-first `Inputs` step for each immutable local still reports unresolved live
-symbols at its original guest position. Incoming slots remain fresh invocation
-operands. State-only children retain their original outgoing checks and lifetime.
-Buffer reuse holds weak original binding/table identities plus the consumed local
-write mask; those identities prove binding values, never guest-byte authority.
-
 ## Boundary
 
 A physical pool registration records its immutable SDK incarnation and
@@ -45,7 +29,7 @@ their independent checks. The projection supplies no bytes or completion proof.
 ## Image storage receipts
 
 Each registered image storage owner has a resource-free validity cell. Alias
-effects, original material loans and host plans retain that original receipt.
+effects, material compositions and host plans retain that original receipt.
 An empty sparse projection retains it too, so a later map into a hole cannot
 reuse an old absence. Compositions borrow child receipts and deduplicate
 identical direct children without copying geometry or subscribing another
@@ -221,7 +205,7 @@ their current writable copies and copy-to-consumer dependencies.
 Each immutable group with multiple operands builds one admission plan at its
 first native consumer. It retains original mapping incarnations and upload
 receipts, canonical logical read/write intervals and indices of rows with GPU effects
-in the original input group. Later launches admit those owners and borrow the
+in the original `InputGroup`. Later launches admit those owners and borrow the
 selected rows. Singletons admit their original row directly, then lend the same
 group without allocating a plan. Material metadata budgets reserve the lazy
 plan's bounded storage.
@@ -229,17 +213,12 @@ plan's bounded storage.
 The plan cannot lend mutable authority. The recorder still checks each original
 mapping against its own admitted set and live incarnation. Prepared upload
 receipts remain required. Exact logical effects enter that recorder's existing
-ordered footprint, including earlier full overwrites. The original `Launch`
-lends selected packet/material rows with its pipeline stage scope; alias and
-retirement views retain that same launch. Its only separate buffer rows are exact
-dynamic vertex/index/indirect slices. Ordinary dispatches need no derived input
-allocation. Ordered sampled selection borrows the original mandatory buffer
-groups and their admission plans. Diagnostic and declined group admission read
-the original rows without cloning shader spans into fallback storage. Tape
-witnesses weakly nominate the same physical input owners. The hazard owner
-borrows these rows without a parallel launch inventory or effect union.
-Dependency admission remembers prior-writer read visibility during the same
-traversal, then discards old history over every current write before inserting concurrent effects. Whole
+ordered footprint, including earlier full overwrites. `BufferEffects` lends
+selected original rows with the actual pipeline stage scope and current direct
+operands; tape witnesses weakly nominate that same `InputGroup`. The hazard owner
+borrows these rows without a group or launch effect union. Dependency admission
+remembers prior-writer read visibility during the same traversal, then discards
+old history over every current write before inserting concurrent effects. Whole
 programmes and supported draw spans share the original tape planner, native
 command, storage and physical lease. Mixed streams lend original read rows to
 outer hazard history under the tape entry dependency and admit current sampled
@@ -273,21 +252,9 @@ Sources: [input group owner](../nvn/src/physical/inputs.rs),
 
 `nvn_input_plan` reports actual plan requests, complete loans, builds, native
 projection rows, original mapping fragments and retained buffer loans.
-`nvn_alias_geometry` retains the material request/build/lend/storage-lend and
-composed-row counters for this original owner loan, alongside original effect
-storage loans across broad generation changes. Split alias segments, their material ordering index and
-composite replica certificates are removed. The existing material-lifetime loan
-retains one array of original effect owners plus its mapping receipt. New Sources
-and new issue prefixes borrow that array in O(1) while current; only a material
-or relevant mapping/owner change composes it again. Source-plan reuse alone
-cannot cover these changing-source boundaries. Native material
-effects each belong to one surface, so sorting their owner array preserves
-operation order and binary sparse selection without another ordering index.
-Each effect owns its replica readiness flag. The exact replica ledger identity
-and writer invalidation qualify that flag. `ready_group_links_bytes` counts
-retained reverse-link capacity; effect flags belong to effect metadata. Those
-counters establish the reached mechanism, not frame rate or physical transfer
-savings.
+`nvn_alias_geometry` also reports material/effect storage loans across broad
+generation changes. Those counters establish the reached mechanism, not frame
+rate or physical transfer savings.
 
 Detached-submit summaries count successful affine span loans as
 `window_row_loans`, separately from

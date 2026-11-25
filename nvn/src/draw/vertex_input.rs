@@ -171,8 +171,8 @@ impl VertexInput {
         }
         if self.needs_zero_first_instance {
             let zero = match args {
-                crate::DrawArgs::Direct(args) => args.first_instance == 0,
-                crate::DrawArgs::Indexed(args) => args.first_instance == 0,
+                crate::DrawArgs::Direct { first_instance, .. }
+                | crate::DrawArgs::Indexed { first_instance, .. } => *first_instance == 0,
                 crate::DrawArgs::Indirect { .. } => false,
                 _ => true,
             };
@@ -257,27 +257,27 @@ impl Fetch {
         let (first, count) = match (self.instance, args) {
             (
                 false,
-                Direct(vk::DrawIndirectCommand {
-                    first_vertex: first,
-                    vertex_count: count,
-                    instance_count: instances,
+                Direct {
+                    first,
+                    count,
+                    instances,
                     ..
-                }),
+                },
             ) if *instances != 0 => (*first, *count),
             (
                 true,
-                Direct(vk::DrawIndirectCommand {
+                Direct {
                     first_instance,
-                    instance_count: instances,
-                    vertex_count: count,
+                    instances,
+                    count,
                     ..
-                })
-                | Indexed(vk::DrawIndexedIndirectCommand {
+                }
+                | Indexed {
                     first_instance,
-                    instance_count: instances,
-                    index_count: count,
+                    instances,
+                    count,
                     ..
-                }),
+                },
             ) if *count != 0 => (*first_instance, *instances),
             _ => return None,
         };

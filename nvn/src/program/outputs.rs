@@ -4,35 +4,32 @@
 //! dependency domains do not observe them. Queue/host observations are physical
 //! cuts, so no unresolved guest output escapes a recording.
 mod batch;
-mod capture;
 pub(super) mod cohort;
 pub(super) mod copies;
 mod cut;
-pub(super) use batch::{Compare, ReportBatch};
+pub(super) mod step;
+pub(super) use batch::ReportBatch;
+pub(super) use cut::flush as count_flush;
 pub(super) use cut::{Cause, FUSED_COMPARE, WORK, Work, Writes};
 
 pub(super) type ReportWork = [u64; 11];
 pub(super) const COHORT_WORK: std::ops::Range<usize> = 7..10;
 pub(super) const TIMESTAMP_COPIES: usize = 10;
 
-use super::tapes::data::Table;
 use super::{
     buffers,
     encode::synchronize_buffers,
     rendering::{Cut, Rendering},
 };
-use crate::{Error, commands::Op, context::Context, hazards::Hazards, timestamp::Engine};
+use crate::{
+    Error, commands::Op, context::Context, hazards::Hazards, samples::Recording, timestamp::Batch,
+};
 use ash::vk;
-use batch::{Comparison, Target};
-use std::sync::Arc;
+use step::Step;
 
 #[derive(Default)]
-pub(super) struct Pending {
-    batches: Vec<batch::Batch>,
-    items: usize,
-    last_reset: Option<usize>,
-    engine: Option<Arc<Engine>>,
-    retained: vk::PipelineStageFlags2,
+pub(super) struct Pending<'a> {
+    items: Vec<Step<'a>>,
     writes: Writes,
     // Sample reports, timestamps, resets, physical flushes, peak pending items.
     pub work: Work,
@@ -40,20 +37,33 @@ pub(super) struct Pending {
     // splits, parallel chunks and lanes, ordered chunks due to aliasing, timestamp WAIT copies.
     pub report_work: ReportWork,
     pub reports: Vec<ReportBatch>,
-    pub tables: Vec<Table>,
 }
 
-impl Pending {
-    pub fn retained(engine: Option<&Arc<Engine>>, stages: vk::PipelineStageFlags2) -> Self {
-        Self {
-            engine: engine.cloned(),
-            retained: stages,
-            ..Self::default()
+impl<'a> Pending<'a> {
+    pub fn queue(
+        &mut self,
+        cmd: vk::CommandBuffer,
+        op: &'a Op,
+        timestamp: Option<&'a Batch>,
+        samples: &mut Recording,
+    ) -> Result<(), Error> {
+        if let Some(mut step) = Step::capture(cmd, op, timestamp, samples, &mut self.work)? {
+            if self
+                .items
+                .last()
+                .is_some_and(|previous| step.absorb_reset(previous))
+            {
+                self.items.pop();
+            }
+            self.writes.record(op);
+            self.items.push(step);
+            self.work[4] = self.work[4].max(self.items.len() as u64);
         }
+        Ok(())
     }
 
     pub fn before(&self, op: &Op, gate: Option<&crate::predicate::Gate>) -> Option<Cause> {
-        if self.items == 0 {
+        if self.items.is_empty() {
             return None;
         }
         if gate
@@ -94,7 +104,7 @@ impl Pending {
         launch: &crate::execute::Launch,
         gate: Option<&crate::predicate::Gate>,
     ) -> Option<Cause> {
-        if self.items == 0 {
+        if self.items.is_empty() {
             return None;
         }
         if gate.is_some_and(|gate| self.writes.overlaps(&gate.read().span)) {
@@ -116,76 +126,35 @@ impl Pending {
         cause: Cause,
         compare: Option<&Op>,
     ) -> Result<bool, Error> {
-        let compare = if let Some(op @ Op::Compare(comparison)) = compare {
-            let span = comparison.result();
-            comparison.batchable().then(|| {
-                Comparison::Ordinary(
-                    op,
-                    comparison.table_words(span.buffer.address + span.offset),
-                )
-            })
-        } else {
-            None
-        };
-        self.resolve(
-            ctx,
-            cmd,
-            Target::Ordinary(seen),
-            rendering,
-            buffer_work,
-            cause,
-            compare,
-        )
-    }
-
-    pub fn flush_retained(
-        &mut self,
-        ctx: &Arc<Context>,
-        cmd: vk::CommandBuffer,
-        rendering: &mut Rendering<'_>,
-        buffer_work: &mut [u64; 4],
-        cause: Cause,
-        compare: Option<Compare>,
-    ) -> Result<bool, Error> {
-        self.resolve(
-            ctx,
-            cmd,
-            Target::Retained(ctx, self.retained),
-            rendering,
-            buffer_work,
-            cause,
-            compare.map(Comparison::Retained),
-        )
-    }
-
-    fn resolve(
-        &mut self,
-        ctx: &Context,
-        cmd: vk::CommandBuffer,
-        mut target: Target<'_>,
-        rendering: &mut Rendering<'_>,
-        buffer_work: &mut [u64; 4],
-        cause: Cause,
-        mut compare: Option<Comparison<'_>>,
-    ) -> Result<bool, Error> {
-        if self.items == 0 {
+        if self.items.is_empty() {
             return Ok(false);
         }
         cut::flush(&mut self.work, cause, rendering.active());
         rendering.end(ctx, cmd, Cut::QueryOutput);
-        self.items = 0;
-        self.last_reset = None;
-        let batches = std::mem::take(&mut self.batches);
-        let last = batches.len() - 1;
-        let mut compared = false;
-        for (at, batch) in batches.into_iter().enumerate() {
-            let compare = if at == last { compare.take() } else { None };
-            compared = batch.publish(ctx, cmd, self, &mut target, buffer_work, compare)?;
+        let engine = self
+            .items
+            .iter()
+            .find_map(|item| {
+                item.timestamp
+                    .map(Batch::engine)
+                    .or_else(|| item.counter.map(crate::Samples::engine))
+            })
+            .expect("query output executor")
+            .clone();
+        let mut recorder = batch::Recorder::new(
+            ctx,
+            cmd,
+            engine,
+            seen,
+            buffer_work,
+            &mut self.report_work,
+            &mut self.reports,
+        );
+        for item in self.items.drain(..) {
+            recorder.append(item)?;
         }
+        let compared = recorder.finish(compare)?;
         self.writes.clear();
-        if matches!(target, Target::Ordinary(_)) {
-            self.engine = None;
-        }
         self.work[FUSED_COMPARE] += u64::from(compared);
         Ok(compared)
     }

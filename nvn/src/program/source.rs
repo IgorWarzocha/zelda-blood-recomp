@@ -10,7 +10,7 @@ use crate::{
 };
 use std::sync::{
     Arc, Mutex, OnceLock,
-    atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering},
+    atomic::{AtomicBool, AtomicU64, Ordering},
 };
 
 pub(super) struct Metadata {
@@ -30,10 +30,6 @@ pub(super) struct Source {
     pub timestamp_count: u32,
     pub window_extent: Option<[u32; 2]>,
     pub uploads: Vec<Arc<super::shader_data::Receipt>>,
-    pub pending: Vec<crate::Pipeline>,
-    pipelines_ready: AtomicBool,
-    admission_error: Option<crate::Error>,
-    demanded_pipeline: AtomicUsize,
     uploads_ready: AtomicBool,
     pub predicate_shape: OnceLock<Result<(), &'static str>>,
     metadata: OnceLock<Metadata>,
@@ -44,8 +40,6 @@ impl Source {
     pub fn detach(
         recording: Recording,
         window_extent: Option<[u32; 2]>,
-        pipelines_ready: bool,
-        admission_error: Option<crate::Error>,
     ) -> (Arc<Self>, Footprint, Arc<Context>, u64) {
         let source = Self {
             // A retired native tape may remember the identity, never Source's
@@ -57,10 +51,6 @@ impl Source {
             window_extent,
             uploads_ready: AtomicBool::new(recording.uploads.is_empty()),
             uploads: recording.uploads,
-            pipelines_ready: AtomicBool::new(pipelines_ready),
-            pending: recording.pending,
-            admission_error,
-            demanded_pipeline: AtomicUsize::new(0),
             predicate_shape: OnceLock::new(),
             metadata: OnceLock::new(),
             raw: Mutex::new(Some(Arc::new(Rows::new(recording.physical)))),
@@ -115,57 +105,6 @@ impl Source {
             self.uploads_ready.store(true, Ordering::Release);
         }
         Ok(ready)
-    }
-
-    pub fn executables_admitted(&self) -> bool {
-        self.pipelines_ready.load(Ordering::Acquire)
-    }
-
-    pub fn pipelines_ready(&self, demand: Option<&dyn Fn(usize)>) -> Result<bool, crate::Error> {
-        if self.executables_admitted() {
-            return Ok(true);
-        }
-        for pipeline in &self.pending {
-            if pipeline.executable()?.is_none() {
-                let pso = pipeline.identity();
-                if let Some(demand) = demand
-                    && self.demanded_pipeline.swap(pso, Ordering::AcqRel) != pso
-                {
-                    demand(pso);
-                    platform::frame_trace::event(
-                        "nvn_graphics_pso",
-                        format_args!("phase=issue_blocked cut={} pso={pso}", self.identity),
-                    );
-                }
-                return Ok(false);
-            }
-        }
-        if let Some(error) = &self.admission_error {
-            return Err(error.clone());
-        }
-        // Cold recordings formerly validated only after their executable
-        // arrived. Requalify the same mapping owners before metadata results.
-        if self.mappings.iter().any(|mapping| !mapping.current()) {
-            return Err(crate::Error::StaleMapping);
-        }
-        self.pipelines_ready.store(true, Ordering::Release);
-        Ok(true)
-    }
-
-    pub fn issue_ready(&self, program: usize) {
-        if self.pending.is_empty() || self.demanded_pipeline.load(Ordering::Acquire) == 0 {
-            return;
-        }
-        let pso = self.demanded_pipeline.swap(0, Ordering::AcqRel);
-        if pso != 0 {
-            platform::frame_trace::event(
-                "nvn_graphics_pso",
-                format_args!(
-                    "phase=issue_ready cut={} pso={pso} program={program}",
-                    self.identity
-                ),
-            );
-        }
     }
 
     /// A bounded failure receipt for the same current operands as `refers_to`.

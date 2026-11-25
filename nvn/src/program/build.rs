@@ -7,11 +7,8 @@ impl Compiled {
         clock: Option<&Arc<crate::timestamp::Engine>>,
         window_extent: Option<[u32; 2]>,
         mode: RecordingMode,
-        pipelines_ready: bool,
-        admission_error: Option<Error>,
     ) -> Result<Program, Error> {
-        let (source, footprint, ctx, revision) =
-            Source::detach(r, window_extent, pipelines_ready, admission_error);
+        let (source, footprint, ctx, revision) = Source::detach(r, window_extent);
         Self::prepare(source, footprint, &ctx, revision, clock, mode)
     }
 
@@ -25,8 +22,7 @@ impl Compiled {
     ) -> Result<Program, Error> {
         source.seal(footprint);
         if !source.metadata().late_launches.is_empty()
-            || matches!(mode, RecordingMode::Ordered)
-                && (source.can_record_independently() || !source.executables_admitted())
+            || matches!(mode, RecordingMode::Ordered) && source.can_record_independently()
         {
             return Ok(Self::unencoded(
                 source,

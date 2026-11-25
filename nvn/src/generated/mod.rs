@@ -32,44 +32,6 @@ pub(crate) enum DrawKind {
     Direct,
     Indexed,
     Mesh,
-    Indirect,
-    IndexedIndirect,
-    MeshIndirect,
-}
-impl DrawKind {
-    pub(crate) fn indexed(self) -> bool {
-        matches!(self, Self::Indexed | Self::IndexedIndirect)
-    }
-
-    fn mesh(self) -> bool {
-        matches!(self, Self::Mesh | Self::MeshIndirect)
-    }
-
-    pub(crate) fn indirect(self) -> bool {
-        matches!(
-            self,
-            Self::Indirect | Self::IndexedIndirect | Self::MeshIndirect
-        )
-    }
-
-    fn bytes(self) -> u32 {
-        match self {
-            Self::Indexed => 20,
-            Self::Mesh => 12,
-            _ => 16,
-        }
-    }
-
-    fn token(self) -> i32 {
-        match self {
-            Self::Direct => 6,
-            Self::Indexed => 5,
-            Self::Mesh => 1_000_328_000,
-            Self::Indirect => 8,
-            Self::IndexedIndirect => 7,
-            Self::MeshIndirect => 1_000_328_001,
-        }
-    }
 }
 #[derive(Clone, Debug, Eq, PartialEq, Hash)]
 pub(crate) struct Shape {
@@ -82,14 +44,22 @@ impl Shape {
     pub fn stride(&self) -> u32 {
         self.push_bytes
             + self.vertex_bindings.len() as u32 * 16
-            + u32::from(self.kind.indexed()) * 16
-            + self.kind.bytes()
+            + if self.kind == DrawKind::Indexed {
+                16
+            } else {
+                0
+            }
+            + match self.kind {
+                DrawKind::Direct => 16,
+                DrawKind::Indexed => 20,
+                DrawKind::Mesh => 12,
+            }
     }
     fn supported(&self, device: &native_vk::graphics::RetainedDevice) -> bool {
         let Some(caps) = device.caps.generated_commands else {
             return false;
         };
-        let tokens = self.vertex_bindings.len() + 2 + usize::from(self.kind.indexed());
+        let tokens = self.vertex_bindings.len() + 2 + usize::from(self.kind == DrawKind::Indexed);
         device.caps.graphics_descriptor_heap
             && self.push_bytes >= 8
             && self.push_bytes % 4 == 0
@@ -97,10 +67,15 @@ impl Shape {
             && !self.stages.contains(vk::ShaderStageFlags::COMPUTE)
             && tokens <= caps.max_tokens as usize
             && self.stride() <= caps.max_stride
-            && self.stride() - self.kind.bytes() <= caps.max_token_offset
-            && (!self.kind.indexed() || caps.vulkan_index_buffer)
-            && (!self.kind.indirect() || caps.multi_draw_indirect_count)
-            && (!self.kind.mesh()
+            && self.stride()
+                - match self.kind {
+                    DrawKind::Direct => 16,
+                    DrawKind::Indexed => 20,
+                    DrawKind::Mesh => 12,
+                }
+                <= caps.max_token_offset
+            && (self.kind != DrawKind::Indexed || caps.vulkan_index_buffer)
+            && (self.kind != DrawKind::Mesh
                 || self.vertex_bindings.is_empty()
                     && self.stages.contains(vk::ShaderStageFlags::MESH_EXT))
             && self.vertex_bindings.iter().enumerate().all(|(i, binding)| {

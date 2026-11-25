@@ -1,9 +1,5 @@
 //! Preserve each helper's actual buffer consumers beside retained launch uses.
-use crate::{
-    allocation::Span,
-    commands::Op,
-    hazards::{BufferScope, Scope},
-};
+use crate::{allocation::Span, commands::Op, hazards::Scope};
 use ash::vk;
 use vk::{AccessFlags2 as A, PipelineStageFlags2 as P};
 
@@ -13,8 +9,10 @@ pub(crate) fn visit(op: &Op, mut add: impl FnMut(&Span, Scope)) {
     match op {
         Op::Compare(comparison) => {
             add(comparison.result(), comparison.result_scope());
-            for span in comparison.reads() {
-                add(span, comparison.read_scope());
+            for operand in &comparison.operands {
+                if let crate::PredicateOperand::Device(slice) = operand {
+                    add(&slice.span, comparison.read_scope());
+                }
             }
         }
         Op::EventSignal(signal) => add(
@@ -147,13 +145,4 @@ pub(super) fn visit_execution(
     } else {
         visit(op, add);
     }
-}
-
-pub(super) fn scope(op: &Op, gate: Option<&crate::predicate::Gate>) -> BufferScope {
-    if let Op::Launch(launch) = op {
-        return launch.buffer_scope();
-    }
-    let mut result = BufferScope::default();
-    visit_execution(op, gate, |span, scope| result.add(span, scope));
-    result
 }

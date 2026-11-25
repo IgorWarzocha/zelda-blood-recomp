@@ -244,7 +244,7 @@ impl Cache {
         };
         // Once installed, the executable cannot regress. An unresolved
         // draw (including any operand patch commands) owns a separate
-        // recording so its executable cannot hold earlier ready work.
+        // recording so its Point::Pipeline cannot hold earlier ready work.
         let mut split =
             (origin.is_some() || !pipeline.original.installed()).then(|| device.begin_recording());
         let recording = split.as_mut().unwrap_or(recording);

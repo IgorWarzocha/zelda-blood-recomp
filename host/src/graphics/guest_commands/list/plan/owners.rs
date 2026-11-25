@@ -1,24 +1,34 @@
-//! The compiled local is the original sparse state with nested overrides applied.
-//! Queue state remains a separate live operand for every execution.
+//! A compiled projection retains original patch owners, never merged state.
 use super::*;
+use crate::graphics::guest_commands::bindings::BindingOwners;
 
 #[derive(Default)]
 pub(super) struct LocalOwners {
-    pub context: Context,
-    pub inputs_index: Option<usize>,
+    pub patches: Arc<[Context]>,
+    pub graphics: Arc<[Arc<Graphics>]>,
+    pub bindings: BindingOwners,
+    pub strides: texture_copy::Strides,
+    pub inputs_index: usize,
 }
 
 impl LocalOwners {
     pub fn append(base: &Self, prefix: &Context, inputs_index: usize) -> Self {
+        let patches: Arc<[_]> = base
+            .patches
+            .iter()
+            .cloned()
+            .chain(std::iter::once(prefix.clone()))
+            .collect();
+        let graphics = patches.iter().map(|patch| patch.graphics.clone()).collect();
+        let bindings = BindingOwners::new(patches.clone());
+        let mut strides = base.strides;
+        strides.merge(prefix.strides);
         Self {
-            // Ordinary launches already have their recorder's final sparse
-            // patch. Only a nested call composes another immutable local.
-            context: if base.inputs_index.is_some() {
-                base.context.apply(prefix)
-            } else {
-                prefix.clone()
-            },
-            inputs_index: Some(inputs_index),
+            patches,
+            graphics,
+            bindings,
+            strides,
+            inputs_index,
         }
     }
 
@@ -30,6 +40,13 @@ impl LocalOwners {
         incoming: &Context,
         values: &BTreeMap<u64, u64>,
     ) -> Result<Context, BootFault> {
-        incoming.applied(&self.context, values)
+        let mut result = self
+            .patches
+            .iter()
+            .fold(incoming.clone(), |state, patch| state.apply(patch));
+        if !values.is_empty() {
+            Registers::resolve(&mut result.registers, values)?;
+        }
+        Ok(result)
     }
 }

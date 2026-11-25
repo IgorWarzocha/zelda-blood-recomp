@@ -21,7 +21,14 @@ impl Draws {
             let Kind::Draw { count, gate, .. } = input.kinds[at] else {
                 unreachable!()
             };
-            (launch, gate.is_none(), count)
+            (
+                launch.generated_pipeline(),
+                launch.generated_shape().unwrap(),
+                gate.is_none(),
+                count,
+                launch.immutable_stage_roots(),
+                launch.ordinal_operands(),
+            )
         });
         let Some(mut actions) = TapeActions::new(ctx, input.regions, inputs)? else {
             return Ok(None);

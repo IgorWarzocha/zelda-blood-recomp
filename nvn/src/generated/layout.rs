@@ -1,5 +1,5 @@
 //! Stable token layouts shared by retained native tapes and draw spans.
-use super::{Shape, Stats, abi};
+use super::{DrawKind, Shape, Stats, abi};
 use crate::Error;
 use ash::vk;
 use std::{
@@ -52,7 +52,7 @@ impl Layout {
             });
             offset += 16;
         }
-        if shape.kind.indexed() {
+        if shape.kind == DrawKind::Indexed {
             tokens.push(abi::Token {
                 s_type: abi::tag(7),
                 p_next: std::ptr::null(),
@@ -65,7 +65,11 @@ impl Layout {
         tokens.push(abi::Token {
             s_type: abi::tag(7),
             p_next: std::ptr::null(),
-            kind: shape.kind.token(),
+            kind: match shape.kind {
+                DrawKind::Direct => 6,
+                DrawKind::Indexed => 5,
+                DrawKind::Mesh => 1_000_328_000,
+            },
             data: std::ptr::null(),
             offset,
         });
@@ -105,7 +109,6 @@ impl Layout {
         &self,
         executable: vk::Pipeline,
         count: u32,
-        max_draw_count: u32,
     ) -> vk::MemoryRequirements {
         let pipeline_info = abi::PipelineInfo::new(executable);
         let info = abi::RequirementsInfo {
@@ -114,7 +117,7 @@ impl Layout {
             execution_set: 0,
             layout: self.handle,
             max_sequences: count,
-            max_draw_count,
+            max_draw_count: 1,
         };
         let mut requirements = vk::MemoryRequirements2::default();
         unsafe { (self.api.requirements)(self.device.device().handle(), &info, &mut requirements) };
@@ -128,7 +131,6 @@ impl Layout {
         executable: vk::Pipeline,
         range: Execution,
         count: u32,
-        max_draw_count: u32,
     ) {
         assert_eq!(self.explicit, preprocess.is_some());
         let pipeline_info = abi::PipelineInfo::new(executable);
@@ -144,7 +146,7 @@ impl Layout {
             preprocess_size: range.scratch[1],
             max_sequences: count,
             sequence_count_address: 0,
-            max_draw_count,
+            max_draw_count: 1,
         };
         // An explicit companion samples the matching execution state. Gated
         // actions keep implicit preprocessing at their original conditional cut.

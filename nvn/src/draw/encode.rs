@@ -64,20 +64,25 @@ impl Draw {
                         12,
                     )
                 }
-                DrawArgs::Direct(args) => device.cmd_draw(
+                DrawArgs::Direct {
+                    count,
+                    instances,
+                    first,
+                    first_instance,
+                } => device.cmd_draw(cmd, *count, *instances, *first, *first_instance),
+                DrawArgs::Indexed {
+                    count,
+                    instances,
+                    first,
+                    vertex_offset,
+                    first_instance,
+                } => device.cmd_draw_indexed(
                     cmd,
-                    args.vertex_count,
-                    args.instance_count,
-                    args.first_vertex,
-                    args.first_instance,
-                ),
-                DrawArgs::Indexed(args) => device.cmd_draw_indexed(
-                    cmd,
-                    args.index_count,
-                    args.instance_count,
-                    args.first_index,
-                    args.vertex_offset,
-                    args.first_instance,
+                    *count,
+                    *instances,
+                    *first,
+                    *vertex_offset,
+                    *first_instance,
                 ),
                 DrawArgs::Indirect {
                     source,

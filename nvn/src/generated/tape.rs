@@ -1,21 +1,21 @@
 //! A whole tape owns one argument stream and disjoint preprocess ranges.
 //! Compatible adjacent records share one native action and preprocess range.
 use super::{
-    Field,
+    Field, Shape,
     changes::Changes,
     layout::{Execution, Layout},
     ordinals, roots,
     storage::Storage,
 };
-use crate::{Error, Pipeline, context::Context, execute::Launch};
+use crate::{Error, ImmutableRoot, Pipeline, context::Context, execute::Launch};
 use ash::vk;
+use native_vk::graphics::OrdinalOperand;
 use std::{collections::HashMap, ops::Range, sync::Arc};
 
 struct Fixed {
     layout: Arc<Layout>,
     executable: vk::Pipeline,
     _pipeline: Pipeline,
-    max_draw_count: u32,
 }
 
 struct Scratch {
@@ -49,7 +49,16 @@ impl TapeActions {
     pub(crate) fn new<'a>(
         ctx: &Arc<Context>,
         regions: u64,
-        mut inputs: impl ExactSizeIterator<Item = (&'a Launch, bool, u32)> + Clone,
+        inputs: impl ExactSizeIterator<
+            Item = (
+                &'a Pipeline,
+                &'a Shape,
+                bool,
+                u32,
+                &'a [(u8, ImmutableRoot)],
+                &'a [OrdinalOperand],
+            ),
+        >,
     ) -> Result<Option<Self>, Error> {
         let Some(engine) = &ctx.generated else {
             return Ok(None);
@@ -70,40 +79,11 @@ impl TapeActions {
         let mut explicit_draws = 0;
         let mut roots = roots::Plan::default();
         let mut ordinals = ordinals::Plan::default();
-        while let Some((launch, explicit, count)) = inputs.next() {
-            let pipeline = launch.generated_pipeline();
-            let shape = launch
-                .generated_shape()
-                .ok_or(Error::Invalid("generated tape shape"))?;
-            let operands = launch.generated_inputs()?;
+        for (pipeline, shape, explicit, count, inputs, tables) in inputs {
             if count > caps.max_sequences {
                 return Ok(None);
             }
-            let max_draw_count = if shape.kind.indirect() && count != 0 {
-                std::iter::once(launch)
-                    .chain(
-                        inputs
-                            .clone()
-                            .take(count as usize - 1)
-                            .map(|(launch, _, _)| launch),
-                    )
-                    .map(Launch::generated_draw_count)
-                    .max()
-                    .unwrap()
-                    .max(1)
-            } else {
-                1
-            };
-            if shape.kind.indirect() && u64::from(count) * u64::from(max_draw_count) >= 1 << 24 {
-                return Ok(None);
-            }
-            let key = (
-                Arc::as_ptr(&pipeline.0),
-                shape,
-                explicit,
-                count,
-                max_draw_count,
-            );
+            let key = (Arc::as_ptr(&pipeline.0), shape, explicit, count);
             let (index, required, group) = if count == 0 {
                 let head = actions
                     .last()
@@ -121,7 +101,7 @@ impl TapeActions {
                 let Some(layout) = engine.layout(shape, explicit)? else {
                     return Ok(None);
                 };
-                let required = layout.requirements(executable, count, max_draw_count);
+                let required = layout.requirements(executable, count);
                 let group = if required.size == 0 {
                     None
                 } else {
@@ -147,7 +127,6 @@ impl TapeActions {
                     layout,
                     executable,
                     _pipeline: pipeline.clone(),
-                    max_draw_count,
                 });
                 let entry = (index, required, group);
                 qualifications.insert(key, entry);
@@ -182,12 +161,12 @@ impl TapeActions {
                 stream: end..next,
                 scratch,
                 roots: if explicit {
-                    roots.add(operands.immutable, shape.push_bytes.min(64))
+                    roots.add(inputs, shape.push_bytes.min(64))
                 } else {
                     0..0
                 },
-                ordinals: if explicit && !operands.immutable.is_empty() {
-                    ordinals.add(operands.ordinals)
+                ordinals: if explicit && !inputs.is_empty() {
+                    ordinals.add(tables)
                 } else {
                     0..0
                 },
@@ -239,7 +218,27 @@ impl TapeActions {
         let (mut written, mut explicit_changed) = (0, false);
         for (action, launch) in self.actions.iter().zip(launches) {
             let layout = &self.fixed[action.fixed].layout;
-            let inputs = launch.generated_inputs()?;
+            let (stages, heap) = launch.generated_push()?;
+            let mut pointers = [0; 8];
+            pointers[..stages.len()].copy_from_slice(stages);
+            let tables = launch.ordinal_operands();
+            let patched = if layout.explicit {
+                let stage_work: &mut [u64; 3] = (&mut root_work[..3]).try_into().unwrap();
+                let patched = match self.roots.as_mut() {
+                    Some(roots) if !action.roots.is_empty() => roots.publish(
+                        action.roots.clone(),
+                        launch.immutable_stage_roots(),
+                        &mut pointers,
+                        stage_work,
+                    )?,
+                    _ => false,
+                };
+                stage_work[2] += u64::from(!patched);
+                root_work[5] += tables.iter().filter(|table| table.address != 0).count() as u64;
+                patched
+            } else {
+                false
+            };
             let changed =
                 self.stream
                     .publish(&mut self.previous, action.stream.clone(), |row| {
@@ -250,42 +249,22 @@ impl TapeActions {
                             }
                             Ok(())
                         };
-                        let patched = if layout.explicit
-                            && !action.roots.is_empty()
-                            && let Some(roots) = self.roots.as_mut()
-                        {
-                            roots.publish(
-                                action.roots.clone(),
-                                inputs.immutable,
-                                inputs.roots,
-                                |bytes| emit(Field::Roots, bytes),
-                                (&mut root_work[..3]).try_into().unwrap(),
-                            )?
-                        } else {
-                            emit(Field::Roots, roots::bytes(inputs.roots))?;
-                            false
-                        };
-                        if layout.explicit {
-                            root_work[2] += u64::from(!patched);
-                            root_work[5] += inputs
-                                .ordinals
-                                .iter()
-                                .filter(|table| table.address != 0)
-                                .count() as u64;
-                        }
+                        emit(Field::Roots, unsafe {
+                            std::slice::from_raw_parts(pointers.as_ptr().cast(), stages.len() * 8)
+                        })?;
                         if patched
                             && !action.ordinals.is_empty()
                             && let Some(ordinals) = &mut self.ordinals
                         {
                             ordinals.publish(
                                 action.ordinals.clone(),
-                                inputs.ordinals,
-                                inputs.heap,
+                                tables,
+                                heap,
                                 |bytes| emit(Field::Heap, bytes),
                                 &mut root_work[3..],
                             )?;
                         } else {
-                            emit(Field::Heap, inputs.heap)?;
+                            emit(Field::Heap, heap)?;
                         }
                         launch
                             .draw()
@@ -330,7 +309,6 @@ impl TapeActions {
                 // guest gate applies to every draw in this region.
             },
             action.count,
-            fixed.max_draw_count,
         );
     }
 

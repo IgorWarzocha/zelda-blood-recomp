@@ -123,7 +123,7 @@ impl Reservation {
         // Pool retirement holds the metadata writer, so every earlier producer
         // has finished. Include prefixes not yet taken by the issue cursor.
         for prefix in self.lock()?.prefixes.iter_mut().rev() {
-            if let Some(issue) = prefix.cut(query) {
+            if let Some(issue) = prefix.cut(query)? {
                 return Ok(Some(issue));
             }
         }

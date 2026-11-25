@@ -6,11 +6,11 @@ use std::collections::HashSet;
 use std::sync::OnceLock;
 mod materials;
 
-use super::rows::{Effect, Group};
+use super::rows::{Group, Rows, Segment};
 
 pub(super) struct Bound {
     pub material: nvn::DescriptorMaterial,
-    pub effects: Arc<[Arc<Effect>]>,
+    pub rows: Option<Arc<Rows>>,
     pub qualifier: Option<Arc<dyn nvn::TextureQualifier>>,
 }
 
@@ -19,7 +19,7 @@ pub(in crate::graphics::guest_memory) struct AliasPoint {
     pub(super) source_point: usize,
     pub(super) raw_writers: OnceLock<RawWriters>,
     pub(super) selection: bool,
-    pub(super) images: Option<Arc<Effect>>,
+    pub(super) images: Arc<[Arc<Segment>]>,
     pub(super) materials: Vec<Bound>,
     pub(super) writers: Option<replicas::WriterProof>,
     pub(super) selector_writers: OnceLock<ImageWriters>,
@@ -28,7 +28,7 @@ pub(in crate::graphics::guest_memory) struct AliasPoint {
 pub(in crate::graphics::guest_memory) struct LinkImages<'a> {
     registry: &'a Registry,
     pools: &'a Pools,
-    effects: HashMap<usize, Arc<[Arc<Effect>]>>,
+    rows: HashMap<usize, Option<Arc<Rows>>>,
 }
 
 impl<'a> LinkImages<'a> {
@@ -36,21 +36,26 @@ impl<'a> LinkImages<'a> {
         Self {
             registry,
             pools,
-            effects: HashMap::new(),
+            rows: HashMap::new(),
         }
     }
 
     fn resolve(
         &mut self,
         material: &nvn::DescriptorMaterial,
-    ) -> Result<Arc<[Arc<Effect>]>, BootFault> {
+    ) -> Result<Option<Arc<Rows>>, BootFault> {
         use std::collections::hash_map::Entry;
-        match self.effects.entry(material.identity()) {
+        match self.rows.entry(material.identity()) {
             Entry::Occupied(rows) => Ok(rows.get().clone()),
             Entry::Vacant(slot) => {
-                let mut entries = self.registry.0.lock().map_err(fault)?;
-                let product = entries.material(self.pools, material)?;
-                Ok(slot.insert(product.effects).clone())
+                let rows = self
+                    .registry
+                    .0
+                    .lock()
+                    .map_err(fault)?
+                    .material(self.pools, material)?
+                    .accesses;
+                Ok(slot.insert(rows).clone())
             }
         }
     }
@@ -63,7 +68,7 @@ pub(super) struct Prepared {
 
 enum Operands {
     Ordered {
-        replacement: Arc<[Arc<Effect>]>,
+        replacement: Option<Arc<Rows>>,
         // Predicate admission moves the native bindings into LaunchMaterials
         // before applying the selected alias effects.
         surfaces: Option<Arc<[u64]>>,
@@ -73,12 +78,14 @@ enum Operands {
 
 impl AliasPoint {
     pub(in crate::graphics::guest_memory) fn touches(&self, surfaces: &HashSet<u64>) -> bool {
-        self.images.iter().any(|effect| effect.touches(surfaces))
+        self.images
+            .iter()
+            .any(|segment| surfaces.contains(&segment.surface()))
             || self
                 .materials
                 .iter()
-                .flat_map(|m| m.effects.iter())
-                .any(|effect| effect.touches(surfaces))
+                .filter_map(|m| m.rows.as_ref())
+                .any(|rows| rows.touches(surfaces))
     }
 
     fn image_writers(&self) -> &ImageWriters {
@@ -133,15 +140,25 @@ impl AliasPoint {
             .iter()
             .enumerate()
             .flat_map(move |(index, group)| {
-                let (effects, surfaces) = match prepared.map(|p| &p.groups[index]) {
+                let (rows, surfaces) = match prepared.map(|p| &p.groups[index]) {
                     Some(Operands::Ordered {
                         replacement,
                         surfaces,
                     }) => (replacement, surfaces.as_deref()),
-                    Some(Operands::Existing(surfaces)) => (&group.effects, surfaces.as_deref()),
-                    None => (&group.effects, None),
+                    Some(Operands::Existing(surfaces)) => (&group.rows, surfaces.as_deref()),
+                    None => (&group.rows, None),
                 };
-                rows::selected(effects, surfaces)
+                rows.iter().flat_map(move |rows| {
+                    surfaces
+                        .is_none()
+                        .then_some(Group::Material(rows))
+                        .into_iter()
+                        .chain(surfaces.into_iter().flat_map(move |ids| {
+                            ids.iter()
+                                .flat_map(move |&id| rows.surface(id))
+                                .map(Group::Segment)
+                        }))
+                })
             })
     }
 
@@ -150,7 +167,7 @@ impl AliasPoint {
         selected: Option<&'p Prepared>,
     ) -> impl Iterator<Item = Group<'p>> + Clone {
         self.material_groups(selected)
-            .chain(self.images.iter().map(|effect| Group::new(effect)))
+            .chain(self.images.iter().map(Group::Segment))
     }
 
     pub(super) fn operands<'p>(

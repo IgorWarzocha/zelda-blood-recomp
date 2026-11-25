@@ -41,7 +41,6 @@ impl Plan {
             });
             self.size = offset + input.len;
         }
-        self.rows[start..].sort_by_key(|row| row.stage);
         start..self.rows.len()
     }
 
@@ -73,19 +72,13 @@ impl Roots {
         &mut self,
         slots: Range<usize>,
         inputs: &[(u8, ImmutableRoot)],
-        record: &[u64],
-        mut emit: impl FnMut(&[u8]) -> Result<(), Error>,
+        record: &mut [u64],
         work: &mut [u64; 3],
     ) -> Result<bool, Error> {
         let mut complete = true;
-        let mut first = 0;
         for slot in &mut self.rows[slots] {
-            let at = usize::from(slot.stage);
-            if at < first {
-                complete = false;
-                continue;
-            }
-            let original = record[at];
+            let pointer = &mut record[usize::from(slot.stage)];
+            let original = *pointer;
             let Some((_, input)) = inputs.iter().find(|(stage, input)| {
                 *stage == slot.stage && input.len == slot.len && input.source_address == original
             }) else {
@@ -107,12 +100,9 @@ impl Roots {
                 }
                 slot.previous = Some(input.clone());
             }
-            emit(bytes(&record[first..at]))?;
-            emit(&(self.storage.address + slot.offset as u64).to_ne_bytes())?;
-            first = at + 1;
+            *pointer = self.storage.address + slot.offset as u64;
             work[0] += 1;
         }
-        emit(bytes(&record[first..]))?;
         Ok(complete)
     }
 
@@ -123,9 +113,4 @@ impl Roots {
             + (self.rows.capacity() * std::mem::size_of::<Row>()) as u64
             + self.rows.iter().map(|row| row.len as u64).sum::<u64>()
     }
-}
-
-pub(super) fn bytes(words: &[u64]) -> &[u8] {
-    // The packet owns initialized native addresses without padding.
-    unsafe { std::slice::from_raw_parts(words.as_ptr().cast(), std::mem::size_of_val(words)) }
 }

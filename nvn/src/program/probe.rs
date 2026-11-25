@@ -370,7 +370,7 @@ fn label(p: &Compiled) -> String {
             }
         }
         for (name, count) in [
-            "buffer_entry_dependencies",
+            "buffer_entry_ranges",
             "buffer_dependency_points",
             "buffer_dependency_ranges",
             "buffer_dependency_bytes",

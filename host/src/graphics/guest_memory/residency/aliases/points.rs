@@ -70,9 +70,9 @@ impl Registry {
                 mappings.push(product.mapping);
                 writers_complete &= !product.missing_writer;
                 missing |= product.missing;
-                Some(product.effect)
+                product.effect.segments.clone()
             } else {
-                None
+                Arc::default()
             };
             let mut materials = Vec::new();
             for dir in point
@@ -85,7 +85,7 @@ impl Registry {
                 mappings.push(product.mapping);
                 missing |= product.missing;
                 writers_complete &= !product.missing_writer;
-                if !product.effects.is_empty() || dir.ordered_count() != 0 {
+                if product.accesses.is_some() || dir.ordered_count() != 0 {
                     let qualifier = point
                         .qualifiers
                         .iter()
@@ -102,12 +102,12 @@ impl Registry {
                         .cloned();
                     materials.push(Bound {
                         material: dir.clone(),
-                        effects: product.effects,
+                        rows: product.accesses,
                         qualifier,
                     });
                 }
             }
-            if !point.physical.is_empty() || images.is_some() || !materials.is_empty() {
+            if !point.physical.is_empty() || !images.is_empty() || !materials.is_empty() {
                 let word_selectors = materials.iter().any(|group| group.qualifier.is_some());
                 let selection = word_selectors
                     || materials

@@ -99,9 +99,7 @@ pub(super) fn query(
         // First-Load watchdog in RADV's generated task/mesh ACE stream.
         // Ordinary mesh draws preserve the same shader and guest operands.
         stages &= !vk::ShaderStageFlags::TASK_EXT;
-        eprintln!(
-            "vk: declining generated task-stage draws on Navi 48 RADV 26.2.5; ordered native mesh draws retain the task stage"
-        );
+        eprintln!("vk: declining generated task-stage draws on Navi 48 RADV 26.2.5; ordered native mesh draws retain the task stage");
     }
     let caps = enabled.then_some(GeneratedCommandsCaps {
         stages,
@@ -110,8 +108,6 @@ pub(super) fn query(
         max_token_offset: properties.max_indirect_commands_token_offset,
         max_stride: properties.max_indirect_commands_indirect_stride,
         vulkan_index_buffer: properties.supported_indirect_commands_input_modes & 1 != 0,
-        multi_draw_indirect_count: properties.device_generated_commands_multi_draw_indirect_count
-            != 0,
     });
     eprintln!(
         "vk: descriptor-heap generated draw regions enabled={enabled} caps={caps:?}; unsupported layouts keep ordered native draws"

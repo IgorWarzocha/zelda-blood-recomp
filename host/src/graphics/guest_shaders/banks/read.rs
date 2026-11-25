@@ -14,17 +14,16 @@ pub(in crate::graphics) struct BindingWrites {
 }
 
 /// Queue buffer tables are mutable only by replacing their Arc storage.
-/// The local table and write mask identify its exact immutable overlay.
-/// These identities describe binding values, not guest bytes.
+/// The local token identifies the immutable overlay route, not guest bytes.
 #[derive(Clone, Copy)]
 pub(in crate::graphics) struct BufferOwners<'a> {
-    pub local: Option<(u64, &'a Arc<Bindings>)>,
+    pub local: Option<&'a Arc<()>>,
     pub uniform: Option<&'a Arc<[Range; 18]>>,
     pub storage: Option<&'a Arc<[Range; 16]>>,
 }
 
 pub(in crate::graphics) struct BufferProof {
-    local: Option<(u64, Weak<Bindings>)>,
+    local: Option<Weak<()>>,
     uniform: Option<Weak<[Range; 18]>>,
     storage: Option<Weak<[Range; 16]>>,
 }
@@ -40,9 +39,7 @@ impl BufferOwners<'_> {
 
     pub fn retain(self) -> BufferProof {
         BufferProof {
-            local: self
-                .local
-                .map(|(mask, owner)| (mask, Arc::downgrade(owner))),
+            local: self.local.map(Arc::downgrade),
             uniform: self.uniform.map(Arc::downgrade),
             storage: self.storage.map(Arc::downgrade),
         }
@@ -52,11 +49,7 @@ impl BufferOwners<'_> {
         fn same<T>(current: Option<&Arc<T>>, prior: Option<&Weak<T>>) -> bool {
             current.map(Arc::as_ptr) == prior.map(Weak::as_ptr)
         }
-        self.local.map(|(mask, owner)| (mask, Arc::as_ptr(owner)))
-            == proof
-                .local
-                .as_ref()
-                .map(|(mask, owner)| (*mask, Weak::as_ptr(owner)))
+        same(self.local, proof.local.as_ref())
             && same(self.uniform, proof.uniform.as_ref())
             && same(self.storage, proof.storage.as_ref())
     }

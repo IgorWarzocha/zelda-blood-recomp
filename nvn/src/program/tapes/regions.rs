@@ -53,12 +53,10 @@ pub(super) fn form(input: &mut Identity, entries: &[Entry<'_>], limit: u32) {
         {
             // The existing Kind identity retains this partition. A reused
             // tape must match it as well as every current counter and state.
-            let next_scope = next_launch.buffer_scope();
-            let Kind::Draw { count, scope, .. } = &mut input.kinds[first] else {
+            let Kind::Draw { count, .. } = &mut input.kinds[first] else {
                 unreachable!()
             };
             *count += 1;
-            scope.join(next_scope);
             let Kind::Draw { fixed, count, .. } = &mut input.kinds[tail] else {
                 unreachable!()
             };

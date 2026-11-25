@@ -116,7 +116,15 @@ impl Native {
             && pending.native_commands() != 0
         {
             self.requirements.mappings(pending.mapping_witnesses());
-            self.programs.push(finish(pending).map_err(fault)?);
+            if matches!(pending.pipelines_ready(), Ok(true)) {
+                let source = finish(pending).map_err(fault)?;
+                self.programs.push(source);
+            } else {
+                self.point(
+                    self.programs.len(),
+                    &Point::Pipeline(Arc::new(Pending::new(pending))),
+                );
+            }
         }
         Ok(())
     }

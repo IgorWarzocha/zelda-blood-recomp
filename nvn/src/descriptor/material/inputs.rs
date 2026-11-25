@@ -177,10 +177,9 @@ impl DescriptorMaterial {
         groups: Vec<SampledGroup>,
         samplers: Vec<SamplerGroup>,
         arrays: Vec<SampledBinding>,
-        selected_from: Option<&Material>,
+        heap_arrays: Option<heap::Arrays>,
     ) -> Self {
-        let heap_arrays =
-            selected_from.map_or_else(|| heap::collect(&groups), |m| m.heap_arrays.clone());
+        let heap_arrays = heap_arrays.unwrap_or_else(|| heap::collect(&groups));
         let mut textures = effects::Builder::default();
         let mut surfaces = HashMap::new();
         let mut buffers = Vec::new();
@@ -222,13 +221,11 @@ impl DescriptorMaterial {
                             )
                         });
                 }
-                DescriptorValue::Buffer(range) if selected_from.is_none() => {
-                    buffers.push(PhysicalUse {
-                        range: range.clone(),
-                        write: d.write,
-                        read_role: crate::PhysicalReadRole::DescriptorBuffer(d.binding),
-                    })
-                }
+                DescriptorValue::Buffer(range) => buffers.push(PhysicalUse {
+                    range: range.clone(),
+                    write: d.write,
+                    read_role: crate::PhysicalReadRole::DescriptorBuffer(d.binding),
+                }),
                 _ => {}
             }
         }
@@ -289,9 +286,7 @@ impl DescriptorMaterial {
                 .map(|(surface, _, _)| surface)
                 .collect(),
             first_writer,
-            // Ordered selection changes sampled descriptors only. Keep the
-            // original mandatory buffer rows and their admitted group plans.
-            buffers: selected_from.map_or_else(|| buffers.into(), |m| m.buffers.clone()),
+            buffers: buffers.into(),
             sparse,
             ordinals,
             ordered,

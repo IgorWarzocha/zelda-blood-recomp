@@ -1,6 +1,6 @@
 //! A sealed draw site owns resource shape; roots, arguments and query effects
 //! belong to each invocation. Ordered sampled choices are bound at their byte cut.
-use super::{Action, ImageUse, Pipeline, ShaderPacket, images};
+use super::{Action, ImageUse, Pipeline, ShaderPacket, buffers, images};
 use crate::{DescriptorMaterial, Error, TextureEffects, descriptor::Bound};
 use std::{
     collections::VecDeque,
@@ -34,6 +34,7 @@ struct State {
 
 pub(super) struct Invocation {
     accesses: Arc<TextureEffects>,
+    inputs: Arc<buffers::BufferEffects>,
     binding: Option<Arc<Binding>>,
 }
 
@@ -96,8 +97,11 @@ impl LaunchPlan {
         p: &Pipeline,
         packet: &ShaderPacket,
         action: &Action,
+        capture: buffers::BufferEffects,
     ) -> Result<Invocation, Error> {
         stats::request(plan.is_some());
+        // Current buffer operands remain with their original invocation.
+        let inputs = Arc::new(capture);
         let binding = if packet
             .materials
             .iter()
@@ -113,7 +117,11 @@ impl LaunchPlan {
             || Local::effects(p, action),
             |binding| binding.accesses.clone(),
         );
-        Ok(Invocation { accesses, binding })
+        Ok(Invocation {
+            accesses,
+            inputs,
+            binding,
+        })
     }
 
     fn bind(
@@ -262,10 +270,11 @@ impl Invocation {
         packet: &ShaderPacket,
         action: &Action,
     ) -> Result<Self, Error> {
-        // Ordered resolution changes only read-only sampled rows. Attachment
-        // effects remain with their original binding owner.
+        // Ordered resolution changes only read-only sampled rows. The exact
+        // admitted buffer operands and attachment effects remain this invocation's.
         Ok(Self {
             accesses: self.accesses.clone(),
+            inputs: self.inputs.clone(),
             binding: Some(LaunchPlan::bind(
                 plan,
                 p,
@@ -278,6 +287,9 @@ impl Invocation {
     pub(super) fn accesses(&self) -> &Arc<TextureEffects> {
         &self.accesses
     }
+    pub(super) fn buffers(&self) -> &Arc<buffers::BufferEffects> {
+        &self.inputs
+    }
     pub(super) fn images(&self) -> &[ImageUse] {
         self.binding.as_ref().map_or(&[], |b| &b.images)
     }
@@ -287,7 +299,7 @@ impl Invocation {
             .map_or(Default::default(), |b| b.stores)
     }
     pub(super) fn shader_writes(&self) -> bool {
-        self.binding.as_ref().is_none_or(|b| b.shader_writes)
+        self.inputs.shader_writes || self.binding.as_ref().is_none_or(|b| b.shader_writes)
     }
     pub(super) fn bound(&self) -> Option<&Arc<Bound>> {
         self.binding.as_ref().and_then(|b| b.bound.as_ref())

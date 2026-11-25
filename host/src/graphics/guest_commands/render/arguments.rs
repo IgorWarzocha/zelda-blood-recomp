@@ -12,12 +12,12 @@ pub(super) fn physical_args(
             first,
             first_instance,
         } => (
-            DrawArgs::Direct(vk::DrawIndirectCommand {
-                vertex_count: count,
-                instance_count: instances,
-                first_vertex: first,
+            DrawArgs::Direct {
+                count,
+                instances,
+                first,
                 first_instance,
-            }),
+            },
             None,
         ),
         Command::Indexed {
@@ -31,13 +31,13 @@ pub(super) fn physical_args(
                 .binding(index.address, index.bytes * u64::from(count))
                 .map_err(fault)?;
             (
-                DrawArgs::Indexed(vk::DrawIndexedIndirectCommand {
-                    index_count: count,
-                    instance_count: instances,
-                    first_index: 0,
+                DrawArgs::Indexed {
+                    count,
+                    instances,
+                    first: 0,
                     vertex_offset,
                     first_instance,
-                }),
+                },
                 Some((indices, index.format)),
             )
         }

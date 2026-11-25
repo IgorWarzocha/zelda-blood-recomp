@@ -11,7 +11,8 @@ pub(in crate::program) fn draw_count(entries: &[Entry<'_>]) -> usize {
             !entry.report_cut
                 && matches!(entry.op, Op::Launch(launch)
                 if launch.generated_identity().is_some()
-                && launch.readonly_storage())
+                && !launch.buffer_uses().any(|use_| use_.scope.write)
+                && launch.image_uses().iter().all(|use_| use_.attachment_only || !use_.writes()))
         })
         .count()
 }
@@ -28,9 +29,12 @@ impl Cache {
         if let (Some(engine), Some(key)) = (clock, exact_key.as_deref())
             && let Some(template) = self.exact(key, engine, work)?
         {
+            let invocation = template.exact.as_ref().unwrap();
+            let counts = invocation.counts;
+            let seeds = invocation.seeds();
             work[43] = 1;
             return Ok(Preparation::Retained(
-                self.product(template, true, work, None),
+                self.product(template, counts, seeds, true, work, None),
             ));
         }
         let prepared = Prepared::new(streams.clone(), true);
@@ -93,34 +97,26 @@ impl Cache {
             idle.clock = idle.clock.saturating_add(1);
             let last_use = idle.clock;
             let selected = idle.rows.get_mut(&hash).and_then(|rows| {
-                let mut index = 0;
-                while index < rows.len() {
-                    let row = &rows[index];
-                    // A successful match names every fixed weak owner through
-                    // its current live operand. No separate liveness walk.
-                    if (match (&row._engine, engine) {
-                        (Some(old), Some(now)) => Arc::ptr_eq(old, now),
-                        (None, None) => true,
-                        _ => false,
-                    }) && row.identity.matches(entries, &sources)
-                    {
-                        return Some(rows.swap_remove(index));
-                    }
-                    let expired = row.identity.expired();
-                    if expired != 0 {
-                        discarded.push((rows.swap_remove(index), expired));
-                    } else {
-                        index += 1;
+                for index in (0..rows.len()).rev() {
+                    if !rows[index].identity.live() {
+                        discarded.push(rows.swap_remove(index));
                     }
                 }
-                None
+                rows.iter()
+                    .position(|row| {
+                        (match (&row._engine, engine) {
+                            (Some(old), Some(now)) => Arc::ptr_eq(old, now),
+                            (None, None) => true,
+                            _ => false,
+                        }) && row.identity.matches(ctx, entries, &sources)
+                    })
+                    .map(|index| rows.swap_remove(index))
             });
-            for (template, expired) in &discarded {
+            for template in discarded.iter().chain(selected.iter()) {
                 idle.remove(template);
-                idle.note_expired(*expired);
             }
-            if let Some(template) = &selected {
-                idle.remove(template);
+            for template in &discarded {
+                idle.note_expired(template.identity.expired());
             }
             if selected.is_none() && platform::frame_trace::event_enabled("nvn_ordered_batch") {
                 let reason = idle
@@ -129,10 +125,8 @@ impl Cache {
                     .into_iter()
                     .flatten()
                     .filter_map(Weak::upgrade)
-                    .filter_map(|identity| match identity.difference(entries, &sources) {
-                        None => Some(25),
-                        Some(reason) => (identity.expired() == 0).then_some(reason),
-                    })
+                    .filter(|identity| identity.live())
+                    .map(|identity| identity.difference(ctx, entries, &sources).unwrap_or(25))
                     .max()
                     .unwrap_or(19);
                 work[reason] += 1;
@@ -225,8 +219,27 @@ impl Cache {
             work[15] = work[4];
             work[16] = work[5];
         }
-        template.exact = exact_key.map(Arc::from);
-        Ok(Some(self.product(template, reused, work, changes)))
+        let counts = exact::Counts::from(template.identity.as_ref());
+        let mut seeds = super::super::seed_images::SeedImages::default();
+        for entry in entries {
+            match entry.op {
+                Op::Launch(launch) => {
+                    for use_ in launch.image_uses() {
+                        seeds.add(&use_.surface);
+                    }
+                }
+                Op::CopyImage(copy) => {
+                    seeds.add(&copy.src);
+                    seeds.add(&copy.dst);
+                }
+                _ => {}
+            }
+        }
+        let seeds = seeds.finish();
+        template.exact = exact_key.map(|key| exact::Invocation::new(key, counts, &seeds));
+        Ok(Some(
+            self.product(template, counts, seeds, reused, work, changes),
+        ))
     }
 
     fn exact(
