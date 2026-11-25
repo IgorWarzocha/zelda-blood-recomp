@@ -4,24 +4,13 @@ use crate::{Error, commands::Op, context::Context, generated::storage::Storage};
 use ash::vk;
 use std::sync::Arc;
 
-pub(super) enum Patch {
-    Report {
-        entry: usize,
-        word: usize,
-    },
-    Compare {
-        entry: usize,
-        word: usize,
-        mirror: u64,
-    },
-    Gate {
-        entry: usize,
-        word: usize,
-        mirror: u64,
-    },
+pub(in crate::program) enum Patch {
+    Report { entry: usize, word: usize },
+    Compare { entry: usize, word: usize },
+    Gate { entry: usize, word: usize },
 }
 
-pub(super) struct Table {
+pub(in crate::program) struct Table {
     storage: Storage,
     words: Vec<u64>,
     patches: Vec<Patch>,
@@ -33,17 +22,7 @@ impl Table {
         Self::capture(ctx, words.to_vec(), patches, None)
     }
 
-    pub fn reports(
-        ctx: &Arc<Context>,
-        mut words: Vec<u64>,
-        patches: Vec<Patch>,
-        count: usize,
-    ) -> Result<Self, Error> {
-        let cohort = cohort::Plan::append(&mut words, count);
-        Self::capture(ctx, words, patches, cohort)
-    }
-
-    fn capture(
+    pub fn capture(
         ctx: &Arc<Context>,
         words: Vec<u64>,
         patches: Vec<Patch>,
@@ -82,60 +61,35 @@ impl Table {
         let mut reports_changed = false;
         let mut work = [0; 2];
         for patch in &self.patches {
-            let (word, count, values) = match *patch {
+            let address;
+            let (word, values) = match *patch {
                 Patch::Report { entry, word } => {
                     let (Op::Timestamp(report) | Op::SampleReport(_, report)) = entries[entry].op
                     else {
                         return Err(Error::Invalid("retained report position"));
                     };
-                    let address = report.dst.buffer.address + report.dst.offset;
+                    address = report.dst.buffer.address + report.dst.offset;
                     reports_changed |= self.words[word] != address;
-                    (word, 1, [address, 0, 0, 0, 0, 0, 0, 0])
+                    (word, std::slice::from_ref(&address))
                 }
-                Patch::Compare {
-                    entry,
-                    word,
-                    mirror,
-                } => {
+                Patch::Compare { entry, word } => {
                     let Op::Compare(comparison) = entries[entry].op else {
                         return Err(Error::Invalid("retained predicate position"));
                     };
-                    (
-                        word,
-                        8,
-                        comparison
-                            .tape_words(mirror)
-                            .ok_or(Error::Invalid("retained diagnostic predicate"))?,
-                    )
+                    (word, comparison.operands().as_slice())
                 }
-                Patch::Gate {
-                    entry,
-                    word,
-                    mirror,
-                } => {
+                Patch::Gate { entry, word } => {
                     let source = &entries[entry]
                         .gate
                         .ok_or(Error::Invalid("retained gate position"))?
                         .read()
                         .span;
-                    (
-                        word,
-                        8,
-                        [
-                            5,
-                            source.buffer.address + source.offset,
-                            mirror,
-                            0,
-                            0,
-                            0,
-                            0,
-                            0,
-                        ],
-                    )
+                    address = source.buffer.address + source.offset;
+                    (word, std::slice::from_ref(&address))
                 }
             };
-            work[0] += count as u64 * 8;
-            work[1] += publish_patch(&mut self.storage, &mut self.words, word, &values[..count])?;
+            work[0] += std::mem::size_of_val(values) as u64;
+            work[1] += publish_patch(&mut self.storage, &mut self.words, word, values)?;
         }
         if reports_changed && let Some(plan) = &mut self.cohort {
             let old = self.words[cohort::DIRECTORY];
@@ -163,7 +117,7 @@ fn publish_patch(
     if *old == *values {
         return Ok(0);
     }
-    // Patches are one destination word or one eight-word helper command.
+    // Patches borrow the original four comparison operands or one address.
     // Publishing the admitted patch needs no table scan or secondary shadow.
     storage.write_words(first, values)?;
     old.copy_from_slice(values);
@@ -172,7 +126,7 @@ fn publish_patch(
 
 /// Dynamic guest addresses are shader operands. The native dependency therefore
 /// names the admitted access domains, while the current Source retains the bytes.
-pub(super) fn memory(
+pub(in crate::program) fn memory(
     ctx: &Context,
     cmd: vk::CommandBuffer,
     src: vk::PipelineStageFlags2,

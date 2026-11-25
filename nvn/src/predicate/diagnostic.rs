@@ -1,5 +1,5 @@
 //! Source-selected comparison snapshots. Normal comparisons own no diagnostic work.
-use super::{PredicateLineage, PredicateOperand};
+use super::{Comparison, PredicateLineage, PredicateOperand};
 use crate::{
     Error,
     allocation::Buffer,
@@ -85,7 +85,7 @@ impl Snapshot {
         })
     }
 
-    pub(super) fn inputs(&self, cmd: vk::CommandBuffer, operands: &[PredicateOperand; 2]) {
+    pub(super) fn inputs(&self, cmd: vk::CommandBuffer, comparison: &Comparison) {
         let vk = &self.buffer.ctx.vk;
         let prior = Scope::new(P::TRANSFER, A::TRANSFER_READ | A::TRANSFER_WRITE, true);
         let write = Scope::new(P::TRANSFER, A::TRANSFER_WRITE, true);
@@ -95,13 +95,14 @@ impl Snapshot {
                 cmd,
                 &vk::DependencyInfo::default().buffer_memory_barriers(&before),
             );
-            for (i, operand) in operands.iter().enumerate() {
+            for (i, slice) in comparison.reads.iter().enumerate() {
                 let offset = i as u64 * 8;
-                match operand {
-                    PredicateOperand::Immediate(value) => {
+                match slice {
+                    None => {
+                        let value = comparison.words[i + 1];
                         vk.cmd_update_buffer(cmd, self.buffer.handle, offset, &value.to_le_bytes());
                     }
-                    PredicateOperand::Device(slice) => {
+                    Some(slice) => {
                         vk.cmd_copy_buffer(
                             cmd,
                             slice.span.buffer.handle,
