@@ -3,6 +3,7 @@ use super::ShaderPacket;
 use crate::{
     Draw, DrawArgs, Error, InputRole, PhysicalReadRole, PhysicalSlice, Pipeline, Recorder,
     hazards::{Scope, Use, UseRef},
+    physical::InputGroup,
 };
 use ash::vk;
 use std::sync::Arc;
@@ -38,7 +39,7 @@ pub(super) fn shader_stages(stages: S) -> P {
 
 #[derive(Default)]
 pub(crate) struct BufferEffects {
-    pub groups: Vec<(Arc<[Use]>, P)>,
+    pub groups: Vec<(Arc<InputGroup>, P)>,
     pub direct: Vec<Use>,
     pub shader_writes: bool,
 }
@@ -91,27 +92,19 @@ impl BufferEffects {
     ) -> Result<(), Error> {
         let stages = shader_stages(pipeline.0.stages);
         let trace_roles = crate::input_authority_diagnostics();
-        for (rows, plan) in inputs.groups() {
-            if !trace_roles && let Some(plan) = plan {
-                plan.admit(recorder)?;
-                self.shader_writes |= plan.shader_writes;
-                if !plan.uses.is_empty() {
-                    self.groups.push((plan.uses.clone(), stages));
+        for group in inputs.groups() {
+            if !trace_roles && let Some(writes) = group.admit(recorder)? {
+                self.shader_writes |= writes;
+                if group.effect_rows().next().is_some() {
+                    self.groups.push((group.clone(), stages));
                 }
                 continue;
             }
-            for use_ in rows {
-                let access = A::SHADER_READ
-                    | A::UNIFORM_READ
-                    | if use_.write {
-                        A::SHADER_WRITE
-                    } else {
-                        A::empty()
-                    };
+            for use_ in &group.rows {
                 self.add(
                     recorder,
                     &use_.range,
-                    Scope::new(stages, access, use_.write),
+                    shader_scope(stages, use_.write),
                     if trace_roles {
                         role(use_.read_role, pipeline, graphics, use_.write)
                     } else {
@@ -210,13 +203,22 @@ impl BufferEffects {
         self.groups
             .iter()
             .flat_map(|(group, stages)| {
-                group.iter().map(move |usage| UseRef {
-                    span: &usage.span,
-                    scope: Scope::new(*stages, usage.scope.access, usage.scope.write),
+                group.effect_rows().map(move |usage| UseRef {
+                    span: &usage.range.span,
+                    scope: shader_scope(*stages, usage.write),
                 })
             })
             .chain(self.direct.iter().map(Use::borrow))
     }
+}
+
+fn shader_scope(stages: P, write: bool) -> Scope {
+    let read = A::SHADER_READ | A::UNIFORM_READ;
+    Scope::new(
+        stages,
+        if write { read | A::SHADER_WRITE } else { read },
+        write,
+    )
 }
 
 fn index_window(

@@ -5,7 +5,7 @@ mod encode;
 mod indexed;
 mod ordinal;
 mod product;
-pub use ordinal::{OrdinalClass, OrdinalOperand, TAPE_ORDINAL_END};
+pub use ordinal::{OrdinalOperand, TAPE_ORDINAL_END};
 pub use product::GraphicsHeapBindingProduct;
 pub(in crate::gpu::game) mod resident;
 mod snapshot;

@@ -160,10 +160,6 @@ impl<'a> Regions<'a> {
                 continue;
             }
             out.work[0] += launches.len() as u64 - 1;
-            let mut records = Vec::with_capacity(launches.len() * shape.stride() as usize);
-            for launch in &launches {
-                launch.append_generated(&mut records)?;
-            }
             let count = u32::try_from(launches.len())
                 .map_err(|_| Error::Invalid("generated region length"))?;
             let mut uses = Uses::default();
@@ -210,7 +206,7 @@ impl<'a> Regions<'a> {
                 ctx,
                 first.generated_pipeline(),
                 shape,
-                &records,
+                &launches,
                 count,
                 |native| executable::matches_slot(native, first, entry.gate),
             )?
@@ -221,7 +217,7 @@ impl<'a> Regions<'a> {
             };
             out.work[1] += 1;
             out.work[2] += launches.len() as u64;
-            out.work[3] += records.len() as u64;
+            out.work[3] += u64::from(count) * u64::from(shape.stride());
             out.work[9] += 1;
             out.selected.insert(
                 at,

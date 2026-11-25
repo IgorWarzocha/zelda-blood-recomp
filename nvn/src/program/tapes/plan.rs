@@ -398,10 +398,6 @@ impl<'a> Input<'a> {
             _ => unreachable!(),
         }
     }
-
-    pub fn pack(&self, draw: usize, row: &mut Vec<u8>) -> Result<(), Error> {
-        self.launch(draw).append_generated(row)
-    }
 }
 
 fn collect_targets(op: &Op, targets: &mut HashMap<vk::Image, u64>) {

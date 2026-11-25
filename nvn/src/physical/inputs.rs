@@ -4,7 +4,7 @@ use super::PhysicalUse;
 use std::sync::{Arc, OnceLock};
 
 mod plan;
-pub(crate) use plan::Plan;
+use plan::Plan;
 
 #[derive(Clone, Default)]
 pub struct PhysicalInputs(Inputs);
@@ -22,9 +22,33 @@ struct Owner {
     len: usize,
 }
 
-struct Group {
-    rows: Box<[PhysicalUse]>,
+pub(crate) struct Group {
+    pub rows: Box<[PhysicalUse]>,
     plan: OnceLock<Option<Box<Plan>>>,
+}
+
+impl Group {
+    /// None preserves ordered row admission; a successful loan reports shader writes.
+    pub fn admit(&self, recorder: &mut crate::Recorder<'_>) -> Result<Option<bool>, crate::Error> {
+        if let [row] = self.rows.as_ref() {
+            recorder.admit_physical(&row.range, true, row.write, false, crate::InputRole::Other)?;
+            return Ok(Some(row.write));
+        }
+        self.plan
+            .get_or_init(|| Plan::new(&self.rows).map(Box::new))
+            .as_ref()
+            .map(|plan| plan.admit(recorder).map(|_| plan.shader_writes))
+            .transpose()
+    }
+
+    pub fn effect_rows(&self) -> impl Iterator<Item = &PhysicalUse> + Clone {
+        let indices: &[usize] = match self.plan.get().and_then(Option::as_deref) {
+            Some(plan) => &plan.effects,
+            None if self.rows.len() == 1 && plan::effect(&self.rows[0]) => &[0],
+            _ => &[],
+        };
+        indices.iter().map(|&index| &self.rows[index])
+    }
 }
 
 impl From<Vec<PhysicalUse>> for PhysicalInputs {
@@ -56,11 +80,11 @@ impl PhysicalInputs {
         let Some(second) = inputs.next() else {
             return first;
         };
-        let mut groups = first.original_groups().to_vec();
+        let mut groups = first.groups().to_vec();
         let mut len = first.len();
         for input in std::iter::once(second).chain(inputs) {
             len += input.len();
-            groups.extend(input.original_groups().iter().cloned());
+            groups.extend(input.groups().iter().cloned());
         }
         Self(Inputs::Joined(Arc::new(Owner {
             groups: groups.into_boxed_slice(),
@@ -81,34 +105,19 @@ impl PhysicalInputs {
     }
 
     pub fn last(&self) -> Option<&PhysicalUse> {
-        self.original_groups().last()?.rows.last()
+        self.groups().last()?.rows.last()
     }
 
     pub fn iter(&self) -> impl Iterator<Item = &PhysicalUse> + Clone {
-        self.original_groups()
-            .iter()
-            .flat_map(|group| group.rows.iter())
+        self.groups().iter().flat_map(|group| group.rows.iter())
     }
 
-    fn original_groups(&self) -> &[Arc<Group>] {
+    pub(crate) fn groups(&self) -> &[Arc<Group>] {
         match &self.0 {
             Inputs::Empty => &[],
             Inputs::One(group) => std::slice::from_ref(group),
             Inputs::Joined(owner) => &owner.groups,
         }
-    }
-
-    pub(crate) fn groups(&self) -> impl Iterator<Item = (&[PhysicalUse], Option<&Plan>)> {
-        self.original_groups().iter().map(|group| {
-            // A singleton has no duplicate mappings or ranges to remove.
-            if group.rows.len() == 1 {
-                return (group.rows.as_ref(), None);
-            }
-            let plan = group
-                .plan
-                .get_or_init(|| Plan::new(&group.rows).map(Box::new));
-            (group.rows.as_ref(), plan.as_deref())
-        })
     }
 
     /// Charge the owned rows and a bound on their lazy admission metadata.
@@ -124,7 +133,7 @@ impl PhysicalInputs {
         };
         joined
             + self
-                .original_groups()
+                .groups()
                 .iter()
                 .map(|group| {
                     std::mem::size_of::<Group>()
