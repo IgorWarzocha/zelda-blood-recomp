@@ -81,17 +81,11 @@ impl Registry {
                 .flatten()
                 .filter(|dir| dir.texture_accesses().len() != 0 || dir.ordered_count() != 0)
             {
-                let mut effects = Vec::new();
-                for source in dir.texture_effects() {
-                    let product = entries.effect_rows(pools, source, dir.ordered_count() != 0)?;
-                    mappings.push(product.mapping);
-                    missing |= product.missing;
-                    writers_complete &= !product.missing_writer;
-                    if product.effect.len() != 0 {
-                        effects.push(product.effect);
-                    }
-                }
-                if !effects.is_empty() || dir.ordered_count() != 0 {
+                let product = entries.material(pools, dir)?;
+                mappings.push(product.mapping);
+                missing |= product.missing;
+                writers_complete &= !product.missing_writer;
+                if !product.effects.is_empty() || dir.ordered_count() != 0 {
                     let qualifier = point
                         .qualifiers
                         .iter()
@@ -108,7 +102,7 @@ impl Registry {
                         .cloned();
                     materials.push(Bound {
                         material: dir.clone(),
-                        effects: rows::material(effects),
+                        effects: product.effects,
                         qualifier,
                     });
                 }

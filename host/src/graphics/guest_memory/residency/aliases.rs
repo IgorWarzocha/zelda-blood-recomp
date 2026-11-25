@@ -14,7 +14,7 @@ mod preflight;
 mod publication;
 pub(in crate::graphics::guest_memory) use observation::{HostReleases, HostVisible};
 mod rows;
-pub(super) use material::Effects;
+pub(super) use material::MaterialPlans;
 mod prefix;
 mod replicas;
 mod selection;
