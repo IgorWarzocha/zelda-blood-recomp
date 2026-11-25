@@ -1,6 +1,6 @@
 use super::*;
 use std::collections::BTreeSet;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicU64, Ordering};
 mod groups;
 
 struct Ready {
@@ -12,7 +12,9 @@ struct Ready {
     /// A foreign read acquisition must revoke this before
     /// admitting its replica, so a retained producer has no stale read aliases.
     producer: bool,
-    readers: Vec<Weak<AtomicBool>>,
+    // Sorted by the original flag allocation. Re-admitting an effect must
+    // reuse a surviving subscription rather than reactivate duplicate links.
+    readers: Vec<Weak<AtomicU64>>,
 }
 
 /// The image already represents these bytes; this does not grant raw authority.
@@ -24,7 +26,9 @@ pub(super) struct Replicas {
     /// maximum envelope length of its range in each populated size class.
     starts: BTreeMap<u32, BTreeSet<(u64, usize)>>,
     admissions: u64,
-    groups: groups::Groups,
+    identity: u64,
+    membership_slots: usize,
+    group_admissions: usize,
 }
 
 fn class(r: &Range<u64>) -> u32 {
@@ -154,8 +158,9 @@ impl Replicas {
 
     fn remove(&mut self, id: usize) {
         let removed = self.ready.remove(&id).unwrap();
+        self.membership_slots -= removed.readers.capacity();
         for reader in removed.readers.iter().filter_map(Weak::upgrade) {
-            reader.store(false, Ordering::Relaxed);
+            let _ = reader.compare_exchange(self.identity, 0, Ordering::Relaxed, Ordering::Relaxed);
         }
         let span = removed.bounds;
         let class = class(&span);

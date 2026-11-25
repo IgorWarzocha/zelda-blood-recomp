@@ -85,11 +85,11 @@ impl Trace {
                 let Some(diagnostics) = &draw.diagnostics else {
                     continue;
                 };
-                let DrawArgs::Indexed {
-                    count,
-                    instances: 1,
+                let DrawArgs::Indexed(ash::vk::DrawIndexedIndirectCommand {
+                    index_count: count,
+                    instance_count: 1,
                     ..
-                } = draw.args
+                }) = draw.args
                 else {
                     continue;
                 };

@@ -13,7 +13,7 @@ use ash::{ext, vk};
 use std::sync::Arc;
 
 pub(crate) use epoch::Clock;
-pub(crate) use query::{Batch, Read};
+pub(crate) use query::Batch;
 pub(crate) use storage::POOLED_SLOTS;
 
 pub(crate) struct Support {
@@ -67,13 +67,27 @@ impl Report {
 }
 
 impl Device {
+    pub(crate) fn report_engine(&mut self) -> Result<Arc<Engine>, Error> {
+        if let Some(engine) = &self.report_executor {
+            return Ok(engine.clone());
+        }
+        let engine = Arc::new(Engine::new(self.context())?);
+        self.report_executor = Some(engine.clone());
+        Ok(engine)
+    }
+
     pub fn set_timestamp_clock(&mut self, now: fn() -> u64, hz: u64) -> Result<(), Error> {
         if self.timestamps.is_some() || hz == 0 {
             return Err(Error::Invalid(
                 "already installed or invalid NVN timestamp clock",
             ));
         }
-        let clock = Clock::new(self.context(), now, hz)?;
+        if self.context().timestamps.is_none() {
+            return Err(Error::Invalid(
+                "requires device-calibrated Vulkan timestamps and Float64",
+            ));
+        }
+        let clock = Clock::new(self.report_engine()?, now, hz);
         self.preparation
             .0
             .clock
@@ -145,7 +159,14 @@ impl Engine {
             epoch,
             reports: crate::upload_arena::Uploads::shader_data(),
         };
-        let words = include_bytes!("reports.comp.spv")
+        // Exact counters do not require a clock or Float64. Both capability
+        // variants execute the same report table; only calibration is optional.
+        let code: &[u8] = if ctx.timestamps.is_some() {
+            include_bytes!(concat!(env!("OUT_DIR"), "/reports.comp.spv"))
+        } else {
+            include_bytes!(concat!(env!("OUT_DIR"), "/reports-counts.comp.spv"))
+        };
+        let words = code
             .chunks_exact(4)
             .map(|b| u32::from_le_bytes(b.try_into().unwrap()))
             .collect::<Vec<_>>();
@@ -158,24 +179,44 @@ impl Engine {
         };
         result.pipeline = unsafe {
             ctx.renderer
-                .create_compute_pipeline(layout, &shader, "nvn.timestamp_report")
+                .create_compute_pipeline(layout, &shader, "nvn.query_report")
         }?;
         Ok(result)
     }
 }
 
 impl Engine {
-    pub(crate) fn report_data(&self, bytes: &[u8]) -> Result<Span, Error> {
+    pub(crate) fn report_data(&self, words: &[u64]) -> Result<Span, Error> {
+        // Fully initialised u64 words have no padding. This borrows the same
+        // native-endian representation previously copied with to_ne_bytes.
+        let bytes = unsafe {
+            std::slice::from_raw_parts(words.as_ptr().cast::<u8>(), std::mem::size_of_val(words))
+        };
         self.reports.capture(&self.ctx, bytes)
     }
 
-    pub(crate) fn report_commands(&self, cmd: vk::CommandBuffer, table: &Span, count: u32) {
-        self.report_commands_address(cmd, table.buffer.address + table.offset, count);
+    pub(crate) fn report_commands_address(&self, cmd: vk::CommandBuffer, address: u64, count: u32) {
+        self.commands(cmd, &[address, u64::from(count), 0]);
     }
 
-    pub(crate) fn report_commands_address(&self, cmd: vk::CommandBuffer, address: u64, count: u32) {
-        let words = [address, u64::from(count)];
-        let push: [u8; 16] = std::array::from_fn(|i| words[i / 8].to_ne_bytes()[i % 8]);
+    pub(crate) fn sum_commands(
+        &self,
+        cmd: vk::CommandBuffer,
+        counter: u64,
+        source: u64,
+        count: u32,
+        reset: bool,
+    ) {
+        let mode = if reset { 2u64 } else { 1u64 };
+        self.commands(cmd, &[counter, u64::from(count) | mode << 32, source]);
+    }
+
+    fn commands(&self, cmd: vk::CommandBuffer, words: &[u64]) {
+        // The shared pipeline accepts the original fixed counter/result
+        // addresses directly or the existing table and its dynamic patches.
+        let push = unsafe {
+            std::slice::from_raw_parts(words.as_ptr().cast::<u8>(), std::mem::size_of_val(words))
+        };
         unsafe {
             self.ctx
                 .vk
@@ -185,7 +226,7 @@ impl Engine {
                 self.layout,
                 vk::ShaderStageFlags::COMPUTE,
                 0,
-                &push,
+                push,
             );
             self.ctx.vk.cmd_dispatch(cmd, 1, 1, 1);
         }

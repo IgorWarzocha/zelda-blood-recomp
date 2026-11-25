@@ -8,7 +8,7 @@ use std::sync::Arc;
 mod allocation;
 mod inputs;
 pub use allocation::AllocationWitness;
-pub(crate) use inputs::Group as InputGroup;
+pub(crate) use inputs::Effects as InputEffects;
 pub use inputs::PhysicalInputs;
 #[derive(Clone)]
 enum Origin {

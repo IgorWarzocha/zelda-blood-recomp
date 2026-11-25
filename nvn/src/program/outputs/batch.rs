@@ -1,193 +1,227 @@
-//! Owned, bounded helper work at an existing observer or completion cut.
-use super::{
-    COHORT_WORK, Item, ReportWork, TIMESTAMP_COPIES, cohort, copies, step::Step,
-    synchronize_buffers,
-};
+//! Original observations append bounded native rows. Publication chooses only
+//! the physical table owner and its dependency domain.
+use super::{COHORT_WORK, Pending, TIMESTAMP_COPIES, cohort, copies, synchronize_buffers};
 use crate::{
     Error,
     allocation::Span,
     commands::Op,
     context::Context,
-    hazards::{Hazards, Uses},
-    samples::Boundary,
-    timestamp::Engine,
+    hazards::{Hazards, Scope, Use},
+    program::tapes::data::{self, Patch, Table},
 };
-use ash::vk;
+use ash::vk::{self, AccessFlags2 as A, PipelineStageFlags2 as P};
 use std::sync::Arc;
 
-const MAX_STEPS: usize = 256;
-const MAX_QUERY_VALUES: usize = 4096;
+pub(super) const MAX_ROWS: usize = 256;
+pub(super) const MAX_QUERY_VALUES: usize = 4096;
 
-/// All physical addresses and query leases survive until the encoding retires.
-pub(in crate::program) struct ReportBatch {
-    _table: Span,
-    _steps: Vec<Step>,
+/// Sources, sample Effects and timestamp Batches retain the original operands.
+/// The table is the only additional storage owned by the physical encoding.
+pub(in crate::program) type ReportBatch = Span;
+
+#[derive(Default)]
+pub(super) struct Batch {
+    pub words: Vec<u64>,
+    pub pointers: Vec<u64>,
+    pub copies: Vec<copies::Copy>,
+    uses: Vec<Use>,
+    pub patches: Vec<Patch>,
+    // Counter identity is fixed by the original sample owner, including tapes.
+    pub reset: Option<Span>,
+    // One counter-only row already owns a contiguous run of original results.
+    pub dense: bool,
 }
 
-pub(super) struct Recorder<'a> {
-    ctx: &'a Context,
-    cmd: vk::CommandBuffer,
-    engine: Arc<Engine>,
-    seen: &'a mut Hazards,
-    buffer_work: &'a mut [u64; 4],
-    work: &'a mut ReportWork,
-    completed: &'a mut Vec<ReportBatch>,
-    steps: Vec<Step>,
-    query_values: usize,
+pub(super) enum Target<'a> {
+    Ordinary(&'a mut Hazards),
+    Retained(&'a Arc<Context>, P),
 }
 
-impl<'a> Recorder<'a> {
-    pub fn new(
-        ctx: &'a Context,
+impl Target<'_> {
+    fn compute(
+        &mut self,
+        ctx: &Context,
         cmd: vk::CommandBuffer,
-        engine: Arc<Engine>,
-        seen: &'a mut Hazards,
-        buffer_work: &'a mut [u64; 4],
-        work: &'a mut ReportWork,
-        completed: &'a mut Vec<ReportBatch>,
-    ) -> Self {
-        Self {
-            ctx,
-            cmd,
-            engine,
-            seen,
-            buffer_work,
-            work,
-            completed,
-            steps: Vec::new(),
-            query_values: 0,
-        }
-    }
-
-    pub fn append(&mut self, item: Item<'_, '_>) -> Result<(), Error> {
-        let (counter, report, reset) = match item.op {
-            Op::SampleBoundary(owner, boundary) => (
-                Some(owner.clone()),
-                None,
-                matches!(boundary, Boundary::Reset),
-            ),
-            Op::SampleReport(owner, report) => (
-                Some(owner.clone()),
-                Some((item.timestamp.unwrap().read(report), report.dst.clone())),
-                false,
-            ),
-            Op::Timestamp(report) => (
-                None,
-                Some((item.timestamp.unwrap().read(report), report.dst.clone())),
-                false,
-            ),
-            _ => unreachable!("queued semantic output"),
-        };
-        let count = item.reduction.as_ref().map_or(0, |r| r.queries().len());
-        let mut first = 0;
-        let stamp = usize::from(report.is_some());
-        while count - first + stamp > MAX_QUERY_VALUES {
-            let end = (first + MAX_QUERY_VALUES).min(count);
-            self.work[6] += 1;
-            self.push(Step {
-                counter: counter.clone(),
-                report: None,
-                reduction: item.reduction.clone(),
-                queries: first..end,
-                reset: false,
-            })?;
-            first = end;
-        }
-        // A counter-only observation without new queries has no physical work.
-        // Its original issue-ledger leading boundary is still retained separately.
-        if reset || report.is_some() || first != count {
-            self.push(Step {
-                counter,
-                report,
-                reduction: item.reduction,
-                queries: first..count,
-                reset,
-            })?;
-        }
-        Ok(())
-    }
-
-    fn push(&mut self, step: Step) -> Result<(), Error> {
-        let values = step.query_values();
-        if self.steps.len() == MAX_STEPS || self.query_values + values > MAX_QUERY_VALUES {
-            self.work[5] += 1;
-            self.flush()?;
-        }
-        self.query_values += values;
-        self.steps.push(step);
-        Ok(())
-    }
-
-    pub fn flush(&mut self) -> Result<(), Error> {
-        self.finish(None)?;
-        Ok(())
-    }
-
-    pub fn finish(&mut self, compare: Option<&Op>) -> Result<bool, Error> {
-        let compared = if let Some(op @ Op::Compare(comparison)) = compare {
-            let span = comparison.result();
-            comparison
-                .tape_words(span.buffer.address + span.offset)
-                .map(|words| (op, words))
-        } else {
-            None
-        };
-        if compared.is_some() && self.steps.len() == MAX_STEPS {
-            self.flush()?;
-            return Ok(false);
-        }
-        if self.steps.is_empty() && compared.is_none() {
-            return Ok(false);
-        }
-        let steps = std::mem::take(&mut self.steps);
-        let values = std::mem::take(&mut self.query_values);
-        let count = steps.len() + usize::from(compared.is_some());
-        let mut words = Vec::with_capacity(count * 8 + values);
-        let mut pointers = Vec::with_capacity(values);
-        let mut copies = Vec::with_capacity(values);
-        let mut uses = Uses::default();
-        for step in &steps {
-            step.track(&mut uses);
-            step.encode(&mut words, &mut pointers, &mut copies);
-        }
-        let pointer_base = count as u64 * 8;
-        for row in words.chunks_exact_mut(8) {
-            row[5] += pointer_base;
-        }
-        if let Some((op, row)) = compared {
-            super::buffers::visit(op, |span, scope| uses.add(span, scope));
-            words.extend(row);
-        }
-        words.extend(pointers);
-        if compared.is_none()
-            && let Some(cohort) = cohort::Plan::append(&mut words, count)
-        {
-            for (sum, value) in self.work[COHORT_WORK].iter_mut().zip(cohort.work(&words)) {
-                *sum += value;
+        uses: &[Use],
+        buffer_work: &mut [u64; 4],
+    ) {
+        match self {
+            Self::Ordinary(seen) => {
+                let dependencies = seen.access(|visit| {
+                    for use_ in uses {
+                        visit(&use_.span, use_.scope);
+                    }
+                });
+                synchronize_buffers(ctx, cmd, &dependencies, buffer_work);
+            }
+            Self::Retained(_, stages) => {
+                data::memory(
+                    ctx,
+                    cmd,
+                    *stages,
+                    A::MEMORY_WRITE,
+                    P::COMPUTE_SHADER,
+                    A::SHADER_STORAGE_READ | A::SHADER_STORAGE_WRITE,
+                );
+                buffer_work[1] += 1;
             }
         }
-        let bytes = words
-            .iter()
-            .flat_map(|word| word.to_ne_bytes())
-            .collect::<Vec<_>>();
-        let table = self.engine.report_data(&bytes)?;
-        let uses = uses.finish();
-        let dependencies = self.seen.dependencies(&uses);
-        synchronize_buffers(self.ctx, self.cmd, &dependencies, self.buffer_work);
+    }
+}
+
+pub(in crate::program) struct Compare {
+    pub entry: usize,
+    pub words: [u64; 8],
+}
+
+pub(super) enum Comparison<'a> {
+    Ordinary(&'a Op, [u64; 8]),
+    Retained(Compare),
+}
+
+impl Batch {
+    pub fn use_buffer(&mut self, span: &Span, scope: Scope) {
+        if span.len != 0
+            && !self.uses.last().is_some_and(|last| {
+                Arc::ptr_eq(&last.span.buffer, &span.buffer)
+                    && last.span.offset == span.offset
+                    && last.span.len == span.len
+                    && last.scope == scope
+            })
+        {
+            self.uses.push(Use {
+                span: span.clone(),
+                scope,
+            });
+        }
+    }
+
+    pub fn count(&self) -> usize {
+        self.words.len() / 8
+    }
+
+    pub fn publish(
+        mut self,
+        ctx: &Context,
+        cmd: vk::CommandBuffer,
+        pending: &mut Pending,
+        target: &mut Target<'_>,
+        buffer_work: &mut [u64; 4],
+        comparison: Option<Comparison<'_>>,
+    ) -> Result<bool, Error> {
+        // An isolated reset has no query input or timestamp conversion. Keep
+        // the native fill instead of uploading a table and dispatching the report shader.
+        // A fused comparison or a real report cohort still uses one dispatch.
+        if comparison.is_none()
+            && let Some(reset) = self.reset.take()
+        {
+            let scope = Scope::new(P::CLEAR, A::TRANSFER_WRITE, true);
+            match target {
+                Target::Ordinary(seen) => {
+                    let dependencies = seen.access(|visit| visit(&reset, scope));
+                    synchronize_buffers(ctx, cmd, &dependencies, buffer_work);
+                }
+                Target::Retained(_, stages) => {
+                    data::memory(
+                        ctx,
+                        cmd,
+                        *stages,
+                        A::MEMORY_WRITE,
+                        scope.stages,
+                        scope.access,
+                    );
+                    buffer_work[1] += 1;
+                }
+            }
+            unsafe {
+                ctx.vk
+                    .cmd_fill_buffer(cmd, reset.buffer.handle, reset.offset, reset.len, 0);
+            }
+            return Ok(false);
+        }
+        let engine = pending
+            .engine
+            .as_ref()
+            .ok_or(Error::Invalid("native tape report engine"))?;
+        if comparison.is_none() && self.dense {
+            // Original query pages already provide dense storage. The fixed
+            // counter and query owners survive this recording and tape replay;
+            // guest report destinations and fused comparisons keep their tables.
+            target.compute(ctx, cmd, &self.uses, buffer_work);
+            let (copy_calls, query_values, _) = copies::record(ctx, cmd, self.copies, buffer_work);
+            engine.sum_commands(
+                cmd,
+                self.words[1],
+                self.pointers[0],
+                self.words[6] as u32,
+                self.words[0] == 0,
+            );
+            pending.report_work[0] += 1;
+            pending.report_work[1] += copy_calls;
+            pending.report_work[2] += query_values;
+            pending.report_work[4] = pending.report_work[4].max(1);
+            return Ok(false);
+        }
+        let comparison = comparison.filter(|_| self.count() < MAX_ROWS);
+        let compared = comparison.is_some();
+        let count = self.count() + usize::from(compared);
+        for row in self.words.chunks_exact_mut(8) {
+            row[5] += count as u64 * 8;
+        }
+        if let Some(comparison) = comparison {
+            let words = match comparison {
+                Comparison::Ordinary(op, words) => {
+                    super::buffers::visit(op, |span, scope| self.use_buffer(span, scope));
+                    words
+                }
+                Comparison::Retained(compare) => {
+                    self.patches.push(Patch::Compare {
+                        entry: compare.entry,
+                        word: self.words.len() + 1,
+                    });
+                    compare.words
+                }
+            };
+            self.words.extend(words);
+        }
+        self.words.extend(self.pointers);
+        let cohort = (!compared)
+            .then(|| cohort::Plan::append(&mut self.words, count))
+            .flatten();
+        let cohort_work = cohort
+            .as_ref()
+            .map_or([0; 3], |plan| plan.work(&self.words));
+        let bytes = self.words.len() as u64 * 8;
+        let address = match target {
+            Target::Ordinary(_) => {
+                let table = engine.report_data(&self.words)?;
+                let address = table.buffer.address + table.offset;
+                pending.reports.push(table);
+                address
+            }
+            Target::Retained(owner, _) => {
+                let table = Table::capture(owner, self.words, self.patches, cohort)?;
+                let address = table.address();
+                pending.tables.push(table);
+                address
+            }
+        };
+        // Admit all rows together before replacing any prior writer history.
+        // Retained guest addresses stay patched shader operands, so only their
+        // admitted access domains belong to the reusable native dependency.
+        target.compute(ctx, cmd, &self.uses, buffer_work);
         let (copy_calls, query_values, timestamp_copies) =
-            copies::record(self.ctx, self.cmd, copies, self.buffer_work);
-        self.engine.report_commands(self.cmd, &table, count as u32);
-        self.seen.record(&uses);
-        self.work[0] += 1;
-        self.work[1] += copy_calls;
-        self.work[2] += query_values;
-        self.work[3] += bytes.len() as u64;
-        self.work[4] = self.work[4].max(count as u64);
-        self.work[TIMESTAMP_COPIES] += timestamp_copies;
-        self.completed.push(ReportBatch {
-            _table: table,
-            _steps: steps,
-        });
-        Ok(compared.is_some())
+            copies::record(ctx, cmd, self.copies, buffer_work);
+        engine.report_commands_address(cmd, address, count as u32);
+        pending.report_work[0] += 1;
+        pending.report_work[1] += copy_calls;
+        pending.report_work[2] += query_values;
+        pending.report_work[3] += bytes;
+        pending.report_work[4] = pending.report_work[4].max(count as u64);
+        pending.report_work[TIMESTAMP_COPIES] += timestamp_copies;
+        for (sum, value) in pending.report_work[COHORT_WORK].iter_mut().zip(cohort_work) {
+            *sum += value;
+        }
+        Ok(compared)
     }
 }

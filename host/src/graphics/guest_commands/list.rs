@@ -2,7 +2,6 @@
 //! stream of SDK calls. An inherited suffix is realized once per compatible
 //! incoming state and reused by both CallCommands and queue submission.
 mod native;
-mod pending;
 mod plan;
 mod realization;
 pub(super) use realization::{Caches, Realization, yield_owner};
@@ -28,7 +27,6 @@ use crate::graphics::{
     guest_memory::{DescriptorCached, ReadResources},
     guest_shaders,
 };
-pub(super) use pending::Pending;
 use std::{
     collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque},
     sync::{Arc, Mutex},

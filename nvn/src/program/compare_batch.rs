@@ -1,16 +1,12 @@
 //! Independent private verdicts may execute together at the first compare.
 //! Every original conditional consumer stays at its original operation.
-use super::{buffers, encode::synchronize_buffers, outputs::Writes, regions::Entry};
+use super::{buffers, encode::synchronize_buffers, outputs::Writes, stream::Entry};
 use crate::{
-    Error,
-    allocation::Span,
-    commands::Op,
-    context::Context,
-    hazards::{Hazards, Ranges, Scope, Uses},
+    Error, allocation::Span, commands::Op, context::Context, hazards::Hazards,
     predicate::Comparison,
 };
 use ash::vk;
-use std::collections::HashMap;
+use std::collections::HashSet;
 
 const MAX_ROWS: usize = 64;
 
@@ -41,19 +37,17 @@ impl Batch {
             if let Some(batch) = batch.take().filter(|batch| batch.rows.len() > 1) {
                 batches.push(batch);
             }
-            crossed.0.clear();
+            crossed.clear();
         };
-        let ordinary_result_uses = ordinary_result_uses(entries);
         for (at, entry) in entries.iter().enumerate() {
             let op = entry.op;
             if let Some(compare) = comparison(op)
                 && !entry.report_cut
                 && !outputs.touches(op)
-                && !ordinary_result_uses.overlaps(compare.result(), false)
             {
                 if active
                     .as_ref()
-                    .is_some_and(|batch| batch.rows.len() == MAX_ROWS || crossed.conflicts(op))
+                    .is_some_and(|batch| batch.rows.len() == MAX_ROWS || crossed.conflicts(compare))
                 {
                     close(&mut batches, &mut active, &mut crossed);
                 }
@@ -83,10 +77,7 @@ impl Batch {
                 close(&mut batches, &mut active, &mut crossed);
             }
             if active.is_some() {
-                buffers::visit(op, |span, scope| crossed.record(span, scope));
-                if let Some(gate) = entry.gate.and_then(|gate| gate.read_for(op)) {
-                    crossed.record(&gate.span, gate.scope);
-                }
+                crossed.record(*entry);
             }
         }
         close(&mut batches, &mut active, &mut crossed);
@@ -112,25 +103,90 @@ impl Batch {
     ) -> Result<Span, Error> {
         let compares = || self.comparisons(entries);
         let engine = compares().next().unwrap().engine();
-        let table = engine.batch_data(compares().map(|compare| compare.tape_words(0).unwrap()))?;
-        let mut uses = Uses::default();
-        for &at in &self.rows {
-            buffers::visit(entries[at].op, |span, scope| uses.add(span, scope));
-        }
-        let uses = uses.finish();
-        synchronize_buffers(ctx, cmd, &seen.dependencies(&uses), work);
+        let table = engine.batch_data(compares().map(|compare| compare.table_words(0)))?;
+        let dependencies = seen.access(|visit| {
+            for &at in &self.rows {
+                buffers::visit(entries[at].op, &mut *visit);
+            }
+        });
+        synchronize_buffers(ctx, cmd, &dependencies, work);
         engine.record_batch(
             cmd,
             table.buffer.address + table.offset,
             self.rows.len() as u32,
         );
-        seen.record(&uses);
         // Publish the whole cohort to real conditional readers once. Later
         // ordinary accesses still see the original exact storage writes.
-        let reads = || compares().map(|compare| compare.gate_read().borrow());
-        synchronize_buffers(ctx, cmd, &seen.dependencies_iter(reads()), work);
-        seen.record_iter(reads());
+        let dependencies = seen.read_only(|visit| {
+            for compare in compares() {
+                let use_ = compare.gate().read();
+                visit(&use_.span, use_.scope);
+            }
+        });
+        synchronize_buffers(ctx, cmd, &dependencies, work);
         Ok(table)
+    }
+}
+
+/// Borrow the existing matcher's live output cut. Only the dependency span of
+/// each recorded cohort needs qualification; no second schedule or report map.
+pub(super) struct Validation<'a> {
+    batches: &'a [Batch],
+    row: usize,
+    crossed: Crossed,
+}
+
+impl<'a> Validation<'a> {
+    pub fn new(batches: &'a [Batch]) -> Self {
+        Self {
+            batches,
+            row: 0,
+            crossed: Crossed::default(),
+        }
+    }
+
+    pub fn check(
+        &mut self,
+        at: usize,
+        entry: Entry<'_>,
+        entries: &[Entry<'_>],
+        pending: &Writes,
+    ) -> bool {
+        let Some(batch) = self.batches.first() else {
+            return true;
+        };
+        if at < batch.head {
+            return true;
+        }
+        // Every moved comparison must already have its earlier report inputs
+        // ready at the head, not merely at its original later position.
+        if at == batch.head
+            && batch
+                .rows
+                .iter()
+                .any(|&row| pending.touches(entries[row].op))
+        {
+            return false;
+        }
+        if batch.rows[self.row] == at {
+            let Some(compare) = comparison(entry.op) else {
+                return false;
+            };
+            if entry.report_cut || self.crossed.conflicts(compare) {
+                return false;
+            }
+            self.row += 1;
+        } else if cut(entry.op) || entry.report_cut {
+            return false;
+        }
+        if self.row == batch.rows.len() {
+            self.batches = &self.batches[1..];
+            self.row = 0;
+            self.crossed.clear();
+        } else {
+            self.crossed.record(entry);
+        }
+        true
     }
 }
 
@@ -155,63 +211,41 @@ fn cut(op: &Op) -> bool {
     )
 }
 
-/// Conditional reads aren't ordinary raw inputs. A compare whose output
-/// is also used as raw data retains the ordinary path and visibility scopes.
-fn ordinary_result_uses(entries: &[Entry<'_>]) -> Crossed {
-    let mut out = Crossed::default();
-    for entry in entries {
-        if let Some(compare) = comparison(entry.op) {
-            out.0.entry(compare.result().buffer.handle).or_default();
-        }
-    }
-    for entry in entries {
-        if matches!(entry.op, Op::Compare(_)) {
-            continue;
-        }
-        buffers::visit(entry.op, |span, _| {
-            if let Some(access) = out.0.get_mut(&span.buffer.handle) {
-                access.all.insert(span.offset, span.offset + span.len);
-            }
-        });
-    }
-    out
-}
-
+/// Verdict words come from the predicate engine's private page allocator.
+/// Only their original Comparison and Gate can address them. Guest operands
+/// cannot alias these leases, so track their producer/consumer identity rather
+/// than rewalking every ordinary draw input to rediscover that separation.
 #[derive(Default)]
-struct Crossed(HashMap<vk::Buffer, Access>);
-
-#[derive(Default)]
-struct Access {
-    all: Ranges,
-    writes: Ranges,
+struct Crossed {
+    writes: Writes,
+    gates: HashSet<usize>,
 }
 
 impl Crossed {
-    fn record(&mut self, span: &Span, scope: Scope) {
-        let access = self.0.entry(span.buffer.handle).or_default();
-        let end = span.offset + span.len;
-        access.all.insert(span.offset, end);
-        if scope.write {
-            access.writes.insert(span.offset, end);
+    fn clear(&mut self) {
+        self.writes.clear();
+        self.gates.clear();
+    }
+
+    fn record(&mut self, entry: Entry<'_>) {
+        if let Op::Compare(compare) = entry.op {
+            // A repeated Source can execute the same private verdict again.
+            // Such writes cannot share an unordered parallel dispatch.
+            self.gates.insert(compare.gate_identity());
+            return;
+        }
+        if let Some(gate) = entry.gate.filter(|gate| gate.read_for(entry.op).is_some()) {
+            self.gates.insert(gate as *const _ as usize);
+        }
+        // Launch already owns this immutable scope. Most draws are read-only
+        // in the buffer domain and cannot change a later comparison's input.
+        if buffers::scope(entry.op, entry.gate).scope.write {
+            self.writes.record(entry.op);
         }
     }
 
-    fn overlaps(&self, span: &Span, only_writes: bool) -> bool {
-        self.0.get(&span.buffer.handle).is_some_and(|access| {
-            let ranges = if only_writes {
-                &access.writes
-            } else {
-                &access.all
-            };
-            ranges.overlaps(span.offset, span.offset + span.len)
-        })
-    }
-
-    fn conflicts(&self, op: &Op) -> bool {
-        let mut conflict = false;
-        buffers::visit(op, |span, scope| {
-            conflict |= self.overlaps(span, !scope.write)
-        });
-        conflict
+    fn conflicts(&self, compare: &Comparison) -> bool {
+        self.gates.contains(&compare.gate_identity())
+            || compare.reads().any(|span| self.writes.overlaps(span))
     }
 }

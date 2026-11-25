@@ -1,21 +1,21 @@
 //! A whole tape owns one argument stream and disjoint preprocess ranges.
-//! Draw boundaries do not dictate allocations, but still dictate execution.
+//! Compatible adjacent records share one native action and preprocess range.
 use super::{
-    Field, Shape,
+    Field,
     changes::Changes,
     layout::{Execution, Layout},
     ordinals, roots,
     storage::Storage,
 };
-use crate::{Error, ImmutableRoot, Pipeline, context::Context, execute::Launch};
+use crate::{Error, Pipeline, context::Context, execute::Launch};
 use ash::vk;
-use native_vk::graphics::OrdinalOperand;
 use std::{collections::HashMap, ops::Range, sync::Arc};
 
 struct Fixed {
     layout: Arc<Layout>,
     executable: vk::Pipeline,
     _pipeline: Pipeline,
+    max_draw_count: u32,
 }
 
 struct Scratch {
@@ -26,6 +26,7 @@ struct Scratch {
 
 struct Action {
     fixed: usize,
+    count: u32,
     stream: Range<usize>,
     scratch: Option<Scratch>,
     roots: Range<usize>,
@@ -35,6 +36,7 @@ struct Action {
 pub(crate) struct TapeActions {
     fixed: Vec<Fixed>,
     actions: Vec<Action>,
+    regions: u64,
     explicit: u64,
     stream: Storage,
     scratch: Vec<Storage>,
@@ -46,38 +48,68 @@ pub(crate) struct TapeActions {
 impl TapeActions {
     pub(crate) fn new<'a>(
         ctx: &Arc<Context>,
-        inputs: impl ExactSizeIterator<
-            Item = (
-                &'a Pipeline,
-                &'a Shape,
-                bool,
-                &'a [(u8, ImmutableRoot)],
-                &'a [OrdinalOperand],
-            ),
-        >,
+        regions: u64,
+        mut inputs: impl ExactSizeIterator<Item = (&'a Launch, bool, u32)> + Clone,
     ) -> Result<Option<Self>, Error> {
         let Some(engine) = &ctx.generated else {
             return Ok(None);
         };
-        if ctx
+        let Some(caps) = ctx
             .caps
             .generated_commands
-            .is_none_or(|caps| caps.max_sequences == 0)
-        {
+            .filter(|caps| caps.max_sequences != 0)
+        else {
             return Ok(None);
-        }
+        };
         let mut qualifications = HashMap::new();
         let mut fixed = Vec::new();
         let mut scratch_groups = Vec::<vk::MemoryRequirements>::new();
         let mut type_groups = HashMap::new();
-        let mut actions = Vec::with_capacity(inputs.len());
+        let mut actions = Vec::<Action>::with_capacity(inputs.len());
         let mut end = 0usize;
         let mut explicit_draws = 0;
         let mut roots = roots::Plan::default();
         let mut ordinals = ordinals::Plan::default();
-        for (pipeline, shape, explicit, inputs, tables) in inputs {
-            let key = (Arc::as_ptr(&pipeline.0), shape, explicit);
-            let (index, required, group) = if let Some(&entry) = qualifications.get(&key) {
+        while let Some((launch, explicit, count)) = inputs.next() {
+            let pipeline = launch.generated_pipeline();
+            let shape = launch
+                .generated_shape()
+                .ok_or(Error::Invalid("generated tape shape"))?;
+            let operands = launch.generated_inputs()?;
+            if count > caps.max_sequences {
+                return Ok(None);
+            }
+            let max_draw_count = if shape.kind.indirect() && count != 0 {
+                std::iter::once(launch)
+                    .chain(
+                        inputs
+                            .clone()
+                            .take(count as usize - 1)
+                            .map(|(launch, _, _)| launch),
+                    )
+                    .map(Launch::generated_draw_count)
+                    .max()
+                    .unwrap()
+                    .max(1)
+            } else {
+                1
+            };
+            if shape.kind.indirect() && u64::from(count) * u64::from(max_draw_count) >= 1 << 24 {
+                return Ok(None);
+            }
+            let key = (
+                Arc::as_ptr(&pipeline.0),
+                shape,
+                explicit,
+                count,
+                max_draw_count,
+            );
+            let (index, required, group) = if count == 0 {
+                let head = actions
+                    .last()
+                    .ok_or(Error::Invalid("generated tape region head"))?;
+                (head.fixed, vk::MemoryRequirements::default(), None)
+            } else if let Some(&entry) = qualifications.get(&key) {
                 entry
             } else {
                 if !Arc::ptr_eq(ctx, &pipeline.0.ctx) {
@@ -89,7 +121,7 @@ impl TapeActions {
                 let Some(layout) = engine.layout(shape, explicit)? else {
                     return Ok(None);
                 };
-                let required = layout.requirements(executable, 1);
+                let required = layout.requirements(executable, count, max_draw_count);
                 let group = if required.size == 0 {
                     None
                 } else {
@@ -115,6 +147,7 @@ impl TapeActions {
                     layout,
                     executable,
                     _pipeline: pipeline.clone(),
+                    max_draw_count,
                 });
                 let entry = (index, required, group);
                 qualifications.insert(key, entry);
@@ -145,15 +178,16 @@ impl TapeActions {
             };
             actions.push(Action {
                 fixed: index,
+                count,
                 stream: end..next,
                 scratch,
                 roots: if explicit {
-                    roots.add(inputs, shape.push_bytes.min(64))
+                    roots.add(operands.immutable, shape.push_bytes.min(64))
                 } else {
                     0..0
                 },
-                ordinals: if explicit && !inputs.is_empty() {
-                    ordinals.add(tables)
+                ordinals: if explicit && !operands.immutable.is_empty() {
+                    ordinals.add(operands.ordinals)
                 } else {
                     0..0
                 },
@@ -177,6 +211,7 @@ impl TapeActions {
         Ok(Some(Self {
             fixed,
             actions,
+            regions,
             explicit: explicit_draws,
             stream,
             scratch,
@@ -204,27 +239,7 @@ impl TapeActions {
         let (mut written, mut explicit_changed) = (0, false);
         for (action, launch) in self.actions.iter().zip(launches) {
             let layout = &self.fixed[action.fixed].layout;
-            let (stages, heap) = launch.generated_push()?;
-            let mut pointers = [0; 8];
-            pointers[..stages.len()].copy_from_slice(stages);
-            let tables = launch.ordinal_operands();
-            let patched = if layout.explicit {
-                let stage_work: &mut [u64; 3] = (&mut root_work[..3]).try_into().unwrap();
-                let patched = match self.roots.as_mut() {
-                    Some(roots) if !action.roots.is_empty() => roots.publish(
-                        action.roots.clone(),
-                        launch.immutable_stage_roots(),
-                        &mut pointers,
-                        stage_work,
-                    )?,
-                    _ => false,
-                };
-                stage_work[2] += u64::from(!patched);
-                root_work[5] += tables.iter().filter(|table| table.address != 0).count() as u64;
-                patched
-            } else {
-                false
-            };
+            let inputs = launch.generated_inputs()?;
             let changed =
                 self.stream
                     .publish(&mut self.previous, action.stream.clone(), |row| {
@@ -235,22 +250,42 @@ impl TapeActions {
                             }
                             Ok(())
                         };
-                        emit(Field::Roots, unsafe {
-                            std::slice::from_raw_parts(pointers.as_ptr().cast(), stages.len() * 8)
-                        })?;
+                        let patched = if layout.explicit
+                            && !action.roots.is_empty()
+                            && let Some(roots) = self.roots.as_mut()
+                        {
+                            roots.publish(
+                                action.roots.clone(),
+                                inputs.immutable,
+                                inputs.roots,
+                                |bytes| emit(Field::Roots, bytes),
+                                (&mut root_work[..3]).try_into().unwrap(),
+                            )?
+                        } else {
+                            emit(Field::Roots, roots::bytes(inputs.roots))?;
+                            false
+                        };
+                        if layout.explicit {
+                            root_work[2] += u64::from(!patched);
+                            root_work[5] += inputs
+                                .ordinals
+                                .iter()
+                                .filter(|table| table.address != 0)
+                                .count() as u64;
+                        }
                         if patched
                             && !action.ordinals.is_empty()
                             && let Some(ordinals) = &mut self.ordinals
                         {
                             ordinals.publish(
                                 action.ordinals.clone(),
-                                tables,
-                                heap,
+                                inputs.ordinals,
+                                inputs.heap,
                                 |bytes| emit(Field::Heap, bytes),
                                 &mut root_work[3..],
                             )?;
                         } else {
-                            emit(Field::Heap, heap)?;
+                            emit(Field::Heap, inputs.heap)?;
                         }
                         launch
                             .draw()
@@ -273,6 +308,7 @@ impl TapeActions {
         preprocess: Option<vk::CommandBuffer>,
     ) {
         let action = &self.actions[draw];
+        assert_ne!(action.count, 0, "generated tape region tail");
         let fixed = &self.fixed[action.fixed];
         let scratch = action.scratch.as_ref().map_or([0; 2], |range| {
             [
@@ -287,15 +323,14 @@ impl TapeActions {
             Execution {
                 indirect: [
                     self.stream.address + action.stream.start as u64,
-                    action.stream.len() as u64,
+                    u64::from(fixed.layout.shape.stride()) * u64::from(action.count),
                 ],
                 scratch,
-                // One exact sequence; no count load or driver-injected
-                // count predicate. The original guest gate is unchanged.
-                count_address: 0,
-                capacity: 1,
+                // Exact ordered sequences, without a count load. The original
+                // guest gate applies to every draw in this region.
             },
-            1,
+            action.count,
+            fixed.max_draw_count,
         );
     }
 
@@ -318,7 +353,7 @@ impl TapeActions {
             1,
             self.scratch.len() as u64,
             self.fixed.len() as u64,
-            self.actions.len() as u64,
+            self.regions,
         ]
     }
 }

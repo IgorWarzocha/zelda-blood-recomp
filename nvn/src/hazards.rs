@@ -2,8 +2,10 @@
 use std::collections::BTreeMap;
 pub(crate) mod access;
 mod buffers;
-pub(crate) use access::{Scope, Use, UseRef, Uses};
+mod scope;
+pub(crate) use access::{Scope, Use, UseRef};
 pub(crate) use buffers::Hazards;
+pub(crate) use scope::BufferScope;
 #[derive(Default)]
 pub(crate) struct Ranges(BTreeMap<u64, u64>);
 impl Ranges {
@@ -32,6 +34,13 @@ impl Ranges {
     }
     pub(crate) fn is_empty(&self) -> bool {
         self.0.is_empty()
+    }
+
+    pub(crate) fn covers(&self, a: u64, b: u64) -> bool {
+        self.0
+            .range(..=a)
+            .next_back()
+            .is_some_and(|(_, end)| *end >= b)
     }
 
     pub(crate) fn ranges(&self) -> impl Iterator<Item = std::ops::Range<u64>> + '_ {

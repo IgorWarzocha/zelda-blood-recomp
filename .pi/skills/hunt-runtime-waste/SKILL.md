@@ -16,6 +16,10 @@ class, then remove related replay, copying, redundant validation, fallback and
 serialisation together. Existing measurements and source/ownership proofs can
 justify related changes without profiling every site first. Assign agents
 end-to-end ownership scopes and implement compatible passes in parallel.
+For a large performance deficit, choose a complete owner or execution path to
+replace before splitting work into PRs. Small local cuts are checkpoints within
+that replacement. Keep going through the redundant planner, storage, recording
+and retirement consumers, then report the combined base-to-tip result.
 Name the real completion event: submitted work, decoded pictures and host
 redraws are not displayed guest frames.
 
@@ -77,8 +81,12 @@ is incomplete. Binding alone is not proof of use.
 Follow the implicated boundary into an applicable skill for proof reuse, GPU dataflow, concurrency or generated code.
 
 Rank coherent changes by the work or waiting they remove from a real frame.
-Before adding retained state, name the machinery to delete across its producers,
-representations, consumers and ownership handoffs. Inspect production MIR before
+Before changing retained state, name the work removed across its producers,
+representations, consumers and ownership handoffs. Preserve useful amortisation:
+removing a union, cohort or witness can multiply downstream row visits, barriers,
+queries, uploads or native recordings. Include cold construction, warm matching,
+miss and invalidation paths, physical lifetime and device work in the comparison.
+Use the existing owner where possible and charge the retained proof explicitly. Inspect production MIR before
 and after the change, following values through those owners to the consuming
 operations. Verify that the original work disappears instead of moving behind
 another helper or cache. Target semantic classes; a scene, address or shader hash
@@ -88,10 +96,12 @@ assembled batch once. Use separate experiments for material uncertainty or a
 regression exposed by that result.
 
 Report actual base-to-tip additions and deletions in handwritten production code,
-separately from docs, tests and generated output. A net-positive exception needs
-a named larger mechanism it removes. The assembled deletion-first batch must
-reduce handwritten production lines. Count removal from the real base, excluding
-unpublished prototypes and formatting churn.
+separately from docs, tests and generated output. Line count is maintenance
+accounting, not a performance target or an admission gate. Keep or add a bounded
+mechanism when it reduces complete execution work, including specialised native
+operations and retained batching. Name its invariant, cost and invalidators.
+Smaller MIR is not proof of less device work; follow the emitted calls and their
+arguments. Count changes from the real base, excluding unpublished prototypes.
 
 Before expanding prediction or a cache, join actual cold requests to the exact missing identity. A seen program can miss because a live resource count changed executable shape. Find the changing key field first; prediction hits and compiled candidates are not installed or executed work.
 

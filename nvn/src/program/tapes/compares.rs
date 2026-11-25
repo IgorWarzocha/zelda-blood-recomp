@@ -1,61 +1,49 @@
-//! Tape mirrors keep conditional addresses fixed while original operands change.
+//! Retained comparisons and private gate mirrors. Independent cohorts share
+//! one dispatch; identity requalifies every move on changed inputs.
+use super::super::{compare_batch::Batch, stream::Entry};
 use super::{
     data::{self, Patch, Table},
-    plan::{Input, Kind},
+    identity::Identity,
+    plan::Kind,
 };
-use crate::{Error, commands::Op, context::Context, predicate::Engine};
+use crate::{
+    Error,
+    commands::Op,
+    context::Context,
+    predicate::{Engine, Gate},
+};
 use ash::vk::{self, AccessFlags2 as A, PipelineStageFlags2 as P};
 use std::sync::Arc;
-
-pub(super) fn plan(input: &mut Input<'_>) {
-    for batch in super::super::compare_batch::Batch::plan(&input.entries) {
-        for &at in &batch.rows {
-            let Kind::Compare { anchor, .. } = &mut input.kinds[at] else {
-                unreachable!()
-            };
-            *anchor = Some(batch.head);
-        }
-        input.precompares.push(batch);
-    }
-}
 
 pub(super) fn record(
     ctx: &Arc<Context>,
     cmd: vk::CommandBuffer,
-    input: &Input<'_>,
-    entries: &[usize],
+    input: &Identity,
+    entries: &[Entry<'_>],
+    batch: &Batch,
     predicate: u64,
-    buffer_stages: P,
+    stages: P,
 ) -> Result<(Table, Arc<Engine>), Error> {
-    let mut words = Vec::with_capacity(entries.len() * 8);
-    let mut patches = Vec::with_capacity(entries.len());
+    let mut words = Vec::with_capacity(batch.rows.len() * 8);
+    let mut patches = Vec::with_capacity(batch.rows.len());
     let mut engine = None;
-    for &entry in entries {
+    for &entry in &batch.rows {
         let (Kind::Compare { gate, .. }, Op::Compare(compare)) =
-            (&input.kinds[entry], input.entries[entry].op)
+            (&input.kinds[entry], entries[entry].op)
         else {
             unreachable!()
         };
         engine.get_or_insert_with(|| compare.engine().clone());
-        let mirror = predicate + u64::from(*gate) * 4;
         patches.push(Patch::Compare {
             entry,
-            mirror,
-            word: words.len(),
+            word: words.len() + 1,
         });
-        words.extend(compare.tape_words(mirror).unwrap());
+        words.extend(compare.table_words(predicate + u64::from(*gate) * 4));
     }
     let engine = engine.unwrap();
-    let table = Table::new(ctx, &words, patches)?;
-    data::memory(
-        ctx,
-        cmd,
-        buffer_stages,
-        A::MEMORY_WRITE,
-        P::COMPUTE_SHADER,
-        A::SHADER_STORAGE_READ | A::SHADER_STORAGE_WRITE,
-    );
-    engine.record_batch(cmd, table.address(), entries.len() as u32);
+    let table = Table::capture(ctx, words, patches, None)?;
+    helper_before(ctx, cmd, stages);
+    engine.record_batch(cmd, table.address(), batch.rows.len() as u32);
     data::memory(
         ctx,
         cmd,
@@ -65,4 +53,44 @@ pub(super) fn record(
         A::CONDITIONAL_RENDERING_READ_EXT,
     );
     Ok((table, engine))
+}
+
+pub(super) fn copy_gate<'a>(
+    ctx: &Arc<Context>,
+    cmd: vk::CommandBuffer,
+    gate: &'a Gate,
+    entry: usize,
+    mirror: u64,
+    stages: P,
+) -> Result<(Table, &'a Arc<Engine>), Error> {
+    let source = &gate.read().span;
+    let table = Table::new(
+        ctx,
+        &[
+            5,
+            source.buffer.address + source.offset,
+            mirror,
+            0,
+            0,
+            0,
+            0,
+            0,
+        ],
+        vec![Patch::Gate { entry, word: 1 }],
+    )?;
+    helper_before(ctx, cmd, stages);
+    let engine = gate.engine();
+    engine.record_batch(cmd, table.address(), 1);
+    Ok((table, engine))
+}
+
+pub(super) fn helper_before(ctx: &Context, cmd: vk::CommandBuffer, stages: P) {
+    data::memory(
+        ctx,
+        cmd,
+        stages,
+        A::MEMORY_WRITE,
+        P::COMPUTE_SHADER,
+        A::SHADER_STORAGE_READ | A::SHADER_STORAGE_WRITE,
+    );
 }

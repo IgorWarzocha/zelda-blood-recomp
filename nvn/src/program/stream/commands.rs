@@ -76,9 +76,11 @@ impl<'a> Chain<'a> {
         self.handles.len()
     }
 
-    pub fn generated(&mut self, cmd: vk::CommandBuffer) {
-        self.handles.push(cmd);
-        self.generated.push(cmd);
+    pub fn retained(&mut self, product: &super::super::tapes::Product) {
+        for cmd in product.preprocess.into_iter().chain([product.command]) {
+            self.handles.push(cmd);
+            self.generated.push(cmd);
+        }
     }
 
     pub fn finish(mut self) -> Commands {

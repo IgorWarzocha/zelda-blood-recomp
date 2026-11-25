@@ -1,6 +1,6 @@
 //! Reader visibility is a stage-specific proof. A transfer acquire does not
 //! publish the same bytes to shader or attachment readers.
-use crate::{execute::ImageUse, surface::Transfer};
+use crate::{Surface, execute::ImageUse, surface::Transfer};
 use ash::vk;
 use std::collections::HashMap;
 
@@ -13,35 +13,46 @@ enum Visibility {
 }
 
 #[derive(Default)]
-pub(super) struct Images(HashMap<vk::Image, Visibility>);
+pub(super) struct Images {
+    visibility: HashMap<vk::Image, Visibility>,
+    // A later read changes visibility, never the earlier release obligation.
+    writes: HashMap<vk::Image, Surface>,
+    seeds: HashMap<vk::Image, Surface>,
+}
 
 impl Images {
     pub(super) fn written(&self, image: vk::Image) -> bool {
-        matches!(self.0.get(&image), Some(Visibility::Written))
+        matches!(self.visibility.get(&image), Some(Visibility::Written))
     }
 
     pub(super) fn reader_ready(&self, use_: &ImageUse) -> bool {
         matches!(
-            self.0.get(&use_.surface.0.handle),
+            self.visibility.get(&use_.surface.0.handle),
             Some(Visibility::AllReaders)
-        ) || use_.shader_read && !self.0.contains_key(&use_.surface.0.handle)
+        ) || use_.shader_read && !self.visibility.contains_key(&use_.surface.0.handle)
     }
 
     // Returns published shader reads, scoped acquires, and attachment acquires removed.
-    pub(super) fn launch(
+    pub(super) fn launch<'a>(
         &mut self,
         cmd: vk::CommandBuffer,
-        uses: &[ImageUse],
+        uses: impl IntoIterator<Item = &'a ImageUse>,
         continue_rendering: bool,
     ) -> [u64; 3] {
         let mut work = [0; 3];
         for use_ in uses {
             let image = &use_.surface.0;
             let write = use_.writes();
+            // Publication belongs to this original admission, including the
+            // shader-reader fast path that intentionally preserves absence.
+            self.seed(&use_.surface);
+            if write {
+                self.publish(&use_.surface);
+            }
             if continue_rendering && use_.attachment_only {
                 // Attachment accesses are raster ordered inside one instance.
                 work[2] += 1;
-            } else if use_.shader_read && !self.0.contains_key(&image.handle) {
+            } else if use_.shader_read && !self.visibility.contains_key(&image.handle) {
                 work[0] += 1;
                 // Preserve absence: the producer published only shader visibility.
                 continue;
@@ -57,7 +68,7 @@ impl Images {
                 };
                 image.barrier(cmd, false, stages, access);
             }
-            self.0.insert(
+            self.visibility.insert(
                 image.handle,
                 if write {
                     Visibility::Written
@@ -69,33 +80,65 @@ impl Images {
         work
     }
 
-    pub(super) fn write(&mut self, image: vk::Image) {
-        self.0.insert(image, Visibility::Written);
+    pub(super) fn seed(&mut self, surface: &Surface) {
+        if surface.pending_seed().is_some() {
+            self.seeds
+                .entry(surface.0.handle)
+                .or_insert_with(|| surface.clone());
+        }
     }
 
-    pub(super) fn copy_read(&mut self, image: vk::Image) {
-        self.read(image, true);
+    fn publish(&mut self, surface: &Surface) {
+        self.writes
+            .entry(surface.0.handle)
+            .or_insert_with(|| surface.clone());
     }
 
-    pub(super) fn other_read(&mut self, image: vk::Image) {
-        self.read(image, false);
+    pub(super) fn initialize(&mut self, surface: &Surface) {
+        // Explicit initializers and retained publications own their seed cuts.
+        self.publish(surface);
+        self.visibility
+            .insert(surface.0.handle, Visibility::Written);
     }
 
-    fn read(&mut self, image: vk::Image, copy: bool) {
-        let previous = self.0.get(&image).copied();
+    pub(super) fn write(&mut self, surface: &Surface) {
+        self.seed(surface);
+        self.initialize(surface);
+    }
+
+    pub(super) fn copy_read(&mut self, surface: &Surface) {
+        self.read(surface, true);
+    }
+
+    pub(super) fn other_read(&mut self, surface: &Surface) {
+        self.read(surface, false);
+    }
+
+    fn read(&mut self, surface: &Surface, copy: bool) {
+        self.seed(surface);
+        let image = surface.0.handle;
+        let previous = self.visibility.get(&image).copied();
         let next = match previous {
             Some(ready @ (Visibility::AllReaders | Visibility::CopyReaders)) => ready,
             _ if copy => Visibility::CopyReaders,
             _ => Visibility::OtherReader,
         };
-        self.0.insert(image, next);
+        self.visibility.insert(image, next);
     }
 
     pub(super) fn copied(&self, image: vk::Image) -> Option<Transfer> {
         matches!(
-            self.0.get(&image),
+            self.visibility.get(&image),
             Some(Visibility::AllReaders | Visibility::CopyReaders)
         )
         .then_some(Transfer::Read)
+    }
+
+    pub(super) fn writes(&self) -> impl Iterator<Item = &Surface> {
+        self.writes.values()
+    }
+
+    pub(super) fn finish(self) -> (impl Iterator<Item = Surface>, impl Iterator<Item = Surface>) {
+        (self.writes.into_values(), self.seeds.into_values())
     }
 }

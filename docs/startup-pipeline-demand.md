@@ -18,7 +18,7 @@ Prior requests are prepared only through the explicit offline operation.
 | Compute PSO | The existing `StableCache` still keys the artifact fingerprint and exact layout. It retains one deferred `Pipeline` with the original artifact-backed `ComputeJob`. Eviction releases only cache ownership, not an admitted job or recording. |
 | Graphics PSO | The existing graphics key, retained slot and complete observation remain authoritative. The original deferred graphics job retains its stages, fixed state and exact layout. |
 | Native driver admission | One shared `DriverWork` owner serves both classes. A cache-only miss keeps the exact job and enters the existing physical driver-credit queue. It cannot compile inline. |
-| Ordered issue | Native recording retains pending compute and graphics pipelines. `blocking_pipeline` observes them in original order. The actual issue head promotes its existing job and publishes earlier ready work before parking. |
+| Ordered issue | Native recording moves its original pending compute and graphics pipelines into `Source`. `Program::prepared` observes them in original order. The actual issue head promotes its existing job and publishes earlier ready work before parking. |
 
 The shared [driver owner](../host/src/graphics/pipeline_work.rs) uses one bounded worker cohort and physical memory admission for both pipeline classes. Requests already
 accepted by ordered preparation are independent of historical inventory.
@@ -36,6 +36,22 @@ arguments, source qualification and native layout validation keep their original
 owners. A later pending pipeline verdict cannot overtake an earlier unresolved
 pipeline in the original recording. No guest operation or completed mutation is
 replayed to resume a compiler wait.
+
+Detached sources can seal immutable metadata while the driver is still preparing
+an executable. They retain the exact pipeline owners, captured admission failure
+and original mapping witnesses. The issue consumer checks pipeline verdicts
+first, then deferred admission and cold mapping liveness, then metadata and upload
+results. A stopped preparation queue cannot publish its failure ahead of a cold
+pipeline. Optional predicate probes carry no driver demand and retain their
+original fallback.
+
+The producer's successful ready fact remains on the source. Warm standalone
+scene/window sources still encode on their preparation worker. Unresolved sources
+remain unencoded; ordered linking admits their original standalone encoding only
+after readiness. Earlier warm draws keep the existing cold-draw split. Pool
+retirement reads the source's original operands during metadata preparation and
+its published projection afterward. There is no host Pending recording state
+machine, separate pipeline point or second Recording lifetime walker.
 
 Dropping an uncompleted compute or graphics job publishes a terminal cancellation
 verdict. The driver feeder withdraws its own unadmitted requests on shutdown and

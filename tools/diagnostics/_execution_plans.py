@@ -8,8 +8,8 @@ import re
 PLAN_FIELDS = ("steps", "draws", "other_launches", "boundary_calls")
 COUNTERS = {
     "nvn_launch_plan": (
-        ("requests", "planned", "local_hits", "local_builds",
-         "binding_hits", "binding_builds", "deferred", "evicted", "unretained"),
+        ("requests", "planned", "binding_hits", "binding_builds", "binding_schema_lends",
+         "watch_requests", "watch_owners", "deferred", "evicted", "unretained"),
         ("entries", "host_bytes", "heap_bytes"),
     ),
     "nvn_stage_template": (
