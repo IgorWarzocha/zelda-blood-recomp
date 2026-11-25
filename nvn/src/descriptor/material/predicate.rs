@@ -97,13 +97,10 @@ impl DescriptorMaterial {
 impl crate::Pipeline {
     pub(crate) fn predicate_materials(
         &self,
-        materials: &[DescriptorMaterial],
+        materials: &[Option<DescriptorMaterial>; 8],
         layout: Option<&crate::DescriptorLayout>,
     ) -> Result<(), &'static str> {
         let p = &self.0;
-        if materials.len() > 8 {
-            return Err("draw-material-count");
-        }
         let live = if let Some(heap) = &p.heap {
             Some(
                 layout
@@ -116,7 +113,7 @@ impl crate::Pipeline {
         };
         let capacities = live.as_ref().map_or(&p.bindings, |live| &live.bindings);
         let mut supplied = BTreeSet::new();
-        for material in materials {
+        for material in materials.iter().flatten() {
             let proof = material.predicate_proof()?;
             if proof
                 .device

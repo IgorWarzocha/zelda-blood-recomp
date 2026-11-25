@@ -78,6 +78,7 @@ impl Registry {
             for dir in point
                 .materials
                 .iter()
+                .flatten()
                 .filter(|dir| dir.texture_accesses().len() != 0 || dir.ordered_count() != 0)
             {
                 let product = entries.material(pools, dir)?;
@@ -93,6 +94,7 @@ impl Registry {
                             point
                                 .materials
                                 .iter()
+                                .flatten()
                                 .filter(|m| m.identity() == dir.identity())
                                 .count()
                                 == 1

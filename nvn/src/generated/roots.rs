@@ -68,32 +68,39 @@ impl Plan {
 }
 
 impl Roots {
-    pub fn pack(
+    pub fn publish(
         &mut self,
         slots: Range<usize>,
         inputs: &[(u8, ImmutableRoot)],
-        record: &mut [u8],
+        record: &mut [u64],
         work: &mut [u64; 3],
     ) -> Result<bool, Error> {
         let mut complete = true;
         for slot in &mut self.rows[slots] {
-            let at = usize::from(slot.stage) * 8;
-            let pointer = &mut record[at..at + 8];
-            let original = u64::from_ne_bytes((&*pointer).try_into().unwrap());
+            let pointer = &mut record[usize::from(slot.stage)];
+            let original = *pointer;
             let Some((_, input)) = inputs.iter().find(|(stage, input)| {
                 *stage == slot.stage && input.len == slot.len && input.source_address == original
             }) else {
                 complete = false;
                 continue;
             };
-            if slot.previous.as_ref().is_none_or(|old| {
-                !Arc::ptr_eq(&old.words, &input.words) && old.bytes() != input.bytes()
-            }) {
-                self.storage.write_private(slot.offset, input.bytes())?;
-                work[1] += slot.len as u64;
+            if slot
+                .previous
+                .as_ref()
+                .is_none_or(|old| !Arc::ptr_eq(&old.words, &input.words))
+            {
+                if slot
+                    .previous
+                    .as_ref()
+                    .is_none_or(|old| old.bytes() != input.bytes())
+                {
+                    self.storage.write_private(slot.offset, input.bytes())?;
+                    work[1] += slot.len as u64;
+                }
+                slot.previous = Some(input.clone());
             }
-            slot.previous = Some(input.clone());
-            pointer.copy_from_slice(&(self.storage.address + slot.offset as u64).to_ne_bytes());
+            *pointer = self.storage.address + slot.offset as u64;
             work[0] += 1;
         }
         Ok(complete)

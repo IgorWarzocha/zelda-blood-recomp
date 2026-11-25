@@ -4,6 +4,7 @@
 use super::{super::resident::Cell, *};
 
 const NOMINATIONS: usize = 4;
+const COMPLETE_ROWS: usize = 64;
 
 #[derive(Default)]
 pub(in crate::gpu::game::graphics::retained_heap) struct CompleteTables(
@@ -17,7 +18,7 @@ impl GraphicsHeapArray {
         descriptors: &[HeapDescriptor],
         work: &mut Work,
     ) -> Result<Option<(Self, bool)>, Error> {
-        if !heap.shared || descriptors.len() > super::super::OrdinalClass::COMPLETE_ROWS {
+        if !heap.shared || descriptors.len() > COMPLETE_ROWS {
             let Some(array) = Self::new(device, heap.clone(), descriptors.len() as u32, true)?
             else {
                 return Ok(None);

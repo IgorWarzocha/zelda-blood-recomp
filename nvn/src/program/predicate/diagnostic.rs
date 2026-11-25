@@ -33,7 +33,6 @@ impl Program {
                             && launch.draw().is_some()
                             && launch
                                 .buffer_uses()
-                                .iter()
                                 .any(|use_| !use_.scope.write && use_.span.overlaps(dst))
                         {
                             let _ = write!(out, " draw_reads[{next}]=true");

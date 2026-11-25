@@ -8,6 +8,7 @@ use std::sync::Arc;
 mod allocation;
 mod inputs;
 pub use allocation::AllocationWitness;
+pub(crate) use inputs::Group as InputGroup;
 pub use inputs::PhysicalInputs;
 #[derive(Clone)]
 enum Origin {
@@ -235,7 +236,7 @@ pub struct PhysicalUse {
     pub read_role: PhysicalReadRole,
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 pub enum PhysicalReadRole {
     Private,
     Uniform,

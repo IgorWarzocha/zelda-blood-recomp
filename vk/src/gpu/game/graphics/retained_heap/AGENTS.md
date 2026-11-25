@@ -13,3 +13,4 @@
 - C ABI follows primary Vulkan heap spec. Actual mapping in stage pNext. Owning bytecode does not permit pipeline reuse across mappings.
 - Generated region binds exact heap once, PUSH_DATA reads original snapshots' immutable table addresses. Sequence updates roots only, no eligibility change. Each launch keeps material/snapshot/targets through completion. Heap bind without push valid only with complete region-supplied stage/table roots.
 - Template key may keep weak GraphicsHeapIdentity → identity only with held snapshot on original heap. Current consumers own tables/targets/retirement. No device cache cycle.
+- Ordinal operands retain only original addresses and admitted CPU words. Publication evidence counts actual changed fragments; do not rebuild producer-size labels for diagnostics. Keep real complete-array reuse and private-ordinal nomination limits with their owning paths.

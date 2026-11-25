@@ -93,7 +93,7 @@ pub(super) fn collect(
     let mut uses = Uses::default();
     let mut stores = AttachmentStores::default();
     let shaders = super::buffers::shader_stages(pipeline.0.stages);
-    for material in packet.materials.iter() {
+    for material in packet.materials.iter().flatten() {
         for surface in material.read_surfaces() {
             uses.add(
                 surface,

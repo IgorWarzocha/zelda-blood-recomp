@@ -1,8 +1,8 @@
 //! GPU ordinal indirection consumes original resident descriptor cells.
 use super::{
     GraphicsHeapArray, GraphicsHeapBindingArray, GraphicsHeapPlan, HeapDescriptor,
-    NATIVE_HEAP_BASE, OrdinalClass, OrdinalOperand, RetainedDevice, TAPE_ORDINAL_END,
-    ordinal::TAPE_SELECTED, resident::ResidentHeap, stats::Work,
+    NATIVE_HEAP_BASE, OrdinalOperand, RetainedDevice, TAPE_ORDINAL_END, ordinal::TAPE_SELECTED,
+    resident::ResidentHeap, stats::Work,
 };
 use crate::Error;
 use ash::vk;
@@ -99,11 +99,6 @@ impl Indexed {
                 let at = (plan.0.bindings[&binding].push - NATIVE_HEAP_BASE) as usize;
                 snapshot.roots[at..at + 8].copy_from_slice(&array.address().to_ne_bytes());
                 snapshot.operands[at / 8] = OrdinalOperand {
-                    class: if heap.shared {
-                        OrdinalClass::complete(array.count())
-                    } else {
-                        OrdinalClass::Private
-                    },
                     address: array.address(),
                     values: array.complete_words(),
                 };
@@ -146,11 +141,6 @@ impl Indexed {
             let at = (plan.0.bindings[&binding].push - NATIVE_HEAP_BASE) as usize;
             snapshot.roots[at..at + 8].copy_from_slice(&array.address().to_ne_bytes());
             snapshot.operands[at / 8] = OrdinalOperand {
-                class: if heap.shared {
-                    OrdinalClass::selected(rows.len(), *end, owned)
-                } else {
-                    OrdinalClass::Private
-                },
                 address: array.address(),
                 values: projected.map(Arc::from),
             };

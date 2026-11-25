@@ -34,7 +34,6 @@ pub(super) struct Cache {
     rates: rate::Rates,
     pipelines: pipelines::Cache,
     interfaces: HashMap<InterfaceKey, Arc<InputLayout>>,
-    assembly: Option<Arc<Assembly>>,
 }
 
 impl Cache {
@@ -92,7 +91,7 @@ impl Cache {
         graphics: &dyn GraphicsRead,
         sources: [Option<&Arc<shader::native::Source>>; 2],
         origin: Option<OriginOperands<'_>>,
-        template: Option<&DrawTemplate>,
+        template: &DrawTemplate,
         modes: DeviceModes,
         resources: &Resources,
         device: &mut Device,
@@ -117,10 +116,7 @@ impl Cache {
             requirements.holes(&packet.holes);
             requirements.pointers(&packet.pointers);
         }
-        if self.assembly.as_ref().is_none_or(|a| !a.matches(&stages)) {
-            self.assembly = Some(Arc::new(Assembly::new(stages, device.caps())));
-        }
-        let assembly = self.assembly.as_ref().unwrap().clone();
+        let assembly = Assembly::new(stages, device.caps());
         let restart = if let Some(index_value) = graphics.restart().flatten() {
             let expected = match index.as_ref().map(|(_, format)| *format) {
                 Some(vk::IndexType::UINT8_EXT) => u8::MAX.into(),
@@ -145,7 +141,7 @@ impl Cache {
             extent,
             !modes.upper_left,
         )?;
-        let mut retained_pipeline = template.map(|t| t.state.lock().unwrap());
+        let mut retained_pipeline = template.state.lock().unwrap();
         let pipeline = self.pipelines.live(
             device,
             graphics,
@@ -157,7 +153,7 @@ impl Cache {
             &assembly,
             scene_enabled,
             primitive,
-            retained_pipeline.as_deref_mut().map(|s| &mut s.pipeline),
+            Some(&mut retained_pipeline.pipeline),
         )?;
         drop(retained_pipeline);
         let (viewport, scissor) = raster::viewport_and_scissor(graphics, extent, modes.upper_left)?;
@@ -249,8 +245,8 @@ impl Cache {
         // Once installed, the executable cannot regress. An unresolved
         // draw (including any operand patch commands) owns a separate
         // recording so its Point::Pipeline cannot hold earlier ready work.
-        let mut split = (origin.is_some() || template.is_some() && !pipeline.original.installed())
-            .then(|| device.begin_recording());
+        let mut split =
+            (origin.is_some() || !pipeline.original.installed()).then(|| device.begin_recording());
         let recording = split.as_mut().unwrap_or(recording);
         device
             .record(recording, |record| {
@@ -271,17 +267,13 @@ impl Cache {
                             Some((source.as_ref()?.identity(), stage?.artifact.fingerprint))
                         }),
                 )?;
-                if let Some(template) = template {
-                    record.guest_draw_planned(
-                        &template.native,
-                        &pipeline.original,
-                        &assembly.packet,
-                        &draw,
-                        samples,
-                    )
-                } else {
-                    record.guest_draw(&pipeline.original, &assembly.packet, &draw, samples)
-                }
+                record.guest_draw_planned(
+                    &template.native,
+                    &pipeline.original,
+                    &assembly.packet,
+                    &draw,
+                    samples,
+                )
             })
             .map_err(fault)?;
         if let Some(marker) = origin {

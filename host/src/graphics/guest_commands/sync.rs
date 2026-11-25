@@ -8,7 +8,7 @@ use std::{
 
 mod plan;
 mod point;
-pub(super) use plan::SyncPlan;
+pub(super) use plan::{SyncAction, SyncPlan};
 pub(super) use point::SyncPoint;
 
 #[derive(Clone, Copy, PartialEq, Eq)]

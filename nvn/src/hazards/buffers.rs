@@ -1,6 +1,6 @@
 //! Keep every outstanding reader and writer until its overlapping successor.
 //! Visibility is remembered per destination stage set, never per whole buffer.
-use super::{Ranges, Scope, Use, access::barrier};
+use super::{Ranges, Scope, Use, UseRef, access::barrier};
 use ash::vk;
 use std::collections::HashMap;
 use vk::{AccessFlags2 as A, PipelineStageFlags2 as P};
@@ -34,12 +34,12 @@ pub(crate) struct Hazards(HashMap<vk::Buffer, Buffer>);
 
 impl Hazards {
     pub(crate) fn dependencies(&self, uses: &[Use]) -> Vec<vk::BufferMemoryBarrier2<'static>> {
-        self.dependencies_iter(uses)
+        self.dependencies_iter(uses.iter().map(Use::borrow))
     }
 
     pub(crate) fn dependencies_iter<'a>(
         &self,
-        uses: impl IntoIterator<Item = &'a Use>,
+        uses: impl IntoIterator<Item = UseRef<'a>>,
     ) -> Vec<vk::BufferMemoryBarrier2<'static>> {
         let mut barriers = Vec::new();
         for use_ in uses {
@@ -90,25 +90,38 @@ impl Hazards {
     }
 
     pub(crate) fn record(&mut self, uses: &[Use]) {
-        self.record_iter(uses);
+        self.record_iter(uses.iter().map(Use::borrow));
     }
 
-    pub(crate) fn record_iter<'a>(&mut self, uses: impl IntoIterator<Item = &'a Use>) {
+    pub(crate) fn record_iter<'a>(&mut self, uses: impl Iterator<Item = UseRef<'a>> + Clone) {
+        // These rows are concurrent effects of one operation, not successive
+        // commands. Remember visibility from old writers before replacing any.
+        for use_ in uses.clone().filter(|u| !u.scope.write) {
+            let prior = self.0.entry(use_.span.buffer.handle).or_default();
+            let (a, b) = (use_.span.offset, use_.span.offset + use_.span.len);
+            if !prior.writers.is_empty() {
+                prior
+                    .visible
+                    .entry(use_.scope.stages)
+                    .or_default()
+                    .insert(a, b);
+            }
+        }
+        // Clear old history and visibility for the complete current write set.
+        // No current writer may discard another current writer or read scope.
+        for use_ in uses.clone().filter(|u| u.scope.write) {
+            self.0
+                .entry(use_.span.buffer.handle)
+                .or_default()
+                .discard(use_.span.offset, use_.span.offset + use_.span.len);
+        }
         for use_ in uses {
             let prior = self.0.entry(use_.span.buffer.handle).or_default();
             let (a, b) = (use_.span.offset, use_.span.offset + use_.span.len);
             if use_.scope.write {
-                prior.discard(a, b);
                 prior.writers.entry(use_.scope).or_default().insert(a, b);
             } else {
                 prior.readers.entry(use_.scope).or_default().insert(a, b);
-                if !prior.writers.is_empty() {
-                    prior
-                        .visible
-                        .entry(use_.scope.stages)
-                        .or_default()
-                        .insert(a, b);
-                }
             }
         }
     }

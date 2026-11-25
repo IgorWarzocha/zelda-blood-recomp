@@ -24,17 +24,9 @@ enum Action {
     Wait(Option<Issue>),
 }
 
-impl Entry {
-    fn action(&self, point: &SyncPoint, kind: Kind) -> Result<&Action, BootFault> {
-        if self.kind != kind || self.point.identity() != point.identity() {
-            return Err(fault("NVN sync plan operation order mismatch"));
-        }
-        let action = self.action.as_ref().map_err(Clone::clone)?;
-        if matches!(action, Action::FenceReserved(_)) {
-            return Err(fault("NVN sync plan consumed before acceptance"));
-        }
-        Ok(action)
-    }
+pub(in crate::graphics::guest_commands) enum SyncAction {
+    Fence(Issue),
+    Wait(Option<Issue>),
 }
 
 impl SyncPlan {
@@ -90,10 +82,14 @@ impl SyncPlan {
         }
     }
 
-    /// Qualify the entire native fragment against its accepted occurrences.
+    /// Bind the entire native fragment before consuming accepted occurrences.
     /// Public sync retirement/replacement does not revoke an accepted Issue.
     /// Pending logical Issues do not imply any physical work has completed.
-    pub fn check<'a>(&self, points: impl Iterator<Item = &'a Point>) -> Result<(), BootFault> {
+    pub fn bind<'a>(
+        &mut self,
+        points: impl Iterator<Item = &'a Point>,
+    ) -> Result<VecDeque<SyncAction>, BootFault> {
+        let mut syncs = VecDeque::new();
         let mut pending = self.pending.iter();
         for point in points {
             let (kind, point) = match point {
@@ -104,43 +100,22 @@ impl SyncPlan {
             let entry = pending
                 .next()
                 .ok_or_else(|| fault("NVN sync plan has no remaining operation"))?;
-            entry.action(point, kind)?;
+            if entry.kind != kind || entry.point.identity() != point.identity() {
+                return Err(fault("NVN sync plan operation order mismatch"));
+            }
+            syncs.push_back(match entry.action.as_ref().map_err(Clone::clone)? {
+                Action::Fence(issue) => SyncAction::Fence(issue.clone()),
+                Action::Wait(issue) => SyncAction::Wait(issue.clone()),
+                Action::FenceReserved(_) => {
+                    return Err(fault("NVN sync plan consumed before acceptance"));
+                }
+            });
         }
-        Ok(())
-    }
-
-    /// Consume only the admitted Issue after the native prefix qualifies.
-    /// Acceptance already published the logical fence. Do not write it again
-    /// or observe the current public sync at a later preparation boundary.
-    pub fn fence(&mut self, point: &SyncPoint) -> Result<Issue, BootFault> {
-        let Action::Fence(issue) = self.next(point, Kind::Fence)? else {
-            unreachable!()
-        };
-        let issue = issue.clone();
-        self.pending.pop_front();
-        Ok(issue)
-    }
-
-    /// Use the admission-cut receipt, even if the public sync was fenced again
-    /// while this prefix was being prepared.
-    pub fn wait(&mut self, point: &SyncPoint) -> Result<Option<Issue>, BootFault> {
-        let Action::Wait(issue) = self.next(point, Kind::Wait)? else {
-            unreachable!()
-        };
-        let issue = issue.clone();
-        self.pending.pop_front();
-        Ok(issue)
+        self.pending.drain(..syncs.len());
+        Ok(syncs)
     }
 
     pub fn is_empty(&self) -> bool {
         self.pending.is_empty()
-    }
-
-    fn next(&self, point: &SyncPoint, kind: Kind) -> Result<&Action, BootFault> {
-        let entry = self
-            .pending
-            .front()
-            .ok_or_else(|| fault("NVN sync plan has no remaining operation"))?;
-        entry.action(point, kind)
     }
 }

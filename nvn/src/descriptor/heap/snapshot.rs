@@ -10,11 +10,11 @@ struct Row<'a> {
     original: Option<&'a Descriptor>,
 }
 impl HeapPlan {
-    pub(super) fn snapshot(
+    pub(super) fn snapshot<'a>(
         &self,
         ctx: &Context,
         schema: &BTreeMap<u32, BindingLayout>,
-        materials: &[DescriptorMaterial],
+        materials: impl Iterator<Item = &'a DescriptorMaterial> + Clone,
         live: &super::super::layout::Qualified,
     ) -> Result<GraphicsHeapSnapshot, Error> {
         self.with_inputs(
@@ -50,7 +50,7 @@ impl HeapPlan {
         self.with_inputs(
             ctx,
             schema,
-            std::slice::from_ref(material),
+            std::iter::once(material),
             live,
             bindings,
             |extents, rows, arrays, complete, _| {
@@ -61,11 +61,11 @@ impl HeapPlan {
         )
     }
 
-    fn with_inputs<T>(
+    fn with_inputs<'a, T>(
         &self,
         ctx: &Context,
         schema: &BTreeMap<u32, BindingLayout>,
-        materials: &[DescriptorMaterial],
+        materials: impl Iterator<Item = &'a DescriptorMaterial> + Clone,
         live: &super::super::layout::Qualified,
         bindings: &[BindingLayout],
         finish: impl FnOnce(
@@ -82,7 +82,7 @@ impl HeapPlan {
         let mut occupied = BTreeMap::<u32, (u32, u32, Option<usize>)>::new();
         let mut bytes = Vec::new();
         let mut original_groups = Vec::new();
-        for (supplier, material) in materials.iter().enumerate() {
+        for (supplier, material) in materials.clone().enumerate() {
             for d in material.descriptors() {
                 let b = schema
                     .get(&d.binding)
@@ -141,7 +141,7 @@ impl HeapPlan {
         for row in bindings {
             let (binding, count) = (&row.binding, &row.count);
             let b = &schema[binding];
-            let sparse = materials.iter().any(|m| m.sparse(*binding));
+            let sparse = materials.clone().any(|m| m.sparse(*binding));
             if sparse && (!b.runtime || b.kind != vk::DescriptorType::SAMPLED_IMAGE) {
                 return Err(Error::Invalid(
                     "heap sparse material requires sampled runtime array",
@@ -203,7 +203,7 @@ impl HeapPlan {
                 // A selected sparse product still follows its actual supplier.
                 // Mixed material suppliers keep the private composition path.
                 let Some(supplier) = owner else { continue };
-                if let Some(array) = materials[*supplier].heap_array(
+                if let Some(array) = materials.clone().nth(*supplier).unwrap().heap_array(
                     binding,
                     capacities[&binding].count,
                     &ctx.renderer,

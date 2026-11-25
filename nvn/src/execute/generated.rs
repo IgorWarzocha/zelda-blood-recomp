@@ -108,10 +108,7 @@ impl Launch {
             && heap.resident_heap_identity() == next_heap.resident_heap_identity()
     }
 
-    pub(crate) fn append_generated(&self, out: &mut Vec<u8>) -> Result<(), Error> {
-        let draw = self
-            .draw()
-            .ok_or(Error::Invalid("generated non-draw launch"))?;
+    pub(crate) fn generated_push(&self) -> Result<(&[u64], &[u8]), Error> {
         let roots = self
             .generated_roots()
             .ok_or(Error::Invalid("generated launch has no heap qualification"))?;
@@ -119,12 +116,7 @@ impl Launch {
             .generated_shape()
             .ok_or(Error::Invalid("generated launch shape is not admitted"))?
             .push_bytes as usize;
-        let stage_words = (push_bytes - roots.len()) / 8;
-        for root in &self.packet.roots[..stage_words] {
-            out.extend_from_slice(&root.to_ne_bytes());
-        }
-        out.extend_from_slice(roots);
-        draw.append_generated_inputs(out)
+        Ok((&self.packet.roots[..(push_bytes - roots.len()) / 8], roots))
     }
 
     /// Establish the region's fixed state once. The generated sequence owns

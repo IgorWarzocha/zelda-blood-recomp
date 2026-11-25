@@ -6,14 +6,12 @@ use std::{
     collections::VecDeque,
     sync::{Arc, Mutex, Weak},
 };
-mod inputs;
 mod interface;
 pub(crate) mod lifetime;
 mod local;
 mod retention;
 pub(crate) use retention::Cache;
 mod stats;
-use inputs::Inputs;
 use interface::Interface;
 use local::Local;
 use retention::{Key, Product};
@@ -32,18 +30,19 @@ impl WeakPlan {
 #[derive(Default)]
 struct State {
     generated: VecDeque<Weak<super::GeneratedIdentity>>,
+    binding: Weak<Binding>,
 }
 
 pub(super) struct Invocation {
     local: Arc<Local>,
     accesses: Arc<TextureEffects>,
-    inputs: Arc<Inputs>,
+    inputs: Arc<buffers::BufferEffects>,
     binding: Option<Arc<Binding>>,
 }
 
 pub(super) struct Binding {
     interface: Interface,
-    materials: Arc<[DescriptorMaterial]>,
+    materials: [Option<DescriptorMaterial>; 8],
     layouts: Option<crate::DescriptorLayout>,
     local: Arc<Local>,
     pub bound: Option<Arc<Bound>>,
@@ -97,7 +96,7 @@ impl LaunchPlan {
         p: &Pipeline,
         packet: &ShaderPacket,
         action: &Action,
-        capture: buffers::Capture,
+        capture: buffers::BufferEffects,
     ) -> Result<Invocation, Error> {
         stats::request(plan.is_some());
         let cache = plan.and_then(|_| device_cache(p));
@@ -132,14 +131,19 @@ impl LaunchPlan {
         };
         // Exact current buffer operands belong to this invocation. Its packet
         // and action retain their admitted slices through physical completion.
-        let inputs = Arc::new(Inputs::new(capture));
-        let binding = if packet.materials.iter().any(|m| m.ordered_count() != 0) {
+        let inputs = Arc::new(capture);
+        let binding = if packet
+            .materials
+            .iter()
+            .flatten()
+            .any(|m| m.ordered_count() != 0)
+        {
             stats::deferred();
             None
         } else {
             Some(Self::bind(
+                plan,
                 cache.as_deref(),
-                site,
                 local_key,
                 p,
                 packet,
@@ -156,8 +160,8 @@ impl LaunchPlan {
     }
 
     fn bind(
+        plan: Option<&Self>,
         cache: Option<&Cache>,
-        site: usize,
         local_key: u64,
         p: &Pipeline,
         packet: &ShaderPacket,
@@ -168,6 +172,16 @@ impl LaunchPlan {
             return Ok(Arc::new(Binding::new(p, packet, action, local)?));
         };
         let layouts = action.binding_layouts();
+        // The working set or an admitted invocation owns this binding. Current
+        // material, layout, targets and device schema still qualify the loan.
+        if let Some(binding) = plan.and_then(|plan| plan.0.lock().unwrap().binding.upgrade())
+            && binding
+                .matches(p, &packet.materials, layouts, action, &local)
+                .is_ok()
+        {
+            stats::binding_hit(binding.interface.lends_schema(p));
+            return Ok(binding);
+        }
         let mut key = std::hash::DefaultHasher::new();
         use std::hash::{Hash, Hasher};
         (
@@ -176,13 +190,13 @@ impl LaunchPlan {
             layouts.map(crate::DescriptorLayout::launch_key),
         )
             .hash(&mut key);
-        for material in packet.materials.iter() {
+        for material in packet.materials.iter().flatten() {
             material.launch_key().hash(&mut key);
         }
         let miss = std::cell::Cell::new(stats::BindingMiss::Empty);
-        cache.product(
+        let binding = cache.product(
             Key::Binding(key.finish()),
-            site,
+            plan.map_or(0, Self::identity),
             action,
             |product| match product {
                 Product::Binding(binding) => {
@@ -204,7 +218,11 @@ impl LaunchPlan {
                 let value = Arc::new(Binding::new(p, packet, action, local.clone())?);
                 Ok((value.clone(), Product::Binding(value)))
             },
-        )
+        )?;
+        if let Some(plan) = plan {
+            plan.0.lock().unwrap().binding = Arc::downgrade(&binding);
+        }
+        Ok(binding)
     }
 }
 
@@ -236,7 +254,7 @@ impl Binding {
     fn matches(
         &self,
         p: &Pipeline,
-        materials: &[DescriptorMaterial],
+        materials: &[Option<DescriptorMaterial>; 8],
         layouts: Option<&crate::DescriptorLayout>,
         action: &Action,
         local: &Arc<Local>,
@@ -251,12 +269,15 @@ impl Binding {
         if self.layouts.as_ref() != layouts {
             return Err(M::Layout);
         }
-        if self.materials.len() != materials.len()
-            || !self
-                .materials
-                .iter()
-                .zip(materials)
-                .all(|(a, b)| a.same_bindings(b))
+        if !self
+            .materials
+            .iter()
+            .zip(materials)
+            .all(|(a, b)| match (a, b) {
+                (Some(a), Some(b)) => a.same_bindings(b),
+                (None, None) => true,
+                _ => false,
+            })
         {
             return Err(M::Rows);
         }
@@ -269,10 +290,10 @@ impl Binding {
             + self
                 .materials
                 .iter()
+                .flatten()
                 .map(DescriptorMaterial::retained_metadata_bytes)
                 .sum::<usize>()
             + std::mem::size_of_val(self.images.as_ref())
-            + std::mem::size_of_val(self.materials.as_ref())
             + self
                 .layouts
                 .as_ref()
@@ -291,14 +312,13 @@ impl Invocation {
         // Ordered resolution changes only read-only sampled rows. The exact
         // admitted buffer operands and attachment effects remain this invocation's.
         let cache = plan.and_then(|_| device_cache(p));
-        let site = plan.map_or(0, LaunchPlan::identity);
         Ok(Self {
             local: self.local.clone(),
             accesses: self.accesses.clone(),
             inputs: self.inputs.clone(),
             binding: Some(LaunchPlan::bind(
+                plan,
                 cache.as_deref(),
-                site,
                 Local::key(p, action),
                 p,
                 packet,
@@ -310,8 +330,8 @@ impl Invocation {
     pub(super) fn accesses(&self) -> &Arc<TextureEffects> {
         &self.accesses
     }
-    pub(super) fn buffers(&self) -> &Arc<[crate::hazards::Use]> {
-        &self.inputs.uses
+    pub(super) fn buffers(&self) -> &Arc<buffers::BufferEffects> {
+        &self.inputs
     }
     pub(super) fn images(&self) -> &[ImageUse] {
         self.binding.as_ref().map_or(&[], |b| &b.images)
