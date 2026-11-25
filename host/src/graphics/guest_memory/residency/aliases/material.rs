@@ -1,18 +1,10 @@
-//! Alias geometry follows original immutable effect owners, not material combinations.
-use super::rows::{Effect, Rows, Segment};
+//! Resolve original immutable texture effects once per live storage mapping.
+use super::rows::Effect;
 use super::*;
 use std::collections::HashSet;
-use std::mem::{size_of, size_of_val};
+use std::mem::size_of;
 
 const EFFECT_METADATA_LIMIT: usize = 16 * 1024 * 1024;
-
-struct Resolved {
-    source: Weak<dyn Send + Sync>,
-    product: MaterialRows,
-    map: Option<u64>,
-    missing_at: Option<u64>,
-    checked_owner: u64,
-}
 
 #[derive(Clone)]
 pub(super) struct EffectRows {
@@ -25,13 +17,32 @@ pub(super) struct EffectRows {
 
 #[derive(Clone)]
 pub(super) struct MaterialRows {
-    pub accesses: Option<Arc<Rows>>,
+    pub effects: Arc<[Arc<Effect>]>,
     pub mapping: MappingProof,
     pub missing: bool,
     pub missing_writer: bool,
 }
 
-struct ResolvedEffect {
+struct MaterialLoan {
+    source: Weak<dyn Send + Sync>,
+    product: MaterialRows,
+    map: Option<u64>,
+    missing_at: Option<u64>,
+    checked_owner: u64,
+}
+
+#[derive(Default)]
+pub(in crate::graphics::guest_memory::residency) struct MaterialPlans {
+    entries: HashMap<usize, MaterialLoan>,
+    effects: Effects,
+    installed: u64,
+    lent: u64,
+    mapping_lends: u64,
+    requests: u64,
+    composed_rows: u64,
+}
+
+struct Resolved {
     source: Weak<nvn::TextureEffects>,
     product: EffectRows,
     map: Option<u64>,
@@ -42,7 +53,7 @@ struct ResolvedEffect {
 
 #[derive(Default)]
 struct Effects {
-    entries: HashMap<(usize, bool), ResolvedEffect>,
+    entries: HashMap<(usize, bool), Resolved>,
     bytes: usize,
     requests: u64,
     lends: u64,
@@ -65,18 +76,6 @@ impl Effects {
         });
         self.bytes -= reclaimed;
     }
-}
-
-#[derive(Default)]
-pub(in crate::graphics::guest_memory::residency) struct MaterialPlans {
-    entries: HashMap<usize, Resolved>,
-    effects: Effects,
-    installed: u64,
-    lent: u64,
-    mapping_lends: u64,
-    saved_rows: u64,
-    requests: u64,
-    composed_rows: u64,
 }
 
 impl MaterialPlans {
@@ -123,20 +122,14 @@ impl Entries {
         self.materials.entries.retain(|_, known| {
             !known
                 .product
-                .accesses
-                .as_ref()
-                .is_some_and(|rows| rows.touches(surfaces))
+                .effects
+                .iter()
+                .any(|effect| effect.touches(surfaces))
         });
         let effects = &mut self.materials.effects;
         let mut reclaimed = 0;
         effects.entries.retain(|_, known| {
-            if known
-                .product
-                .effect
-                .segments
-                .iter()
-                .any(|segment| surfaces.contains(&segment.surface()))
-            {
+            if known.product.effect.touches(surfaces) {
                 reclaimed += known.charge;
                 false
             } else {
@@ -144,9 +137,7 @@ impl Entries {
             }
         });
         effects.bytes -= reclaimed;
-        // Sparse products can retain only a receipt, with no row to evict and
-        // no mapped page to advance the map revision. Publish this owner change
-        // under the same guard so their next loan reaches the retired-pool check.
+        // Empty sparse coverage still has a storage receipt to revoke.
         self.installs = self.installs.wrapping_add(1);
         self.published_epoch.store(self.installs, Ordering::Release);
     }
@@ -174,49 +165,44 @@ impl Entries {
             );
             known.checked_owner = self.installs;
             known.map = known.map.map(|_| pools.descriptor_map_revision());
-            let product = known.product.clone();
             self.materials.lent += 1;
-            self.materials.saved_rows += product.accesses.as_ref().map_or(0, |r| r.len() as u64);
-            return Ok(product);
+            return Ok(known.product.clone());
         }
-        // Unchanged lookups borrow their products without rescanning every
-        // other nomination. Housekeeping follows actual product admissions.
         if self.materials.installed.is_multiple_of(128) {
             self.materials
                 .entries
                 .retain(|_, known| known.source.strong_count() != 0);
-            self.materials.effects.prune();
         }
-        // Ordered sampled alternatives have no geometry authority yet. Only
-        // their already-realised writer profile is admitted before selection.
-        let writers_only = source.ordered_count() != 0;
-        let mut products = Vec::new();
+        // Source plans and issue prefixes can change while the material stays
+        // immutable. Lend its original effect array across those boundaries.
+        let mut effects = Vec::new();
         let mut mappings = Vec::new();
+        let mut composed_rows = 0;
         let mut mapped = false;
         let mut missing = false;
         let mut missing_writer = false;
-        for effects in source.texture_effects() {
-            let product = self.effect_rows(pools, effects, writers_only)?;
+        for source_effect in source.texture_effects() {
+            let product = self.effect_rows(pools, source_effect, source.ordered_count() != 0)?;
             mappings.push(product.mapping);
             mapped |= product.mapped;
             missing |= product.missing;
             missing_writer |= product.missing_writer;
+            composed_rows += product.effect.len() as u64;
             if product.effect.len() != 0 {
-                products.push(product.effect);
+                effects.push(product.effect);
             }
         }
-        let rows = (!products.is_empty()).then(|| Arc::new(Rows::new(products)));
-        self.materials.installed += 1;
-        self.materials.composed_rows += rows.as_ref().map_or(0, |r| r.len() as u64);
         let product = MaterialRows {
-            accesses: rows,
+            effects: rows::material(effects),
             mapping: MappingProof::join(mappings),
             missing,
             missing_writer,
         };
+        self.materials.installed += 1;
+        self.materials.composed_rows += composed_rows;
         self.materials.entries.insert(
             id,
-            Resolved {
+            MaterialLoan {
                 source: source.lifetime_key().1,
                 product: product.clone(),
                 map: mapped.then(|| pools.descriptor_map_revision()),
@@ -233,7 +219,7 @@ impl Entries {
         source: &Arc<nvn::TextureEffects>,
         writers_only: bool,
     ) -> Result<EffectRows, BootFault> {
-        // The Weak keeps this exact allocation identity unrecyclable without
+        // The Weak keeps the original allocation identity unrecyclable without
         // keeping the view or its descriptor eligibility alive.
         let key = (Arc::as_ptr(source) as usize, writers_only);
         self.materials.effects.requests += 1;
@@ -260,6 +246,9 @@ impl Entries {
         if let Some(old) = self.materials.effects.entries.remove(&key) {
             self.materials.effects.bytes -= old.charge;
         }
+        if self.materials.effects.builds.is_multiple_of(128) {
+            self.materials.effects.prune();
+        }
         let mut accesses = Vec::new();
         let mut mappings = Vec::new();
         let mut mapped = false;
@@ -282,17 +271,13 @@ impl Entries {
             }
         }
         let mapping = MappingProof::join(mappings);
-        let rows = accesses.len();
-        let segments = Segment::split(accesses);
-        let charge = size_of::<((usize, bool), ResolvedEffect)>()
+        let effect = Arc::new(Effect::new(accesses));
+        let charge = size_of::<((usize, bool), Resolved)>()
             + 3 * size_of::<usize>()
-            + size_of_val(segments.as_ref())
-            + segments.iter().map(|s| s.bytes()).sum::<usize>()
-            + size_of::<Effect>()
-            + mapping.composition_bytes()
-            + 2 * size_of::<usize>();
+            + effect.bytes()
+            + mapping.composition_bytes();
         let product = EffectRows {
-            effect: Arc::new(Effect::new(segments)),
+            effect,
             mapping,
             mapped,
             missing,
@@ -300,12 +285,12 @@ impl Entries {
         };
         let effects = &mut self.materials.effects;
         effects.builds += 1;
-        effects.built_rows += rows as u64;
+        effects.built_rows += product.effect.len() as u64;
         if charge <= EFFECT_METADATA_LIMIT.saturating_sub(effects.bytes) {
             effects.bytes += charge;
             effects.entries.insert(
                 key,
-                ResolvedEffect {
+                Resolved {
                     source: Arc::downgrade(source),
                     product: product.clone(),
                     map: mapped.then(|| pools.descriptor_map_revision()),
@@ -315,7 +300,7 @@ impl Entries {
                 },
             );
         } else {
-            // Cache pressure cannot refuse an admitted current operation.
+            // Metadata pressure cannot refuse a current admitted operation.
             effects.unretained += 1;
         }
         Ok(product)

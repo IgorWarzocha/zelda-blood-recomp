@@ -15,6 +15,7 @@ pub struct GeneratedCommandsCaps {
     pub max_token_offset: u32,
     pub max_stride: u32,
     pub vulkan_index_buffer: bool,
+    pub multi_draw_indirect_count: bool,
 }
 /// Device facts used when choosing an executable shader variant. These are the
 /// enabled features, not a promise based on a vendor or a Vulkan version.

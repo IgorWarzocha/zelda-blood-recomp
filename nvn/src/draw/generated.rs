@@ -7,12 +7,29 @@ impl Draw {
     pub(crate) fn generated_kind(
         &self,
         dynamic_vertex_input: bool,
+        caps: &native_vk::graphics::GpuCaps,
     ) -> Result<DrawKind, &'static str> {
-        let kind = match self.args {
-            DrawArgs::Direct { .. } => DrawKind::Direct,
-            DrawArgs::Indexed { .. } => DrawKind::Indexed,
+        let kind = match &self.args {
+            DrawArgs::Direct(_) => DrawKind::Direct,
+            DrawArgs::Indexed(_) => DrawKind::Indexed,
             DrawArgs::Mesh { .. } => DrawKind::Mesh,
-            _ => return Err("unsupported_args"),
+            DrawArgs::Indirect {
+                source,
+                indexed,
+                count,
+                ..
+            } => {
+                indirect(source, *count, caps)?;
+                if *indexed {
+                    DrawKind::IndexedIndirect
+                } else {
+                    DrawKind::Indirect
+                }
+            }
+            DrawArgs::MeshIndirect { source } => {
+                indirect(source, 1, caps)?;
+                DrawKind::MeshIndirect
+            }
         };
         if !self.vertices.is_empty() && !dynamic_vertex_input {
             return Err("dynamic_stride");
@@ -28,54 +45,10 @@ impl Draw {
                 return Err("duplicate_binding");
             }
         }
-        if matches!(kind, DrawKind::Indexed) {
+        if kind.indexed() {
             native_size(&self.index.as_ref().ok_or("index_bounds")?.0).ok_or("index_bounds")?;
         }
         Ok(kind)
-    }
-
-    pub(crate) fn same_generated_state(&self, next: &Self, dynamic_vertex_input: bool) -> bool {
-        let same_input = !dynamic_vertex_input
-            || self
-                .vertex_input
-                .as_ref()
-                .zip(next.vertex_input.as_ref())
-                .is_some_and(|(a, b)| a.same_declaration(b));
-        let same_view = |a: &Option<TextureView>, b: &Option<TextureView>| match (a, b) {
-            (Some(a), Some(b)) => a.same_view(b),
-            (None, None) => true,
-            _ => false,
-        };
-        same_input
-            && self.area == next.area
-            && [
-                self.viewport.x,
-                self.viewport.y,
-                self.viewport.width,
-                self.viewport.height,
-                self.viewport.min_depth,
-                self.viewport.max_depth,
-            ]
-            .map(f32::to_bits)
-                == [
-                    next.viewport.x,
-                    next.viewport.y,
-                    next.viewport.width,
-                    next.viewport.height,
-                    next.viewport.min_depth,
-                    next.viewport.max_depth,
-                ]
-                .map(f32::to_bits)
-            && self.scissor == next.scissor
-            && self.raster_values == next.raster_values
-            && self.colors.same_slots_by(&next.colors, same_view)
-            && same_view(&self.depth, &next.depth)
-            && same_view(&self.stencil, &next.stencil)
-            && match (&self.rate, &next.rate) {
-                (Some(a), Some(b)) => a.same_plan(b),
-                (None, None) => true,
-                _ => false,
-            }
     }
 
     /// Vertex slices retain the exact guest BindVertexBuffer range. Direct
@@ -93,48 +66,72 @@ impl Draw {
                 .ok_or(Error::Invalid("generated vertex stride"))?;
             buffer(&mut emit, Field::Vertex, slice, stride)?;
         }
-        match self.args {
-            DrawArgs::Direct {
+        if matches!(
+            self.args,
+            DrawArgs::Indexed(_) | DrawArgs::Indirect { indexed: true, .. }
+        ) {
+            let (slice, kind) = self
+                .index
+                .as_ref()
+                .expect("admitted generated index buffer");
+            buffer(&mut emit, Field::Index, slice, kind.as_raw() as u32)?;
+        }
+        match &self.args {
+            DrawArgs::Indirect {
+                source,
                 count,
-                instances,
-                first,
-                first_instance,
+                stride,
+                ..
             } => {
-                words(
-                    &mut emit,
-                    Field::Arguments,
-                    [count, instances, first, first_instance],
-                )?;
+                emit(Field::Arguments, &source.address().to_ne_bytes())?;
+                words(&mut emit, Field::Arguments, &[*stride, *count])?;
             }
-            DrawArgs::Indexed {
-                count,
-                instances,
-                first,
-                vertex_offset,
-                first_instance,
-            } => {
-                let (slice, kind) = self
-                    .index
-                    .as_ref()
-                    .ok_or(Error::Invalid("generated index buffer"))?;
-                buffer(&mut emit, Field::Index, slice, kind.as_raw() as u32)?;
-                words(
-                    &mut emit,
-                    Field::Arguments,
-                    [
-                        count,
-                        instances,
-                        first,
-                        vertex_offset as u32,
-                        first_instance,
-                    ],
-                )?;
+            DrawArgs::MeshIndirect { source } => {
+                emit(Field::Arguments, &source.address().to_ne_bytes())?;
+                words(&mut emit, Field::Arguments, &[12, 1])?;
             }
-            DrawArgs::Mesh { groups } => words(&mut emit, Field::Arguments, groups)?,
-            _ => return Err(Error::Invalid("unsupported generated draw arguments")),
+            args => emit(Field::Arguments, args.native_bytes())?,
         }
         Ok(())
     }
+}
+
+impl DrawArgs {
+    fn native_bytes(&self) -> &[u8] {
+        // These original payloads are the Vulkan ABI, with only initialized
+        // 32-bit scalar fields and no padding. No draw words are reconstructed.
+        const {
+            assert!(std::mem::size_of::<vk::DrawIndirectCommand>() == 16);
+        }
+        const {
+            assert!(std::mem::size_of::<vk::DrawIndexedIndirectCommand>() == 20);
+        }
+        let (data, len) = match self {
+            Self::Direct(args) => (std::ptr::from_ref(args).cast::<u8>(), 16),
+            Self::Indexed(args) => (std::ptr::from_ref(args).cast::<u8>(), 20),
+            Self::Mesh { groups } => (groups.as_ptr().cast::<u8>(), 12),
+            _ => unreachable!("resident indirect operands have their own token"),
+        };
+        unsafe { std::slice::from_raw_parts(data, len) }
+    }
+}
+
+fn indirect(
+    source: &PhysicalSlice,
+    count: u32,
+    caps: &native_vk::graphics::GpuCaps,
+) -> Result<(), &'static str> {
+    if !caps
+        .generated_commands
+        .is_some_and(|caps| caps.multi_draw_indirect_count)
+        || source.address() == 0
+        || source.address() % 4 != 0
+        || count > caps.limits.max_draw_indirect_count
+        || count > 1 && caps.core.multi_draw_indirect == 0
+    {
+        return Err("unsupported_args");
+    }
+    Ok(())
 }
 
 fn native_size(slice: &PhysicalSlice) -> Option<u32> {
@@ -147,18 +144,19 @@ fn buffer(
     slice: &PhysicalSlice,
     last: u32,
 ) -> Result<(), Error> {
-    let size = native_size(slice).ok_or(Error::Invalid("generated buffer range"))?;
+    // This immutable Draw's generated_kind already admitted the exact range.
+    let size = slice.size() as u32;
     emit(field, &slice.address().to_ne_bytes())?;
-    words(emit, field, [size, last])
+    words(emit, field, &[size, last])
 }
 
-fn words<const N: usize>(
+fn words(
     emit: &mut impl FnMut(Field, &[u8]) -> Result<(), Error>,
     field: Field,
-    words: [u32; N],
+    words: &[u32],
 ) -> Result<(), Error> {
     // Native scalar words have no padding; borrow their initialized bytes.
     emit(field, unsafe {
-        std::slice::from_raw_parts(words.as_ptr().cast(), N * 4)
+        std::slice::from_raw_parts(words.as_ptr().cast(), std::mem::size_of_val(words))
     })
 }

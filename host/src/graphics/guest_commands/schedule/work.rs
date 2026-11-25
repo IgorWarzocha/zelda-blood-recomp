@@ -99,8 +99,6 @@ impl ReservedWork {
         if let Some(issue) = self.reservation.cut(query)? {
             return Ok(Some(issue));
         }
-        self.active
-            .as_mut()
-            .map_or(Ok(None), |prefix| prefix.cut(query))
+        Ok(self.active.as_mut().and_then(|prefix| prefix.cut(query)))
     }
 }

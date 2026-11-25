@@ -18,14 +18,6 @@ struct Owner {
     lease: Lease,
 }
 
-pub(crate) struct Read {
-    pub pool: vk::QueryPool,
-    pub slot: u32,
-    pub raw: Span,
-    pub epoch: u64,
-    _owner: Batch,
-}
-
 impl Batch {
     pub fn new(engine: &Arc<Engine>, count: u32) -> Result<Self, Error> {
         let lease = engine.queries.lock().unwrap().take(&engine.ctx, count)?;
@@ -85,21 +77,20 @@ impl Batch {
         }
     }
 
-    pub fn read(&self, op: &Report) -> Read {
+    pub fn result(&self, op: &Report) -> (vk::QueryPool, u32, Span, u64) {
         let owner = &self.owner;
         debug_assert!(op.slot < self.count);
         let slot = self.first + op.slot;
-        Read {
-            pool: owner.lease.page.pool,
+        (
+            owner.lease.page.pool,
             slot,
-            raw: Span {
+            Span {
                 buffer: owner.lease.page.raw.clone(),
                 offset: u64::from(slot) * 8,
                 len: 8,
             },
-            epoch: owner.engine.epoch.address,
-            _owner: self.clone(),
-        }
+            owner.engine.epoch.address,
+        )
     }
 }
 

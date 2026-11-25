@@ -26,7 +26,7 @@ impl<'a> LaunchOperands<'a> {
             incoming,
             values,
             graphics: GraphicsProjection {
-                local: &local.graphics,
+                local: &local.context.graphics,
                 incoming: &incoming.graphics,
             },
         }
@@ -45,7 +45,7 @@ impl<'a> LaunchOperands<'a> {
         stage: usize,
     ) -> BindingProjection<'a> {
         BindingProjection::new(
-            &self.local.bindings,
+            &self.local.context.registers,
             &self.incoming.registers,
             self.values,
             stage,
@@ -56,40 +56,34 @@ impl<'a> LaunchOperands<'a> {
         &self,
         stage: usize,
     ) -> Option<&'a Arc<shader::native::Source>> {
-        self.local.bindings.source(&self.incoming.registers, stage)
+        self.bindings(stage).source()
     }
 
     pub(in crate::graphics::guest_commands) fn strides(
         &self,
     ) -> super::super::texture_copy::Strides {
         let mut strides = self.incoming.strides;
-        strides.merge(self.local.strides);
+        strides.merge(self.local.context.strides);
         strides
     }
 
     pub(in crate::graphics::guest_commands) fn textures(&self) -> Option<&'a DescriptorPool> {
-        self.local.bindings.texture_owner().map_or(
-            self.incoming.registers.patch.texture_pool.as_ref(),
-            |index| {
-                self.local.patches[index]
-                    .registers
-                    .patch
-                    .texture_pool
-                    .as_ref()
-            },
-        )
+        self.local
+            .context
+            .registers
+            .patch
+            .texture_pool
+            .as_ref()
+            .or(self.incoming.registers.patch.texture_pool.as_ref())
     }
 
     pub(in crate::graphics::guest_commands) fn samplers(&self) -> Option<&'a DescriptorPool> {
-        self.local.bindings.sampler_owner().map_or(
-            self.incoming.registers.patch.sampler_pool.as_ref(),
-            |index| {
-                self.local.patches[index]
-                    .registers
-                    .patch
-                    .sampler_pool
-                    .as_ref()
-            },
-        )
+        self.local
+            .context
+            .registers
+            .patch
+            .sampler_pool
+            .as_ref()
+            .or(self.incoming.registers.patch.sampler_pool.as_ref())
     }
 }

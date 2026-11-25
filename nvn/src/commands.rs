@@ -57,7 +57,7 @@ pub(crate) enum Op {
     Launch(Arc<crate::execute::Launch>),
     SampleBoundary(crate::Samples, crate::samples::Boundary),
     SampleReport(crate::Samples, crate::timestamp::Report),
-    SampleReduce(Arc<crate::samples::Reduction>),
+    SampleReduce(Vec<crate::samples::query::Query>),
     Copy {
         src: Span,
         dst: Span,
@@ -122,16 +122,12 @@ impl Recording {
     /// Check only executable dependencies seen pending during recording.
     /// A later failure must not overtake an earlier unresolved draw.
     pub fn pipelines_ready(&self) -> Result<bool, Error> {
-        Ok(self.blocking_pipeline()?.is_none())
-    }
-
-    pub fn blocking_pipeline(&self) -> Result<Option<usize>, Error> {
         for pipeline in &self.pending {
             if pipeline.executable()?.is_none() {
-                return Ok(Some(pipeline.identity()));
+                return Ok(false);
             }
         }
-        Ok(None)
+        Ok(true)
     }
 
     /// A queue-wide memory dependency captures no guest mappings.

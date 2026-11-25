@@ -3,10 +3,7 @@
 use super::{Compiled, Product, Program, RecordingMode, Source, shader_data};
 use crate::{Device, Error, Preparation, Recording, footprint::Footprint, timestamp::Engine};
 use std::{
-    sync::{
-        Arc, Mutex, Weak,
-        atomic::Ordering,
-    },
+    sync::{Arc, Mutex, Weak, atomic::Ordering},
     thread::{self, JoinHandle},
 };
 
@@ -72,7 +69,8 @@ impl PendingJob {
     fn require(self) -> Result<(), Error> {
         match self {
             Self::Queued(queue, ticket) => {
-                queue.upgrade()
+                queue
+                    .upgrade()
                     .ok_or(Error::Invalid("retained recording pool has stopped"))?
                     .promote(ticket);
                 Ok(())
@@ -122,9 +120,9 @@ impl Job {
     }
 }
 
-/// Bounded native preparation. Workers seal the original admitted sources;
-/// only sources requiring standalone encoding are recorded here. Every accepted
-/// list keeps its logical queue positions until ordered linking.
+/// Bounded native preparation. Workers seal the original admitted sources.
+/// Warm standalone sources can encode here. Cold executables retain their
+/// original issue position while independent metadata runs ahead.
 pub struct RecordingPool {
     send: Option<Arc<WorkQueue>>,
     workers: Vec<JoinHandle<()>>,
@@ -236,12 +234,17 @@ impl Preparation {
         mut recording: Recording,
         pool: &RecordingPool,
     ) -> Result<Program, Error> {
-        recording.validate(self.context(), &self.0.mappings)?;
-        if !recording.pipelines_ready()? {
-            return Err(Error::Invalid("recording has an unresolved pipeline"));
-        }
+        let admission = recording.validate(self.context(), &self.0.mappings);
+        let ready = matches!(recording.pipelines_ready(), Ok(true));
+        let admission_error = if ready {
+            admission?;
+            None
+        } else {
+            admission.err()
+        };
         let ops = recording.native_commands() as u64;
-        let (source, footprint, ctx, revision) = Source::detach(recording, self.window_extent());
+        let (source, footprint, ctx, revision) =
+            Source::detach(recording, self.window_extent(), ready, admission_error);
         let program = Compiled::unencoded(
             source,
             ctx.clone(),
@@ -262,16 +265,24 @@ impl Preparation {
             unreachable!("original retained recording");
         };
         let mut progress = completion.0.lock().unwrap();
-        progress.pending = Some(if speculative {
-            let ticket = queue
-                .enqueue(Work::Program(job), false)
-                .map_err(|_| Error::Invalid("retained recording pool has stopped"))?;
-            PendingJob::Queued(Arc::downgrade(queue), ticket)
+        progress.pending = if speculative {
+            match queue.enqueue(Work::Program(job), false) {
+                Ok(ticket) => Some(PendingJob::Queued(Arc::downgrade(queue), ticket)),
+                Err(_) => {
+                    let error = Error::Invalid("retained recording pool has stopped");
+                    if ready {
+                        return Err(error);
+                    }
+                    // Preserve the executable-before-preparation failure order.
+                    progress.ready = Some(Err(error));
+                    None
+                }
+            }
         } else {
             // Keep original inputs in their receipt. The ordered consumer
             // can admit this job without competing with speculative backlog.
-            PendingJob::Deferred(Arc::downgrade(queue), job)
-        });
+            Some(PendingJob::Deferred(Arc::downgrade(queue), job))
+        };
         drop(progress);
         ctx.work.ops.fetch_add(ops, Ordering::Relaxed);
         Ok(program)
@@ -282,17 +293,26 @@ impl Program {
     /// A ready prefix consumes the sealed source result, not the preparation
     /// placeholder. Compatible sources still need ordered physical linking.
     /// Subscribe only at the first missing result, atomically with the poll.
-    pub fn prepared(&self) -> Result<Option<Program>, Error> {
+    pub fn prepared(&self, demand: Option<&dyn Fn(usize)>) -> Result<Option<Program>, Error> {
+        // Metadata can run ahead of the driver, but its result or failure
+        // cannot overtake the first original unresolved executable.
+        if !self.0.source.pipelines_ready(demand)? {
+            return Ok(None);
+        }
         let Product::Recording(completion) = &self.0.product else {
             if !self.0.uploads_ready()? {
                 return Ok(None);
             }
+            self.0.source.issue_ready(Arc::as_ptr(&self.0) as usize);
             return Ok(Some(self.clone()));
         };
         let mut progress = completion.0.lock().unwrap();
         if let Some(result) = &progress.ready {
             return match result {
-                Ok(program) if program.0.uploads_ready()? => Ok(Some(program.clone())),
+                Ok(program) if program.0.uploads_ready()? => {
+                    self.0.source.issue_ready(Arc::as_ptr(&program.0) as usize);
+                    Ok(Some(program.clone()))
+                }
                 Ok(_) => Ok(None),
                 Err(error) => Err(error.clone()),
             };
@@ -323,6 +343,8 @@ impl Program {
     }
 
     pub fn has_retained_preparation(&self) -> bool {
-        matches!(self.0.product, Product::Recording(_)) || !self.0.source.uploads.is_empty()
+        matches!(self.0.product, Product::Recording(_))
+            || !self.0.source.uploads.is_empty()
+            || !self.0.source.executables_admitted()
     }
 }

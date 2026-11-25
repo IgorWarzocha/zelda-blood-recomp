@@ -32,7 +32,6 @@ pub struct PredicateDraw(pub(crate) Program);
 pub(crate) struct Engine {
     ctx: Arc<Context>,
     values: Mutex<values::Arena>,
-    batches: crate::upload_arena::Uploads,
     pipeline: vk::Pipeline,
     layout: vk::PipelineLayout,
     api: ash::ext::conditional_rendering::Device,
@@ -46,6 +45,10 @@ pub(crate) struct Gate {
 }
 
 impl Gate {
+    pub(crate) fn engine(&self) -> &Arc<Engine> {
+        &self.engine
+    }
+
     pub(crate) fn read(&self) -> &Use {
         &self.read
     }
@@ -75,8 +78,10 @@ impl Gate {
 
 pub(crate) struct Comparison {
     gate: Arc<Gate>,
-    pub operands: [PredicateOperand; 2],
-    not_equal: bool,
+    // Original admitted native operands: mask, first, second, result address.
+    // Original slices retain mapping incarnations and private upload owners.
+    words: [u64; 4],
+    reads: [Option<PhysicalSlice>; 2],
     pub(crate) diagnostic: Option<Arc<diagnostic::Snapshot>>,
 }
 
@@ -148,25 +153,33 @@ impl Device {
         } else {
             None
         };
-        let comparison = Arc::new(Comparison {
-            gate: gate.clone(),
-            operands,
-            not_equal,
-            diagnostic,
-        });
         let mut recording = self.begin_recording();
         self.record(&mut recording, |r| {
             let result = PhysicalSlice::private(gate.read.span.clone(), true);
             r.attach(&result, false, true, false)?;
-            for operand in &comparison.operands {
-                if let PredicateOperand::Device(slice) = operand {
-                    if slice.size() != 8 || slice.address() % 8 != 0 {
-                        return Err(Error::Invalid("unaligned render predicate operand"));
+            let mut words = [u64::from(not_equal) << 2, 0, 0, result.address()];
+            let mut reads = [None, None];
+            for (index, operand) in operands.into_iter().enumerate() {
+                words[index + 1] = match operand {
+                    PredicateOperand::Immediate(value) => value,
+                    PredicateOperand::Device(slice) => {
+                        if slice.size() != 8 || slice.address() % 8 != 0 {
+                            return Err(Error::Invalid("unaligned render predicate operand"));
+                        }
+                        r.attach(&slice, true, false, false)?;
+                        words[0] |= 1 << index;
+                        let address = slice.address();
+                        reads[index] = Some(slice);
+                        address
                     }
-                    r.attach(slice, true, false, false)?;
-                }
+                };
             }
-            r.ops.push(Op::Compare(comparison));
+            r.ops.push(Op::Compare(Arc::new(Comparison {
+                gate: gate.clone(),
+                words,
+                reads,
+                diagnostic,
+            })));
             Ok(())
         })?;
         Ok([self.finish_linkable(recording)?, draw.0.with_gpu_gate(gate)])
@@ -187,7 +200,6 @@ impl Engine {
         let mut engine = Self {
             ctx: ctx.clone(),
             values: Default::default(),
-            batches: crate::upload_arena::Uploads::shader_data(),
             layout,
             pipeline: vk::Pipeline::null(),
             api: ash::ext::conditional_rendering::Device::new(&ctx.instance, &ctx.vk),
@@ -210,31 +222,6 @@ impl Engine {
                 .create_compute_pipeline(layout, &shader, "nvn.predicate")
         }?;
         Ok(engine)
-    }
-
-    pub(crate) fn batch_data(
-        &self,
-        rows: impl ExactSizeIterator<Item = [u64; 8]>,
-    ) -> Result<Span, Error> {
-        self.batches.fill(
-            &self.ctx,
-            rows.len() * 64,
-            |e| e,
-            |out| {
-                let mut words = rows.flatten();
-                for slot in out.chunks_exact_mut(8) {
-                    let word = words
-                        .next()
-                        .ok_or(Error::Invalid("short predicate batch"))?;
-                    slot.write_copy_of_slice(&word.to_ne_bytes());
-                }
-                if words.next().is_some() {
-                    return Err(Error::Invalid("oversize predicate batch"));
-                }
-                // Each fixed-width row wrote eight whole words.
-                Ok(unsafe { out.assume_init_ref() })
-            },
-        )
     }
 
     pub(crate) fn record_batch(&self, cmd: vk::CommandBuffer, table: u64, count: u32) {
@@ -280,29 +267,17 @@ impl Comparison {
         self.diagnostic.is_none()
     }
 
-    pub(crate) fn gate_read(&self) -> &Use {
-        self.gate.read()
+    pub(crate) fn operands(&self) -> &[u64; 4] {
+        &self.words
     }
 
-    pub(crate) fn tape_words(&self, mirror: u64) -> Option<[u64; 8]> {
-        if !self.batchable() {
-            return None;
-        }
-        let ([first, second, dst], mask) = self.words();
-        Some([4, u64::from(mask), first, second, dst, mirror, 0, 0])
+    pub(crate) fn table_words(&self, mirror: u64) -> [u64; 8] {
+        let [mask, first, second, dst] = self.words;
+        [4, mask, first, second, dst, mirror, 0, 0]
     }
 
-    fn words(&self) -> ([u64; 3], u32) {
-        let mut mask = u32::from(self.not_equal) << 2;
-        let [first, second] = std::array::from_fn(|i| match &self.operands[i] {
-            PredicateOperand::Immediate(value) => *value,
-            PredicateOperand::Device(slice) => {
-                mask |= 1 << i;
-                slice.address()
-            }
-        });
-        let dst = self.result();
-        ([first, second, dst.buffer.address + dst.offset], mask)
+    pub(crate) fn reads(&self) -> impl Iterator<Item = &Span> {
+        self.reads.iter().flatten().map(|slice| &slice.span)
     }
 
     pub(crate) fn result(&self) -> &Span {
@@ -328,13 +303,13 @@ impl Comparison {
         let engine = &self.gate.engine;
         let vk = &engine.ctx.vk;
         let result = self.result();
-        let (words, mask) = self.words();
+        let [mask, first, second, dst] = self.words;
         if let Some(snapshot) = &self.diagnostic {
-            snapshot.inputs(cmd, &self.operands);
+            snapshot.inputs(cmd, self);
         }
         // Normal range hazards own result production, conditional consumption
         // and genuine replay. Distinct words introduce no scratch reuse edge.
-        engine.dispatch(cmd, words, mask, 1);
+        engine.dispatch(cmd, [first, second, dst], mask as u32, 1);
         if let Some(snapshot) = &self.diagnostic {
             let dependency = [barrier(
                 result.buffer.handle,

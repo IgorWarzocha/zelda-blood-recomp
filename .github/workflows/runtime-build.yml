@@ -1,0 +1,37 @@
+name: Scoped runtime build
+on:
+  push:
+    branches: [fix/354-execution-path]
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        source: [baseline, candidate]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ matrix.source == 'baseline' && 'bb2c0e409f9147755eff6906377c928150269e1b' || github.sha }}
+      - name: Install production compiler and shader tools
+        run: |
+          rustup toolchain install 1.100.0 --profile minimal
+          sudo apt-get update
+          sudo apt-get install -y glslang-tools pkg-config libvulkan-dev cmake ninja-build
+      - name: Build host and emit optimised MIR
+        run: |
+          rustc +1.100.0 --version --verbose
+          cargo +1.100.0 rustc --locked -p nvn --lib --release -- --emit=mir
+          cargo +1.100.0 rustc --locked -p vk --lib --release -- --emit=mir
+          cargo +1.100.0 rustc --locked -p host --bin host --release -- --emit=mir
+      - name: Preserve compiler evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: runtime-mir-${{ matrix.source }}
+          path: target/release/**/*.mir
+          if-no-files-found: ignore
+          retention-days: 7

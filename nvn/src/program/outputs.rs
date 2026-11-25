@@ -4,43 +4,35 @@
 //! dependency domains do not observe them. Queue/host observations are physical
 //! cuts, so no unresolved guest output escapes a recording.
 mod batch;
+mod capture;
 pub(super) mod cohort;
 pub(super) mod copies;
 mod cut;
-pub(super) mod step;
-pub(super) use batch::ReportBatch;
-pub(super) use cut::flush as count_flush;
+pub(super) use batch::{Compare, ReportBatch};
 pub(super) use cut::{Cause, FUSED_COMPARE, WORK, Work, Writes};
 
 pub(super) type ReportWork = [u64; 11];
 pub(super) const COHORT_WORK: std::ops::Range<usize> = 7..10;
 pub(super) const TIMESTAMP_COPIES: usize = 10;
 
+use super::tapes::data::Table;
 use super::{
     buffers,
     encode::synchronize_buffers,
     rendering::{Cut, Rendering},
 };
-use crate::{
-    Error,
-    commands::Op,
-    context::Context,
-    hazards::Hazards,
-    samples::{Boundary, Recording, Reduction},
-    timestamp::Batch,
-};
+use crate::{Error, commands::Op, context::Context, hazards::Hazards, timestamp::Engine};
 use ash::vk;
+use batch::{Comparison, Target};
 use std::sync::Arc;
 
-struct Item<'a, 'b> {
-    op: &'a Op,
-    timestamp: Option<&'b Batch>,
-    reduction: Option<Arc<Reduction>>,
-}
-
 #[derive(Default)]
-pub(super) struct Pending<'a, 'b> {
-    items: Vec<Item<'a, 'b>>,
+pub(super) struct Pending {
+    batches: Vec<batch::Batch>,
+    items: usize,
+    last_reset: Option<usize>,
+    engine: Option<Arc<Engine>>,
+    retained: vk::PipelineStageFlags2,
     writes: Writes,
     // Sample reports, timestamps, resets, physical flushes, peak pending items.
     pub work: Work,
@@ -48,53 +40,20 @@ pub(super) struct Pending<'a, 'b> {
     // splits, parallel chunks and lanes, ordered chunks due to aliasing, timestamp WAIT copies.
     pub report_work: ReportWork,
     pub reports: Vec<ReportBatch>,
+    pub tables: Vec<Table>,
 }
 
-impl<'a, 'b> Pending<'a, 'b> {
-    pub fn queue(
-        &mut self,
-        cmd: vk::CommandBuffer,
-        op: &'a Op,
-        timestamp: Option<&'b Batch>,
-        samples: &mut Recording,
-    ) -> Result<bool, Error> {
-        let reduction = match op {
-            Op::SampleReport(owner, report) => {
-                self.work[0] += 1;
-                // Exact source timestamp, before later draws or helper output.
-                timestamp
-                    .ok_or(Error::Invalid("sample report timestamp batch"))?
-                    .sample(cmd, report);
-                samples.observe(owner, Boundary::Report)?
-            }
-            Op::Timestamp(report) => {
-                self.work[1] += 1;
-                timestamp
-                    .ok_or(Error::Invalid("retained timestamp batch"))?
-                    .sample(cmd, report);
-                None
-            }
-            Op::SampleBoundary(owner, boundary) => {
-                self.work[2] += u64::from(matches!(boundary, Boundary::Reset));
-                samples.observe(owner, *boundary)?
-            }
-            _ => return Ok(false),
-        };
-        if matches!(op, Op::SampleBoundary(_, Boundary::Report)) && reduction.is_none() {
-            return Ok(true);
+impl Pending {
+    pub fn retained(engine: Option<&Arc<Engine>>, stages: vk::PipelineStageFlags2) -> Self {
+        Self {
+            engine: engine.cloned(),
+            retained: stages,
+            ..Self::default()
         }
-        self.writes.record(op);
-        self.items.push(Item {
-            op,
-            timestamp,
-            reduction,
-        });
-        self.work[4] = self.work[4].max(self.items.len() as u64);
-        Ok(true)
     }
 
     pub fn before(&self, op: &Op, gate: Option<&crate::predicate::Gate>) -> Option<Cause> {
-        if self.items.is_empty() {
+        if self.items == 0 {
             return None;
         }
         if gate
@@ -135,7 +94,7 @@ impl<'a, 'b> Pending<'a, 'b> {
         launch: &crate::execute::Launch,
         gate: Option<&crate::predicate::Gate>,
     ) -> Option<Cause> {
-        if self.items.is_empty() {
+        if self.items == 0 {
             return None;
         }
         if gate.is_some_and(|gate| self.writes.overlaps(&gate.read().span)) {
@@ -157,51 +116,76 @@ impl<'a, 'b> Pending<'a, 'b> {
         cause: Cause,
         compare: Option<&Op>,
     ) -> Result<bool, Error> {
-        if self.items.is_empty() {
+        let compare = if let Some(op @ Op::Compare(comparison)) = compare {
+            let span = comparison.result();
+            comparison.batchable().then(|| {
+                Comparison::Ordinary(
+                    op,
+                    comparison.table_words(span.buffer.address + span.offset),
+                )
+            })
+        } else {
+            None
+        };
+        self.resolve(
+            ctx,
+            cmd,
+            Target::Ordinary(seen),
+            rendering,
+            buffer_work,
+            cause,
+            compare,
+        )
+    }
+
+    pub fn flush_retained(
+        &mut self,
+        ctx: &Arc<Context>,
+        cmd: vk::CommandBuffer,
+        rendering: &mut Rendering<'_>,
+        buffer_work: &mut [u64; 4],
+        cause: Cause,
+        compare: Option<Compare>,
+    ) -> Result<bool, Error> {
+        self.resolve(
+            ctx,
+            cmd,
+            Target::Retained(ctx, self.retained),
+            rendering,
+            buffer_work,
+            cause,
+            compare.map(Comparison::Retained),
+        )
+    }
+
+    fn resolve(
+        &mut self,
+        ctx: &Context,
+        cmd: vk::CommandBuffer,
+        mut target: Target<'_>,
+        rendering: &mut Rendering<'_>,
+        buffer_work: &mut [u64; 4],
+        cause: Cause,
+        mut compare: Option<Comparison<'_>>,
+    ) -> Result<bool, Error> {
+        if self.items == 0 {
             return Ok(false);
         }
         cut::flush(&mut self.work, cause, rendering.active());
         rendering.end(ctx, cmd, Cut::QueryOutput);
-        let engine = self
-            .items
-            .iter()
-            .find_map(|item| item.timestamp.map(|batch| batch.engine().clone()));
+        self.items = 0;
+        self.last_reset = None;
+        let batches = std::mem::take(&mut self.batches);
+        let last = batches.len() - 1;
         let mut compared = false;
-        if let Some(engine) = engine {
-            let mut recorder = batch::Recorder::new(
-                ctx,
-                cmd,
-                engine,
-                seen,
-                buffer_work,
-                &mut self.report_work,
-                &mut self.reports,
-            );
-            for item in self.items.drain(..) {
-                recorder.append(item)?;
-            }
-            compared = recorder.finish(compare)?;
-        } else {
-            // Counter-only streams do not require a calibrated timestamp engine.
-            // The normal report path above always has its original engine.
-            for item in self.items.drain(..) {
-                let uses = buffers::uses(item.op, None);
-                let dependencies = seen.dependencies_iter(uses.iter());
-                synchronize_buffers(ctx, cmd, &dependencies, buffer_work);
-                if let Some(reduction) = &item.reduction {
-                    reduction.record(cmd);
-                }
-                if let Op::SampleBoundary(owner, Boundary::Reset) = item.op {
-                    let span = owner.words();
-                    unsafe {
-                        ctx.vk
-                            .cmd_fill_buffer(cmd, span.buffer.handle, span.offset, span.len, 0);
-                    }
-                }
-                seen.record_iter(uses.iter());
-            }
+        for (at, batch) in batches.into_iter().enumerate() {
+            let compare = if at == last { compare.take() } else { None };
+            compared = batch.publish(ctx, cmd, self, &mut target, buffer_work, compare)?;
         }
         self.writes.clear();
+        if matches!(target, Target::Ordinary(_)) {
+            self.engine = None;
+        }
         self.work[FUSED_COMPARE] += u64::from(compared);
         Ok(compared)
     }

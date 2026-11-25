@@ -6,6 +6,13 @@ use native_vk::graphics::GraphicsHeapSnapshot;
 mod identity;
 pub(crate) use identity::GeneratedIdentity;
 
+pub(crate) struct GeneratedInputs<'a> {
+    pub roots: &'a [u64],
+    pub immutable: &'a [(u8, crate::ImmutableRoot)],
+    pub heap: &'a [u8],
+    pub ordinals: &'a [native_vk::graphics::OrdinalOperand],
+}
+
 impl Launch {
     fn generated_heap(&self) -> Option<&GraphicsHeapSnapshot> {
         match self.resources.bound()?.as_ref() {
@@ -29,25 +36,27 @@ impl Launch {
         &self.pipeline
     }
 
-    pub(crate) fn immutable_stage_roots(&self) -> &[(u8, crate::ImmutableRoot)] {
-        &self.packet.immutable_roots
-    }
-
-    pub(crate) fn ordinal_operands(&self) -> &[native_vk::graphics::OrdinalOperand] {
-        self.generated_heap()
-            .and_then(GraphicsHeapSnapshot::resident_table_operands)
-            .unwrap_or_default()
+    /// Count-type tokens carry this scalar bound, while their argument words
+    /// stay in the original physical slice and are read at draw execution.
+    pub(crate) fn generated_draw_count(&self) -> u32 {
+        match self.draw().map(|draw| &draw.args) {
+            Some(crate::DrawArgs::Indirect { count, .. }) => *count,
+            _ => 1,
+        }
     }
 
     fn generated_qualification(&self) -> &Result<Shape, &'static str> {
         self.generated.get_or_init(|| {
             let draw = self.draw().ok_or("unsupported_args")?;
-            let kind = draw.generated_kind(self.pipeline.0.dynamic_vertex_input)?;
+            let kind = draw.generated_kind(
+                self.pipeline.0.dynamic_vertex_input,
+                &self.pipeline.0.ctx.caps,
+            )?;
             // RADV emits the restart sentinel from bound index state, not
             // from an EXT DGC index token. A generated index type does not
             // set VGT_MULTI_PRIM_IB_RESET_INDX. Keep the actual native index
             // bind until that state has an independently qualified path.
-            if kind == crate::generated::DrawKind::Indexed
+            if kind.indexed()
                 && self
                     .pipeline
                     .0
@@ -86,37 +95,21 @@ impl Launch {
         self.generated_qualification().as_ref().err().copied()
     }
 
-    /// All invocation values may change. Only state not represented by the
-    /// generated record is fixed across this executable region.
-    pub(crate) fn compatible_generated(&self, next: &Self) -> bool {
-        if !Arc::ptr_eq(&self.pipeline.0, &next.pipeline.0)
-            || self.attachment_stores() != next.attachment_stores()
-        {
-            return false;
-        }
-        let Some((draw, next_draw)) = self.draw().zip(next.draw()) else {
-            return false;
-        };
-        let Some((heap, next_heap)) = self.generated_heap().zip(next.generated_heap()) else {
-            return false;
-        };
-        let Some(shape) = self.generated_shape() else {
-            return false;
-        };
-        draw.same_generated_state(next_draw, self.pipeline.0.dynamic_vertex_input)
-            && next.generated_shape() == Some(shape)
-            && heap.resident_heap_identity() == next_heap.resident_heap_identity()
-    }
-
-    pub(crate) fn generated_push(&self) -> Result<(&[u64], &[u8]), Error> {
-        let roots = self
-            .generated_roots()
+    pub(crate) fn generated_inputs(&self) -> Result<GeneratedInputs<'_>, Error> {
+        let heap = self
+            .generated_heap()
             .ok_or(Error::Invalid("generated launch has no heap qualification"))?;
+        let roots = heap.resident_table_roots().unwrap_or_default();
         let push_bytes = self
             .generated_shape()
             .ok_or(Error::Invalid("generated launch shape is not admitted"))?
             .push_bytes as usize;
-        Ok((&self.packet.roots[..(push_bytes - roots.len()) / 8], roots))
+        Ok(GeneratedInputs {
+            roots: &self.packet.roots[..(push_bytes - roots.len()) / 8],
+            immutable: &self.packet.immutable_roots,
+            heap: roots,
+            ordinals: heap.resident_table_operands().unwrap_or_default(),
+        })
     }
 
     /// Establish the region's fixed state once. The generated sequence owns

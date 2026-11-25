@@ -1,12 +1,10 @@
-//! Retain the stage and access meaning at the launch that owns each input.
+//! Admit original shader inputs; retain only exact dynamic operand slices.
 use super::ShaderPacket;
 use crate::{
     Draw, DrawArgs, Error, InputRole, PhysicalReadRole, PhysicalSlice, Pipeline, Recorder,
-    hazards::{Scope, Use, UseRef},
-    physical::InputGroup,
+    hazards::{BufferScope, Scope, Use, UseRef},
 };
 use ash::vk;
-use std::sync::Arc;
 use vk::{AccessFlags2 as A, PipelineStageFlags2 as P, ShaderStageFlags as S};
 
 pub(super) fn shader_stages(stages: S) -> P {
@@ -37,179 +35,180 @@ pub(super) fn shader_stages(stages: S) -> P {
     }
 }
 
-#[derive(Default)]
-pub(crate) struct BufferEffects {
-    pub groups: Vec<(Arc<InputGroup>, P)>,
-    pub direct: Vec<Use>,
-    pub shader_writes: bool,
+fn inputs(packet: &ShaderPacket) -> impl Iterator<Item = &crate::PhysicalInputs> + Clone {
+    std::iter::once(&packet.uses).chain(packet.materials.iter().flatten().map(|m| m.buffers()))
 }
 
-impl BufferEffects {
-    fn add(
-        &mut self,
-        recorder: &mut Recorder<'_>,
-        range: &PhysicalSlice,
-        scope: Scope,
-        role: InputRole,
-    ) -> Result<(), Error> {
-        recorder.admit_physical(range, true, scope.write, false, role)?;
-        // Private, non-writable leases are initialized once in coherent host
-        // memory. Submit already requires their preparation receipt; packets
-        // retain the allocation through physical completion. No GPU writer
-        // exists for these exact bytes, including across retained replays.
-        if !(range.is_private_data() && !range.writable && !scope.write) {
-            self.shader_writes |= scope.write;
-            if range.span.len != 0 {
-                self.direct.push(Use {
-                    span: range.span.clone(),
-                    scope,
-                });
-            }
+pub(super) fn admit(
+    recorder: &mut Recorder<'_>,
+    packet: &ShaderPacket,
+    pipeline: &Pipeline,
+    graphics: bool,
+) -> Result<(P, bool, BufferScope), Error> {
+    let trace_roles = crate::input_authority_diagnostics();
+    let mut effects = crate::physical::InputEffects::default();
+    for group in inputs(packet).flat_map(crate::PhysicalInputs::groups) {
+        if !trace_roles && let Some(scope) = group.admit(recorder)? {
+            effects.join(scope);
+            continue;
         }
-        Ok(())
-    }
-
-    pub fn packet(
-        &mut self,
-        recorder: &mut Recorder<'_>,
-        packet: &ShaderPacket,
-        pipeline: &Pipeline,
-        graphics: bool,
-    ) -> Result<(), Error> {
-        self.inputs(recorder, &packet.uses, pipeline, graphics)?;
-        for material in packet.materials.iter().flatten() {
-            self.inputs(recorder, material.buffers(), pipeline, graphics)?;
-        }
-        Ok(())
-    }
-
-    fn inputs(
-        &mut self,
-        recorder: &mut Recorder<'_>,
-        inputs: &crate::PhysicalInputs,
-        pipeline: &Pipeline,
-        graphics: bool,
-    ) -> Result<(), Error> {
-        let stages = shader_stages(pipeline.0.stages);
-        let trace_roles = crate::input_authority_diagnostics();
-        for group in inputs.groups() {
-            if !trace_roles && let Some(writes) = group.admit(recorder)? {
-                self.shader_writes |= writes;
-                if group.effect_rows().next().is_some() {
-                    self.groups.push((group.clone(), stages));
-                }
-                continue;
-            }
-            for use_ in &group.rows {
-                self.add(
-                    recorder,
-                    &use_.range,
-                    shader_scope(stages, use_.write),
-                    if trace_roles {
-                        role(use_.read_role, pipeline, graphics, use_.write)
-                    } else {
-                        InputRole::Other
-                    },
-                )?;
-            }
-        }
-        Ok(())
-    }
-
-    pub fn draw(
-        &mut self,
-        recorder: &mut Recorder<'_>,
-        draw: &Draw,
-        dynamic_vertex_input: bool,
-    ) -> Result<(), Error> {
-        let narrow = draw.diagnostics.is_none();
-        for (binding, vertex) in draw.vertices.iter() {
-            let window = if narrow && dynamic_vertex_input {
-                draw.vertex_input
-                    .as_ref()
-                    .and_then(|input| input.fetch_window(*binding, &draw.args))
-                    .and_then(|r| vertex.slice(r.start, r.end - r.start).ok())
-            } else {
-                None
-            };
-            self.add(
-                recorder,
-                window.as_ref().unwrap_or(vertex),
-                Scope::new(P::VERTEX_ATTRIBUTE_INPUT, A::VERTEX_ATTRIBUTE_READ, false),
-                InputRole::Vertex,
-            )?;
-        }
-        if let Some((index, ty)) = &draw.index {
-            let window = if narrow {
-                index_window(index, *ty, &draw.args)
-            } else {
-                None
-            };
-            self.add(
-                recorder,
-                window.as_ref().unwrap_or(index),
-                Scope::new(P::INDEX_INPUT, A::INDEX_READ, false),
-                InputRole::Index,
-            )?;
-        }
-        match &draw.args {
-            DrawArgs::Indirect {
-                source,
-                indexed,
-                count,
-                stride,
-            } if narrow && *count != 0 => {
-                let size = if *indexed { 20u64 } else { 16 };
-                if *count == 1 || u64::from(*stride) == size {
-                    self.indirect(recorder, &source.slice(0, u64::from(*count) * size)?)?;
-                } else if *count <= 64 {
-                    for i in 0..*count {
-                        self.indirect(
-                            recorder,
-                            &source.slice(u64::from(i) * u64::from(*stride), size)?,
-                        )?;
-                    }
+        for input in &group.rows {
+            recorder.admit_physical(
+                &input.range,
+                true,
+                input.write,
+                false,
+                if trace_roles {
+                    role(input.read_role, pipeline, graphics, input.write)
                 } else {
-                    // Bound CPU planning even for very large padded multi-draws.
-                    let end = u64::from(*count - 1) * u64::from(*stride) + size;
-                    self.indirect(recorder, &source.slice(0, end)?)?;
-                }
-            }
-            DrawArgs::MeshIndirect { source } if narrow && source.size() >= 12 => {
-                self.indirect(recorder, &source.slice(0, 12)?)?;
-            }
-            DrawArgs::Indirect { source, .. } | DrawArgs::MeshIndirect { source } => {
-                self.indirect(recorder, source)?;
-            }
-            _ => {}
+                    InputRole::Other
+                },
+            )?;
+            effects.join(crate::physical::InputEffects::of(input));
         }
-        Ok(())
     }
+    let stages = shader_stages(pipeline.0.stages);
+    Ok((
+        stages,
+        effects.shader_writes,
+        BufferScope {
+            scope: if effects.present {
+                shader_scope(stages, effects.write)
+            } else {
+                Scope::default()
+            },
+            conditional_write: effects.conditional_write,
+        },
+    ))
+}
 
-    pub fn indirect(
-        &mut self,
-        recorder: &mut Recorder<'_>,
-        source: &PhysicalSlice,
-    ) -> Result<(), Error> {
-        self.add(
+pub(super) fn uses(packet: &ShaderPacket, stages: P) -> impl Iterator<Item = UseRef<'_>> + Clone {
+    inputs(packet)
+        .flat_map(crate::PhysicalInputs::groups)
+        .flat_map(|group| group.effect_rows())
+        .map(move |usage| UseRef {
+            span: &usage.range.span,
+            scope: shader_scope(stages, usage.write),
+        })
+}
+
+fn add(
+    rows: &mut Vec<Use>,
+    total: &mut BufferScope,
+    recorder: &mut Recorder<'_>,
+    range: &PhysicalSlice,
+    scope: Scope,
+    role: InputRole,
+) -> Result<(), Error> {
+    recorder.admit_physical(range, true, scope.write, false, role)?;
+    // Private, non-writable leases already carry their preparation receipt.
+    // They have no GPU writer, including across retained replays.
+    if range.span.len != 0 && !(range.is_private_data() && !range.writable && !scope.write) {
+        total.add(&range.span, scope);
+        rows.push(Use {
+            span: range.span.clone(),
+            scope,
+        });
+    }
+    Ok(())
+}
+
+pub(super) fn draw(
+    rows: &mut Vec<Use>,
+    total: &mut BufferScope,
+    recorder: &mut Recorder<'_>,
+    draw: &Draw,
+    dynamic_vertex_input: bool,
+) -> Result<(), Error> {
+    let narrow = draw.diagnostics.is_none();
+    for (binding, vertex) in draw.vertices.iter() {
+        let window = if narrow && dynamic_vertex_input {
+            draw.vertex_input
+                .as_ref()
+                .and_then(|input| input.fetch_window(*binding, &draw.args))
+                .and_then(|r| vertex.slice(r.start, r.end - r.start).ok())
+        } else {
+            None
+        };
+        add(
+            rows,
+            total,
             recorder,
+            window.as_ref().unwrap_or(vertex),
+            Scope::new(P::VERTEX_ATTRIBUTE_INPUT, A::VERTEX_ATTRIBUTE_READ, false),
+            InputRole::Vertex,
+        )?;
+    }
+    if let Some((index, ty)) = &draw.index {
+        let window = if narrow {
+            index_window(index, *ty, &draw.args)
+        } else {
+            None
+        };
+        add(
+            rows,
+            total,
+            recorder,
+            window.as_ref().unwrap_or(index),
+            Scope::new(P::INDEX_INPUT, A::INDEX_READ, false),
+            InputRole::Index,
+        )?;
+    }
+    match &draw.args {
+        DrawArgs::Indirect {
             source,
-            Scope::new(P::DRAW_INDIRECT, A::INDIRECT_COMMAND_READ, false),
-            InputRole::Indirect,
-        )
+            indexed,
+            count,
+            stride,
+        } if narrow && *count != 0 => {
+            let size = if *indexed { 20u64 } else { 16 };
+            if *count == 1 || u64::from(*stride) == size {
+                indirect(
+                    rows,
+                    total,
+                    recorder,
+                    &source.slice(0, u64::from(*count) * size)?,
+                )?;
+            } else if *count <= 64 {
+                for i in 0..*count {
+                    indirect(
+                        rows,
+                        total,
+                        recorder,
+                        &source.slice(u64::from(i) * u64::from(*stride), size)?,
+                    )?;
+                }
+            } else {
+                // Bound CPU planning even for very large padded multi-draws.
+                let end = u64::from(*count - 1) * u64::from(*stride) + size;
+                indirect(rows, total, recorder, &source.slice(0, end)?)?;
+            }
+        }
+        DrawArgs::MeshIndirect { source } if narrow && source.size() >= 12 => {
+            indirect(rows, total, recorder, &source.slice(0, 12)?)?;
+        }
+        DrawArgs::Indirect { source, .. } | DrawArgs::MeshIndirect { source } => {
+            indirect(rows, total, recorder, source)?;
+        }
+        _ => {}
     }
+    Ok(())
+}
 
-    pub fn iter(&self) -> impl Iterator<Item = UseRef<'_>> + Clone {
-        self.groups
-            .iter()
-            .flat_map(|(group, stages)| {
-                group.effect_rows().map(move |usage| UseRef {
-                    span: &usage.range.span,
-                    scope: shader_scope(*stages, usage.write),
-                })
-            })
-            .chain(self.direct.iter().map(Use::borrow))
-    }
+pub(super) fn indirect(
+    rows: &mut Vec<Use>,
+    total: &mut BufferScope,
+    recorder: &mut Recorder<'_>,
+    source: &PhysicalSlice,
+) -> Result<(), Error> {
+    add(
+        rows,
+        total,
+        recorder,
+        source,
+        Scope::new(P::DRAW_INDIRECT, A::INDIRECT_COMMAND_READ, false),
+        InputRole::Indirect,
+    )
 }
 
 fn shader_scope(stages: P, write: bool) -> Scope {
@@ -226,12 +225,12 @@ fn index_window(
     ty: vk::IndexType,
     args: &DrawArgs,
 ) -> Option<PhysicalSlice> {
-    let DrawArgs::Indexed {
-        count,
-        instances,
-        first,
+    let DrawArgs::Indexed(vk::DrawIndexedIndirectCommand {
+        index_count: count,
+        instance_count: instances,
+        first_index: first,
         ..
-    } = args
+    }) = args
     else {
         return None;
     };

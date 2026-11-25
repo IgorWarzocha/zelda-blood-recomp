@@ -197,28 +197,6 @@ impl Prefix {
                     );
                     None
                 }
-                Point::Pipeline(recording) => {
-                    let records = gpu
-                        .recording_pool
-                        .ok_or_else(|| fault("pending NVN program without a recording pool"))?;
-                    match recording.poll(gpu.device, records, |pso| gpu.demand.pipeline(pso)) {
-                        Ok(Some(program)) => {
-                            native.push(program);
-                            None
-                        }
-                        Ok(None) => {
-                            flush(queue, gpu, native, "pipeline-pending")?;
-                            Some(Block::Issue(
-                                "pipeline",
-                                Arc::as_ptr(recording) as usize as u64,
-                            ))
-                        }
-                        Err(error) => {
-                            flush(queue, gpu, native, "pipeline-error")?;
-                            return Err(error);
-                        }
-                    }
-                }
                 Point::Fence(_) => {
                     let Some(SyncAction::Fence(receipt)) = self.syncs.pop_front() else {
                         unreachable!("linked NVN fence");

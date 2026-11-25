@@ -4,12 +4,10 @@ pub(crate) mod changes;
 mod layout;
 mod ordinals;
 mod roots;
-mod run;
 pub(crate) mod storage;
 mod tape;
 use crate::Error;
 use ash::vk;
-pub(crate) use run::Run;
 use std::{
     collections::{HashMap, VecDeque},
     sync::{
@@ -34,6 +32,44 @@ pub(crate) enum DrawKind {
     Direct,
     Indexed,
     Mesh,
+    Indirect,
+    IndexedIndirect,
+    MeshIndirect,
+}
+impl DrawKind {
+    pub(crate) fn indexed(self) -> bool {
+        matches!(self, Self::Indexed | Self::IndexedIndirect)
+    }
+
+    fn mesh(self) -> bool {
+        matches!(self, Self::Mesh | Self::MeshIndirect)
+    }
+
+    pub(crate) fn indirect(self) -> bool {
+        matches!(
+            self,
+            Self::Indirect | Self::IndexedIndirect | Self::MeshIndirect
+        )
+    }
+
+    fn bytes(self) -> u32 {
+        match self {
+            Self::Indexed => 20,
+            Self::Mesh => 12,
+            _ => 16,
+        }
+    }
+
+    fn token(self) -> i32 {
+        match self {
+            Self::Direct => 6,
+            Self::Indexed => 5,
+            Self::Mesh => 1_000_328_000,
+            Self::Indirect => 8,
+            Self::IndexedIndirect => 7,
+            Self::MeshIndirect => 1_000_328_001,
+        }
+    }
 }
 #[derive(Clone, Debug, Eq, PartialEq, Hash)]
 pub(crate) struct Shape {
@@ -46,22 +82,14 @@ impl Shape {
     pub fn stride(&self) -> u32 {
         self.push_bytes
             + self.vertex_bindings.len() as u32 * 16
-            + if self.kind == DrawKind::Indexed {
-                16
-            } else {
-                0
-            }
-            + match self.kind {
-                DrawKind::Direct => 16,
-                DrawKind::Indexed => 20,
-                DrawKind::Mesh => 12,
-            }
+            + u32::from(self.kind.indexed()) * 16
+            + self.kind.bytes()
     }
     fn supported(&self, device: &native_vk::graphics::RetainedDevice) -> bool {
         let Some(caps) = device.caps.generated_commands else {
             return false;
         };
-        let tokens = self.vertex_bindings.len() + 2 + usize::from(self.kind == DrawKind::Indexed);
+        let tokens = self.vertex_bindings.len() + 2 + usize::from(self.kind.indexed());
         device.caps.graphics_descriptor_heap
             && self.push_bytes >= 8
             && self.push_bytes % 4 == 0
@@ -69,15 +97,10 @@ impl Shape {
             && !self.stages.contains(vk::ShaderStageFlags::COMPUTE)
             && tokens <= caps.max_tokens as usize
             && self.stride() <= caps.max_stride
-            && self.stride()
-                - match self.kind {
-                    DrawKind::Direct => 16,
-                    DrawKind::Indexed => 20,
-                    DrawKind::Mesh => 12,
-                }
-                <= caps.max_token_offset
-            && (self.kind != DrawKind::Indexed || caps.vulkan_index_buffer)
-            && (self.kind != DrawKind::Mesh
+            && self.stride() - self.kind.bytes() <= caps.max_token_offset
+            && (!self.kind.indexed() || caps.vulkan_index_buffer)
+            && (!self.kind.indirect() || caps.multi_draw_indirect_count)
+            && (!self.kind.mesh()
                 || self.vertex_bindings.is_empty()
                     && self.stages.contains(vk::ShaderStageFlags::MESH_EXT))
             && self.vertex_bindings.iter().enumerate().all(|(i, binding)| {
@@ -94,13 +117,6 @@ struct Cache {
 #[derive(Default)]
 struct Stats {
     layouts: AtomicU64,
-    reused: AtomicU64,
-    allocated: AtomicU64,
-    evicted: AtomicU64,
-    idle_bytes: AtomicU64,
-    input_bytes: AtomicU64,
-    written_bytes: AtomicU64,
-    prepared: AtomicU64,
     recorded: AtomicU64,
     sequences: AtomicU64,
     declined: AtomicU64,
@@ -152,17 +168,10 @@ impl Drop for Engine {
     fn drop(&mut self) {
         let s = &self.stats;
         eprintln!(
-            "nvn generated: layouts={} slots_new={} slots_reused={} slots_evicted={} idle_bytes={} prepared_regions={} recorded_regions={} recorded_sequences={} input_bytes={} written_bytes={} declined_layouts={}",
+            "nvn generated: layouts={} recorded_regions={} recorded_sequences={} declined_layouts={}",
             s.layouts.load(Relaxed),
-            s.allocated.load(Relaxed),
-            s.reused.load(Relaxed),
-            s.evicted.load(Relaxed),
-            s.idle_bytes.load(Relaxed),
-            s.prepared.load(Relaxed),
             s.recorded.load(Relaxed),
             s.sequences.load(Relaxed),
-            s.input_bytes.load(Relaxed),
-            s.written_bytes.load(Relaxed),
             s.declined.load(Relaxed)
         );
     }

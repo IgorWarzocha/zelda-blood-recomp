@@ -2,8 +2,10 @@
 use std::collections::BTreeMap;
 pub(crate) mod access;
 mod buffers;
-pub(crate) use access::{Scope, Use, UseRef, Uses};
+mod scope;
+pub(crate) use access::{Scope, Use, UseRef};
 pub(crate) use buffers::Hazards;
+pub(crate) use scope::BufferScope;
 #[derive(Default)]
 pub(crate) struct Ranges(BTreeMap<u64, u64>);
 impl Ranges {
