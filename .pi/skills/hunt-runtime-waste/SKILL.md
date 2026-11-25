@@ -16,6 +16,10 @@ class, then remove related replay, copying, redundant validation, fallback and
 serialisation together. Existing measurements and source/ownership proofs can
 justify related changes without profiling every site first. Assign agents
 end-to-end ownership scopes and implement compatible passes in parallel.
+For a large performance deficit, choose a complete owner or execution path to
+replace before splitting work into PRs. Small local cuts are checkpoints within
+that replacement. Keep going through the redundant planner, storage, recording
+and retirement consumers, then report the combined base-to-tip result.
 Name the real completion event: submitted work, decoded pictures and host
 redraws are not displayed guest frames.
 

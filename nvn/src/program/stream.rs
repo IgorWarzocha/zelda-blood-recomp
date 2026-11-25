@@ -1,13 +1,12 @@
 //! The sealed command encoder is shared by ordinary and sampled commands.
 use super::{
-    Source, buffers, compare_batch, dependencies,
+    Source, buffers, dependencies,
     encode::record_op,
     images::Images,
     ordered, outputs,
     probe::Marks,
-    regions::{Entry, Regions},
     rendering::{Command, Cut, Cuts, Rendering},
-    window_trace,
+    tapes, window_trace,
 };
 use crate::{
     Error,
@@ -27,6 +26,14 @@ mod tiling;
 use recording::record_prepared;
 
 #[derive(Clone, Copy)]
+pub(super) struct Entry<'a> {
+    pub source: usize,
+    pub op: &'a Op,
+    pub gate: Option<&'a crate::predicate::Gate>,
+    pub report_cut: bool,
+}
+
+#[derive(Clone, Copy)]
 pub(super) struct Stream<'a> {
     pub source: &'a Source,
     pub bridges: &'a [(usize, Vec<Op>)],
@@ -37,7 +44,7 @@ pub(super) struct Stream<'a> {
 
 pub(super) struct Recorded {
     pub samples: Arc<crate::samples::Effects>,
-    pub generated: Vec<Arc<crate::generated::Run>>,
+    pub tapes: Vec<tapes::Lease>,
     pub generated_work: [u64; 10],
     pub generated_refusals: [u64; 9],
     pub native_work: [u64; 10],
@@ -48,7 +55,6 @@ pub(super) struct Recorded {
     pub report_work: outputs::ReportWork,
     pub reports: Vec<outputs::ReportBatch>,
     pub report_cuts: Vec<super::observation::ReportCut>,
-    pub compare_tables: Vec<crate::allocation::Span>,
     pub dependency_work: [u64; 12],
     pub copy_work: [u64; 5],
     pub detile_work: [u64; 2],
@@ -76,7 +82,7 @@ pub(super) fn record<'a>(
             "borrowed command cannot contain generated regions",
         ));
     }
-    let prepared = Prepared::new(ctx, streams.clone(), false, false)?;
+    let prepared = Prepared::new(streams.clone(), false);
     let mut chain = Chain::new(ctx, Some(cmd), vk::CommandBufferUsageFlags::ONE_TIME_SUBMIT);
     record_prepared(
         ctx,
@@ -90,15 +96,19 @@ pub(super) fn record<'a>(
 }
 
 pub(super) fn record_owned<'a>(
-    ctx: &Context,
+    ctx: &Arc<Context>,
     streams: impl Iterator<Item = Stream<'a>> + Clone,
+    mut prepared: Prepared<'a>,
     timestamps: &super::timestamps::Batches,
-    allow_generated: bool,
+    cache: Option<&Arc<tapes::Cache>>,
+    tape_work: &mut [u64; tapes::WORK],
 ) -> Result<(commands::Commands, Recorded), Error> {
-    let prepared = Prepared::new(ctx, streams.clone(), allow_generated, true)?;
+    if let Some(cache) = cache {
+        prepared.retain(ctx, cache, tape_work)?;
+    }
     let flags = if prepared.one_time {
         vk::CommandBufferUsageFlags::ONE_TIME_SUBMIT
-    } else if prepared.regions.selected.is_empty() {
+    } else if prepared.native.is_empty() {
         vk::CommandBufferUsageFlags::SIMULTANEOUS_USE
     } else {
         vk::CommandBufferUsageFlags::empty()
@@ -110,28 +120,84 @@ pub(super) fn record_owned<'a>(
 
 pub(super) struct Prepared<'a> {
     pub entries: Vec<Entry<'a>>,
-    pub regions: Regions<'a>,
+    pub native: Vec<(std::ops::Range<usize>, tapes::Product)>,
     pub one_time: bool,
     pub report_cuts: Vec<super::observation::PlannedReport>,
+    pub declined: [u64; 10],
+    pub refusals: [u64; 9],
 }
 
 impl<'a> Prepared<'a> {
-    pub fn new(
-        ctx: &Context,
-        streams: impl Iterator<Item = Stream<'a>> + Clone,
-        allow_generated: bool,
-        allow_report_cuts: bool,
-    ) -> Result<Self, Error> {
+    pub fn new(streams: impl Iterator<Item = Stream<'a>> + Clone, allow_report_cuts: bool) -> Self {
         let one_time = streams.clone().any(|s| s.source.metadata().has_scene);
         let (mut entries, mut report_cuts) = super::observation::report_entries(streams);
         super::observation::qualify_report_cuts(&mut entries, &mut report_cuts, allow_report_cuts);
-        let regions = Regions::prepare(ctx, &entries, allow_generated)?;
-        Ok(Self {
+        Self {
             entries,
-            regions,
+            native: Vec::new(),
             one_time,
             report_cuts,
-        })
+            declined: [0; 10],
+            refusals: [0; 9],
+        }
+    }
+
+    fn retain(
+        &mut self,
+        ctx: &Arc<Context>,
+        cache: &Arc<tapes::Cache>,
+        tape_work: &mut [u64; tapes::WORK],
+    ) -> Result<(), Error> {
+        let mut at = 0;
+        while at < self.entries.len() {
+            let count = tapes::draw_count(&self.entries[at..]);
+            if count == 0 {
+                if let Op::Launch(launch) = self.entries[at].op
+                    && launch.draw().is_some()
+                {
+                    self.declined[0] += 1;
+                    self.declined[4] += 1;
+                    if let Some(reason) = launch.generated_decline() {
+                        let index = match reason {
+                            "unsupported_args" => 0,
+                            "dynamic_stride" => 1,
+                            "vertex_bounds" => 2,
+                            "index_bounds" => 3,
+                            "duplicate_binding" => 4,
+                            "resident_heap" => 5,
+                            "push_bounds" => 6,
+                            "primitive_restart" => 7,
+                            "sparse_vertex_binding" => 8,
+                            _ => unreachable!("generated eligibility reason"),
+                        };
+                        self.refusals[index] += 1;
+                    }
+                }
+                at += 1;
+                continue;
+            }
+            let entries = &self.entries[at..at + count];
+            let mut work = [0; tapes::WORK];
+            let product = ctx.allocate_required("tape", || {
+                work.fill(0);
+                cache.prepare_draws(ctx, entries, &mut work)
+            })?;
+            for (index, value) in work.into_iter().enumerate() {
+                if (29..32).contains(&index) || index == 39 {
+                    tape_work[index] = tape_work[index].max(value);
+                } else {
+                    tape_work[index] += value;
+                }
+            }
+            if let Some(product) = product {
+                self.native.push((at..at + count, product));
+            } else {
+                self.declined[0] += count as u64;
+                self.declined[4] += count as u64;
+            }
+            at += count;
+        }
+        Ok(())
     }
 }
 

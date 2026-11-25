@@ -4,12 +4,14 @@
 #extension GL_EXT_shader_explicit_arithmetic_types_int64 : require
 layout(local_size_x = 32) in;
 
+#ifndef NVN_COUNTERS_ONLY
 layout(buffer_reference, std430, buffer_reference_align = 8) readonly buffer Epoch {
     uint64_t gpu;
     uint64_t guest;
     uint64_t mask;
     double scale;
 };
+#endif
 layout(buffer_reference, std430, buffer_reference_align = 8) readonly buffer Table {
     uint64_t words[];
 };
@@ -34,6 +36,7 @@ uint64_t sum(uint at, uint64_t total) {
     return total;
 }
 
+#ifndef NVN_COUNTERS_ONLY
 void report(uint at, uint64_t total) {
     Epoch epoch = Epoch(p.table.words[at + 3]);
     uint64_t tick = Value(p.table.words[at + 4]).word;
@@ -44,6 +47,7 @@ void report(uint at, uint64_t total) {
     Value(dst).word = total;
     Value(dst + 8ul).word = guest;
 }
+#endif
 
 // Every lane starts at a reset or has only timestamps. All live guest stores
 // are disjoint; only the last reset phase of a SUM publishes that SUM.
@@ -56,8 +60,10 @@ void cohort(uint64_t directory) {
         for (uint row = first; row < end; ++row) {
             uint at = row * 8;
             uint kind = uint(p.table.words[at]);
-            if (kind == 1 || kind == 3) total = sum(at, total);
-            if (kind == 2 || kind == 3) report(at, kind == 2 ? 0ul : total);
+            if (kind != 2) total = sum(at, total);
+#ifndef NVN_COUNTERS_ONLY
+            if (p.table.words[at + 2] != 0ul) report(at, kind == 2 ? 0ul : total);
+#endif
         }
         if ((phase >> 32) != 0ul)
             Value(p.table.words[first * 8 + 1]).word = total;
@@ -85,15 +91,16 @@ void main() {
             Value32(p.table.words[at + 5]).word = result;
         } else if (kind == 5) {
             Value32(p.table.words[at + 2]).word = Value32(counter).word;
-        } else if (kind == 0) {
-            Value(counter).word = 0ul;
         } else {
             uint64_t total = 0ul;
             if (counter != 0ul) {
-                total = sum(at, Value(counter).word);
-                if (p.table.words[at + 6] != 0ul) Value(counter).word = total;
+                if (kind != 0) total = Value(counter).word;
+                total = sum(at, total);
+                if (kind == 0 || p.table.words[at + 6] != 0ul) Value(counter).word = total;
             }
-            if (kind >= 2) report(at, total);
+#ifndef NVN_COUNTERS_ONLY
+            if (p.table.words[at + 2] != 0ul) report(at, total);
+#endif
         }
         memoryBarrierBuffer();
     }

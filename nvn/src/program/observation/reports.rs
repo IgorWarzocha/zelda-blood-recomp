@@ -1,6 +1,9 @@
 //! Retain the complete blocked publication interval at its last raw consumer.
 //! Original source indices carry immutable allocation identity through caching.
-use super::super::{Compiled, Program, Source, buffers, ordered, regions::Entry, stream::Stream};
+use super::super::{
+    Compiled, Program, Source, buffers, ordered,
+    stream::{Entry, Stream},
+};
 use super::outputs::Outputs;
 use crate::{PhysicalSlice, allocation::Span, commands::Op, hazards::Ranges};
 use std::sync::Arc;
