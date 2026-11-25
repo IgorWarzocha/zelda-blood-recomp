@@ -157,12 +157,7 @@ impl AliasPrefix {
             launches: Vec::new(),
             selection: Stats::default(),
         };
-        let raw = RawWriters::new(
-            program
-                .access_points()
-                .iter()
-                .flat_map(|point| point.physical.guest_writes()),
-        );
+        let raw = points.raw_writers(program);
         let cut = Cut::new(accepted, std::mem::take(&mut self.state));
         // The gate has not executed the body and denies every selector
         // overlap with its possible writers. Consume the actual choices
@@ -235,7 +230,6 @@ impl AliasPrefix {
                 None => (None, Vec::new(), Stats::default()),
             };
             let mut bridges = Vec::new();
-            let mut raw = Vec::new();
             // Earlier points can change the producer for a later consumer.
             // Preserve that path's fragment projection and fresh selection.
             // A sole point consumes the capture loan directly; a gated
@@ -244,17 +238,19 @@ impl AliasPrefix {
                 cut.project_words(points.iter(), loan, self.audit.is_some());
             }
             for point in points {
-                raw.clear();
-                raw.extend(
-                    program.access_points()[point.source_point]
-                        .physical
-                        .guest_physical(),
-                );
-                let writes = || raw.iter().copied().filter(|r| r.write);
+                let physical = &program.access_points()[point.source_point].physical;
+                let raw = physical.guest_physical();
+                let writes = || raw.clone().filter(|r| r.write);
                 let mut selected = if let Some(chosen) = &mut prepared {
                     chosen.next().unwrap()
                 } else {
-                    let slots = cut.select(point, &raw, loan, &mut selection, self.audit.is_some());
+                    let slots = cut.select(
+                        point,
+                        physical.iter(),
+                        loan,
+                        &mut selection,
+                        self.audit.is_some(),
+                    );
                     loan.finish_operation();
                     slots
                         .map(|s| point.link(s, device, images, &mut selection))
@@ -272,9 +268,8 @@ impl AliasPrefix {
                     cut.state.pending.events[2] += usize::from(event_value.is_some());
                 }
                 loan.finish_operation();
-                let groups = selected.as_ref().map(|p| point.selected_groups(p));
                 if let Some(trace) = device.postprocess_lineage() {
-                    for access in point.groups(groups.as_deref()).flat_map(rows::Group::all) {
+                    for access in point.groups(selected.as_ref()).flat_map(rows::Group::all) {
                         trace.image_alias(
                             program.input_read_provenance().0,
                             point.index,
@@ -304,24 +299,14 @@ impl AliasPrefix {
                             );
                         }
                     };
-                    if let Some(groups) = &groups {
-                        for &group in groups {
-                            observe(group, matches!(group, rows::Group::Segment(_)));
-                        }
-                    } else {
-                        for rows in point
-                            .materials
-                            .iter()
-                            .filter_map(|group| group.rows.as_ref())
-                        {
-                            observe(rows::Group::Material(rows), false);
-                        }
+                    for group in point.material_groups(selected.as_ref()) {
+                        observe(group, matches!(group, rows::Group::Segment(_)));
                     }
                 }
-                let operands = point.groups(groups.as_deref());
+                let operands = point.groups(selected.as_ref());
                 let copies = if let Some(audit) = &mut self.audit {
                     cut.operation::<true>(
-                        raw.iter().copied(),
+                        raw.clone(),
                         writes(),
                         operands,
                         program.predicates_image_writes(),
@@ -330,7 +315,7 @@ impl AliasPrefix {
                     )?
                 } else {
                     cut.operation::<false>(
-                        raw.iter().copied(),
+                        raw.clone(),
                         writes(),
                         operands,
                         program.predicates_image_writes(),

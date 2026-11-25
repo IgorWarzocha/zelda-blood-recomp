@@ -52,8 +52,8 @@ impl ImageWriters {
     }
 }
 
-/// Raw registration is mutable. Construct this from the original ordered
-/// operation's already-qualified raw values, once for all its selector words.
+/// The immutable physical writer superset can only deny optional selection.
+/// Actual alias operations still qualify current guest registration per row.
 pub(super) struct RawWriters(Box<[Range<u64>]>);
 
 impl RawWriters {
