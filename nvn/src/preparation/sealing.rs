@@ -30,12 +30,29 @@ pub(super) fn finish(
     mut owned: Recording,
     mode: RecordingMode,
 ) -> Result<Program, Error> {
-    owned.validate(&owner.ctx, &owner.mappings)?;
-    if !owned.pipelines_ready()? {
-        return Err(Error::Invalid("recording has an unresolved pipeline"));
-    }
+    let admission = owned.validate(&owner.ctx, &owner.mappings);
+    let (ready, admission_error) = if matches!(mode, RecordingMode::Immediate) {
+        admission?;
+        if !owned.pipelines_ready()? {
+            return Err(Error::Invalid("recording has an unresolved pipeline"));
+        }
+        (true, None)
+    } else if matches!(owned.pipelines_ready(), Ok(true)) {
+        admission?;
+        (true, None)
+    } else {
+        // The unresolved original pipeline remains the earlier fault point.
+        (false, admission.err())
+    };
     let ops = owned.ops.len() as u64;
-    let program = Compiled::finish(owned, owner.clock.get(), owner.window_extent(), mode)?;
+    let program = Compiled::finish(
+        owned,
+        owner.clock.get(),
+        owner.window_extent(),
+        mode,
+        ready,
+        admission_error,
+    )?;
     owner.ctx.work.ops.fetch_add(ops, Ordering::Relaxed);
     Ok(program)
 }

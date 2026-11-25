@@ -1,5 +1,21 @@
 # Retained input projections
 
+## Sealed local register owners
+
+A sealed command plan retains each ordinary launch's original sparse `Context`.
+Only nested immutable locals compose at plan compilation, using the existing
+copy-on-write register tables and explicit write masks. Each supported invocation
+reads the selected slot directly from that local or its current incoming queue
+state. Graphics fields use the same two owners. No per-draw context merge, owner
+vector, slot-selector compiler or dense selector page is retained.
+
+The original register composition removes overwritten deferred symbols. The
+first `Inputs` step for each immutable local still reports unresolved live
+symbols at its original guest position. Incoming slots remain fresh invocation
+operands. State-only children retain their original outgoing checks and lifetime.
+Buffer reuse holds weak original binding/table identities plus the consumed local
+write mask; those identities prove binding values, never guest-byte authority.
+
 ## Boundary
 
 A physical pool registration records its immutable SDK incarnation and
@@ -205,7 +221,7 @@ their current writable copies and copy-to-consumer dependencies.
 Each immutable group with multiple operands builds one admission plan at its
 first native consumer. It retains original mapping incarnations and upload
 receipts, canonical logical read/write intervals and indices of rows with GPU effects
-in the original `InputGroup`. Later launches admit those owners and borrow the
+in the original input group. Later launches admit those owners and borrow the
 selected rows. Singletons admit their original row directly, then lend the same
 group without allocating a plan. Material metadata budgets reserve the lazy
 plan's bounded storage.
@@ -213,12 +229,17 @@ plan's bounded storage.
 The plan cannot lend mutable authority. The recorder still checks each original
 mapping against its own admitted set and live incarnation. Prepared upload
 receipts remain required. Exact logical effects enter that recorder's existing
-ordered footprint, including earlier full overwrites. `BufferEffects` lends
-selected original rows with the actual pipeline stage scope and current direct
-operands; tape witnesses weakly nominate that same `InputGroup`. The hazard owner
-borrows these rows without a group or launch effect union. Dependency admission
-remembers prior-writer read visibility during the same traversal, then discards
-old history over every current write before inserting concurrent effects. Whole
+ordered footprint, including earlier full overwrites. The original `Launch`
+lends selected packet/material rows with its pipeline stage scope; alias and
+retirement views retain that same launch. Its only separate buffer rows are exact
+dynamic vertex/index/indirect slices. Ordinary dispatches need no derived input
+allocation. Ordered sampled selection borrows the original mandatory buffer
+groups and their admission plans. Diagnostic and declined group admission read
+the original rows without cloning shader spans into fallback storage. Tape
+witnesses weakly nominate the same physical input owners. The hazard owner
+borrows these rows without a parallel launch inventory or effect union.
+Dependency admission remembers prior-writer read visibility during the same
+traversal, then discards old history over every current write before inserting concurrent effects. Whole
 programmes and supported draw spans share the original tape planner, native
 command, storage and physical lease. Mixed streams lend original read rows to
 outer hazard history under the tape entry dependency and admit current sampled

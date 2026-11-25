@@ -8,13 +8,13 @@ use std::sync::Arc;
 
 #[derive(Clone, Copy)]
 pub(in crate::graphics::guest_commands) struct GraphicsProjection<'a> {
-    pub(super) local: &'a Arc<[Arc<Graphics>]>,
+    pub(super) local: &'a Arc<Graphics>,
     pub(super) incoming: &'a Arc<Graphics>,
 }
 
 #[derive(Clone)]
 pub(in crate::graphics::guest_commands) struct OwnedGraphicsProjection {
-    local: Arc<[Arc<Graphics>]>,
+    local: Arc<Graphics>,
     incoming: Arc<Graphics>,
 }
 
@@ -30,7 +30,7 @@ impl GraphicsProjection<'_> {
 macro_rules! scalar_fields {
     ($($name:ident: $value:ty),* $(,)?) => {$(
         fn $name(&self) -> Option<$value> {
-            self.local.iter().rev().find_map(|owner| owner.$name).or(self.incoming.$name)
+            self.local.$name.or(self.incoming.$name)
         }
     )*};
 }
@@ -64,23 +64,23 @@ macro_rules! graphics_read {
                 streams: [Stream; 16],
             );
             fn targets(&self) -> Option<&Arc<Targets>> {
-                self.local.iter().rev().find_map(|owner| owner.targets.as_ref()).or(self.incoming.targets.as_ref())
+                self.local.targets.as_ref().or(self.incoming.targets.as_ref())
             }
             fn rate_image(&self) -> Option<&Option<RateImage>> {
-                self.local.iter().rev().find_map(|owner| owner.rate_image.as_ref()).or(self.incoming.rate_image.as_ref())
+                self.local.rate_image.as_ref().or(self.incoming.rate_image.as_ref())
             }
             fn palette(&self, index: usize) -> Option<u64> {
-                self.local.iter().rev().find_map(|owner| owner.palettes[index]).or(self.incoming.palettes[index])
+                self.local.palettes[index].or(self.incoming.palettes[index])
             }
             fn blend(&self, index: usize) -> Option<u64> {
-                self.local.iter().rev().find_map(|owner| owner.blend[index]).or(self.incoming.blend[index])
+                self.local.blend[index].or(self.incoming.blend[index])
             }
             fn vertex(&self, index: usize) -> Option<Range> {
-                self.local.iter().rev().find_map(|owner| owner.vertices[index]).or(self.incoming.vertices[index])
+                self.local.vertices[index].or(self.incoming.vertices[index])
             }
             fn stencil(&self, face: usize) -> [Option<u32>; 3] {
                 std::array::from_fn(|index| {
-                    self.local.iter().rev().find_map(|owner| owner.stencil[face][index]).or(self.incoming.stencil[face][index])
+                    self.local.stencil[face][index].or(self.incoming.stencil[face][index])
                 })
             }
         }

@@ -44,10 +44,14 @@ impl Compiler {
         // Every local has one compilation-owned dense ordinal. A later draw or
         // Samples step selects the same symbols; their first failure position
         // is already represented by its original Inputs step.
-        if std::mem::replace(&mut self.inputs_checked[local.inputs_index], true) {
+        let index = local.inputs_index.expect("compiled local input ordinal");
+        if std::mem::replace(&mut self.inputs_checked[index], true) {
             return;
         }
-        let missing: Box<[_]> = Registers::deferred_projection_addresses(&local.patches)
+        let missing: Box<[_]> = local
+            .context
+            .registers
+            .deferred_addresses()
             .into_iter()
             .filter(|address| self.checked.insert(*address))
             .collect();
