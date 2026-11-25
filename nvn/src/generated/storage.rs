@@ -19,6 +19,33 @@ pub(crate) struct Storage {
     memory: Memory,
     device: native_vk::graphics::RetainedDevice,
 }
+
+/// Borrowed cursor into one exclusive record; it retains no operand or buffer.
+pub(super) struct Record<'a> {
+    storage: &'a mut Storage,
+    previous: &'a mut Vec<u8>,
+    remaining: Range<usize>,
+    written: usize,
+}
+
+impl Record<'_> {
+    pub fn write(&mut self, bytes: &[u8]) -> Result<usize, Error> {
+        let start = self.remaining.start;
+        let end = start
+            .checked_add(bytes.len())
+            .filter(|&end| end <= self.remaining.end)
+            .ok_or(Error::Invalid("generated record stride"))?;
+        let changed = end > self.previous.len() || self.previous[start..end] != *bytes;
+        if changed {
+            self.storage.write_private(start, bytes)?;
+            self.previous.resize(self.previous.len().max(end), 0);
+            self.previous[start..end].copy_from_slice(bytes);
+            self.written += bytes.len();
+        }
+        self.remaining.start = end;
+        Ok(if changed { bytes.len() } else { 0 })
+    }
+}
 impl Storage {
     pub(crate) fn leased_bytes(&self) -> u64 {
         self.memory.bytes
@@ -139,83 +166,29 @@ impl Storage {
         };
         self.write_private(offset, bytes)
     }
-    pub(crate) fn write_changed(
+    pub(super) fn publish(
         &mut self,
-        bytes: &[u8],
-        stride: usize,
         previous: &mut Vec<u8>,
+        range: Range<usize>,
+        write: impl FnOnce(&mut Record<'_>) -> Result<(), Error>,
     ) -> Result<usize, Error> {
-        if bytes
-            .len()
-            .checked_add(RECORD_OFFSET)
-            .is_none_or(|end| end as u64 > self.size)
-            || stride == 0
-            || bytes.len() % stride != 0
-        {
+        if range.is_empty() || range.end as u64 > self.size {
             return Err(Error::Invalid("generated argument storage bounds"));
         }
-        let prior_len = previous.len();
-        if previous.len() < bytes.len() {
-            previous.resize(bytes.len(), 0);
+        if previous.is_empty() {
+            previous.reserve_exact(self.size as usize);
         }
-        let mapped = self.memory.mapped()?;
-        let mut written = 0;
-        for (index, record) in bytes.chunks_exact(stride).enumerate() {
-            let start = index * stride;
-            let end = start + stride;
-            if end <= prior_len && previous[start..end] == *record {
-                continue;
-            }
-            unsafe {
-                std::ptr::copy_nonoverlapping(
-                    record.as_ptr(),
-                    mapped.as_ptr().add(RECORD_OFFSET + start),
-                    stride,
-                );
-            }
-            previous[start..end].copy_from_slice(record);
-            written += stride;
+        let mut record = Record {
+            storage: self,
+            previous,
+            remaining: range,
+            written: 0,
+        };
+        write(&mut record)?;
+        if !record.remaining.is_empty() {
+            return Err(Error::Invalid("generated record stride"));
         }
-        Ok(written)
-    }
-
-    /// The tape builder owns the exact disjoint argument ranges. No GPU
-    /// command writes those ranges; compare in host memory, not mapped VRAM.
-    pub(super) fn publish_rows(
-        &mut self,
-        previous: &mut Vec<u8>,
-        ranges: impl Iterator<Item = Range<usize>>,
-        mut pack: impl FnMut(usize, &mut Vec<u8>) -> Result<(), Error>,
-        mut observe: impl FnMut(usize, bool, &[u8], &[u8]),
-    ) -> Result<u64, Error> {
-        let first = previous.is_empty();
-        let mut next = Vec::new();
-        let mapped = self.memory.mapped()?;
-        previous.resize(self.size as usize, 0);
-        let mut written = 0;
-        for (index, range) in ranges.enumerate() {
-            next.clear();
-            pack(index, &mut next)?;
-            if next.len() != range.len() || range.end as u64 > self.size {
-                return Err(Error::Invalid("retained tape action stride"));
-            }
-            let old = &mut previous[range.clone()];
-            let changed = first || *old != next[..];
-            observe(index, changed, old, &next);
-            if !changed {
-                continue;
-            }
-            unsafe {
-                std::ptr::copy_nonoverlapping(
-                    next.as_ptr(),
-                    mapped.as_ptr().add(range.start),
-                    next.len(),
-                );
-            }
-            old.copy_from_slice(&next);
-            written += next.len() as u64;
-        }
-        Ok(written)
+        Ok(record.written)
     }
 }
 impl Drop for Storage {

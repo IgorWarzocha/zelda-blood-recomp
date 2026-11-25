@@ -1,12 +1,12 @@
 //! Select only the known overlay's VS color basis, from the same sealed
 //! affine ranges its root directory and pointer hints refer to.
-use super::{Bank, PacketInputs, PhysicalUse, n};
+use super::{Bank, PacketInputs, n};
 use nvn::scene::FadeOperand;
 
 pub(super) fn vertex(
     recipe: &PacketInputs<'_>,
     spans: &[n::MemorySpan],
-    uses: &[PhysicalUse],
+    uses: &nvn::PhysicalInputs,
 ) -> Option<FadeOperand> {
     // The exact overlay VS reads color basis vectors at C0[0x170]+0x30..0x70,
     // with two weights at +0x70..0x78. C0[0x178] is SSBO 6's declared bound.

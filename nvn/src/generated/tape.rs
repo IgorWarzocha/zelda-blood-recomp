@@ -1,13 +1,13 @@
 //! A whole tape owns one argument stream and disjoint preprocess ranges.
 //! Draw boundaries do not dictate allocations, but still dictate execution.
 use super::{
-    Shape,
+    Field, Shape,
     changes::Changes,
     layout::{Execution, Layout},
     ordinals, roots,
     storage::Storage,
 };
-use crate::{Error, ImmutableRoot, Pipeline, context::Context};
+use crate::{Error, ImmutableRoot, Pipeline, context::Context, execute::Launch};
 use ash::vk;
 use native_vk::graphics::OrdinalOperand;
 use std::{collections::HashMap, ops::Range, sync::Arc};
@@ -194,58 +194,75 @@ impl TapeActions {
     /// publication counts and whether explicit preprocess no longer matches.
     pub(crate) fn publish<'a>(
         &mut self,
-        mut pack: impl FnMut(usize, &mut Vec<u8>) -> Result<(), Error>,
-        immutable_roots: impl Fn(usize) -> &'a [(u8, ImmutableRoot)],
-        ordinal_operands: impl Fn(usize) -> &'a [OrdinalOperand],
+        launches: impl ExactSizeIterator<Item = &'a Launch>,
         mut changes: Option<&mut Changes>,
         root_work: &mut [u64; 6],
     ) -> Result<([u64; 2], bool), Error> {
-        let mut explicit_changed = false;
-        let (actions, fixed) = (&self.actions, &self.fixed);
-        let roots = &mut self.roots;
-        let ordinals = &mut self.ordinals;
-        let written = self.stream.publish_rows(
-            &mut self.previous,
-            actions.iter().map(|action| action.stream.clone()),
-            |index, row| {
-                pack(index, row)?;
-                let action = &actions[index];
-                if fixed[action.fixed].layout.explicit {
-                    let stage_work: &mut [u64; 3] = (&mut root_work[..3]).try_into().unwrap();
-                    let patched = match roots.as_mut() {
-                        Some(roots) if !action.roots.is_empty() => roots.pack(
-                            action.roots.clone(),
-                            immutable_roots(index),
-                            row,
-                            stage_work,
-                        )?,
-                        _ => false,
-                    };
-                    stage_work[2] += u64::from(!patched);
-                    let tables = ordinal_operands(index);
-                    root_work[5] += tables.iter().filter(|table| table.address != 0).count() as u64;
-                    if patched
-                        && let Some(ordinals) = ordinals.as_mut()
-                        && !action.ordinals.is_empty()
-                    {
-                        ordinals.pack(action.ordinals.clone(), tables, row, &mut root_work[3..])?;
-                    }
-                }
-                Ok(())
-            },
-            |index, changed, old, new| {
-                let layout = &fixed[actions[index].fixed].layout;
-                explicit_changed |= changed && layout.explicit;
-                if let Some(probe) = changes.as_deref_mut() {
-                    probe.row(
-                        &layout.shape,
-                        layout.explicit,
-                        changed.then_some((old, new)),
-                        || ordinal_operands(index),
-                    );
-                }
-            },
-        )?;
+        if launches.len() != self.actions.len() {
+            return Err(Error::Invalid("retained tape action count"));
+        }
+        let (mut written, mut explicit_changed) = (0, false);
+        for (action, launch) in self.actions.iter().zip(launches) {
+            let layout = &self.fixed[action.fixed].layout;
+            let (stages, heap) = launch.generated_push()?;
+            let mut pointers = [0; 8];
+            pointers[..stages.len()].copy_from_slice(stages);
+            let tables = launch.ordinal_operands();
+            let patched = if layout.explicit {
+                let stage_work: &mut [u64; 3] = (&mut root_work[..3]).try_into().unwrap();
+                let patched = match self.roots.as_mut() {
+                    Some(roots) if !action.roots.is_empty() => roots.publish(
+                        action.roots.clone(),
+                        launch.immutable_stage_roots(),
+                        &mut pointers,
+                        stage_work,
+                    )?,
+                    _ => false,
+                };
+                stage_work[2] += u64::from(!patched);
+                root_work[5] += tables.iter().filter(|table| table.address != 0).count() as u64;
+                patched
+            } else {
+                false
+            };
+            let changed =
+                self.stream
+                    .publish(&mut self.previous, action.stream.clone(), |row| {
+                        let mut emit = |field: Field, bytes: &[u8]| -> Result<(), Error> {
+                            let written = row.write(bytes)?;
+                            if let Some(probe) = changes.as_deref_mut() {
+                                probe.written(layout.explicit, field, written);
+                            }
+                            Ok(())
+                        };
+                        emit(Field::Roots, unsafe {
+                            std::slice::from_raw_parts(pointers.as_ptr().cast(), stages.len() * 8)
+                        })?;
+                        if patched
+                            && !action.ordinals.is_empty()
+                            && let Some(ordinals) = &mut self.ordinals
+                        {
+                            ordinals.publish(
+                                action.ordinals.clone(),
+                                tables,
+                                heap,
+                                |bytes| emit(Field::Heap, bytes),
+                                &mut root_work[3..],
+                            )?;
+                        } else {
+                            emit(Field::Heap, heap)?;
+                        }
+                        launch
+                            .draw()
+                            .ok_or(Error::Invalid("generated non-draw launch"))?
+                            .visit_generated_inputs(&mut emit)
+                    })?;
+            written += changed as u64;
+            explicit_changed |= changed != 0 && layout.explicit;
+            if let Some(probe) = changes.as_deref_mut() {
+                probe.row(layout.explicit);
+            }
+        }
         Ok(([self.stream.size, written], explicit_changed))
     }
 

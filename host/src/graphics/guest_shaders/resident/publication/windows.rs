@@ -51,11 +51,6 @@ impl Resolved {
     }
 }
 impl Windows {
-    pub fn retained(&self) -> bool {
-        self.current.as_ref().is_some_and(|current| {
-            current.memory.1 == 0 || self.imported.is_some() || self.data.retained()
-        })
-    }
     pub fn bind(
         &mut self,
         input: &Arc<[roots::Window]>,
@@ -276,51 +271,47 @@ pub(super) struct Hints {
     windows: std::sync::Weak<Resolved>,
     input: Option<Arc<[Option<u64>]>>,
     data: nvn::DataPublication,
-    current: Option<PhysicalSlice>,
+    current: nvn::PhysicalInputs,
     count: u32,
 }
 impl Hints {
-    pub fn retained(&self) -> bool {
-        self.count == 0 || self.data.retained()
-    }
     pub fn bind(
         &mut self,
         windows: &Arc<Resolved>,
         input: &Arc<[Option<u64>]>,
         device: &Device,
-    ) -> Result<(u64, u32, Option<PhysicalUse>), BootFault> {
+    ) -> Result<(u64, u32, nvn::PhysicalInputs), BootFault> {
         if self.windows.as_ptr() != Arc::as_ptr(windows)
             || !self
                 .input
                 .as_ref()
                 .is_some_and(|prior| Arc::ptr_eq(prior, input))
         {
-            self.current = None;
+            self.current = Default::default();
             let spans = roots::hint_spans(input, windows.spans.get().unwrap());
             self.count = spans.len() as u32;
             if !spans.is_empty() {
-                self.current = Some(
-                    self.data
-                        .publish_rows(device, &spans, |span| span.words())
-                        .map_err(fault)?,
-                );
+                let range = self
+                    .data
+                    .publish_rows(device, &spans, |span| span.words())
+                    .map_err(fault)?;
+                self.current = vec![PhysicalUse {
+                    range,
+                    write: false,
+                    read_role: nvn::PhysicalReadRole::Private,
+                }]
+                .into();
             }
             self.windows = Arc::downgrade(windows);
             self.input = Some(input.clone());
         }
-        let result = self.current.as_ref().map_or((0, 0, None), |slice| {
-            (
-                slice.address(),
-                self.count,
-                Some(PhysicalUse {
-                    range: slice.clone(),
-                    write: false,
-                    read_role: nvn::PhysicalReadRole::Private,
-                }),
-            )
-        });
+        let result = (
+            self.current.last().map_or(0, |use_| use_.range.address()),
+            self.count,
+            self.current.clone(),
+        );
         if self.count != 0 && !self.data.retained() {
-            self.current = None;
+            self.current = Default::default();
             self.windows = std::sync::Weak::new();
         }
         Ok(result)

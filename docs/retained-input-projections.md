@@ -14,6 +14,13 @@ projected pool incarnation once and retains the checked buffer inputs and
 diagnostic provenance under the source identity. Image-plan replacement lends
 this buffer owner. An unchanged complete plan lends all of its original rows.
 
+Ordered alias issue borrows each source point's original physical rows and
+selected material groups. Current guest registration filtering stays at the
+consumer. Immutable point/body writer indexes use the complete source footprint:
+extra writers can refuse an optional selector loan but cannot grant byte
+authority. The alias plan retains ordinals and writer ranges, while the source
+keeps the original physical leases. Refs #354.
+
 The CPU source observation still occurs in original programme order under
 `SharedSpace`. Native write epochs, exact canonical mutation history, pending
 GPU writers, image authority, conditions, guards and accepted receipts retain
@@ -126,8 +133,8 @@ Existing guest mapping permissions are preserved.
 
 This loan supplies geometry only. CPU observations, actual bytes, pending GPU
 writers, aliases, descriptor scopes, pointer witnesses and physical completion
-keep their existing authorities. It cannot make an old complete packet current
-when invocation operands changed. Overlapping logical windows keep the same
+keep their existing authorities. Each invocation joins current component loans
+in its `StagePacket`. Overlapping logical windows keep the same
 precedence sweep and access union; disjoint windows retain their exact order.
 
 Each packet's `PhysicalSlice` retains its original mapping and buffer through
@@ -180,27 +187,41 @@ independent of that pure geometry loan.
 
 ## Retained physical input groups
 
-Resident window directories, image lookup publications and descriptor materials
-retain their original `PhysicalInputs` groups. A publication joins bank, window,
-hint, image and root groups by ownership. Graphics stage assembly joins the same
-groups again. Neither composition clones every physical row. Contiguous rows
-are produced lazily only when an explicit scene transformation needs indexing.
+Mapped banks, window directories, hints, image lookups and descriptor materials
+lend their original `PhysicalInputs` groups. A private `DataPublication` owns
+the group for its retained complete slice and drops its own loan before deciding
+whether to overwrite or fork storage. Fallback arena inputs remain local to the
+invocation. Changed bytes still pass through actual publication.
+
+Each current `StagePacket` owns its groups, root, pointer witnesses and descriptor
+receipts directly, with optional original material and qualifier handles.
+Graphics packs material handles into an inline eight-slot prefix in stage order;
+dispatch uses slot zero. Null checks lend original stage arrays. Diagnostic
+source handles are collected only when enabled. Source, artifact or diagnostic
+changes reopen the affected bank read projections. Mapped banks keep their full
+coverage and holes even when reads are sparse. Mutable indirect roots retain
+their current writable copies and copy-to-consumer dependencies.
 
 Each immutable group with multiple operands builds one admission plan at its
 first native consumer. It retains original mapping incarnations and upload
-receipts once, canonical logical read/write intervals, and canonical physical
-buffer effects. Later launches admit those distinct owners and effects without
-rechecking each row's device and writable capability, rebuilding the mapping
-list, or sorting all original fragments again. Singleton inputs keep the direct
-path. Material metadata budgets reserve the lazy plan's bounded storage.
+receipts, canonical logical read/write intervals and indices of rows with GPU effects
+in the original `InputGroup`. Later launches admit those owners and borrow the
+selected rows. Singletons admit their original row directly, then lend the same
+group without allocating a plan. Material metadata budgets reserve the lazy
+plan's bounded storage.
 
 The plan cannot lend mutable authority. The recorder still checks each original
 mapping against its own admitted set and live incarnation. Prepared upload
 receipts remain required. Exact logical effects enter that recorder's existing
-ordered footprint, including earlier full overwrites. Physical effects take
-the actual pipeline's stage scope before the existing hazard owner joins them
-with other stage and draw inputs. No new full overwrite or completion proof is
-introduced. Dynamic vertex, index and indirect ranges keep their original path.
+ordered footprint, including earlier full overwrites. `BufferEffects` lends
+selected original rows with the actual pipeline stage scope and current direct
+operands; tape witnesses weakly nominate that same `InputGroup`. The hazard owner
+borrows these rows without a group or launch effect union. It checks prior writes
+for all reads before publishing the operation's current reads and writes,
+preserving overlapping groups. Source and region entry unions remain. Dynamic
+vertex, index and indirect ranges keep their original admission. Scene and fade
+consumers borrow the same original rows; the stored length preserves operand
+ordinals and the final root boundary.
 
 The direct and grouped paths share `admit_mapping` and `admit_upload`, so a new
 caller cannot substitute a second interpretation of map or upload ownership.
@@ -209,14 +230,13 @@ fault. Input-authority diagnostics also use the per-row path to preserve roles.
 Mapping replacement, CPU writes, GPU writers, image aliases, fault verdicts and
 physical retirement keep their existing independent boundaries.
 
-This implements additional progress on Echora's **Retain mapping and effects**
-and Fritchii's **Demand-scoped sampled inputs**. It removes repeated metadata
-work across the full publication-to-recorder chain. It does not establish
-measured GPU supply or full-lifetime catalogue savings. Sparse vacancy coverage and the real game's completed work remain separate
-checks.
+This advances Echora's **Retain mapping and effects** and Fritchii's
+**Demand-scoped sampled inputs** under #354. Remaining catalogue work, sparse
+vacancy coverage and completed work still need original-game qualification.
 
 Sources: [input group owner](../nvn/src/physical/inputs.rs),
 [admission plan](../nvn/src/physical/inputs/plan.rs),
+[private publication](../nvn/src/publication.rs),
 [native consumer](../nvn/src/execute/buffers.rs),
 [resident publication](../host/src/graphics/guest_shaders/resident/publication.rs),
 [stage assembly](../host/src/graphics/guest_commands/render/assembly.rs).

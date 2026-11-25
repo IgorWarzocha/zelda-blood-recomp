@@ -17,6 +17,8 @@ pub(super) struct Bound {
 pub(in crate::graphics::guest_memory) struct AliasPoint {
     pub(super) index: usize,
     pub(super) source_point: usize,
+    pub(super) raw_writers: OnceLock<RawWriters>,
+    pub(super) selection: bool,
     pub(super) images: Arc<[Arc<Segment>]>,
     pub(super) materials: Vec<Bound>,
     pub(super) writers: Option<replicas::WriterProof>,
@@ -75,12 +77,6 @@ enum Operands {
 }
 
 impl AliasPoint {
-    pub(in crate::graphics::guest_memory) fn has_word_selectors(&self) -> bool {
-        self.materials
-            .iter()
-            .any(|material| material.qualifier.is_some())
-    }
-
     pub(in crate::graphics::guest_memory) fn touches(&self, surfaces: &HashSet<u64>) -> bool {
         self.images
             .iter()
@@ -103,11 +99,7 @@ impl AliasPoint {
         mut read: impl FnMut(nvn::TextureInput, &[u8; 32], &mut Stats) -> Option<u32>,
         stats: &mut Stats,
     ) -> Option<Vec<Option<Vec<usize>>>> {
-        if self
-            .materials
-            .iter()
-            .all(|m| m.qualifier.is_none() && m.material.ordered_count() == 0)
-        {
+        if !self.selection {
             return None;
         }
         Some(
@@ -140,49 +132,47 @@ impl AliasPoint {
         )
     }
 
-    pub(super) fn selected_groups<'a>(&'a self, prepared: &'a Prepared) -> Vec<Group<'a>> {
-        let mut groups = Vec::new();
-        for (group, choice) in self.materials.iter().zip(&prepared.groups) {
-            let (rows, surfaces) = match choice {
-                Operands::Ordered {
-                    replacement,
-                    surfaces,
-                } => (replacement, surfaces.as_deref()),
-                Operands::Existing(surfaces) => (&group.rows, surfaces.as_deref()),
-            };
-            let Some(rows) = rows else { continue };
-            if let Some(ids) = surfaces {
-                groups.extend(
-                    ids.iter()
-                        .flat_map(|&id| rows.surface(id))
-                        .map(Group::Segment),
-                );
-            } else {
-                groups.push(Group::Material(rows));
-            }
-        }
-        groups
+    pub(super) fn material_groups<'a>(
+        &'a self,
+        prepared: Option<&'a Prepared>,
+    ) -> impl Iterator<Item = Group<'a>> + Clone {
+        self.materials
+            .iter()
+            .enumerate()
+            .flat_map(move |(index, group)| {
+                let (rows, surfaces) = match prepared.map(|p| &p.groups[index]) {
+                    Some(Operands::Ordered {
+                        replacement,
+                        surfaces,
+                    }) => (replacement, surfaces.as_deref()),
+                    Some(Operands::Existing(surfaces)) => (&group.rows, surfaces.as_deref()),
+                    None => (&group.rows, None),
+                };
+                rows.iter().flat_map(move |rows| {
+                    surfaces
+                        .is_none()
+                        .then_some(Group::Material(rows))
+                        .into_iter()
+                        .chain(surfaces.into_iter().flat_map(move |ids| {
+                            ids.iter()
+                                .flat_map(move |&id| rows.surface(id))
+                                .map(Group::Segment)
+                        }))
+                })
+            })
     }
 
     pub(super) fn groups<'p>(
         &'p self,
-        selected: Option<&'p [Group<'p>]>,
+        selected: Option<&'p Prepared>,
     ) -> impl Iterator<Item = Group<'p>> + Clone {
-        let full = if selected.is_none() {
-            self.materials.as_slice()
-        } else {
-            &[]
-        };
-        full.iter()
-            .filter_map(|m| m.rows.as_ref())
-            .map(Group::Material)
-            .chain(selected.unwrap_or_default().iter().copied())
+        self.material_groups(selected)
             .chain(self.images.iter().map(Group::Segment))
     }
 
     pub(super) fn operands<'p>(
         &'p self,
-        selected: Option<&'p [Group<'p>]>,
+        selected: Option<&'p Prepared>,
     ) -> impl Iterator<Item = &'p Access> + Clone {
         self.groups(selected).flat_map(Group::all)
     }
@@ -275,15 +265,15 @@ impl Cut<'_> {
     pub(super) fn select(
         &self,
         point: &AliasPoint,
-        raw: &[nvn::PhysicalAccess],
+        raw: impl Iterator<Item = nvn::PhysicalAccess> + Clone,
         loan: &mut WordLoan<'_>,
         stats: &mut Stats,
         audit: bool,
     ) -> Option<Vec<Option<Vec<usize>>>> {
-        let writers = OnceLock::new();
         self.select_blocked(point, loan, stats, audit, |at| {
-            writers
-                .get_or_init(|| RawWriters::new(raw.iter().copied()))
+            point
+                .raw_writers
+                .get_or_init(|| RawWriters::new(raw.clone()))
                 .blocks(at)
                 || point.image_writers().blocks(at)
         })

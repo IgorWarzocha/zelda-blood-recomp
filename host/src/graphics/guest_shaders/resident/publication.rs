@@ -8,28 +8,9 @@ mod proof;
 mod qualifier;
 mod windows;
 use proof::MappingProof;
-use std::sync::Weak;
-
-#[derive(Clone, Copy)]
-#[repr(usize)]
-pub(in crate::graphics::guest_shaders) enum PacketBuild {
-    Empty,
-    Mutable,
-    Unretained,
-    Code,
-    Layout,
-    Material,
-    Roots,
-    Driver,
-    Banks,
-    Windows,
-    Hints,
-    Mapping,
-}
 
 #[derive(Default)]
 pub(in crate::graphics::guest_shaders) struct Publication {
-    current: Option<RetainedPacket>,
     banks: [banks::Binding; n::CBUF_COUNT],
     windows: windows::Windows,
     hints: windows::Hints,
@@ -37,44 +18,6 @@ pub(in crate::graphics::guest_shaders) struct Publication {
     root: nvn::DataPublication,
     qualifier: qualifier::Qualifier,
     facts: Option<Facts>,
-}
-// Lend the assembled output only while its original producers still match.
-// No bank bytes, directory rows or mapping witnesses are copied into a key.
-struct RetainedPacket {
-    packet: Arc<PhysicalPacket>,
-    operands: Operands,
-    material: Weak<Material>,
-    words: stages::RootWords,
-    runtime: bool,
-    driver_patch: Option<(u64, u64)>,
-    proof: MappingProof,
-}
-impl RetainedPacket {
-    fn changed(&self, input: &PacketInputs<'_>) -> Option<PacketBuild> {
-        use PacketBuild::*;
-        if !self.packet.layout.same_owner(input.layout) || self.runtime != input.runtime_directory {
-            return Some(Layout);
-        }
-        if self.material.as_ptr() != Arc::as_ptr(input.material) {
-            return Some(Material);
-        }
-        if self.words != input.words {
-            return Some(Roots);
-        }
-        if self.driver_patch != input.driver_patch {
-            return Some(Driver);
-        }
-        if !Arc::ptr_eq(&self.operands.banks, &input.operands.banks) {
-            return Some(Banks);
-        }
-        if !Arc::ptr_eq(&self.operands.windows, &input.operands.windows) {
-            return Some(Windows);
-        }
-        if !Arc::ptr_eq(&self.operands.hints, &input.operands.hints) {
-            return Some(Hints);
-        }
-        None
-    }
 }
 struct Facts {
     source: Arc<n::Source>,
@@ -108,7 +51,7 @@ impl Publication {
         input: &PacketInputs<'_>,
         cache: &NativeCache,
         device: &mut Device,
-    ) -> Result<(Arc<StagePacket>, Option<PacketBuild>), BootFault> {
+    ) -> Result<Arc<StagePacket>, BootFault> {
         let diagnostic = device.scene_window_trace_enabled();
         let same_code = self
             .facts
@@ -116,7 +59,7 @@ impl Publication {
             .is_some_and(|facts| facts.same_code(input, diagnostic));
         // Source/artifact compatibility is immutable. Reuse the original
         // template's admitted analysis for both bank footprints and indirect
-        // mirrors, including on packet hits. Current launch and diagnostic
+        // mirrors. Current launch and diagnostic
         // requirements still decide which physical words are needed.
         let compatible_reads = if same_code {
             self.facts.as_ref().unwrap().read_ranges.is_some()
@@ -135,40 +78,6 @@ impl Publication {
         );
         let physical_driver_patch = input.physical_driver_patch(driver_copy_words);
         let mutable = physical_driver_patch.is_some() || input.patch_first_group;
-        let reason = if mutable {
-            Some(PacketBuild::Mutable)
-        } else if let Some(current) = &mut self.current {
-            let reason = if same_code {
-                current.changed(input).or_else(|| {
-                    (!current.proof.current(
-                        device,
-                        current.packet.uses.iter(),
-                        &current.packet.null_checks,
-                        &current.packet.holes,
-                    ))
-                    .then_some(PacketBuild::Mapping)
-                })
-            } else {
-                Some(PacketBuild::Code)
-            };
-            if reason.is_none() {
-                if !device.owns_physical(&current.packet.uses.last().unwrap().range) {
-                    return Err(fault(nvn::Error::WrongDevice));
-                }
-                return Ok((StagePacket::admitted(current.packet.clone(), input), None));
-            }
-            reason
-        } else {
-            Some(if self.facts.is_none() {
-                PacketBuild::Empty
-            } else {
-                PacketBuild::Unretained
-            })
-        };
-        // Return this optional use before publishing changed bytes. Actual
-        // recorded consumers still hold their original Buffer leases.
-        self.current = None;
-        let proof = MappingProof::capture(device);
         if !same_code {
             if self
                 .facts
@@ -177,6 +86,12 @@ impl Publication {
             {
                 // A C1 extent proves no identity across different sources.
                 self.banks = std::array::from_fn(|_| banks::Binding::default());
+            } else {
+                // Source/artifact/diagnostic facts own the fixed-read proof.
+                // Revoke its bank projections once at this actual mutation.
+                self.banks
+                    .iter_mut()
+                    .for_each(banks::Binding::invalidate_reads);
             }
             let (fault_address, tagged) =
                 device.fault_lane(&input.source.identity()).map_err(fault)?;
@@ -200,7 +115,8 @@ impl Publication {
         let diagnostic_source = diagnostic.then(|| input.source.identity());
         let fade_vertex = diagnostic_source == Some(nvn::scene::FADE_VERTEX);
         let fade_fragment = diagnostic_source == Some(nvn::scene::FADE_FRAGMENT);
-        let mut uses = Vec::new();
+        let mut groups: [nvn::PhysicalInputs; n::CBUF_COUNT + 3] = Default::default();
+        let mut bank_uses = 0;
         let mut holes = Vec::new();
         let mut constants = [n::ConstantBank::default(); n::CBUF_COUNT];
         let mut scene_driver_use = None;
@@ -235,9 +151,9 @@ impl Publication {
                 physical_driver_patch,
             )?;
             constants[slot] = bank.constant;
-            if let Some(usage) = bank.usage {
+            if let Some(usage) = bank.uses.iter().next() {
                 if slot == 0 && facts.scene.is_some() {
-                    scene_driver_use = Some(uses.len());
+                    scene_driver_use = Some(bank_uses);
                 }
                 if fade_fragment
                     && slot == 7
@@ -253,9 +169,9 @@ impl Publication {
                                 data,
                             });
                 }
-                uses.push(usage);
             }
-            uses.extend_from_slice(bank.additional);
+            bank_uses += bank.uses.len();
+            groups[slot] = bank.uses;
             holes.extend_from_slice(bank.holes);
             indirect_driver = indirect_driver.or(bank.indirect);
         }
@@ -265,20 +181,16 @@ impl Publication {
             input.artifact.stage != n::Stage::Compute,
         )?;
         windows.trace_admission(input.source);
-        let window_start = uses.len();
-        let banks: nvn::PhysicalInputs = std::mem::take(&mut uses).into();
+        let window_start = bank_uses;
         holes.extend_from_slice(&windows.holes);
         let (hint_address, hint_count, hint_use) =
             self.hints.bind(&windows, &input.operands.hints, device)?;
-        uses.extend(hint_use);
-        let scene_windows = window_start..window_start + windows.uses.len() + uses.len();
+        let scene_windows = window_start..window_start + windows.uses.len() + hint_use.len();
         let (image, lookup_uses, null_checks) = self.lookup.bind(input, cache, device)?;
-        let uses = nvn::PhysicalInputs::join([
-            banks,
-            windows.uses.clone(),
-            uses.into(),
-            lookup_uses.clone(),
-        ]);
+        groups[n::CBUF_COUNT] = windows.uses.clone();
+        groups[n::CBUF_COUNT + 1] = hint_use;
+        groups[n::CBUF_COUNT + 2] = lookup_uses.clone();
+        let uses = nvn::PhysicalInputs::join(groups);
         let null_checks = null_checks.clone();
         let mut state = roots::state(constants, windows.memory, image, facts.fault, input.words);
         state.hint_address = hint_address;
@@ -309,7 +221,7 @@ impl Publication {
             )
         };
         if fade_vertex {
-            fade_operand = fade::vertex(input, windows.spans.get().unwrap(), uses.as_slice());
+            fade_operand = fade::vertex(input, windows.spans.get().unwrap(), &uses);
         }
         if facts.tagged {
             let ranges: Vec<_> = windows
@@ -343,7 +255,7 @@ impl Publication {
             && !facts.origin_reader
             && facts.scene.is_none();
         let native = input.material.native(cache, device, defer)?;
-        let qualifiers =
+        let qualifier =
             self.qualifier
                 .bind(native.selector.as_ref(), input, &constants, &windows.spans);
         let scene = facts.scene.map(|stage| {
@@ -355,15 +267,17 @@ impl Publication {
                 scene_windows,
             )
         });
-        let materials = scene
+        let material = scene
             .as_ref()
-            .and_then(|scene| scene.pack_overwrites(&native.materials))
-            .unwrap_or_else(|| native.materials.clone());
+            .and_then(|scene| scene.pack_overwrites(native.material.as_ref()?))
+            .or_else(|| native.material.clone());
         holes.sort_unstable_by_key(nvn::MapVacancy::identity);
         holes.dedup_by_key(|hole| hole.identity());
-        let packet = Arc::new(PhysicalPacket {
-            diagnostic_sources: (facts.tagged || crate::graphics::guest_memory::lineage::enabled())
-                .then(|| Arc::from([input.source.identity()])),
+        Ok(Arc::new(StagePacket {
+            witnesses: input.witnesses.clone(),
+            pointers: input.pointer_witness.clone(),
+            diagnostic_source: (facts.tagged || crate::graphics::guest_memory::lineage::enabled())
+                .then(|| Arc::new(input.source.identity())),
             null_checks,
             holes,
             artifact: input.artifact.clone(),
@@ -373,8 +287,8 @@ impl Publication {
             immutable_root,
             uses,
             layout: input.layout.clone(),
-            materials,
-            qualifiers,
+            material,
+            qualifier,
             indirect_driver,
             driver_copy_words,
             indirect_first_group,
@@ -384,23 +298,6 @@ impl Publication {
             scene_origin_reader: facts.origin_reader,
             fade_operand: fade_operand.map(Box::new),
             world_c3: (constants[3].address, constants[3].bytes),
-        });
-        if !mutable
-            && self.root.retained()
-            && self.banks.iter().all(banks::Binding::retained)
-            && self.windows.retained()
-            && self.hints.retained()
-        {
-            self.current = Some(RetainedPacket {
-                packet: packet.clone(),
-                operands: input.operands.clone(),
-                material: Arc::downgrade(input.material),
-                words: input.words,
-                runtime: input.runtime_directory,
-                driver_patch: input.driver_patch,
-                proof,
-            });
-        }
-        Ok((StagePacket::admitted(packet, input), reason))
+        }))
     }
 }

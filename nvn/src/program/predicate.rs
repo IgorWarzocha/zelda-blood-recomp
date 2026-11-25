@@ -164,7 +164,7 @@ fn source_shape(source: &Source) -> Result<(), &'static str> {
                 origin: CopyOrigin::DrawOperand,
                 ..
             } if setup_draw.is_some_and(|draw| {
-                draw.buffer_uses().iter().any(|use_| {
+                draw.buffer_uses().any(|use_| {
                     !use_.scope.write
                         && Arc::ptr_eq(&use_.span.buffer, &dst.buffer)
                         && use_.span.offset <= dst.offset

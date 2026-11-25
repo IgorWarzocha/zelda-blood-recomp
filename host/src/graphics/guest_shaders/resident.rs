@@ -23,24 +23,15 @@ pub(super) use qualification::Program as QualificationProgram;
 mod publication;
 mod root_data;
 pub(super) use material::Material;
-pub(super) use publication::{PacketBuild, Publication};
+pub(super) use publication::Publication;
 
 mod cache;
 pub(super) use cache::{NativeCache, NativeRows, StableCache};
 
 pub(crate) struct StagePacket {
-    physical: Arc<PhysicalPacket>,
     witnesses: Arc<[DescriptorWitness]>,
     pub pointers: Option<Arc<crate::graphics::guest_memory::PointerWitness>>,
-}
-impl std::ops::Deref for StagePacket {
-    type Target = PhysicalPacket;
-    fn deref(&self) -> &Self::Target {
-        &self.physical
-    }
-}
-pub(crate) struct PhysicalPacket {
-    pub diagnostic_sources: Option<Arc<[[u8; 32]]>>,
+    pub diagnostic_source: Option<Arc<[u8; 32]>>,
     pub null_checks: Arc<[nvn::NullCheck]>,
     pub artifact: Arc<n::Artifact>,
     graphics_request: Option<[u8; 32]>,
@@ -49,8 +40,8 @@ pub(crate) struct PhysicalPacket {
     pub immutable_root: Option<nvn::ImmutableRoot>,
     pub uses: nvn::PhysicalInputs,
     pub layout: nvn::DescriptorLayout,
-    pub materials: Arc<[DescriptorMaterial]>,
-    pub qualifiers: Arc<[Arc<dyn nvn::TextureQualifier>]>,
+    pub material: Option<DescriptorMaterial>,
+    pub qualifier: Option<Arc<dyn nvn::TextureQualifier>>,
     pub indirect_driver: Option<PhysicalSlice>,
     pub driver_copy_words: u8,
     pub indirect_first_group: Option<PhysicalSlice>,
@@ -63,18 +54,6 @@ pub(crate) struct PhysicalPacket {
 }
 
 impl StagePacket {
-    pub fn same_physical(&self, other: &Self) -> bool {
-        Arc::ptr_eq(&self.physical, &other.physical)
-    }
-
-    fn admitted(physical: Arc<PhysicalPacket>, input: &PacketInputs<'_>) -> Arc<Self> {
-        Arc::new(Self {
-            physical,
-            witnesses: input.witnesses.clone(),
-            pointers: input.pointer_witness.clone(),
-        })
-    }
-
     pub fn graphics_request(&self) -> Option<[u8; 32]> {
         self.graphics_request
     }
@@ -84,22 +63,30 @@ impl StagePacket {
     }
 
     pub fn descriptors(&self) -> &[Descriptor] {
-        self.materials
-            .first()
+        self.material
+            .as_ref()
             .map_or(&[], DescriptorMaterial::descriptors)
     }
 
     pub fn single_stage(&self) -> nvn::ShaderPacket {
         let mut roots = [0; n::STAGE_COUNT];
         roots[self.artifact.stage.native_index()] = self.root;
+        let mut materials = [const { None }; 8];
+        materials[0] = self.material.clone();
         nvn::ShaderPacket {
-            diagnostic_sources: self.diagnostic_sources.clone(),
-            null_checks: self.null_checks.clone(),
+            diagnostic_sources: self
+                .diagnostic_source
+                .as_ref()
+                .map(|source| Arc::from([**source])),
+            null_checks: (!self.null_checks.is_empty())
+                .then(|| self.null_checks.clone())
+                .into_iter()
+                .collect(),
             roots,
             immutable_roots: Default::default(),
             uses: self.uses.clone(),
-            materials: Arc::clone(&self.materials),
-            qualifiers: Arc::clone(&self.qualifiers),
+            materials,
+            qualifiers: self.qualifier.iter().cloned().collect(),
         }
     }
 

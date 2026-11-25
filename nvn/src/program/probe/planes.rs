@@ -88,7 +88,7 @@ impl Planes {
                         let mut remaining = MAX_BINDINGS;
                         self.watched.retain(|u| {
                             let mut found = false;
-                            for (material, descriptors) in l.materials().iter().enumerate() {
+                            for (material, descriptors) in l.materials().iter().flatten().enumerate() {
                                 for d in descriptors.diagnostic_descriptors() {
                                     let view = match &d.value {
                                         DescriptorValue::Texture(v) |

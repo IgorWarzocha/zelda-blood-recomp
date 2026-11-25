@@ -92,7 +92,7 @@ impl Writes {
                         }
                     }
                 }
-                for material in launch.materials().iter() {
+                for material in launch.materials().iter().flatten() {
                     for surface in material.written_surfaces() {
                         push(surface, launch.kind(), true, Data::None);
                     }

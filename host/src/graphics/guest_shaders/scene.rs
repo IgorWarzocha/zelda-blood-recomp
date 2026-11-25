@@ -55,17 +55,14 @@ impl Original {
     /// shifted output, multi-view writer, or unresolved material access.
     pub(super) fn pack_overwrites(
         &self,
-        materials: &Arc<[DescriptorMaterial]>,
-    ) -> Option<Arc<[DescriptorMaterial]>> {
+        material: &DescriptorMaterial,
+    ) -> Option<DescriptorMaterial> {
         use nvn::abi as vk;
         let driver = self
             .driver
             .as_deref()
             .filter(|_| self.stage == Stage::Pack)?;
         let word = |at: usize| Some(u32::from_le_bytes(driver.get(at..at + 4)?.try_into().ok()?));
-        let [material] = materials.as_ref() else {
-            return None;
-        };
         let mut writers = material.descriptors().iter().filter(|desc| desc.write);
         let DescriptorValue::Texture(output) = &writers.next()?.value else {
             return None;
@@ -92,8 +89,7 @@ impl Original {
         {
             return None;
         }
-        let qualified = material.with_storage_overwrite(output)?;
-        Some(Arc::new([qualified]))
+        material.with_storage_overwrite(output)
     }
 }
 
@@ -149,22 +145,20 @@ impl StagePacket {
             request.stage,
             Stage::TileClassify | Stage::TileResolve | Stage::Pack
         );
-        let (_original_root, inputs) = self
+        let inputs = self
             .uses
-            .as_slice()
-            .split_last()
+            .len()
+            .checked_sub(1)
             .ok_or_else(|| fault("native scene source root has no physical lease"))?;
         let skipped = if replaces_globals {
             original.global_uses.clone()
         } else {
-            inputs.len()..inputs.len()
+            inputs..inputs
         };
-        let before = &inputs[..skipped.start];
-        let after = &inputs[skipped.end..];
-        let mut uses = Vec::with_capacity(before.len() + after.len() + 5);
-        let inputs = before.iter().enumerate().chain((skipped.end..).zip(after));
-        for (index, use_) in inputs {
-            if driver.is_some() && original.driver_use == Some(index) {
+        assert!(skipped.start <= skipped.end && skipped.end <= inputs);
+        let mut uses = Vec::with_capacity(inputs - skipped.len() + 5);
+        for (index, use_) in self.uses.iter().take(inputs).enumerate() {
+            if skipped.contains(&index) || driver.is_some() && original.driver_use == Some(index) {
                 continue;
             }
             if use_.write {
@@ -174,7 +168,7 @@ impl StagePacket {
             }
             uses.push(use_.clone());
         }
-        let materials = replace_images(self, &request)?;
+        let material = replace_images(self, &request)?;
         match (request.stage, request.compaction) {
             (Stage::TileClassify | Stage::TileResolve, Some(compaction)) => {
                 compaction.bind(
@@ -218,14 +212,22 @@ impl StagePacket {
             .map_err(fault)?;
         let mut roots = [0; n::STAGE_COUNT];
         roots[self.artifact.stage.native_index()] = slice.address();
+        let mut materials = [const { None }; 8];
+        materials[0] = material;
         uses.push(PhysicalUse {
             range: slice,
             write: false,
             read_role: nvn::PhysicalReadRole::Private,
         });
         Ok(ShaderPacket {
-            diagnostic_sources: self.diagnostic_sources.clone(),
-            null_checks: self.null_checks.clone(),
+            diagnostic_sources: self
+                .diagnostic_source
+                .as_ref()
+                .map(|source| Arc::from([**source])),
+            null_checks: (!self.null_checks.is_empty())
+                .then(|| self.null_checks.clone())
+                .into_iter()
+                .collect(),
             roots,
             immutable_roots: Default::default(),
             uses: uses.into(),
@@ -270,7 +272,7 @@ fn overlay(original: &Original, request: &ScenePatch<'_>) -> Result<Option<Vec<u
 fn replace_images(
     original: &StagePacket,
     request: &ScenePatch<'_>,
-) -> Result<Arc<[DescriptorMaterial]>, BootFault> {
+) -> Result<Option<DescriptorMaterial>, BootFault> {
     let mut replacements = BTreeMap::new();
     for image in request.images {
         if replacements
@@ -339,13 +341,13 @@ fn replace_images(
         ));
     }
     Ok(if request.images.is_empty() {
-        original.materials.clone()
+        original.material.clone()
     } else {
         let material = original
-            .materials
-            .first()
+            .material
+            .as_ref()
             .ok_or_else(|| fault("native scene replacement has no original material"))?;
-        Arc::new([material.with_replaced_descriptors(output).map_err(fault)?])
+        Some(material.with_replaced_descriptors(output).map_err(fault)?)
     })
 }
 

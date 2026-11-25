@@ -140,7 +140,7 @@ impl Rows {
             .any(|segment| surfaces.contains(&segment.surface()))
     }
 
-    pub fn surface(&self, id: u64) -> impl Iterator<Item = &Arc<Segment>> {
+    pub fn surface(&self, id: u64) -> impl Iterator<Item = &Arc<Segment>> + Clone {
         let first = self
             .order
             .partition_point(|at| self.segment(at).surface() < id);

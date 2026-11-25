@@ -77,9 +77,15 @@ pub(crate) fn ops_match(ops: &[Op], query: &impl ResourceQuery) -> Option<Resour
             {
                 return Some(ResourceMatch::at("physical_access", Some(index), None, ops));
             }
-            if let Some(material) = launch.materials().iter().position(|m| query.material(m)) {
+            if let Some((material, owner)) = launch
+                .materials()
+                .iter()
+                .flatten()
+                .enumerate()
+                .find(|(_, m)| query.material(m))
+            {
                 return Some(ResourceMatch::at(
-                    launch.materials()[material].resource_role(query),
+                    owner.resource_role(query),
                     Some(index),
                     Some(material),
                     ops,

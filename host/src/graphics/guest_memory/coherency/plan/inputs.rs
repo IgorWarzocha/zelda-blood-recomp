@@ -248,11 +248,7 @@ impl Resources {
                 .lineage
                 .observe(&plan.buffers.trace.lineage, program);
         }
-        let needs_loan = !plan.buffers.reads.is_empty()
-            || plan
-                .aliases
-                .iter()
-                .any(residency::AliasPoint::has_word_selectors);
+        let needs_loan = !plan.buffers.reads.is_empty() || plan.aliases.has_word_selectors();
         if memory.is_none() && needs_loan {
             memory = Some(locked_space(space)?);
         }

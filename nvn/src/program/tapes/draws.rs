@@ -26,9 +26,7 @@ impl Draws {
         };
         let mut root_work = [0; 6];
         let (publication, _) = actions.publish(
-            |i, row| input.pack(i, row),
-            |i| input.launch(i).immutable_stage_roots(),
-            |i| input.launch(i).ordinal_operands(),
+            (0..input.draws.len()).map(|i| input.launch(i)),
             None,
             &mut root_work,
         )?;

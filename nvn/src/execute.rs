@@ -5,6 +5,7 @@ use crate::{
 use ash::vk;
 use std::sync::Arc;
 mod buffers;
+pub(crate) use buffers::BufferEffects;
 mod diagnostic;
 mod dispatch;
 mod encode;
@@ -66,7 +67,7 @@ impl Launch {
         })
     }
 
-    pub(crate) fn materials(&self) -> &Arc<[DescriptorMaterial]> {
+    pub(crate) fn materials(&self) -> &[Option<DescriptorMaterial>; 8] {
         &self.packet.materials
     }
 
@@ -77,11 +78,15 @@ impl Launch {
         };
         (&self.pipeline, groups)
     }
-    pub(crate) fn qualifiers(&self) -> &Arc<[Arc<dyn crate::TextureQualifier>]> {
+    pub(crate) fn qualifiers(&self) -> &[Arc<dyn crate::TextureQualifier>] {
         &self.packet.qualifiers
     }
     pub(crate) fn needs_materials(&self) -> bool {
-        self.packet.materials.iter().any(|m| m.ordered_count() != 0)
+        self.packet
+            .materials
+            .iter()
+            .flatten()
+            .any(|m| m.ordered_count() != 0)
     }
 
     pub(crate) fn predicate_ready(&self) -> Result<(), &'static str> {
@@ -98,25 +103,19 @@ impl Launch {
     pub(crate) fn bind_materials(&self, resolved: &[MaterialBinding]) -> Result<Arc<Self>, Error> {
         let mut choices = resolved.iter();
         let mut packet = self.packet.clone();
-        packet.materials = self
-            .packet
-            .materials
-            .iter()
-            .map(|material| {
-                if material.ordered_count() == 0 {
-                    return Ok::<_, Error>(material.clone());
-                }
+        for material in packet.materials.iter_mut().flatten() {
+            if material.ordered_count() != 0 {
                 let binding = choices
                     .next()
                     .filter(|b| b.source.identity() == material.identity())
                     .ok_or(Error::Invalid("missing ordered launch material"))?;
-                Ok(binding.resolved.clone())
-            })
-            .collect::<Result<_, _>>()?;
+                *material = binding.resolved.clone();
+            }
+        }
         if choices.next().is_some() {
             return Err(Error::Invalid("surplus ordered launch material"));
         }
-        packet.qualifiers = Arc::default();
+        packet.qualifiers.clear();
         let plan = self.plan.as_ref().and_then(plan::WeakPlan::upgrade);
         let resources =
             self.resources
@@ -136,14 +135,17 @@ impl Launch {
     /// A gated selection is lent only to the original source/material choice.
     /// Compare retained owners; do not rebuild descriptor rows or native binds.
     pub(crate) fn matches_materials(&self, original: &Self, resolved: &[MaterialBinding]) -> bool {
-        if self.packet.materials.len() != original.packet.materials.len() {
+        if self.packet.materials.iter().flatten().count()
+            != original.packet.materials.iter().flatten().count()
+        {
             return false;
         }
         let mut choices = resolved.iter();
         self.packet
             .materials
             .iter()
-            .zip(original.packet.materials.iter())
+            .flatten()
+            .zip(original.packet.materials.iter().flatten())
             .all(|(bound, source)| {
                 let expected = if source.ordered_count() == 0 {
                     source
@@ -175,7 +177,10 @@ impl Launch {
             );
         }
     }
-    pub(crate) fn buffer_uses(&self) -> &[crate::hazards::Use] {
+    pub(crate) fn buffer_uses(&self) -> impl Iterator<Item = crate::hazards::UseRef<'_>> + Clone {
+        self.resources.buffers().iter()
+    }
+    pub(crate) fn buffer_effects(&self) -> &BufferEffects {
         self.resources.buffers()
     }
 
@@ -259,10 +264,10 @@ impl Recorder<'_> {
         if graphics != (p.0.point == vk::PipelineBindPoint::GRAPHICS) {
             return Err(Error::Invalid("wrong pipeline bind point"));
         }
-        for check in packet.null_checks.iter() {
+        for check in packet.null_checks.iter().flat_map(|checks| checks.iter()) {
             check.record(self)?;
         }
-        let mut capture = buffers::Capture::default();
+        let mut capture = BufferEffects::default();
         capture.packet(self, packet, p, graphics)?;
         match &action {
             Action::Indirect(s) => capture.indirect(self, s)?,

@@ -2,10 +2,10 @@
 use crate::{
     allocation::Span,
     commands::Op,
-    hazards::{Scope, Use, Uses},
+    execute::BufferEffects,
+    hazards::{Scope, Use, UseRef},
 };
 use ash::vk;
-use std::borrow::Cow;
 use vk::{AccessFlags2 as A, PipelineStageFlags2 as P};
 
 pub(crate) fn visit(op: &Op, mut add: impl FnMut(&Span, Scope)) {
@@ -144,11 +144,37 @@ pub(super) fn visit_execution(
     }
 }
 
-pub(super) fn uses<'a>(op: &'a Op, gate: Option<&crate::predicate::Gate>) -> Cow<'a, [Use]> {
-    if let Op::Launch(launch) = op {
-        return Cow::Borrowed(launch.buffer_uses());
+pub(super) struct Effects<'a> {
+    launch: Option<&'a BufferEffects>,
+    direct: Vec<Use>,
+}
+impl Effects<'_> {
+    pub fn iter(&self) -> impl Iterator<Item = UseRef<'_>> + Clone {
+        self.launch
+            .into_iter()
+            .flat_map(BufferEffects::iter)
+            .chain(self.direct.iter().map(Use::borrow))
     }
-    let mut uses = Uses::default();
-    visit_execution(op, gate, |span, scope| uses.add(span, scope));
-    Cow::Owned(uses.finish())
+}
+
+pub(super) fn uses<'a>(op: &'a Op, gate: Option<&crate::predicate::Gate>) -> Effects<'a> {
+    if let Op::Launch(launch) = op {
+        return Effects {
+            launch: Some(launch.buffer_effects()),
+            direct: Vec::new(),
+        };
+    }
+    let mut direct = Vec::new();
+    visit_execution(op, gate, |span, scope| {
+        if span.len != 0 {
+            direct.push(Use {
+                span: span.clone(),
+                scope,
+            });
+        }
+    });
+    Effects {
+        launch: None,
+        direct,
+    }
 }

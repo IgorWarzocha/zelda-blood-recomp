@@ -19,6 +19,16 @@ use std::{
 };
 pub(crate) use tape::TapeActions;
 
+/// Original ABI field supplied directly to the generated argument stream.
+#[derive(Clone, Copy)]
+pub(crate) enum Field {
+    Roots,
+    Heap,
+    Vertex,
+    Index,
+    Arguments,
+}
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Hash)]
 pub(crate) enum DrawKind {
     Direct,

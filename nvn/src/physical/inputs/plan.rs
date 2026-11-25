@@ -1,9 +1,7 @@
 //! Static shape is retained by the exact input group. Every recorder still
 //! admits its original live mapping incarnations and ordered logical effects.
 use super::super::{Origin, PhysicalUse};
-use crate::hazards::{Scope, Use, Uses};
 use crate::{BufferAccess, Error, Recorder, context::Context, map::Mapping};
-use ash::vk::{AccessFlags2 as A, PipelineStageFlags2 as P};
 use std::{collections::HashSet, sync::Arc};
 
 pub(crate) struct Plan {
@@ -11,8 +9,7 @@ pub(crate) struct Plan {
     mappings: Box<[Arc<Mapping>]>,
     uploads: Box<[Arc<crate::program::shader_data::Receipt>]>,
     logical: Box<[BufferAccess]>,
-    pub uses: Box<[Use]>,
-    pub operands: usize,
+    pub effects: Box<[usize]>,
     pub shader_writes: bool,
 }
 
@@ -24,10 +21,9 @@ impl Plan {
         let mut seen_maps = HashSet::new();
         let mut seen_uploads = HashSet::new();
         let mut logical = crate::footprint::Footprint::default();
-        let mut uses = Uses::default();
-        let mut operands = 0;
+        let mut effects = Vec::new();
         let mut shader_writes = false;
-        for input in rows {
+        for (index, input) in rows.iter().enumerate() {
             let slice = &input.range;
             // Invalid static inputs retain the original row-by-row path so a
             // later static fault cannot overtake an earlier stale mapping.
@@ -49,23 +45,9 @@ impl Plan {
                 let end = start.checked_add(slice.size())?;
                 logical.use_operand(start, end, true, input.write, false, None);
             }
-            if !(slice.is_private_data() && !slice.writable && !input.write) {
-                operands += 1;
-                shader_writes |= input.write;
-                uses.add(
-                    &slice.span,
-                    Scope::new(
-                        P::ALL_COMMANDS,
-                        A::SHADER_READ
-                            | A::UNIFORM_READ
-                            | if input.write {
-                                A::SHADER_WRITE
-                            } else {
-                                A::empty()
-                            },
-                        input.write,
-                    ),
-                );
+            shader_writes |= input.write;
+            if effect(input) {
+                effects.push(index);
             }
         }
         Some(Self {
@@ -73,8 +55,7 @@ impl Plan {
             mappings: mappings.into_boxed_slice(),
             uploads: uploads.into_boxed_slice(),
             logical: logical.seal().0.into_boxed_slice(),
-            uses: uses.finish().into_boxed_slice(),
-            operands,
+            effects: effects.into_boxed_slice(),
             shader_writes,
         })
     }
@@ -113,11 +94,16 @@ impl Plan {
         std::mem::size_of::<Self>()
             + rows.len()
                 * (2 * std::mem::size_of::<BufferAccess>()
-                    + 2 * std::mem::size_of::<Use>()
+                    + std::mem::size_of::<usize>()
                     + std::mem::size_of::<Arc<crate::program::shader_data::Receipt>>())
             + rows
                 .iter()
                 .map(|row| row.range.origin.mappings().len() * std::mem::size_of::<Arc<Mapping>>())
                 .sum::<usize>()
     }
+}
+
+pub(super) fn effect(input: &PhysicalUse) -> bool {
+    let slice = &input.range;
+    slice.size() != 0 && !(slice.is_private_data() && !slice.writable && !input.write)
 }

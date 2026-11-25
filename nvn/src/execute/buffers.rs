@@ -2,9 +2,11 @@
 use super::ShaderPacket;
 use crate::{
     Draw, DrawArgs, Error, InputRole, PhysicalReadRole, PhysicalSlice, Pipeline, Recorder,
-    hazards::{Scope, Use, Uses},
+    hazards::{Scope, Use, UseRef},
+    physical::InputGroup,
 };
 use ash::vk;
+use std::sync::Arc;
 use vk::{AccessFlags2 as A, PipelineStageFlags2 as P, ShaderStageFlags as S};
 
 pub(super) fn shader_stages(stages: S) -> P {
@@ -36,13 +38,13 @@ pub(super) fn shader_stages(stages: S) -> P {
 }
 
 #[derive(Default)]
-pub(super) struct Capture {
-    uses: Uses,
-    pub operands: usize,
+pub(crate) struct BufferEffects {
+    pub groups: Vec<(Arc<InputGroup>, P)>,
+    pub direct: Vec<Use>,
     pub shader_writes: bool,
 }
 
-impl Capture {
+impl BufferEffects {
     fn add(
         &mut self,
         recorder: &mut Recorder<'_>,
@@ -56,9 +58,13 @@ impl Capture {
         // retain the allocation through physical completion. No GPU writer
         // exists for these exact bytes, including across retained replays.
         if !(range.is_private_data() && !range.writable && !scope.write) {
-            self.operands += 1;
             self.shader_writes |= scope.write;
-            self.uses.add(&range.span, scope);
+            if range.span.len != 0 {
+                self.direct.push(Use {
+                    span: range.span.clone(),
+                    scope,
+                });
+            }
         }
         Ok(())
     }
@@ -71,7 +77,7 @@ impl Capture {
         graphics: bool,
     ) -> Result<(), Error> {
         self.inputs(recorder, &packet.uses, pipeline, graphics)?;
-        for material in packet.materials.iter() {
+        for material in packet.materials.iter().flatten() {
             self.inputs(recorder, material.buffers(), pipeline, graphics)?;
         }
         Ok(())
@@ -86,31 +92,19 @@ impl Capture {
     ) -> Result<(), Error> {
         let stages = shader_stages(pipeline.0.stages);
         let trace_roles = crate::input_authority_diagnostics();
-        for (rows, plan) in inputs.groups() {
-            if !trace_roles && let Some(plan) = plan {
-                plan.admit(recorder)?;
-                self.operands += plan.operands;
-                self.shader_writes |= plan.shader_writes;
-                for usage in &plan.uses {
-                    self.uses.add(
-                        &usage.span,
-                        Scope::new(stages, usage.scope.access, usage.scope.write),
-                    );
+        for group in inputs.groups() {
+            if !trace_roles && let Some(writes) = group.admit(recorder)? {
+                self.shader_writes |= writes;
+                if group.effect_rows().next().is_some() {
+                    self.groups.push((group.clone(), stages));
                 }
                 continue;
             }
-            for use_ in rows {
-                let access = A::SHADER_READ
-                    | A::UNIFORM_READ
-                    | if use_.write {
-                        A::SHADER_WRITE
-                    } else {
-                        A::empty()
-                    };
+            for use_ in &group.rows {
                 self.add(
                     recorder,
                     &use_.range,
-                    Scope::new(stages, access, use_.write),
+                    shader_scope(stages, use_.write),
                     if trace_roles {
                         role(use_.read_role, pipeline, graphics, use_.write)
                     } else {
@@ -205,9 +199,26 @@ impl Capture {
         )
     }
 
-    pub fn finish(self) -> Vec<Use> {
-        self.uses.finish()
+    pub fn iter(&self) -> impl Iterator<Item = UseRef<'_>> + Clone {
+        self.groups
+            .iter()
+            .flat_map(|(group, stages)| {
+                group.effect_rows().map(move |usage| UseRef {
+                    span: &usage.range.span,
+                    scope: shader_scope(*stages, usage.write),
+                })
+            })
+            .chain(self.direct.iter().map(Use::borrow))
     }
+}
+
+fn shader_scope(stages: P, write: bool) -> Scope {
+    let read = A::SHADER_READ | A::UNIFORM_READ;
+    Scope::new(
+        stages,
+        if write { read | A::SHADER_WRITE } else { read },
+        write,
+    )
 }
 
 fn index_window(

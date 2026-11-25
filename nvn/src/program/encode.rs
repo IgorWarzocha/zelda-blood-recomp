@@ -23,7 +23,9 @@ pub(super) fn record_op<'a>(
     before_execute: impl FnOnce(),
 ) -> Result<(), Error> {
     let uses = buffers::uses(op, gate);
-    let predicate = gate.and_then(|gate| gate.read_for(op));
+    let predicate = gate
+        .and_then(|gate| gate.read_for(op))
+        .map(crate::hazards::Use::borrow);
     let dependencies = seen.dependencies_iter(uses.iter().chain(predicate));
     let continuation = if let Op::Launch(launch) = op
         && launch.draw().is_some()

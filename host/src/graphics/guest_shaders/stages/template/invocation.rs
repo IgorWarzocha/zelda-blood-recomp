@@ -136,16 +136,10 @@ impl StageInvocation {
             witnesses: &values.material.selected.witnesses,
             bank_plan: Some(values.template.program.banks.packet_plan()),
         };
-        let (packet, reason) = values.site.packet(&inputs, cache, device)?;
+        let packet = values.site.packet(&inputs, cache, device)?;
         use std::sync::atomic::Ordering::Relaxed;
         let counts = &values.template.counts;
         counts.indexed_packets.fetch_add(1, Relaxed);
-        if let Some(reason) = reason {
-            counts.packet_builds.fetch_add(1, Relaxed);
-            counts.packet_rebuilds[reason as usize].fetch_add(1, Relaxed);
-        } else {
-            counts.packet_lends.fetch_add(1, Relaxed);
-        }
         Ok(packet)
     }
 

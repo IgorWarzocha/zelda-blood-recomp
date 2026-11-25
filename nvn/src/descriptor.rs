@@ -39,12 +39,13 @@ pub struct Descriptor {
 pub struct ShaderPacket {
     /// Exact selected guest sources, absent outside bounded source diagnostics.
     pub diagnostic_sources: Option<Arc<[[u8; 32]]>>,
-    pub null_checks: Arc<[crate::NullCheck]>,
+    pub null_checks: Vec<Arc<[crate::NullCheck]>>,
     pub roots: [u64; 8],
     pub immutable_roots: Arc<[(u8, crate::ImmutableRoot)]>,
     pub uses: crate::PhysicalInputs,
-    pub materials: Arc<[DescriptorMaterial]>,
-    pub qualifiers: Arc<[Arc<dyn TextureQualifier>]>,
+    /// Original immutable material owners, in guest order, without a second array owner.
+    pub materials: [Option<DescriptorMaterial>; 8],
+    pub qualifiers: Vec<Arc<dyn TextureQualifier>>,
 }
 
 /// A four-byte selector operand at its original guest and admitted physical address.
@@ -97,7 +98,7 @@ pub(crate) struct SetBound {
     ctx: Arc<Context>,
     pool: vk::DescriptorPool,
     pub set: vk::DescriptorSet,
-    _materials: Arc<[DescriptorMaterial]>,
+    _materials: [Option<DescriptorMaterial>; 8],
 }
 #[derive(Default)]
 pub(crate) struct BindingCache {
@@ -112,11 +113,15 @@ impl Drop for SetBound {
 impl Pipeline {
     pub(crate) fn bind(
         &self,
-        materials: &Arc<[DescriptorMaterial]>,
+        materials: &[Option<DescriptorMaterial>; 8],
         draw_layout: Option<&crate::DescriptorLayout>,
     ) -> Result<Option<Arc<Bound>>, Error> {
         let p = &self.0;
-        if materials.iter().any(|stage| stage.ordered_count() != 0) {
+        if materials
+            .iter()
+            .flatten()
+            .any(|stage| stage.ordered_count() != 0)
+        {
             return Err(Error::Invalid("binding unresolved descriptor material"));
         }
         if let Some(plan) = &p.heap {
@@ -131,16 +136,14 @@ impl Pipeline {
         }
         let count = materials
             .iter()
+            .flatten()
             .map(DescriptorMaterial::descriptor_count)
             .sum();
         if count == 0 && p.bindings.is_empty() {
             return Ok(None);
         }
         let mut key = [0; 8];
-        if materials.len() > key.len() {
-            return Err(Error::Invalid("too many descriptor materials"));
-        }
-        for (id, stage) in key.iter_mut().zip(materials.iter()) {
+        for (id, stage) in key.iter_mut().zip(materials.iter().flatten()) {
             *id = stage.identity();
         }
         let mut cache = p
@@ -153,6 +156,7 @@ impl Pipeline {
         let entries = || {
             materials
                 .iter()
+                .flatten()
                 .flat_map(DescriptorMaterial::fallback_descriptors)
         };
         let mut counts = HashMap::<vk::DescriptorType, u32>::new();
@@ -254,7 +258,7 @@ impl Pipeline {
             buffers.push(buf);
         }
         for b in p.bindings.values() {
-            let sparse = materials.iter().any(|m| m.sparse(b.binding));
+            let sparse = materials.iter().flatten().any(|m| m.sparse(b.binding));
             let (n, end) = occupied.get(&b.binding).copied().unwrap_or_default();
             if sparse {
                 if b.runtime
