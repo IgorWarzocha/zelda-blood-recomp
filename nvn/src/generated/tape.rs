@@ -15,6 +15,7 @@ struct Fixed {
     layout: Arc<Layout>,
     executable: vk::Pipeline,
     _pipeline: Pipeline,
+    max_draw_count: u32,
 }
 
 struct Scratch {
@@ -48,7 +49,7 @@ impl TapeActions {
     pub(crate) fn new<'a>(
         ctx: &Arc<Context>,
         regions: u64,
-        inputs: impl ExactSizeIterator<Item = (&'a Launch, bool, u32)>,
+        mut inputs: impl ExactSizeIterator<Item = (&'a Launch, bool, u32)> + Clone,
     ) -> Result<Option<Self>, Error> {
         let Some(engine) = &ctx.generated else {
             return Ok(None);
@@ -69,7 +70,7 @@ impl TapeActions {
         let mut explicit_draws = 0;
         let mut roots = roots::Plan::default();
         let mut ordinals = ordinals::Plan::default();
-        for (launch, explicit, count) in inputs {
+        while let Some((launch, explicit, count)) = inputs.next() {
             let pipeline = launch.generated_pipeline();
             let shape = launch
                 .generated_shape()
@@ -78,7 +79,31 @@ impl TapeActions {
             if count > caps.max_sequences {
                 return Ok(None);
             }
-            let key = (Arc::as_ptr(&pipeline.0), shape, explicit, count);
+            let max_draw_count = if shape.kind.indirect() && count != 0 {
+                std::iter::once(launch)
+                    .chain(
+                        inputs
+                            .clone()
+                            .take(count as usize - 1)
+                            .map(|(launch, _, _)| launch),
+                    )
+                    .map(Launch::generated_draw_count)
+                    .max()
+                    .unwrap()
+                    .max(1)
+            } else {
+                1
+            };
+            if shape.kind.indirect() && u64::from(count) * u64::from(max_draw_count) >= 1 << 24 {
+                return Ok(None);
+            }
+            let key = (
+                Arc::as_ptr(&pipeline.0),
+                shape,
+                explicit,
+                count,
+                max_draw_count,
+            );
             let (index, required, group) = if count == 0 {
                 let head = actions
                     .last()
@@ -96,7 +121,7 @@ impl TapeActions {
                 let Some(layout) = engine.layout(shape, explicit)? else {
                     return Ok(None);
                 };
-                let required = layout.requirements(executable, count);
+                let required = layout.requirements(executable, count, max_draw_count);
                 let group = if required.size == 0 {
                     None
                 } else {
@@ -122,6 +147,7 @@ impl TapeActions {
                     layout,
                     executable,
                     _pipeline: pipeline.clone(),
+                    max_draw_count,
                 });
                 let entry = (index, required, group);
                 qualifications.insert(key, entry);
@@ -304,6 +330,7 @@ impl TapeActions {
                 // guest gate applies to every draw in this region.
             },
             action.count,
+            fixed.max_draw_count,
         );
     }
 
