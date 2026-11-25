@@ -36,7 +36,8 @@ impl Launch {
         &self.pipeline
     }
 
-    /// Original command count borrowed by retained action admission.
+    /// Count-type tokens carry this scalar bound, while their argument words
+    /// stay in the original physical slice and are read at draw execution.
     pub(crate) fn generated_draw_count(&self) -> u32 {
         match self.draw().map(|draw| &draw.args) {
             Some(crate::DrawArgs::Indirect { count, .. }) => *count,
@@ -47,12 +48,15 @@ impl Launch {
     fn generated_qualification(&self) -> &Result<Shape, &'static str> {
         self.generated.get_or_init(|| {
             let draw = self.draw().ok_or("unsupported_args")?;
-            let kind = draw.generated_kind(self.pipeline.0.dynamic_vertex_input)?;
+            let kind = draw.generated_kind(
+                self.pipeline.0.dynamic_vertex_input,
+                &self.pipeline.0.ctx.caps,
+            )?;
             // RADV emits the restart sentinel from bound index state, not
             // from an EXT DGC index token. A generated index type does not
             // set VGT_MULTI_PRIM_IB_RESET_INDX. Keep the actual native index
             // bind until that state has an independently qualified path.
-            if kind == crate::generated::DrawKind::Indexed
+            if kind.indexed()
                 && self
                     .pipeline
                     .0

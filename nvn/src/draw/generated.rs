@@ -7,12 +7,29 @@ impl Draw {
     pub(crate) fn generated_kind(
         &self,
         dynamic_vertex_input: bool,
+        caps: &native_vk::graphics::GpuCaps,
     ) -> Result<DrawKind, &'static str> {
         let kind = match &self.args {
             DrawArgs::Direct(_) => DrawKind::Direct,
             DrawArgs::Indexed(_) => DrawKind::Indexed,
             DrawArgs::Mesh { .. } => DrawKind::Mesh,
-            _ => return Err("unsupported_args"),
+            DrawArgs::Indirect {
+                source,
+                indexed,
+                count,
+                ..
+            } => {
+                indirect(source, *count, caps)?;
+                if *indexed {
+                    DrawKind::IndexedIndirect
+                } else {
+                    DrawKind::Indirect
+                }
+            }
+            DrawArgs::MeshIndirect { source } => {
+                indirect(source, 1, caps)?;
+                DrawKind::MeshIndirect
+            }
         };
         if !self.vertices.is_empty() && !dynamic_vertex_input {
             return Err("dynamic_stride");
@@ -28,7 +45,7 @@ impl Draw {
                 return Err("duplicate_binding");
             }
         }
-        if kind == DrawKind::Indexed {
+        if kind.indexed() {
             native_size(&self.index.as_ref().ok_or("index_bounds")?.0).ok_or("index_bounds")?;
         }
         Ok(kind)
@@ -49,7 +66,10 @@ impl Draw {
                 .ok_or(Error::Invalid("generated vertex stride"))?;
             buffer(&mut emit, Field::Vertex, slice, stride)?;
         }
-        if matches!(self.args, DrawArgs::Indexed(_)) {
+        if matches!(
+            self.args,
+            DrawArgs::Indexed(_) | DrawArgs::Indirect { indexed: true, .. }
+        ) {
             let (slice, kind) = self
                 .index
                 .as_ref()
@@ -57,10 +77,20 @@ impl Draw {
             buffer(&mut emit, Field::Index, slice, kind.as_raw() as u32)?;
         }
         match &self.args {
-            args @ (DrawArgs::Direct(_) | DrawArgs::Indexed(_) | DrawArgs::Mesh { .. }) => {
-                emit(Field::Arguments, args.native_bytes())?;
+            DrawArgs::Indirect {
+                source,
+                count,
+                stride,
+                ..
+            } => {
+                emit(Field::Arguments, &source.address().to_ne_bytes())?;
+                words(&mut emit, Field::Arguments, &[*stride, *count])?;
             }
-            _ => return Err(Error::Invalid("unsupported generated draw arguments")),
+            DrawArgs::MeshIndirect { source } => {
+                emit(Field::Arguments, &source.address().to_ne_bytes())?;
+                words(&mut emit, Field::Arguments, &[12, 1])?;
+            }
+            args => emit(Field::Arguments, args.native_bytes())?,
         }
         Ok(())
     }
@@ -80,10 +110,28 @@ impl DrawArgs {
             Self::Direct(args) => (std::ptr::from_ref(args).cast::<u8>(), 16),
             Self::Indexed(args) => (std::ptr::from_ref(args).cast::<u8>(), 20),
             Self::Mesh { groups } => (groups.as_ptr().cast::<u8>(), 12),
-            _ => unreachable!("direct native arguments are already qualified"),
+            _ => unreachable!("resident indirect operands have their own token"),
         };
         unsafe { std::slice::from_raw_parts(data, len) }
     }
+}
+
+fn indirect(
+    source: &PhysicalSlice,
+    count: u32,
+    caps: &native_vk::graphics::GpuCaps,
+) -> Result<(), &'static str> {
+    if !caps
+        .generated_commands
+        .is_some_and(|caps| caps.multi_draw_indirect_count)
+        || source.address() == 0
+        || source.address() % 4 != 0
+        || count > caps.limits.max_draw_indirect_count
+        || count > 1 && caps.core.multi_draw_indirect == 0
+    {
+        return Err("unsupported_args");
+    }
+    Ok(())
 }
 
 fn native_size(slice: &PhysicalSlice) -> Option<u32> {
