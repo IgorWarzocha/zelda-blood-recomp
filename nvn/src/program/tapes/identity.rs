@@ -48,25 +48,27 @@ impl Identity {
             return false;
         }
         let mut changed = false;
-        let mut indirect_group = false;
+        let mut indirect_group = None;
         for (at, (kind, entry)) in self.kinds.iter().zip(entries).enumerate() {
             match (kind, entry.op) {
                 (Kind::Draw { fixed, .. }, crate::commands::Op::Launch(launch)) => {
                     if let Some(fixed) = fixed {
-                        indirect_group = fixed.indirect();
+                        indirect_group = Some(fixed);
                     }
-                    if indirect_group && crate::execute::NativeDrawIdentity::eligible(launch) {
+                    if indirect_group.is_some_and(|fixed| fixed.indirect() && fixed.matches_proof(launch))
+                        && crate::execute::NativeDrawIdentity::eligible(launch)
+                    {
                         out.push(at);
                     }
                 }
                 (Kind::NativeDraw { fixed, .. }, crate::commands::Op::Launch(launch)) => {
-                    indirect_group = false;
+                    indirect_group = None;
                     if fixed.dynamic_operands(launch) && crate::execute::NativeDrawIdentity::dynamic_supported(launch) {
                         out.push(at);
                         changed = true;
                     }
                 }
-                _ => indirect_group = false,
+                _ => indirect_group = None,
             }
         }
         changed

@@ -72,7 +72,7 @@ impl NativeDrawIdentity {
             viewport: viewport(&draw.viewport),
             scissor: draw.scissor,
             raster: draw.raster_values,
-            vertex: draw.vertex_input.as_ref().map(|input| input.declaration()),
+            vertex: launch.pipeline.0.dynamic_vertex_input.then(|| draw.vertex_input.as_ref().unwrap().declaration()),
             vertices: draw.vertices.iter().map(|(binding, slice)| (*binding, Operand::new(slice))).collect(),
             index: draw.index.as_ref().map(|(slice, kind)| (Operand::new(slice), *kind)),
             argument: Operand::new(argument),
@@ -108,7 +108,7 @@ impl NativeDrawIdentity {
             && self.raster == draw.raster_values
             && match (&self.vertex, &draw.vertex_input) {
                 (Some(old), Some(now)) => old.matches(now),
-                (None, None) => true,
+                (None, _) => !launch.pipeline.0.dynamic_vertex_input,
                 _ => false,
             }
             && match (&self.rate, &draw.rate) {

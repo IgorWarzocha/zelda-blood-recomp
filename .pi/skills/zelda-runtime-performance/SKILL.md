@@ -74,6 +74,17 @@ When an assembled batch fails, identify the exact failing operation and establis
 
 ## Find the actual cost
 
+Compare the complete path for the same useful game work. Preserve query and
+predicate cohorts, compact immutable effect products and physical reuse when
+replacing their surrounding machinery. A shared executor is useful for a real
+batch; a singleton reset can use the original native fill. Resident indirect
+arguments do not require generated commands: retain ordinary indirect commands
+when their encoded operands are stable, and use DGC where changing operands
+justify its publication and preprocessing. Changing wrapper identity alone must
+not invalidate a live physical product. Charge cold proof construction and
+retained storage, then check warm matching, misses, driver calls and device work.
+Source or MIR size alone cannot establish a performance improvement.
+
 - Keep capture-only census and reporting costs separate from the normal runtime.
   Read allocation budgets from the maintained owner ledger, not a recursive
   census on the realization actor. Budget ownership is not total residency.
