@@ -1,13 +1,12 @@
 //! One retired native product serves complete programmes and embedded draw spans.
 mod command;
-mod data;
+pub(super) mod data;
 mod draws;
 mod exact;
 mod facts;
 mod identity;
 mod idle;
 mod matching;
-mod outputs;
 mod plan;
 mod prepare;
 mod record;

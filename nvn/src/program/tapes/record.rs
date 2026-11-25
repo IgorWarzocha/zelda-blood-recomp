@@ -2,7 +2,7 @@
 use super::super::{
     dependencies,
     images::Images,
-    outputs::Cause,
+    outputs::{Cause, Compare, Pending},
     rendering::{Command as CommandCut, Cut, Rendering},
     stream::Entry,
     timestamps::Batches,
@@ -13,7 +13,6 @@ use super::{
     data::{self, Patch, Table},
     facts::Facts,
     identity::Identity,
-    outputs::{Compare, Pending},
     plan::Kind,
 };
 use crate::{
@@ -41,7 +40,7 @@ pub(super) fn record(
         .filter_map(|i| input.launch(entries, i).samples.as_ref());
     let mut samples = Recording::new(owners, None)?;
     let buffer_stages = P::from_raw(input.entry[0] | input.entry[2]);
-    let mut outputs = Pending::new(engine.as_ref(), buffer_stages);
+    let mut outputs = Pending::retained(engine.as_ref(), buffer_stages);
     let mut tables = Vec::new();
     let mut rendering = Rendering::default();
     let mut dependencies = dependencies::Pending::default();
@@ -86,7 +85,7 @@ pub(super) fn record(
                     unreachable!()
                 };
                 if *flush {
-                    outputs.flush(
+                    outputs.flush_retained(
                         ctx,
                         cmd,
                         &mut rendering,
@@ -143,7 +142,7 @@ pub(super) fn record(
                     } else {
                         Cause::Draw
                     };
-                    outputs.flush(ctx, cmd, &mut rendering, &mut buffers, cause, None)?;
+                    outputs.flush_retained(ctx, cmd, &mut rendering, &mut buffers, cause, None)?;
                     helper_wrote = true;
                 }
                 dependencies.before(op, ctx, cmd, &mut rendering);
@@ -163,11 +162,7 @@ pub(super) fn record(
                             0,
                             0,
                         ],
-                        vec![Patch::Gate {
-                            entry: at,
-                            word: 0,
-                            mirror,
-                        }],
+                        vec![Patch::Gate { entry: at, word: 1 }],
                     )?;
                     helper_before(ctx, cmd, buffer_stages);
                     let owner = entry.gate.unwrap().engine();
@@ -258,10 +253,10 @@ pub(super) fn record(
             Kind::Timestamp(_) | Kind::Report(..) | Kind::Boundary(_) => {
                 outputs.queue(
                     cmd,
-                    at,
                     op,
                     timestamps.for_source(entry.source),
                     &mut samples,
+                    Some(at),
                 )?;
             }
             Kind::Compare { gate, flush } => {
@@ -269,14 +264,11 @@ pub(super) fn record(
                     unreachable!()
                 };
                 let mirror = predicate.address + u64::from(*gate) * 4;
-                let words = comparison.tape_words(mirror).unwrap();
+                let words = comparison.table_words(mirror);
                 let fused = if *flush {
-                    let compare = (!dependencies.has_order()).then_some(Compare {
-                        entry: at,
-                        mirror,
-                        words,
-                    });
-                    outputs.flush(
+                    let compare =
+                        (!dependencies.has_order()).then_some(Compare { entry: at, words });
+                    outputs.flush_retained(
                         ctx,
                         cmd,
                         &mut rendering,
@@ -294,15 +286,7 @@ pub(super) fn record(
                 }
                 dependencies.before(op, ctx, cmd, &mut rendering);
                 rendering.end(ctx, cmd, Cut::Command(CommandCut::Compare));
-                let table = Table::new(
-                    ctx,
-                    &words,
-                    vec![Patch::Compare {
-                        entry: at,
-                        word: 0,
-                        mirror,
-                    }],
-                )?;
+                let table = Table::new(ctx, &words, vec![Patch::Compare { entry: at, word: 1 }])?;
                 helper_before(ctx, cmd, buffer_stages);
                 comparison.engine().record_batch(cmd, table.address(), 1);
                 compare_engine.get_or_insert_with(|| comparison.engine().clone());
@@ -314,13 +298,20 @@ pub(super) fn record(
                     unreachable!()
                 };
                 if barrier.global_scope() {
-                    outputs.flush(ctx, cmd, &mut rendering, &mut buffers, Cause::Barrier, None)?;
+                    outputs.flush_retained(
+                        ctx,
+                        cmd,
+                        &mut rendering,
+                        &mut buffers,
+                        Cause::Barrier,
+                        None,
+                    )?;
                 }
                 dependencies.queue(*barrier, ctx, cmd, &mut seen, &mut rendering);
             }
             Kind::Copy { flush, .. } | Kind::Fill { flush, .. } => {
                 if *flush {
-                    outputs.flush(
+                    outputs.flush_retained(
                         ctx,
                         cmd,
                         &mut rendering,
@@ -380,7 +371,7 @@ pub(super) fn record(
             }
         }
     }
-    outputs.flush(ctx, cmd, &mut rendering, &mut buffers, Cause::Finish, None)?;
+    outputs.flush_retained(ctx, cmd, &mut rendering, &mut buffers, Cause::Finish, None)?;
     dependencies.finish(ctx, cmd, &mut rendering);
     rendering.end(ctx, cmd, Cut::Finish);
     let releases = writes

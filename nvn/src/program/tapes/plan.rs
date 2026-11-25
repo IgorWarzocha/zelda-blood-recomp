@@ -172,7 +172,7 @@ impl Identity {
                     }
                 }
                 Op::Compare(comparison) => {
-                    if comparison.tape_words(0).is_none() {
+                    if !comparison.batchable() {
                         return Err(Decline::Diagnostic);
                     }
                     let flush = pending.touches(entry.op);

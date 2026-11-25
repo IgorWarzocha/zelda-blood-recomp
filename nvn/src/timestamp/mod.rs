@@ -195,10 +195,6 @@ impl Engine {
         self.reports.capture(&self.ctx, bytes)
     }
 
-    pub(crate) fn report_commands(&self, cmd: vk::CommandBuffer, table: &Span, count: u32) {
-        self.report_commands_address(cmd, table.buffer.address + table.offset, count);
-    }
-
     pub(crate) fn report_commands_address(&self, cmd: vk::CommandBuffer, address: u64, count: u32) {
         let words = [address, u64::from(count)];
         let push: [u8; 16] = std::array::from_fn(|i| words[i / 8].to_ne_bytes()[i % 8]);
