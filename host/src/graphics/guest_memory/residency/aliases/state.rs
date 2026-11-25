@@ -52,14 +52,14 @@ impl CutState {
         platform::frame_trace::event(
             "nvn_alias",
             format_args!(
-                "programs={} saved_range_visits={} ready_group_hits={} ready_group_rows={} ready_groups_built={} ready_group_declines={} ready_group_cache_bytes={} producer_hits={} producer_misses={} producer_ranges_saved={} producer_ranges_written={} write_journal_geometries={} writer_proof_hits={} writer_checks={} authority_splice_calls={} authority_splice_removed={} authority_splice_inserted={} authority_splice_retained={} raw_plane_reuses={} raw_plane_updates={} raw_write_records={} raw_check_wall_ns={} raw_invalidate_wall_ns={} raw_journal_wall_ns={} raw_mutation_wall_ns={} mirror_source_ranges={} mirror_ranges={} image_replica_copies={} image_replica_ranges={} mirror_splice_calls={} mirror_splice_removed={} mirror_splice_inserted={} mirror_splice_retained={}",
+                "programs={} saved_range_visits={} ready_group_hits={} ready_group_rows={} ready_groups_built={} ready_group_declines={} ready_group_links_bytes={} producer_hits={} producer_misses={} producer_ranges_saved={} producer_ranges_written={} write_journal_geometries={} writer_proof_hits={} writer_checks={} authority_splice_calls={} authority_splice_removed={} authority_splice_inserted={} authority_splice_retained={} raw_plane_reuses={} raw_plane_updates={} raw_write_records={} raw_check_wall_ns={} raw_invalidate_wall_ns={} raw_journal_wall_ns={} raw_mutation_wall_ns={} mirror_source_ranges={} mirror_ranges={} image_replica_copies={} image_replica_ranges={} mirror_splice_calls={} mirror_splice_removed={} mirror_splice_inserted={} mirror_splice_retained={}",
                 programs,
                 self.saved_probes,
                 self.read_group_hits,
                 self.read_group_rows,
                 self.read_groups_built,
                 self.read_group_declines,
-                self.pending.replicas.group_cache_bytes(),
+                self.pending.replicas.group_link_bytes(),
                 self.producer_hits,
                 self.producer_misses,
                 self.producer_ranges_saved,

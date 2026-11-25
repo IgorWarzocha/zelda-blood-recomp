@@ -29,7 +29,7 @@ their independent checks. The projection supplies no bytes or completion proof.
 ## Image storage receipts
 
 Each registered image storage owner has a resource-free validity cell. Alias
-effects, material compositions and host plans retain that original receipt.
+effects, original material loans and host plans retain that original receipt.
 An empty sparse projection retains it too, so a later map into a hole cannot
 reuse an old absence. Compositions borrow child receipts and deduplicate
 identical direct children without copying geometry or subscribing another
@@ -252,9 +252,21 @@ Sources: [input group owner](../nvn/src/physical/inputs.rs),
 
 `nvn_input_plan` reports actual plan requests, complete loans, builds, native
 projection rows, original mapping fragments and retained buffer loans.
-`nvn_alias_geometry` also reports material/effect storage loans across broad
-generation changes. Those counters establish the reached mechanism, not frame
-rate or physical transfer savings.
+`nvn_alias_geometry` retains the material request/build/lend/storage-lend and
+composed-row counters for this original owner loan, alongside original effect
+storage loans across broad generation changes. Split alias segments, their material ordering index and
+composite replica certificates are removed. The existing material-lifetime loan
+retains one array of original effect owners plus its mapping receipt. New Sources
+and new issue prefixes borrow that array in O(1) while current; only a material
+or relevant mapping/owner change composes it again. Source-plan reuse alone
+cannot cover these changing-source boundaries. Native material
+effects each belong to one surface, so sorting their owner array preserves
+operation order and binary sparse selection without another ordering index.
+Each effect owns its replica readiness flag. The exact replica ledger identity
+and writer invalidation qualify that flag. `ready_group_links_bytes` counts
+retained reverse-link capacity; effect flags belong to effect metadata. Those
+counters establish the reached mechanism, not frame rate or physical transfer
+savings.
 
 Detached-submit summaries count successful affine span loans as
 `window_row_loans`, separately from
