@@ -32,7 +32,6 @@ pub struct PredicateDraw(pub(crate) Program);
 pub(crate) struct Engine {
     ctx: Arc<Context>,
     values: Mutex<values::Arena>,
-    batches: crate::upload_arena::Uploads,
     pipeline: vk::Pipeline,
     layout: vk::PipelineLayout,
     api: ash::ext::conditional_rendering::Device,
@@ -191,7 +190,6 @@ impl Engine {
         let mut engine = Self {
             ctx: ctx.clone(),
             values: Default::default(),
-            batches: crate::upload_arena::Uploads::shader_data(),
             layout,
             pipeline: vk::Pipeline::null(),
             api: ash::ext::conditional_rendering::Device::new(&ctx.instance, &ctx.vk),
@@ -214,31 +212,6 @@ impl Engine {
                 .create_compute_pipeline(layout, &shader, "nvn.predicate")
         }?;
         Ok(engine)
-    }
-
-    pub(crate) fn batch_data(
-        &self,
-        rows: impl ExactSizeIterator<Item = [u64; 8]>,
-    ) -> Result<Span, Error> {
-        self.batches.fill(
-            &self.ctx,
-            rows.len() * 64,
-            |e| e,
-            |out| {
-                let mut words = rows.flatten();
-                for slot in out.chunks_exact_mut(8) {
-                    let word = words
-                        .next()
-                        .ok_or(Error::Invalid("short predicate batch"))?;
-                    slot.write_copy_of_slice(&word.to_ne_bytes());
-                }
-                if words.next().is_some() {
-                    return Err(Error::Invalid("oversize predicate batch"));
-                }
-                // Each fixed-width row wrote eight whole words.
-                Ok(unsafe { out.assume_init_ref() })
-            },
-        )
     }
 
     pub(crate) fn record_batch(&self, cmd: vk::CommandBuffer, table: u64, count: u32) {
@@ -282,10 +255,6 @@ impl Comparison {
 
     pub(crate) fn batchable(&self) -> bool {
         self.diagnostic.is_none()
-    }
-
-    pub(crate) fn gate_read(&self) -> &Use {
-        self.gate.read()
     }
 
     pub(crate) fn tape_words(&self, mirror: u64) -> Option<[u64; 8]> {

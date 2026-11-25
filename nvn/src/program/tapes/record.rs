@@ -4,17 +4,17 @@ use super::super::{
     images::Images,
     outputs::Cause,
     rendering::{Command as CommandCut, Cut, Rendering},
+    stream::Entry,
     timestamps::Batches,
 };
 use super::{
     Template,
     command::Command,
-    compares,
     data::{self, Patch, Table},
     facts::Facts,
     identity::Identity,
     outputs::{Compare, Pending},
-    plan::{Input, Kind},
+    plan::Kind,
 };
 use crate::{
     Error, commands::Op, context::Context, execute::DrawScope, generated::storage::Storage,
@@ -25,18 +25,20 @@ use std::{collections::HashMap, sync::Arc};
 
 pub(super) fn record(
     ctx: &Arc<Context>,
-    input: &Input<'_>,
+    entries: &[Entry<'_>],
+    input: Arc<Identity>,
+    hash: u64,
     timestamps: Batches,
     engine: Option<Arc<Engine>>,
     draws: super::draws::Draws,
 ) -> Result<Template, Error> {
     let command = Command::new(ctx, draws.actions.explicit_draws() != 0)?;
     let cmd = command.buffer();
-    let predicate = Storage::new(ctx, (u64::from(input.predicates) * 4).max(16), None)?;
+    let predicate = Storage::new(ctx, (input.gates.len() as u64 * 4).max(16), None)?;
     let conditional = ash::ext::conditional_rendering::Device::new(&ctx.instance, &ctx.vk);
     let owners = input
         .region_draws()
-        .filter_map(|i| input.launch(i).samples.as_ref());
+        .filter_map(|i| input.launch(entries, i).samples.as_ref());
     let mut samples = Recording::new(owners, None)?;
     let buffer_stages = P::from_raw(input.entry[0] | input.entry[2]);
     let mut outputs = Pending::new(engine.as_ref(), buffer_stages);
@@ -49,9 +51,8 @@ pub(super) fn record(
     let mut copies = [0; 5];
     let mut writes = HashMap::new();
     let mut draw_index = 0;
-    let mut fixed_dispatch_reads = 0;
+    let mut published_reads = 0;
     let mut helper_wrote = false;
-    let mut precompares = input.precompares.iter().peekable();
     let mut compare_engine = None;
     unsafe {
         ctx.vk
@@ -72,13 +73,14 @@ pub(super) fn record(
     buffers[0] = 1;
     timestamps.begin(cmd);
     samples.reset(cmd);
-    for (at, (entry, kind)) in input.entries.iter().zip(&input.kinds).enumerate() {
+    for (at, (entry, kind)) in entries.iter().zip(&input.kinds).enumerate() {
         let op = entry.op;
         match kind {
             Kind::Dispatch {
                 scope,
                 writes: writes_buffer,
                 flush,
+                ..
             } => {
                 let Op::Launch(launch) = op else {
                     unreachable!()
@@ -110,7 +112,7 @@ pub(super) fn record(
                     buffers[1] += 1;
                 }
                 let [published, acquires, _] = images.launch(cmd, launch.image_uses(), false);
-                fixed_dispatch_reads += published;
+                published_reads += published;
                 rendering.work[2] += acquires;
                 launch.encode(cmd, DrawScope::Open, false, None, None, || Ok(()))?;
                 launch.physical_image_writes(|surface| {
@@ -133,7 +135,7 @@ pub(super) fn record(
                     draw_index += 1;
                     continue;
                 }
-                let launch = input.launch(draw_index);
+                let launch = input.launch(entries, draw_index);
                 let region = draw_index..draw_index + *count as usize;
                 if *flush || *gate_flush {
                     let cause = if *gate_flush {
@@ -178,7 +180,10 @@ pub(super) fn record(
                     rendering.end(ctx, cmd, Cut::BufferDependency);
                     let mut dst = P::empty();
                     let mut reads = A::empty();
-                    for use_ in region.clone().flat_map(|i| input.launch(i).buffer_uses()) {
+                    for use_ in region
+                        .clone()
+                        .flat_map(|i| input.launch(entries, i).buffer_uses())
+                    {
                         dst |= use_.scope.stages;
                         reads |= use_.scope.access;
                     }
@@ -199,14 +204,18 @@ pub(super) fn record(
                 }
                 let continuation = region
                     .clone()
-                    .try_for_each(|i| rendering.continuation(input.launch(i), &images));
+                    .try_for_each(|i| rendering.continuation(input.launch(entries, i), &images));
                 let continued = continuation.is_ok();
                 if let Err(cut) = continuation {
                     rendering.end(ctx, cmd, cut);
                 }
                 for (offset, i) in region.clone().enumerate() {
-                    let [_, scoped, removed] =
-                        images.launch(cmd, input.launch(i).image_uses(), continued || offset != 0);
+                    let [published, scoped, removed] = images.launch(
+                        cmd,
+                        input.launch(entries, i).image_uses(),
+                        continued || offset != 0,
+                    );
+                    published_reads += published;
                     rendering.work[2] += scoped;
                     rendering.work[3] += removed;
                 }
@@ -232,7 +241,7 @@ pub(super) fn record(
                 samples.end_draw(cmd);
                 for (offset, i) in region.enumerate() {
                     rendering.accept(
-                        input.launch(i),
+                        input.launch(entries, i),
                         DrawScope::from_continued(continued || offset != 0),
                         heap,
                     );
@@ -255,32 +264,7 @@ pub(super) fn record(
                     &mut samples,
                 )?;
             }
-            Kind::Compare {
-                gate,
-                flush,
-                anchor,
-            } => {
-                if let Some(batch) = precompares.next_if(|batch| batch.head == at) {
-                    dependencies.before(op, ctx, cmd, &mut rendering);
-                    rendering.end(ctx, cmd, Cut::Command(CommandCut::Compare));
-                    let (table, owner) = compares::record(
-                        ctx,
-                        cmd,
-                        input,
-                        &batch.rows,
-                        predicate.address,
-                        buffer_stages,
-                    )?;
-                    tables.push(table);
-                    compare_engine.get_or_insert(owner);
-                    rendering.compare_preamble(batch.rows.len() as u64);
-                    buffers[1] += 2;
-                }
-                if anchor.is_some() {
-                    // Keep the original guest dependency bookkeeping position.
-                    dependencies.record(op);
-                    continue;
-                }
+            Kind::Compare { gate, flush } => {
                 let Op::Compare(comparison) = op else {
                     unreachable!()
                 };
@@ -436,14 +420,14 @@ pub(super) fn record(
         dependencies: dependencies.work,
         copies,
         buffers,
-        fixed_dispatch_reads,
+        published_reads,
         writes: writes
             .values()
             .map(|surface| Arc::downgrade(&surface.0))
             .collect(),
     };
     tables.extend(outputs.tables);
-    let identity = Arc::new(Identity::capture(input)?);
+    let identity = input;
     // The driver does not expose its recorded command buffer allocation.
     // Keep that part an estimate, separate from charged buffer leases.
     let bytes = 16384 * (1 + u64::from(command.preprocess().is_some()))
@@ -469,7 +453,7 @@ pub(super) fn record(
         _predicate: predicate,
         _engine: engine,
         _compare_engine: compare_engine,
-        hash: input.hash,
+        hash,
         bytes,
         last_use: 0,
         protected: false,

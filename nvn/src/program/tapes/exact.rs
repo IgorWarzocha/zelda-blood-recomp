@@ -26,19 +26,17 @@ pub(super) struct Counts {
     pub dispatches: u64,
     pub replicas: u64,
     pub record_bytes: u64,
-    pub published_reads: u64,
 }
 
-impl From<&Input<'_>> for Counts {
-    fn from(input: &Input<'_>) -> Self {
+impl From<&Identity> for Counts {
+    fn from(input: &Identity) -> Self {
         Self {
             draws: input.draws.len() as u64,
             regions: input.regions,
-            entries: input.entries.len() as u64,
+            entries: input.kinds.len() as u64,
             dispatches: input.dispatches,
             replicas: input.replicas,
             record_bytes: input.record_bytes,
-            published_reads: input.published_reads,
         }
     }
 }

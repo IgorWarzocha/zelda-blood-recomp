@@ -87,18 +87,7 @@ impl Cache {
         exact_key: Option<Vec<u64>>,
         work: &mut [u64; WORK],
     ) -> Result<Option<Product>, Error> {
-        let input = match Input::new(ctx, entries, sources) {
-            Ok(Some(input)) => input,
-            Ok(None) => {
-                work[12] = 1;
-                return Ok(None);
-            }
-            Err(reason) => {
-                work[6 + reason as usize] = 1;
-                return Ok(None);
-            }
-        };
-        let counts = exact::Counts::from(&input);
+        let hash = plan::key(entries, &sources);
         let mut discarded = Vec::new();
         let (prior, last_use) = {
             let mut idle = self
@@ -107,7 +96,7 @@ impl Cache {
                 .map_err(|_| Error::Invalid("retained tape cache poisoned"))?;
             idle.clock = idle.clock.saturating_add(1);
             let last_use = idle.clock;
-            let selected = idle.rows.get_mut(&input.hash).and_then(|rows| {
+            let selected = idle.rows.get_mut(&hash).and_then(|rows| {
                 for index in (0..rows.len()).rev() {
                     if !rows[index].identity.live() {
                         discarded.push(rows.swap_remove(index));
@@ -119,7 +108,7 @@ impl Cache {
                             (Some(old), Some(now)) => Arc::ptr_eq(old, now),
                             (None, None) => true,
                             _ => false,
-                        }) && row.identity.matches(&input)
+                        }) && row.identity.matches(ctx, entries, &sources)
                     })
                     .map(|index| rows.swap_remove(index))
             });
@@ -132,18 +121,18 @@ impl Cache {
             if selected.is_none() && platform::frame_trace::event_enabled("nvn_ordered_batch") {
                 let reason = idle
                     .active
-                    .get(&input.hash)
+                    .get(&hash)
                     .into_iter()
                     .flatten()
                     .filter_map(Weak::upgrade)
                     .filter(|identity| identity.live())
-                    .map(|identity| identity.difference(&input).unwrap_or(25))
+                    .map(|identity| identity.difference(ctx, entries, &sources).unwrap_or(25))
                     .max()
                     .unwrap_or(19);
                 work[reason] += 1;
             }
-            if idle.rows.get(&input.hash).is_some_and(Vec::is_empty) {
-                idle.rows.remove(&input.hash);
+            if idle.rows.get(&hash).is_some_and(Vec::is_empty) {
+                idle.rows.remove(&hash);
             }
             idle.report(work);
             (selected, last_use)
@@ -154,22 +143,41 @@ impl Cache {
         let mut template = match prior {
             Some(template) => template,
             None => {
+                let input = match Identity::new(ctx, entries, sources) {
+                    Ok(Some(input)) => Arc::new(input),
+                    Ok(None) => {
+                        work[12] = 1;
+                        return Ok(None);
+                    }
+                    Err(reason) => {
+                        work[6 + reason as usize] = 1;
+                        return Ok(None);
+                    }
+                };
                 let timestamps = Batches::from_counts(input.sources.iter().copied(), engine)?;
-                let Some(draws) = draws::Draws::new(ctx, &input)? else {
+                let Some(draws) = draws::Draws::new(ctx, entries, &input)? else {
                     work[14] = 1;
                     return Ok(None);
                 };
                 work[46..50].copy_from_slice(&draws.actions.recording_work());
                 work[ROOT_WORK].copy_from_slice(&draws.root_work);
                 work[4..6].copy_from_slice(&draws.publication);
-                let mut template = record::record(ctx, &input, timestamps, engine.cloned(), draws)?;
+                let mut template = record::record(
+                    ctx,
+                    entries,
+                    input,
+                    hash,
+                    timestamps,
+                    engine.cloned(),
+                    draws,
+                )?;
                 template.registry = Arc::downgrade(self);
                 let mut idle = self
                     .idle
                     .lock()
                     .map_err(|_| Error::Invalid("retained tape cache poisoned"))?;
                 idle.active
-                    .entry(input.hash)
+                    .entry(hash)
                     .or_default()
                     .push(Arc::downgrade(&template.identity));
                 idle.live += 1;
@@ -184,7 +192,7 @@ impl Cache {
         .then(Box::<changes::Changes>::default);
         if reused {
             let (counts, explicit_changed) = template.actions.publish(
-                (0..input.draws.len()).map(|i| input.launch(i)),
+                (0..template.identity.draws.len()).map(|i| template.identity.launch(entries, i)),
                 changes.as_deref_mut(),
                 (&mut work[ROOT_WORK]).try_into().unwrap(),
             )?;
@@ -192,7 +200,7 @@ impl Cache {
             work[4..6].copy_from_slice(&counts);
             template.facts.reports[COHORT_WORK].fill(0);
             for table in &mut template.tables {
-                let counts = table.update(input.entries)?;
+                let counts = table.update(entries)?;
                 work[4] += counts[0];
                 work[5] += counts[1];
                 for (sum, value) in template.facts.reports[COHORT_WORK]
@@ -211,7 +219,23 @@ impl Cache {
             work[15] = work[4];
             work[16] = work[5];
         }
-        let seeds = input.seed_images.lend();
+        let counts = exact::Counts::from(template.identity.as_ref());
+        let mut seeds = super::super::seed_images::SeedImages::default();
+        for entry in entries {
+            match entry.op {
+                Op::Launch(launch) => {
+                    for use_ in launch.image_uses() {
+                        seeds.add(&use_.surface);
+                    }
+                }
+                Op::CopyImage(copy) => {
+                    seeds.add(&copy.src);
+                    seeds.add(&copy.dst);
+                }
+                _ => {}
+            }
+        }
+        let seeds = seeds.finish();
         template.exact = exact_key.map(|key| exact::Invocation::new(key, counts, &seeds));
         Ok(Some(
             self.product(template, counts, seeds, reused, work, changes),

@@ -1,24 +1,34 @@
 //! Current operand admission identifies only the native structure that can change.
-use super::super::{buffers, stream::Entry};
-use crate::{commands::Op, context::Context, execute::Launch, samples::Boundary};
-use ash::vk::{self, AccessFlags2 as A, Handle, PipelineStageFlags2 as P};
+use super::super::stream::Entry;
+use super::identity::Identity;
+use crate::{
+    allocation::Buffer,
+    commands::Op,
+    context::Context,
+    execute::{DispatchIdentity, GeneratedIdentity, ImageUse, Launch},
+    samples::Boundary,
+};
+use ash::vk::{Handle, PipelineStageFlags2 as P};
 use std::{
-    collections::{HashMap, HashSet},
+    collections::HashMap,
     hash::{DefaultHasher, Hash, Hasher},
+    sync::{Arc, Weak},
 };
 
-#[derive(Clone, PartialEq, Eq, Hash)]
 pub(super) enum Kind {
     Draw {
+        fixed: Option<Arc<GeneratedIdentity>>,
         count: u32,
         counter: usize,
         gate: Option<u32>,
         copy_gate: bool,
         gate_flush: bool,
         flush: bool,
-        images: Vec<[u64; 4]>,
+        // The binding owns these canonical roles. Idle tapes keep no Surface.
+        images: Weak<[ImageUse]>,
     },
     Dispatch {
+        fixed: DispatchIdentity,
         scope: [u64; 2],
         writes: bool,
         flush: bool,
@@ -26,67 +36,26 @@ pub(super) enum Kind {
     Compare {
         gate: u32,
         flush: bool,
-        anchor: Option<usize>,
     },
     Timestamp((u32, bool)),
     Report((u32, bool), usize),
     Boundary((usize, bool)),
     Barrier([u32; 3]),
     ImageReplica {
-        targets: [u64; 2],
+        owners: [crate::WeakSurface; 2],
         regions: [crate::TextureRegion; 2],
     },
     Copy {
+        owners: [Weak<Buffer>; 2],
         operands: [u64; 5],
         flush: bool,
         origin: usize,
     },
     Fill {
+        owner: Weak<Buffer>,
         operands: [u64; 4],
         flush: bool,
     },
-}
-
-impl Kind {
-    /// Copy addresses remain exact native operands, but variants share the same
-    /// structural bucket so the owner can distinguish operand churn from eviction.
-    fn hash_structure(&self, hash: &mut impl Hasher) {
-        match self {
-            Self::Copy {
-                operands,
-                flush,
-                origin,
-            } => {
-                8u32.hash(hash);
-                operands[4].hash(hash);
-                flush.hash(hash);
-                origin.hash(hash);
-            }
-            Self::Fill { operands, flush } => {
-                9u32.hash(hash);
-                operands[2].hash(hash);
-                flush.hash(hash);
-            }
-            _ => self.hash(hash),
-        }
-    }
-}
-
-pub(super) struct Input<'a> {
-    pub entries: &'a [Entry<'a>],
-    pub kinds: Vec<Kind>,
-    pub draws: Vec<usize>,
-    pub regions: u64,
-    pub record_bytes: u64,
-    pub dispatches: u64,
-    pub replicas: u64,
-    pub sources: Vec<u32>,
-    pub predicates: u32,
-    pub precompares: Vec<super::super::compare_batch::Batch>,
-    pub entry: [u64; 4],
-    pub hash: u64,
-    pub published_reads: u64,
-    pub seed_images: super::super::seed_images::SeedImages,
 }
 
 #[derive(Clone, Copy)]
@@ -99,23 +68,16 @@ pub(super) enum Decline {
     Window,
 }
 
-impl<'a> Input<'a> {
+impl Identity {
     pub fn new(
         ctx: &Context,
-        entries: &'a [Entry<'a>],
+        entries: &[Entry<'_>],
         sources: Vec<u32>,
     ) -> Result<Option<Self>, Decline> {
         if ctx.generated.is_none() {
             return Err(Decline::Capability);
         }
-        let mut targets = HashMap::new();
-        for entry in entries {
-            collect_targets(entry.op, &mut targets);
-        }
-        // An early shader read can name a fixed attachment first bound later.
-        // Interpret uses only once the first-seen target map is complete.
         let mut out = Self {
-            entries,
             kinds: Vec::new(),
             draws: Vec::new(),
             regions: 0,
@@ -123,46 +85,19 @@ impl<'a> Input<'a> {
             dispatches: 0,
             replicas: 0,
             sources,
-            predicates: 0,
-            precompares: Vec::new(),
+            gates: Vec::new(),
             entry: [0; 4],
-            hash: 0,
-            published_reads: 0,
-            seed_images: Default::default(),
+            charges: Vec::new(),
         };
         let mut gates = HashMap::new();
-        let mut produced = HashSet::new();
         let mut pending = super::super::outputs::Writes::default();
-        let shaders = shaders(&ctx.caps);
-        let writers = shaders | P::ALL_TRANSFER;
-        let readers = writers | P::VERTEX_ATTRIBUTE_INPUT | P::INDEX_INPUT | P::DRAW_INDIRECT;
-        for (at, entry) in out.entries.iter().enumerate() {
+        for (at, entry) in entries.iter().enumerate() {
             // Fixed tape transfers are Vulkan copies/fills, which ignore a
             // condition. The ordinary encoder executes these with a shader.
             if entry.gate.is_some() && crate::predicate::transfer::is_action(entry.op) {
                 return Err(Decline::Operation);
             }
-            buffers::visit(entry.op, |span, scope| {
-                let extra = if span.buffer.conditional {
-                    P::CONDITIONAL_RENDERING_EXT
-                } else {
-                    P::empty()
-                };
-                out.entry[0] |= (if scope.write {
-                    readers | extra
-                } else {
-                    writers
-                })
-                .as_raw();
-                out.entry[1] |= (if scope.write {
-                    A::MEMORY_READ | A::MEMORY_WRITE
-                } else {
-                    A::MEMORY_WRITE
-                })
-                .as_raw();
-                out.entry[2] |= scope.stages.as_raw();
-                out.entry[3] |= scope.access.as_raw();
-            });
+            let buffer_writes = super::matching::entry_scope(ctx, *entry, &mut out.entry);
             let kind = match entry.op {
                 Op::Launch(launch) if launch.draw().is_none() => {
                     if entry.gate.is_some() || launch.needs_materials() {
@@ -179,11 +114,9 @@ impl<'a> Input<'a> {
                     if flush {
                         pending.clear();
                     }
-                    for use_ in launch.image_uses() {
-                        out.seed_images.add(&use_.surface);
-                    }
                     out.dispatches += 1;
                     Kind::Dispatch {
+                        fixed: DispatchIdentity::capture(launch).ok_or(Decline::Arguments)?,
                         scope,
                         writes,
                         flush,
@@ -193,11 +126,11 @@ impl<'a> Input<'a> {
                     let Some(shape) = launch.generated_shape() else {
                         return Err(Decline::Arguments);
                     };
-                    if launch.buffer_uses().any(|u| u.scope.write)
+                    if buffer_writes
                         || launch
                             .image_uses()
                             .iter()
-                            .any(|u| !u.attachment_only && u.writes())
+                            .any(|use_| !use_.attachment_only && use_.writes())
                     {
                         return Err(Decline::Storage);
                     }
@@ -205,12 +138,13 @@ impl<'a> Input<'a> {
                     let (gate, copy_gate) = if let Some(gate) = entry.gate {
                         let key = gate as *const _ as usize;
                         let next = gates.len() as u32;
-                        let index = *gates.entry(key).or_insert(next);
-                        out.entry[0] |= writers.as_raw();
-                        out.entry[1] |= A::MEMORY_WRITE.as_raw();
-                        out.entry[2] |= P::COMPUTE_SHADER.as_raw();
-                        out.entry[3] |= A::SHADER_STORAGE_READ.as_raw();
-                        (Some(index), produced.insert(key))
+                        let mut copy = false;
+                        let index = *gates.entry(key).or_insert_with(|| {
+                            out.gates.push(at);
+                            copy = true;
+                            next
+                        });
+                        (Some(index), copy)
                     } else {
                         (None, false)
                     };
@@ -219,31 +153,15 @@ impl<'a> Input<'a> {
                     if flush || gate_flush {
                         pending.clear();
                     }
-                    let mut images = Vec::new();
-                    for u in launch.image_uses() {
-                        out.seed_images.add(&u.surface);
-                        if let Some(target) = targets.get(&u.surface.0.handle) {
-                            images.push([
-                                *target,
-                                u.stages.as_raw(),
-                                u.access.as_raw(),
-                                u64::from(u.shader_read)
-                                    | u64::from(u.attachment_only) << 1
-                                    | u64::from(u.guest_write) << 2,
-                            ]);
-                        } else if u.shader_read {
-                            out.published_reads += 1;
-                        } else {
-                            return Err(Decline::Storage);
-                        }
-                    }
-                    images.sort_unstable();
-                    if launch.generated_identity().is_none() {
-                        return Err(Decline::Arguments);
-                    }
+                    let images = Arc::downgrade(launch.image_owner().ok_or(Decline::Arguments)?);
+                    let fixed = launch
+                        .generated_identity()
+                        .ok_or(Decline::Arguments)?
+                        .clone();
                     out.record_bytes += u64::from(shape.stride());
                     out.draws.push(at);
                     Kind::Draw {
+                        fixed: Some(fixed),
                         count: 1,
                         counter: launch.samples.as_ref().map_or(0, |owner| owner.identity()),
                         gate,
@@ -263,13 +181,11 @@ impl<'a> Input<'a> {
                     }
                     let key = comparison.gate_identity();
                     let next = gates.len() as u32;
-                    let index = *gates.entry(key).or_insert(next);
-                    produced.insert(key);
-                    Kind::Compare {
-                        gate: index,
-                        flush,
-                        anchor: None,
-                    }
+                    let index = *gates.entry(key).or_insert_with(|| {
+                        out.gates.push(at);
+                        next
+                    });
+                    Kind::Compare { gate: index, flush }
                 }
                 Op::Timestamp(report) => {
                     pending.record(entry.op);
@@ -295,10 +211,8 @@ impl<'a> Input<'a> {
                 }
                 Op::CopyImage(copy) if copy.retained_replica() => {
                     out.replicas += 1;
-                    out.seed_images.add(&copy.src);
-                    out.seed_images.add(&copy.dst);
                     Kind::ImageReplica {
-                        targets: [targets[&copy.src.0.handle], targets[&copy.dst.0.handle]],
+                        owners: [copy.src.downgrade(), copy.dst.downgrade()],
                         regions: [copy.from, copy.to],
                     }
                 }
@@ -308,6 +222,7 @@ impl<'a> Input<'a> {
                         pending.clear();
                     }
                     Kind::Copy {
+                        owners: [Arc::downgrade(&src.buffer), Arc::downgrade(&dst.buffer)],
                         operands: [
                             src.buffer.handle.as_raw(),
                             src.offset,
@@ -325,6 +240,7 @@ impl<'a> Input<'a> {
                         pending.clear();
                     }
                     Kind::Fill {
+                        owner: Arc::downgrade(&dst.buffer),
                         operands: [
                             dst.buffer.handle.as_raw(),
                             dst.offset,
@@ -341,32 +257,28 @@ impl<'a> Input<'a> {
         if out.draws.is_empty() {
             return Ok(None);
         }
-        out.predicates = gates.len() as u32;
-        super::compares::plan(&mut out);
         super::regions::form(
             &mut out,
+            entries,
             ctx.caps
                 .generated_commands
                 .map_or(1, |caps| caps.max_sequences),
         );
-        let mut hash = DefaultHasher::new();
-        out.sources.hash(&mut hash);
         for kind in &out.kinds {
-            kind.hash_structure(&mut hash);
+            if let Kind::Draw {
+                fixed: Some(fixed), ..
+            } = kind
+            {
+                fixed.charges(&mut out.charges);
+            }
         }
-        for &at in &out.draws {
-            let launch = match out.entries[at].op {
-                Op::Launch(launch) => launch,
-                _ => unreachable!(),
-            };
-            (std::sync::Arc::as_ptr(&launch.generated_pipeline().0) as usize).hash(&mut hash);
-        }
-        out.hash = hash.finish();
+        out.charges.sort_unstable_by_key(|(owner, _)| *owner);
+        out.charges.dedup_by_key(|(owner, _)| *owner);
         Ok(Some(out))
     }
 
-    pub fn launch(&self, draw: usize) -> &'a Launch {
-        match self.entries[self.draws[draw]].op {
+    pub fn launch<'a>(&self, entries: &[Entry<'a>], draw: usize) -> &'a Launch {
+        match entries[self.draws[draw]].op {
             Op::Launch(launch) => launch,
             _ => unreachable!(),
         }
@@ -379,28 +291,7 @@ impl<'a> Input<'a> {
     }
 }
 
-fn collect_targets(op: &Op, targets: &mut HashMap<vk::Image, u64>) {
-    let mut note = |surface: &crate::Surface| {
-        let next = targets.len() as u64;
-        targets.entry(surface.0.handle).or_insert(next);
-    };
-    match op {
-        Op::Launch(launch) => match launch.draw() {
-            Some(draw) => draw.targets().for_each(|view| note(view.surface())),
-            None => launch
-                .image_uses()
-                .iter()
-                .for_each(|usage| note(&usage.surface)),
-        },
-        Op::CopyImage(copy) if copy.retained_replica() => {
-            note(&copy.src);
-            note(&copy.dst);
-        }
-        _ => {}
-    }
-}
-
-fn shaders(caps: &crate::GpuCaps) -> P {
+pub(super) fn shaders(caps: &crate::GpuCaps) -> P {
     let mut stages = P::VERTEX_SHADER | P::FRAGMENT_SHADER | P::COMPUTE_SHADER;
     if caps.core.geometry_shader != 0 {
         stages |= P::GEOMETRY_SHADER;
@@ -415,4 +306,42 @@ fn shaders(caps: &crate::GpuCaps) -> P {
         stages |= P::TASK_SHADER_EXT;
     }
     stages
+}
+
+/// Nominate an existing native plan from original scalar shape. Equality and
+/// current range qualification stay with the selected retained plan.
+pub(super) fn key(entries: &[Entry<'_>], sources: &[u32]) -> u64 {
+    let mut hash = DefaultHasher::new();
+    sources.hash(&mut hash);
+    for entry in entries {
+        std::mem::discriminant(entry.op).hash(&mut hash);
+        entry.gate.is_some().hash(&mut hash);
+        match entry.op {
+            Op::Launch(launch) => {
+                launch.draw().is_some().hash(&mut hash);
+                (Arc::as_ptr(&launch.generated_pipeline().0) as usize).hash(&mut hash);
+                launch
+                    .samples
+                    .as_ref()
+                    .map_or(0, |owner| owner.identity())
+                    .hash(&mut hash);
+            }
+            Op::Timestamp(report) => report.position().hash(&mut hash),
+            Op::SampleReport(owner, report) => {
+                owner.identity().hash(&mut hash);
+                report.position().hash(&mut hash);
+            }
+            Op::SampleBoundary(owner, boundary) => {
+                owner.identity().hash(&mut hash);
+                matches!(boundary, Boundary::Reset).hash(&mut hash);
+            }
+            Op::Copy { src, origin, .. } => {
+                src.len.hash(&mut hash);
+                origin.stat_index().hash(&mut hash);
+            }
+            Op::Fill { dst, .. } => dst.len.hash(&mut hash),
+            _ => {}
+        }
+    }
+    hash.finish()
 }

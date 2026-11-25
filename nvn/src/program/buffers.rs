@@ -35,13 +35,24 @@ pub(crate) fn visit(op: &Op, mut add: impl FnMut(&Span, Scope)) {
         }
         Op::SampleBoundary(owner, _) => add(
             owner.words(),
-            // Report batches use compute; clockless reset-only streams use fill.
             Scope::new(
-                P::CLEAR | P::COMPUTE_SHADER,
-                A::TRANSFER_WRITE | A::SHADER_STORAGE_READ | A::SHADER_STORAGE_WRITE,
+                P::COMPUTE_SHADER,
+                A::SHADER_STORAGE_READ | A::SHADER_STORAGE_WRITE,
                 true,
             ),
         ),
+        Op::SampleReduce(queries) => {
+            if let Some(query) = queries.first() {
+                add(
+                    query.owner().words(),
+                    Scope::new(
+                        P::COMPUTE_SHADER,
+                        A::SHADER_STORAGE_READ | A::SHADER_STORAGE_WRITE,
+                        true,
+                    ),
+                );
+            }
+        }
         Op::SampleReport(owner, report) => {
             add(
                 owner.words(),
@@ -109,8 +120,7 @@ pub(crate) fn visit(op: &Op, mut add: impl FnMut(&Span, Scope)) {
         | Op::InitializeImage(_)
         | Op::Barrier(_)
         | Op::HostRead(_)
-        | Op::HostRaw(_)
-        | Op::SampleReduce(_) => {}
+        | Op::HostRaw(_) => {}
     }
 }
 

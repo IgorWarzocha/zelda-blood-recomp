@@ -67,13 +67,27 @@ impl Report {
 }
 
 impl Device {
+    pub(crate) fn report_engine(&mut self) -> Result<Arc<Engine>, Error> {
+        if let Some(engine) = &self.report_executor {
+            return Ok(engine.clone());
+        }
+        let engine = Arc::new(Engine::new(self.context())?);
+        self.report_executor = Some(engine.clone());
+        Ok(engine)
+    }
+
     pub fn set_timestamp_clock(&mut self, now: fn() -> u64, hz: u64) -> Result<(), Error> {
         if self.timestamps.is_some() || hz == 0 {
             return Err(Error::Invalid(
                 "already installed or invalid NVN timestamp clock",
             ));
         }
-        let clock = Clock::new(self.context(), now, hz)?;
+        if self.context().timestamps.is_none() {
+            return Err(Error::Invalid(
+                "requires device-calibrated Vulkan timestamps and Float64",
+            ));
+        }
+        let clock = Clock::new(self.report_engine()?, now, hz);
         self.preparation
             .0
             .clock
@@ -145,7 +159,14 @@ impl Engine {
             epoch,
             reports: crate::upload_arena::Uploads::shader_data(),
         };
-        let words = include_bytes!("reports.comp.spv")
+        // Exact counters do not require a clock or Float64. Both capability
+        // variants execute the same report table; only calibration is optional.
+        let code: &[u8] = if ctx.timestamps.is_some() {
+            include_bytes!("reports.comp.spv")
+        } else {
+            include_bytes!("reports-counts.comp.spv")
+        };
+        let words = code
             .chunks_exact(4)
             .map(|b| u32::from_le_bytes(b.try_into().unwrap()))
             .collect::<Vec<_>>();
@@ -158,7 +179,7 @@ impl Engine {
         };
         result.pipeline = unsafe {
             ctx.renderer
-                .create_compute_pipeline(layout, &shader, "nvn.timestamp_report")
+                .create_compute_pipeline(layout, &shader, "nvn.query_report")
         }?;
         Ok(result)
     }
