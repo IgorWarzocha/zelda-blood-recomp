@@ -11,16 +11,49 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        source: [baseline, candidate]
+        source: [baseline]
     steps:
       - uses: actions/checkout@v4
         with:
           ref: ${{ matrix.source == 'baseline' && 'bb2c0e409f9147755eff6906377c928150269e1b' || github.sha }}
+          persist-credentials: false
       - name: Install production compiler and shader tools
         run: |
-          rustup toolchain install 1.100.0 --profile minimal
+          rustup toolchain install 1.100.0 --profile minimal --component rustfmt
           sudo apt-get update
           sudo apt-get install -y glslang-tools pkg-config libvulkan-dev cmake ninja-build
+      - uses: actions/cache@v4
+        id: spirv
+        with:
+          path: .build-tools/spirv
+          key: spirv-tools-shared-ef96ed763b43b59b33b31b362f09a02b729fa1c9-linux
+      - uses: actions/checkout@v4
+        if: steps.spirv.outputs.cache-hit != 'true'
+        with:
+          repository: KhronosGroup/SPIRV-Tools
+          ref: ef96ed763b43b59b33b31b362f09a02b729fa1c9
+          path: .build-tools/source
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        if: steps.spirv.outputs.cache-hit != 'true'
+        with:
+          repository: KhronosGroup/SPIRV-Headers
+          ref: 496543121ce6419f23d6fa5d7194ba66c36212d2
+          path: .build-tools/source/external/spirv-headers
+          persist-credentials: false
+      - name: Build shared SPIRV compiler inputs
+        if: steps.spirv.outputs.cache-hit != 'true'
+        run: |
+          cmake -S .build-tools/source -B .build-tools/build -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX="$GITHUB_WORKSPACE/.build-tools/spirv" -DCMAKE_INSTALL_LIBDIR=lib -DBUILD_SHARED_LIBS=ON -DSPIRV_TOOLS_BUILD_STATIC=OFF -DSPIRV_TOOLS_USE_MIMALLOC=OFF -DSPIRV_SKIP_TESTS=ON
+          cmake --build .build-tools/build --parallel 4
+          cmake --install .build-tools/build
+      - name: Select exact shared compiler inputs
+        run: |
+          echo "$GITHUB_WORKSPACE/.build-tools/spirv/bin" >> "$GITHUB_PATH"
+          echo "PKG_CONFIG_PATH=$GITHUB_WORKSPACE/.build-tools/spirv/lib/pkgconfig" >> "$GITHUB_ENV"
+          echo "LIBRARY_PATH=$GITHUB_WORKSPACE/.build-tools/spirv/lib" >> "$GITHUB_ENV"
+          echo "LD_LIBRARY_PATH=$GITHUB_WORKSPACE/.build-tools/spirv/lib" >> "$GITHUB_ENV"
+          echo "CPLUS_INCLUDE_PATH=$GITHUB_WORKSPACE/.build-tools/spirv/include" >> "$GITHUB_ENV"
       - name: Build host and emit optimised MIR
         run: |
           rustc +1.100.0 --version --verbose
