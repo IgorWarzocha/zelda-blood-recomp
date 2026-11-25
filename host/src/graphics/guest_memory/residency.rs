@@ -46,7 +46,7 @@ impl Default for Registry {
 
 #[derive(Default)]
 pub(super) struct Entries {
-    materials: aliases::MaterialPlans,
+    effects: aliases::Effects,
     pub(super) owners: HashMap<u64, Owner>,
     owner_index: owners::Index,
     // Installation and retirement share the original owner generation.

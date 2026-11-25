@@ -70,9 +70,9 @@ impl Registry {
                 mappings.push(product.mapping);
                 writers_complete &= !product.missing_writer;
                 missing |= product.missing;
-                product.effect.segments.clone()
+                Some(product.effect)
             } else {
-                Arc::default()
+                None
             };
             let mut materials = Vec::new();
             for dir in point
@@ -81,11 +81,17 @@ impl Registry {
                 .flatten()
                 .filter(|dir| dir.texture_accesses().len() != 0 || dir.ordered_count() != 0)
             {
-                let product = entries.material(pools, dir)?;
-                mappings.push(product.mapping);
-                missing |= product.missing;
-                writers_complete &= !product.missing_writer;
-                if product.accesses.is_some() || dir.ordered_count() != 0 {
+                let mut effects = Vec::new();
+                for source in dir.texture_effects() {
+                    let product = entries.effect_rows(pools, source, dir.ordered_count() != 0)?;
+                    mappings.push(product.mapping);
+                    missing |= product.missing;
+                    writers_complete &= !product.missing_writer;
+                    if product.effect.len() != 0 {
+                        effects.push(product.effect);
+                    }
+                }
+                if !effects.is_empty() || dir.ordered_count() != 0 {
                     let qualifier = point
                         .qualifiers
                         .iter()
@@ -102,12 +108,12 @@ impl Registry {
                         .cloned();
                     materials.push(Bound {
                         material: dir.clone(),
-                        rows: product.accesses,
+                        effects: rows::material(effects),
                         qualifier,
                     });
                 }
             }
-            if !point.physical.is_empty() || !images.is_empty() || !materials.is_empty() {
+            if !point.physical.is_empty() || images.is_some() || !materials.is_empty() {
                 let word_selectors = materials.iter().any(|group| group.qualifier.is_some());
                 let selection = word_selectors
                     || materials

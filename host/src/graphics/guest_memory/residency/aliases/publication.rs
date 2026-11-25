@@ -94,13 +94,13 @@ impl Resources {
                 )?;
             }
         }
-        let images = rows::Segment::split(images);
+        let images = rows::Effect::new(images);
         let mut cut = self.aliases.cut();
         let mut bridges = Vec::new();
         cut.operation::<false>(
             raw,
             std::iter::empty(),
-            images.iter().map(rows::Group::Segment),
+            std::iter::once(rows::Group::new(&images)),
             false,
             None,
             &mut [0; 4],
