@@ -23,19 +23,8 @@ pub enum DrawArgs {
     MeshIndirect {
         source: PhysicalSlice,
     },
-    Direct {
-        count: u32,
-        instances: u32,
-        first: u32,
-        first_instance: u32,
-    },
-    Indexed {
-        count: u32,
-        instances: u32,
-        first: u32,
-        vertex_offset: i32,
-        first_instance: u32,
-    },
+    Direct(vk::DrawIndirectCommand),
+    Indexed(vk::DrawIndexedIndirectCommand),
     Indirect {
         source: PhysicalSlice,
         indexed: bool,
@@ -87,7 +76,7 @@ impl Draw {
     pub(crate) fn check(&self) -> Result<(), Error> {
         let indexed = matches!(
             &self.args,
-            DrawArgs::Indexed { .. } | DrawArgs::Indirect { indexed: true, .. }
+            DrawArgs::Indexed(_) | DrawArgs::Indirect { indexed: true, .. }
         );
         if indexed && self.index.is_none() {
             return Err(Error::Invalid("indexed draw without index buffer"));

@@ -6,7 +6,7 @@ use crate::{
     allocation::Span,
     commands::Op,
     context::Context,
-    hazards::{Hazards, Uses},
+    hazards::{Hazards, Scope, Use},
     program::tapes::data::{self, Patch, Table},
 };
 use ash::vk::{self, AccessFlags2 as A, PipelineStageFlags2 as P};
@@ -24,7 +24,7 @@ pub(super) struct Batch {
     pub words: Vec<u64>,
     pub pointers: Vec<u64>,
     pub copies: Vec<copies::Copy>,
-    pub uses: Uses,
+    uses: Vec<Use>,
     pub patches: Vec<Patch>,
 }
 
@@ -44,6 +44,22 @@ pub(super) enum Comparison<'a> {
 }
 
 impl Batch {
+    pub fn use_buffer(&mut self, span: &Span, scope: Scope) {
+        if span.len != 0
+            && !self.uses.last().is_some_and(|last| {
+                Arc::ptr_eq(&last.span.buffer, &span.buffer)
+                    && last.span.offset == span.offset
+                    && last.span.len == span.len
+                    && last.scope == scope
+            })
+        {
+            self.uses.push(Use {
+                span: span.clone(),
+                scope,
+            });
+        }
+    }
+
     pub fn count(&self) -> usize {
         self.words.len() / 8
     }
@@ -66,7 +82,7 @@ impl Batch {
         if let Some(comparison) = comparison {
             let words = match comparison {
                 Comparison::Ordinary(op, words) => {
-                    super::buffers::visit(op, |span, scope| self.uses.add(span, scope));
+                    super::buffers::visit(op, |span, scope| self.use_buffer(span, scope));
                     words
                 }
                 Comparison::Retained(compare) => {
@@ -94,9 +110,10 @@ impl Batch {
         let address = match target {
             Target::Ordinary(seen) => {
                 let table = engine.report_data(&self.words)?;
-                let uses = self.uses.finish();
+                // All rows describe this one report dispatch. Hazards admits
+                // them together before replacing any prior writer history.
                 let dependencies = seen.access(|visit| {
-                    for use_ in &uses {
+                    for use_ in &self.uses {
                         visit(&use_.span, use_.scope);
                     }
                 });
