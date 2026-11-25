@@ -43,7 +43,7 @@ struct Template {
     identity: Arc<identity::Identity>,
     registry: Weak<Cache>,
     facts: facts::Facts,
-    exact: Option<exact::Invocation>,
+    exact: Option<exact::Key>,
     timestamps: Batches,
     actions: TapeActions,
     tables: Vec<Table>,
@@ -161,17 +161,15 @@ impl Cache {
     fn product(
         self: &Arc<Self>,
         mut template: Template,
-        counts: exact::Counts,
-        seeds: Vec<crate::Surface>,
         reused: bool,
         work: &mut [u64; WORK],
         changes: Option<Box<changes::Changes>>,
     ) -> Product {
         work[usize::from(reused)] = 1;
-        work[2] = counts.draws;
-        work[3] = counts.entries;
-        work[44] = counts.dispatches;
-        work[45] = counts.replicas;
+        work[2] = template.identity.draws.len() as u64;
+        work[3] = template.identity.kinds.len() as u64;
+        work[44] = template.identity.dispatches;
+        work[45] = template.identity.replicas;
         let preprocess = template
             .command
             .preprocess()
@@ -187,7 +185,7 @@ impl Cache {
         } else {
             0
         };
-        let recorded = template.facts.recorded(counts, seeds, reused);
+        let recorded = template.facts.recorded(&template.identity, reused);
         let reuse_of_retired = reused && template.physically_retired;
         template.physically_retired = false;
         Product {
@@ -251,7 +249,11 @@ impl Template {
     }
 
     fn private_bytes(&self) -> u64 {
-        self.bytes + self.exact.as_ref().map_or(0, exact::Invocation::bytes)
+        self.bytes
+            + self
+                .exact
+                .as_deref()
+                .map_or(0, |key| std::mem::size_of_val(key) as u64)
     }
 }
 

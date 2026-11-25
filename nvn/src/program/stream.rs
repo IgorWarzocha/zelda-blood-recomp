@@ -12,15 +12,13 @@ use crate::{
     Error,
     commands::Op,
     context::Context,
-    hazards::{Hazards, Uses, access},
+    hazards::{BufferScope, Hazards},
     surface::Surface,
 };
 use ash::vk;
 use std::sync::Arc;
 pub(super) mod commands;
-mod summary;
 use commands::Chain;
-use summary::Summary;
 mod recording;
 mod tiling;
 use recording::record_prepared;
@@ -203,11 +201,6 @@ impl<'a> Prepared<'a> {
 
 impl<'a> Stream<'a> {
     pub fn ops(self) -> impl Iterator<Item = &'a Op> {
-        self.gated_ops().map(|(op, _)| op)
-    }
-
-    pub fn gated_ops(self) -> impl Iterator<Item = (&'a Op, Option<&'a crate::predicate::Gate>)> {
-        ordered::interleaved(self.source, self.bridges, self.launches)
-            .map(move |(op, original)| (op, if original { self.gate } else { None }))
+        ordered::interleaved(self.source, self.bridges, self.launches).map(|(op, _)| op)
     }
 }

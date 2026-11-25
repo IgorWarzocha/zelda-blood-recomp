@@ -102,7 +102,7 @@ impl Idle {
         let recency = template.recency();
         self.recency.insert(recency);
         if let Some(exact) = &template.exact {
-            self.exact.insert(exact.key.clone(), recency);
+            self.exact.insert(exact.clone(), recency);
         }
         self.rows.entry(template.hash).or_default().push(template);
         self.trim()
@@ -202,9 +202,9 @@ impl Idle {
         let recency = template.recency();
         self.recency.remove(&recency);
         if let Some(exact) = &template.exact
-            && self.exact.get(&exact.key) == Some(&recency)
+            && self.exact.get(exact) == Some(&recency)
         {
-            self.exact.remove(&exact.key);
+            self.exact.remove(exact);
         }
     }
 

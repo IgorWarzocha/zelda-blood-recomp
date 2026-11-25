@@ -33,24 +33,24 @@ impl Launch {
                     draw.vertices.len()
                 );
                 match &draw.args {
-                    crate::DrawArgs::Direct {
-                        count,
-                        instances,
-                        first,
+                    crate::DrawArgs::Direct(vk::DrawIndirectCommand {
+                        vertex_count: count,
+                        instance_count: instances,
+                        first_vertex: first,
                         first_instance,
-                    } => {
+                    }) => {
                         let _ = write!(
                             label,
                             " draw=direct count={count} instances={instances} first={first} first_instance={first_instance}"
                         );
                     }
-                    crate::DrawArgs::Indexed {
-                        count,
-                        instances,
-                        first,
+                    crate::DrawArgs::Indexed(vk::DrawIndexedIndirectCommand {
+                        index_count: count,
+                        instance_count: instances,
+                        first_index: first,
                         vertex_offset,
                         first_instance,
-                    } => {
+                    }) => {
                         let _ = write!(
                             label,
                             " draw=indexed count={count} instances={instances} first={first} vertex_offset={vertex_offset} first_instance={first_instance}"

@@ -139,7 +139,7 @@ impl Pending {
             let counter_address = counter.map_or(0, |owner| {
                 let span = owner.words();
                 if entry.is_none() {
-                    batch.uses.add(
+                    batch.use_buffer(
                         span,
                         Scope::new(
                             P::COMPUTE_SHADER,
@@ -165,7 +165,7 @@ impl Pending {
                         word: batch.words.len() + 2,
                     });
                 } else {
-                    batch.uses.add(
+                    batch.use_buffer(
                         &report.dst,
                         Scope::new(P::COMPUTE_SHADER, A::SHADER_STORAGE_WRITE, true),
                     );

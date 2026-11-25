@@ -1,6 +1,7 @@
 //! Immutable private query effects and weak publication targets accompany replay.
 use super::super::{outputs, rendering::Cuts, stream::Recorded};
 use crate::{
+    WeakSurface,
     samples::Effects,
     surface::{Image, Surface},
 };
@@ -17,16 +18,14 @@ pub(super) struct Facts {
     pub buffers: [u64; 4],
     pub published_reads: u64,
     pub writes: Vec<Weak<Image>>,
+    // Initializers belong to new image incarnations. Admission can consume an
+    // armed seed but never rearm it, so matched fixed owners lend this one list.
+    pub seeds: Box<[WeakSurface]>,
 }
 
 impl Facts {
-    pub fn recorded(
-        &self,
-        counts: super::exact::Counts,
-        seed_images: Vec<Surface>,
-        reused: bool,
-    ) -> Recorded {
-        let draws = counts.draws;
+    pub fn recorded(&self, input: &super::identity::Identity, reused: bool) -> Recorded {
+        let draws = input.draws.len() as u64;
         let mut native = [0; 10];
         native[usize::from(reused)] = 1;
         native[8] = self.samples.slots.len() as u64;
@@ -35,15 +34,15 @@ impl Facts {
             tapes: Vec::new(),
             generated_work: [
                 draws,
-                counts.regions,
+                input.regions,
                 draws,
-                counts.record_bytes,
+                input.record_bytes,
                 0,
                 0,
                 0,
                 0,
                 0,
-                counts.regions,
+                input.regions,
             ],
             generated_refusals: [0; 9],
             native_work: native,
@@ -63,7 +62,12 @@ impl Facts {
                 .iter()
                 .map(|image| Surface(image.upgrade().expect("matched tape target")))
                 .collect(),
-            seed_images,
+            seed_images: self
+                .seeds
+                .iter()
+                .filter_map(WeakSurface::upgrade)
+                .filter(|surface| surface.pending_seed().is_some())
+                .collect(),
             has_shaders: true,
             scene: Vec::new(),
             window_writes: Default::default(),

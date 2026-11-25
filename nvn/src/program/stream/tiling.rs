@@ -47,6 +47,6 @@ pub(super) fn record(
     for transfer in run.transfers() {
         debug_assert!(transfer.to_image());
         transfer.visit_raw(|span| seen.acquired_read(span, scope));
-        images.write(transfer.image().0.handle);
+        images.write(transfer.image());
     }
 }

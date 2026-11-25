@@ -6,9 +6,10 @@ use crate::{
     commands::Op,
     context::Context,
     execute::{DispatchIdentity, GeneratedIdentity, ImageUse, Launch},
+    hazards::{BufferScope, Scope},
     samples::Boundary,
 };
-use ash::vk::{Handle, PipelineStageFlags2 as P};
+use ash::vk::{AccessFlags2 as A, Handle, PipelineStageFlags2 as P};
 use std::{
     collections::HashMap,
     hash::{DefaultHasher, Hash, Hasher},
@@ -19,6 +20,8 @@ pub(super) enum Kind {
     Draw {
         fixed: Option<Arc<GeneratedIdentity>>,
         count: u32,
+        max_draw_count: u32,
+        scope: BufferScope,
         counter: usize,
         gate: Option<u32>,
         copy_gate: bool,
@@ -29,8 +32,7 @@ pub(super) enum Kind {
     },
     Dispatch {
         fixed: DispatchIdentity,
-        scope: [u64; 2],
-        writes: bool,
+        scope: BufferScope,
         flush: bool,
     },
     Compare {
@@ -86,7 +88,7 @@ impl Identity {
             replicas: 0,
             sources,
             gates: Vec::new(),
-            entry: [0; 4],
+            entry: BufferScope::default(),
             charges: Vec::new(),
         };
         let mut gates = HashMap::new();
@@ -97,18 +99,10 @@ impl Identity {
             if entry.gate.is_some() && crate::predicate::transfer::is_action(entry.op) {
                 return Err(Decline::Operation);
             }
-            let buffer_writes = super::matching::entry_scope(ctx, *entry, &mut out.entry);
             let kind = match entry.op {
                 Op::Launch(launch) if launch.draw().is_none() => {
                     if entry.gate.is_some() || launch.needs_materials() {
                         return Err(Decline::Operation);
-                    }
-                    let mut scope = [0; 2];
-                    let mut writes = false;
-                    for use_ in launch.buffer_uses() {
-                        scope[0] |= use_.scope.stages.as_raw();
-                        scope[1] |= use_.scope.access.as_raw();
-                        writes |= use_.scope.write;
                     }
                     let flush = pending.touches(entry.op);
                     if flush {
@@ -117,8 +111,7 @@ impl Identity {
                     out.dispatches += 1;
                     Kind::Dispatch {
                         fixed: DispatchIdentity::capture(launch).ok_or(Decline::Arguments)?,
-                        scope,
-                        writes,
+                        scope: launch.buffer_scope(),
                         flush,
                     }
                 }
@@ -126,16 +119,16 @@ impl Identity {
                     let Some(shape) = launch.generated_shape() else {
                         return Err(Decline::Arguments);
                     };
-                    if buffer_writes
-                        || launch
-                            .image_uses()
-                            .iter()
-                            .any(|use_| !use_.attachment_only && use_.writes())
-                    {
+                    if !launch.readonly_storage() {
                         return Err(Decline::Storage);
                     }
                     let flush = pending.touches(entry.op);
                     let (gate, copy_gate) = if let Some(gate) = entry.gate {
+                        out.entry.scope.join(Scope::new(
+                            P::COMPUTE_SHADER,
+                            A::SHADER_STORAGE_READ,
+                            false,
+                        ));
                         let key = gate as *const _ as usize;
                         let next = gates.len() as u32;
                         let mut copy = false;
@@ -163,6 +156,8 @@ impl Identity {
                     Kind::Draw {
                         fixed: Some(fixed),
                         count: 1,
+                        max_draw_count: launch.generated_draw_count().max(1),
+                        scope: launch.buffer_scope(),
                         counter: launch.samples.as_ref().map_or(0, |owner| owner.identity()),
                         gate,
                         copy_gate,
@@ -252,6 +247,7 @@ impl Identity {
                 }
                 _ => return Err(Decline::Operation),
             };
+            out.entry.join(super::super::buffers::scope(entry.op, None));
             out.kinds.push(kind);
         }
         if out.draws.is_empty() {
@@ -289,23 +285,6 @@ impl Identity {
             matches!(self.kinds[at], Kind::Draw { count, .. } if count != 0).then_some(i)
         })
     }
-}
-
-pub(super) fn shaders(caps: &crate::GpuCaps) -> P {
-    let mut stages = P::VERTEX_SHADER | P::FRAGMENT_SHADER | P::COMPUTE_SHADER;
-    if caps.core.geometry_shader != 0 {
-        stages |= P::GEOMETRY_SHADER;
-    }
-    if caps.core.tessellation_shader != 0 {
-        stages |= P::TESSELLATION_CONTROL_SHADER | P::TESSELLATION_EVALUATION_SHADER;
-    }
-    if caps.mesh_shader {
-        stages |= P::MESH_SHADER_EXT;
-    }
-    if caps.task_shader {
-        stages |= P::TASK_SHADER_EXT;
-    }
-    stages
 }
 
 /// Nominate an existing native plan from original scalar shape. Equality and

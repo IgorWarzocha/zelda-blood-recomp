@@ -17,7 +17,6 @@ mod preparation;
 pub(crate) mod probe;
 mod raw;
 mod rendering;
-mod seed_images;
 pub(crate) mod shader_data;
 mod source;
 pub(crate) mod storage;

@@ -8,9 +8,9 @@ impl Draw {
         &self,
         dynamic_vertex_input: bool,
     ) -> Result<DrawKind, &'static str> {
-        let kind = match self.args {
-            DrawArgs::Direct { .. } => DrawKind::Direct,
-            DrawArgs::Indexed { .. } => DrawKind::Indexed,
+        let kind = match &self.args {
+            DrawArgs::Direct(_) => DrawKind::Direct,
+            DrawArgs::Indexed(_) => DrawKind::Indexed,
             DrawArgs::Mesh { .. } => DrawKind::Mesh,
             _ => return Err("unsupported_args"),
         };
@@ -28,7 +28,7 @@ impl Draw {
                 return Err("duplicate_binding");
             }
         }
-        if matches!(kind, DrawKind::Indexed) {
+        if kind == DrawKind::Indexed {
             native_size(&self.index.as_ref().ok_or("index_bounds")?.0).ok_or("index_bounds")?;
         }
         Ok(kind)
@@ -49,47 +49,40 @@ impl Draw {
                 .ok_or(Error::Invalid("generated vertex stride"))?;
             buffer(&mut emit, Field::Vertex, slice, stride)?;
         }
-        match self.args {
-            DrawArgs::Direct {
-                count,
-                instances,
-                first,
-                first_instance,
-            } => {
-                words(
-                    &mut emit,
-                    Field::Arguments,
-                    [count, instances, first, first_instance],
-                )?;
+        if matches!(self.args, DrawArgs::Indexed(_)) {
+            let (slice, kind) = self
+                .index
+                .as_ref()
+                .expect("admitted generated index buffer");
+            buffer(&mut emit, Field::Index, slice, kind.as_raw() as u32)?;
+        }
+        match &self.args {
+            args @ (DrawArgs::Direct(_) | DrawArgs::Indexed(_) | DrawArgs::Mesh { .. }) => {
+                emit(Field::Arguments, args.native_bytes())?;
             }
-            DrawArgs::Indexed {
-                count,
-                instances,
-                first,
-                vertex_offset,
-                first_instance,
-            } => {
-                let (slice, kind) = self
-                    .index
-                    .as_ref()
-                    .ok_or(Error::Invalid("generated index buffer"))?;
-                buffer(&mut emit, Field::Index, slice, kind.as_raw() as u32)?;
-                words(
-                    &mut emit,
-                    Field::Arguments,
-                    [
-                        count,
-                        instances,
-                        first,
-                        vertex_offset as u32,
-                        first_instance,
-                    ],
-                )?;
-            }
-            DrawArgs::Mesh { groups } => words(&mut emit, Field::Arguments, groups)?,
             _ => return Err(Error::Invalid("unsupported generated draw arguments")),
         }
         Ok(())
+    }
+}
+
+impl DrawArgs {
+    fn native_bytes(&self) -> &[u8] {
+        // These original payloads are the Vulkan ABI, with only initialized
+        // 32-bit scalar fields and no padding. No draw words are reconstructed.
+        const {
+            assert!(std::mem::size_of::<vk::DrawIndirectCommand>() == 16);
+        }
+        const {
+            assert!(std::mem::size_of::<vk::DrawIndexedIndirectCommand>() == 20);
+        }
+        let (data, len) = match self {
+            Self::Direct(args) => (std::ptr::from_ref(args).cast::<u8>(), 16),
+            Self::Indexed(args) => (std::ptr::from_ref(args).cast::<u8>(), 20),
+            Self::Mesh { groups } => (groups.as_ptr().cast::<u8>(), 12),
+            _ => unreachable!("direct native arguments are already qualified"),
+        };
+        unsafe { std::slice::from_raw_parts(data, len) }
     }
 }
 
@@ -103,18 +96,19 @@ fn buffer(
     slice: &PhysicalSlice,
     last: u32,
 ) -> Result<(), Error> {
-    let size = native_size(slice).ok_or(Error::Invalid("generated buffer range"))?;
+    // This immutable Draw's generated_kind already admitted the exact range.
+    let size = slice.size() as u32;
     emit(field, &slice.address().to_ne_bytes())?;
-    words(emit, field, [size, last])
+    words(emit, field, &[size, last])
 }
 
-fn words<const N: usize>(
+fn words(
     emit: &mut impl FnMut(Field, &[u8]) -> Result<(), Error>,
     field: Field,
-    words: [u32; N],
+    words: &[u32],
 ) -> Result<(), Error> {
     // Native scalar words have no padding; borrow their initialized bytes.
     emit(field, unsafe {
-        std::slice::from_raw_parts(words.as_ptr().cast(), N * 4)
+        std::slice::from_raw_parts(words.as_ptr().cast(), std::mem::size_of_val(words))
     })
 }

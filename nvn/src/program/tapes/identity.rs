@@ -5,7 +5,7 @@ use super::plan::Kind;
 pub(super) struct Identity {
     pub kinds: Vec<Kind>,
     pub sources: Vec<u32>,
-    pub entry: [u64; 4],
+    pub entry: crate::hazards::BufferScope,
     pub draws: Vec<usize>,
     pub regions: u64,
     pub gates: Vec<usize>,
@@ -26,10 +26,6 @@ impl Identity {
             + vec_bytes(&self.draws)
             + vec_bytes(&self.gates)
             + vec_bytes(&self.charges)) as u64
-    }
-
-    pub fn live(&self) -> bool {
-        self.expired() == 0
     }
 
     pub fn expired(&self) -> u8 {
