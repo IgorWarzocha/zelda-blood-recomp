@@ -72,43 +72,6 @@ impl Preparation {
         ))
     }
 
-    /// Populate the original operand slice directly. The subsequent device copy
-    /// needs writable compute storage or the draw operand's private access role.
-    pub fn indirect_shader_bank(
-        &self,
-        input: &crate::constant_input::Inputs,
-        compute: bool,
-    ) -> Result<PhysicalSlice, Error> {
-        let span = self.bank_span(input, |_| {})?;
-        Ok(if compute {
-            PhysicalSlice::private(span, true)
-        } else {
-            PhysicalSlice::draw_operand(span)
-        })
-    }
-
-    pub fn patched_shader_bank(
-        &self,
-        input: &crate::constant_input::Inputs,
-        patch: impl FnOnce(&mut [u8]),
-    ) -> Result<PhysicalSlice, Error> {
-        Ok(PhysicalSlice::private(self.bank_span(input, patch)?, false))
-    }
-
-    fn bank_span(
-        &self,
-        input: &crate::constant_input::Inputs,
-        patch: impl FnOnce(&mut [u8]),
-    ) -> Result<crate::allocation::Span, Error> {
-        let span = self.0.shader_data.reserve(self.context(), input.len())?;
-        crate::program::shader_data::initialize(&span, |_, bytes| {
-            input.write_zeroed(bytes);
-            patch(bytes);
-            Ok(())
-        })?;
-        Ok(span)
-    }
-
     /// Fresh, disjoint bytes for the owning indirect draw. Never publish a
     /// mapping, descriptor, host observer or retained-bank loan for them.
     pub fn draw_operand_data(&self, bytes: &[u8]) -> Result<PhysicalSlice, Error> {

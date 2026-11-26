@@ -26,7 +26,7 @@ use std::{collections::HashMap, path::Path, sync::Arc};
 
 use banks::Banks;
 pub(super) use banks::{
-    BindingRead, BindingTable, Bindings, BufferOwners, Launch, Range, TableSources,
+    BindingRead, BindingTable, Bindings, BufferOwners, Launch, Range, TableSources, table_mask,
 };
 pub(crate) use cold_startup::startup_shader_worker;
 pub(super) use graphics::GraphicsInterface;

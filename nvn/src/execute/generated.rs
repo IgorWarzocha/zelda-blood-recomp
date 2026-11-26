@@ -7,8 +7,8 @@ mod identity;
 pub(crate) use identity::GeneratedIdentity;
 
 pub(crate) struct GeneratedInputs<'a> {
-    pub roots: &'a [u64],
-    pub immutable: &'a [(u8, crate::ImmutableRoot)],
+    pub roots: &'a [(u8, crate::StageRoot)],
+    pub root_count: usize,
     pub heap: &'a [u8],
     pub ordinals: &'a [native_vk::graphics::OrdinalOperand],
 }
@@ -105,8 +105,8 @@ impl Launch {
             .ok_or(Error::Invalid("generated launch shape is not admitted"))?
             .push_bytes as usize;
         Ok(GeneratedInputs {
-            roots: &self.packet.roots[..(push_bytes - roots.len()) / 8],
-            immutable: &self.packet.immutable_roots,
+            roots: &self.packet.roots,
+            root_count: (push_bytes - roots.len()) / 8,
             heap: roots,
             ordinals: heap.resident_table_operands().unwrap_or_default(),
         })

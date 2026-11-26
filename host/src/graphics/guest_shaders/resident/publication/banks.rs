@@ -1,4 +1,4 @@
-//! Mapping products and private constant versions have independent invalidators.
+//! Guest-backed constant mappings and immutable source constants.
 use super::*;
 
 /// Original artifact proof; unknown/indexed reads retain the whole bank.
@@ -22,7 +22,6 @@ pub(super) enum Binding {
     #[default]
     Empty,
     Mapped(Mapped),
-    Private(nvn::DataPublication),
 }
 pub(super) struct Mapped {
     input: Bank,
@@ -37,17 +36,6 @@ pub(super) struct Bound<'a> {
     pub constant: n::ConstantBank,
     pub uses: nvn::PhysicalInputs,
     pub holes: &'a [nvn::MapVacancy],
-    pub indirect: Option<PhysicalSlice>,
-}
-impl Default for Bound<'_> {
-    fn default() -> Self {
-        Self {
-            constant: n::ConstantBank::default(),
-            uses: Default::default(),
-            holes: &[],
-            indirect: None,
-        }
-    }
 }
 impl Binding {
     pub fn invalidate_reads(&mut self) {
@@ -65,92 +53,8 @@ impl Binding {
         extra_consumer: bool,
         native_prefix: usize,
         fixed_reads: Option<&Arc<[std::ops::Range<u32>]>>,
-        compute_group_reads: Option<u8>,
-        physical_driver_patch: Option<(u64, u64)>,
     ) -> Result<Bound<'_>, BootFault> {
         let bank = &input.operands.banks.banks[slot];
-        if !extra_consumer
-            && native_prefix == 0
-            && matches!(bank, Bank::Private(_))
-            && !(slot == 0 && physical_driver_patch.is_some())
-        {
-            *self = Self::Empty;
-            return Ok(Bound::default());
-        }
-        if let Bank::Private(bytes) = bank {
-            if bytes.len() == 0 {
-                *self = Self::Empty;
-                return Ok(Bound::default());
-            }
-            if slot == 0
-                && let Some((offset, size)) = physical_driver_patch
-            {
-                *self = Self::Empty;
-                let slice = device
-                    .indirect_shader_bank(bytes, input.artifact.stage == n::Stage::Compute)
-                    .map_err(fault)?;
-                let indirect = Some(slice.slice(offset, size).map_err(fault)?);
-                // Compute's argument copy publishes this private bank before
-                // its consumer. The shader cannot write or guest-alias it.
-                // Keep the slice writable so copy/read hazards remain tracked.
-                let constant =
-                    if input.artifact.stage == n::Stage::Compute && (offset, size) == (4, 12) {
-                        immutable_constant(slice.address(), slice.size())?
-                    } else {
-                        constant(slice.address(), slice.size())?
-                    };
-                return Ok(Bound {
-                    constant,
-                    uses: vec![PhysicalUse {
-                        range: slice,
-                        write: false,
-                        read_role: nvn::PhysicalReadRole::Uniform,
-                    }]
-                    .into(),
-                    indirect,
-                    ..Bound::default()
-                });
-            }
-            let prefix = if extra_consumer {
-                bytes.len()
-            } else {
-                native_prefix.min(bytes.len()).next_multiple_of(4)
-            };
-            let mut ignored = [u32::MAX; 3];
-            if slot == 0 && !extra_consumer {
-                if input.omits_first_instance() {
-                    ignored[0] = 0x644;
-                } else if input.artifact.stage == n::Stage::Compute
-                    && let Some(mask) = compute_group_reads
-                {
-                    for (axis, at) in ignored.iter_mut().enumerate() {
-                        if mask & (1 << axis) == 0 {
-                            *at = 4 + axis as u32 * 4;
-                        }
-                    }
-                }
-            }
-            if !matches!(self, Self::Private(_)) {
-                *self = Self::Private(Default::default());
-            }
-            let Self::Private(data) = self else {
-                unreachable!()
-            };
-            let slice = data
-                .publish_bank(
-                    device,
-                    bytes,
-                    prefix,
-                    if extra_consumer { None } else { fixed_reads },
-                    ignored,
-                )
-                .map_err(fault)?;
-            return Ok(Bound {
-                constant: immutable_constant(slice.address(), slice.size())?,
-                uses: data.inputs(slice, nvn::PhysicalReadRole::Uniform),
-                ..Bound::default()
-            });
-        }
         let current = match self {
             Self::Mapped(mapped) => {
                 mapped.input.same_owner(bank)
@@ -174,7 +78,7 @@ impl Binding {
                 Bank::Source { offset, len } => {
                     Some(cache.constant(input.source, *offset, *len, device)?)
                 }
-                Bank::Private(_) => unreachable!(),
+                Bank::Registers(_) => unreachable!("queue operands are stored in the stage image"),
             };
             let constant = if let Some(slice) = &slice {
                 if matches!(bank, Bank::Source { .. }) {
@@ -248,7 +152,6 @@ impl Binding {
             constant: mapped.constant,
             uses: mapped.reads.clone(),
             holes: &mapped.holes,
-            indirect: None,
         })
     }
 }

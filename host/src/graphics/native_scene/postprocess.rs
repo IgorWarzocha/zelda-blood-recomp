@@ -326,7 +326,6 @@ impl Compute {
             _ => None,
         };
         let fork = original.fork_scene(
-            device,
             ScenePatch {
                 stage: self.stage,
                 words: &self.words,

@@ -92,6 +92,9 @@ impl Dispatch {
                                 recorder.copy_physical(&source, &target, bytes)?;
                             }
                         }
+                        if let Some(driver) = &prepared.snapshot_driver {
+                            recorder.copy_physical(arguments, driver, 12)?;
+                        }
                         if let Some(probe) = probe.filter(|_| nvn::argument_probe_active()) {
                             recorder.probe_arguments(
                                 probe.label(
@@ -110,7 +113,7 @@ impl Dispatch {
                                 &prepared,
                                 &packet,
                                 arguments,
-                                prepared.indirect_driver.as_ref(),
+                                prepared.snapshot_driver.as_ref().or(prepared.indirect_driver.as_ref()),
                                 subgroup,
                                 pipeline.identity(),
                             )

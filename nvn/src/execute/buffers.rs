@@ -45,6 +45,16 @@ pub(super) fn admit(
     pipeline: &Pipeline,
     graphics: bool,
 ) -> Result<(P, bool, BufferScope), Error> {
+    let mut stages = 0u8;
+    for (stage, root) in packet.roots.iter() {
+        if *stage >= 8 || stages & (1 << stage) != 0 {
+            return Err(Error::Invalid("shader root position"));
+        }
+        if !root.belongs(&pipeline.0.ctx) {
+            return Err(Error::WrongDevice);
+        }
+        stages |= 1 << stage;
+    }
     let trace_roles = crate::input_authority_diagnostics();
     let mut effects = crate::physical::InputEffects::default();
     for group in inputs(packet).flat_map(crate::PhysicalInputs::groups) {

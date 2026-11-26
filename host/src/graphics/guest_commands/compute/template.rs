@@ -57,7 +57,7 @@ impl Template {
         })?;
         let (procedure, retained) = runtime.run(|owner| self.program(source, owner.shaders))?;
         let bindings = operands.bindings(5);
-        let argument_probe = super::super::argument_probe::compute(source.identity(), &bindings);
+        let argument_probe = super::super::argument_probe::compute(source, &bindings);
         let mut invocation = runtime.run(|owner| {
             owner.shaders.capture_template(
                 &procedure.program,

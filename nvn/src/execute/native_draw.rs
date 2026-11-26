@@ -10,7 +10,7 @@ pub(crate) struct NativeDrawIdentity {
     descriptors: Descriptors,
     pipeline: Weak<crate::pipeline::Installed>,
     binding: Weak<plan::Binding>,
-    roots: [u64; 8],
+    roots: crate::operands::FixedRoots,
     viewport: [u32; 6],
     scissor: vk::Rect2D,
     raster: Option<crate::RasterValues>,
@@ -72,7 +72,7 @@ impl NativeDrawIdentity {
             descriptors: Descriptors::capture(launch.resources.bound()),
             pipeline: Arc::downgrade(&launch.pipeline.0),
             binding: Arc::downgrade(launch.resources.binding()?),
-            roots: launch.packet.roots,
+            roots: crate::operands::FixedRoots::new(&launch.packet.roots),
             viewport: viewport(&draw.viewport),
             scissor: draw.scissor,
             raster: draw.raster_values,
@@ -150,7 +150,7 @@ impl NativeDrawIdentity {
         let Some((argument, action)) = arguments(draw) else {
             return false;
         };
-        self.roots == launch.packet.roots
+        self.roots.matches(&launch.packet.roots)
             && self.action == action
             && self.argument.matches(argument)
             && self.vertices.len() == draw.vertices.len()
@@ -201,7 +201,7 @@ impl NativeDrawIdentity {
     pub(crate) fn bytes(&self) -> u64 {
         std::mem::size_of::<Self>() as u64
             + std::mem::size_of_val(&*self.vertices) as u64
-            + self.descriptors.bytes()
+            + self.descriptors.bytes() + self.roots.bytes()
     }
 }
 

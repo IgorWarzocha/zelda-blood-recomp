@@ -224,11 +224,13 @@ fn captured_subgroup(
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
         Err(error) => return Err(error.into()),
     };
-    if hex(&sha256_parts([
-        spv.as_slice(),
-        &ABI_VERSION.to_le_bytes(),
-        &(Stage::Vertex.native_index() as u32).to_le_bytes(),
-    ])) != fingerprint
+    if ![1, ABI_VERSION].into_iter().any(|abi| {
+        hex(&sha256_parts([
+            spv.as_slice(),
+            &abi.to_le_bytes(),
+            &(Stage::Vertex.native_index() as u32).to_le_bytes(),
+        ])) == fingerprint
+    })
     {
         return Err(format!(
             "captured stage does not match accepted fingerprint: {}",

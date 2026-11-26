@@ -61,14 +61,17 @@ the change.
 
 ## Work at subsystem scope
 
-Use the existing real captures to choose broad architecture passes across
-preparation, GPU residency, submission and generated code. Delegate complete
-ownership paths and implement related waste removal in parallel. Source and
-ownership evidence can justify a class-wide change without a separate hotspot
-or benchmark for each member. Integrate compatible passes, then use one matched
-forest run to validate the assembled result. Split a run only to resolve a
-material design uncertainty or isolate an observed regression. Keep the combined
-result distinct from individual patch attribution.
+Use the existing real captures to choose the parent execution model that must
+change. Name which representation, owner or dependency makes the repeated work
+necessary, then replace that boundary through its final consumer. A group of
+cheaper helpers under unchanged ownership is still a local optimisation pass.
+Delegate the producer, compiler and physical consumer of the chosen replacement
+as one implementation. Remove the superseded producers and consumers together.
+Preserve useful native replay, shared components, exact effects and completion
+leases. Count any copies, scans or device work displaced into the new owner.
+Source and ownership evidence can justify the complete class without profiling
+each member. Validate the assembled candidate with one matched forest run.
+Split a run only for a material design uncertainty or an observed regression.
 
 When an assembled batch fails, identify the exact failing operation and establish which changed path it executed before expanding diagnostics around a suspected mechanism. Use a bounded real-input comparison of coherent ownership classes when existing evidence cannot distinguish them. A zero diagnostic count excludes a route only after source selection, propagation and completion reporting are verified. Keep this regression isolation separate from per-edit performance benchmarking.
 

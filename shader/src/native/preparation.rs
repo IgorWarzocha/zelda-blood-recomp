@@ -3,6 +3,9 @@ pub use super::cache::ArtifactUse;
 pub use super::optimizer::OptimizerCancellation;
 use super::*;
 
+// Address-free source and specialization records survive physical stage ABI changes.
+const REQUEST_ABI_VERSION: u32 = 1;
+
 mod cold;
 mod graphics_requests;
 mod image_family;

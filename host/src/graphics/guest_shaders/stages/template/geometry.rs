@@ -2,7 +2,7 @@
 //! and native mapping authority are separate, fresh ordered admissions.
 use super::*;
 use crate::graphics::guest_shaders::{
-    banks::{BufferProof, program::CapturedBanks},
+    banks::BufferProof,
     roots::AccessBounds,
 };
 
@@ -11,7 +11,8 @@ pub(super) struct Inputs {
     program: Weak<program::Program>,
     proof: Option<BufferProof>,
     bounds: Option<Arc<AccessBounds>>,
-    captured: CapturedBanks,
+    current: Option<Arc<Banks>>,
+    uniforms: Option<BufferProof>,
     words: Option<program::SelectorWords>,
     geometry_banks: Option<Arc<Banks>>,
     geometry: Option<(Launch, Arc<Geometry>)>,
@@ -46,7 +47,7 @@ impl Inputs {
                 ..Default::default()
             };
         }
-        let (banks, changed) = self.captured.capture(&program.banks, input, launch)?;
+        let (banks, changed) = program.banks.select(&mut self.current, &mut self.uniforms, input, launch)?;
         let words = match &mut self.words {
             Some(previous)
                 if program.same_handle_inputs(source, changed, previous, &banks, launch) =>

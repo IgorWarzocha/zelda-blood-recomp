@@ -6,7 +6,8 @@ pub(super) mod program;
 mod read;
 mod tables;
 pub(in crate::graphics) use read::{BindingRead, BufferOwners, BufferProof};
-pub(in crate::graphics) use tables::{BindingTable, TableSources};
+pub(in crate::graphics) use tables::{BindingTable, TableSources, mask as table_mask};
+pub(super) use program::RegisterBank;
 
 #[derive(Clone, Copy, Debug, Default, Eq, Hash, PartialEq)]
 pub(crate) struct Range {
@@ -17,6 +18,7 @@ pub(crate) struct Range {
 #[derive(Clone, PartialEq)]
 pub(crate) struct Bindings {
     pub ubo: Table<Range, 18>,
+    pub oversized_storage: u16,
     pub ssbo: Table<Range, 16>,
     pub textures: Table<u64, 128>,
     pub samplers: Table<u64, 128>,
@@ -85,6 +87,7 @@ impl Default for Bindings {
     fn default() -> Self {
         Self {
             ubo: Default::default(),
+            oversized_storage: 0,
             ssbo: Default::default(),
             textures: Default::default(),
             samplers: Default::default(),
@@ -126,7 +129,7 @@ impl Launch {
 #[derive(Clone)]
 pub(super) enum Bank {
     Empty,
-    Private(Arc<nvn::constant_input::Inputs>),
+    Registers(Arc<RegisterBank>),
     /// Reuse the retained source allocation instead of copying C1 per draw.
     Source {
         offset: usize,
@@ -148,7 +151,7 @@ impl Bank {
             (Self::Source { offset: a, len: x }, Self::Source { offset: b, len: y }) => {
                 a == b && x == y
             }
-            (Self::Private(a), Self::Private(b)) => Arc::ptr_eq(a, b),
+            (Self::Registers(a), Self::Registers(b)) => Arc::ptr_eq(a, b),
             _ => false,
         }
     }
@@ -197,7 +200,7 @@ impl Banks {
         }
         let bytes = match self.banks.get(usize::from(bank))? {
             Bank::Empty | Bank::Guest(_) => return None,
-            Bank::Private(bytes) => return bytes.word(byte as usize),
+            Bank::Registers(bytes) => return bytes.word(byte as usize),
             Bank::Source { offset, len } => {
                 source.code().get(*offset..offset.checked_add(*len)?)?
             }

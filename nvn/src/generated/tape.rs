@@ -182,11 +182,11 @@ impl TapeActions {
                 stream: end..next,
                 scratch,
                 roots: if explicit {
-                    roots.add(operands.immutable, shape.push_bytes.min(64))
+                    roots.add(operands.roots, operands.root_count)
                 } else {
                     0..0
                 },
-                ordinals: if explicit && !operands.immutable.is_empty() {
+                ordinals: if explicit && operands.roots.iter().any(|(_, root)| matches!(root, crate::StageRoot::Image(_))) {
                     ordinals.add(operands.ordinals)
                 } else {
                     0..0
@@ -250,21 +250,14 @@ impl TapeActions {
                             }
                             Ok(())
                         };
-                        let patched = if layout.explicit
-                            && !action.roots.is_empty()
-                            && let Some(roots) = self.roots.as_mut()
-                        {
-                            roots.publish(
-                                action.roots.clone(),
-                                inputs.immutable,
-                                inputs.roots,
-                                |bytes| emit(Field::Roots, bytes),
-                                (&mut root_work[..3]).try_into().unwrap(),
-                            )?
-                        } else {
-                            emit(Field::Roots, roots::bytes(inputs.roots))?;
-                            false
-                        };
+                        let (addresses, patched) = roots::place(
+                            if layout.explicit { self.roots.as_mut() } else { None },
+                            action.roots.clone(),
+                            inputs.roots,
+                            inputs.root_count,
+                            (&mut root_work[..3]).try_into().unwrap(),
+                        )?;
+                        emit(Field::Roots, roots::bytes(&addresses[..inputs.root_count]))?;
                         if layout.explicit {
                             root_work[2] += u64::from(!patched);
                             root_work[5] += inputs

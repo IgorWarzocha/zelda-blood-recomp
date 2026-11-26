@@ -108,7 +108,7 @@ impl Program {
             .map(|&(bank, byte, _)| {
                 let size = match &banks.banks[usize::from(bank)] {
                     Bank::Guest(r) if r.address != 0 && r.size <= 65536 => r.size,
-                    Bank::Private(b) => b.len() as u64,
+                    Bank::Registers(b) => b.len() as u64,
                     Bank::Source { len, .. } => *len as u64,
                     _ => return None,
                 };

@@ -129,6 +129,7 @@ pub(crate) fn analyze_program(
     let (constants, native_constants, first_instance_constant, compute_group_reads, mesh_group_reads, constant_read_ranges) = banks.finish();
     Analysis {
         program: guest.info,
+        operand_layout: std::sync::Arc::new(OperandLayout::new(guest.info, &native_constants, &constant_read_ranges)),
         constants,
         native_constants,
         qualified_constant_bytes: None,

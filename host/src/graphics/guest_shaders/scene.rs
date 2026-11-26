@@ -1,8 +1,8 @@
 //! Fork the known postprocess stages without touching their original roots.
-use super::{banks::Bank, resident::StagePacket, roots, *};
+use super::{banks::Bank, resident::StagePacket, *};
 use n::ScenePostprocessStage as Stage;
 use nvn::{
-    Descriptor, DescriptorMaterial, DescriptorValue, Device, PhysicalSlice, PhysicalUse,
+    Descriptor, DescriptorMaterial, DescriptorValue, PhysicalUse,
     ShaderPacket, TextureView,
 };
 use std::collections::BTreeMap;
@@ -21,8 +21,9 @@ pub(super) fn uses_indirect_driver_header(stage: Stage) -> bool {
 pub(super) struct Original {
     stage: Stage,
     root: n::RootState,
-    driver: Option<Arc<nvn::constant_input::Inputs>>,
-    driver_use: Option<usize>,
+    driver: Option<Arc<super::banks::RegisterBank>>,
+    image: Arc<nvn::StageOperandImage>,
+    analysis: Arc<n::Analysis>,
     global_uses: std::ops::Range<usize>,
 }
 
@@ -31,18 +32,20 @@ impl Original {
         stage: Stage,
         banks: &Banks,
         root: n::RootState,
-        driver_use: Option<usize>,
+        image: Arc<nvn::StageOperandImage>,
+        analysis: Arc<n::Analysis>,
         global_uses: std::ops::Range<usize>,
     ) -> Box<Self> {
         let driver = match &banks.banks[0] {
-            Bank::Private(inputs) => Some(inputs.clone()),
+            Bank::Registers(inputs) => Some(inputs.clone()),
             _ => None,
         };
         Box::new(Self {
             stage,
             root,
             driver,
-            driver_use,
+            image,
+            analysis,
             global_uses,
         })
     }
@@ -118,7 +121,7 @@ impl StagePacket {
         self.scene.as_ref().map(|scene| scene.stage)
     }
 
-    pub fn scene_driver(&self) -> Result<&nvn::constant_input::Inputs, BootFault> {
+    pub fn scene_driver(&self) -> Result<&super::banks::RegisterBank, BootFault> {
         self.scene
             .as_ref()
             .and_then(|scene| scene.driver.as_deref())
@@ -127,7 +130,6 @@ impl StagePacket {
 
     pub fn fork_scene(
         &self,
-        device: &Device,
         request: ScenePatch<'_>,
     ) -> Result<ShaderPacket, BootFault> {
         let original = self
@@ -159,7 +161,7 @@ impl StagePacket {
         assert!(skipped.start <= skipped.end && skipped.end <= inputs);
         let mut uses = Vec::with_capacity(inputs - skipped.len() + 5);
         for (index, use_) in self.uses.iter().take(inputs).enumerate() {
-            if skipped.contains(&index) || driver.is_some() && original.driver_use == Some(index) {
+            if skipped.contains(&index) {
                 continue;
             }
             if use_.write {
@@ -201,35 +203,24 @@ impl StagePacket {
                 "native scene fork requires an invariant driver header",
             ));
         }
-        if let Some(inputs) = driver {
-            let slice = device
-                .preparation()
-                .patched_shader_bank(inputs, |bytes| {
-                    for &(at, word) in request.words {
-                        bytes[at..at + 4].copy_from_slice(&word.to_le_bytes());
-                    }
-                    if let Some(groups) = request.groups {
-                        for (dst, group) in bytes[4..16].chunks_exact_mut(4).zip(groups) {
-                            dst.copy_from_slice(&group.to_le_bytes());
-                        }
-                    }
-                    for (at, pointer) in pointers.into_iter().flatten() {
-                        bytes[at..at + 8].copy_from_slice(&pointer.to_le_bytes());
-                    }
-                })
-                .map_err(fault)?;
-            root.constants[0].address = slice.address();
-            uses.push(PhysicalUse {
-                range: slice,
-                write: false,
-                read_role: nvn::PhysicalReadRole::Private,
-            });
+        let mut writes = Vec::new();
+        if driver.is_some() {
+            let layout = &original.analysis.operand_layout;
+            let mut set = |byte:usize, value:u32| {
+                if let Some(at) = layout.location(0, byte, 4) { writes.push((at,value)); }
+            };
+            for &(byte,value) in request.words { set(byte,value); }
+            if let Some(groups) = request.groups {
+                for (index,value) in groups.into_iter().enumerate() { set(4 + index * 4,value); }
+            }
+            for (byte,pointer) in pointers.into_iter().flatten() {
+                set(byte,pointer as u32);
+                set(byte+4,(pointer >> 32) as u32);
+            }
         }
-        let slice = device
-            .constant(&roots::words(root.words()))
-            .map_err(fault)?;
-        let mut roots = [0; n::STAGE_COUNT];
-        roots[self.artifact.stage.native_index()] = slice.address();
+        let image = original.image.fork(root.words().to_vec(), &writes).map_err(fault)?;
+        let slice = image.place(nvn::OperandPlacement::Immutable).map_err(fault)?;
+        let roots = Arc::from([(self.artifact.stage.native_index() as u8,nvn::StageRoot::Physical(slice.clone()))]);
         let mut materials = [const { None }; 8];
         materials[0] = material;
         uses.push(PhysicalUse {
@@ -247,7 +238,6 @@ impl StagePacket {
                 .into_iter()
                 .collect(),
             roots,
-            immutable_roots: Default::default(),
             uses: uses.into(),
             materials,
             qualifiers: Default::default(),
@@ -258,7 +248,7 @@ impl StagePacket {
 fn overlay<'a>(
     original: &'a Original,
     request: &ScenePatch<'_>,
-) -> Result<Option<&'a nvn::constant_input::Inputs>, BootFault> {
+) -> Result<Option<&'a super::banks::RegisterBank>, BootFault> {
     match request.stage {
         Stage::Composite if request.words.is_empty() && request.groups.is_none() => {
             return Ok(None);

@@ -43,6 +43,10 @@ impl Gen {
             if bytes == 0 {
                 continue;
             }
+            if let Some(extent) = self.native.as_ref().unwrap().operands.packed_extent(bank) {
+                if bytes as usize > extent { valid = self.false_id; }
+                continue;
+            }
             let bank = self.uconst(bank as u32);
             let (physical, size) = self.native_cbuf_descriptor(bank);
             let bytes = self.uconst(bytes);

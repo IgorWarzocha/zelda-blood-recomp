@@ -13,23 +13,23 @@ pub(super) struct Compute {
     source: String,
     heads: Vec<(usize, u64)>,
     occurrence: u64,
-    snapshot: Option<(DispatchTarget, Vec<(usize, u64, u64)>)>,
+    snapshot: Option<(DispatchTarget, Vec<(usize, u64, u64)>, String)>,
 }
 
-pub(super) fn compute(source: [u8; 32], bindings: &impl BindingRead) -> Option<Compute> {
+pub(super) fn compute(program: &shader::native::Source, bindings: &impl BindingRead) -> Option<Compute> {
     let arguments = nvn::argument_probe_active();
     let snapshot = nvn::dispatch_capture_active();
     if !arguments && !snapshot {
         return None;
     }
-    let source = hex(&source);
+    let source = hex(&program.identity());
     let snapshot = match source.as_str() {
         PASS12 => Some((DispatchTarget::Pass12, 4..=8)),
         PASS13 => Some((DispatchTarget::Pass13, 4..=4)),
         _ => None,
     }
     .filter(|(target, _)| target.active())
-    .map(|(target, slots)| {
+    .and_then(|(target, slots)| {
         // A missing slot must refuse the capture, not stand in for membership.
         let outputs = slots
             .map(|slot| {
@@ -38,7 +38,14 @@ pub(super) fn compute(source: [u8; 32], bindings: &impl BindingRead) -> Option<C
                     .map_or((slot, 0, 0), |range| (slot, range.address, range.size))
             })
             .collect();
-        (target, outputs)
+        let analysis = program.analysis().ok()?;
+        let layout = &analysis.operand_layout;
+        let mut receipt = format!("operand-words\t{}\n", layout.words());
+        use std::fmt::Write;
+        for (i, span) in layout.ranges(0).iter().enumerate() {
+            writeln!(receipt, "c0-span-{i}\t{}\t{}\t{}", span.logical, span.root, span.bytes).ok()?;
+        }
+        Some((target, outputs, receipt))
     });
     if !arguments && snapshot.is_none() {
         return None;
@@ -82,7 +89,7 @@ impl Compute {
         subgroup: u32,
         pipeline: usize,
     ) -> Option<nvn::DispatchCapture> {
-        let (target, outputs) = self.snapshot.as_ref()?;
+        let (target, outputs, receipt) = self.snapshot.as_ref()?;
         if !target.active() {
             return None;
         }
@@ -105,6 +112,7 @@ impl Compute {
             stage.artifact.local_size[1],
             stage.artifact.local_size[2],
         );
+        meta.push_str(receipt);
         for (id, value) in spec {
             use std::fmt::Write;
             let _ = writeln!(meta, "spec\t{id}\t{value}");

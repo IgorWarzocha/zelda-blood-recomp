@@ -52,16 +52,13 @@ impl BufferOwners<'_> {
 }
 
 pub(in crate::graphics) trait BindingRead {
-    fn sparse_tables(&self) -> bool {
-        false
-    }
     /// This indexes the original UBO/SSBO binding mask.
     /// Unsupported owners still read their exact original range slots.
     fn buffer_owners(&self, _consumed: u64) -> Option<BufferOwners<'_>> {
         None
     }
 
-    fn table_sources(&self, table: BindingTable, consumed: u128, sparse: bool) -> TableSources<'_>;
+    fn table_sources(&self, table: BindingTable, consumed: u128) -> TableSources<'_>;
     fn deferred_words(
         &self,
         _table: BindingTable,
@@ -73,13 +70,10 @@ pub(in crate::graphics) trait BindingRead {
     fn uniform(&self, slot: usize) -> Result<Range, BootFault>;
     fn storage(&self, slot: usize) -> Result<Range, BootFault>;
     fn texture(&self, slot: usize) -> Result<u64, BootFault>;
-    fn sampler(&self, slot: usize) -> Result<u64, BootFault>;
-    fn image(&self, slot: usize) -> Result<u64, BootFault>;
-    fn root(&self, bank: usize, word: usize) -> Result<u32, BootFault>;
 }
 
 impl BindingRead for Bindings {
-    fn table_sources(&self, table: BindingTable, consumed: u128, _: bool) -> TableSources<'_> {
+    fn table_sources(&self, table: BindingTable, consumed: u128) -> TableSources<'_> {
         TableSources::new(table, (0, self), (consumed, self), false)
     }
 
@@ -95,15 +89,6 @@ impl BindingRead for Bindings {
     }
     fn texture(&self, slot: usize) -> Result<u64, BootFault> {
         Ok(self.textures[slot])
-    }
-    fn sampler(&self, slot: usize) -> Result<u64, BootFault> {
-        Ok(self.samplers[slot])
-    }
-    fn image(&self, slot: usize) -> Result<u64, BootFault> {
-        Ok(self.images[slot])
-    }
-    fn root(&self, bank: usize, word: usize) -> Result<u32, BootFault> {
-        Ok(self.roots[bank][word])
     }
 }
 

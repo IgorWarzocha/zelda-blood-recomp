@@ -63,20 +63,14 @@ impl<'a> BindingProjection<'a> {
 }
 
 impl BindingRead for BindingProjection<'_> {
-    fn table_sources(&self, table: BindingTable, consumed: u128, sparse: bool) -> TableSources<'_> {
+    fn table_sources(&self, table: BindingTable, consumed: u128) -> TableSources<'_> {
         let written = |registers: &Registers| {
             registers.patch.writes[self.stage]
                 .as_ref()
-                .map_or(0, |mask| table.mask(mask.words()))
+                .map_or(0, |mask| crate::graphics::guest_shaders::table_mask(table, mask.words()))
         };
         let local = consumed & written(self.local);
-        let inherited = consumed
-            & !local
-            & if sparse {
-                written(self.incoming)
-            } else {
-                u128::MAX
-            };
+        let inherited = consumed & !local & written(self.incoming);
         let local_stage = &self.local.stages[self.stage];
         let incoming_stage = &self.incoming.stages[self.stage];
         let deferred = matches!(
@@ -133,9 +127,6 @@ impl BindingRead for BindingProjection<'_> {
         Some(owners)
     }
 
-    fn sparse_tables(&self) -> bool {
-        true
-    }
 
     fn uniform(&self, slot: usize) -> Result<Range, BootFault> {
         Ok(self.owner(Slot::Uniform(slot)).bindings.ubo[slot])
@@ -145,15 +136,6 @@ impl BindingRead for BindingProjection<'_> {
     }
     fn texture(&self, slot: usize) -> Result<u64, BootFault> {
         self.handle(Slot::Texture(slot))
-    }
-    fn sampler(&self, slot: usize) -> Result<u64, BootFault> {
-        self.handle(Slot::Sampler(slot))
-    }
-    fn image(&self, slot: usize) -> Result<u64, BootFault> {
-        self.handle(Slot::Image(slot))
-    }
-    fn root(&self, bank: usize, word: usize) -> Result<u32, BootFault> {
-        Ok(self.owner(Slot::Constant(bank, word)).bindings.roots[bank][word])
     }
 }
 

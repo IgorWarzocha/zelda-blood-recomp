@@ -33,6 +33,17 @@ impl Gen {
         words: u32,
         flat: bool,
     ) -> VectorLoad {
+        if let Some((slot, offset)) = self.native_packed_operand(bank, byte) {
+            let values = if offset.is_multiple_of(4)
+                && let Some(at) = self.native_operand_address(slot, offset, words * 4)
+            {
+                self.native_cbuf_vector_read(bank, at, words)
+            } else {
+                let site = self.native.as_ref().unwrap().site;
+                (0..words).map(|i| self.native_packed_scalar(slot, offset + i * 4, bank, site, 4)).collect()
+            };
+            return VectorLoad { values, fallback: None };
+        }
         if let Some(offset) = self.native_cbuf_proved_offset(bank, byte, words * 4, 4)
             && (!flat || offset <= 65536 - words * 4)
         {

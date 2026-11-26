@@ -4,6 +4,7 @@ mod bounds;
 mod immutable;
 mod load;
 mod outlined;
+mod operands;
 mod qualified;
 mod vector;
 pub(super) use outlined::Load;
@@ -43,6 +44,9 @@ impl Gen {
         {
             let values = self.module.load(self.vec3u, groups);
             return self.module.with_id(81, self.uint_ty, &[values, axis]);
+        }
+        if let Some((slot, offset)) = self.native_packed_operand(bank, byte) {
+            return self.native_packed_scalar(slot, offset, bank, site, bytes);
         }
         if let Some(value) = self.native_qualified_cbuf(bank, byte, bytes) {
             return value;

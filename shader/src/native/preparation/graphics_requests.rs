@@ -23,7 +23,7 @@ impl GraphicsRequest {
     /// Exact retained request name; independent of compiler scheduling and products.
     pub fn key(source: [u8; 32], specialization: &Specialization) -> [u8; 32] {
         let mut bytes = MAGIC.to_vec();
-        ABI_VERSION.put(&mut bytes);
+        REQUEST_ABI_VERSION.put(&mut bytes);
         source.put(&mut bytes);
         specialization.put(&mut bytes);
         crate::sha256::sha256(&bytes)
@@ -119,7 +119,7 @@ impl GraphicsRequest {
             ));
         }
         let mut input = &bytes[8..];
-        if u32::get(&mut input).map_err(str::to_owned)? != ABI_VERSION {
+        if u32::get(&mut input).map_err(str::to_owned)? != REQUEST_ABI_VERSION {
             return Err("graphics request ABI mismatch".into());
         }
         let source = <[u8; 32]>::get(&mut input).map_err(str::to_owned)?;
@@ -202,7 +202,7 @@ impl Compiler {
             return Ok(None);
         }
         let mut bytes = MAGIC.to_vec();
-        ABI_VERSION.put(&mut bytes);
+        REQUEST_ABI_VERSION.put(&mut bytes);
         source.identity().put(&mut bytes);
         specialization.put(&mut bytes);
         let identity = crate::sha256::sha256(&bytes);

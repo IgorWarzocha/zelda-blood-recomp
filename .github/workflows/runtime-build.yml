@@ -41,6 +41,7 @@ jobs:
       - name: Build native runtime and emit optimised MIR
         run: |
           rustc +1.100.0 --version --verbose
+          cargo +1.100.0 rustc --locked -p ampere-spirv --lib --release -- --emit=mir
           cargo +1.100.0 rustc --locked -p nvn --lib --release -- --emit=mir
           cargo +1.100.0 rustc --locked -p vk --lib --release -- --emit=mir
           for shader in target/release/build/nvn/*/out/reports*.comp.spv; do

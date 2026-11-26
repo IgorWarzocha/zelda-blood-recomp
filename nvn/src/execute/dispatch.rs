@@ -8,7 +8,7 @@ use std::sync::Weak;
 pub(crate) struct DispatchIdentity {
     pipeline: Weak<Installed>,
     binding: Weak<plan::Binding>,
-    roots: [u64; 8],
+    roots: crate::operands::FixedRoots,
     arguments: Arguments,
 }
 
@@ -29,9 +29,13 @@ impl DispatchIdentity {
         Some(Self {
             pipeline: Arc::downgrade(&launch.pipeline.0),
             binding: Arc::downgrade(launch.resources.binding()?),
-            roots: launch.packet.roots,
+            roots: crate::operands::FixedRoots::new(&launch.packet.roots),
             arguments,
         })
+    }
+
+    pub(crate) fn operand_bytes(&self) -> u64 {
+        self.roots.bytes()
     }
 
     pub(crate) fn live(&self) -> bool {
@@ -49,7 +53,7 @@ impl DispatchIdentity {
                 .resources
                 .binding()
                 .is_some_and(|binding| self.binding.as_ptr() == Arc::as_ptr(binding))
-            && self.roots == launch.packet.roots
+            && self.roots.matches(&launch.packet.roots)
             && match (&self.arguments, &launch.action) {
                 (Arguments::Direct(old), Action::Dispatch(new)) => old == new,
                 (Arguments::Indirect(buffer, offset), Action::Indirect(slice)) => {

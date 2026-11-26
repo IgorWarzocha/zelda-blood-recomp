@@ -319,6 +319,10 @@ impl Uploads {
         self.reserve_class(ctx, len, Lifetime::Transient)
     }
 
+    pub(crate) fn reserve_retained(&self, ctx: &Arc<Context>, len: usize) -> Result<Span, Error> {
+        self.reserve_class(ctx, len, Lifetime::Retained)
+    }
+
     fn reserve_class(
         &self,
         ctx: &Arc<Context>,

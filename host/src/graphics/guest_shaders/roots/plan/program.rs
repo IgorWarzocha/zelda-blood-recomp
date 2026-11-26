@@ -169,13 +169,13 @@ impl Program {
 
     pub fn same_captured_bounds(&self, prior: &Banks, current: &Banks) -> bool {
         match (&prior.banks[0], &current.banks[0]) {
-            (Bank::Private(old), Bank::Private(now)) => {
+            (Bank::Registers(old), Bank::Registers(now)) => {
                 Arc::ptr_eq(old, now)
                     || self
                         .bounds
                         .iter()
                         .filter_map(|b| b.run)
-                        .all(|i| now.same_run_owner(old, i))
+                        .all(|i| now.same_table(old, i))
             }
             _ => self.bounds.iter().all(|b| b.run.is_none()),
         }
@@ -197,15 +197,10 @@ impl Program {
                 }
             };
             if let Some(run) = table.run {
-                let Bank::Private(driver) = &banks.banks[0] else {
+                let Bank::Registers(driver) = &banks.banks[0] else {
                     unreachable!("captured declared buffer run")
                 };
-                for &(address, size) in driver.buffer_ranges(run) {
-                    admit(Range {
-                        address,
-                        size: u64::from(size),
-                    });
-                }
+                driver.buffer_ranges(run).for_each(&mut admit);
             } else {
                 for i in 0..usize::from(table.count) {
                     admit(match table.table {

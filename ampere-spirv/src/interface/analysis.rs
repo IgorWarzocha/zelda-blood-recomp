@@ -3,6 +3,7 @@ use super::{CBUF_COUNT, ConstantUse, GlobalRoot, ImageHandleSource, ImageUse, In
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Analysis {
     pub program: ProgramInfo,
+    pub operand_layout: std::sync::Arc<super::OperandLayout>,
     /// Original logical inputs, including CPU resource and pointer selection.
     pub constants: Vec<ConstantUse>,
     /// Source-owned physical requirements after native draw-input lowering.
