@@ -143,7 +143,7 @@ def main():
         parser.error("--gpu-telemetry-after must be finite and between 0 and 3600 seconds")
     if args.gpu_dpm_compare and not args.gpu_telemetry_pci:
         parser.error("--gpu-dpm-compare requires --gpu-telemetry-pci")
-    seconds = args.seconds if args.seconds is not None else run_capture.default_seconds(args)
+    seconds = args.seconds if args.seconds is not None else run_capture.DEFAULT_SECONDS
     if seconds < 1:
         parser.error("--seconds must be positive")
     if args.preparation_seconds < 1:
