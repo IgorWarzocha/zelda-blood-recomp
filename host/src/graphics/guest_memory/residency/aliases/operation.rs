@@ -137,29 +137,7 @@ impl Cut<'_> {
         }
         // Both transfer directions see the original operation cut. Publish
         // their replicas before applying the ordinary operation's writes.
-        let work = work.seal();
-        self.state.mirror_source_ranges += work.source_ranges();
-        for span in work.raw_ranges() {
-            self.state.pending.words.invalidate(span.clone());
-        }
-        for (image, spans, to_raw) in work.groups() {
-            self.state.pending.replicas.represented_elsewhere(spans);
-            self.state.mirror_ranges += spans.len();
-            if !to_raw {
-                // Reading current raw bytes into an image does not replace
-                // their authority. The image is admitted below after all copy
-                // directions are planned. Actual writes still revoke replicas.
-                self.state.image_replica_copies += 1;
-                self.state.image_replica_ranges += spans.len();
-                continue;
-            }
-            let mirror = OwnerPlane::Mirrored(image.surface.downgrade());
-            let splice = self.state.pending.current.set_disjoint(spans, mirror);
-            self.state.mirror_splice_calls += usize::from(spans.len() > 1);
-            self.state.mirror_splice_removed += splice.removed;
-            self.state.mirror_splice_inserted += splice.inserted;
-            self.state.mirror_splice_retained += splice.retained;
-        }
+        let work = self.publish_copies(work);
         for group in images.clone() {
             if self.state.pending.replicas.group_ready(group) {
                 continue;
@@ -213,6 +191,33 @@ impl Cut<'_> {
             }
         }
         Ok(work)
+    }
+
+    pub(super) fn publish_copies(&mut self, work: Copies) -> SealedCopies {
+        let work = work.seal();
+        self.state.mirror_source_ranges += work.source_ranges();
+        for span in work.raw_ranges() {
+            self.state.pending.words.invalidate(span.clone());
+        }
+        for (image, spans, to_raw) in work.groups() {
+            self.state.pending.replicas.represented_elsewhere(spans);
+            self.state.mirror_ranges += spans.len();
+            if !to_raw {
+                // Reading current raw bytes into an image does not replace
+                // their authority. The image is admitted below after all copy
+                // directions are planned. Actual writes still revoke replicas.
+                self.state.image_replica_copies += 1;
+                self.state.image_replica_ranges += spans.len();
+                continue;
+            }
+            let mirror = OwnerPlane::Mirrored(image.surface.downgrade());
+            let splice = self.state.pending.current.set_disjoint(spans, mirror);
+            self.state.mirror_splice_calls += usize::from(spans.len() > 1);
+            self.state.mirror_splice_removed += splice.removed;
+            self.state.mirror_splice_inserted += splice.inserted;
+            self.state.mirror_splice_retained += splice.retained;
+        }
+        work
     }
 
     /// The anchor nominates a producer, but is not proof for the remaining

@@ -36,7 +36,7 @@ use crate::{
 };
 use ash::vk;
 pub use fusion::{LinkedBatch, OrderedBatch};
-pub use ordered::{AccessPoint, AliasTransfer, LaunchMaterials, PhysicalAccess};
+pub use ordered::{AccessPoint, AliasPosition, AliasTransfer, LaunchMaterials, LaunchSelection, PhysicalAccess};
 pub(crate) use ordered::{Positioned, note};
 pub use preparation::{PreparedMetadata, RecordingPool};
 pub use raw::RawProducer;
@@ -200,10 +200,9 @@ impl Program {
     }
     /// Retaining the weak owner prevents identity reuse without retaining the GPU resources.
     pub fn lifetime_key(&self) -> (u64, std::sync::Weak<dyn Send + Sync>) {
-        let owner = self.0.gate_original.as_ref().unwrap_or(self);
         (
-            Arc::as_ptr(&owner.0) as usize as u64,
-            Arc::downgrade(&owner.0) as std::sync::Weak<dyn Send + Sync>,
+            Arc::as_ptr(&self.0) as usize as u64,
+            Arc::downgrade(&self.0) as std::sync::Weak<dyn Send + Sync>,
         )
     }
     pub fn buffer_accesses(&self) -> &[crate::BufferAccess] {
@@ -235,17 +234,6 @@ impl Program {
 
     pub fn has_ordered_launches(&self) -> bool {
         !self.0.source.metadata().late_launches.is_empty()
-    }
-
-    pub fn predicate_draw(
-        &self,
-        device: &crate::Device,
-    ) -> Result<crate::PredicateDraw, &'static str> {
-        predicate::admit(self, device)?;
-        Ok(crate::PredicateDraw {
-            original: self.clone(),
-            launches: Vec::new(),
-        })
     }
 
     /// Qualify the original draw using its exact ordered material selection.
@@ -304,11 +292,10 @@ pub(crate) enum RecordingMode {
 
 pub(crate) struct Compiled {
     source: Arc<Source>,
-    _bridges: Vec<(usize, Vec<Op>)>,
+    _bridges: Vec<(crate::AliasPosition, Vec<Op>)>,
     _launches: Vec<Op>,
     _report_cuts: Box<[observation::ReportSelection]>,
     gate: Option<crate::predicate::Binding>,
-    gate_original: Option<Program>,
     tail: Box<[fusion::Fragment]>,
     product: Product,
     pub ctx: Arc<Context>,

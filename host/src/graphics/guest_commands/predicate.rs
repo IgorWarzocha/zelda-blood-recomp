@@ -14,12 +14,12 @@ impl Condition {
     pub(super) fn try_device(
         self,
         gpu: &mut Gpu<'_>,
-        words: DeviceWords,
+        words: &DeviceWords,
         body: &nvn::Program,
         prefix: &[nvn::Program],
         tail: Option<u64>,
         preparation: &mut IssuePreparation,
-    ) -> Option<(nvn::Program, GateInputs)> {
+    ) -> Option<(nvn::RenderCondition, GateInputs)> {
         let mut attempt = || {
             if !gpu.device.caps().conditional_rendering {
                 return Err("capability");
@@ -29,24 +29,21 @@ impl Condition {
                 .map_err(|_| "draw-preparation-error")?
                 .ok_or("draw-preparation-pending")?;
             let operands = words
-                .bind(gpu.device, self.address)
+                .bind(gpu.device)
                 .ok_or("operand-mapping")?;
-            let (draw, mut inputs) =
+            let (draw, inputs) =
                 gpu.resources
                     .qualify_gpu_gated_draw(gpu.device, gpu.space, &body, preparation)?;
             let resources = &*gpu.resources;
             let lineage = || resources.predicate_lineage(self.address, prefix, tail);
-            let encoded = if resources.resident_predicate(words, preparation, &inputs) {
-                gpu.device
-                    .predicate_program(draw, operands, self.not_equal, self.address, lineage)
-            } else {
-                gpu.device
-                    .predicate_programs(draw, operands, self.not_equal, self.address, lineage)
-                    .map(|[comparison, body]| {
-                        inputs.retain_comparison(comparison);
-                        body
-                    })
-            };
+            let encoded = gpu.device.render_condition(
+                draw,
+                operands,
+                self.not_equal,
+                self.address,
+                inputs.preservation_copies(),
+                lineage,
+            );
             encoded.map(|body| (body, inputs)).map_err(|error| {
                 platform::frame_trace::event(
                     "nvn_predicate_device",
@@ -80,7 +77,7 @@ impl Condition {
                                 (n < LIMIT).then_some(n + 1)
                             })
                             .is_ok()
-                        && let Some(operands) = words.bind(gpu.device, self.address)
+                        && let Some(operands) = words.bind(gpu.device)
                     {
                         let lineage = gpu.resources.predicate_lineage(self.address, prefix, tail);
                         let detail = body.predicate_decline_diagnostic(&operands, prefix);

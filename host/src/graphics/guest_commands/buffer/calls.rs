@@ -55,7 +55,7 @@ pub(super) fn local(
                 let prefix = draft.context.clone();
                 draft.sources.extend(list.sources.iter().copied());
                 draft.context = draft.context.apply(&list.patch);
-                draft.parts.push(Part::Call { list, prefix });
+                draft.push(Part::Call { list, prefix });
             }
         }
     } else {

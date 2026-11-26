@@ -3,7 +3,7 @@
 use super::*;
 use std::sync::Weak;
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 pub(in crate::graphics) enum BindingTable {
     Uniform,
     Storage,

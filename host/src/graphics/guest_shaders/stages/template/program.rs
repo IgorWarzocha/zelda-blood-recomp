@@ -32,7 +32,7 @@ impl Program {
         scalar: n::ScalarProgram,
     ) -> Result<Self, BootFault> {
         let banks = BankProgram::new(&analysis)?;
-        let windows = roots::AccessProgram::new(&analysis, &banks.shapes);
+        let windows = roots::AccessProgram::new(&analysis, &banks);
         let tables = roots::indexed::Program::new(&analysis, &banks.shapes);
         let qualification = resident::QualificationProgram::new(&analysis);
         let handles: Box<[Handle]> = analysis

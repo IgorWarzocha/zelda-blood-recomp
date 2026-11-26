@@ -22,12 +22,19 @@ enum CpuOperand {
     Device(nvn::PhysicalSlice),
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 pub(super) struct CpuWord {
     pub(super) at: u64,
-    pub(super) serial: u64,
+    pub(super) pool: std::sync::Arc<pool::Pool>,
+    pub(super) caller: u64,
     offset: u64,
     pub(super) physical: u64,
+}
+
+impl CpuWord {
+    pub(super) fn cpu_span(&self) -> (&std::sync::Arc<pool::Pool>, std::ops::Range<u64>) {
+        (&self.pool, self.at..self.at + 8)
+    }
 }
 
 pub(in crate::graphics) enum Ordered {
@@ -35,41 +42,37 @@ pub(in crate::graphics) enum Ordered {
     Device(DeviceWords),
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 enum Word {
     Immediate(u64),
     Raw(CpuWord),
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 pub(in crate::graphics) struct DeviceWords([Word; 2]);
 
 impl DeviceWords {
-    pub(super) fn reads(self) -> impl Iterator<Item = CpuWord> {
-        self.0.into_iter().filter_map(|word| match word {
+    pub(super) fn reads(&self) -> impl Iterator<Item = &CpuWord> + Clone {
+        self.0.iter().filter_map(|word| match word {
             Word::Raw(word) => Some(word),
             Word::Immediate(_) => None,
         })
     }
 
     pub(in crate::graphics) fn bind(
-        self,
+        &self,
         device: &nvn::Device,
-        address: u64,
     ) -> Option<[nvn::PredicateOperand; 2]> {
         use nvn::PredicateOperand::{Device, Immediate};
-        let operand = |word, va| match word {
-            Word::Immediate(value) => Some(Immediate(value)),
+        let operand = |word: &Word| match word {
+            Word::Immediate(value) => Some(Immediate(*value)),
             Word::Raw(word) => {
-                let span = device.binding(va, 8).ok()?;
+                let span = device.binding(word.caller, 8).ok()?;
                 (span.address() == word.physical).then_some(Device(span))
             }
         };
-        let [first, second] = self.0;
-        Some([
-            operand(first, address)?,
-            operand(second, address.checked_add(16)?)?,
-        ])
+        let [first, second] = &self.0;
+        Some([operand(first)?, operand(second)?])
     }
 }
 
@@ -163,7 +166,7 @@ impl PredicatePrefix {
         programs: &[nvn::Program],
         probe: &mut Probe,
     ) -> Option<Ordered> {
-        let words = probe.words?;
+        let words = probe.words.as_ref()?;
         self.cpu_backed += 1;
         if probe.unknown_alias {
             return None;
@@ -173,11 +176,11 @@ impl PredicatePrefix {
             probe.unknown_alias = true;
             return None;
         }
-        let raw = words.map(|word| self.writers.raw_overlap(word));
+        let raw = words.each_ref().map(|word| self.writers.raw_overlap(word));
         self.independent += u64::from(raw == [false; 2]);
         let mem = space.lock().ok()?;
         let mut operand = |index: usize| {
-            let word = words[index];
+            let word = &words[index];
             if raw[index] {
                 if !mem.readable(GuestAddr::new(word.at), 8) {
                     return None;
@@ -187,7 +190,7 @@ impl PredicatePrefix {
                 // and cannot decide the condition. Ordered input preparation
                 // still seeds untouched bytes and preserves all alias effects.
                 self.pending_operands += 1;
-                return Some(Word::Raw(word));
+                return Some(Word::Raw(word.clone()));
             }
             let saved = &mut probe.sampled[index];
             let value = match *saved {
@@ -202,7 +205,7 @@ impl PredicatePrefix {
                     CpuOperand::Ready(v) => v,
                     CpuOperand::Device(slice) if slice.address() == word.physical => {
                         self.resident_operands += 1;
-                        return Some(Word::Raw(word));
+                        return Some(Word::Raw(word.clone()));
                     }
                     _ => return None,
                 },
@@ -236,8 +239,8 @@ impl Resources {
         };
         nvn::PredicateLineage {
             tail,
-            cpu: words.map(|word| word.at),
-            pools: words.map(|word| word.serial),
+            cpu: words.each_ref().map(|word| word.at),
+            pools: words.each_ref().map(|word| word.pool.serial),
             // A predicated writer is still a declared pending writer. Its own
             // condition decides whether it changes bytes on the native queue.
             pending: words.map(|word| {
@@ -259,7 +262,8 @@ impl Resources {
                 if start == va && end == limit {
                     resolved = pool.cpu_slice(at, 8).ok().map(|span| CpuWord {
                         at,
-                        serial: pool.serial,
+                        pool: pool.clone(),
+                        caller: va,
                         offset: at - pool.source.unwrap(),
                         physical: span.address(),
                     });

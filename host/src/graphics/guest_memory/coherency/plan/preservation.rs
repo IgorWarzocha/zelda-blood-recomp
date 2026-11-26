@@ -172,7 +172,7 @@ impl Wanted {
         space: &SharedSpace,
         memory: &mut memory::AddressSpace,
         plan: &Plan,
-    ) -> Result<Option<(seed::Seed, nvn::Program)>, BootFault> {
+    ) -> Result<Option<seed::Seed>, BootFault> {
         let mut staged = Staging::new(device);
         let mut observation = memory.cpu_write_observation();
         for hole in &self.holes {
@@ -187,13 +187,7 @@ impl Wanted {
                 )?;
             }
         }
-        coherence
-            .seed(device, space, staged)?
-            .map(|seed| {
-                let program = seed.record(device)?;
-                Ok((seed, program))
-            })
-            .transpose()
+        coherence.seed(device, space, staged)
     }
 }
 

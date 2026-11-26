@@ -8,7 +8,7 @@ impl Buffer {
         if let Some(recording) = self.recording.as_mut() {
             recording.barrier_scoped(barrier);
         } else {
-            self.list()?.parts.push(Part::Barrier(barrier));
+            self.list()?.push(Part::Barrier(barrier));
         }
         Ok(())
     }
@@ -177,7 +177,6 @@ pub(in crate::graphics) fn record_local(
             let engine = buffer.engine;
             buffer
                 .list()?
-                .parts
                 .push(Part::Point(Point::Engine(engine)));
             if buffer.command_size == 0 && buffer.command_callback && buffer.callback != 0 {
                 call.defer_callback(buffer.callback, buffer.callback_args(address, false))?;

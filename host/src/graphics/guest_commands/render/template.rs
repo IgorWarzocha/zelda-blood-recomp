@@ -2,7 +2,7 @@
 mod stages;
 use super::*;
 use crate::graphics::{
-    guest_commands::list::{LaunchOperands, OwnedGraphicsProjection, Realization},
+    guest_commands::list::{LaunchOperands, Native, OwnedGraphicsProjection, Realization, Realize},
     guest_memory::DescriptorPool,
     guest_shaders::{
         BindingRead, StageInvocation, StageInvocationRequest, StageProcedure, StageProcedures,
@@ -11,10 +11,9 @@ use crate::graphics::{
 use shader::native::Source;
 use std::sync::Mutex;
 
-#[derive(Clone)]
 pub(in crate::graphics::guest_commands) struct DrawTemplate {
     pub(super) native: nvn::LaunchPlan,
-    pub(super) state: Arc<Mutex<State>>,
+    pub(super) state: Mutex<State>,
 }
 
 #[derive(Default)]
@@ -28,7 +27,7 @@ impl Default for DrawTemplate {
     fn default() -> Self {
         Self {
             native: nvn::LaunchPlan::new(),
-            state: Arc::new(Mutex::new(State::default())),
+            state: Mutex::default(),
         }
     }
 }
@@ -114,13 +113,12 @@ impl DrawTemplate {
 }
 
 pub(in crate::graphics::guest_commands) struct DrawInvocation {
-    pub(in crate::graphics::guest_commands) stages: [Option<StageInvocation>; 4],
-    pub(in crate::graphics::guest_commands) capture_error: Option<BootFault>,
+    pub(in crate::graphics::guest_commands) packets: guest_shaders::StagePackets,
     geometry: Geometry,
     graphics: OwnedGraphicsProjection,
     sources: [Option<Arc<Source>>; 2],
     origin: Option<Origin>,
-    template: DrawTemplate,
+    template: Arc<DrawTemplate>,
 }
 
 struct Origin {
@@ -131,7 +129,7 @@ struct Origin {
 
 impl DrawTemplate {
     pub(in crate::graphics::guest_commands) async fn capture_invocation(
-        &self,
+        self: &Arc<Self>,
         next: Draw,
         operands: &LaunchOperands<'_>,
         runtime: &mut Realization<'_>,
@@ -212,9 +210,11 @@ impl DrawTemplate {
             Err(error) if stages.iter().all(Option::is_none) => return Err(error),
             result => result.err(),
         };
+        let packets = runtime.run(|owner| {
+            owner.shaders.stream_invocations(owner.device, stages, owner.recording_pool, capture_error)
+        });
         Ok(Some(DrawInvocation {
-            stages,
-            capture_error,
+            packets,
             geometry,
             graphics: operands.owned_graphics(),
             sources: [if mesh { 7 } else { 0 }, 1].map(|slot| operands.source(slot).cloned()),
@@ -224,38 +224,35 @@ impl DrawTemplate {
     }
 }
 
-impl Cache {
-    pub(in crate::graphics::guest_commands) fn record_invocation(
-        &mut self,
-        invocation: DrawInvocation,
-        stages: [Option<Arc<StagePacket>>; 4],
-        modes: DeviceModes,
-        resources: &Resources,
-        device: &mut Device,
-        recording: &mut Recording,
-        requirements: &mut Requirements,
-        scene_enabled: bool,
-        samples: Option<&nvn::Samples>,
-    ) -> Result<Option<SceneDraw>, BootFault> {
-        let origin = invocation.origin.as_ref().map(|origin| OriginOperands {
+impl DrawInvocation {
+    pub(in crate::graphics::guest_commands) fn record(
+        self,
+        owner: &mut Realize<'_>,
+        native: &mut Native,
+        pending: &mut Option<Recording>,
+    ) -> Result<(), BootFault> {
+        let stages = self.packets.results(owner.shaders, owner.device)?;
+        let recording = pending.get_or_insert_with(|| owner.device.begin_recording());
+        let origin = self.origin.as_ref().map(|origin| OriginOperands {
             texture: origin.texture,
             camera: origin.camera,
             directory: origin.directory.as_ref(),
         });
-        self.record_ready(
-            invocation.geometry,
+        let scene = owner.render.record_ready(
+            self.geometry,
             stages,
-            &invocation.graphics,
-            invocation.sources.each_ref().map(Option::as_ref),
+            &self.graphics,
+            self.sources.each_ref().map(Option::as_ref),
             origin,
-            &invocation.template,
-            modes,
-            resources,
-            device,
+            &self.template,
+            owner.modes,
+            owner.resources,
+            owner.device,
             recording,
-            requirements,
-            scene_enabled,
-            samples,
-        )
+            &mut native.requirements,
+            owner.scene_enabled,
+            owner.samples,
+        )?;
+        native.after_draw(scene, owner, pending)
     }
 }

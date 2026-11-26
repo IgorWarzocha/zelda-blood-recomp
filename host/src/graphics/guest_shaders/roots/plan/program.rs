@@ -1,12 +1,26 @@
 //! Source-static access shape. Invocation reads keep exact original range authority.
 use super::*;
-use crate::graphics::guest_shaders::banks::{BufferOwners, program::Shape};
+use crate::graphics::guest_shaders::banks::{Bank, BindingTable, BufferOwners, program::{Program as BankProgram, Shape}};
 use std::sync::OnceLock;
 
-enum Bound {
-    Uniform(usize, u32),
-    Storage(usize, u32),
+struct TableBounds {
+    table: BindingTable,
+    count: u8,
+    access: u32,
+    run: Option<usize>,
 }
+
+impl TableBounds {
+    fn mask(&self) -> u64 {
+        let first = match self.table {
+            BindingTable::Uniform => BufferOwners::uniform_bit(0),
+            BindingTable::Storage => BufferOwners::storage_bit(0),
+            _ => unreachable!("declared buffer table"),
+        };
+        ((1u64 << self.count) - 1) * first
+    }
+}
+
 struct Root {
     index: usize,
     permission: u32,
@@ -14,7 +28,8 @@ struct Root {
 }
 
 pub(in crate::graphics::guest_shaders) struct Program {
-    bounds: Box<[Bound]>,
+    bounds: [TableBounds; 2],
+    pub fallback_mask: u64,
     mask: u64,
     roots: Box<[Root]>,
     source_unknown: u32,
@@ -63,17 +78,16 @@ impl Bounds {
 }
 
 impl Program {
-    pub fn new(analysis: &n::Analysis, banks: &[Shape; n::CBUF_COUNT]) -> Self {
+    pub fn new(analysis: &n::Analysis, banks: &BankProgram) -> Self {
         let access = analysis.global_access & ACCESS;
-        let bounds: Box<[_]> = (0..usize::from(analysis.program.driver.uniform_buffers))
-            .filter(|_| access & n::ACCESS_READ != 0)
-            .map(|i| Bound::Uniform(i, n::ACCESS_READ))
-            .chain(
-                (0..usize::from(analysis.program.driver.storage_buffers))
-                    .filter(|_| access != 0)
-                    .map(|i| Bound::Storage(i, access)),
-            )
-            .collect();
+        let layout = analysis.program.driver;
+        let bounds = [
+            (BindingTable::Uniform, layout.uniform_buffers, access & n::ACCESS_READ),
+            (BindingTable::Storage, layout.storage_buffers, access),
+        ].map(|(table, count, access)| {
+            let count = if access == 0 { 0 } else { count };
+            TableBounds { table, count, access, run: banks.driver_run(table, count) }
+        });
         let mut represented = analysis.unresolved_global_access & ACCESS;
         let mut roots: Vec<_> = analysis
             .indexed_global_roots
@@ -87,7 +101,7 @@ impl Program {
                 represented |= permission;
                 let span = if root.path.depth != 0 {
                     Err(Failure::Authority)
-                } else if let Some(Shape::Immutable(len)) = banks.get(usize::from(root.bank)) {
+                } else if let Some(Shape::Immutable(len)) = banks.shapes.get(usize::from(root.bank)) {
                     let byte = root.byte as usize;
                     if root.stride == 0 || !byte.is_multiple_of(4) || *len < 8 || byte > *len - 8 {
                         Err(Failure::Boundary)
@@ -105,18 +119,9 @@ impl Program {
             })
             .collect();
         let source_unknown = (analysis.unresolved_global_access | access & !represented) & access;
-        let bound_access = bounds.iter().fold(ACCESS, |access, bound| {
-            access
-                & match *bound {
-                    Bound::Uniform(_, permission) | Bound::Storage(_, permission) => permission,
-                }
-        });
-        let mask = bounds.iter().fold(0, |mask, bound| {
-            mask | match *bound {
-                Bound::Uniform(i, _) => BufferOwners::uniform_bit(i),
-                Bound::Storage(i, _) => BufferOwners::storage_bit(i),
-            }
-        });
+        let bound_access = bounds.iter().filter(|b| b.count != 0).fold(ACCESS, |access, b| access & b.access);
+        let mask = bounds.iter().fold(0, |mask, b| mask | b.mask());
+        let fallback_mask = bounds.iter().filter(|b| b.run.is_none()).fold(0, |mask, b| mask | b.mask());
         let mut counts = Counts::default();
         roots.retain(|root| {
             let emitted = analysis.indexed_global_roots[root.index].access & ACCESS;
@@ -129,11 +134,12 @@ impl Program {
         });
         Self {
             bounds,
+            fallback_mask,
             mask,
             roots: roots.into_boxed_slice(),
             source_unknown,
             covered: counts.covered,
-            candidates: candidates::Program::new(analysis, banks),
+            candidates: candidates::Program::new(analysis, &banks.shapes),
         }
     }
 
@@ -141,15 +147,37 @@ impl Program {
         self.mask
     }
 
-    pub fn capture_bounds(&self, input: &dyn BindingRead) -> Result<Bounds, BootFault> {
-        let mut bound = Vec::with_capacity(self.bounds.len());
-        for read in &self.bounds {
-            let (range, access) = match *read {
-                Bound::Uniform(i, access) => (input.uniform(i)?, access),
-                Bound::Storage(i, access) => (input.storage(i)?, access),
+    pub fn same_captured_bounds(&self, prior: &Banks, current: &Banks) -> bool {
+        match (&prior.banks[0], &current.banks[0]) {
+            (Bank::Private(old), Bank::Private(now)) => Arc::ptr_eq(old, now)
+                || self.bounds.iter().filter_map(|b| b.run).all(|i| now.same_run_owner(old, i)),
+            _ => self.bounds.iter().all(|b| b.run.is_none()),
+        }
+    }
+
+    pub fn capture_bounds(&self, input: &dyn BindingRead, banks: &Banks) -> Result<Bounds, BootFault> {
+        let mut bound = Vec::new();
+        for table in &self.bounds {
+            let mut admit = |range: Range| {
+                if range.address != 0 && range.size != 0 {
+                    bound.push(Window { range, access: table.access });
+                }
             };
-            if range.address != 0 && range.size != 0 {
-                bound.push(Window { range, access });
+            if let Some(run) = table.run {
+                let Bank::Private(driver) = &banks.banks[0] else {
+                    unreachable!("captured declared buffer run")
+                };
+                for &(address, size) in driver.buffer_ranges(run) {
+                    admit(Range { address, size: u64::from(size) });
+                }
+            } else {
+                for i in 0..usize::from(table.count) {
+                    admit(match table.table {
+                        BindingTable::Uniform => input.uniform(i)?,
+                        BindingTable::Storage => input.storage(i)?,
+                        _ => unreachable!("declared buffer table"),
+                    });
+                }
             }
         }
         Ok(Bounds {
@@ -249,7 +277,6 @@ impl Program {
 
     pub fn retained_bytes(&self) -> usize {
         std::mem::size_of_val(self)
-            + std::mem::size_of_val(self.bounds.as_ref())
             + std::mem::size_of_val(self.roots.as_ref())
             + self.candidates.retained_bytes()
     }

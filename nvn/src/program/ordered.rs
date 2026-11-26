@@ -70,9 +70,16 @@ pub struct AccessPoint {
     pub qualifiers: Vec<Arc<dyn crate::TextureQualifier>>,
 }
 
-/// Representation transfer inserted immediately before one sealed native op.
+/// The original condition precedes every operation in its body.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum AliasPosition {
+    Condition,
+    Operation(usize),
+}
+
+/// Representation transfer inserted immediately before its consumer.
 pub struct AliasTransfer<'a> {
-    pub before: usize,
+    pub before: AliasPosition,
     pub image: &'a Surface,
     pub raw: &'a PhysicalSlice,
     pub region: &'a tiling::Region,
@@ -85,6 +92,12 @@ pub struct AliasTransfer<'a> {
 pub struct LaunchMaterials {
     pub at: usize,
     pub bindings: Vec<MaterialBinding>,
+}
+
+/// A conditional invocation already owns its admitted native replacements.
+pub enum LaunchSelection<'a> {
+    Materials(&'a [LaunchMaterials]),
+    Conditional(crate::RenderCondition),
 }
 
 /// A logical program retains its recent exact physical selections after GPU
@@ -189,7 +202,7 @@ impl Device {
         &self,
         original: &Program,
         transfers: &[AliasTransfer<'_>],
-        launches: &[LaunchMaterials],
+        selection: LaunchSelection<'_>,
         report_demands: &[PhysicalSlice],
     ) -> Result<Linked, Error> {
         let program = &original.0;
@@ -198,63 +211,57 @@ impl Device {
         }
         if !program._bridges.is_empty()
             || !program._launches.is_empty()
-                && (program.gate.is_none() || program._launches.len() != launches.len())
+            || program.gate.is_some()
             || !program.tail.is_empty()
-            || transfers
-                .last()
-                .is_some_and(|t| t.before >= program.source.ops.len())
+            || transfers.first().is_some_and(|t| {
+                t.before == AliasPosition::Condition && !matches!(selection, LaunchSelection::Conditional(_))
+            })
+            || transfers.last().is_some_and(|t| {
+                t.before >= AliasPosition::Operation(program.source.ops.len())
+            })
             || transfers.windows(2).any(|w| w[0].before > w[1].before)
-            || !program
-                .source
-                .metadata()
-                .late_launches
-                .iter()
-                .copied()
-                .eq(launches.iter().map(|l| l.at))
         {
             return Err(Error::Invalid("invalid native alias positions"));
         }
         program.validate(&self.maps)?;
         let report_cuts = super::observation::report_nominations(program, report_demands);
-        let key = if transfers.is_empty()
-            && !program.source.metadata().has_scene
-            && let super::Product::Linking(Some(cache)) = &program.product
-        {
-            let key = Encodings::key(launches, report_cuts.clone());
-            if let Some(bound) = cache.lookup(&key)? {
-                return Ok(Linked::Cached(bound));
-            }
-            Some(key)
-        } else {
-            None
-        };
-        self.link_variant(program, transfers, launches, report_cuts)
-            .map(|fragment| Linked::New(fragment, key))
-    }
-
-    fn link_variant(
-        &self,
-        program: &super::Compiled,
-        transfers: &[AliasTransfer<'_>],
-        launches: &[LaunchMaterials],
-        report_cuts: Box<[super::observation::ReportSelection]>,
-    ) -> Result<Fragment, Error> {
-        let replacements = launches
-            .iter()
-            .enumerate()
-            .map(|(index, choice)| {
-                let Op::Launch(launch) = &program.source.ops[choice.at] else {
-                    return Err(Error::Invalid("ordered material is not a launch"));
-                };
-                if let Some(Op::Launch(bound)) = program._launches.get(index) {
-                    if !bound.matches_materials(launch, &choice.bindings) {
-                        return Err(Error::Invalid("predicate material selection changed"));
-                    }
-                    return Ok(Op::Launch(bound.clone()));
+        let (launches, gate, key) = match selection {
+            LaunchSelection::Conditional(condition) => {
+                if !Arc::ptr_eq(program, &condition.draw.original.0) {
+                    return Err(Error::Invalid("render condition changed original body"));
                 }
-                launch.bind_materials(&choice.bindings).map(Op::Launch)
-            })
-            .collect::<Result<Vec<_>, _>>()?;
+                if self.mapping_revision() != condition.revision
+                    && condition.binding.reads().any(|slice| !slice.mappings_current())
+                {
+                    return Err(Error::StaleMapping);
+                }
+                (condition.draw.launches, Some(condition.binding), None)
+            }
+            LaunchSelection::Materials(choices) => {
+                if !program.source.metadata().late_launches.iter().copied().eq(choices.iter().map(|choice| choice.at)) {
+                    return Err(Error::Invalid("invalid native launch positions"));
+                }
+                let key = if transfers.is_empty()
+                    && !program.source.metadata().has_scene
+                    && let super::Product::Linking(Some(cache)) = &program.product
+                {
+                    let key = Encodings::key(choices, report_cuts.clone());
+                    if let Some(bound) = cache.lookup(&key)? {
+                        return Ok(Linked::Cached(bound));
+                    }
+                    Some(key)
+                } else {
+                    None
+                };
+                let launches = choices.iter().map(|choice| {
+                    let Op::Launch(launch) = &program.source.ops[choice.at] else {
+                        return Err(Error::Invalid("ordered material is not a launch"));
+                    };
+                    launch.bind_materials(&choice.bindings).map(Op::Launch)
+                }).collect::<Result<Vec<_>,_>>()?;
+                (launches, None, key)
+            }
+        };
         let mut parts = Vec::new();
         for group in transfers.chunk_by(|a, b| a.before == b.before) {
             if group.iter().all(|transfer| transfer.replica.is_some()) {
@@ -284,19 +291,19 @@ impl Device {
                 transfers.len()
             );
         }
-        Ok(Fragment {
+        Ok(Linked::New(Fragment {
             source: program.source.clone(),
             bridges: parts,
-            launches: replacements,
-            gate: program.gate.clone(),
+            launches,
+            gate,
             report_cuts,
-        })
+        }, key))
     }
 }
 
 pub(super) fn interleaved_positions<'a>(
     source: &'a super::Source,
-    parts: &'a [(usize, Vec<Op>)],
+    parts: &'a [(crate::AliasPosition, Vec<Op>)],
     replacements: &'a [Op],
 ) -> impl Iterator<Item = (&'a Op, bool, usize)> {
     let mut parts = parts.iter().peekable();
@@ -313,7 +320,7 @@ pub(super) fn interleaved_positions<'a>(
         .enumerate()
         .flat_map(move |(index, original)| {
             let prefix = parts
-                .next_if(|(at, _)| *at == index)
+                .next_if(|(at, _)| *at == AliasPosition::Operation(index))
                 .map_or(&[][..], |(_, ops)| ops.as_slice());
             let op = replacements
                 .next_if(|(at, _)| *at == index)

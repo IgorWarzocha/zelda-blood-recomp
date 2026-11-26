@@ -145,6 +145,11 @@ impl PhysicalSlice {
         }
         crate::UploadWitness::transfer(&self.span)
     }
+    pub(crate) fn is_captured_upload(&self) -> bool {
+        self.private_data && !self.writable && matches!(&self.origin, Origin::Anonymous)
+            && self.span.buffer.arena.get().is_some_and(|arena| arena.transfer_source)
+    }
+
     pub(crate) fn is_pool_slice(&self) -> bool {
         matches!(&self.origin, Origin::Anonymous) && !self.private_data
     }

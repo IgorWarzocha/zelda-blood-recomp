@@ -124,7 +124,7 @@ impl Buffer {
     fn seal_chunk(&mut self) -> Result<(), BootFault> {
         if let Some(recording) = self.recording.take() {
             let part = self.sealing.finish_linkable(recording).map_err(fault)?;
-            self.list()?.parts.push(Part::Native(part));
+            self.list()?.push(Part::Native(part));
         }
         Ok(())
     }
@@ -190,7 +190,7 @@ pub(in crate::graphics) fn record_native(
     if let Some(event) = event.0 {
         charge!(24);
         buffer.seal_chunk()?;
-        buffer.list()?.parts.push(Part::Point(Point::Event(event)));
+        buffer.list()?.push(Part::Point(Point::Event(event)));
         return Ok(true);
     }
     let result = match name {
@@ -211,13 +211,13 @@ pub(in crate::graphics) fn record_native(
             } else {
                 Point::Wait(sync)
             };
-            buffer.list()?.parts.push(Part::Point(point));
+            buffer.list()?.push(Part::Point(point));
             None
         }
         _ => {
             if let Some(copy) = texture_copy::Transfer::decode(&guest.resources, call, name)? {
                 charge!(32);
-                buffer.launch(Launch::Texture(Box::new(copy)))?;
+                buffer.launch(Launch::Texture(Arc::new(copy)))?;
             } else if let Some(counter) = Counter::decode(call, name)? {
                 charge!(counter.command_bytes());
                 if let Counter::Samples(address) = counter {

@@ -122,9 +122,7 @@ impl Publication {
         let mut scene_driver_use = None;
         let mut indirect_driver = None;
         let mut fade_operand = None;
-        let mut active = input
-            .bank_plan
-            .map_or((1 << n::CBUF_COUNT) - 1, |plan| plan.slots);
+        let mut active = input.bank_slots;
         while active != 0 {
             let slot = active.trailing_zeros() as usize;
             active &= active - 1;

@@ -32,6 +32,10 @@ pub(super) struct SealedCopies {
 }
 
 impl Copies {
+    pub fn is_empty(&self) -> bool {
+        self.to_raw.is_empty() && self.to_image.is_empty() && self.direct.is_empty()
+    }
+
     pub fn raw(&mut self, image: &Image, range: Range<u64>) {
         group(&mut self.to_raw, image, range);
     }
@@ -129,7 +133,7 @@ impl SealedCopies {
             )
     }
 
-    pub fn append(self, index: usize, out: &mut Vec<Bridge>) -> Result<(), BootFault> {
+    pub fn append(self, index: nvn::AliasPosition, out: &mut Vec<Bridge>) -> Result<(), BootFault> {
         for (direction, groups) in [(true, self.to_raw), (false, self.to_image)] {
             let start = out.len();
             for (_, (image, ranges)) in groups {

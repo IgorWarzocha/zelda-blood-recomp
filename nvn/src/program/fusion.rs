@@ -8,7 +8,7 @@ mod report;
 
 pub(super) struct Fragment {
     pub source: Arc<Source>,
-    pub bridges: Vec<(usize, Vec<Op>)>,
+    pub bridges: Vec<(crate::AliasPosition, Vec<Op>)>,
     pub launches: Vec<Op>,
     pub gate: Option<crate::predicate::Binding>,
     pub report_cuts: Box<[super::observation::ReportSelection]>,
@@ -27,17 +27,13 @@ impl Fragment {
 
     fn op_count(&self) -> usize {
         self.source.ops.len()
-            + usize::from(
-                self.gate
-                    .as_ref()
-                    .is_some_and(|gate| gate.prelude().is_some()),
-            )
+            + self.gate.as_ref().map_or(0, |gate| gate.len())
             + self.bridges.iter().map(|(_, ops)| ops.len()).sum::<usize>()
     }
 
     fn owned_encoding_input_bytes(&self) -> usize {
         self.launches.capacity() * std::mem::size_of::<Op>()
-            + self.bridges.capacity() * std::mem::size_of::<(usize, Vec<Op>)>()
+            + self.bridges.capacity() * std::mem::size_of::<(crate::AliasPosition, Vec<Op>)>()
             + self
                 .bridges
                 .iter()
@@ -130,7 +126,7 @@ impl OrderedBatch {
         transfers: &[super::AliasTransfer<'_>],
         launches: &[super::LaunchMaterials],
     ) -> Result<bool, Error> {
-        self.append_observed(device, original, transfers, launches, &[])
+        self.append_observed(device, original, transfers, super::LaunchSelection::Materials(launches), &[])
     }
 
     /// Hints from previously blocked native reads select original report cuts.
@@ -140,7 +136,7 @@ impl OrderedBatch {
         device: &Device,
         original: &Program,
         transfers: &[super::AliasTransfer<'_>],
-        launches: &[super::LaunchMaterials],
+        launches: super::LaunchSelection<'_>,
         report_demands: &[crate::PhysicalSlice],
     ) -> Result<bool, Error> {
         match self.append_inner(device, original, transfers, launches, report_demands) {
@@ -194,13 +190,13 @@ impl OrderedBatch {
         device: &Device,
         original: &Program,
         transfers: &[super::AliasTransfer<'_>],
-        launches: &[super::LaunchMaterials],
+        launches: super::LaunchSelection<'_>,
         report_demands: &[crate::PhysicalSlice],
     ) -> Result<bool, Error> {
         self.check_cut(device)?;
         self.stats.source(original);
         self.logical += 1;
-        if transfers.is_empty() && !original.needs_linking() {
+        if transfers.is_empty() && !original.needs_linking() && matches!(launches, super::LaunchSelection::Materials(_)) {
             self.flush(device, false)?;
             self.recording.lend(original.clone());
             return Ok(false);

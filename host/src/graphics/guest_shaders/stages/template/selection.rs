@@ -90,7 +90,7 @@ impl StageSite {
         bindings: &dyn BindingRead,
         launch: Launch,
     ) -> Result<Arc<[Option<u32>]>, BootFault> {
-        let (_, words, _) = self
+        let (_, words) = self
             .0
             .inputs
             .lock()

@@ -110,25 +110,7 @@ pub(super) fn finish(
     call: &mut Call<'_>,
     address: u64,
 ) -> Result<u64, BootFault> {
-    // The buffer owner covers both the walk and publication. No command or
-    // binding can change between this immutable summary and its sealed list.
-    let summary = buffer.list()?.summary();
-    // This is an optional nomination only. The checked original control/handle
-    // publication and its faults remain inside the registry transaction below.
-    let pos = if buffer.control_used < buffer.control_size {
-        buffer.control_used
-    } else {
-        0
-    };
-    let control = (buffer.control_base != 0)
-        .then(|| buffer.control_base.checked_add(pos))
-        .flatten();
-    let procedures = control.and_then(|_| {
-        super::super::list::procedures::Product::capture(
-            &buffer.device,
-            buffer.open.as_ref().unwrap(),
-        )
-    });
+    buffer.list()?;
     let (id, applied) = call.with_owner(book, "NVN recorder registry", |state, call, waited| {
         state.note_registry(waited);
         let id = add(state.next_handle, 1)?;
@@ -146,13 +128,18 @@ pub(super) fn finish(
             buffer.next_draw_site + buffer.next_compute_site,
             owner.is_some(),
         );
-        let applied = procedures.map(|product| {
-            state.procedures.adopt(
-                owner.unwrap(),
+        // All fallible guest checks and the original SDK write have succeeded.
+        let mut draft = buffer.open.take().unwrap();
+        let mut procedures = super::super::list::procedures::Product::seal(&buffer.device, &mut draft);
+        let applied = owner.and_then(|slot| {
+            let product = procedures.as_mut().filter(|product| product.eligible())?;
+            Some(state.procedures.adopt(
+                slot,
                 buffer.control_procedures.as_ref(),
                 product,
-                buffer.open.as_mut().unwrap(),
-            )
+                &mut buffer.draw_sites,
+                &mut buffer.compute_sites,
+            ))
         });
         state.next_handle = id;
         if let Some(owner) = owner {
@@ -161,22 +148,12 @@ pub(super) fn finish(
         buffer.control_used = used;
         state.lists.insert(
             id,
-            Arc::new(buffer.open.take().unwrap().finish(
-                buffer.device.clone(),
-                owner,
-                summary,
-                applied.as_ref().map(|a| a.product.clone()),
-            )),
+            Arc::new(draft.finish(buffer.device.clone(), owner, procedures.map(Arc::new))),
         );
         state.recording.include(std::mem::take(counts));
         state.sealed_handles += 1;
         Ok((id, applied))
     })?;
-    if let Some(applied) = &applied {
-        applied
-            .product
-            .remember(&mut buffer.draw_sites, &mut buffer.compute_sites);
-    }
     drop(applied);
     Ok(id)
 }

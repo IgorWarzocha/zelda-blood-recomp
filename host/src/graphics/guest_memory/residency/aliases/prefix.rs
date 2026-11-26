@@ -16,19 +16,21 @@ struct Step {
     bridges: Vec<Bridge>,
     launches: Vec<nvn::LaunchMaterials>,
     selection: Stats,
+    condition: Option<nvn::RenderCondition>,
     report_demands: Vec<nvn::PhysicalSlice>,
 }
 
 pub(in crate::graphics::guest_memory) struct Choices {
     source: u64,
     points: Vec<Option<Prepared>>,
+    operand_bridges: Vec<Bridge>,
     launches: Vec<nvn::LaunchMaterials>,
     selection: Stats,
 }
 
 impl Choices {
-    pub(in crate::graphics::guest_memory) fn launches(&self) -> &[nvn::LaunchMaterials] {
-        &self.launches
+    pub(in crate::graphics::guest_memory) fn take_launches(&mut self) -> Vec<nvn::LaunchMaterials> {
+        std::mem::take(&mut self.launches)
     }
 }
 
@@ -115,6 +117,30 @@ impl AliasPrefix {
         self.encoding.seed(program, self.audit.is_some());
     }
 
+    pub(in crate::graphics::guest_memory) fn acquire_condition_words(
+        &mut self,
+        accepted: &mut Aliases,
+        reads: impl Iterator<Item = Range<u64>>,
+        chosen: &mut Choices,
+    ) -> Result<(), BootFault> {
+        // A complete raw operand has no representation transfer. Visit only
+        // image producers at these two exact ranges, including earlier seeds.
+        let mut copies = Copies::default();
+        for range in reads {
+            accepted.current.visit_images(&self.state.pending.current, range, |part, image| {
+                copies.raw(image, part);
+            });
+        }
+        if copies.is_empty() {
+            return Ok(());
+        }
+        self.begin(accepted);
+        let mut cut = Cut::new(accepted, std::mem::take(&mut self.state));
+        let copies = cut.publish_copies(copies);
+        self.state = cut.detach();
+        copies.append(nvn::AliasPosition::Condition, &mut chosen.operand_bridges)
+    }
+
     pub(in crate::graphics::guest_memory) fn preserves_gated_writes(
         &self,
         accepted: &Aliases,
@@ -172,6 +198,7 @@ impl AliasPrefix {
         let mut chosen = Choices {
             source: program.lifetime_key().0,
             points: Vec::with_capacity(points.len()),
+            operand_bridges: Vec::new(),
             launches: Vec::new(),
             selection: Stats::default(),
         };
@@ -224,13 +251,13 @@ impl AliasPrefix {
         points: &[AliasPoint],
         images: &mut LinkImages<'_>,
         loan: &mut WordLoan<'_>,
-        chosen: Option<Choices>,
+        chosen: Option<(Choices, nvn::RenderCondition)>,
         report_demands: Vec<nvn::PhysicalSlice>,
         mut image_trace: Option<&mut crate::graphics::guest_memory::lineage::MaterialImages>,
     ) -> Result<(), BootFault> {
         if chosen
             .as_ref()
-            .is_some_and(|c| c.source != program.lifetime_key().0 || c.points.len() != points.len())
+            .is_some_and(|(c, _)| c.source != program.lifetime_key().0 || c.points.len() != points.len())
         {
             return Err(fault(
                 "ordered material selection changed original programme",
@@ -239,15 +266,16 @@ impl AliasPrefix {
         self.begin(accepted);
         let mut cut = Cut::new(accepted, std::mem::take(&mut self.state));
         let result: Result<Step, BootFault> = (|| {
-            let (mut prepared, mut launches, mut selection) = match chosen {
-                Some(chosen) => (
+            let (mut prepared, mut launches, mut selection, mut bridges, condition) = match chosen {
+                Some((chosen, condition)) => (
                     Some(chosen.points.into_iter()),
                     chosen.launches,
                     chosen.selection,
+                    chosen.operand_bridges,
+                    Some(condition),
                 ),
-                None => (None, Vec::new(), Stats::default()),
+                None => (None, Vec::new(), Stats::default(), Vec::new(), None),
             };
-            let mut bridges = Vec::new();
             // Earlier points can change the producer for a later consumer.
             // Preserve that path's fragment projection and fresh selection.
             // A sole point consumes the capture loan directly; a gated
@@ -274,7 +302,7 @@ impl AliasPrefix {
                         .map(|s| point.link(s, device, images, &mut selection))
                         .transpose()?
                 };
-                let producer = program.raw_producer(point.index);
+                let producer = program.raw_producer(point.index, condition.is_some());
                 let event_value = producer.as_ref().and_then(|producer| {
                     cut.accepted
                         .words
@@ -327,7 +355,7 @@ impl AliasPrefix {
                         raw.clone(),
                         writes(),
                         operands,
-                        program.predicates_image_writes(),
+                        condition.is_some(),
                         point.writers.as_ref(),
                         &mut audit.source_visits,
                     )?
@@ -336,7 +364,7 @@ impl AliasPrefix {
                         raw.clone(),
                         writes(),
                         operands,
-                        program.predicates_image_writes(),
+                        condition.is_some(),
                         point.writers.as_ref(),
                         &mut [0; 4],
                     )?
@@ -359,7 +387,7 @@ impl AliasPrefix {
                         );
                     }
                 }
-                copies.append(point.index, &mut bridges)?;
+                copies.append(nvn::AliasPosition::Operation(point.index), &mut bridges)?;
             }
             loan.finish_operation();
             if self.audit.is_some() {
@@ -371,6 +399,7 @@ impl AliasPrefix {
                 bridges,
                 launches,
                 selection,
+                condition,
                 report_demands,
             })
         })();

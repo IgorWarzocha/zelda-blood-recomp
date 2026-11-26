@@ -68,6 +68,20 @@ pub(super) struct Plan {
 }
 
 impl Plan {
+    pub(super) fn condition(words: &DeviceWords, source: u64, map_revision: u64) -> Self {
+        let mut plan = Self { source, map_revision, ..Self::default() };
+        for word in words.reads() {
+            let caller = word.caller..word.caller + 8;
+            plan.lineage.map(word.pool.serial, caller, word.at, true, false);
+            let ranges = plan.readers.entry((word.pool.serial, InputRole::Other)).or_default();
+            let reader = Reader { operation: 0, caller_delta: word.caller.wrapping_sub(word.at) };
+            for gap in ranges.gaps(word.at..word.at + 8) {
+                ranges.set(gap, reader);
+            }
+        }
+        plan
+    }
+
     pub(super) fn write(&mut self, pool: u64, range: Range<u64>) {
         self.writes.entry(pool).or_default().set(range, ());
     }
@@ -225,10 +239,10 @@ impl Rows {
         }
     }
 
-    pub(super) fn identify(&mut self, program: &nvn::Program) {
+    pub(super) fn identify(&mut self, mapping: impl Fn(u64) -> Option<usize>) {
         for detail in self.details.values_mut() {
             let caller = detail.range.start.wrapping_add(detail.reader.caller_delta);
-            detail.native_map = program.input_mapping_identity(caller);
+            detail.native_map = mapping(caller);
         }
     }
 }

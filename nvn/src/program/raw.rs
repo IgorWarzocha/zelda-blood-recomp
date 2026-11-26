@@ -42,13 +42,13 @@ impl Program {
         Some(signal.destination.buffer.address + signal.destination.offset)
     }
 
-    pub fn raw_producer(&self, index: usize) -> Option<RawProducer> {
+    pub fn raw_producer(&self, index: usize, gated: bool) -> Option<RawProducer> {
         let range = |span: &Span| {
             let lo = span.buffer.address + span.offset;
             lo..lo + span.len
         };
         let op = self.0.source.ops.get(index)?;
-        if self.0.gate.is_some() && crate::predicate::transfer::is_action(op) {
+        if gated && crate::predicate::transfer::is_action(op) {
             // A skipped write preserves its old bytes. Publication must
             // invalidate known values, never claim the prospective copy/fill
             // result without observing the original device condition.

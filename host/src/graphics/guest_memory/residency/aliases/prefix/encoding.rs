@@ -74,7 +74,7 @@ impl Encoding {
         let Ok(batch) = linked else { return };
         let result = (|| {
             Self::waits_before(&mut self.waits, device, batch, at)?;
-            if step.bridges.is_empty() && !program.needs_linking() {
+            if step.bridges.is_empty() && step.condition.is_none() && !program.needs_linking() {
                 return batch.append(device, program, &[], &[]).map(|_| ());
             }
             let transfers: Vec<_> = step
@@ -96,15 +96,20 @@ impl Encoding {
                 })
                 .collect();
             self.count += transfers.len();
+            let count = step.condition.as_ref().map_or(step.launches.len(), |c| c.selected_launches());
+            let selection = match step.condition {
+                Some(condition) => nvn::LaunchSelection::Conditional(condition),
+                None => nvn::LaunchSelection::Materials(&step.launches),
+            };
             let reused = batch.append_observed(
                 device,
                 program,
                 &transfers,
-                &step.launches,
+                selection,
                 &step.report_demands,
             )?;
             step.selection
-                .emit_encoding(step.launches.len(), transfers.len(), reused);
+                .emit_encoding(count, transfers.len(), reused);
             Ok(())
         })();
         // A native error must not replace a later error in the earlier
@@ -142,7 +147,7 @@ impl Encoding {
                 .into_iter()
                 .enumerate()
             {
-                if !step.bridges.is_empty() || programs[at].needs_linking() {
+                if !step.bridges.is_empty() || step.condition.is_some() || programs[at].needs_linking() {
                     audit.inspect(at, &programs, step.points, &step.bridges)?;
                 }
                 self.link(device, at, &programs[at], step);

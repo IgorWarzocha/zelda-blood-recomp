@@ -56,9 +56,9 @@ mod pipeline;
 mod predicate;
 mod preparation;
 mod publication;
-pub use predicate::{PredicateDraw, PredicateLineage, PredicateOperand};
+pub use predicate::{PredicateDraw, PredicateLineage, PredicateOperand, RenderCondition};
 pub use preparation::{BindingCoverage, Preparation, Sealing};
-pub use publication::{DataPublication, DormantInputs, ImmutableRoot, SparseData};
+pub use publication::{DataPublication, DormantInputs, ImmutableRoot, constant_input};
 mod upload_arena;
 pub use map::{BindingSpan, MapVacancy, MapWitness};
 pub use physical::{
@@ -104,7 +104,7 @@ pub use allocation::{GuestRegistration, Pool};
 pub use commands::{Recorder, Recording};
 pub use device::Device;
 pub use program::{
-    AccessPoint, AliasTransfer, CpuAccess, LaunchMaterials, LinkedBatch, OrderedBatch,
+    AccessPoint, AliasPosition, AliasTransfer, CpuAccess, LaunchMaterials, LaunchSelection, LinkedBatch, OrderedBatch,
     PhysicalAccess, PhysicalAccesses, PreparedMetadata, Program, RawProducer, RecordingPool,
 };
 pub use timeline::Submission;

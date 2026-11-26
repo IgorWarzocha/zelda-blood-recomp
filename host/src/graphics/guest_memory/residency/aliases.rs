@@ -331,7 +331,7 @@ impl Aliases {
 }
 
 pub(super) struct Bridge {
-    pub index: usize,
+    pub index: nvn::AliasPosition,
     pub image: Image,
     pub mask: Vec<Range<u64>>,
     pub to_raw: bool,

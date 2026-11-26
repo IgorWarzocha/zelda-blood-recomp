@@ -77,7 +77,6 @@ impl State {
         let geometry::Capture {
             banks,
             words,
-            sparse,
             geometry,
             bound_loan,
             geometry_loan,
@@ -146,20 +145,6 @@ impl State {
             .counts
             .geometry_loans
             .fetch_add(u64::from(geometry_loan), Relaxed);
-        if sparse.banks != 0 {
-            template
-                .counts
-                .sparse_banks
-                .fetch_add(sparse.banks, Relaxed);
-            template
-                .counts
-                .sparse_dense_bytes
-                .fetch_add(sparse.dense_bytes, Relaxed);
-            template
-                .counts
-                .sparse_words
-                .fetch_add(sparse.words, Relaxed);
-        }
         template.counts.invocation_captures.fetch_add(1, Relaxed);
         let (witness, extra) = match pointer_witness {
             Ok(expansion) => (Ok(expansion.witness), expansion.windows),

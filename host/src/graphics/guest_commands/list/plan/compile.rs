@@ -61,6 +61,7 @@ impl Compiler {
     }
 
     fn append(&mut self, list: &List, base: &Arc<LocalOwners>) {
+        let mut cells = list.procedures.iter().flat_map(|product| product.cells());
         for (index, part) in list.parts.iter().enumerate() {
             match part {
                 Part::Barrier(barrier) => {
@@ -78,14 +79,13 @@ impl Compiler {
                 Part::Launch {
                     operation: Launch::Draw(draw),
                     prefix,
-                    site,
                     ..
                 } => {
                     let local = self.local(base, prefix);
                     self.inputs(&local);
                     self.steps.push(Step::Draw {
                         draw: *draw,
-                        site: site.as_ref().expect("recorded draw procedure site").clone(),
+                        site: cells.next().expect("recorded draw cell").draw().clone(),
                         local,
                     });
                     self.draws += 1;
@@ -93,17 +93,13 @@ impl Compiler {
                 Part::Launch {
                     operation: Launch::Dispatch(dispatch),
                     prefix,
-                    compute_site,
                     ..
                 } => {
                     let local = self.local(base, prefix);
                     self.inputs(&local);
                     self.steps.push(Step::Dispatch {
                         dispatch: *dispatch,
-                        site: compute_site
-                            .as_ref()
-                            .expect("recorded compute procedure site")
-                            .clone(),
+                        site: cells.next().expect("recorded dispatch cell").compute().clone(),
                         local,
                     });
                     self.other_launches += 1;
@@ -123,14 +119,16 @@ impl Compiler {
                     self.other_launches += 1;
                     self.sample_operations += 1;
                 }
-                Part::Launch { prefix, .. } => {
+                Part::Launch { operation: Launch::Clear(clear), prefix } => {
                     let local = self.local(base, prefix);
                     self.inputs(&local);
-                    self.steps.push(Step::Launch {
-                        source: list.parts.clone(),
-                        index,
-                        local,
-                    });
+                    self.steps.push(Step::Clear { clear: *clear, local });
+                    self.other_launches += 1;
+                }
+                Part::Launch { operation: Launch::Texture(transfer), prefix } => {
+                    let local = self.local(base, prefix);
+                    self.inputs(&local);
+                    self.steps.push(Step::Texture { transfer: transfer.clone(), local });
                     self.other_launches += 1;
                 }
                 Part::Call {
@@ -138,10 +136,10 @@ impl Compiler {
                     prefix,
                 } => {
                     let local = self.local(base, prefix);
-                    if child.inline_launches {
+                    if child.structure.inline_launches() {
                         self.inputs(&local);
                         self.append(child, &local);
-                    } else if let Some(engine) = child.state_only {
+                    } else if let Some(engine) = child.structure.state_only {
                         self.steps.push(Step::StateBoundary { engine });
                         self.inputs(&local);
                         self.append(child, &local);

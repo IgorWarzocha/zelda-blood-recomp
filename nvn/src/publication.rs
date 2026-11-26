@@ -7,11 +7,10 @@ use crate::{
 use std::sync::Arc;
 mod bank;
 mod retirement;
-mod sparse;
+pub mod constant_input;
 mod storage;
 mod words;
 pub use retirement::DormantInputs;
-pub use sparse::SparseData;
 use storage::Slot;
 pub(crate) use storage::{PhysicalCharge, Store};
 
@@ -103,50 +102,19 @@ impl DataPublication {
         Ok(Some(slot.slice()))
     }
 
-    /// Publish a view of the original validated sparse input. Unselected and
-    /// omitted words are zero; prior native consumers keep their old value.
-    pub fn publish_sparse(
+    /// Read the selected view of this invocation's original captured binding runs.
+    pub fn publish_bank(
         &mut self,
         device: &Preparation,
-        data: &SparseData,
+        source: &Arc<constant_input::Inputs>,
         prefix: usize,
         fixed: Option<&Arc<[std::ops::Range<u32>]>>,
         ignored: [u32; 3],
     ) -> Result<PhysicalSlice, Error> {
-        if self.current.as_ref().is_some_and(|slot| {
-            slot.shadow
-                .bank()
-                .is_some_and(|bank| bank.is_sparse(data, prefix, fixed, ignored))
-        }) {
-            return self
-                .lend(device)?
-                .ok_or(Error::Invalid("missing bank publication"));
+        if self.current.as_ref().and_then(|slot| slot.shadow.bank()).is_some_and(|old| old.matches(source, prefix, fixed, ignored)) {
+            return self.lend(device)?.ok_or(Error::Invalid("missing bank publication"));
         }
-        let input = bank::Bank::sparse(data, prefix, fixed, ignored)?;
-        self.publish_input(device, input.len(), input)
-    }
-
-    /// Borrow the original immutable dense bank without making sparse pairs.
-    /// The selected view and original Arc become the physical value receipt.
-    pub fn publish_bytes(
-        &mut self,
-        device: &Preparation,
-        data: &Arc<[u8]>,
-        prefix: usize,
-        fixed: Option<&Arc<[std::ops::Range<u32>]>>,
-        ignored: [u32; 3],
-    ) -> Result<PhysicalSlice, Error> {
-        if self.current.as_ref().is_some_and(|slot| {
-            slot.shadow
-                .bank()
-                .is_some_and(|bank| bank.is_dense(data, prefix, fixed, ignored))
-        }) {
-            return self
-                .lend(device)?
-                .ok_or(Error::Invalid("missing bank publication"));
-        }
-        let input = bank::Bank::dense(data, prefix, fixed, ignored)?;
-        self.publish_input(device, input.len(), input)
+        self.publish_input(device, source.len(), bank::Bank::new(source, prefix, fixed, ignored))
     }
 
     /// Each original typed row supplies its complete words. The width proof

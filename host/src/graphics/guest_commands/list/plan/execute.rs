@@ -118,13 +118,21 @@ impl ExecutionPlan {
                         let (child, _) = Box::pin(list.realize_to(&context, runtime, output)).await?;
                         window.include_child(&child)?;
                     }
-                    Step::Launch { source, index, local } => {
+                    Step::Clear { clear, local } => {
                         window.advance(runtime, output, true).await?;
-                        let Part::Launch { operation, .. } = &source[*index] else {
-                            unreachable!("compiled non-draw launch")
-                        };
                         let operands = LaunchOperands::new(local, incoming, runtime.values);
-                        runtime.run(|owner| encode_other(operation, &operands, owner, &mut window.native, &mut window.pending))?;
+                        runtime.run(|owner| window.native.clear(*clear, operands.graphics(), owner, &mut window.pending))?;
+                    }
+                    Step::Texture { transfer, local } => {
+                        window.advance(runtime, output, true).await?;
+                        let strides = LaunchOperands::new(local, incoming, runtime.values).strides();
+                        runtime.run(|owner| {
+                            let recording = window.pending.get_or_insert_with(|| owner.device.begin_recording());
+                            window.native.requirements.contextual();
+                            transfer.encode(owner.device, recording, strides)?;
+                            platform::frame_trace::event("nvn_projected_launch", format_args!("kind=texture"));
+                            Ok::<(), BootFault>(())
+                        })?;
                     }
                 }
                 window.advance(runtime, output, false).await?;
@@ -168,43 +176,4 @@ fn reference_window(operands: &LaunchOperands<'_>) -> bool {
                 .source(slot)
                 .is_some_and(|source| source.identity() == key)
         })
-}
-
-// A projected clear keeps its original conditional failure and completion boundary.
-fn encode_other(
-    operation: &Launch,
-    operands: &LaunchOperands<'_>,
-    owner: &mut Realize<'_>,
-    native: &mut Native,
-    pending: &mut Option<nvn::Recording>,
-) -> Result<(), BootFault> {
-    let condition = operands.graphics().condition().flatten().filter(|_| {
-        operands.graphics().render_enable() != Some(false) && matches!(operation, Launch::Clear(_))
-    });
-    if let Some(test) = condition {
-        native.flush(owner, pending)?;
-        let mut body = Native::default();
-        let mut recording = None;
-        if let Err(error) = body
-            .encode_projected(operation, operands, owner, &mut recording)
-            .and_then(|()| body.flush(owner, &mut recording))
-        {
-            body = Native::default();
-            body.unstable = true;
-            body.point(0, &Point::Failure(Arc::new(error)));
-        }
-        native.requirements.contextual();
-        native.point(
-            native.programs.len(),
-            &Point::Conditional {
-                test,
-                programs: body.programs.len(),
-                points: body.points.len(),
-                scene_window_reference: false,
-            },
-        );
-        native.append(&body)
-    } else {
-        native.encode_projected(operation, operands, owner, pending)
-    }
 }

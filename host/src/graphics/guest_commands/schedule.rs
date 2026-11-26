@@ -135,7 +135,7 @@ impl Prefix {
                                 && !scene_window_reference
                                 && let Some((gated, inputs)) = test.try_device(
                                     gpu,
-                                    words,
+                                    &words,
                                     &list.programs[self.program],
                                     &native.programs,
                                     queue.tail.as_ref().map(nvn::Submission::value),
@@ -150,7 +150,7 @@ impl Prefix {
                                     native.programs.len()
                                 ),
                             );
-                            native.push_gate(gated, inputs, gpu)?;
+                            native.push_gate(gated, &words, inputs, gpu)?;
                             self.program += 1;
                             self.point += 1;
                             continue;

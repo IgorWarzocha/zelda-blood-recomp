@@ -53,17 +53,16 @@ impl IssuePreparation {
 }
 
 pub(in crate::graphics) struct GateInputs {
-    comparison: Option<nvn::Program>,
     input: OperationInput,
     chosen: Choices,
     protection: Option<Protection>,
-    extra: Option<(seed::Seed, nvn::Program)>,
+    extra: Option<seed::Seed>,
     predecessors: usize,
 }
 
 impl GateInputs {
-    pub(in crate::graphics) fn retain_comparison(&mut self, program: nvn::Program) {
-        self.comparison = Some(program);
+    pub(in crate::graphics) fn preservation_copies(&self) -> &[(nvn::PhysicalSlice, nvn::PhysicalSlice)] {
+        self.extra.as_ref().map_or(&[], |seed| &seed.ranges)
     }
 }
 
@@ -145,12 +144,11 @@ impl Resources {
                 &mut capture_loan,
             );
         capture_loan.finish_operation();
-        let chosen = chosen.map_err(|_| "selected-material")??;
-        let draw = program.predicate_draw_selected(device, chosen.launches())?;
+        let mut chosen = chosen.map_err(|_| "selected-material")??;
+        let draw = program.predicate_draw_selected(device, &chosen.take_launches())?;
         Ok((
             draw,
             GateInputs {
-                comparison: None,
                 input,
                 chosen,
                 protection,
@@ -160,66 +158,41 @@ impl Resources {
         ))
     }
 
-    /// Consume both eight-byte operands at the original compare cut. A complete
-    /// raw source needs neither a CPU seed nor an image-to-raw bridge. A
-    /// preservation copy after the compare still requires a physical boundary.
-    pub(in crate::graphics) fn resident_predicate(
-        &self,
-        words: DeviceWords,
-        preparation: &IssuePreparation,
-        inputs: &GateInputs,
-    ) -> bool {
-        if inputs.extra.is_some() || input_trace::active() {
-            return false;
-        }
-        let Ok(state) = self.coherence.authority.lock() else {
-            return false;
-        };
-        words.reads().all(|word| {
-            preparation.inputs.resident_predicate_word(&state, word)
-                && !self.aliases.gated_preservation_has_image(
-                    preparation.aliases.as_ref(),
-                    word.physical..word.physical + 8,
-                )
-        })
-    }
-
     pub(in crate::graphics) fn accept_gpu_gated_draw(
         &mut self,
         device: &mut nvn::Device,
         space: &SharedSpace,
         preparation: &mut IssuePreparation,
-        body: &nvn::Program,
-        inputs: GateInputs,
-    ) -> Result<(), BootFault> {
+        mut condition: nvn::RenderCondition,
+        words: &DeviceWords,
+        mut inputs: GateInputs,
+    ) -> Result<nvn::Program, BootFault> {
         let _trace =
             platform::frame_trace::Span::begin("nvn_issue", format_args!("conditional_accept=1"));
-        if let Some(comparison) = inputs.comparison {
-            let (input, loan) =
-                self.capture_issue_input(device, space, &comparison, &preparation.inputs)?;
-            self.append_issue_input(device, loan, preparation, &comparison, input, None)?;
+        self.capture_condition_words(device, space, preparation, words, &mut condition)?;
+        let aliases = preparation.aliases.as_mut().unwrap();
+        aliases.acquire_condition_words(
+            &mut self.aliases,
+            words.reads().map(|word| word.physical..word.physical + 8),
+            &mut inputs.chosen,
+        )?;
+        if let Some(seed) = &inputs.extra {
+            aliases.seed(&mut self.aliases, &seed.physical);
         }
-        let extra = inputs.extra.map(|(seed, program)| {
-            preparation.aliases.as_mut().unwrap().push_seed(
-                &mut self.aliases,
-                program,
-                &seed.physical,
-            );
-            seed
-        });
+        let body = condition.body().clone();
         self.append_issue_input(
             device,
             WordLoan::new(Some(space), None),
             preparation,
-            body,
+            &body,
             inputs.input,
-            Some(inputs.chosen),
+            Some((inputs.chosen, condition)),
         )?;
         preparation
             .inputs
-            .admit_preservation(inputs.protection, extra, inputs.predecessors);
+            .admit_preservation(inputs.protection, inputs.extra, inputs.predecessors);
         preparation.prepared += 1;
-        Ok(())
+        Ok(body)
     }
 
     pub(super) fn append_issue_seed(
@@ -245,7 +218,7 @@ impl Resources {
         preparation: &mut IssuePreparation,
         program: &nvn::Program,
         mut input: OperationInput,
-        chosen: Option<Choices>,
+        chosen: Option<(Choices, nvn::RenderCondition)>,
     ) -> Result<(), BootFault> {
         if !input.matches(program) {
             return Err(fault("ordered input changed original programme"));
@@ -257,6 +230,7 @@ impl Resources {
         let _trace =
             platform::frame_trace::Span::begin("nvn_issue_aliases", format_args!("programs=1"));
         let (points, report_demands, image_trace) = input.alias_input();
+        let gated = chosen.is_some();
         aliases.append(
             &mut self.aliases,
             device,
@@ -270,7 +244,7 @@ impl Resources {
         )?;
         preparation
             .inputs
-            .admit(input, program.predicates_image_writes());
+            .admit(input, gated);
         Ok(())
     }
 }

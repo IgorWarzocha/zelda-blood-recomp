@@ -4,7 +4,7 @@ use super::*;
 use crate::graphics::guest_shaders::{
     banks::{
         BufferProof,
-        program::{CapturedBanks, SparseWrites},
+        program::CapturedBanks,
     },
     roots::AccessBounds,
 };
@@ -30,7 +30,6 @@ pub(super) struct Geometry {
 pub(super) struct Capture {
     pub banks: Arc<Banks>,
     pub words: Arc<[Option<u32>]>,
-    pub sparse: SparseWrites,
     pub geometry: Arc<Geometry>,
     pub bound_loan: bool,
     pub geometry_loan: bool,
@@ -43,14 +42,14 @@ impl Inputs {
         program: &Arc<program::Program>,
         input: &dyn BindingRead,
         launch: Launch,
-    ) -> Result<(Arc<Banks>, Arc<[Option<u32>]>, SparseWrites), BootFault> {
+    ) -> Result<(Arc<Banks>, Arc<[Option<u32>]>), BootFault> {
         if self.program.as_ptr() != Arc::as_ptr(program) {
             *self = Self {
                 program: Arc::downgrade(program),
                 ..Default::default()
             };
         }
-        let (banks, changed, sparse) = self.captured.capture(&program.banks, input, launch)?;
+        let (banks, changed) = self.captured.capture(&program.banks, input, launch)?;
         let words = match &mut self.words {
             Some(previous)
                 if program.same_handle_inputs(source, changed, previous, &banks, launch) =>
@@ -68,7 +67,7 @@ impl Inputs {
                 words
             }
         };
-        Ok((banks, words, sparse))
+        Ok((banks, words))
     }
 
     pub fn capture(
@@ -78,12 +77,14 @@ impl Inputs {
         input: &dyn BindingRead,
         launch: Launch,
     ) -> Result<Capture, BootFault> {
-        let (banks, words, sparse) = self.values(source, program, input, launch)?;
+        let (banks, words) = self.values(source, program, input, launch)?;
         let mask = program.windows.owner_mask();
-        let owners = input.buffer_owners(mask);
-        let bound_loan = owners
-            .zip(self.proof.as_ref())
-            .is_some_and(|(owners, proof)| owners.matches(proof));
+        let fallback = program.windows.fallback_mask;
+        let owners = (fallback != 0).then(|| input.buffer_owners(fallback)).flatten();
+        let bound_loan = (fallback == 0 || owners.zip(self.proof.as_ref())
+            .is_some_and(|(owners, proof)| owners.matches(proof)))
+            && self.geometry_banks.as_ref()
+                .is_some_and(|old| program.windows.same_captured_bounds(old, &banks));
         let mut same_bounds = bound_loan;
         if !bound_loan {
             if mask == 0 {
@@ -92,7 +93,7 @@ impl Inputs {
                     self.bounds = Some(AccessBounds::empty());
                 }
             } else {
-                let bounds = program.windows.capture_bounds(input)?;
+                let bounds = program.windows.capture_bounds(input, &banks)?;
                 same_bounds = self
                     .bounds
                     .as_ref()
@@ -140,7 +141,6 @@ impl Inputs {
         Ok(Capture {
             banks,
             words,
-            sparse,
             geometry,
             bound_loan,
             geometry_loan,

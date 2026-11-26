@@ -21,6 +21,10 @@ impl Requirements {
         self.streaming = true;
     }
 
+    pub fn conditional_scope(&self) -> Self {
+        Self { streaming: self.streaming, ..Default::default() }
+    }
+
     pub fn contextual(&mut self) {
         self.contextual = true;
     }

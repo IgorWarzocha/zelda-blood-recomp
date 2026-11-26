@@ -1,204 +1,137 @@
-//! A control-slot generation may lend procedure cells, never its old List or
-//! input authority. Current typed operations and their positions qualify the
-//! handoff; Source/IO, arguments and resource proofs still enter fresh capture.
+//! The recorder appends the actual procedure cell alongside each programmable
+//! launch. A retired control slot can lend only the cells at matching positions.
 use super::*;
-use std::mem::{Discriminant, discriminant, size_of};
+use super::super::draw_args::Command;
+use std::mem::{discriminant, size_of};
 mod retention;
 pub(in crate::graphics::guest_commands) use retention::{Receipt, Registry, Retirement};
 
-#[derive(PartialEq, Eq)]
-enum Shape {
-    Barrier,
-    Native,
-    Call,
-    Samples,
-    Clear,
-    Draw {
-        command: Discriminant<super::super::draw_args::Command>,
-        mesh: bool,
-        indexed_indirect: bool,
-        one_dimensional: bool,
-    },
-    Dispatch(Discriminant<Dispatch>),
-    Texture,
-    Point(Discriminant<Point>),
-}
-impl Shape {
-    fn of(part: &Part) -> Self {
-        match part {
-            Part::Barrier(_) => Self::Barrier,
-            Part::Native(_) => Self::Native,
-            Part::Call { .. } => Self::Call,
-            Part::Point(point) => Self::Point(discriminant(point)),
-            Part::Launch { operation, .. } => match operation {
-                Launch::Samples(_) => Self::Samples,
-                Launch::Clear(_) => Self::Clear,
-                Launch::Texture(_) => Self::Texture,
-                Launch::Dispatch(dispatch) => Self::Dispatch(discriminant(dispatch)),
-                Launch::Draw(draw) => {
-                    use super::super::draw_args::Command;
-                    Self::Draw {
-                        command: discriminant(&draw.command),
-                        mesh: draw.topology.is_none(),
-                        indexed_indirect: matches!(
-                            draw.command,
-                            Command::Indirect { index: Some(_), .. }
-                        ),
-                        one_dimensional: matches!(
-                            draw.command,
-                            Command::MeshIndirect {
-                                one_dimensional: true,
-                                ..
-                            }
-                        ),
-                    }
-                }
-            },
-        }
-    }
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct DrawShape {
+    command: std::mem::Discriminant<Command>,
+    mesh: bool,
+    indexed_indirect: bool,
+    one_dimensional: bool,
 }
 
-#[derive(Clone)]
-enum Cell {
-    Draw(usize, Arc<render::DrawTemplate>),
-    Compute(usize, Arc<compute::Template>),
+enum Owner {
+    Draw(DrawShape, Arc<render::DrawTemplate>),
+    Compute(std::mem::Discriminant<Dispatch>, Arc<compute::Template>),
+}
+
+pub(in crate::graphics::guest_commands) struct Cell {
+    position: usize,
+    ordinal: usize,
+    owner: Owner,
 }
 
 impl Cell {
-    fn index(&self) -> usize {
-        match self {
-            Self::Draw(index, _) | Self::Compute(index, _) => *index,
-        }
+    pub(in crate::graphics::guest_commands) fn recorded_draw(
+        position: usize,
+        ordinal: usize,
+        draw: Draw,
+        site: Arc<render::DrawTemplate>,
+    ) -> Self {
+        let shape = DrawShape {
+            command: discriminant(&draw.command),
+            mesh: draw.topology.is_none(),
+            indexed_indirect: matches!(draw.command, Command::Indirect { index: Some(_), .. }),
+            one_dimensional: matches!(draw.command, Command::MeshIndirect { one_dimensional: true, .. }),
+        };
+        Self { position, ordinal, owner: Owner::Draw(shape, site) }
+    }
+
+    pub(in crate::graphics::guest_commands) fn recorded_compute(
+        position: usize,
+        ordinal: usize,
+        dispatch: Dispatch,
+        site: Arc<compute::Template>,
+    ) -> Self {
+        Self { position, ordinal, owner: Owner::Compute(discriminant(&dispatch), site) }
+    }
+
+    pub(super) fn draw(&self) -> &Arc<render::DrawTemplate> {
+        let Owner::Draw(_, site) = &self.owner else { unreachable!("recorded draw cell") };
+        site
+    }
+
+    pub(super) fn compute(&self) -> &Arc<compute::Template> {
+        let Owner::Compute(_, site) = &self.owner else { unreachable!("recorded compute cell") };
+        site
     }
 }
 
 pub(in crate::graphics::guest_commands) struct Product {
     device: DeviceRef,
-    shape: Box<[Shape]>,
-    cells: Box<[Cell]>,
+    parts: usize,
+    cells: Vec<Cell>,
 }
+
 impl Product {
-    pub(in crate::graphics::guest_commands) fn capture(
-        device: &DeviceRef,
-        draft: &Draft,
-    ) -> Option<Arc<Self>> {
-        // This is optional procedure storage. Oversized lists retain their
-        // original recorder cells and take the ordinary preparation path.
-        if draft.parts.len() > 4096 {
-            return None;
-        }
-        let cells: Vec<_> = draft
-            .parts
-            .iter()
-            .enumerate()
-            .filter_map(|(index, part)| match part {
-                Part::Launch {
-                    operation: Launch::Draw(_),
-                    site: Some(site),
-                    ..
-                } => Some(Cell::Draw(index, site.clone())),
-                Part::Launch {
-                    operation: Launch::Dispatch(_),
-                    compute_site: Some(site),
-                    ..
-                } => Some(Cell::Compute(index, site.clone())),
-                _ => None,
-            })
-            .collect();
-        (!cells.is_empty()).then(|| {
-            Arc::new(Self {
-                device: device.clone(),
-                shape: draft.parts.iter().map(Shape::of).collect(),
-                cells: cells.into(),
-            })
+    pub(in crate::graphics::guest_commands) fn seal(device: &DeviceRef, draft: &mut Draft) -> Option<Self> {
+        (!draft.cells.is_empty()).then(|| Self {
+            device: device.clone(),
+            parts: draft.position(),
+            cells: std::mem::take(&mut draft.cells),
         })
     }
-    fn mismatch(&self, current: &Self) -> Option<usize> {
-        if !self.device.same_owner(&current.device) {
-            Some(0)
-        } else if self.shape.len() != current.shape.len() {
-            Some(1)
-        } else if self.shape != current.shape {
-            Some(2)
-        } else {
-            None
-        }
+
+    pub(super) fn cells(&self) -> &[Cell] {
+        &self.cells
     }
-    fn install(&self, current: &mut Self, draft: &mut Draft) -> (usize, Vec<Cell>) {
+
+    pub(in crate::graphics::guest_commands) fn eligible(&self) -> bool {
+        self.parts <= 4096
+    }
+
+    fn lend(
+        &self,
+        current: &mut Self,
+        draws: &mut [Arc<render::DrawTemplate>],
+        computes: &mut [Arc<compute::Template>],
+    ) -> (usize, Vec<Owner>) {
         let mut retired = Vec::new();
         let mut previous = self.cells.iter().peekable();
         let mut lent = 0;
         for cell in &mut current.cells {
-            let index = cell.index();
-            while previous.peek().is_some_and(|old| old.index() < index) {
+            while previous.peek().is_some_and(|old| old.position < cell.position) {
                 previous.next();
             }
-            let Some(old) = previous.peek().filter(|old| old.index() == index) else {
-                continue;
-            };
-            if self.shape.get(index) != current.shape.get(index) {
-                continue;
-            }
-            match old {
-                Cell::Draw(_, owner) => {
-                    let Part::Launch { site, .. } = &mut draft.parts[index] else {
-                        unreachable!()
-                    };
-                    if let Some(old) = site.replace(owner.clone()) {
-                        retired.push(Cell::Draw(index, old));
+            let Some(old) = previous.next_if(|old| old.position == cell.position) else { continue };
+            match (&old.owner, &mut cell.owner) {
+                (Owner::Draw(shape, source), Owner::Draw(current_shape, target)) if shape == current_shape => {
+                    if !Arc::ptr_eq(target, source) {
+                        // This recorder still owns the displaced site. Carry its
+                        // final possible reference outside the registry transaction.
+                        let displaced = std::mem::replace(&mut draws[cell.ordinal], source.clone());
+                        target.clone_from(source);
+                        retired.push(Owner::Draw(*shape, displaced));
                     }
                 }
-                Cell::Compute(_, owner) => {
-                    let Part::Launch { compute_site, .. } = &mut draft.parts[index] else {
-                        unreachable!()
-                    };
-                    if let Some(old) = compute_site.replace(owner.clone()) {
-                        retired.push(Cell::Compute(index, old));
+                (Owner::Compute(shape, source), Owner::Compute(current_shape, target)) if shape == current_shape => {
+                    if !Arc::ptr_eq(target, source) {
+                        let displaced = std::mem::replace(&mut computes[cell.ordinal], source.clone());
+                        target.clone_from(source);
+                        retired.push(Owner::Compute(*shape, displaced));
                     }
                 }
+                _ => continue,
             }
-            retired.push(std::mem::replace(cell, (**old).clone()));
             lent += 1;
         }
         (lent, retired)
     }
 
-    fn nominate_inputs(
-        &self,
-        generation: u64,
-        receipt: std::sync::Weak<std::sync::atomic::AtomicBool>,
-    ) {
+    fn nominate_inputs(&self, generation: u64, receipt: std::sync::Weak<std::sync::atomic::AtomicBool>) {
         for cell in &self.cells {
-            match cell {
-                Cell::Draw(_, owner) => owner.nominate_inputs(generation, receipt.clone()),
-                Cell::Compute(_, owner) => owner.nominate_inputs(generation, receipt.clone()),
+            match &cell.owner {
+                Owner::Draw(_, site) => site.nominate_inputs(generation, receipt.clone()),
+                Owner::Compute(_, site) => site.nominate_inputs(generation, receipt.clone()),
             }
         }
     }
 
-    pub(in crate::graphics::guest_commands) fn remember(
-        &self,
-        draws: &mut Vec<Arc<render::DrawTemplate>>,
-        computes: &mut Vec<Arc<compute::Template>>,
-    ) {
-        let (mut draw, mut compute) = (0, 0);
-        for cell in &self.cells {
-            match cell {
-                Cell::Draw(_, owner) => {
-                    draws[draw] = owner.clone();
-                    draw += 1;
-                }
-                Cell::Compute(_, owner) => {
-                    computes[compute] = owner.clone();
-                    compute += 1;
-                }
-            }
-        }
-    }
     fn metadata_bytes(&self) -> usize {
-        size_of::<Self>()
-            + self.shape.len() * size_of::<Shape>()
-            + self.cells.len() * size_of::<Cell>()
-            + 256
+        size_of::<Self>() + self.cells.capacity() * size_of::<Cell>() + 256
     }
 }

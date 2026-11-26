@@ -1,21 +1,11 @@
 //! Qualify original render bodies whose guest writes are covered by a device gate.
-use super::{Compiled, Product, Program, Source};
+use super::{Program, Source};
 use crate::{
     Device, DrawArgs, LaunchMaterials,
     commands::{CopyOrigin, Op},
 };
 use std::sync::Arc;
 mod diagnostic;
-
-pub(super) fn admit(program: &Program, device: &Device) -> Result<(), &'static str> {
-    shape(program, device)?;
-    for op in &program.0.source.ops {
-        if let Op::Launch(launch) = op {
-            launch.predicate_ready()?;
-        }
-    }
-    Ok(())
-}
 
 /// Own the exact successful operation-local selection, without asking an
 /// unused captured catalogue row to become ready.
@@ -62,7 +52,7 @@ fn shape(program: &Program, device: &Device) -> Result<(), &'static str> {
     if !Arc::ptr_eq(&body.ctx, device.context()) || body.validate(&device.maps).is_err() {
         return Err("draw-mapping");
     }
-    // with_gpu_gate retains this original source. Already linked physical
+    // A condition links this original source. Already linked physical
     // products must not lose their replacements, bridges or later fragments.
     if !body._bridges.is_empty() || !body._launches.is_empty() || !body.tail.is_empty() {
         return Err("draw-linked");
@@ -190,8 +180,8 @@ fn unsupported(op: &Op) -> &'static str {
 }
 
 impl crate::PredicateDraw {
-    pub(crate) fn with_gpu_gate(self, gate: crate::predicate::Binding) -> Program {
-        let original = self.original;
+    pub(crate) fn trace_setup(&self) {
+        let original = &self.original;
         if platform::frame_trace::event_enabled("nvn_predicate_private_setup")
             && matches!(
                 original.0.source.ops.first(),
@@ -210,19 +200,5 @@ impl crate::PredicateDraw {
                 ),
             );
         }
-        let mut gated = Compiled::unencoded(
-            original.0.source.clone(),
-            original.0.ctx.clone(),
-            original
-                .0
-                .checked
-                .load(std::sync::atomic::Ordering::Relaxed),
-            Product::Linking(None),
-        );
-        let product = Arc::get_mut(&mut gated.0).unwrap();
-        product._launches = self.launches;
-        product.gate = Some(gate);
-        product.gate_original = Some(original);
-        gated
     }
 }

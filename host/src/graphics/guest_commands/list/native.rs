@@ -2,32 +2,31 @@
 use super::*;
 
 impl Native {
-    pub(super) fn encode_projected(
+    pub(super) fn clear(
         &mut self,
-        operation: &Launch,
-        operands: &LaunchOperands<'_>,
+        clear: Clear,
+        graphics: &dyn super::super::graphics::GraphicsRead,
         owner: &mut Realize<'_>,
         pending: &mut Option<nvn::Recording>,
     ) -> Result<(), BootFault> {
-        let recording = pending.get_or_insert_with(|| owner.device.begin_recording());
-        self.requirements.contextual();
-        let kind = match operation {
-            Launch::Clear(clear) => {
-                self.requirements.modes(owner.modes)?;
-                clear.record(operands.graphics(), owner.modes, owner.device, recording)?;
-                "clear"
-            }
-            Launch::Texture(copy) => {
-                copy.encode(owner.device, recording, operands.strides())?;
-                "texture"
-            }
-            _ => unreachable!("compiled clear or texture launch"),
+        let encode = |native: &mut Native, owner: &mut Realize<'_>, pending: &mut Option<nvn::Recording>| {
+            let recording = pending.get_or_insert_with(|| owner.device.begin_recording());
+            native.requirements.contextual();
+            native.requirements.modes(owner.modes)?;
+            clear.record(graphics, owner.modes, owner.device, recording)?;
+            platform::frame_trace::event("nvn_projected_launch", format_args!("kind=clear"));
+            Ok(true)
         };
-        platform::frame_trace::event("nvn_projected_launch", format_args!("kind={kind}"));
+        if let Some(test) = graphics.condition().flatten().filter(|_| graphics.render_enable() != Some(false)) {
+            self.flush(owner, pending)?;
+            self.conditional(test, false, owner, encode)?;
+        } else {
+            encode(self, owner, pending)?;
+        }
         Ok(())
     }
 
-    pub(super) fn after_draw(
+    pub(in crate::graphics::guest_commands) fn after_draw(
         &mut self,
         scene: Option<render::SceneDraw>,
         owner: &Realize<'_>,
@@ -58,6 +57,51 @@ impl Native {
             None => {}
         }
         Ok(())
+    }
+
+    /// Ordered draw/clear bodies emit directly behind the condition. Keep only
+    /// their uncommitted requirements separate until the final seal succeeds.
+    pub(super) fn conditional(
+        &mut self,
+        test: super::super::predicate::Condition,
+        reference: bool,
+        owner: &mut Realize<'_>,
+        encode: impl FnOnce(&mut Self, &mut Realize<'_>, &mut Option<nvn::Recording>) -> Result<bool, BootFault>,
+    ) -> Result<bool, BootFault> {
+        let start = self.programs.len();
+        let guard = self.points.len();
+        self.points.push((start, Point::Conditional {
+            test, programs: 0, points: 0, scene_window_reference: reference,
+        }));
+        let scope = self.requirements.conditional_scope();
+        let parent = std::mem::replace(&mut self.requirements, scope);
+        let mut pending = None;
+        let recorded = encode(self, owner, &mut pending).and_then(|recorded| {
+            self.flush(owner, &mut pending)?;
+            Ok(recorded)
+        });
+        let body = std::mem::replace(&mut self.requirements, parent);
+        self.requirements.contextual();
+        let (recorded, commit) = match recorded {
+            Ok(recorded) => (recorded, true),
+            Err(error) => {
+                self.programs.truncate(start);
+                self.points.truncate(guard + 1);
+                self.points.push((start, Point::Failure(Arc::new(error))));
+                self.unstable = true;
+                (false, false)
+            }
+        };
+        let point_count = self.points.len() - guard - 1;
+        let Point::Conditional { programs, points, .. } = &mut self.points[guard].1 else {
+            unreachable!("original guard position")
+        };
+        *programs = self.programs.len() - start;
+        *points = point_count;
+        if commit {
+            self.requirements.include(&body)?;
+        }
+        Ok(recorded)
     }
 
     pub(super) fn append(&mut self, child: &Self) -> Result<(), BootFault> {

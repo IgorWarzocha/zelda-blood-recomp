@@ -34,6 +34,13 @@ pub struct PredicateDraw {
     pub(crate) launches: Vec<Op>,
 }
 
+/// One invocation's admitted condition, result lease and selected launches.
+pub struct RenderCondition {
+    pub(crate) draw: PredicateDraw,
+    pub(crate) binding: Binding,
+    pub(crate) revision: u64,
+}
+
 pub(crate) struct Engine {
     ctx: Arc<Context>,
     values: Mutex<values::Arena>,
@@ -83,7 +90,7 @@ impl Gate {
 }
 
 pub(crate) struct Comparison {
-    gate: Arc<Gate>,
+    gate: Gate,
     // Original admitted native operands: mask, first, second, result address.
     // Original slices retain mapping incarnations and private upload owners.
     words: [u64; 4],
@@ -92,56 +99,17 @@ pub(crate) struct Comparison {
 }
 
 impl Device {
-    pub fn predicate_programs(
+    /// Bind the original condition to its body. Ordered alias linking places
+    /// operand bridges before this comparison and body bridges after it.
+    pub fn render_condition(
         &mut self,
         draw: PredicateDraw,
         operands: [PredicateOperand; 2],
         not_equal: bool,
         guest_address: u64,
+        preservation: &[(PhysicalSlice, PhysicalSlice)],
         lineage: impl FnOnce() -> PredicateLineage,
-    ) -> Result<[Program; 2], Error> {
-        let comparison =
-            self.draw_comparison(&draw, operands, not_equal, guest_address, lineage, false)?;
-        let mut recording = self.begin_recording();
-        self.record(&mut recording, |r| {
-            let result = PhysicalSlice::private(comparison.result().clone(), true);
-            r.attach(&result, false, true, false)?;
-            for read in comparison.reads.iter().flatten() {
-                r.attach(read, true, false, false)?;
-            }
-            r.ops.push(Op::Compare(comparison.clone()));
-            Ok(())
-        })?;
-        let prelude = self.finish_linkable(recording)?;
-        let gated = draw.with_gpu_gate(Binding::Separate(comparison.gate.clone()));
-        Ok([prelude, gated])
-    }
-
-    /// The caller has already admitted the two original reads at this ordered
-    /// cut. Neither a representation bridge nor a preservation copy separates
-    /// this comparison from the gated body. Both still execute on the device.
-    pub fn predicate_program(
-        &mut self,
-        draw: PredicateDraw,
-        operands: [PredicateOperand; 2],
-        not_equal: bool,
-        guest_address: u64,
-        lineage: impl FnOnce() -> PredicateLineage,
-    ) -> Result<Program, Error> {
-        let comparison =
-            self.draw_comparison(&draw, operands, not_equal, guest_address, lineage, true)?;
-        Ok(draw.with_gpu_gate(Binding::inline(comparison)))
-    }
-
-    fn draw_comparison(
-        &mut self,
-        draw: &PredicateDraw,
-        operands: [PredicateOperand; 2],
-        not_equal: bool,
-        guest_address: u64,
-        lineage: impl FnOnce() -> PredicateLineage,
-        inline: bool,
-    ) -> Result<Arc<Comparison>, Error> {
+    ) -> Result<RenderCondition, Error> {
         if !Arc::ptr_eq(self.context(), &draw.original.0.ctx) {
             return Err(Error::WrongDevice);
         }
@@ -164,7 +132,7 @@ impl Device {
             .lock()
             .map_err(|_| Error::Invalid("predicate value pages poisoned"))?
             .lease(self.context())?;
-        let gate = Arc::new(Gate {
+        let gate = Gate {
             engine: engine.clone(),
             read: Use {
                 span: result,
@@ -174,7 +142,7 @@ impl Device {
                     false,
                 ),
             },
-        });
+        };
         let diagnostic = if engine.tracing {
             let sources = draw.original.diagnostic_sources();
             if !sources.is_empty() {
@@ -217,8 +185,8 @@ impl Device {
                     if !Arc::ptr_eq(self.context(), &slice.span.buffer.ctx) {
                         return Err(Error::WrongDevice);
                     }
-                    if inline && !slice.guest_mapped() {
-                        return Err(Error::Invalid("inline predicate requires mapped operands"));
+                    if !slice.guest_mapped() {
+                        return Err(Error::Invalid("render predicate requires mapped operands"));
                     }
                     if !slice.mappings_current() {
                         return Err(Error::StaleMapping);
@@ -230,12 +198,18 @@ impl Device {
                 }
             };
         }
-        Ok(Arc::new(Comparison {
+        let comparison = Arc::new(Comparison {
             gate,
             words,
             reads,
             diagnostic,
-        }))
+        });
+        draw.trace_setup();
+        Ok(RenderCondition {
+            draw,
+            binding: Binding::new(self, comparison, preservation)?,
+            revision: self.mapping_revision(),
+        })
     }
 }
 
@@ -334,7 +308,7 @@ impl Engine {
 
 impl Comparison {
     pub(crate) fn gate_identity(&self) -> usize {
-        Arc::as_ptr(&self.gate) as usize
+        &self.gate as *const _ as usize
     }
 
     pub(crate) fn engine(&self) -> &Arc<Engine> {

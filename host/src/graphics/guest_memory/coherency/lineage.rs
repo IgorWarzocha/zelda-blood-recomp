@@ -70,24 +70,7 @@ impl Rows {
         }
         self.source = program.input_read_provenance().0;
         self.shaders = program.diagnostic_sources();
-        let selected_program = self.shaders.iter().any(selected::selected);
-        self.truncated |= plan.truncated;
-        // A retained native plan can precede discovery of the selected binding.
-        // Reproject diagnostic nominations against its original mapping rows.
-        for row in &plan.mappings {
-            for projection in
-                selected::project(row.pool, row.caller.clone(), row.cpu, row.read, row.write)
-            {
-                if !projection.write && !selected_program {
-                    continue;
-                }
-                if self.projections.len() == LIMIT {
-                    self.truncated = true;
-                    break;
-                }
-                self.projections.push(projection);
-            }
-        }
+        self.project(plan);
         if textures::enabled() {
             for point in program.access_points() {
                 for access in point.images.iter().flat_map(|effects| effects.accesses()) {
@@ -108,6 +91,35 @@ impl Rows {
                         overwrite: access.overwrite,
                     });
                 }
+            }
+        }
+    }
+
+    pub(super) fn observe_condition(&mut self, plan: &Plan, body: &nvn::Program) {
+        if selected::enabled() {
+            self.source = body.input_read_provenance().0;
+            self.shaders = body.diagnostic_sources();
+            self.project(plan);
+        }
+    }
+
+    fn project(&mut self, plan: &Plan) {
+        let selected_program = self.shaders.iter().any(selected::selected);
+        self.truncated |= plan.truncated;
+        // A retained native plan can precede discovery of the selected binding.
+        // Reproject diagnostic nominations against its original mapping rows.
+        for row in &plan.mappings {
+            for projection in
+                selected::project(row.pool, row.caller.clone(), row.cpu, row.read, row.write)
+            {
+                if !projection.write && !selected_program {
+                    continue;
+                }
+                if self.projections.len() == LIMIT {
+                    self.truncated = true;
+                    break;
+                }
+                self.projections.push(projection);
             }
         }
     }

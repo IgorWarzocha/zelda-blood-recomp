@@ -134,7 +134,7 @@ impl StageInvocation {
                 }
             ),
             witnesses: &values.material.selected.witnesses,
-            bank_plan: Some(values.template.program.banks.packet_plan()),
+            bank_slots: values.template.program.banks.slots,
         };
         let packet = values.site.packet(&inputs, cache, device)?;
         use std::sync::atomic::Ordering::Relaxed;

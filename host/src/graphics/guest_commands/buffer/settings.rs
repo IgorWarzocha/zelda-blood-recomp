@@ -17,7 +17,6 @@ pub(super) fn record(
                 buffer.seal_chunk()?;
                 buffer
                     .list()?
-                    .parts
                     .push(Part::Point(Point::Engine(engine)));
             }
             return Ok(true);

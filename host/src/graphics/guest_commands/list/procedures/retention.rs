@@ -112,6 +112,7 @@ impl Registry {
         let (Some(control), Some(product)) = (list.control, list.procedures.as_ref()) else {
             return work;
         };
+        if !product.eligible() { return work; }
         if self
             .pending
             .get(&control)
@@ -170,14 +171,11 @@ impl Registry {
         &mut self,
         control: u64,
         receipt: Option<&Receipt>,
-        current: Arc<Product>,
-        draft: &mut Draft,
+        current: &mut Product,
+        draws: &mut [Arc<render::DrawTemplate>],
+        computes: &mut [Arc<compute::Template>],
     ) -> Applied {
-        let mut applied = Applied {
-            product: current,
-            nomination: None,
-            retired: Vec::new(),
-        };
+        let mut applied = Applied::default();
         let Some(receipt) = receipt.filter(|r| {
             Arc::ptr_eq(&r.book, &self.budget) && r.start <= control && control < r.end
         }) else {
@@ -196,16 +194,22 @@ impl Registry {
         self.order.remove(&candidate.generation);
         candidate.revoke();
         self.budget.attempts.fetch_add(1, Relaxed);
-        let reason = candidate.product.mismatch(&applied.product);
+        let same_device = candidate.product.device.same_owner(&current.device);
+        let mut lent = 0;
+        if same_device {
+            (lent, applied.retired) = candidate.product.lend(current, draws, computes);
+        }
+        let reason = if !same_device {
+            Some(0)
+        } else if candidate.product.parts != current.parts {
+            Some(1)
+        } else if lent != current.cells.len() || lent != candidate.product.cells.len() {
+            Some(2)
+        } else {
+            None
+        };
         if let Some(reason) = reason {
             self.budget.misses[reason].fetch_add(1, Relaxed);
-        }
-        let mut lent = 0;
-        if reason != Some(0) {
-            (lent, applied.retired) = candidate.product.install(
-                Arc::get_mut(&mut applied.product).expect("newly captured procedure product"),
-                draft,
-            );
         }
         if lent != 0 {
             self.budget.lends.fetch_add(1, Relaxed);
@@ -216,7 +220,7 @@ impl Registry {
         }
         self.budget
             .declined_cells
-            .fetch_add((applied.product.cells.len() - lent) as u64, Relaxed);
+            .fetch_add((current.cells.len() - lent) as u64, Relaxed);
         applied.nomination = Some(candidate);
         applied
     }
@@ -257,8 +261,8 @@ pub(in crate::graphics::guest_commands) struct Receipt {
     book: Arc<Budget>,
 }
 
+#[derive(Default)]
 pub(in crate::graphics::guest_commands) struct Applied {
-    pub product: Arc<Product>,
     nomination: Option<Nomination>,
-    retired: Vec<Cell>,
+    retired: Vec<Owner>,
 }

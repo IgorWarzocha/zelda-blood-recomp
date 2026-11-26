@@ -49,16 +49,16 @@ impl Writers {
         }
     }
 
-    pub(super) fn image_overlap(&self, words: [CpuWord; 2]) -> bool {
+    pub(super) fn image_overlap(&self, words: &[CpuWord; 2]) -> bool {
         !self.unknown.is_empty()
-            || words.into_iter().any(|word| {
+            || words.iter().any(|word| {
                 self.images
-                    .get(&word.serial)
+                    .get(&word.pool.serial)
                     .is_some_and(|ranges| ranges.any_overlap(word.offset..word.offset + 8))
             })
     }
 
-    pub(super) fn raw_overlap(&self, word: CpuWord) -> bool {
+    pub(super) fn raw_overlap(&self, word: &CpuWord) -> bool {
         self.raw.any_overlap(word.physical..word.physical + 8)
     }
 }

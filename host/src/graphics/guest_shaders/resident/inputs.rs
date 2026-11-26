@@ -26,7 +26,7 @@ pub(in crate::graphics::guest_shaders) struct PacketInputs<'a> {
     pub driver_patch: Option<(u64, u64)>,
     pub patch_first_group: bool,
     pub witnesses: &'a Arc<[DescriptorWitness]>,
-    pub bank_plan: Option<crate::graphics::guest_shaders::banks::program::PacketPlan>,
+    pub bank_slots: u32,
 }
 
 impl PacketInputs<'_> {

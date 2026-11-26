@@ -1,6 +1,6 @@
 //! Stage values live in Bindings. The mask distinguishes inheritance from
 //! an explicit write of the default value, without storing that value twice.
-use super::{Patch, Registers, Slot, Stage, Value, stages};
+use super::{Patch, Registers, Slot, Stage, Value};
 use crate::graphics::guest_memory::DescriptorPool;
 use std::sync::Arc;
 
@@ -126,65 +126,65 @@ impl Mask {
     }
 }
 
-/// An inherited slot matters unless every consumer of its stage overwrites it.
+/// Only a dispatch can consult inherited shader bindings on a reusable list.
+/// The mask contains slots overwritten by every compute consumer.
 #[derive(Default)]
-pub(in crate::graphics::guest_commands) struct ShaderNeeds {
-    overwritten: [Option<Box<Mask>>; 8],
+pub(in crate::graphics::guest_commands) struct ComputeNeeds {
+    overwritten: Option<Arc<Mask>>,
     textures: bool,
     samplers: bool,
 }
 
-impl ShaderNeeds {
-    fn add(&mut self, stage: usize, written: Mask) {
-        if let Some(prior) = &mut self.overwritten[stage] {
-            for (p, w) in prior.0.iter_mut().zip(written.0) {
-                *p &= w;
+impl ComputeNeeds {
+    fn add(&mut self, recorded: &Arc<Mask>, local: Option<&Mask>) {
+        let composed;
+        let written = if let Some(local) = local {
+            composed = recorded.union(local);
+            &composed
+        } else {
+            recorded.as_ref()
+        };
+        if let Some(prior) = &mut self.overwritten {
+            if !std::ptr::eq(prior.as_ref(), written)
+                && prior.0.iter().zip(&written.0).any(|(&p, &w)| p & !w != 0)
+            {
+                for (p, w) in Arc::make_mut(prior).0.iter_mut().zip(&written.0) {
+                    *p &= *w;
+                }
             }
         } else {
-            self.overwritten[stage] = Some(Box::new(written));
+            self.overwritten = Some(if local.is_some() {
+                Arc::new(*written)
+            } else {
+                recorded.clone()
+            });
         }
     }
-    pub fn note(&mut self, mask: u8, local: &Patch) {
+
+    pub fn note(&mut self, local: &Patch) {
+        static EMPTY: std::sync::LazyLock<Arc<Mask>> = std::sync::LazyLock::new(Default::default);
         self.textures |= local.texture_pool.is_none();
         self.samplers |= local.sampler_pool.is_none();
-        for stage in stages(u64::from(mask)) {
-            self.add(
-                stage,
-                *local.writes[stage].as_deref().unwrap_or(&Mask::EMPTY),
-            );
-        }
+        self.add(local.writes[5].as_ref().unwrap_or(&EMPTY), None);
     }
+
     pub fn include(&mut self, child: &Self, local: &Patch) {
+        let Some(child_mask) = &child.overwritten else { return };
         self.textures |= child.textures && local.texture_pool.is_none();
         self.samplers |= child.samplers && local.sampler_pool.is_none();
-        for (stage, row) in child.overwritten.iter().enumerate() {
-            if let Some(child) = row {
-                self.add(
-                    stage,
-                    child.union(local.writes[stage].as_deref().unwrap_or(&Mask::EMPTY)),
-                );
-            }
-        }
+        self.add(child_mask, local.writes[5].as_deref());
     }
+
     pub fn equal(&self, a: &Registers, b: &Registers) -> bool {
+        let Some(mask) = &self.overwritten else { return true };
         let same_pool = |a: &Option<DescriptorPool>, b: &Option<DescriptorPool>| {
             a.as_ref().map(DescriptorPool::identity) == b.as_ref().map(DescriptorPool::identity)
         };
+        let inherited = |patch: &Patch| patch.writes[5].as_deref().unwrap_or(&Mask::EMPTY).without(mask);
+        let a_bits = inherited(&a.patch);
         (!self.textures || same_pool(&a.patch.texture_pool, &b.patch.texture_pool))
             && (!self.samplers || same_pool(&a.patch.sampler_pool, &b.patch.sampler_pool))
-            && self.overwritten.iter().enumerate().all(|(stage, mask)| {
-                let Some(mask) = mask else {
-                    return true;
-                };
-                let a_bits = a.patch.writes[stage]
-                    .as_deref()
-                    .unwrap_or(&Mask::EMPTY)
-                    .without(mask);
-                let b_bits = b.patch.writes[stage]
-                    .as_deref()
-                    .unwrap_or(&Mask::EMPTY)
-                    .without(mask);
-                a_bits == b_bits && a_bits.equal_values(&a.stages[stage], &b.stages[stage])
-            })
+            && a_bits == inherited(&b.patch)
+            && a_bits.equal_values(&a.stages[5], &b.stages[5])
     }
 }

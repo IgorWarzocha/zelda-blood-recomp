@@ -112,7 +112,7 @@ impl Pages {
 
 pub(crate) struct Mapped {
     pointer: NonNull<u8>,
-    transfer_source: bool,
+    pub(crate) transfer_source: bool,
     epoch: RwLock<u64>,
 }
 

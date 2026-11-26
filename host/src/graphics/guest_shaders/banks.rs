@@ -1,12 +1,10 @@
 //! Queue binding state and the native compiler's NVN2 constant banks.
 use super::*;
-mod payload;
 mod policy;
 pub(super) use policy::Policy as ExecutableBankPolicy;
 pub(super) mod program;
 mod read;
 mod tables;
-pub(super) use payload::Payload;
 pub(in crate::graphics) use read::{BindingRead, BufferOwners, BufferProof};
 pub(in crate::graphics) use tables::{BindingTable, TableSources};
 
@@ -128,7 +126,7 @@ impl Launch {
 #[derive(Clone)]
 pub(super) enum Bank {
     Empty,
-    Bytes(Payload),
+    Private(Arc<nvn::constant_input::Inputs>),
     /// Reuse the retained source allocation instead of copying C1 per draw.
     Source {
         offset: usize,
@@ -150,17 +148,12 @@ impl Bank {
             (Self::Source { offset: a, len: x }, Self::Source { offset: b, len: y }) => {
                 a == b && x == y
             }
-            (Self::Bytes(a), Self::Bytes(b)) => a.same_owner(b),
+            (Self::Private(a), Self::Private(b)) => Arc::ptr_eq(a, b),
             _ => false,
         }
     }
 
-    pub(super) fn same_value(&self, other: &Self) -> bool {
-        match (self, other) {
-            (Self::Bytes(a), Self::Bytes(b)) => a.same(b),
-            _ => self.same_owner(other),
-        }
-    }
+
 }
 
 pub(super) fn validate_layout(info: n::ProgramInfo) -> Result<(), BootFault> {
@@ -206,7 +199,7 @@ impl Banks {
         }
         let bytes = match self.banks.get(usize::from(bank))? {
             Bank::Empty | Bank::Guest(_) => return None,
-            Bank::Bytes(bytes) => return bytes.word(byte as usize),
+            Bank::Private(bytes) => return bytes.word(byte as usize),
             Bank::Source { offset, len } => {
                 source.code().get(*offset..offset.checked_add(*len)?)?
             }
@@ -216,8 +209,4 @@ impl Banks {
             bytes.get(start..start.checked_add(4)?)?.try_into().ok()?,
         ))
     }
-}
-
-fn word(bytes: &mut [u8], at: usize, value: u32) {
-    bytes[at..at + 4].copy_from_slice(&value.to_le_bytes());
 }

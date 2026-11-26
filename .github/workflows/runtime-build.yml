@@ -136,8 +136,7 @@ jobs:
       - name: Build host and emit optimised MIR
         run: |
           rustc +1.100.0 --version --verbose
-          cargo +1.100.0 build --locked --release -p host
-          cargo +1.100.0 rustc --locked -p host --bin host --release -- --emit=mir
+          cargo +1.100.0 rustc --locked -p host --bin host --release -- --emit=link,mir
       - name: Preserve compiler evidence
         if: always()
         uses: actions/upload-artifact@v4

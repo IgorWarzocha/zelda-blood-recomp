@@ -145,7 +145,8 @@ impl Lineage {
             .as_ref()
             .is_none_or(|proof| !Arc::ptr_eq(&proof.packet, packet) || proof.groups != groups)
         {
-            let plan = scene_parameters(stage, packet.scene_driver()?, input, full, full, groups)
+            let driver = packet.scene_driver()?;
+            let plan = scene_parameters(stage, |at| driver.word(at), input, full, full, groups)
                 .map_err(fault)?;
             *cache = Some(ParameterProof {
                 packet: packet.clone(),

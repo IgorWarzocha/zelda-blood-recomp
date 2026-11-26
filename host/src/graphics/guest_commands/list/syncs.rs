@@ -8,30 +8,33 @@ use crate::graphics::guest_commands::{
 use std::sync::Arc;
 
 #[derive(Clone)]
-pub(super) struct Sequence(Option<Arc<[Entry]>>);
+pub(super) struct Sequence(Option<Arc<Vec<Entry>>>);
 
 enum Entry {
     Fence(SyncPoint),
     Wait(SyncPoint),
-    Call(Arc<[Entry]>),
+    Call(Arc<Vec<Entry>>),
 }
 
-impl Sequence {
-    pub(super) fn new(parts: &[Part]) -> Self {
-        let entries = parts
-            .iter()
-            .filter_map(|part| match part {
-                Part::Point(Point::Fence(point)) => Some(Entry::Fence(point.clone())),
-                Part::Point(Point::Wait(point)) => Some(Entry::Wait(point.clone())),
-                Part::Call { list, .. } => list
-                    .syncs
-                    .0
-                    .as_ref()
-                    .map(|sequence| Entry::Call(sequence.clone())),
-                _ => None,
-            })
-            .collect::<Vec<_>>();
-        Self((!entries.is_empty()).then(|| entries.into()))
+#[derive(Default)]
+pub(super) struct Recording(Vec<Entry>);
+
+impl Recording {
+    pub(super) fn append(&mut self, part: &Part) {
+        let entry = match part {
+            Part::Point(Point::Fence(point)) => Entry::Fence(point.clone()),
+            Part::Point(Point::Wait(point)) => Entry::Wait(point.clone()),
+            Part::Call { list, .. } => {
+                let Some(sequence) = &list.syncs.0 else { return };
+                Entry::Call(sequence.clone())
+            }
+            _ => return,
+        };
+        self.0.push(entry);
+    }
+
+    pub(super) fn finish(self) -> Sequence {
+        Sequence((!self.0.is_empty()).then(|| Arc::new(self.0)))
     }
 }
 

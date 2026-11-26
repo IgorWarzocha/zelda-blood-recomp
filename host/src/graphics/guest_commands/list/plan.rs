@@ -52,10 +52,12 @@ enum Step {
         list: Arc<List>,
         local: Arc<LocalOwners>,
     },
-    // Clear and Texture consume only their retained graphics/stride projections.
-    Launch {
-        source: Arc<[Part]>,
-        index: usize,
+    Clear {
+        clear: Clear,
+        local: Arc<LocalOwners>,
+    },
+    Texture {
+        transfer: Arc<texture_copy::Transfer>,
         local: Arc<LocalOwners>,
     },
 }

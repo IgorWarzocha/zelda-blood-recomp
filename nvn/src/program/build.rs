@@ -50,7 +50,6 @@ impl Compiled {
             _launches: Vec::new(),
             _report_cuts: Box::default(),
             gate: None,
-            gate_original: None,
             tail: Box::default(),
             product,
             ctx,
@@ -62,7 +61,7 @@ impl Compiled {
     pub(super) fn build(
         ctx: &Arc<Context>,
         source: Arc<Source>,
-        bridges: Vec<(usize, Vec<Op>)>,
+        bridges: Vec<(crate::AliasPosition, Vec<Op>)>,
         replacements: Vec<Op>,
         revision: u64,
         clock: Option<&Arc<crate::timestamp::Engine>>,
@@ -151,7 +150,6 @@ impl Compiled {
             _launches: replacements,
             _report_cuts: report_cuts,
             gate,
-            gate_original: None,
             tail,
             product: Product::Ready(Encoding {
                 samples: recorded.samples,

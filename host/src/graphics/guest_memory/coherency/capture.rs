@@ -53,7 +53,7 @@ impl Coherence {
         Ok(())
     }
 
-    fn capture_gap(
+    pub(super) fn capture_gap(
         &self,
         space: &mut memory::AddressSpace,
         pool: &Arc<Pool>,
@@ -182,7 +182,7 @@ fn trace_reuse(
     });
 }
 
-fn trace_exclusions(
+pub(super) fn trace_exclusions(
     staged: &mut Staging,
     pool: &Pool,
     range: Range<u64>,

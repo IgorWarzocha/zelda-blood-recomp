@@ -71,13 +71,13 @@ impl Binding {
         let bank = &input.operands.banks.banks[slot];
         if !extra_consumer
             && native_prefix == 0
-            && matches!(bank, Bank::Bytes(_))
+            && matches!(bank, Bank::Private(_))
             && !(slot == 0 && physical_driver_patch.is_some())
         {
             *self = Self::Empty;
             return Ok(Bound::default());
         }
-        if let Bank::Bytes(bytes) = bank {
+        if let Bank::Private(bytes) = bank {
             if bytes.len() == 0 {
                 *self = Self::Empty;
                 return Ok(Bound::default());
@@ -86,13 +86,7 @@ impl Binding {
                 && let Some((offset, size)) = physical_driver_patch
             {
                 *self = Self::Empty;
-                let bytes = bytes.dense();
-                let slice = if input.artifact.stage == n::Stage::Compute {
-                    device.private_data(&bytes)
-                } else {
-                    device.draw_operand_data(&bytes)
-                }
-                .map_err(fault)?;
+                let slice = device.indirect_shader_bank(bytes, input.artifact.stage == n::Stage::Compute).map_err(fault)?;
                 let indirect = Some(slice.slice(offset, size).map_err(fault)?);
                 // Compute's argument copy publishes this private bank before
                 // its consumer. The shader cannot write or guest-alias it.
@@ -140,10 +134,10 @@ impl Binding {
             let Self::Private(data) = self else {
                 unreachable!()
             };
-            let slice = bytes
-                .publish(
-                    data,
+            let slice = data
+                .publish_bank(
                     device,
+                    bytes,
                     prefix,
                     if extra_consumer { None } else { fixed_reads },
                     ignored,
@@ -178,7 +172,7 @@ impl Binding {
                 Bank::Source { offset, len } => {
                     Some(cache.constant(input.source, *offset, *len, device)?)
                 }
-                Bank::Bytes(_) => unreachable!(),
+                Bank::Private(_) => unreachable!(),
             };
             let constant = if let Some(slice) = &slice {
                 if matches!(bank, Bank::Source { .. }) {

@@ -7,7 +7,7 @@ use super::{
 };
 
 pub(super) struct Seed {
-    ranges: Vec<(nvn::PhysicalSlice, nvn::PhysicalSlice)>,
+    pub(super) ranges: Vec<(nvn::PhysicalSlice, nvn::PhysicalSlice)>,
     pub(super) physical: Vec<SeedRange>,
     pub(super) stamps: sources::Updates,
 }

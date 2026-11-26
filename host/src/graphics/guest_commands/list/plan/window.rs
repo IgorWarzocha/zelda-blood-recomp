@@ -1,9 +1,8 @@
 //! Capture in guest order, admit independent stage work, and publish the
 //! ordered prefix before parking on its first unresolved receipt.
-mod draw;
 use super::*;
 use crate::graphics::guest_commands::predicate::Condition;
-use draw::{Captured, Conditional};
+use crate::graphics::guest_shaders::StagePackets;
 use std::collections::VecDeque;
 
 #[derive(Default)]
@@ -24,8 +23,12 @@ pub(super) struct Window {
 }
 
 enum Entry {
-    Draw(Captured),
-    Conditional(Conditional),
+    Draw(render::DrawInvocation),
+    Conditional {
+        test: Condition,
+        reference: bool,
+        draw: Result<Option<render::DrawInvocation>, BootFault>,
+    },
     Dispatch(compute::CapturedDispatch),
     Samples(nvn::Samples, Option<nvn::PhysicalSlice>),
     Barrier(nvn::Barrier, bool),
@@ -35,33 +38,23 @@ impl Entry {
     fn launch(&self) -> bool {
         match self {
             Self::Draw(_) | Self::Dispatch(_) => true,
-            Self::Conditional(body) => body.has_draw(),
+            Self::Conditional { draw, .. } => matches!(draw, Ok(Some(_))),
             _ => false,
         }
     }
 
-    fn ready(&mut self) -> bool {
+    fn packets(&mut self) -> Option<&mut StagePackets> {
         match self {
-            Self::Draw(draw) => draw.ready(),
-            Self::Conditional(body) => body.ready(),
-            Self::Dispatch(body) => body.packets.ready(),
-            _ => true,
-        }
-    }
-
-    async fn wait_ready(&mut self, records: &nvn::RecordingPool, reservation: Option<usize>) {
-        match self {
-            Self::Draw(draw) => draw.wait_ready(records, reservation).await,
-            Self::Conditional(body) => body.wait_ready(records, reservation).await,
-            Self::Dispatch(body) => body.packets.wait_ready(records, reservation).await,
-            _ => {}
+            Self::Draw(draw) | Self::Conditional { draw: Ok(Some(draw)), .. } => Some(&mut draw.packets),
+            Self::Dispatch(dispatch) => Some(&mut dispatch.packets),
+            _ => None,
         }
     }
 
     fn kind(&self) -> &'static str {
         match self {
             Self::Draw(_) => "draw-stage-packets",
-            Self::Conditional(_) => "conditional-stage-packets",
+            Self::Conditional { .. } => "conditional-stage-packets",
             Self::Dispatch(_) => "dispatch-stage-packet",
             _ => "native",
         }
@@ -107,7 +100,7 @@ impl Window {
 
     pub(super) async fn capture_draw(
         &mut self,
-        site: &render::DrawTemplate,
+        site: &Arc<render::DrawTemplate>,
         draw: Draw,
         operands: &LaunchOperands<'_>,
         condition: Option<Condition>,
@@ -115,13 +108,15 @@ impl Window {
         runtime: &mut Realization<'_>,
     ) -> Result<(), BootFault> {
         let entry = if let Some(test) = condition {
-            Some(Entry::Conditional(
-                Conditional::capture(site, draw, operands, test, reference, runtime).await,
-            ))
+            Some(Entry::Conditional {
+                test,
+                reference,
+                draw: site.capture_invocation(draw, operands, runtime).await,
+            })
         } else {
-            Captured::capture(site, draw, operands, runtime, &mut self.native)
-                .await?
-                .map(Entry::Draw)
+            self.native.requirements.contextual();
+            self.native.requirements.modes(runtime.modes)?;
+            site.capture_invocation(draw, operands, runtime).await?.map(Entry::Draw)
         };
         if let Some(entry) = entry {
             self.push(entry);
@@ -191,7 +186,7 @@ impl Window {
             if runtime.preempt() {
                 yield_owner().await;
             }
-            if !head.ready() {
+            if head.packets().is_some_and(|packets| !packets.ready()) {
                 if !drain && !full {
                     break;
                 }
@@ -218,10 +213,12 @@ impl Window {
                 self.entries
                     .front_mut()
                     .unwrap()
+                    .packets()
+                    .expect("pending stage packets")
                     .wait_ready(runtime.recording_pool, runtime.wait_reservation())
                     .await;
             }
-            if matches!(self.entries.front(), Some(Entry::Conditional(_))) {
+            if matches!(self.entries.front(), Some(Entry::Conditional { .. })) {
                 self.seal(runtime)?;
             }
             self.publish(output)?;
@@ -240,8 +237,18 @@ impl Window {
                 draw.record(owner, native, recording)?;
                 self.recorded += 1;
             }
-            Entry::Conditional(body) => {
-                let (recorded, _) = body.record(owner, native)?;
+            Entry::Conditional { test, reference, draw } => {
+                let recorded = native.conditional(test, reference, owner, |native, owner, pending| {
+                    let draw = draw?;
+                    native.requirements.contextual();
+                    native.requirements.modes(owner.modes)?;
+                    if let Some(draw) = draw {
+                        draw.record(owner, native, pending)?;
+                        Ok(true)
+                    } else {
+                        Ok(false)
+                    }
+                })?;
                 self.recorded += usize::from(recorded);
             }
             Entry::Dispatch(compute::CapturedDispatch {
@@ -306,16 +313,16 @@ impl Window {
             if runtime.preempt() {
                 yield_owner().await;
             }
-            entry
-                .wait_ready(runtime.recording_pool, runtime.wait_reservation())
-                .await;
-            runtime.run(|owner| match entry {
-                Entry::Draw(draw) => draw.finish(owner),
-                Entry::Conditional(body) => body.finish(owner),
-                Entry::Dispatch(body) => {
-                    let _ = body.packets.finish(owner.shaders, owner.device);
-                }
-                _ => {}
+            if let Some(packets) = entry.packets() {
+                packets.wait_ready(runtime.recording_pool, runtime.wait_reservation()).await;
+            }
+            let packets = match entry {
+                Entry::Draw(draw) | Entry::Conditional { draw: Ok(Some(draw)), .. } => draw.packets,
+                Entry::Dispatch(dispatch) => dispatch.packets,
+                _ => continue,
+            };
+            runtime.run(|owner| {
+                let _ = packets.finish(owner.shaders, owner.device);
             });
         }
     }

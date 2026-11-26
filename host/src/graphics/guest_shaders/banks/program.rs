@@ -1,4 +1,4 @@
-//! Source-owned bank layout. Capture writes only invocation values at compiled offsets.
+//! Source-owned bindings and their native constant ABI layout.
 use super::policy::{Policy, Storage};
 use super::*;
 mod capture;
@@ -12,100 +12,46 @@ pub(in crate::graphics::guest_shaders) enum Shape {
 }
 
 struct Run {
-    at: usize,
     input: BindingTable,
     count: u8,
-    stride: u8,
 }
 
-impl Run {
-    const fn new(at: usize, input: BindingTable, count: u8, stride: u8) -> Self {
-        Self {
-            at,
-            input,
-            count,
-            stride,
-        }
-    }
-
-    fn write(
-        &self,
-        out: &mut Output,
-        input: &dyn BindingRead,
-        mut active: u128,
-    ) -> Result<(), BootFault> {
-        while active != 0 {
-            let i = active.trailing_zeros() as usize;
-            active &= active - 1;
-            let at = self.at + i * usize::from(self.stride);
-            match self.input {
-                BindingTable::Uniform => out.range(at, input.uniform(i)?)?,
-                BindingTable::Storage => out.range(at, input.storage(i)?)?,
-                BindingTable::Texture => out.long(at, input.texture(i)?),
-                BindingTable::Sampler => out.long(at, input.sampler(i)?),
-                BindingTable::Image => out.long(at, input.image(i)?),
-                BindingTable::Root(bank) => out.word(at, input.root(bank, i)?),
-            }
-        }
-        Ok(())
-    }
-}
-
-struct Bytes {
-    len: usize,
+struct PrivateBank {
+    layout: Arc<nvn::constant_input::Layout>,
     runs: Box<[Run]>,
-    launch: &'static [usize],
-    driver_literal: bool,
-    sparse: bool,
 }
 
-enum Output {
-    Dense(Vec<u8>),
-    Sparse(Vec<(u16, u32)>),
-}
-
-impl Output {
-    fn word(&mut self, at: usize, value: u32) {
-        match self {
-            Self::Dense(bytes) => word(bytes, at, value),
-            Self::Sparse(words) if value != 0 => words.push((at as u16, value)),
-            Self::Sparse(_) => {}
-        }
-    }
-
-    fn long(&mut self, at: usize, value: u64) {
-        self.word(at, value as u32);
-        self.word(at + 4, (value >> 32) as u32);
-    }
-
-    fn range(&mut self, at: usize, value: Range) -> Result<(), BootFault> {
-        let size =
-            u32::try_from(value.size).map_err(|_| fault("NVN binding size exceeds driver ABI"))?;
-        self.long(at, value.address);
-        self.word(at + 8, size);
-        Ok(())
-    }
-
-    fn finish(self, len: usize) -> Result<Payload, BootFault> {
-        Ok(match self {
-            Self::Dense(bytes) => Payload::Dense(bytes.into()),
-            Self::Sparse(words) => {
-                Payload::Sparse(nvn::SparseData::new(len, words).map_err(fault)?)
-            }
+impl PrivateBank {
+    fn new(
+        len: usize,
+        fields: &[(usize, BindingTable, u8, u8)],
+        launch: &[usize],
+        literal: Option<(usize, u32)>,
+    ) -> Result<Self, BootFault> {
+        let layout = nvn::constant_input::Layout::new(
+            len,
+            fields.iter().map(|&(at, table, count, stride)| {
+                let width = match table {
+                    BindingTable::Uniform | BindingTable::Storage => 12,
+                    BindingTable::Root(_) => 4,
+                    _ => 8,
+                };
+                (at, usize::from(count), usize::from(stride), width)
+            }),
+            literal,
+            launch,
+        ).map_err(fault)?;
+        Ok(Self {
+            layout,
+            runs: fields.iter().map(|&(_, input, count, _)| Run { input, count }).collect(),
         })
     }
 }
+
 enum Operation {
-    Bytes(Bytes),
+    Private(PrivateBank),
     Source { offset: usize, len: usize },
     Guest(usize),
-}
-
-#[derive(Default)]
-pub(in crate::graphics::guest_shaders) struct SparseWrites {
-    pub banks: u64,
-    pub dense_bytes: u64,
-    pub words: u64,
 }
 
 pub(in crate::graphics::guest_shaders) struct Program {
@@ -113,26 +59,9 @@ pub(in crate::graphics::guest_shaders) struct Program {
     pub shapes: [Shape; n::CBUF_COUNT],
     pub policy: Policy,
     compute: bool,
-    packet: PacketPlan,
+    pub slots: u32,
     runs: usize,
     guest_uniforms: u128,
-}
-
-/// The source-owned set of admitted logical banks. Each physical component
-/// publishes independently of changing invocation root words.
-#[derive(Clone, Copy)]
-pub(in crate::graphics::guest_shaders) struct PacketPlan {
-    pub slots: u32,
-}
-
-impl PacketPlan {
-    fn new(operations: &[(usize, Operation)]) -> Self {
-        Self {
-            slots: operations
-                .iter()
-                .fold(0, |slots, (slot, _)| slots | (1 << slot)),
-        }
-    }
 }
 
 impl Program {
@@ -152,25 +81,21 @@ impl Program {
             }
             *installed = true;
             let operation = match slot {
-                0 => Operation::Bytes(driver(info)?),
+                0 => Operation::Private(driver(info)?),
                 1 if info.constants_bytes != 0 => Operation::Source {
                     offset: info.constants_offset as usize,
                     len: info.constants_bytes as usize,
                 },
                 1 => continue,
-                2 if info.stage != n::Stage::Compute => Operation::Bytes(handles()),
+                2 if info.stage != n::Stage::Compute => Operation::Private(handles()?),
                 2 => continue,
-                17 if info.stage != n::Stage::Geometry => Operation::Bytes(Bytes {
-                    len: 256,
-                    runs: Box::new([Run::new(0, BindingTable::Root(0), 64, 4)]),
-                    launch: &[],
-                    driver_literal: false,
-                    sparse: true,
-                }),
+                17 if info.stage != n::Stage::Geometry => Operation::Private(PrivateBank::new(
+                    256, &[(0, BindingTable::Root(0), 64, 4)], &[], None,
+                )?),
                 i => Operation::Guest(i - 3),
             };
             shapes[slot] = match &operation {
-                Operation::Bytes(bytes) => Shape::Immutable(bytes.len),
+                Operation::Private(bytes) => Shape::Immutable(bytes.layout.len()),
                 Operation::Source { len, .. } => Shape::Immutable(*len),
                 Operation::Guest(_) => Shape::Guest,
             };
@@ -185,7 +110,7 @@ impl Program {
                 Shape::Immutable(len) => Storage::Private(len),
                 Shape::Guest | Shape::Empty => Storage::Mutable,
             }),
-            packet: PacketPlan::new(&operations),
+            slots: operations.iter().fold(0, |slots, (slot, _)| slots | (1 << slot)),
             guest_uniforms: operations.iter().fold(0, |mask, (_, op)| match op {
                 Operation::Guest(index) => mask | (1 << index),
                 _ => mask,
@@ -193,7 +118,7 @@ impl Program {
             runs: operations
                 .iter()
                 .map(|(_, op)| match op {
-                    Operation::Bytes(bytes) => bytes.runs.len(),
+                    Operation::Private(bytes) => bytes.runs.len(),
                     _ => 0,
                 })
                 .sum(),
@@ -203,8 +128,14 @@ impl Program {
         })
     }
 
-    pub fn packet_plan(&self) -> PacketPlan {
-        self.packet
+    /// A declared global bound can borrow the exact original buffer table even
+    /// when another driver field overlays part of its serialized ABI bytes.
+    pub fn driver_run(&self, table: BindingTable, count: u8) -> Option<usize> {
+        self.operations.iter().find_map(|(slot, op)| match op {
+            Operation::Private(driver) if *slot == 0 => driver.runs.iter()
+                .position(|run| run.input == table && run.count == count),
+            _ => None,
+        })
     }
 
     fn launch_words(&self, launch: Launch) -> Result<[u32; 6], BootFault> {
@@ -233,21 +164,21 @@ impl Program {
                 .operations
                 .iter()
                 .map(|(_, operation)| match operation {
-                    Operation::Bytes(bytes) => std::mem::size_of_val(bytes.runs.as_ref()),
+                    Operation::Private(bytes) => std::mem::size_of_val(bytes.runs.as_ref()) + bytes.layout.retained_bytes(),
                     _ => 0,
                 })
                 .sum::<usize>()
     }
 }
 
-fn driver(info: n::ProgramInfo) -> Result<Bytes, BootFault> {
+fn driver(info: n::ProgramInfo) -> Result<PrivateBank, BootFault> {
     if info.stage == n::Stage::Compute {
         let layout = info.driver;
         let mut runs = Vec::new();
         let mut at = 16;
         for (bank, count) in layout.roots.into_iter().enumerate() {
             if count != 0 {
-                runs.push(Run::new(at, BindingTable::Root(bank), count, 4));
+                runs.push((at, BindingTable::Root(bank), count, 4));
             }
             at += usize::from(count) * 4;
             at = at.div_ceil(16) * 16;
@@ -259,51 +190,32 @@ fn driver(info: n::ProgramInfo) -> Result<Bytes, BootFault> {
             (BindingTable::Image, layout.images, 8),
         ] {
             if count != 0 {
-                runs.push(Run::new(at, read, count, stride));
+                runs.push((at, read, count, stride));
             }
             at += usize::from(count) * usize::from(stride);
         }
-        return Ok(Bytes {
-            len: 0x800,
-            runs: runs.into_boxed_slice(),
-            launch: &[4, 8, 12],
-            driver_literal: false,
-            sparse: true,
-        });
+        return PrivateBank::new(0x800, &runs, &[4, 8, 12], None);
     }
     let n::DriverKind::Graphics { storage_byte } = info.driver.kind else {
         return Err(fault("invalid NVN graphics driver layout"));
     };
     let storage = storage_byte as usize;
-    Ok(Bytes {
-        len: 0x1000,
-        runs: Box::new([
-            Run::new(0x210, BindingTable::Uniform, 16, 16),
-            Run::new(storage, BindingTable::Storage, 16, 16),
-        ]),
-        launch: &[0x644, 0x648, 0x8e0, 0x8e4, 0x8e8, 0x8f0],
-        driver_literal: true,
-        // A sparse patch cannot elide a zero that overwrites another bank
-        // word. Keep the original dense write order for unusual layouts.
-        sparse: storage.is_multiple_of(4)
-            && storage + 256 <= 0x1000
-            && (storage + 256 <= 0x210 || storage >= 0x310)
-            && [0x610, 0x644, 0x648, 0x8e0, 0x8e4, 0x8e8, 0x8f0]
-                .into_iter()
-                .all(|at| at < storage || at >= storage + 256),
-    })
+    PrivateBank::new(
+        0x1000,
+        &[(0x210, BindingTable::Uniform, 16, 16), (storage, BindingTable::Storage, 16, 16)],
+        &[0x644, 0x648, 0x8e0, 0x8e4, 0x8e8, 0x8f0],
+        Some((0x610, 2047f32.to_bits())),
+    )
 }
 
-fn handles() -> Bytes {
-    Bytes {
-        len: 0x568,
-        runs: Box::new([
-            Run::new(0x20, BindingTable::Texture, 32, 8),
-            Run::new(0x120, BindingTable::Image, 9, 8),
-            Run::new(0x168, BindingTable::Sampler, 128, 8),
-        ]),
-        launch: &[],
-        driver_literal: false,
-        sparse: true,
-    }
+fn handles() -> Result<PrivateBank, BootFault> {
+    PrivateBank::new(
+        0x568,
+        &[
+            (0x20, BindingTable::Texture, 32, 8),
+            (0x120, BindingTable::Image, 9, 8),
+            (0x168, BindingTable::Sampler, 128, 8),
+        ],
+        &[], None,
+    )
 }

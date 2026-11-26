@@ -34,7 +34,7 @@ pub(super) struct Entry<'a> {
 #[derive(Clone, Copy)]
 pub(super) struct Stream<'a> {
     pub source: &'a Source,
-    pub bridges: &'a [(usize, Vec<Op>)],
+    pub bridges: &'a [(crate::AliasPosition, Vec<Op>)],
     pub launches: &'a [Op],
     pub gate: Option<&'a crate::predicate::Binding>,
     pub report_cuts: &'a [super::observation::ReportSelection],
@@ -207,17 +207,15 @@ impl<'a> Stream<'a> {
     }
 
     pub fn positioned(self) -> impl Iterator<Item = (&'a Op, bool, usize)> {
-        // The comparison precedes even the first unconditional body bridge.
-        // It observes no body gate or source-relative report selection.
-        self.gate
-            .and_then(crate::predicate::Binding::prelude)
-            .into_iter()
+        let (operands, body) = match self.bridges.split_first() {
+            Some(((crate::AliasPosition::Condition, ops), rest)) => (ops.as_slice(), rest),
+            _ => (&[][..], self.bridges),
+        };
+        self.gate.into_iter().flat_map(crate::predicate::Binding::uploads)
+            .chain(operands)
+            .chain(self.gate.into_iter().flat_map(crate::predicate::Binding::ops))
             .map(|op| (op, false, 0))
-            .chain(ordered::interleaved_positions(
-                self.source,
-                self.bridges,
-                self.launches,
-            ))
+            .chain(ordered::interleaved_positions(self.source, body, self.launches))
     }
 
     pub fn ops(self) -> impl Iterator<Item = &'a Op> {
