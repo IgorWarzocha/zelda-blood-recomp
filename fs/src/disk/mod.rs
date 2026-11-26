@@ -8,4 +8,4 @@ pub(crate) use file::{copy_file, hash_file, same_bytes, same_inode};
 pub(crate) use meta::{
     DirItem, DiskId, NodeKind, ensure_dir_all, identity, kind, list_dir, list_or_empty, now_ns,
 };
-pub(crate) use tree::{move_dir, remove_tree, rename_path, write_atomic};
+pub(crate) use tree::{move_dir, remove_tree, rename_path};

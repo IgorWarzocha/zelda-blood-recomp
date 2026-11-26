@@ -1,8 +1,8 @@
-//! Directory trees, durable renames, and atomic replacement.
+//! Directory trees and durable renames.
 
 use std::fs::File;
 use std::io::{self, ErrorKind};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::thread;
 use std::time::Duration;
 
@@ -40,22 +40,6 @@ pub(crate) fn remove_tree(path: &Path) -> io::Result<()> {
     }
 }
 
-pub(crate) fn write_atomic(path: &Path, bytes: &[u8]) -> io::Result<()> {
-    let tmp = tmp_sibling(path);
-    {
-        let mut file = std::fs::OpenOptions::new()
-            .write(true)
-            .create(true)
-            .truncate(true)
-            .open(&tmp)?;
-        io::Write::write_all(&mut file, bytes)?;
-        file.sync_all()?;
-    }
-    std::fs::rename(&tmp, path)?;
-    let _ = sync_parent(path);
-    Ok(())
-}
-
 fn remove_dir(path: &Path) -> io::Result<()> {
     let mut first = None;
     match list_dir(path) {
@@ -87,10 +71,4 @@ fn sync_parent(path: &Path) -> io::Result<()> {
         return Ok(());
     }
     File::open(parent)?.sync_all()
-}
-
-fn tmp_sibling(path: &Path) -> PathBuf {
-    let mut name = path.as_os_str().to_owned();
-    name.push(".tmp");
-    PathBuf::from(name)
 }
