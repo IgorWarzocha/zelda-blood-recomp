@@ -2,6 +2,8 @@
 
 use std::sync::{Mutex, OnceLock};
 
+use glam::{DMat3, DVec3};
+
 use super::integrate::{align, integrate};
 use super::state::{MotionState, RING_LEN, STALE_NS};
 
@@ -14,7 +16,7 @@ struct Inner {
     produced: u64,
     last_ns: u64,
     first: u64,
-    orientation: [[f64; 3]; 3],
+    orientation: DMat3,
     angle: [f64; 3],
     restart: bool,
 }
@@ -27,7 +29,7 @@ impl MotionFusion {
                 produced: 0,
                 last_ns: 0,
                 first: 0,
-                orientation: [[0.0; 3]; 3],
+                orientation: DMat3::ZERO,
                 angle: [0.0; 3],
                 restart: true,
             }),
@@ -50,12 +52,14 @@ impl MotionFusion {
             dt = 0.004;
         }
         inner.last_ns = now_ns;
+        let acc = DVec3::from(acc_g);
+        let gyro = DVec3::from(gyro_rad_s);
         if inner.restart {
-            align(&mut inner.orientation, acc_g);
+            align(&mut inner.orientation, acc);
             inner.angle = [0.0; 3];
             inner.restart = false;
         } else {
-            integrate(&mut inner.orientation, gyro_rad_s, acc_g, dt);
+            integrate(&mut inner.orientation, gyro, acc, dt);
         }
         let mut sample = zeroed();
         sample.delta_ns = (dt * 1e9) as i64;
@@ -67,9 +71,10 @@ impl MotionFusion {
             sample.acc[axis] = acc_g[axis] as f32;
             sample.gyro[axis] = revolutions as f32;
             sample.angle[axis] = inner.angle[axis] as f32;
-            for column in 0..3 {
-                sample.direction[axis * 3 + column] = inner.orientation[column][axis] as f32;
-            }
+        }
+        // Guest `direction` is the column-major body basis.
+        for (slot, value) in sample.direction.iter_mut().zip(inner.orientation.as_ref()) {
+            *slot = *value as f32;
         }
         let index = (inner.produced % RING_LEN as u64) as usize;
         inner.ring[index] = sample;
