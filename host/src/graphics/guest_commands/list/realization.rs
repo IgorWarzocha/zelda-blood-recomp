@@ -17,7 +17,7 @@ pub(in crate::graphics::guest_commands) struct Realization<'a> {
     pub device: &'a mut Preparation,
     pub resources: &'a ReadResources,
     pub actor: &'a PreparationActor,
-    pub recording_pool: &'a nvn::RecordingPool,
+    pub recording_pool: &'a Arc<nvn::RecordingPool>,
     pub modes: DeviceModes,
     pub scene_enabled: bool,
 }
@@ -41,7 +41,7 @@ impl Realization<'_> {
     }
 
     pub(super) fn wait_reservation(&self) -> Option<usize> {
-        super::super::prefix_trace::tracks(self.queue).then_some(self.reservation)
+        prefix_trace::issue(self.queue).then_some(self.reservation)
     }
 
     pub(in crate::graphics::guest_commands) fn run<T>(

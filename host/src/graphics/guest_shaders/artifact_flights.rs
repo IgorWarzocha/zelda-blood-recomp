@@ -90,10 +90,16 @@ impl Flights {
 #[derive(Default)]
 pub(super) struct Flight {
     result: OnceLock<Result>,
-    waiters: Mutex<Vec<Waker>>,
+    waiters: Mutex<Waiters>,
     changed: Condvar,
     required: AtomicBool,
     predicted: bool,
+}
+
+#[derive(Default)]
+struct Waiters {
+    heads: Vec<Waker>,
+    captures: Vec<Waker>,
 }
 
 impl Flight {
@@ -119,10 +125,21 @@ impl Flight {
         if self.get().is_some() {
             return Poll::Ready(());
         }
-        if !waiters.iter().any(|old| old.will_wake(cx.waker())) {
-            waiters.push(cx.waker().clone());
+        if !waiters.heads.iter().any(|old| old.will_wake(cx.waker())) {
+            waiters.heads.push(cx.waker().clone());
         }
         Poll::Pending
+    }
+
+    /// A captured cohort registers once on its current unresolved stage.
+    /// Return true if publication has already occurred.
+    pub fn subscribe_capture(&self, waker: &Waker) -> bool {
+        let mut waiters = self.waiters.lock().unwrap();
+        if self.get().is_some() {
+            return true;
+        }
+        waiters.captures.push(waker.clone());
+        false
     }
 
     pub fn wait(&self) -> Result {
@@ -144,7 +161,7 @@ impl Flight {
         let wake = std::mem::take(&mut *waiters);
         drop(waiters);
         self.changed.notify_all();
-        for waiter in wake {
+        for waiter in wake.heads.into_iter().chain(wake.captures) {
             waiter.wake();
         }
     }

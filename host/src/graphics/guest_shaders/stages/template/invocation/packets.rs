@@ -1,7 +1,9 @@
 //! One captured draw's stages may finish independently of later captures.
+mod activation;
 use super::*;
 use crate::graphics::guest_commands::prefix_trace;
 use crate::graphics::native_backend::PreparationCounts;
+use activation::{Activation, Next};
 use std::task::{Context, Poll};
 
 async fn wait_receipt(
@@ -43,6 +45,9 @@ type Rows = [Option<Completed>; 4];
 type Batch = (Rows, PreparationCounts);
 
 struct Deferred {
+    records: Arc<nvn::RecordingPool>,
+    next: usize,
+    subscribed: bool,
     invocations: Captures,
     native: Arc<resident::NativeCache>,
     device: Preparation,
@@ -50,7 +55,7 @@ struct Deferred {
 }
 
 enum Work {
-    Deferred(Box<Deferred>),
+    Waiting(Activation),
     Pending(nvn::PreparedMetadata<Batch>),
     Failed(BootFault, Captures),
     Empty,
@@ -62,9 +67,15 @@ pub(in crate::graphics) struct StagePackets(Work);
 
 impl StagePackets {
     /// Poll only. Backpressure or an actual ordered cut executes inline fallback.
-    pub(in crate::graphics) fn ready(&self) -> bool {
+    pub(in crate::graphics) fn ready(&mut self) -> bool {
+        if let Work::Waiting(activation) = &self.0
+            && let Some(work) = activation.take_ready()
+        {
+            self.0 = work;
+            return true;
+        }
         match &self.0 {
-            Work::Deferred(_) => false,
+            Work::Waiting(_) => false,
             Work::Pending(pending) => pending.ready(),
             Work::Failed(..) | Work::Empty => true,
         }
@@ -75,35 +86,22 @@ impl StagePackets {
         records: &nvn::RecordingPool,
         reservation: Option<usize>,
     ) {
-        if let Work::Deferred(deferred) = &self.0 {
-            // Complete the original capture verdicts first. A later mapping
-            // or native packet fault cannot overtake any prior capture fault.
-            let mut failure = None;
-            for invocation in deferred.invocations.iter().flatten() {
-                if let Some(pending) = invocation.pending() {
+        while let Work::Waiting(activation) = &self.0 {
+            match activation.next() {
+                Next::Admitted(work) => self.0 = work,
+                Next::Flight(pending) => {
                     wait_receipt(
-                        reservation.map(|reservation| (reservation, pending.flight_key())),
+                        reservation.map(|r| (r, pending.flight_key())),
                         "compiler-flight",
-                        Some(pending.executable_key()),
+                        reservation.map(|_| pending.executable_key()),
                         |cx| pending.poll(cx),
                     )
                     .await;
-                }
-                if let Err(error) = invocation.captured(deferred.device.caps()) {
-                    failure = Some(error);
-                    break;
+                    // The head can see the published result before the compiler
+                    // thread has delivered its wake. Both advance the same owner.
+                    activation.advance();
                 }
             }
-            let Work::Deferred(deferred) = std::mem::replace(&mut self.0, Work::Empty) else {
-                unreachable!();
-            };
-            let Deferred {
-                invocations,
-                native,
-                device,
-                tail_fault,
-            } = *deferred;
-            self.0 = admit(failure.or(tail_fault), records, invocations, native, device);
         }
         if let Work::Pending(batch) = &mut self.0 {
             wait_receipt(
@@ -137,7 +135,7 @@ impl StagePackets {
                 return Err(error);
             }
             Work::Empty => Default::default(),
-            Work::Deferred(_) => unreachable!("wait on the original compiler receipt"),
+            Work::Waiting(_) => unreachable!("wait on the original compiler receipt"),
         };
         let mut failure = None;
         // Drain the admitted cohort even when the first stage fails. Each
@@ -203,7 +201,7 @@ impl State {
         &mut self,
         device: &mut Preparation,
         invocations: Captures,
-        records: &nvn::RecordingPool,
+        records: &Arc<nvn::RecordingPool>,
         tail_fault: Option<BootFault>,
     ) -> StagePackets {
         let native = self.stable.native.clone();
@@ -214,7 +212,10 @@ impl State {
             .filter_map(StageInvocation::pending)
             .any(|pending| !pending.ready());
         StagePackets(if cold {
-            Work::Deferred(Box::new(Deferred {
+            Work::Waiting(Activation::new(Deferred {
+                records: records.clone(),
+                next: 0,
+                subscribed: false,
                 invocations,
                 native,
                 device: worker,

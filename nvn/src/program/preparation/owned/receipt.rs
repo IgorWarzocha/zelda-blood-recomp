@@ -80,6 +80,11 @@ pub struct PreparedMetadata<T> {
 }
 
 impl<T> PreparedMetadata<T> {
+    /// Cancel a job still deferred for credit. Queued or entered work is drained.
+    pub fn cancel_deferred(mut self) {
+        drop(self.inline.take());
+    }
+
     pub fn serial(&self) -> usize {
         self.serial
     }
