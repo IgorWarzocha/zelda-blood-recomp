@@ -1,6 +1,7 @@
 //! The scene slot owns two access views of its private compaction storage.
 //! Neither view borrows guest-byte authority or another execution's arguments.
 use super::*;
+use nvn::{Device, PhysicalSlice};
 
 const LIST: u64 = 0xff00_0000_0000_0000;
 const COUNTER: u64 = 0xff00_0001_0000_0000;

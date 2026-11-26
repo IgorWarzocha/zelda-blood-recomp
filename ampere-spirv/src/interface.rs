@@ -347,7 +347,7 @@ pub use analysis::Analysis;
 mod operands;
 mod private_bank;
 pub use operands::{OperandLayout, OperandRange};
-pub use private_bank::{PrivateBankLayout, PrivateRun, PrivateTable};
+pub use private_bank::{PrivateBankLayout, PrivateRun, PrivateTable, PrivateWordSource};
 
 /// Output primitive emitted for a mesh shader. Absent for every other stage,
 /// and for a mesh module that did not declare one.

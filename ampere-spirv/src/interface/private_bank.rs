@@ -20,6 +20,42 @@ pub struct PrivateRun {
     width: usize,
 }
 
+impl PrivateRun {
+    /// This section has already selected this aligned run at source admission.
+    /// Slots advance in ABI order; unwritten slot padding contributes zero.
+    pub fn section_words(
+        &self,
+        byte: usize,
+        words: usize,
+        mut read: impl FnMut(usize, usize) -> u32,
+    ) -> impl Iterator<Item = u32> {
+        let first = byte - self.start;
+        let stride = self.stride / 4;
+        let width = self.width / 4;
+        let mut slot = first / self.stride;
+        let mut lane = first % self.stride / 4;
+        (0..words).map(move |_| {
+            let value = if lane < width { read(slot, lane) } else { 0 };
+            lane += 1;
+            if lane == stride {
+                slot += 1;
+                lane = 0;
+            }
+            value
+        })
+    }
+}
+
+/// The winning source of an aligned logical word. Overlapping unaligned
+/// fields may supply different bytes and keep their exact dependency masks.
+#[derive(Clone, Copy, Eq, PartialEq)]
+pub enum PrivateWordSource {
+    Table(u8),
+    Launch(u8),
+    Literal(u32),
+    Overlay { tables: u16, launch: u8 },
+}
+
 pub struct PrivateBankLayout {
     len: usize,
     runs: Box<[PrivateRun]>,
@@ -28,11 +64,21 @@ pub struct PrivateBankLayout {
     aligned: bool,
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Eq, PartialEq)]
 enum Origin {
     Run(usize, usize, usize),
     Launch(usize),
     Literal(u32),
+}
+
+impl Origin {
+    fn word_source(self) -> PrivateWordSource {
+        match self {
+            Self::Run(i, ..) => PrivateWordSource::Table(i as u8),
+            Self::Launch(i) => PrivateWordSource::Launch(i as u8),
+            Self::Literal(word) => PrivateWordSource::Literal(word),
+        }
+    }
 }
 
 impl PrivateBankLayout {
@@ -146,21 +192,31 @@ impl PrivateBankLayout {
         Some(u32::from_le_bytes(bytes))
     }
 
-    pub fn dependencies(&self, byte: usize) -> (u16, u8) {
-        let mut runs = 0;
-        let mut launches = 0;
-        for lane in 0..if self.aligned && byte.is_multiple_of(4) {
-            1
-        } else {
-            4
-        } {
-            match self.origin(byte + lane).0 {
-                Origin::Run(i, ..) => runs |= 1 << i,
-                Origin::Launch(i) => launches |= 1 << i,
-                Origin::Literal(_) => {}
+    pub fn word_source(&self, byte: usize) -> PrivateWordSource {
+        let first = self.origin(byte);
+        if self.aligned && byte.is_multiple_of(4) {
+            return first.0.word_source();
+        }
+        let mut whole = true;
+        let mut tables = 0;
+        let mut launch = 0;
+        let mut literal = [0; 4];
+        for (i, part) in literal.iter_mut().enumerate() {
+            let (origin, lane) = if i == 0 { first } else { self.origin(byte + i) };
+            whole &= origin == first.0 && lane == i;
+            match origin {
+                Origin::Run(run, ..) => tables |= 1 << run,
+                Origin::Launch(word) => launch |= 1 << word,
+                Origin::Literal(word) => *part = word.to_le_bytes()[lane],
             }
         }
-        (runs, launches)
+        if whole {
+            first.0.word_source()
+        } else if tables == 0 && launch == 0 {
+            PrivateWordSource::Literal(u32::from_le_bytes(literal))
+        } else {
+            PrivateWordSource::Overlay { tables, launch }
+        }
     }
 
     fn value(

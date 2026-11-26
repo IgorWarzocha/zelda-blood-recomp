@@ -46,20 +46,14 @@ impl ImagePublication {
                     {
                         return p.words[index].clone();
                     }
-                    let words = (0..section.words)
-                        .map(|i| {
-                            values
-                                .word(section.byte + i * 4)
-                                .expect("source section within bank")
-                        })
-                        .collect::<Vec<_>>();
+                    let words = values.section_words(section);
                     if let Some(p) = previous
-                        && words.as_slice() == p.words[index].as_ref()
+                        && words.as_ref() == p.words[index].as_ref()
                     {
                         p.words[index].clone()
                     } else {
                         different = true;
-                        words.into()
+                        words
                     }
                 })
                 .collect();

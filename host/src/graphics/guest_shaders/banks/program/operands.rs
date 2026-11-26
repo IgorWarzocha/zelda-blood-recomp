@@ -4,11 +4,10 @@ use super::*;
 use crate::graphics::guest_shaders::banks::tables::Selected;
 
 pub(in crate::graphics::guest_shaders) struct Section {
-    pub byte: usize,
+    byte: usize,
     pub root: usize,
-    pub words: usize,
-    tables: u16,
-    launch: u8,
+    words: usize,
+    source: n::PrivateWordSource,
 }
 
 pub(super) struct Declaration {
@@ -23,16 +22,21 @@ impl Declaration {
             for offset in (0..range.bytes).step_by(4) {
                 let byte = range.logical + offset;
                 let root = range.root + offset;
-                let (tables, launch) = layout.dependencies(byte);
-                if tables == 0 && launch == 0 && layout.word(byte, &[0; 6], |_, _, _| 0) == Some(0)
-                {
+                let source = layout.word_source(byte);
+                if source == n::PrivateWordSource::Literal(0) {
                     continue;
                 }
                 if let Some(last) = sections.last_mut().filter(|s| {
-                    s.tables == tables
-                        && s.launch == launch
-                        && s.byte + s.words * 4 <= byte
-                        && byte - (s.byte + s.words * 4) <= 4
+                    let end = s.byte + s.words * 4;
+                    // Two source spans from the same table can bracket the
+                    // one zero padding word between consecutive buffer slots.
+                    let padded = end + 4 == byte
+                        && matches!(
+                            source,
+                            n::PrivateWordSource::Table(_) | n::PrivateWordSource::Overlay { .. }
+                        );
+                    s.source == source
+                        && (end == byte || padded)
                         && s.root + (byte - s.byte) == root
                         && s.byte >= range.logical
                 }) {
@@ -42,8 +46,7 @@ impl Declaration {
                         byte,
                         root,
                         words: 1,
-                        tables,
-                        launch,
+                        source,
                     });
                 }
             }
@@ -128,6 +131,31 @@ impl RegisterBank {
     pub(in crate::graphics::guest_shaders) fn sections(&self) -> &[Section] {
         &self.declaration.sections
     }
+    pub(in crate::graphics::guest_shaders) fn section_words(
+        &self,
+        section: &Section,
+    ) -> Arc<[u32]> {
+        match section.source {
+            n::PrivateWordSource::Table(index) => {
+                let index = usize::from(index);
+                let run = &self.declaration.layout.runs()[index];
+                let table = &self.tables[index];
+                run.section_words(section.byte, section.words, |slot, lane| table.word(slot, lane))
+                    .collect()
+            }
+            n::PrivateWordSource::Launch(index) => Arc::from([self.launch[usize::from(index)]]),
+            n::PrivateWordSource::Literal(value) => {
+                std::iter::repeat_n(value, section.words).collect()
+            }
+            n::PrivateWordSource::Overlay { .. } => (0..section.words)
+                .map(|i| {
+                    self.word(section.byte + i * 4)
+                        .expect("source section within bank")
+                })
+                .collect(),
+        }
+    }
+
     pub(in crate::graphics::guest_shaders) fn same_declaration(&self, other: &Self) -> bool {
         Arc::ptr_eq(&self.declaration, &other.declaration)
     }
@@ -150,7 +178,15 @@ impl RegisterBank {
         prior: &Self,
         section: &Section,
     ) -> bool {
-        let mut changed = section.tables;
+        let (mut changed, launch) = match section.source {
+            n::PrivateWordSource::Table(i) => return self.same_table(prior, usize::from(i)),
+            n::PrivateWordSource::Launch(i) => {
+                let i = usize::from(i);
+                return self.launch[i] == prior.launch[i];
+            }
+            n::PrivateWordSource::Literal(_) => return true,
+            n::PrivateWordSource::Overlay { tables, launch } => (tables, launch),
+        };
         while changed != 0 {
             let i = changed.trailing_zeros() as usize;
             if !self.same_table(prior, i) {
@@ -158,7 +194,7 @@ impl RegisterBank {
             }
             changed &= changed - 1;
         }
-        let mut changed = section.launch;
+        let mut changed = launch;
         while changed != 0 {
             let i = changed.trailing_zeros() as usize;
             if self.launch[i] != prior.launch[i] {
