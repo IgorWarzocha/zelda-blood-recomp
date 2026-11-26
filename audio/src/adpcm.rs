@@ -1,11 +1,7 @@
 //! DSP-ADPCM: 8-byte frames of a predictor byte and fourteen 4-bit samples.
 //!
-//! `gc_adpcm::Dsp::decode_frame` owns the sample arithmetic. History still
-//! crosses one sample at a time. A new buffer restarts from its context, or
-//! from the frame boundary with the history already carried. `adpcm_next` in
-//! `audio_mixer.c`. The library selects coefficient pair `(header >> 4) & 15`
-//! and panics past pair 7, so the header copy it sees has bit 7 cleared. That
-//! is the same pair as `(header >> 4) & 7`.
+//! History crosses samples. A new buffer restarts from its context, or from the
+//! frame boundary with the history already carried. `adpcm_next` in `audio_mixer.c`.
 
 use crate::Error;
 use crate::audren::WaveBuffer;
@@ -101,19 +97,12 @@ fn sample_inner(
             } else {
                 None
             };
-            if let Some(mut frame) = frame {
-                frame[0] &= 0x7f;
-                let samples = gc_adpcm::Dsp {
-                    hist1: cursor.h1,
-                    hist2: cursor.h2,
-                    coefficients,
-                }
-                .decode_frame(frame);
+            if let Some(frame) = frame {
                 reads.decoded = Some(reads::Decoded {
                     buffer: cursor.buffer,
                     at,
-                    start_h1: cursor.h1,
-                    samples,
+                    start: [cursor.h1, cursor.h2],
+                    samples: decode_frame(frame, coefficients, [cursor.h1, cursor.h2]),
                 });
                 continue;
             }
@@ -145,14 +134,18 @@ fn apply_decoded(decoded: &reads::Decoded, cursor: &mut Cursor, index: u64) -> b
     if decoded.buffer != cursor.buffer || cursor.at < decoded.at || cursor.at >= decoded.at + 14 {
         return false;
     }
-    let last = index.min(decoded.at + 13);
-    let k = (last - decoded.at) as usize;
-    cursor.h2 = if k == 0 {
-        decoded.start_h1
-    } else {
-        decoded.samples[k - 1]
+    // Lookahead decodes with a separate cursor. Matching position alone
+    // doesn't prove the same history after a loop or context restart.
+    let history_at = |n: usize| match n {
+        0 => decoded.start,
+        1 => [decoded.samples[0], decoded.start[0]],
+        _ => [decoded.samples[n - 1], decoded.samples[n - 2]],
     };
-    cursor.h1 = decoded.samples[k];
+    if history_at((cursor.at - decoded.at) as usize) != [cursor.h1, cursor.h2] {
+        return false;
+    }
+    let last = index.min(decoded.at + 13);
+    [cursor.h1, cursor.h2] = history_at((last - decoded.at) as usize + 1);
     cursor.at = last + 1;
     true
 }
@@ -164,17 +157,56 @@ fn step_nibble(
     coefficients: [i16; 16],
     index: u64,
 ) {
-    let shift = if index & 1 == 1 { 0 } else { 4 };
-    let nibble = (packed >> shift) & 15;
-    let mut frame = [0u8; 8];
-    frame[0] = predictor & 0x7f;
-    frame[1] = nibble << 4;
-    let decoded = gc_adpcm::Dsp {
-        hist1: cursor.h1,
-        hist2: cursor.h2,
-        coefficients,
+    let (scale, pair) = predictor_coefficients(predictor, &coefficients);
+    let mut history = [cursor.h1, cursor.h2];
+    decode_nibble(packed, index as usize, scale, pair, &mut history);
+    [cursor.h1, cursor.h2] = history;
+}
+
+fn predictor_coefficients(header: u8, coefficients: &[i16; 16]) -> (i64, [i64; 2]) {
+    let pair = ((header >> 4) & 7) as usize * 2;
+    (
+        1_i64 << (header & 15),
+        [
+            i64::from(coefficients[pair]),
+            i64::from(coefficients[pair + 1]),
+        ],
+    )
+}
+
+fn decode_frame(frame: [u8; 8], coefficients: [i16; 16], mut history: [i16; 2]) -> [i16; 14] {
+    let (scale, pair) = predictor_coefficients(frame[0], &coefficients);
+    // Bound both gc_adpcm's feedback subtotal and the final accumulator for
+    // any i16 history, including samples saturated earlier in this frame.
+    let bound = (pair[0].abs() + pair[1].abs()) * 32768 + 8 * scale * 2048 + 1024;
+    if bound <= i64::from(i32::MAX) {
+        let mut frame = frame;
+        frame[0] &= 0x7f;
+        return gc_adpcm::Dsp {
+            hist1: history[0],
+            hist2: history[1],
+            coefficients,
+        }
+        .decode_frame(frame);
     }
-    .decode_frame(frame);
-    cursor.h2 = cursor.h1;
-    cursor.h1 = decoded[0];
+    std::array::from_fn(|i| decode_nibble(frame[1 + i / 2], i, scale, pair, &mut history))
+}
+
+fn decode_nibble(
+    packed: u8,
+    index: usize,
+    scale: i64,
+    pair: [i64; 2],
+    history: &mut [i16; 2],
+) -> i16 {
+    let shift = if index & 1 == 1 { 0 } else { 4 };
+    let code = i64::from((packed >> shift) & 15);
+    let code = if code >= 8 { code - 16 } else { code };
+    let sum = code * scale * 2048
+        + 1024
+        + pair[0] * i64::from(history[0])
+        + pair[1] * i64::from(history[1]);
+    let decoded = (sum >> 11).clamp(i64::from(i16::MIN), i64::from(i16::MAX)) as i16;
+    *history = [decoded, history[0]];
+    decoded
 }

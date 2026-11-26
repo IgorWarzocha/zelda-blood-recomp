@@ -1,6 +1,4 @@
-//! DSP DMA observations scoped to one voice render tick. Predictor history is
-//! applied one sample at a time from the frame `gc_adpcm` just decoded. Only
-//! repeated guest byte reads are removed.
+//! DSP DMA observations and decoded-frame reuse scoped to one voice render tick.
 use super::{Memory, capture::Trace};
 use crate::{Error, audren::WaveBuffer};
 use std::collections::HashMap;
@@ -11,7 +9,7 @@ type BlockKey = (u64, usize);
 pub(super) struct Decoded {
     pub buffer: i32,
     pub at: u64,
-    pub start_h1: i16,
+    pub start: [i16; 2],
     pub samples: [i16; 14],
 }
 
@@ -97,6 +95,7 @@ impl Reads {
         memory.read_into(address, &mut bytes)?;
         let coefficients =
             std::array::from_fn(|i| i16::from_le_bytes([bytes[i * 2], bytes[i * 2 + 1]]));
+        self.decoded = None;
         self.coefficients = Some((address, coefficients));
         static REPORTED: std::sync::Once = std::sync::Once::new();
         REPORTED.call_once(|| eprintln!("audio: ADPCM uses voice-tick coefficient/context and 256-byte compressed-block DMA snapshots; no guest bytes retained across ticks"));
