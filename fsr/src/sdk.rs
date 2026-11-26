@@ -16,6 +16,8 @@ use std::{
 
 use crate::Error;
 
+pub mod features;
+
 type Create = unsafe extern "C" fn(
     *const c_char,
     u64,
@@ -212,8 +214,8 @@ pub struct SdkUpscaler {
     _owner: Arc<dyn Send + Sync>,
 }
 
-// Only exclusive access to the one live bridge context is permitted.
-unsafe impl Send for SdkUpscaler {}
+// Keep the context on its creating thread until the upstream bridge's
+// Windows runtime and callbacks have been qualified across worker threads.
 
 impl SdkUpscaler {
     /// # Safety
