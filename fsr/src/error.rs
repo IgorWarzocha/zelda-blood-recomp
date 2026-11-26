@@ -16,6 +16,8 @@ pub enum Error {
     Scene(String),
     /// Recording refused the frame. The command buffer must be discarded.
     Record(String),
+    /// Official FSR SDK compatibility provider failure.
+    Sdk(String),
 }
 
 impl fmt::Display for Error {
@@ -31,6 +33,7 @@ impl fmt::Display for Error {
             Self::Vulkan(call, code) => write!(f, "FSR 4.1.1 {call} failed ({code})"),
             Self::Scene(detail) => write!(f, "FSR 4.1.1 scene: {detail}"),
             Self::Record(detail) => write!(f, "FSR 4.1.1 record: {detail}"),
+            Self::Sdk(detail) => write!(f, "FSR SDK 2.4: {detail}"),
         }
     }
 }
