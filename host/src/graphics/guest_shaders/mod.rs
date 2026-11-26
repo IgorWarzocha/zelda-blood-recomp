@@ -38,7 +38,7 @@ pub(super) use scene::scene_boundary;
 pub(super) use scene::{SceneCompaction, SceneImage, ScenePatch};
 pub(super) use stages::{
     RootWords, StageInvocation, StageInvocationRequest, StagePackets, StageProcedure,
-    StageProcedures, StageSite, StageTemplate,
+    StageProcedures,
 };
 pub(super) use startup::{device_stage, stage_layout};
 pub(super) use startup_graphics::GraphicsStartupProduct;

@@ -105,7 +105,7 @@ impl Resources {
             None,
             &mut [0; 4],
         )?
-        .append(0, &mut bridges)?;
+        .append(nvn::AliasPosition::Operation(0), &mut bridges)?;
         if bridges.is_empty() {
             self.aliases.replicas = cut.finish().replicas;
             return read(device, &[]);
