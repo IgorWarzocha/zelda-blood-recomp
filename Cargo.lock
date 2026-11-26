@@ -58,6 +58,7 @@ dependencies = [
  "biquad",
  "dasp_ring_buffer",
  "fundsp",
+ "gc_adpcm",
  "memory",
  "rubato",
  "sdl3-sys",
@@ -474,6 +475,12 @@ dependencies = [
  "hashbrown 0.14.5",
  "libm",
 ]
+
+[[package]]
+name = "gc_adpcm"
+version = "0.2.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "6374b3afd793957393828f1dfb227f919db82e3b3f2cdcec8ff8408f1b373987"
 
 [[package]]
 name = "generic-array"

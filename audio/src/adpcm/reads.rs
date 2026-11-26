@@ -1,11 +1,19 @@
 //! DSP DMA observations scoped to one voice render tick. Predictor history is
-//! still decoded sample by sample; only repeated guest byte reads are removed.
+//! applied one sample at a time from the frame `gc_adpcm` just decoded. Only
+//! repeated guest byte reads are removed.
 use super::{Memory, capture::Trace};
 use crate::{Error, audren::WaveBuffer};
 use std::collections::HashMap;
 
 const BLOCK_BYTES: u64 = 256;
 type BlockKey = (u64, usize);
+
+pub(super) struct Decoded {
+    pub buffer: i32,
+    pub at: u64,
+    pub start_h1: i16,
+    pub samples: [i16; 14],
+}
 
 #[derive(Default)]
 pub(crate) struct Reads {
@@ -16,6 +24,7 @@ pub(crate) struct Reads {
     current_block: Option<(BlockKey, Vec<u8>)>,
     previous_blocks: HashMap<BlockKey, Vec<u8>>,
     pub(super) trace: Option<Trace>,
+    pub(super) decoded: Option<Decoded>,
     scalar_observations: Vec<(u64, Vec<u8>)>,
     #[cfg(feature = "adpcm-perf")]
     scalar: bool,
@@ -108,6 +117,25 @@ impl Reads {
         memory.read_into(address, &mut context)?;
         self.contexts.insert(address, context);
         Ok(context)
+    }
+
+    /// Eight frame bytes already in this tick's snapshot. A miss does not read
+    /// guest memory; the caller keeps the existing prefix read.
+    pub(super) fn frame_bytes(&mut self, buffer: &WaveBuffer, offset: u64) -> Option<[u8; 8]> {
+        #[cfg(feature = "adpcm-perf")]
+        if self.scalar {
+            return None;
+        }
+        let block_offset = offset / BLOCK_BYTES * BLOCK_BYTES;
+        let length = buffer.size.checked_sub(block_offset)?.min(BLOCK_BYTES) as usize;
+        let block_address = buffer.address.checked_add(block_offset)?;
+        let key = (block_address, length);
+        let snapshot = match &self.current_block {
+            Some((at, bytes)) if *at == key => bytes.as_slice(),
+            _ => return None,
+        };
+        let begin = (offset - block_offset) as usize;
+        snapshot.get(begin..begin + 8)?.try_into().ok()
     }
 
     pub(super) fn sample_bytes(
