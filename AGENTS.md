@@ -50,6 +50,7 @@ artifact and real guest route before claiming the cutover.
 - Batch fails → find the exact failing operation and changed path it actually executed before widening diagnostics. If existing evidence cannot distinguish causes, compare coherent ownership classes on bounded real inputs. Zero count rules out a route only after checking source selection, propagation and completion reporting. Keep isolation separate from per-edit benchmarking.
 - Integrator owns whole-game acceptance. Use the shortest real route that exercises the changed path and answers the question. Movie work → short movie runs while below target. Forest-only paths → go straight to targeted Forest qualification, no separate movie gate. Launch through Herdr and let the runner deliver checkpoints and completion; do not wrap it in shell waits or polling. Intervene on a reported failure or a decision requiring observation. Loading and black screens do not prove playable FPS.
 - FPS, frame times, stalls and progress → logs, traces or counters. Inspect pixels only when the decision needs them. Operating Radeon GPU Profiler's UI → explorer. Reading an existing screenshot does not require delegation. One observer records the visual finding → others use it without reopening the image.
+- Diagnostics must be explicitly toggleable and off on fast runs. When touching always-on probes, gate or remove their hot-path work at its owner; keep actual failures visible. Prefer one coherent subsystem debug control to a collection of switches.
 
 ## Source and maintenance
 
