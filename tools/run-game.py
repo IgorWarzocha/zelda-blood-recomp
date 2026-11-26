@@ -387,7 +387,7 @@ def main():
                     if held:
                         presses += 1
                     elif args.mode == "performance":
-                        next_press = elapsed + 0.8
+                        next_press = elapsed + 5.0
                     inputs.write(json.dumps(dict(monotonic_ns=edge, host_pid=pid,
                                                  press=presses, buttons="A" if held else "")) + "\n")
                     inputs.flush()
