@@ -17,6 +17,8 @@ mod passes;
 mod record;
 mod reflect;
 mod scene;
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+pub mod sdk;
 mod temporal;
 
 pub use assets::{asset_set, load};
