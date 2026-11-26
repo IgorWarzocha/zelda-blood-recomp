@@ -63,7 +63,7 @@ impl DrawTemplate {
             return;
         };
         owner.shaders.preview_fragment(
-            &procedure.program,
+            &procedure,
             owner.resources,
             &operands.bindings(1),
             launch,

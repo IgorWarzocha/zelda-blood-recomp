@@ -77,6 +77,10 @@ impl Pending {
         self.flight.get().is_some()
     }
 
+    pub fn subscribe_capture(&self, waker: &std::task::Waker) -> bool {
+        self.flight.subscribe_capture(waker)
+    }
+
     pub fn poll(&self, cx: &mut Context<'_>) -> Poll<()> {
         if let Some(demand) = &self.demand {
             self.flight.require(demand, self.executable_key());

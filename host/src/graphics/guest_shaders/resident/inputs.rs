@@ -11,34 +11,6 @@ pub(in crate::graphics::guest_shaders) struct Operands {
     pub hints: Arc<[Option<u64>]>,
 }
 
-impl Operands {
-    pub fn admit_banks(prior: Option<&Arc<Banks>>, mut banks: Banks, mut slots: u32) -> Arc<Banks> {
-        if let Some(prior) = prior {
-            let mut changed = false;
-            while slots != 0 {
-                let slot = slots.trailing_zeros() as usize;
-                slots &= slots - 1;
-                let old = &prior.banks[slot];
-                let new = &mut banks.banks[slot];
-                if old.same_value(new) {
-                    if matches!(old, Bank::Bytes(_)) {
-                        *new = old.clone();
-                    }
-                } else {
-                    changed = true;
-                }
-            }
-            if changed {
-                Arc::new(banks)
-            } else {
-                prior.clone()
-            }
-        } else {
-            Arc::new(banks)
-        }
-    }
-}
-
 pub(in crate::graphics::guest_shaders) struct PacketInputs<'a> {
     pub source: &'a Arc<n::Source>,
     pub analysis: &'a Arc<n::Analysis>,

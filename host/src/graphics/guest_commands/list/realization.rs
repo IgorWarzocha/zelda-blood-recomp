@@ -17,7 +17,7 @@ pub(in crate::graphics::guest_commands) struct Realization<'a> {
     pub device: &'a mut Preparation,
     pub resources: &'a ReadResources,
     pub actor: &'a PreparationActor,
-    pub recording_pool: &'a nvn::RecordingPool,
+    pub recording_pool: &'a Arc<nvn::RecordingPool>,
     pub modes: DeviceModes,
     pub scene_enabled: bool,
 }
