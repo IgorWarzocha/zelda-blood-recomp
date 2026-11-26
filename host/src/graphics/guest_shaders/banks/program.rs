@@ -1,6 +1,8 @@
 //! Source-owned bank layout. Capture writes only invocation values at compiled offsets.
 use super::policy::{Policy, Storage};
 use super::*;
+mod capture;
+pub(in crate::graphics::guest_shaders) use capture::CapturedBanks;
 
 #[derive(Clone, Copy)]
 pub(in crate::graphics::guest_shaders) enum Shape {
@@ -9,25 +11,15 @@ pub(in crate::graphics::guest_shaders) enum Shape {
     Guest,
 }
 
-#[derive(Clone, Copy)]
-enum Input {
-    Uniform,
-    Storage,
-    Texture,
-    Sampler,
-    Image,
-    Root(usize),
-}
-
 struct Run {
     at: usize,
-    input: Input,
+    input: BindingTable,
     count: u8,
     stride: u8,
 }
 
 impl Run {
-    const fn new(at: usize, input: Input, count: u8, stride: u8) -> Self {
+    const fn new(at: usize, input: BindingTable, count: u8, stride: u8) -> Self {
         Self {
             at,
             input,
@@ -40,28 +32,19 @@ impl Run {
         &self,
         out: &mut Output,
         input: &dyn BindingRead,
-        written: Option<BindingWrites>,
+        mut active: u128,
     ) -> Result<(), BootFault> {
-        let active = written.map_or(u128::MAX, |written| match self.input {
-            Input::Uniform => u128::from(written.buffers >> 1),
-            Input::Storage => u128::from(written.buffers >> 19),
-            Input::Texture => written.textures,
-            Input::Sampler => written.samplers,
-            Input::Image => u128::from(written.image),
-            Input::Root(bank) => u128::from(written.roots[bank]),
-        });
-        let mut active = active & (u128::MAX >> (128 - self.count));
         while active != 0 {
             let i = active.trailing_zeros() as usize;
             active &= active - 1;
             let at = self.at + i * usize::from(self.stride);
             match self.input {
-                Input::Uniform => out.range(at, input.uniform(i)?)?,
-                Input::Storage => out.range(at, input.storage(i)?)?,
-                Input::Texture => out.long(at, input.texture(i)?),
-                Input::Sampler => out.long(at, input.sampler(i)?),
-                Input::Image => out.long(at, input.image(i)?),
-                Input::Root(bank) => out.word(at, input.root(bank, i)?),
+                BindingTable::Uniform => out.range(at, input.uniform(i)?)?,
+                BindingTable::Storage => out.range(at, input.storage(i)?)?,
+                BindingTable::Texture => out.long(at, input.texture(i)?),
+                BindingTable::Sampler => out.long(at, input.sampler(i)?),
+                BindingTable::Image => out.long(at, input.image(i)?),
+                BindingTable::Root(bank) => out.word(at, input.root(bank, i)?),
             }
         }
         Ok(())
@@ -131,6 +114,8 @@ pub(in crate::graphics::guest_shaders) struct Program {
     pub policy: Policy,
     compute: bool,
     packet: PacketPlan,
+    runs: usize,
+    guest_uniforms: u128,
 }
 
 /// The source-owned set of admitted logical banks. Each physical component
@@ -177,7 +162,7 @@ impl Program {
                 2 => continue,
                 17 if info.stage != n::Stage::Geometry => Operation::Bytes(Bytes {
                     len: 256,
-                    runs: Box::new([Run::new(0, Input::Root(0), 64, 4)]),
+                    runs: Box::new([Run::new(0, BindingTable::Root(0), 64, 4)]),
                     launch: &[],
                     driver_literal: false,
                     sparse: true,
@@ -201,6 +186,14 @@ impl Program {
                 Shape::Guest | Shape::Empty => Storage::Mutable,
             }),
             packet: PacketPlan::new(&operations),
+            guest_uniforms: operations.iter().fold(0, |mask, (_, op)| match op {
+                Operation::Guest(index) => mask | (1 << index),
+                _ => mask,
+            }),
+            runs: operations.iter().map(|(_, op)| match op {
+                Operation::Bytes(bytes) => bytes.runs.len(),
+                _ => 0,
+            }).sum(),
             operations: operations.into_boxed_slice(),
             shapes,
             compute: info.stage == n::Stage::Compute,
@@ -209,54 +202,6 @@ impl Program {
 
     pub fn packet_plan(&self) -> PacketPlan {
         self.packet
-    }
-
-    pub fn capture(
-        &self,
-        input: &dyn BindingRead,
-        launch: Launch,
-        sparse: bool,
-    ) -> Result<(Banks, SparseWrites), BootFault> {
-        let mut banks = std::array::from_fn(|_| Bank::Empty);
-        let written = input.writes();
-        let mut sparse_writes = SparseWrites::default();
-        for (slot, operation) in &self.operations {
-            banks[*slot] = match operation {
-                Operation::Guest(i) => Bank::Guest(input.uniform(*i)?),
-                Operation::Source { offset, len } => Bank::Source {
-                    offset: *offset,
-                    len: *len,
-                },
-                Operation::Bytes(bytes) => {
-                    let launch = if *slot == 0 {
-                        self.launch_words(launch)?
-                    } else {
-                        [0; 6]
-                    };
-                    let mut out = if sparse && bytes.sparse && written.is_some() {
-                        Output::Sparse(Vec::new())
-                    } else {
-                        Output::Dense(vec![0; bytes.len])
-                    };
-                    for run in &bytes.runs {
-                        run.write(&mut out, input, if bytes.sparse { written } else { None })?;
-                    }
-                    if bytes.driver_literal {
-                        out.word(0x610, 2047f32.to_bits());
-                    }
-                    for (&at, value) in bytes.launch.iter().zip(launch) {
-                        out.word(at, value);
-                    }
-                    if let Output::Sparse(words) = &out {
-                        sparse_writes.banks += 1;
-                        sparse_writes.dense_bytes += bytes.len as u64;
-                        sparse_writes.words += words.len() as u64;
-                    }
-                    Bank::Bytes(out.finish(bytes.len)?)
-                }
-            };
-        }
-        Ok((Banks { banks }, sparse_writes))
     }
 
     fn launch_words(&self, launch: Launch) -> Result<[u32; 6], BootFault> {
@@ -299,16 +244,16 @@ fn driver(info: n::ProgramInfo) -> Result<Bytes, BootFault> {
         let mut at = 16;
         for (bank, count) in layout.roots.into_iter().enumerate() {
             if count != 0 {
-                runs.push(Run::new(at, Input::Root(bank), count, 4));
+                runs.push(Run::new(at, BindingTable::Root(bank), count, 4));
             }
             at += usize::from(count) * 4;
             at = at.div_ceil(16) * 16;
         }
         for (read, count, stride) in [
-            (Input::Uniform, layout.uniform_buffers, 16),
-            (Input::Storage, layout.storage_buffers, 16),
-            (Input::Texture, layout.textures, 8),
-            (Input::Image, layout.images, 8),
+            (BindingTable::Uniform, layout.uniform_buffers, 16),
+            (BindingTable::Storage, layout.storage_buffers, 16),
+            (BindingTable::Texture, layout.textures, 8),
+            (BindingTable::Image, layout.images, 8),
         ] {
             if count != 0 {
                 runs.push(Run::new(at, read, count, stride));
@@ -330,8 +275,8 @@ fn driver(info: n::ProgramInfo) -> Result<Bytes, BootFault> {
     Ok(Bytes {
         len: 0x1000,
         runs: Box::new([
-            Run::new(0x210, Input::Uniform, 16, 16),
-            Run::new(storage, Input::Storage, 16, 16),
+            Run::new(0x210, BindingTable::Uniform, 16, 16),
+            Run::new(storage, BindingTable::Storage, 16, 16),
         ]),
         launch: &[0x644, 0x648, 0x8e0, 0x8e4, 0x8e8, 0x8f0],
         driver_literal: true,
@@ -350,9 +295,9 @@ fn handles() -> Bytes {
     Bytes {
         len: 0x568,
         runs: Box::new([
-            Run::new(0x20, Input::Texture, 32, 8),
-            Run::new(0x120, Input::Image, 9, 8),
-            Run::new(0x168, Input::Sampler, 128, 8),
+            Run::new(0x20, BindingTable::Texture, 32, 8),
+            Run::new(0x120, BindingTable::Image, 9, 8),
+            Run::new(0x168, BindingTable::Sampler, 128, 8),
         ]),
         launch: &[],
         driver_literal: false,

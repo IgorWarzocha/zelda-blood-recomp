@@ -15,7 +15,7 @@ impl State {
 
     pub(in crate::graphics) fn preview_fragment(
         &mut self,
-        template: &StageTemplate,
+        procedure: &StageProcedure,
         resources: &ReadResources,
         bindings: &dyn BindingRead,
         launch: Launch,
@@ -24,6 +24,7 @@ impl State {
         gpu: &nvn::GpuCaps,
         records: &nvn::RecordingPool,
     ) {
+        let template = &procedure.program;
         let program = &template.program;
         let analysis = &program.analysis;
         if analysis.program.stage != n::Stage::Fragment
@@ -32,10 +33,9 @@ impl State {
             return;
         }
         let source = &template.source;
-        let Ok((banks, _)) = program.banks.capture(bindings, launch, true) else {
+        let Ok(words) = procedure.site.preview_words(source, program, bindings, launch) else {
             return;
         };
-        let words = program.handles(source, &banks, launch);
         // Only recorded words and the frozen submission descriptor book can
         // type this projection. A GPU-derived word stays opaque; it can lend
         // an existing complete sampled catalogue but cannot create one here.

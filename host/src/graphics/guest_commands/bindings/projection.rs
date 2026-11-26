@@ -4,7 +4,7 @@ use crate::{
     fault::BootFault,
     graphics::{
         fault,
-        guest_shaders::{BindingRead, BindingWrites, BufferOwners, Range},
+        guest_shaders::{BindingRead, BindingTable, BufferOwners, Range, TableSources},
     },
 };
 use std::{collections::BTreeMap, sync::Arc};
@@ -63,6 +63,54 @@ impl<'a> BindingProjection<'a> {
 }
 
 impl BindingRead for BindingProjection<'_> {
+    fn table_sources(&self, table: BindingTable, consumed: u128, sparse: bool) -> TableSources<'_> {
+        let written = |registers: &Registers| {
+            registers.patch.writes[self.stage]
+                .as_ref()
+                .map_or(0, |mask| table.mask(mask.words()))
+        };
+        let local = consumed & written(self.local);
+        let inherited = consumed & !local & if sparse { written(self.incoming) } else { u128::MAX };
+        let local_stage = &self.local.stages[self.stage];
+        let incoming_stage = &self.incoming.stages[self.stage];
+        let deferred = matches!(table, BindingTable::Image | BindingTable::Texture | BindingTable::Sampler)
+            && ((local != 0 && local_stage.deferred.is_some())
+                || (inherited != 0 && incoming_stage.deferred.is_some()));
+        TableSources::new(
+            table,
+            (local, &local_stage.bindings),
+            (inherited, &incoming_stage.bindings),
+            deferred,
+        )
+    }
+
+    fn deferred_words(
+        &self,
+        table: BindingTable,
+        count: u8,
+        visit: &mut dyn FnMut(usize, Option<u64>),
+    ) {
+        let slot: fn(usize) -> Slot = match table {
+            BindingTable::Image => Slot::Image,
+            BindingTable::Texture => Slot::Texture,
+            BindingTable::Sampler => Slot::Sampler,
+            _ => return,
+        };
+        let first = slot(0);
+        let last = slot(usize::from(count) - 1);
+        for (is_local, registers) in [(true, self.local), (false, self.incoming)] {
+            let Some(symbols) = &registers.stages[self.stage].deferred else { continue };
+            for (&key, address) in symbols.range(first..=last) {
+                let local = self.local.patch.writes[self.stage]
+                    .as_ref()
+                    .is_some_and(|written| written.contains(key));
+                if local == is_local {
+                    visit(key.bit() - first.bit(), self.values.get(address).copied());
+                }
+            }
+        }
+    }
+
     fn buffer_owners(&self, consumed: u64) -> Option<BufferOwners<'_>> {
         let written = self.local.patch.writes[self.stage]
             .as_ref()
@@ -75,22 +123,8 @@ impl BindingRead for BindingProjection<'_> {
         Some(owners)
     }
 
-    fn writes(&self) -> Option<BindingWrites> {
-        let word = |i: usize| {
-            self.local.patch.writes[self.stage]
-                .as_ref()
-                .map_or(0, |mask| mask.words()[i])
-                | self.incoming.patch.writes[self.stage]
-                    .as_ref()
-                    .map_or(0, |mask| mask.words()[i])
-        };
-        Some(BindingWrites {
-            buffers: word(0),
-            image: word(1) as u32,
-            textures: u128::from(word(2)) | u128::from(word(3)) << 64,
-            samplers: u128::from(word(4)) | u128::from(word(5)) << 64,
-            roots: std::array::from_fn(|i| word(6 + i)),
-        })
+    fn sparse_tables(&self) -> bool {
+        true
     }
 
     fn uniform(&self, slot: usize) -> Result<Range, BootFault> {

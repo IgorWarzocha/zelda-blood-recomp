@@ -17,8 +17,15 @@ const MIN_ROWS: usize = 32;
 pub(super) struct Key {
     pub source: [u8; 32],
     pub directories: [u64; 2],
-    pub words: Vec<Option<u32>>,
+    pub words: Arc<[Option<u32>]>,
     pub null_descriptor: bool,
+}
+
+impl Key {
+    fn retained_bytes(&self) -> usize {
+        // Key and selector slice each retain an Arc allocation.
+        std::mem::size_of::<Self>() + 4 * std::mem::size_of::<usize>() + std::mem::size_of_val(self.words.as_ref())
+    }
 }
 
 struct Entry {

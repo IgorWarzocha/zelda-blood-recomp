@@ -5,8 +5,10 @@ mod policy;
 pub(super) use policy::Policy as ExecutableBankPolicy;
 pub(super) mod program;
 mod read;
+mod tables;
+pub(in crate::graphics) use tables::{BindingTable, TableSources};
 pub(super) use payload::Payload;
-pub(in crate::graphics) use read::{BindingRead, BindingWrites, BufferOwners, BufferProof};
+pub(in crate::graphics) use read::{BindingRead, BufferOwners, BufferProof};
 
 #[derive(Clone, Copy, Debug, Default, Eq, Hash, PartialEq)]
 pub(crate) struct Range {
@@ -27,30 +29,54 @@ pub(crate) struct Bindings {
 // Recorded launches retain snapshots. A write forks only its own table;
 // unchanged tables carry their identity into the next operand capture.
 #[derive(Clone)]
-pub(crate) struct Table<T, const N: usize>(Arc<[T; N]>);
+pub(crate) struct Table<T, const N: usize>(Arc<TableData<T, N>>);
+
+struct TableData<T, const N: usize> {
+    values: [T; N],
+    version: std::sync::OnceLock<Arc<()>>,
+}
+
+impl<T: Clone, const N: usize> Clone for TableData<T, N> {
+    fn clone(&self) -> Self {
+        Self { values: self.values.clone(), version: Default::default() }
+    }
+}
+
+impl<T, const N: usize> Table<T, N> {
+    // A capture pins only this small identity. Attaching a proof to a
+    // uniquely writable table never forces its inline values to move.
+    fn version(&self) -> &Arc<()> {
+        self.0.version.get_or_init(|| Arc::new(()))
+    }
+}
 
 impl<T: Default, const N: usize> Default for Table<T, N> {
     fn default() -> Self {
-        Self(Arc::new(std::array::from_fn(|_| T::default())))
+        Self(Arc::new(TableData {
+            values: std::array::from_fn(|_| T::default()),
+            version: Default::default(),
+        }))
     }
 }
 
 impl<T: PartialEq, const N: usize> PartialEq for Table<T, N> {
     fn eq(&self, other: &Self) -> bool {
-        Arc::ptr_eq(&self.0, &other.0) || self.0.as_ref() == other.0.as_ref()
+        Arc::ptr_eq(&self.0, &other.0) || self.0.values == other.0.values
     }
 }
 
 impl<T, const N: usize> std::ops::Deref for Table<T, N> {
     type Target = [T; N];
     fn deref(&self) -> &Self::Target {
-        &self.0
+        &self.0.values
     }
 }
 
 impl<T: Clone, const N: usize> std::ops::DerefMut for Table<T, N> {
     fn deref_mut(&mut self) -> &mut Self::Target {
-        Arc::make_mut(&mut self.0)
+        let table = Arc::make_mut(&mut self.0);
+        table.version.take();
+        &mut table.values
     }
 }
 

@@ -194,7 +194,7 @@ impl Charge {
         charge.witnesses = witnesses;
         charge.cached_bytes = cached_bytes;
         charge.private_bytes = material.private_bytes()
-            + key_bytes(key)
+            + key.retained_bytes()
             + size_of::<super::Product>()
             + 2 * size_of::<usize>()
             + witnesses * size_of::<crate::graphics::guest_memory::DescriptorWitness>()
@@ -211,9 +211,6 @@ impl Charge {
     }
 }
 
-fn key_bytes(key: &Key) -> usize {
-    size_of::<Key>() + 2 * size_of::<usize>() + key.words.capacity() * size_of::<Option<u32>>()
-}
 
 #[derive(Default)]
 struct Use {

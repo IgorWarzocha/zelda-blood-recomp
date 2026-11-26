@@ -25,7 +25,7 @@ use shader::native as n;
 use std::{collections::HashMap, path::Path, sync::Arc};
 
 use banks::Banks;
-pub(super) use banks::{BindingRead, BindingWrites, Bindings, BufferOwners, Launch, Range};
+pub(super) use banks::{BindingRead, BindingTable, Bindings, BufferOwners, Launch, Range, TableSources};
 pub(crate) use cold_startup::startup_shader_worker;
 pub(super) use graphics::GraphicsInterface;
 pub(in crate::graphics) use prediction::Nomination as ShaderLead;
