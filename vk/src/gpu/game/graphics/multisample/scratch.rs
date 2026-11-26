@@ -4,7 +4,7 @@ use ash::vk;
 #[derive(Default)]
 pub(super) struct Allocation {
     pub image: vk::Image,
-    memory: vk::DeviceMemory,
+    memory: Option<crate::gpu::memory::GpuAllocation>,
     pub aspect: vk::ImageAspectFlags,
     pub target: vk::ImageView,
     source: vk::ImageView,
@@ -15,7 +15,7 @@ pub(super) struct Allocation {
 impl Allocation {
     pub(super) fn create(
         device: &ash::Device,
-        memory: &vk::PhysicalDeviceMemoryProperties,
+        allocator: &crate::gpu::memory::DeviceAllocator,
         format: vk::Format,
         width: u32,
         height: u32,
@@ -61,14 +61,21 @@ impl Allocation {
                 )
             }
             .map_err(|_| Error::Memory)?;
-            out.memory = crate::gpu::memory::allocate(
-                device,
-                memory,
-                unsafe { device.get_image_memory_requirements(out.image) },
-                vk::MemoryPropertyFlags::DEVICE_LOCAL,
-            )?;
-            unsafe { device.bind_image_memory(out.image, out.memory, 0) }
-                .map_err(|_| Error::Memory)?;
+            let requirements = unsafe { device.get_image_memory_requirements(out.image) };
+            let allocation = allocator
+                .allocate_image(
+                    out.image,
+                    crate::gpu::memory::Request {
+                        required: vk::MemoryPropertyFlags::DEVICE_LOCAL,
+                        preferred: vk::MemoryPropertyFlags::empty(),
+                        memory_type_bits: requirements.memory_type_bits,
+                        dedicated: false,
+                        map: false,
+                    },
+                )
+                .map_err(crate::gpu::memory::AllocationFailure::Vulkan)?;
+            unsafe { allocation.bind_image(out.image) }.map_err(|_| Error::Memory)?;
+            out.memory = Some(allocation);
             let view = |image, format, kind, base_layer, count| {
                 unsafe {
                     device.create_image_view(
@@ -158,7 +165,7 @@ impl Allocation {
                 device.destroy_image_view(layer, None);
             }
             device.destroy_image(self.image, None);
-            device.free_memory(self.memory, None);
+            drop(self.memory);
         }
     }
 }

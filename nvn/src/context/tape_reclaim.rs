@@ -11,7 +11,9 @@ impl Context {
     pub(crate) fn reclaim_idle_capacity(&self, role: &'static str, images: bool) -> bool {
         let (pages, bytes) = self.upload_arenas.reclaim_idle();
         let renderer = self.renderer.reclaim_idle_storage(images);
-        let blocks = self.allocations.trim_idle();
+        // VMA releases an empty block when its last lease returns. There is
+        // no separate idle-block cache to trim.
+        let blocks = false;
         if pages != 0 || renderer || blocks {
             platform::frame_trace::event(
                 "nvn_upload_pressure",

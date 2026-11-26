@@ -67,6 +67,9 @@ impl Buffer {
             };
             return Ok(read(bytes));
         }
+        if self.owner.is_some() {
+            return Err(Error::Memory);
+        }
         let pointer =
             unsafe { device.map_memory(self.memory, 0, self.size, vk::MemoryMapFlags::empty()) }
                 .map_err(|_| Error::Memory)?;
@@ -144,6 +147,9 @@ impl Buffer {
                 )
             };
             return Ok(());
+        }
+        if self.owner.is_some() {
+            return Err(Error::Memory);
         }
         let pointer =
             unsafe { device.map_memory(self.memory, 0, self.size, vk::MemoryMapFlags::empty()) }

@@ -59,17 +59,6 @@ impl Allocation {
         }
     }
 
-    pub(in crate::gpu) fn mapped_page(role: Role, bytes: u64) -> Self {
-        let mut allocation = Self {
-            role,
-            bytes: 0,
-            blocks: 0,
-            buffer: false,
-        };
-        allocation.resize(bytes, 1);
-        allocation
-    }
-
     pub(in crate::gpu) fn resize(&mut self, bytes: u64, blocks: u64) {
         let role = self.role as usize;
         if blocks >= self.blocks {

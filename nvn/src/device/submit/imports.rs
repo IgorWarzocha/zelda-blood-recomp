@@ -27,7 +27,7 @@ pub(super) fn accepted(ctx: &Context, batch: u64, programs: &[Program]) {
         }
         buffers.insert(buffer.handle);
         if allocations.insert(buffer.memory.raw) {
-            allocation_bytes += buffer.memory.block.bytes;
+            allocation_bytes += buffer.memory.block_bytes();
         }
     }
     if uses != 0 {

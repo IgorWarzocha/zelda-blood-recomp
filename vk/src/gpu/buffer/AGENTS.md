@@ -1,6 +1,6 @@
 - Immutable allocation/shape receipt ≠ invocation access/completion lease. Reuse alignment/range/residency until owner changes. No rescans or guest-byte authority from allocation ID.
 - Sparse overcoverage is allocation granularity only. Admit exact consumed ranges/holes; no unbound zero assumption. Retire backing after last bind and actual use.
-- Charge physical bytes until Vulkan destruction, including cached/deferred/failed-idle owners. Eviction drops cache lease only. Arena slices have zero-relative VkBuffer. Readback reuse also waits for CPU.
+- Charge physical bytes until Vulkan destruction, including cached/deferred/failed-idle owners. Eviction drops cache lease only. VMA binds at the allocation's device-memory offset; the VkBuffer coordinate stays zero-relative. Completed buffer bins reuse that buffer without another allocation. Readback reuse also waits for CPU.
 - fill_snapshot only for fresh unpublished private coherent snapshots. Initialise all exposed bytes once → immutable receipt. Capability fallback never masks alloc failure.
 - Cached copy sources outside mutable registry, exact initialized extent and TRANSFER_SRC only. No shader/destination admission.
 - Fault evidence retains pending identities through original verdict; bound complete output. Low48 matches nominate allocations, not culprit. Join actual lifetime and source.

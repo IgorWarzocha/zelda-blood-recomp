@@ -139,7 +139,7 @@ impl ResidentHeap {
             heap.buffers[i] = Some(
                 device
                     .owner
-                    .descriptor_heap_buffer(&device.heaps, device.physical, allocation)?,
+                    .descriptor_heap_buffer(device.physical, allocation)?,
             );
             super::stats::heap_storage(
                 heap.buffers[i].as_ref().unwrap().allocation_size,

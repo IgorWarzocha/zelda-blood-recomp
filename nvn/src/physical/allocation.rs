@@ -1,12 +1,11 @@
 //! A weak allocation identity can account for cache storage without keeping it
 //! resident or allowing a consumer to access it after its real owners retire.
 use super::*;
-use crate::allocation::Block;
 use std::sync::Weak;
 
 #[derive(Clone)]
 pub struct AllocationWitness {
-    owner: Weak<Block>,
+    owner: Weak<native_vk::BlockLive>,
     bytes: u64,
 }
 impl AllocationWitness {
@@ -23,8 +22,8 @@ impl AllocationWitness {
 impl PhysicalSlice {
     pub fn allocation_witness(&self) -> AllocationWitness {
         AllocationWitness {
-            owner: Arc::downgrade(&self.span.buffer.memory.block),
-            bytes: self.span.buffer.memory.block.bytes,
+            owner: Arc::downgrade(self.span.buffer.memory.witness()),
+            bytes: self.span.buffer.memory.block_bytes(),
         }
     }
 }

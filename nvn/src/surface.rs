@@ -311,12 +311,6 @@ impl Image {
                 return Err(e);
             }
         };
-        if let Err(e) = unsafe { ctx.vk.bind_image_memory(handle, memory.raw, memory.offset) } {
-            unsafe {
-                ctx.vk.destroy_image(handle, None);
-            };
-            return Err(e.into());
-        }
         Ok(Surface(Arc::new(Self {
             plans: Default::default(),
             views: Default::default(),

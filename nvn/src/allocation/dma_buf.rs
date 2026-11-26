@@ -1,5 +1,5 @@
 //! Dedicated read-only BDA allocations backed by an original sealed payload.
-use super::{Block, Buffer, Memory, Request, Span};
+use super::{Buffer, Memory, Request, Span};
 use crate::{Error, PhysicalSlice, Preparation, context::Context};
 use ash::vk;
 use native_vk::graphics::{SealedStorage, StorageExporter};
@@ -182,8 +182,7 @@ fn bind(
     if dedicated {
         allocate = allocate.push_next(&mut one);
     }
-    let stats = &ctx.allocations.stats;
-    stats.allocation_calls.fetch_add(1, Relaxed);
+    // vk-mem 0.5 cannot attach this allocation's ImportMemoryFdInfoKHR.
     let raw = unsafe { ctx.vk.allocate_memory(&allocate, None) }?;
     // Vulkan takes ownership only on successful import.
     let _ = fd.into_raw_fd();
@@ -196,7 +195,7 @@ fn bind(
         ctx.vk
             .get_buffer_device_address(&vk::BufferDeviceAddressInfo::default().buffer(handle))
     };
-    let block = Block::adopt(ctx, raw, bytes, memory_type, site, stats, Some(credit));
+    let memory = Memory::imported(ctx, raw, bytes, memory_type, site, Some(credit));
     platform::frame_trace::event(
         "nvn_dma_buf_storage_import",
         format_args!(
@@ -208,5 +207,5 @@ fn bind(
             ty.property_flags.as_raw()
         ),
     );
-    Ok((Memory::new(block, 0, bytes, None, false), address))
+    Ok((memory, address))
 }

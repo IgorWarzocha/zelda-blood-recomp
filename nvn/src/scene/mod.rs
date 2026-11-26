@@ -145,6 +145,7 @@ impl Scene {
                     physical: context.physical,
                     family: context.family,
                     memory: &context.heaps,
+                    allocator: context.renderer.allocator(),
                     limits: &context.caps.limits,
                     enabled,
                     owner: context.clone(),

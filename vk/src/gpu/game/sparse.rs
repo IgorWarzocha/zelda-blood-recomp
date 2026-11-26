@@ -318,8 +318,7 @@ impl GameRenderer {
                 return Ok(());
             }
             let prepared = pages.prepare(
-                &self.logical.device,
-                &self.adapter.memory,
+                &self.logical.allocator,
                 offset,
                 size,
                 self.logical.max_readback_size,

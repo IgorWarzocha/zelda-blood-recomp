@@ -274,6 +274,10 @@ impl RetainedDevice {
     pub fn device(&self) -> &ash::Device {
         &self.owner.logical.device
     }
+
+    pub fn allocator(&self) -> &crate::gpu::memory::DeviceAllocator {
+        &self.owner.logical.allocator
+    }
     pub fn instance(&self) -> &ash::Instance {
         self.owner.loaded.instance()
     }

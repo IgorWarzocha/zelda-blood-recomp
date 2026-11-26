@@ -179,7 +179,7 @@ impl GameRenderer {
         )?;
         let converter = &self.graphics.shading_rate;
         let kernel = converter.kernel();
-        let attachment = Allocation::create(&device, &self.adapter.memory, extent, texel)?;
+        let attachment = Allocation::create(&device, &self.logical.allocator, extent, texel)?;
         let result = (|| {
             let set = kernel.bind(&device, &attachment, source_handle)?;
             let command = self.begin_graphics()?;

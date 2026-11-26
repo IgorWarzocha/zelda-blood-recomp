@@ -154,7 +154,7 @@ impl RetainedDevice {
         let device = self.device();
         snapshot.buffer = Some(
             self.owner
-                .descriptor_heap_buffer(&self.heaps, self.physical, allocation_size)?,
+                .descriptor_heap_buffer(self.physical, allocation_size)?,
         );
         let buffer = snapshot.buffer.as_ref().ok_or(Error::Memory)?;
         let address = buffer.device_address(device);

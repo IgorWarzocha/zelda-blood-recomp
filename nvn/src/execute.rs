@@ -66,7 +66,6 @@ impl Launch {
                 .span
                 .buffer
                 .memory
-                .block
                 .imported_readonly()
                 .then_some(range)
         })

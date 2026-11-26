@@ -8,7 +8,6 @@ pub(super) mod accounting;
 mod address;
 pub(super) mod address_ledger;
 mod mapping;
-pub(super) mod snapshot_arena;
 mod snapshot_slice;
 pub(super) mod sparse;
 
@@ -18,18 +17,18 @@ pub(super) struct Buffer {
     pub(super) buffer: vk::Buffer,
     device_address: std::sync::OnceLock<vk::DeviceAddress>,
     pub(super) memory: vk::DeviceMemory,
+    memory_offset: u64,
+    /// VMA lease. Absent for host-pointer imports and unbound sparse buffers.
+    owner: Option<memory::GpuAllocation>,
     pub(super) size: vk::DeviceSize,
     pub(super) capacity: vk::DeviceSize,
     pub(super) allocation_size: vk::DeviceSize,
     host_access: bool,
-    // Mapped slabs and readback allocations retain their mappings through pool
-    // reuse. Imported guest pages keep PinnedHostRange's watched access.
+    // Persistent VMA maps stay for the buffer's pool reuse. Imported guest
+    // pages keep PinnedHostRange's watched access and are not mapped here.
     host_mapping: Option<usize>,
     snapshot: bool,
     cached_copy_source: bool,
-    // Explicit destruction alone releases snapshot/upload leases. Failed-idle
-    // Buffer drops retain the page just as they retain dedicated allocations.
-    shared_snapshot: std::mem::ManuallyDrop<Option<snapshot_arena::Lease>>,
     // Released only after destroy has freed both Vulkan handles.
     imported: Option<::memory::PinnedHostRange>,
     pub(super) sparse: Option<sparse::Pages>,
@@ -38,14 +37,14 @@ pub(super) struct Buffer {
 
 impl Buffer {
     pub(super) fn device_local(
+        allocator: &memory::DeviceAllocator,
         device: &ash::Device,
-        props: &vk::PhysicalDeviceMemoryProperties,
         size: vk::DeviceSize,
         usage: vk::BufferUsageFlags,
     ) -> Result<Self, Error> {
         Self::create(
+            allocator,
             device,
-            props,
             size,
             usage,
             vk::MemoryPropertyFlags::DEVICE_LOCAL,
@@ -53,149 +52,138 @@ impl Buffer {
     }
 
     pub(super) fn upload_staging(
+        allocator: &memory::DeviceAllocator,
         device: &ash::Device,
-        props: &vk::PhysicalDeviceMemoryProperties,
         size: vk::DeviceSize,
     ) -> Result<Self, Error> {
-        let mut buffer = Self::create(
+        Self::create(
+            allocator,
             device,
-            props,
             size,
             vk::BufferUsageFlags::TRANSFER_SRC,
             vk::MemoryPropertyFlags::HOST_VISIBLE | vk::MemoryPropertyFlags::HOST_COHERENT,
-        )?;
-        match unsafe { device.map_memory(buffer.memory, 0, size, vk::MemoryMapFlags::empty()) } {
-            Ok(pointer) => buffer.host_mapping = Some(pointer as usize),
-            Err(_) => {
-                buffer.destroy(device);
-                return Err(Error::Memory);
-            }
-        }
-        Ok(buffer)
+        )
     }
 
     pub(super) fn snapshot(
+        allocator: &memory::DeviceAllocator,
         device: &ash::Device,
-        props: &vk::PhysicalDeviceMemoryProperties,
         size: vk::DeviceSize,
         usage: vk::BufferUsageFlags,
     ) -> Result<Self, Error> {
         let mut buffer = Self::create(
+            allocator,
             device,
-            props,
             size,
             usage,
             vk::MemoryPropertyFlags::DEVICE_LOCAL
                 | vk::MemoryPropertyFlags::HOST_VISIBLE
                 | vk::MemoryPropertyFlags::HOST_COHERENT,
         )?;
-        match unsafe { device.map_memory(buffer.memory, 0, size, vk::MemoryMapFlags::empty()) } {
-            Ok(pointer) => buffer.host_mapping = Some(pointer as usize),
-            Err(_) => {
-                buffer.destroy(device);
-                return Err(Error::Memory);
-            }
-        }
         buffer.snapshot = true;
         Ok(buffer)
     }
 
     pub(super) fn create(
+        allocator: &memory::DeviceAllocator,
         device: &ash::Device,
-        props: &vk::PhysicalDeviceMemoryProperties,
         size: vk::DeviceSize,
         usage: vk::BufferUsageFlags,
         flags: vk::MemoryPropertyFlags,
     ) -> Result<Self, Error> {
         Self::create_preferred(
+            allocator,
             device,
-            props,
             size,
             usage,
             flags,
             vk::MemoryPropertyFlags::empty(),
+            0,
         )
     }
 
     pub(super) fn readback(
+        allocator: &memory::DeviceAllocator,
         device: &ash::Device,
-        props: &vk::PhysicalDeviceMemoryProperties,
         size: vk::DeviceSize,
     ) -> Result<Self, Error> {
-        let mut buffer = Self::create_preferred(
+        Self::create_preferred(
+            allocator,
             device,
-            props,
             size,
             vk::BufferUsageFlags::TRANSFER_DST,
             vk::MemoryPropertyFlags::HOST_VISIBLE | vk::MemoryPropertyFlags::HOST_COHERENT,
             vk::MemoryPropertyFlags::HOST_CACHED,
-        )?;
-        match unsafe { device.map_memory(buffer.memory, 0, size, vk::MemoryMapFlags::empty()) } {
-            Ok(pointer) => buffer.host_mapping = Some(pointer as usize),
-            Err(_) => {
-                buffer.destroy(device);
-                return Err(Error::Memory);
-            }
-        }
-        Ok(buffer)
+            0,
+        )
     }
 
     fn create_preferred(
+        allocator: &memory::DeviceAllocator,
         device: &ash::Device,
-        props: &vk::PhysicalDeviceMemoryProperties,
         size: vk::DeviceSize,
         usage: vk::BufferUsageFlags,
         flags: vk::MemoryPropertyFlags,
         preferred: vk::MemoryPropertyFlags,
+        memory_type_bits: u32,
     ) -> Result<Self, Error> {
         let info = vk::BufferCreateInfo::default()
             .size(size)
             .usage(usage)
             .sharing_mode(vk::SharingMode::EXCLUSIVE);
         let buffer = unsafe { device.create_buffer(&info, None) }.map_err(buffer_err)?;
-        let requirements = unsafe { device.get_buffer_memory_requirements(buffer) };
-        let memory = match memory::allocate_preferred(
-            device,
-            props,
-            requirements,
-            flags,
-            preferred,
-            "buffer",
-            usage.contains(vk::BufferUsageFlags::SHADER_DEVICE_ADDRESS),
+        let map = flags.contains(vk::MemoryPropertyFlags::HOST_VISIBLE);
+        let gpu = match allocator.allocate_buffer(
+            buffer,
+            memory::Request {
+                required: flags,
+                preferred,
+                memory_type_bits,
+                dedicated: false,
+                map,
+            },
         ) {
             Ok(memory) => memory,
             Err(err) => {
                 unsafe { device.destroy_buffer(buffer, None) };
-                return Err(err);
+                return Err(memory::AllocationFailure::Vulkan(err).into());
             }
         };
-        if let Err(result) = unsafe { device.bind_buffer_memory(buffer, memory, 0) } {
-            unsafe {
-                device.free_memory(memory, None);
-                device.destroy_buffer(buffer, None);
-            }
+        if map && gpu.mapped.is_none() {
+            drop(gpu);
+            unsafe { device.destroy_buffer(buffer, None) };
+            return Err(Error::Memory);
+        }
+        if let Err(result) = unsafe { gpu.bind_buffer(buffer) } {
+            drop(gpu);
+            unsafe { device.destroy_buffer(buffer, None) };
             eprintln!("vk bind buffer: {result:?}");
             return Err(Error::Memory);
         }
+        let host_mapping = gpu.mapped;
+        let memory = gpu.memory;
+        let memory_offset = gpu.offset;
+        let allocation_size = gpu.size;
         Ok(Self {
             identity: super::resource_identity::Identity::new(),
             recorded_use: None,
             buffer,
             device_address: std::sync::OnceLock::new(),
             memory,
+            memory_offset,
+            owner: Some(gpu),
             size,
             capacity: size,
-            allocation_size: requirements.size,
+            allocation_size,
             host_access: flags.contains(vk::MemoryPropertyFlags::HOST_VISIBLE),
-            host_mapping: None,
+            host_mapping,
             snapshot: false,
             cached_copy_source: false,
-            shared_snapshot: std::mem::ManuallyDrop::new(None),
             imported: None,
             sparse: None,
             accounting: accounting::Allocation::new(
                 accounting::role(usage, flags),
-                requirements.size,
+                allocation_size,
             ),
         }
         .track_address(device, usage))
@@ -303,6 +291,9 @@ impl Buffer {
             buffer,
             device_address: std::sync::OnceLock::new(),
             memory,
+            memory_offset: 0,
+            // vk-mem 0.5 cannot attach ImportMemoryHostPointerInfoEXT.
+            owner: None,
             size,
             capacity: size,
             allocation_size: size,
@@ -310,7 +301,6 @@ impl Buffer {
             host_mapping: None,
             snapshot: false,
             cached_copy_source: false,
-            shared_snapshot: std::mem::ManuallyDrop::new(None),
             imported: Some(range),
             sparse: None,
             accounting: accounting::Allocation::new(accounting::Role::Imported, size),
@@ -336,22 +326,20 @@ impl Buffer {
 
     pub(super) fn destroy(mut self, device: &ash::Device) {
         address_ledger::state(self.identity, "destroyed");
-        if self.shared_snapshot.is_some() {
-            unsafe {
-                device.destroy_buffer(self.buffer, None);
-                std::mem::ManuallyDrop::drop(&mut self.shared_snapshot);
-            }
-            self.accounting.release();
-            return;
-        }
         unsafe {
-            if self.host_mapping.is_some() {
+            // VMA unmaps persistent maps when the lease is freed. Imports are
+            // not mapped. A raw map is only the host-import failure path.
+            if self.host_mapping.is_some() && self.owner.is_none() {
                 device.unmap_memory(self.memory);
             }
-            device.destroy_buffer(self.buffer, None);
+            if self.buffer != vk::Buffer::null() {
+                device.destroy_buffer(self.buffer, None);
+            }
             if let Some(pages) = self.sparse.take() {
                 pages.destroy(device);
-            } else {
+            } else if self.owner.is_some() {
+                drop(self.owner.take());
+            } else if self.memory != vk::DeviceMemory::null() {
                 device.free_memory(self.memory, None);
             }
         }

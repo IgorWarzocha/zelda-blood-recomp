@@ -77,6 +77,7 @@ pub(in crate::gpu) struct Logical {
     pub(in crate::gpu) attachment_feedback: bool,
     pub(in crate::gpu) pipeline_cache: super::super::pipeline_cache::PipelineCache,
     pub(in crate::gpu) pipeline_capture: Option<super::super::pipeline_capture::Capture>,
+    pub(in crate::gpu) allocator: super::super::memory::DeviceAllocator,
 }
 
 impl Logical {
@@ -85,6 +86,8 @@ impl Logical {
         self.pipeline_cache.destroy(&self.device);
         unsafe {
             self.device.destroy_command_pool(self.pool, None);
+            // Shutdown only, after this device's VMA leases have been freed.
+            self.allocator.shutdown();
             self.device.destroy_device(None);
         }
     }
@@ -103,21 +106,46 @@ pub(super) fn create(
     info: &vk::DeviceCreateInfo<'_>,
     drm: bool,
     reporting: Option<(bool, bool)>,
-) -> Result<(ash::Device, Option<super::super::device_fault::Monitor>), Error> {
+    budget: bool,
+    buffer_device_address: bool,
+) -> Result<
+    (
+        ash::Device,
+        Option<super::super::device_fault::Monitor>,
+        super::super::memory::DeviceAllocator,
+    ),
+    Error,
+> {
     let instance = loaded.instance();
     let device =
         unsafe { instance.create_device(adapter.physical, info, None) }.map_err(open_err)?;
-    match super::super::device_fault::Monitor::load(
+    let monitor = match super::super::device_fault::Monitor::load(
         instance,
         &device,
         adapter.physical,
         drm,
         reporting,
     ) {
-        Ok(monitor) => Ok((device, monitor)),
+        Ok(monitor) => monitor,
         Err(error) => {
             unsafe { device.destroy_device(None) };
-            Err(error)
+            return Err(error);
+        }
+    };
+    match unsafe {
+        super::super::memory::DeviceAllocator::new(
+            instance,
+            &device,
+            adapter.physical,
+            budget,
+            buffer_device_address,
+        )
+    } {
+        Ok(allocator) => Ok((device, monitor, allocator)),
+        Err(result) => {
+            eprintln!("vk vma: {result:?}");
+            unsafe { device.destroy_device(None) };
+            Err(Error::Device)
         }
     }
 }

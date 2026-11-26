@@ -12,7 +12,7 @@ pub(super) struct Overlay {
     format: vk::Format,
     pipeline: Option<Pipeline>,
     image: vk::Image,
-    memory: vk::DeviceMemory,
+    memory: Option<memory::GpuAllocation>,
     view: vk::ImageView,
     sampler: vk::Sampler,
     staging: Option<Buffer>,
@@ -29,7 +29,7 @@ impl Overlay {
             device.destroy_sampler(self.sampler, None);
             device.destroy_image_view(self.view, None);
             device.destroy_image(self.image, None);
-            device.free_memory(self.memory, None);
+            drop(self.memory);
         }
         if let Some(staging) = self.staging {
             staging.destroy(device);

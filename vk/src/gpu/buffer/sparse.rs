@@ -20,7 +20,7 @@ pub(in crate::gpu) struct Statistics {
 pub(in crate::gpu) struct Pages {
     requirements: vk::MemoryRequirements,
     chunk: u64,
-    allocations: BTreeMap<u64, (vk::DeviceMemory, u64)>,
+    allocations: BTreeMap<u64, (super::memory::GpuAllocation, u64)>,
     // Exact half-open chunk runs. Allocations only grow until destruction;
     // this indexes owned backing, not bind acceptance or GPU completion.
     coverage: BTreeMap<u64, u64>,
@@ -49,12 +49,14 @@ pub(in crate::gpu) struct KeptVa {
 }
 
 impl KeptVa {
-    pub(in crate::gpu) fn destroy(self, device: &ash::Device, memories: Vec<vk::DeviceMemory>) {
+    pub(in crate::gpu) fn destroy(
+        self,
+        device: &ash::Device,
+        memories: Vec<super::memory::GpuAllocation>,
+    ) {
         crate::gpu::buffer::address_ledger::state(self.identity, "destroyed");
         unsafe { device.destroy_buffer(self.buffer, None) };
-        for memory in memories {
-            unsafe { device.free_memory(memory, None) };
-        }
+        drop(memories);
         self.statistics
             .logical
             .fetch_sub(self.size, Ordering::Relaxed);
@@ -70,7 +72,7 @@ impl Buffer {
     ) -> (
         KeptVa,
         Vec<vk::SparseMemoryBind>,
-        Vec<vk::DeviceMemory>,
+        Vec<super::memory::GpuAllocation>,
         super::accounting::Allocation,
         u64,
     ) {
@@ -105,6 +107,8 @@ impl Buffer {
             buffer: kept.buffer,
             device_address: std::sync::OnceLock::new(),
             memory: vk::DeviceMemory::null(),
+            memory_offset: 0,
+            owner: None,
             size: kept.size,
             capacity: kept.size,
             allocation_size: 0,
@@ -112,7 +116,6 @@ impl Buffer {
             host_mapping: None,
             snapshot: false,
             cached_copy_source: false,
-            shared_snapshot: std::mem::ManuallyDrop::new(None),
             imported: None,
             sparse: Some(Pages {
                 requirements: kept.requirements,
@@ -159,6 +162,8 @@ impl Buffer {
             buffer,
             device_address: std::sync::OnceLock::new(),
             memory: vk::DeviceMemory::null(),
+            memory_offset: 0,
+            owner: None,
             size,
             capacity: size,
             allocation_size: 0,
@@ -166,7 +171,6 @@ impl Buffer {
             host_mapping: None,
             snapshot: false,
             cached_copy_source: false,
-            shared_snapshot: std::mem::ManuallyDrop::new(None),
             imported: None,
             sparse: Some(Pages {
                 requirements,
@@ -192,7 +196,7 @@ impl Pages {
         self.allocations
             .iter()
             .take(4096)
-            .map(|(&page, &(memory, bytes))| (page * self.chunk, bytes, memory.as_raw()))
+            .map(|(&page, (memory, bytes))| (page * self.chunk, *bytes, memory.memory.as_raw()))
             .collect()
     }
 
@@ -238,8 +242,7 @@ impl Pages {
 
     pub(in crate::gpu) fn prepare(
         &mut self,
-        device: &ash::Device,
-        properties: &vk::PhysicalDeviceMemoryProperties,
+        allocator: &super::memory::DeviceAllocator,
         offset: u64,
         size: u64,
         allocation_limit: u64,
@@ -286,7 +289,7 @@ impl Pages {
             if run_bytes > limit || run_bytes == 0 {
                 return Err(Error::Memory);
             }
-            match self.admit_run(device, properties, page, run_end, run_bytes) {
+            match self.admit_run(allocator, page, run_end, run_bytes) {
                 Ok(bind) => binds.push(bind),
                 Err(memory::AllocationFailure::Vulkan(result))
                     if run_end > page + 1
@@ -302,7 +305,7 @@ impl Pages {
                         let at = chunk * self.chunk;
                         let bytes = self.chunk.min(self.requirements.size - at);
                         binds.push(
-                            self.admit_run(device, properties, chunk, chunk + 1, bytes)
+                            self.admit_run(allocator, chunk, chunk + 1, bytes)
                                 .map_err(allocation_error)?,
                         );
                     }
@@ -316,8 +319,7 @@ impl Pages {
 
     fn admit_run(
         &mut self,
-        device: &ash::Device,
-        properties: &vk::PhysicalDeviceMemoryProperties,
+        allocator: &memory::DeviceAllocator,
         start: u64,
         end: u64,
         bytes: u64,
@@ -326,16 +328,20 @@ impl Pages {
             size: bytes,
             ..self.requirements
         };
-        let memory = memory::allocate_bound_raw(
-            device,
-            properties,
-            requirements,
-            vk::MemoryPropertyFlags::DEVICE_LOCAL,
-            vk::MemoryPropertyFlags::empty(),
-            "sparse-pool-buffer",
-            true,
-            None,
-        )?;
+        let memory = allocator
+            .allocate_linear(
+                requirements,
+                memory::Request {
+                    required: vk::MemoryPropertyFlags::DEVICE_LOCAL,
+                    preferred: vk::MemoryPropertyFlags::empty(),
+                    memory_type_bits: requirements.memory_type_bits,
+                    dedicated: false,
+                    map: false,
+                },
+            )
+            .map_err(memory::AllocationFailure::Vulkan)?;
+        let handle = memory.memory;
+        let memory_offset = memory.offset;
         // Allocations remain owned if a later allocation or bind fails.
         self.allocations.insert(start, (memory, bytes));
         self.include_run(start, end);
@@ -355,7 +361,8 @@ impl Pages {
         Ok(vk::SparseMemoryBind::default()
             .resource_offset(start * self.chunk)
             .size(bytes)
-            .memory(memory))
+            .memory(handle)
+            .memory_offset(memory_offset))
     }
 
     /// Drop committed pages from this virtual address. The caller unbinds them
@@ -363,10 +370,14 @@ impl Pages {
     /// The returned byte count stays in `statistics.physical` until that free.
     pub(in crate::gpu) fn detach_backing(
         &mut self,
-    ) -> (Vec<vk::SparseMemoryBind>, Vec<vk::DeviceMemory>, u64) {
+    ) -> (
+        Vec<vk::SparseMemoryBind>,
+        Vec<super::memory::GpuAllocation>,
+        u64,
+    ) {
         let mut binds = Vec::with_capacity(self.allocations.len());
         let mut memories = Vec::with_capacity(self.allocations.len());
-        for (&page, &(memory, bytes)) in &self.allocations {
+        for (page, (memory, bytes)) in std::mem::take(&mut self.allocations) {
             binds.push(
                 vk::SparseMemoryBind::default()
                     .resource_offset(page * self.chunk)
@@ -375,16 +386,14 @@ impl Pages {
             );
             memories.push(memory);
         }
-        self.allocations.clear();
         let physical = self.physical;
         self.physical = 0;
         (binds, memories, physical)
     }
 
     pub(in crate::gpu) fn destroy(self, device: &ash::Device) {
-        for (_, (memory, _)) in self.allocations {
-            unsafe { device.free_memory(memory, None) }
-        }
+        let _ = device;
+        drop(self.allocations);
         self.statistics
             .physical
             .fetch_sub(self.physical, Ordering::Relaxed);

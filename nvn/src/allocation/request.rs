@@ -51,8 +51,4 @@ impl Request {
                 || dedicated.prefers_dedicated_allocation != 0,
         }
     }
-
-    pub(super) fn buffer_address(self) -> bool {
-        matches!(self.resource, Resource::Buffer(_))
-    }
 }

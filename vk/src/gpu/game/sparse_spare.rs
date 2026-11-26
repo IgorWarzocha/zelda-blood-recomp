@@ -10,7 +10,7 @@ pub(super) struct Spares {
     held: u64,
     idle: VecDeque<KeptVa>,
     doomed: VecDeque<KeptVa>,
-    pending_free: VecDeque<(u64, Vec<vk::DeviceMemory>, Allocation, u64)>,
+    pending_free: VecDeque<(u64, Vec<crate::gpu::memory::GpuAllocation>, Allocation, u64)>,
     taken: u64,
     statistics: Arc<Statistics>,
     kept: u64,
@@ -90,7 +90,7 @@ impl Spares {
     pub(super) fn hold_free(
         &mut self,
         value: u64,
-        memories: Vec<vk::DeviceMemory>,
+        memories: Vec<crate::gpu::memory::GpuAllocation>,
         mut charge: Allocation,
         bytes: u64,
     ) {
@@ -134,7 +134,7 @@ impl Spares {
                     .physical
                     .fetch_sub(bytes, std::sync::atomic::Ordering::Relaxed);
                 charge.release();
-                free_memories(device, memories);
+                free_memories(memories);
             } else {
                 pending.push_back((value, memories, charge, bytes));
             }
@@ -158,7 +158,7 @@ impl Spares {
                 .physical
                 .fetch_sub(bytes, std::sync::atomic::Ordering::Relaxed);
             charge.release();
-            free_memories(device, memories);
+            free_memories(memories);
         }
         for kept in self.idle.drain(..).chain(self.doomed.drain(..)) {
             kept.destroy(device, Vec::new());
@@ -190,8 +190,6 @@ impl Spares {
     }
 }
 
-fn free_memories(device: &ash::Device, memories: Vec<vk::DeviceMemory>) {
-    for memory in memories {
-        unsafe { device.free_memory(memory, None) };
-    }
+fn free_memories(memories: Vec<crate::gpu::memory::GpuAllocation>) {
+    drop(memories);
 }
