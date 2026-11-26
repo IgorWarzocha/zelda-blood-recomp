@@ -1,4 +1,4 @@
-//! The guest demuxes AV1; host dav1d owns packet decoding and completed pictures.
+//! The guest demuxes AV1; libavcodec owns decoding and completed pictures.
 
 use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex};

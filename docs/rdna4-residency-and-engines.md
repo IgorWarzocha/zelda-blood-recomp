@@ -26,7 +26,7 @@ Use a producer-specific timeline, exact first-consumer wait and any required own
 
 ## Vulkan Video
 
-The AV1 Vulkan Video path uses a separate media device. It retains coincident NV12 decode/reference images, copies shown Y and UV to host-visible readback, and publishes through the actual guest plane writer. Decode and readback ordering must preserve reference history. The dav1d fallback does not take over arbitrary midstream state. VP9 uses a separate CPU decoder and does not inherit the AV1 device receipt.
+FFmpeg owns AV1 Vulkan Video decoding on a separate media device. Completed pictures transfer to NV12 and publish through the actual guest plane writer. Decode and transfer ordering must preserve reference history. The dav1d fallback is selected only when opening the decoder and does not take over arbitrary midstream state. VP9 uses a separate CPU decoder and does not inherit the AV1 device receipt.
 
 Distinct output is an option only when the exact profile, format, usage, extent and queue sharing qualify. Separate decode reference lifetime, shown-picture lifetime and readback retirement. Preserve repeated pictures, PTS, colour range and matrix, chroma siting, crop, pitches, fences and end of stream. A GPU-only handoff requires proof of all consumers and exact image and semaphore interoperability, or a renderer device with qualified video support. A matching physical UUID alone cannot share a picture. Real CPU reads keep the canonical plane path.
 
