@@ -3,7 +3,7 @@ import math
 
 
 def default_seconds(args):
-    return 60 if args.mode == "performance" and args.input_pulses is None else 180
+    return 60 if args.input_pulses is None else 30
 
 
 def arguments(parser):

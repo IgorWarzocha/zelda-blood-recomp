@@ -111,7 +111,7 @@ def main():
     parser.add_argument("--memory-gib", type=int, help="optional tighter game RAM limit in GiB; aggregate run capped at 75 percent of physical RAM")
     parser.add_argument("--watch-address", type=lambda value: int(value, 0),
                         help="load mode: log hardware write-watchpoint hits at this guest address")
-    parser.add_argument("--seconds", type=int, help="runtime budget from first guest present (default: 180, or 60 for movie-only performance)")
+    parser.add_argument("--seconds", type=int, help="runtime after the final automatic key release (default: 30); movie-only: after first guest present (default: 60)")
     parser.add_argument("--preparation-seconds", type=int, default=3600,
                         help="separate startup preparation ceiling (default 3600)")
     parser.add_argument("--observe-after-visual-failure-seconds", type=int, default=0,
@@ -316,6 +316,7 @@ def main():
         pid, held, input_a3_ns = None, False, None
         presses = 0
         next_press = 0.0
+        input_finished_at = None
         window_capture = WindowCapture(out, backend if nested_display else None)
         previous_memory = None
         timed_out = False
@@ -341,8 +342,12 @@ def main():
                 if args.mode == "load" and previous_ready is None and ready_at is not None:
                     inputs.write(f"{elapsed:.3f}s: ready; automatic input starts after {args.input_delay:g}s of readiness\n")
                     inputs.flush()
-                budget = (args.preparation_seconds if gate.present_at is None
-                          else gate.present_at + seconds)
+                if args.input_pulses is not None:
+                    budget = (args.preparation_seconds if input_finished_at is None
+                              else input_finished_at + seconds)
+                else:
+                    budget = (args.preparation_seconds if gate.present_at is None
+                              else gate.present_at + seconds)
                 deadline = observation.deadline(gate, elapsed, budget)
                 observing_failure = bool(gate.failure and observation.seconds and elapsed < deadline)
                 if elapsed > deadline + 30:
@@ -389,6 +394,7 @@ def main():
                     if not held and presses == 3:
                         input_a3_ns = edge
                     if not held and args.input_pulses is not None and presses >= args.input_pulses:
+                        input_finished_at = elapsed
                         gate.checkpoint("automatic-input-complete", elapsed, monotonic_ns=edge, presses=presses,
                                         meaning="input released; scene awaits inspection, not verified gameplay")
                 elif live_input is not None and held:
