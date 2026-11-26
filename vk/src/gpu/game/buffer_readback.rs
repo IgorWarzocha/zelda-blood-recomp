@@ -11,7 +11,6 @@ use std::sync::{Arc, Mutex};
 mod arena;
 mod deferred;
 mod evidence;
-mod scene;
 pub(super) use arena::RecordingReadbacks;
 pub use evidence::{
     BufferReadbackCookie, BufferReadbackCookieFacts, BufferReadbackEvidence,
