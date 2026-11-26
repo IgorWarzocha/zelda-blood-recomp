@@ -1,6 +1,6 @@
 # SDK 2.4 / FSR 4.1.2 qualification
 
-This is a native Linux SDK qualification path, not a gameplay backend switch. The SDK owns the FSR model, pipeline creation, history and dispatch recording; Zelda only adapts the public API and supplies original scene inputs. No private captured shader assets are needed by this path.
+The live SceneGpu renderer uses the official SDK 2.4 / FSR 4.1.2 provider. The previous captured INT8 provider and its hand-maintained inference, binding and history implementation have been removed. The SDK owns the FSR model, pipeline creation, history and dispatch recording; Zelda only adapts the public API and supplies original scene inputs. No private captured shader assets are needed by this path.
 
 ## Build
 
@@ -16,6 +16,14 @@ cargo build --locked -p fsr --release --bin sdk-replay
 ```
 
 Obtain the signed Vulkan loader and upscaler DLLs from [AMD's SDK 2.4.0 release](https://github.com/GPUOpen-LibrariesAndSDKs/FidelityFX-SDK/releases/tag/v2.4.0). Place them in one trusted local directory. DLLs and captured game data are not checked in. The adapter pins the reported upscaler version to 4.1.2 and rejects an FSR 3 fallback. It requests the full hardware model; a version ID and supported FP8 features alone do not prove that the GPU executed FP8.
+
+## Run the game
+
+Put both signed DLLs (`amd_fidelityfx_loader_vk.dll` and `amd_fidelityfx_upscaler_vk.dll`) and both built shared libraries (`libzelda_fsr_sdk.so` and `libffx_vk_linux.so`) in the trusted local `fsr-sdk` directory under the game root. Alternatively set `ZELDA_FSR_SDK_ADAPTER` to the absolute adapter path; its sibling bridge is loaded via RPATH. The existing FSR411 preset/config names remain for compatibility. No captured INT8 assets are needed.
+
+The default official SDK dispatch uses the exact camera packet from the existing origin submission; an incomplete camera receipt parks that consumer instead of blocking a worker or submitting additional GPU work. It is the reference for qualification, not a legacy provider. `ZELDA_FSR_METRES_PER_UNIT` defaults to 1; verify the real scene scale. Live frame delta currently measures elapsed record time, not display or simulation timestamps.
+
+Set `ZELDA_FSR_GPU_CAMERA_EXPERIMENT=1` before startup to use the GPU-resident route. It uses the SDK Vulkan constant-allocation callback via the patched Microsoft ABI bridge and copies temporal fields into SDK-owned dispatch constants on the GPU. This mode allocates no host camera packet and does not wait for camera readback. It is deliberately opt-in and rejects a missing/unrecognised candidate constant block. **It is not qualified for production:** the candidate MLSR layout and host reset-dependent scheduling must be verified against the real signed 4.1.2 provider. A sentinel match is not proof of correctness, especially for derived projection values. Do not silently fall back or enable this mode by default before qualification.
 
 ## Qualify actual game inputs
 
@@ -34,8 +42,13 @@ Supply measured frame delta in milliseconds, the game sharpening value in [0,1],
 
 Use an empty existing private directory with `FFXVK_SHADER_DUMP` to inspect the installed shader SPIR-V locally. On RX 9070 XT, qualify Float8EXT/cooperative-matrix instructions, validation, two-frame output/history, and actual GPU time before claiming FP8 or performance. The FP8 device feature chain is based on the public Vulkan headers and the [RX 9070 XT reference bridge](https://github.com/SemiRealProductions/FSR4-Vulkan-Bridge).
 
-## Remaining live cutover
+## Radeon qualification gate
 
-The live renderer currently produces jitter, reset, near/far and other temporal data on the GPU in its ordered camera capture. The public SDK needs host scalar dispatch parameters. Do not insert a synchronous per-frame GPU readback or substitute stale/guessed camera data. Establish an exact CPU-side producer/receipt when available, or a qualified GPU-fed SDK constant/history mechanism, and retain the original camera/depth/motion lineage. Then replace the hand-maintained model, pass reflection/binding, constant packing and history path at SceneGpu; remove the old assets and provider-specific diagnostics only after a real image and timing comparison. Until that cutover the production path remains unchanged.
+1. Build the full workspace using the repository toolchain; run the reference official SDK path with Vulkan validation and establish correct motion, projection, exposure and history. Test repeated resize/context recreation, slot wrap and camera cuts.
+2. Run the replay command above twice on identical consecutive captures, using a fresh private output directory for each and `ZELDA_FSR_GPU_CAMERA_EXPERIMENT=1` for the second run. Include camera cuts and changed jitter, FOV and near/far. Compare per-frame images, not just success codes. Repeat in live gameplay.
+3. Inspect the actual SDK callback layout and shader reflection on RDNA4. The candidate 104-byte block overlays jitter/reset/previous exposure; the signed provider may derive additional projection constants or schedule history clear/reset work on the CPU. If so, finish the bridge at the actual affected constant/resource boundary before enabling GPU mode by default. Do not replace those values with guesses or force history reset every frame.
+4. Confirm actual FP8 shader selection using the local shader dump, measure GPU timestamps and CPU submission cost, then remove the host packet reference path if the GPU mode passes. No per-frame blocking wait, stale camera or FSR3/legacy fallback is acceptable.
 
-The bridge and adapter build on Linux, and the Rust adapter/replay compile in an isolated crate with the repository's Ash version (Rust 1.99.1 with the workspace's 1.100 version gate bypassed). The full workspace and actual Radeon dispatch have not been validated.
+## Verification so far
+
+On Linux: the pinned bridge, patched ABI and adapter build; the isolated Rust crate and replay type-check; two camera packet tests pass; camera shader compiles and validates; the real Vulkan scene sources type-check against an isolated stand-in for unrelated renderer APIs. The actual signed SDK loads on Intel Vulkan but cannot expose FSR4 there (FSR3 and FSR2 are rejected). Full private-workspace compilation, actual Radeon dispatch, the callback's real FSR4 layout, image equivalence and performance remain unverified. The available Rust compiler was 1.99.1; isolated checks bypassed the workspace's 1.100 gate.

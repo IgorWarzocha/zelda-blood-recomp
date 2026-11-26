@@ -42,7 +42,7 @@ GpuConstants::GpuConstants(VkDevice device, VkPhysicalDevice physical) : device_
         vkFreeMemory(device_, memory_, nullptr);
         memory_ = {};
     }
-    last_.reserve(256);
+    last_.reserve(65536);
 }
 GpuConstants::~GpuConstants() {
     if (active == this) active = nullptr;
@@ -50,7 +50,7 @@ GpuConstants::~GpuConstants() {
     if (memory_) vkFreeMemory(device_, memory_, nullptr);
 }
 bool GpuConstants::begin(const ZeldaFsrSdkFrame& frame, const ZeldaFsrSdkGpuCamera& camera) {
-    if (!ready() || camera.slot >= slots || !camera.buffer || camera.offset % 4 ||
+    if (active || !ready() || camera.slot >= slots || !camera.buffer || camera.offset % 4 ||
         camera.epoch_reset > 1 || frame.pre_exposure != 1.0f || !frame.command) return false;
     command_ = reinterpret_cast<VkCommandBuffer>(frame.command);
     camera_ = reinterpret_cast<VkBuffer>(camera.buffer);
@@ -64,6 +64,11 @@ bool GpuConstants::begin(const ZeldaFsrSdkFrame& frame, const ZeldaFsrSdkGpuCame
     last_.clear();
     active = this;
     return true;
+}
+bool GpuConstants::finish() {
+    if (active != this) return false;
+    active = nullptr;
+    return found_ && !failed_;
 }
 FfxApiConstantBufferAllocation GpuConstants::callback(void* data, uint64_t size) {
     return active ? active->allocate(data, size) : FfxApiConstantBufferAllocation{};

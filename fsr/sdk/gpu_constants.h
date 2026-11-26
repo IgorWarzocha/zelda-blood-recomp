@@ -11,7 +11,7 @@ public:
     ~GpuConstants();
     bool ready() const { return buffer_ && memory_; }
     bool begin(const ZeldaFsrSdkFrame&, const ZeldaFsrSdkGpuCamera&);
-    bool finish() const { return found_ && !failed_; }
+    bool finish();
     FfxApiConstantBufferAllocation allocate(void*, uint64_t);
     static FfxApiConstantBufferAllocation callback(void*, uint64_t);
     static constexpr float jitter_x = 0.3125f, jitter_y = -0.4375f;

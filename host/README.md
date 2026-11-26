@@ -1,6 +1,6 @@
 The native host executes compiled guest code with Rust-owned memory, scheduling, services and Vulkan rendering. It opens an SDL game window and reads the supplied RomFS. Playability has not yet been verified.
 
-You need prepared ExeFS and RomFS, a matching generated guest library, and the discrete Radeon backend. Game files, generated guest code and FSR weights are not distributed in this repository. Load only trusted guest libraries: they contain native code.
+You need prepared ExeFS and RomFS, a matching generated guest library, and the discrete Radeon backend. Game files, generated guest code and SDK DLLs are not distributed in this repository. Load only trusted guest libraries: they contain native code.
 
 Build the guest library from matching generated sources and the bundled runtime headers:
 
@@ -19,7 +19,7 @@ Build and run the host from the workspace root:
 
 ```sh
 cargo build -p host --locked
-./target/debug/host /path/to/exefs /path/to/romfs /path/to/fsr411 \
+./target/debug/host /path/to/exefs /path/to/romfs /path/to/fsr-sdk \
   --profile build/profile-rust
 ```
 
@@ -27,4 +27,4 @@ The host checks the compiled library's ExeFS hashes, module layout and counter r
 
 The default profile is `build/profile-rust`, separate from the C version's saves. Account identity, settings and performance logs belong to that profile. `romfs.bin` may be a link.
 
-Unsupported services, SVCs and NVN operations stop with a named error. Native preemption is cooperative. Tight guest loops without a rendezvous cannot yet be interrupted through the scheduler. FSR must remain disabled until the renderer has a real scene-frame consumer. Supplying its assets does not enable upscaling.
+Unsupported services, SVCs and NVN operations stop with a named error. Native preemption is cooperative. Tight guest loops without a rendezvous cannot yet be interrupted through the scheduler. The renderer uses the official FSR 4.1.2 SDK; see [SDK setup and Radeon qualification](../fsr/sdk/README.md).

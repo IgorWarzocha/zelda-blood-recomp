@@ -12,7 +12,7 @@
 static_assert(FFX_UPSCALER_VERSION_MAJOR == 4 &&
               FFX_UPSCALER_VERSION_MINOR == 1 &&
               FFX_UPSCALER_VERSION_PATCH == 2);
-static_assert(sizeof(ZeldaFsrSdkImage) == 24 && sizeof(ZeldaFsrSdkCamera) == 28 && sizeof(ZeldaFsrSdkFrame) == 160);
+static_assert(sizeof(ZeldaFsrSdkImage) == 24 && sizeof(ZeldaFsrSdkCamera) == 28 && sizeof(ZeldaFsrSdkFrame) == 160 && sizeof(ZeldaFsrSdkGpuCamera) == 24);
 
 namespace {
 constexpr uint64_t fsr412 = 0xf5a5ca1e01001002ULL;
@@ -242,8 +242,9 @@ extern "C" uint32_t zelda_fsr_sdk_record_gpu(void* context, const ZeldaFsrSdkFra
     marked.camera = {{GpuConstants::jitter_x, GpuConstants::jitter_y}, camera->epoch_reset,
                      GpuConstants::fov_marker, GpuConstants::near_marker, GpuConstants::far_marker, 1};
     const auto result = record_impl(context, &marked);
+    const bool qualified = gpuConstants->finish();
     if (result != FFX_API_RETURN_OK) return result;
-    if (!gpuConstants->finish())
+    if (!qualified)
         return failure("GPU camera ABI not qualified; discard recorded command", FFX_API_RETURN_ERROR_RUNTIME_ERROR);
     return FFX_API_RETURN_OK;
 }
