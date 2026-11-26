@@ -80,7 +80,7 @@ struct History {
 
 struct Slot {
     output: Output,
-    camera_packet: Arc<Buffer>,
+    camera_packet: Option<Arc<Buffer>>,
     last_user: Option<Submission>,
 }
 
@@ -101,7 +101,7 @@ struct Frame {
     reset: bool,
     origin: SceneOrigin,
     output: Output,
-    camera_packet: Arc<Buffer>,
+    camera_packet: Option<Arc<Buffer>>,
     state: Mutex<FrameState>,
 }
 
@@ -163,7 +163,7 @@ impl Scene {
             .map(|_| {
                 Ok(Slot {
                     output: Output::new(device, extent, capture_color)?,
-                    camera_packet: Buffer::readback(&context, SdkCamera::BYTES as u64)?,
+                    camera_packet: (!gpu.gpu_camera()).then(|| Buffer::readback(&context, SdkCamera::BYTES as u64)).transpose()?,
                     last_user: None,
                 })
             })
@@ -240,15 +240,16 @@ impl Scene {
 impl SceneFrame {
     /// At the existing composite boundary, acquire the exact origin receipt.
     /// Never wait inside the Vulkan recorder or while holding the renderer.
-    /// TODO: replace this host dependency with a qualified GPU-input SDK bridge;
-    /// the signed FSR4 DLL currently consumes camera scalars on the CPU.
+    /// Qualification baseline only. GPU-input mode does not allocate a host
+    /// packet, copy it, or wait here; promote that route after Radeon A/B.
     pub fn camera_pending(&self) -> Result<Option<Submission>, Error> {
         let frame = &self.0;
+        let Some(camera_packet) = &frame.camera_packet else { return Ok(None); };
         let mut state = frame.state.lock().map_err(|_| Error::Invalid("FSR frame poisoned"))?;
         if state.camera.is_some() { return Ok(None); }
         let receipt = state.accepted_capture.as_ref().ok_or(Error::Invalid("FSR origin not submitted"))?;
         if !receipt.completed()? { return Ok(Some(receipt.clone())); }
-        let mapped = crate::readback::DiagnosticReadback::map(&frame.camera_packet)?;
+        let mapped = crate::readback::DiagnosticReadback::map(camera_packet)?;
         let packet = mapped.bytes().get(..SdkCamera::BYTES).ok_or(Error::Invalid("FSR camera packet size"))?;
         state.camera = Some(SdkCamera::from_packet(packet).map_err(|e| Error::Loader(e.to_string()))?);
         Ok(None)

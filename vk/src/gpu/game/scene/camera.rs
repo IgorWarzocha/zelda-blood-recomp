@@ -38,7 +38,7 @@ impl Camera {
             result.buffers.push(Buffer::device_local(
                 &result.device,
                 memory,
-                result.status + 4,
+                result.status + 8,
                 vk::BufferUsageFlags::TRANSFER_SRC
                     | vk::BufferUsageFlags::TRANSFER_DST
                     | vk::BufferUsageFlags::STORAGE_BUFFER
@@ -166,7 +166,7 @@ impl Camera {
                 .range(336)],
             [vk::DescriptorBufferInfo::default()
                 .buffer(current)
-                .range(self.status + 4)],
+                .range(self.status + 8)],
             [vk::DescriptorBufferInfo::default()
                 .buffer(fault_bank.unwrap_or(current))
                 .range(32)],

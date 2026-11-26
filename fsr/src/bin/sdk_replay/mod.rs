@@ -2,7 +2,7 @@ mod capture;
 mod gpu;
 use ash::vk;
 use capture::{Capture, OUTPUT, RENDER, Result};
-use fsr::sdk::{SdkCamera, SdkFrame, SdkUpscaler};
+use fsr::sdk::{SdkCamera, SdkFrame, SdkGpuCamera, SdkUpscaler};
 use gpu::{Buffer, Commands, Gpu, Image};
 use std::{fs, path::PathBuf};
 
@@ -38,6 +38,7 @@ pub fn run() -> Result<()> {
     let readback = Buffer::new(&gpu, (OUTPUT[0] * OUTPUT[1] * 8) as usize, vk::BufferUsageFlags::TRANSFER_DST)?;
     let mut sdk = unsafe { SdkUpscaler::from_device(&PathBuf::from(&args[0]), &PathBuf::from(&args[1]),
         &gpu.instance, gpu.physical, gpu.device.handle(), RENDER, OUTPUT, gpu.clone())? };
+    let camera_buffer = sdk.gpu_camera().then(|| Buffer::new(&gpu, 32, vk::BufferUsageFlags::TRANSFER_SRC)).transpose()?;
     // Commands drop first, including on failure, before destroying the provider.
     let cmd = Commands::new(&gpu)?;
     use vk::{AccessFlags2 as A, ImageLayout as L, PipelineStageFlags2 as S};
@@ -82,7 +83,20 @@ pub fn run() -> Result<()> {
             motion_scale: [1.0; 2], meters_per_unit, delta_ms, pre_exposure: 1.0, sharpness, sharpen: 1,
         };
         let start = std::time::Instant::now();
-        unsafe { sdk.record(&frame)? };
+        if let Some(camera) = &camera_buffer {
+            let c = frame.camera;
+            let words = [c.jitter[0].to_bits(), c.jitter[1].to_bits(), c.reset,
+                c.fov_y.to_bits(), c.near_plane.to_bits(), c.far_plane.to_bits(), c.valid,
+                if c.reset != 0 { 0 } else { 1.0f32.to_bits() }];
+            let bytes: Vec<_> = words.into_iter().flat_map(u32::to_le_bytes).collect();
+            camera.write([&bytes, &[], &[]])?;
+            unsafe { sdk.record_gpu(&frame, &SdkGpuCamera {
+                buffer: camera.raw, offset: 0, slot: (capture.epoch % 8) as u32,
+                epoch_reset: u32::from(first),
+            })? };
+        } else {
+            unsafe { sdk.record(&frame)? };
+        }
         let record_ms = start.elapsed().as_secs_f64() * 1000.0;
         cmd.finish()?;
         let completed_ms = start.elapsed().as_secs_f64() * 1000.0;

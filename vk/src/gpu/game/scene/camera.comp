@@ -64,5 +64,7 @@ void main() {
     put(p.temporal+3,2.0*atan(1.0/current[8].y));
     put(p.temporal+4,near_plane); put(p.temporal+5,far_plane);
     words[p.status]=valid ? 1 : 2;
+    // Fixed preExposure=1 contract: previous history exposure is zero on cut.
+    put(p.status+1,reset ? 0.0 : 1.0);
     if (p.report_fault != 0 && !valid) atomicAdd(fault_words[1],1);
 }

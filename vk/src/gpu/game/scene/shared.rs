@@ -12,7 +12,7 @@ use std::sync::Arc;
 
 pub use fsr::{Facts as FsrFacts, features, missing};
 pub use fsr::sdk::SdkCamera;
-use fsr::sdk::{SdkFrame, SdkImage, SdkUpscaler};
+use fsr::sdk::{SdkFrame, SdkGpuCamera, SdkImage, SdkUpscaler};
 
 pub const CAMERA_BYTES: u64 = 21 * 16;
 pub const TEMPORAL_CAPTURE_BYTES: u64 = 24;
@@ -51,6 +51,7 @@ pub struct DepthCamera {
 }
 
 impl SceneGpu {
+    pub fn gpu_camera(&self) -> bool { self.fsr.gpu_camera() }
     fn check_settings(settings: &SceneSettings) -> Result<(), Error> {
         if settings.output_width == 0
             || settings.output_height == 0
@@ -304,7 +305,8 @@ impl SceneGpu {
         slot: usize,
         color: vk::Image,
         output: (vk::Image, vk::ImageUsageFlags),
-        camera: SdkCamera,
+        camera: Option<SdkCamera>,
+        epoch_reset: bool,
         timing: Option<(&ash::Device, vk::QueryPool)>,
     ) -> Result<(), Error> {
         if slot >= SLOTS {
@@ -335,7 +337,7 @@ impl SceneGpu {
                 buffer,
                 offset: self.camera.constants,
             },
-            camera.reset != 0,
+            camera.map_or(epoch_reset, |c| c.reset != 0),
         )?;
         stamp(1);
         let inputs = [self.motion.color(), self.motion.depth(slot), self.motion.motion()];
@@ -369,12 +371,25 @@ impl SceneGpu {
             |last| (now.duration_since(last).as_secs_f32() * 1000.0).max(0.001));
         // TODO(Radeon qualification): use measured guest simulation cadence if
         // it differs from dispatch cadence. First dispatch resets history.
-        unsafe { self.fsr.record(&SdkFrame {
+        let frame = SdkFrame {
             command, color: sdk[0], depth: sdk[1], motion: sdk[2], output,
-            camera, motion_scale: [1.0; 2], meters_per_unit: self.metres_per_unit,
+            camera: camera.unwrap_or_else(SdkCamera::gpu_placeholder), motion_scale: [1.0; 2], meters_per_unit: self.metres_per_unit,
             delta_ms, pre_exposure: 1.0, sharpness: self.settings.sharpness,
             sharpen: u32::from(self.settings.sharpen),
-        }) }.map_err(failure)?;
+        };
+        if self.fsr.gpu_camera() {
+            // No camera readback or host wait: the allocator overlays actual
+            // camera words on the SDK-generated uniform buffer in queue order.
+            // This route is deliberately opt-in until FSR 4.1.2's host-side
+            // reset behavior and all shader constants have been qualified.
+            unsafe { self.fsr.record_gpu(&frame, &SdkGpuCamera {
+                buffer, offset: self.camera.temporal, slot: slot as u32,
+                epoch_reset: u32::from(epoch_reset),
+            }) }.map_err(failure)?;
+        } else {
+            if camera.is_none() { return Err(failure("SDK camera not acquired")); }
+            unsafe { self.fsr.record(&frame) }.map_err(failure)?;
+        }
         self.last_dispatch = Some(now);
         transition(false);
         stamp(2);

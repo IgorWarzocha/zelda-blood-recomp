@@ -227,12 +227,12 @@ impl SceneOp {
                 }
                 // Existing origin submission also publishes the narrow SDK camera
                 // packet. No extra command buffer, queue submit or idle wait.
-                let stage = Span { buffer: frame.camera_packet.clone(), offset: 0,
-                    len: native_vk::scene::SdkCamera::BYTES as u64 };
-                unsafe {
-                    history.gpu.copy_sdk_camera(command, frame.slot, stage.buffer.handle);
+                if let Some(packet) = &frame.camera_packet {
+                    let stage = Span { buffer: packet.clone(), offset: 0,
+                        len: native_vk::scene::SdkCamera::BYTES as u64 };
+                    unsafe { history.gpu.copy_sdk_camera(command, frame.slot, stage.buffer.handle); }
+                    crate::readback::host_visibility(&frame.owner.context, command, &stage);
                 }
-                crate::readback::host_visibility(&frame.owner.context, command, &stage);
                 state.captured = true;
             }
             Phase::Resolve => {
@@ -260,7 +260,8 @@ impl SceneOp {
                             frame.slot,
                             hdr.0.handle,
                             (output.surface().0.handle, output.surface().0.info.usage),
-                            state.camera.ok_or(Error::Invalid("SDK camera not acquired at composite"))?,
+                            state.camera,
+                            frame.reset,
                             self.diagnostic.as_ref().and_then(|capture| {
                                 capture.timing.as_ref().map(|timing| (vk, timing.pool))
                             }),

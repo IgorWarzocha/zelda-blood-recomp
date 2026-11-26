@@ -26,9 +26,11 @@ type Create = unsafe extern "C" fn(
     u32,
     u32,
     u32,
+    u32,
     *mut *mut c_void,
 ) -> u32;
 type Record = unsafe extern "C" fn(*mut c_void, *const SdkFrame) -> u32;
+type RecordGpu = unsafe extern "C" fn(*mut c_void, *const SdkFrame, *const SdkGpuCamera) -> u32;
 type Destroy = unsafe extern "C" fn(*mut c_void) -> u32;
 type LastError = unsafe extern "C" fn() -> *const c_char;
 
@@ -40,6 +42,7 @@ struct Loaded {
     dlls: PathBuf,
     create: Create,
     record: Record,
+    record_gpu: RecordGpu,
     destroy: Destroy,
     error: LastError,
 }
@@ -98,6 +101,7 @@ impl Loaded {
             Self {
                 create: *library.get(b"zelda_fsr_sdk_create\0").map_err(sdk_error)?,
                 record: *library.get(b"zelda_fsr_sdk_record\0").map_err(sdk_error)?,
+                record_gpu: *library.get(b"zelda_fsr_sdk_record_gpu\0").map_err(sdk_error)?,
                 destroy: *library.get(b"zelda_fsr_sdk_destroy\0").map_err(sdk_error)?,
                 error: *library.get(b"zelda_fsr_sdk_error\0").map_err(sdk_error)?,
                 _library: library,
@@ -188,6 +192,8 @@ pub struct SdkCamera {
 }
 
 impl SdkCamera {
+    /// Invalid host placeholder; only the explicit GPU-camera ABI may use it.
+    pub fn gpu_placeholder() -> Self { Self { jitter: [0.0; 2], reset: 0, fov_y: 0.0, near_plane: 0.0, far_plane: 0.0, valid: 0 } }
     pub const BYTES: usize = 28;
 
     pub fn from_packet(bytes: &[u8]) -> Result<Self, Error> {
@@ -210,6 +216,17 @@ impl SdkCamera {
         Ok(packet)
     }
 }
+
+/// The same camera packet remains in a GPU buffer in the experimental path.
+/// The owning renderer must retire the slot before reuse.
+#[repr(C)]
+pub struct SdkGpuCamera {
+    pub buffer: vk::Buffer,
+    pub offset: u64,
+    pub slot: u32,
+    pub epoch_reset: u32,
+}
+const _: () = assert!(std::mem::size_of::<SdkGpuCamera>() == 24);
 
 /// The adapter consumes one exact camera packet as its dispatch input.
 #[repr(C)]
@@ -242,6 +259,7 @@ pub struct SdkUpscaler {
     render: [u32; 2],
     output: [u32; 2],
     poisoned: bool,
+    gpu_camera: bool,
     lease: Lease,
     _owner: Arc<dyn Send + Sync>,
 }
@@ -271,6 +289,7 @@ impl SdkUpscaler {
         owner: Arc<dyn Send + Sync>,
     ) -> Result<Self, Error> {
         let lease = Lease::acquire()?;
+        let gpu_camera = std::env::var_os("ZELDA_FSR_GPU_CAMERA_EXPERIMENT").is_some_and(|v| v == "1");
         let loaded = Loaded::open(library, dlls)?;
         let directory = CString::new(loaded.dlls.as_os_str().as_bytes()).map_err(sdk_error)?;
         let mut context = std::ptr::null_mut();
@@ -284,6 +303,7 @@ impl SdkUpscaler {
                 render[1],
                 output[0],
                 output[1],
+                u32::from(gpu_camera),
                 &mut context,
             )
         };
@@ -297,6 +317,7 @@ impl SdkUpscaler {
             render,
             output,
             poisoned: false,
+            gpu_camera,
             lease,
             _owner: owner,
         })
@@ -310,6 +331,21 @@ impl SdkUpscaler {
     /// its next use and must discard the command buffer after a failed dispatch.
     /// The bridge's SDK records into this command buffer; no submission here.
     pub unsafe fn record(&mut self, frame: &SdkFrame) -> Result<(), Error> {
+        unsafe { self.record_inner(frame, None) }
+    }
+
+    pub fn gpu_camera(&self) -> bool { self.gpu_camera }
+
+    /// # Safety
+    /// As record(), plus the GPU packet's 32 bytes are released to COPY,
+    /// retained, and immutable through this slot's actual completion.
+    /// Qualification-only until actual FSR 4.1.2 camera/reset behavior passes.
+    pub unsafe fn record_gpu(&mut self, frame: &SdkFrame, camera: &SdkGpuCamera) -> Result<(), Error> {
+        unsafe { self.record_inner(frame, Some(camera)) }
+    }
+
+    unsafe fn record_inner(&mut self, frame: &SdkFrame, gpu: Option<&SdkGpuCamera>) -> Result<(), Error> {
+        if self.gpu_camera != gpu.is_some() { return Err(sdk_error("SDK camera ABI mode mismatch")); }
         if self.poisoned {
             return Err(sdk_error(
                 "failed SDK dispatch; retire and recreate context",
@@ -320,7 +356,12 @@ impl SdkUpscaler {
                 "SDK render/output extent changed; retire and recreate context",
             ));
         }
-        let result = unsafe { (self.loaded.record)(self.context.as_ptr(), frame) };
+        let result = unsafe {
+            match gpu {
+                Some(camera) => (self.loaded.record_gpu)(self.context.as_ptr(), frame, camera),
+                None => (self.loaded.record)(self.context.as_ptr(), frame),
+            }
+        };
         if result != 0 {
             self.poisoned = true;
             return Err(self.loaded.failure(result));

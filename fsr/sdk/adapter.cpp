@@ -1,5 +1,8 @@
 #include "adapter.h"
 #include "ffx_vk_linux.h"
+#include "gpu_constants.h"
+#include <memory>
+#include <optional>
 
 #include <array>
 #include <cmath>
@@ -14,6 +17,8 @@ static_assert(sizeof(ZeldaFsrSdkImage) == 24 && sizeof(ZeldaFsrSdkCamera) == 28 
 namespace {
 constexpr uint64_t fsr412 = 0xf5a5ca1e01001002ULL;
 thread_local char error[512] = {};
+std::optional<bool> processGpuMode;
+std::unique_ptr<GpuConstants> gpuConstants;
 
 uint32_t failure(const char* action, uint32_t result) {
     std::snprintf(error, sizeof(error), "%s: FFX result %u", action, result);
@@ -58,9 +63,11 @@ extern "C" const char* zelda_fsr_sdk_error() { return error; }
 extern "C" uint32_t zelda_fsr_sdk_create(
     const char* directory, uint64_t device, uint64_t physical,
     PFN_vkGetDeviceProcAddr proc, uint32_t rw, uint32_t rh,
-    uint32_t ow, uint32_t oh, void** context) {
+    uint32_t ow, uint32_t oh, uint32_t gpu_camera, void** context) {
     if (!context) return failure("context output", FFX_API_RETURN_ERROR_PARAMETER);
     *context = nullptr;
+    if (gpu_camera > 1 || (processGpuMode && *processGpuMode != bool(gpu_camera)))
+        return failure("SDK GPU camera mode is fixed for the process", FFX_API_RETURN_ERROR_PARAMETER);
     if (!directory || !device || !physical || !proc || !rw || !rh ||
         rw > ow || rh > oh)
         return failure("context parameters", FFX_API_RETURN_ERROR_PARAMETER);
@@ -111,6 +118,18 @@ extern "C" uint32_t zelda_fsr_sdk_create(
     backend.header.type = FFX_API_CREATE_CONTEXT_DESC_TYPE_BACKEND_VK;
     backend.header.pNext = &pin.header;
     backend.deviceContext = dc;
+    std::unique_ptr<GpuConstants> arena;
+    ffxCreateBackendVKAllocationCallbacksDesc callbacks{};
+    if (gpu_camera) {
+        arena = std::make_unique<GpuConstants>(dc.vkDevice, dc.vkPhysicalDevice);
+        if (!arena->ready()) return failure("GPU constants arena allocation", FFX_API_RETURN_ERROR_RUNTIME_ERROR);
+        callbacks.header.type = FFX_API_CREATE_CONTEXT_DESC_TYPE_BACKEND_VK_ALLOCATION_CALLBACKS;
+        callbacks.header.pNext = backend.header.pNext;
+        callbacks.pfnFfxConstantBufferAllocator = &GpuConstants::callback;
+        backend.header.pNext = &callbacks.header;
+    }
+    // The SDK allocator is global and cannot be unregistered by its public ABI.
+    processGpuMode = bool(gpu_camera);
     ffxCreateContextDescUpscale up{};
     up.header.type = FFX_API_CREATE_CONTEXT_DESC_TYPE_UPSCALE;
     up.header.pNext = &backend.header;
@@ -146,11 +165,12 @@ extern "C" uint32_t zelda_fsr_sdk_create(
     std::fprintf(stderr, "FSR SDK selected provider %016llx %s (model not attested)\n",
         static_cast<unsigned long long>(actual.versionId),
         actual.versionName ? actual.versionName : "?");
+    gpuConstants = std::move(arena);
     *context = ctx;
     return FFX_API_RETURN_OK;
 }
 
-extern "C" uint32_t zelda_fsr_sdk_record(void* context, const ZeldaFsrSdkFrame* f) {
+static uint32_t record_impl(void* context, const ZeldaFsrSdkFrame* f) {
     if (!context || !f || !f->command)
         return failure("record parameters", FFX_API_RETURN_ERROR_PARAMETER);
     const auto rw = f->color.width, rh = f->color.height;
@@ -205,9 +225,33 @@ extern "C" uint32_t zelda_fsr_sdk_record(void* context, const ZeldaFsrSdkFrame* 
     return result == FFX_API_RETURN_OK ? result : failure("dispatch", result);
 }
 
+extern "C" uint32_t zelda_fsr_sdk_record(void* context, const ZeldaFsrSdkFrame* f) {
+    if (gpuConstants) return failure("GPU camera context requires GPU packet", FFX_API_RETURN_ERROR_PARAMETER);
+    return record_impl(context, f);
+}
+
+extern "C" uint32_t zelda_fsr_sdk_record_gpu(void* context, const ZeldaFsrSdkFrame* f,
+                                                const ZeldaFsrSdkGpuCamera* camera) {
+    if (!context || !f || !camera || !gpuConstants || !gpuConstants->begin(*f, *camera))
+        return failure("GPU camera parameters", FFX_API_RETURN_ERROR_PARAMETER);
+    // EXPERIMENT: these scalars are identification sentinels, not scene data.
+    // The allocator replaces jitter/reset/exposure in the actual GPU constant
+    // buffer. The signed provider's host-side camera/reset branches still
+    // require real Radeon A/B qualification, so this route is explicit opt-in.
+    ZeldaFsrSdkFrame marked = *f;
+    marked.camera = {{GpuConstants::jitter_x, GpuConstants::jitter_y}, camera->epoch_reset,
+                     GpuConstants::fov_marker, GpuConstants::near_marker, GpuConstants::far_marker, 1};
+    const auto result = record_impl(context, &marked);
+    if (result != FFX_API_RETURN_OK) return result;
+    if (!gpuConstants->finish())
+        return failure("GPU camera ABI not qualified; discard recorded command", FFX_API_RETURN_ERROR_RUNTIME_ERROR);
+    return FFX_API_RETURN_OK;
+}
+
 extern "C" uint32_t zelda_fsr_sdk_destroy(void* context) {
     if (!context) return FFX_API_RETURN_OK;
     ffxContext ctx = context;
     const auto result = ffxDestroyContext(&ctx, nullptr);
+    if (result == FFX_API_RETURN_OK) gpuConstants.reset();
     return result == FFX_API_RETURN_OK ? result : failure("destroy", result);
 }
