@@ -37,6 +37,7 @@ pub(crate) struct Engine {
     delivered: u64,
     waited_us: u128,
     late_eos: bool,
+    diagnostics: bool,
 }
 
 impl Engine {
@@ -47,11 +48,12 @@ impl Engine {
             wake: Condvar::new(),
         });
         let worker = shared.clone();
+        let diagnostics = crate::diagnostics::enabled();
         let thread = std::thread::Builder::new()
             .name("av1-decode".into())
             .spawn(move || {
                 let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                    run(&worker, decoder)
+                    run(&worker, decoder, diagnostics)
                 }));
                 let error = match result {
                     Ok(Ok(())) => None,
@@ -75,6 +77,7 @@ impl Engine {
             delivered: 0,
             waited_us: 0,
             late_eos: false,
+            diagnostics,
         })
     }
 
@@ -150,11 +153,13 @@ impl Engine {
             {
                 break;
             }
-            let started = Instant::now();
+            let started = self.diagnostics.then(Instant::now);
             state = self.shared.wake.wait(state).map_err(poisoned)?;
-            self.waited_us += started.elapsed().as_micros();
+            if let Some(started) = started {
+                self.waited_us += started.elapsed().as_micros();
+            }
         }
-        if !output.is_empty() {
+        if self.diagnostics && !output.is_empty() {
             self.delivered += output.len() as u64;
             if self.delivered.is_power_of_two() {
                 eprintln!(
@@ -186,7 +191,7 @@ impl Engine {
     }
 }
 
-fn run(shared: &Shared, mut decoder: Decoder) -> Result<(), Error> {
+fn run(shared: &Shared, mut decoder: Decoder, diagnostics: bool) -> Result<(), Error> {
     let mut epoch = 0;
     let mut packets = VecDeque::new();
     let mut runnable = false;
@@ -221,20 +226,22 @@ fn run(shared: &Shared, mut decoder: Decoder) -> Result<(), Error> {
         }
         state.busy = true;
         drop(state);
-        let started = Instant::now();
+        let started = diagnostics.then(Instant::now);
         let output = decoder.next_picture(&mut packets)?;
-        let decode_us = started.elapsed().as_micros();
+        let decode_us = started.map(|started| started.elapsed().as_micros());
         runnable = matches!(&output, Output::Picture(_));
         if !runnable && !packets.is_empty() {
             return Err(Error::Rejected("codec: packet submitted after AV1 end"));
         }
         let mut state = shared.state.lock().map_err(poisoned)?;
         if state.epoch == epoch {
-            state.decode_us += decode_us;
-            state.max_decode_us = state.max_decode_us.max(decode_us);
+            if let Some(decode_us) = decode_us {
+                state.decode_us += decode_us;
+                state.max_decode_us = state.max_decode_us.max(decode_us);
+                state.decoded += u64::from(runnable);
+            }
             match output {
                 Output::Picture(picture) => {
-                    state.decoded += 1;
                     state.output.push_back(picture);
                 }
                 Output::LateEos => {

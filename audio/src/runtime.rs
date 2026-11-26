@@ -16,7 +16,7 @@ struct State {
     closing: bool,
     failure: Option<Error>,
     updates: u64,
-    last_update: Instant,
+    last_update: Option<Instant>,
     update_max: Duration,
     mutation: u64,
     operands: Option<Arc<operands::Operands>>,
@@ -26,6 +26,7 @@ struct Shared {
     state: Mutex<State>,
     wake: Condvar,
     clients: AtomicUsize,
+    diagnostics: bool,
 }
 
 // Register before competing for the state lock. An overloaded mixer must not
@@ -91,13 +92,14 @@ impl Runtime {
                 closing: false,
                 failure: None,
                 updates: 0,
-                last_update: Instant::now(),
+                last_update: None,
                 update_max: Duration::ZERO,
                 mutation: 0,
                 operands: None,
             }),
             wake: Condvar::new(),
             clients: AtomicUsize::new(0),
+            diagnostics: crate::diagnostics::enabled(),
         });
         let worker = Arc::clone(&shared);
         let thread = std::thread::Builder::new()
@@ -116,14 +118,18 @@ impl Runtime {
         output: &mut [u8],
         performance_size: usize,
     ) -> Result<(), Error> {
-        let started = Instant::now();
+        let started = self.shared.diagnostics.then(Instant::now);
         let mut state = self.lock()?;
         state
             .renderer
             .request_update(input, output, performance_size)?;
-        state.updates += 1;
-        state.last_update = Instant::now();
-        state.update_max = state.update_max.max(started.elapsed());
+        if let Some(started) = started {
+            let now = Instant::now();
+            let stats = &mut *state;
+            stats.updates += 1;
+            stats.last_update = Some(now);
+            stats.update_max = stats.update_max.max(now.duration_since(started));
+        }
         Ok(())
     }
 
@@ -204,7 +210,8 @@ fn run(shared: Arc<Shared>, mut memory: GuestMemory, signal: impl Fn()) {
         state.renderer.sample_count() as u64 * 1_000_000_000 / state.renderer.sample_rate() as u64,
     );
     let mut next = Instant::now();
-    let mut report = Instant::now();
+    let diagnostics = shared.diagnostics;
+    let mut report = next;
     let mut ticks = 0u64;
     let mut timer_ticks = 0u64;
     let mut mix_total = Duration::ZERO;
@@ -214,13 +221,15 @@ fn run(shared: Arc<Shared>, mut memory: GuestMemory, signal: impl Fn()) {
     let mut client_handoffs = 0u64;
     'ticks: while !state.closing {
         if shared.clients.load(Ordering::Acquire) != 0 {
-            let handoff = Instant::now();
-            client_handoffs += 1;
+            let handoff = diagnostics.then(Instant::now);
             state = shared
                 .wake
                 .wait_while(state, |_| shared.clients.load(Ordering::Acquire) != 0)
                 .unwrap_or_else(|e| e.into_inner());
-            handoff_max = handoff_max.max(handoff.elapsed());
+            if let Some(handoff) = handoff {
+                client_handoffs += 1;
+                handoff_max = handoff_max.max(handoff.elapsed());
+            }
             if state.closing {
                 break;
             }
@@ -240,13 +249,15 @@ fn run(shared: Arc<Shared>, mut memory: GuestMemory, signal: impl Fn()) {
             }
         };
         if !wait.is_zero() {
-            let waiting = Instant::now();
+            let waiting = diagnostics.then(Instant::now);
             state = shared
                 .wake
                 .wait_timeout(state, wait)
                 .unwrap_or_else(|e| e.into_inner())
                 .0;
-            wake_late_max = wake_late_max.max(waiting.elapsed().saturating_sub(wait));
+            if let Some(waiting) = waiting {
+                wake_late_max = wake_late_max.max(waiting.elapsed().saturating_sub(wait));
+            }
             // The queue was well above the target, so this wait rendered nothing.
             // The next frame is due from the end of the wait.
             if matches!(pace, Ok(Pace::WaitNs(_))) {
@@ -256,7 +267,9 @@ fn run(shared: Arc<Shared>, mut memory: GuestMemory, signal: impl Fn()) {
         }
         match pace {
             Ok(Pace::Timer) => {
-                timer_ticks += 1;
+                if diagnostics {
+                    timer_ticks += 1;
+                }
                 if now.saturating_duration_since(next) > Duration::from_millis(100) {
                     next = now;
                 }
@@ -304,8 +317,7 @@ fn run(shared: Arc<Shared>, mut memory: GuestMemory, signal: impl Fn()) {
             // A service changed the producer recipe while publication waited.
             // Re-admit that recipe before executing the original mix exactly once.
         }
-        let mixing = Instant::now();
-        let before = state.renderer.elapsed_frames;
+        let mixing = diagnostics.then(|| (Instant::now(), state.renderer.elapsed_frames));
         if let Err(error) = state.renderer.mix(&mut memory) {
             state.failure = Some(error);
             drop(state);
@@ -313,14 +325,18 @@ fn run(shared: Arc<Shared>, mut memory: GuestMemory, signal: impl Fn()) {
             signal();
             return;
         }
-        if state.renderer.elapsed_frames != before {
+        if let Some((mix_started, before)) = mixing
+            && state.renderer.elapsed_frames != before
+        {
             ticks += 1;
-            let cost = mixing.elapsed();
+            let cost = mix_started.elapsed();
             mix_total += cost;
             mix_max = mix_max.max(cost);
         }
-        let elapsed = report.elapsed();
-        if elapsed >= Duration::from_secs(5) {
+        if let Some(elapsed) = diagnostics
+            .then(|| report.elapsed())
+            .filter(|elapsed| *elapsed >= Duration::from_secs(5))
+        {
             let active = state
                 .renderer
                 .voices
@@ -346,7 +362,7 @@ fn run(shared: Arc<Shared>, mut memory: GuestMemory, signal: impl Fn()) {
                 1.0 / frame.as_secs_f64(),
                 ticks as f64 / elapsed.as_secs_f64(),
                 state.updates,
-                state.last_update.elapsed().as_secs_f64() * 1000.0,
+                state.last_update.unwrap_or(report).elapsed().as_secs_f64() * 1000.0,
                 state.update_max.as_secs_f64() * 1000.0,
                 mix_total.as_secs_f64() * 1000.0 / ticks.max(1) as f64,
                 mix_max.as_secs_f64() * 1000.0,
@@ -370,9 +386,11 @@ fn run(shared: Arc<Shared>, mut memory: GuestMemory, signal: impl Fn()) {
             report = Instant::now();
         }
         drop(state);
-        let handoff = Instant::now();
+        let handoff = diagnostics.then(Instant::now);
         signal();
         state = shared.state.lock().unwrap_or_else(|e| e.into_inner());
-        handoff_max = handoff_max.max(handoff.elapsed());
+        if let Some(handoff) = handoff {
+            handoff_max = handoff_max.max(handoff.elapsed());
+        }
     }
 }

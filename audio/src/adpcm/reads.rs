@@ -78,6 +78,10 @@ impl Reads {
         trace.finish(regions);
     }
 
+    pub(crate) fn capturing(&self) -> bool {
+        self.trace.is_some()
+    }
+
     pub(super) fn coefficients(
         &mut self,
         memory: &impl Memory,
@@ -123,7 +127,7 @@ impl Reads {
         Ok(context)
     }
 
-    pub(super) fn sample_bytes(
+    pub(super) fn sample_bytes<const CAPTURE: bool>(
         &mut self,
         memory: &impl Memory,
         buffer: &WaveBuffer,
@@ -138,7 +142,7 @@ impl Reads {
         #[cfg(feature = "adpcm-perf")]
         if self.scalar {
             return self
-                .scalar_sample_bytes(memory, address, bytes)
+                .scalar_sample_bytes::<CAPTURE>(memory, address, bytes)
                 .map(SampleBytes::Prefix);
         }
         let block_offset = offset / BLOCK_BYTES * BLOCK_BYTES;
@@ -158,7 +162,7 @@ impl Reads {
                 Some(snapshot) => snapshot,
                 None => {
                     return self
-                        .scalar_sample_bytes(memory, address, bytes)
+                        .scalar_sample_bytes::<CAPTURE>(memory, address, bytes)
                         .map(SampleBytes::Prefix);
                 }
             },
@@ -201,7 +205,7 @@ impl Reads {
             .map(|(_, bytes)| bytes.as_slice())
     }
 
-    fn scalar_sample_bytes(
+    fn scalar_sample_bytes<const CAPTURE: bool>(
         &mut self,
         memory: &impl Memory,
         address: u64,
@@ -209,7 +213,7 @@ impl Reads {
     ) -> Result<[u8; 2], Error> {
         let mut frame = [0; 8];
         memory.read_into(address, &mut frame[..bytes])?;
-        if self.trace.is_some() {
+        if CAPTURE {
             self.scalar_observations
                 .push((address, frame[..bytes].to_vec()));
         }

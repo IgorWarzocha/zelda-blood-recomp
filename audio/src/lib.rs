@@ -19,6 +19,7 @@ mod codec_nv12;
 mod codec_pixels;
 mod codec_registry;
 mod device;
+mod diagnostics;
 pub mod effects;
 mod fx_guest;
 mod fx_limit;

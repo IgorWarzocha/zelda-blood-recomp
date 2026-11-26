@@ -156,7 +156,7 @@ fn replay(
     let mut digest = 0u64;
     for (index, case) in work.cases.iter().enumerate() {
         let mut cursor = case.before;
-        let output = super::sample(
+        let output = super::sample::<false>(
             &mut cursor,
             &case.wave,
             case.slot,

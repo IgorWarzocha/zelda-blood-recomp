@@ -26,6 +26,9 @@ use crate::Host;
 use crate::host::sdl_error;
 use crate::mixer::RING_FRAMES;
 
+mod telemetry;
+use telemetry::OutputStats;
+
 const SLACK_MS: u64 = 40;
 
 pub fn monotonic_ns() -> u64 {
@@ -38,24 +41,7 @@ struct Ring {
     ready: bool,
     callback_epoch: u32,
     report_ns: u64,
-    stats: OutputStats,
-}
-
-// Written under the existing ring lock. Never print or allocate on the callback.
-#[derive(Default)]
-struct OutputStats {
-    produced: u64,
-    requested: u64,
-    delivered: u64,
-    prefill_missing: u64,
-    underruns: u64,
-    missing: u64,
-    skipped: u64,
-    rejected: u64,
-    nonzero: u64,
-    overunity: u64,
-    nonfinite: u64,
-    peak: f32,
+    stats: Option<OutputStats>,
 }
 
 struct Shared {
@@ -64,6 +50,7 @@ struct Shared {
     rd: AtomicU64,
     pulled_ns: AtomicU64,
     callback_gap_ns: AtomicU64,
+    diagnostics: bool,
     playing: AtomicBool,
     flush_until: AtomicU64,
     stop_epoch: AtomicU32,
@@ -99,18 +86,20 @@ pub fn open(rate: i32, frame: i32, prefill: i32, playing: bool) -> Option<Opened
         }
         return None;
     }
+    let diagnostics = crate::diagnostics::enabled();
     let shared = std::sync::Arc::new(Shared {
         ring: Mutex::new(Ring {
             samples: vec![0.0; RING_FRAMES * 2],
             ready: false,
             callback_epoch: 0,
-            report_ns: monotonic_ns(),
-            stats: OutputStats::default(),
+            report_ns: if diagnostics { monotonic_ns() } else { 0 },
+            stats: diagnostics.then(OutputStats::default),
         }),
         wr: AtomicU64::new(0),
         rd: AtomicU64::new(0),
         pulled_ns: AtomicU64::new(0),
         callback_gap_ns: AtomicU64::new(0),
+        diagnostics,
         playing: AtomicBool::new(playing),
         flush_until: AtomicU64::new(0),
         stop_epoch: AtomicU32::new(0),
@@ -188,17 +177,14 @@ impl Playback {
         let rd = self.shared.rd.load(Ordering::Acquire);
         let mut ring = lock(&self.shared.ring);
         if wr + frames as u64 - rd > RING_FRAMES as u64 {
-            ring.stats.rejected += frames as u64;
+            if let Some(stats) = &mut ring.stats {
+                stats.rejected += frames as u64;
+            }
             return;
         }
-        ring.stats.produced += frames as u64;
-        for &sample in interleaved {
-            if !sample.is_finite() {
-                ring.stats.nonfinite += 1;
-            } else {
-                ring.stats.peak = ring.stats.peak.max(sample.abs());
-                ring.stats.overunity += u64::from(sample.abs() > 1.0);
-            }
+        if let Some(stats) = &mut ring.stats {
+            stats.produced += frames as u64;
+            stats.observe(interleaved);
         }
         for index in 0..frames {
             let slot = ((wr + index as u64) % RING_FRAMES as u64) as usize;
@@ -206,29 +192,22 @@ impl Playback {
             ring.samples[2 * slot + 1] = interleaved[2 * index + 1];
         }
         self.shared.wr.store(wr + frames as u64, Ordering::Release);
+        let Ring {
+            stats, report_ns, ..
+        } = &mut *ring;
+        let Some(stats) = stats else {
+            return;
+        };
         let now = monotonic_ns();
-        let elapsed = now.saturating_sub(ring.report_ns);
+        let elapsed = now.saturating_sub(*report_ns);
         if elapsed >= 5_000_000_000 {
-            let stats = std::mem::take(&mut ring.stats);
-            ring.report_ns = now;
+            let stats = std::mem::take(stats);
+            *report_ns = now;
             drop(ring);
-            let seconds = elapsed as f64 / 1e9;
-            eprintln!(
-                "audio: output interval={seconds:.3}s produced_hz={:.0} requested_hz={:.0} delivered_hz={:.0} queued={} callback_gap_max_ms={:.2} underruns={} missing={} prefill_silence={} skipped={} rejected={} nonzero={} peak={:.3} overunity_samples={} nonfinite_samples={}",
-                stats.produced as f64 / seconds,
-                stats.requested as f64 / seconds,
-                stats.delivered as f64 / seconds,
+            stats.report(
+                elapsed,
                 self.queued(),
-                self.shared.callback_gap_ns.swap(0, Ordering::Relaxed) as f64 / 1e6,
-                stats.underruns,
-                stats.missing,
-                stats.prefill_missing,
-                stats.skipped,
-                stats.rejected,
-                stats.nonzero,
-                stats.peak,
-                stats.overunity,
-                stats.nonfinite,
+                self.shared.callback_gap_ns.swap(0, Ordering::Relaxed),
             );
         }
     }
@@ -303,11 +282,15 @@ unsafe extern "C" fn callback(
         }
         let shared = &*userdata.cast::<Shared>();
         let now = monotonic_ns();
-        let previous = shared.pulled_ns.swap(now, Ordering::AcqRel);
-        if previous != 0 {
-            shared
-                .callback_gap_ns
-                .fetch_max(now.saturating_sub(previous), Ordering::Relaxed);
+        if shared.diagnostics {
+            let previous = shared.pulled_ns.swap(now, Ordering::AcqRel);
+            if previous != 0 {
+                shared
+                    .callback_gap_ns
+                    .fetch_max(now.saturating_sub(previous), Ordering::Relaxed);
+            }
+        } else {
+            shared.pulled_ns.store(now, Ordering::Release);
         }
         let mut left = additional;
         while left > 0 {
@@ -351,7 +334,9 @@ fn pull(shared: &Shared, out: &mut [f32]) {
         shared.rd.store(wr, Ordering::Release);
         return;
     }
-    ring.stats.requested += frames as u64;
+    if let Some(stats) = &mut ring.stats {
+        stats.requested += frames as u64;
+    }
     let mut prefill = shared.frame.max(0) as u64 * shared.prefill.max(0) as u64;
     if prefill < frames as u64 {
         prefill = frames as u64;
@@ -361,7 +346,9 @@ fn pull(shared: &Shared, out: &mut [f32]) {
     }
     if !ring.ready {
         if have < prefill {
-            ring.stats.prefill_missing += frames as u64;
+            if let Some(stats) = &mut ring.stats {
+                stats.prefill_missing += frames as u64;
+            }
             out.fill(0.0);
             return;
         }
@@ -370,21 +357,30 @@ fn pull(shared: &Shared, out: &mut [f32]) {
     let keep = prefill.max(shared.target.load(Ordering::Acquire).max(0) as u64) + frames as u64;
     let slack = shared.rate.max(0) as u64 * SLACK_MS / 1000;
     if have > keep + slack {
-        ring.stats.skipped += have - keep;
+        if let Some(stats) = &mut ring.stats {
+            stats.skipped += have - keep;
+        }
         rd = wr - keep;
         have = keep;
     }
     let count = frames.min(have as usize);
-    ring.stats.delivered += count as u64;
     for index in 0..count {
         let slot = ((rd + index as u64) % RING_FRAMES as u64) as usize;
         out[2 * index] = ring.samples[2 * slot];
         out[2 * index + 1] = ring.samples[2 * slot + 1];
-        ring.stats.nonzero += u64::from(out[2 * index] != 0.0 || out[2 * index + 1] != 0.0);
+    }
+    if let Some(stats) = &mut ring.stats {
+        stats.delivered += count as u64;
+        stats.nonzero += out[..2 * count]
+            .chunks_exact(2)
+            .filter(|pair| pair[0] != 0.0 || pair[1] != 0.0)
+            .count() as u64;
+        if count < frames {
+            stats.underruns += 1;
+            stats.missing += (frames - count) as u64;
+        }
     }
     if count < frames {
-        ring.stats.underruns += 1;
-        ring.stats.missing += (frames - count) as u64;
         out[2 * count..].fill(0.0);
         ring.ready = false;
     }
