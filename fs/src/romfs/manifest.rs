@@ -76,9 +76,6 @@ fn one_line(line: &str, dir: &Path, index: &ImageIndex) -> Result<Draft, LoadErr
     let size = parse_size(size_text)?;
     let digest = parse_hex(sha_text).ok_or(LoadError::Manifest)?;
     let added = orig_text == "-";
-    if !added {
-        parse_hex(orig_text).ok_or(LoadError::Manifest)?;
-    }
     let found = index.find(name);
     if added && found.is_some() {
         return Err(LoadError::OverlayAdded);
