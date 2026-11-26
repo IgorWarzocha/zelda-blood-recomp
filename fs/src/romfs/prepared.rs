@@ -4,7 +4,7 @@
 
 use std::path::Path;
 
-use crate::sha256::Sha256;
+use sha2::{Digest, Sha256};
 
 use super::RomFs;
 use super::error::LoadError;
@@ -24,7 +24,7 @@ impl RomFs {
         let image_size = listed.image_size;
         let bytes = index_bytes(listed)?;
         let expected = IndexExpectation {
-            digest: Sha256::hash(&bytes),
+            digest: Sha256::digest(&bytes).into(),
             file_count,
             image_size,
             image_digest: None,
