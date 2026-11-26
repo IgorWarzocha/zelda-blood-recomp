@@ -1,9 +1,12 @@
 //! Standard reverb FDN from Ryujinx.Audio/MacNativeGames audio_effects.c (MIT).
+//! Delay storage is `dasp_ring_buffer`. The one-pole damping is a Direct Form I biquad.
 use super::{
     ReverbParam, channel_ok,
-    line::{Line, gain10, samples},
+    line::{gain10, samples},
 };
 use crate::Error;
+use crate::reverb::delay::{DelayLine, passthrough, retune};
+use biquad::{Biquad, DirectForm1};
 
 const FDN: [[f32; 4]; 4] = [
     [53.953247, 79.192566, 116.238770, 130.615295],
@@ -36,10 +39,8 @@ const PRE: [f32; 5] = [12.5, 40.0, 50.0, 50.0, 0.0];
 #[derive(Clone, Debug)]
 pub(super) struct Reverb {
     pub param: ReverbParam,
-    line: [Line; 10],
-    history: [f32; 4],
-    direct: [f32; 4],
-    previous: [f32; 4],
+    line: [DelayLine; 10],
+    damp: [DirectForm1<f32>; 4],
     decay_rate: f32,
     early_time: [usize; 10],
     early_gain: [f32; 10],
@@ -65,7 +66,7 @@ impl Reverb {
         validate(&param)?;
         let rate = (param.sample_rate as u32) >> 14;
         let line = std::array::from_fn(|i| {
-            Line::new(
+            DelayLine::new(samples(
                 rate,
                 match i {
                     0..=3 => FDN[1][i],
@@ -79,15 +80,13 @@ impl Reverb {
                     }
                     _ => 5.0,
                 },
-            )
+            ))
         });
         param.status = 0;
         let mut state = Self {
             param,
             line,
-            history: [0.0; 4],
-            direct: [0.0; 4],
-            previous: [0.0; 4],
+            damp: std::array::from_fn(|_| passthrough()),
             decay_rate: 0.0,
             early_time: [0; 10],
             early_gain: [0.0; 10],
@@ -109,10 +108,10 @@ impl Reverb {
         let mode = param.early_mode as usize;
         for i in 0..10 {
             let n = samples(rate, EARLY_TIME[mode][i] + param.pre_delay as f32 / 16384.0);
-            self.early_time[i] = n.min(self.line[8].max) + 1;
+            self.early_time[i] = n.min(self.line[8].max()) + 1;
             self.early_gain[i] = EARLY_GAIN[mode][i] * (param.early_gain as f32 / 16384.0);
             // The C reference rejects an out-of-bounds tap; reject before rendering.
-            if self.early_time[i] > self.line[8].count {
+            if self.early_time[i] > self.line[8].delay() {
                 return Err(Error::Rejected("audio reverb early delay tap"));
             }
         }
@@ -121,15 +120,18 @@ impl Reverb {
             self.early_gain[5] *= 0.5;
         }
         self.pre_time =
-            samples(rate, PRE[mode] + param.pre_delay as f32 / 16384.0).min(self.line[8].max);
+            samples(rate, PRE[mode] + param.pre_delay as f32 / 16384.0).min(self.line[8].max());
         let decay = param.decay as f32 / 16384.0;
         let hf = param.hf_decay as f32 / 16384.0;
         let co = ((1280.0 / rate as f32) * (std::f32::consts::PI / 180.0)).cos();
         self.decay_rate = 0.6 * (1.0 - param.coloration as f32 / 16384.0);
+        for filter in &mut self.damp {
+            filter.reset_state();
+        }
         for i in 0..4 {
             self.line[i].set(samples(rate, FDN[param.late_mode as usize][i]));
             self.line[4 + i].set(samples(rate, DECAY[param.late_mode as usize][i]));
-            let a = -3.0 * (self.line[i].count + self.line[i + 4].count) as f32;
+            let a = -3.0 * (self.line[i].delay() + self.line[i + 4].delay()) as f32;
             let b = a / (decay * rate as f32);
             let mut c = 0.0;
             if hf < 0.995 {
@@ -138,9 +140,8 @@ impl Reverb {
                 let g = 2.0 - e * 2.0 * co;
                 c = (g - (g * g - f * f * 4.0).sqrt()) / (f * 2.0);
             }
-            self.direct[i] = gain10(b / 1000.0) * (1.0 - c) * 0.7071;
-            self.previous[i] = c;
-            self.history[i] = 0.0;
+            let direct = gain10(b / 1000.0) * (1.0 - c) * 0.7071;
+            retune(&mut self.damp[i], direct, 0.0, c);
         }
         Ok(())
     }
@@ -171,19 +172,17 @@ impl Reverb {
             sum += x[c] * (p.reverb_gain as f32 / 16384.0);
         }
         self.line[8].update(sum);
-        let at = self.pre_time.min(self.line[8].count - 1);
+        let at = self.pre_time.min(self.line[8].delay() - 1);
         let late = self.line[8].tap(at, -1) * (p.late_gain as f32 / 16384.0);
         let mut v = [0.0; 4];
         for (i, value) in v.iter_mut().enumerate() {
-            *value = self.line[i].read() * self.direct[i] + self.history[i] * self.previous[i];
-            self.history[i] = *value;
+            let x = self.line[i].read();
+            *value = self.damp[i].run(x);
         }
         let fb = [v[2] + v[1], -v[0] - v[3], v[0] - v[3], v[1] - v[2]];
         for i in 0..4 {
-            let d = self.line[4 + i].read();
-            let z = fb[i] + late - self.decay_rate * d;
-            v[i] = self.line[4 + i].update(z) + z * self.decay_rate;
-            self.line[i].update(v[i]);
+            v[i] = self.line[4 + i].allpass(fb[i] + late, self.decay_rate);
+            self.line[i].write(v[i]);
         }
         if n == 1 {
             for value in v {
