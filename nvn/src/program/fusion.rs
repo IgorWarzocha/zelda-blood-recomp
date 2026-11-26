@@ -32,7 +32,9 @@ impl Fragment {
     }
 
     fn owned_encoding_input_bytes(&self) -> usize {
-        self.gate.as_ref().map_or(0, |gate| gate.owned_input_bytes())
+        self.gate
+            .as_ref()
+            .map_or(0, |gate| gate.owned_input_bytes())
             + self.launches.capacity() * std::mem::size_of::<Op>()
             + self.bridges.capacity() * std::mem::size_of::<(crate::AliasPosition, Vec<Op>)>()
             + self
