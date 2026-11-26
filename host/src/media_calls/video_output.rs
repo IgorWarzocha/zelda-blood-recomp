@@ -111,23 +111,21 @@ impl Output {
                 );
             }
             player::movie_picture(*movie_source, u64::from(slot.sequence), slot.pts_ns);
-            let capture_pending = audit
-                .as_ref()
-                .map(|audit| Ok::<_, BootFault>(video_audit::lock(audit)?.wants_frame()))
-                .transpose()?
-                .unwrap_or(false);
-            nonblank = pictures.delivered(
-                decoder,
-                slot,
-                Region {
-                    x,
-                    y,
-                    cols: delivered_cols,
-                    rows: delivered_rows,
-                },
-                [a[6], a[9]],
-                capture_pending,
-            )?;
+            if let Some(audit) = audit {
+                let capture_pending = video_audit::lock(audit)?.wants_frame();
+                nonblank = pictures.delivered(
+                    decoder,
+                    slot,
+                    Region {
+                        x,
+                        y,
+                        cols: delivered_cols,
+                        rows: delivered_rows,
+                    },
+                    [a[6], a[9]],
+                    capture_pending,
+                )?;
+            }
         }
         if let Some(audit) = audit {
             video_audit::lock(audit)?.observe(decoder, slot, a, nonblank)?;

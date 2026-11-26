@@ -361,7 +361,7 @@ def main():
                 input_active = ((not gate.failure or observing_failure) and input_start is not None
                                 and elapsed >= input_start + args.input_delay
                                 and (held or elapsed >= next_press)
-                                and (args.mode == "load" or gate.visible_source_at is not None))
+                                and (args.mode == "load" or "video-nonblank-observed" in gate.seen))
                 input_active = input_active and (args.input_pulses is None or
                                                  presses < args.input_pulses or held)
                 # The host's runtime deadline can itself be stuck behind the

@@ -1,5 +1,5 @@
 - Retained published picture → immutable pixels + playback identity for copies, classification and diagnostics. No diagnostic re-decode, readback or full clone.
-- `video_progress` → only after real guest Y/UV copies. Clip to their actual shared pixel rectangle, including short destinations. Delivery/PTS ≠ rendered-image acceptance.
+- `video_progress` is video-audit-only and runs after real guest Y/UV copies. Clip to their actual shared pixel rectangle, including short destinations. Delivery/PTS ≠ rendered-image acceptance.
 - Movie HUD → guest Start/Stop/Flush/Finalize + accepted input/terminal-output release. Input EOS drains until real terminal picture release. No PTS timeout. Carry playback token through copies → late copy can't undo teardown.
 - Bound delivered pixels by Y/UV extrema. Only proven all-black skips exact RGB count. Else reuse NV12 chroma per clipped 2x2 block. Keep exact limited-BT.709 threshold and odd-origin crop. Classify, write output and do audit IO from retained picture outside global video State. No audit/progress mutex under State.
 - Private `ZELDA_VIDEO_FRAME_DUMP_PATH` one-shot → same nonblank delivered-content predicate as source progress. Independent of first-four-picture audit histogram cap. Don't spend it on a fade.
