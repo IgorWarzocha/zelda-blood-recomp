@@ -52,6 +52,7 @@ enum OwnerPlane {
 #[derive(Default)]
 pub(in crate::graphics::guest_memory) struct Aliases {
     current: Planes,
+    coverage_epoch: planes::CoverageEpoch,
     pub(in crate::graphics::guest_memory) host_visible: HostReleases,
     replicas: replicas::Replicas,
     words: Words,
@@ -266,6 +267,7 @@ impl Aliases {
         self.words.retire(range.clone());
         self.replicas.invalidate(&range, None);
         self.current.remove(range);
+        self.coverage_epoch = planes::CoverageEpoch::default();
     }
 
     pub(in crate::graphics::guest_memory) fn unowned(&self, range: Range<u64>) -> Vec<Range<u64>> {

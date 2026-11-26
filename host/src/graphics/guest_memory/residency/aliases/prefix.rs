@@ -126,17 +126,35 @@ impl AliasPrefix {
             &accepted.replicas
         };
         points.iter().all(|point| {
-            point.writers.is_some()
-                && point.operands(None).filter(|a| a.write).all(|a| {
-                    replicas.owns(&a.image)
-                        || a.image.geometry.ranges.iter().all(|range| {
-                            accepted
-                                .current
-                                .gaps(range.clone())
-                                .into_iter()
-                                .all(|gap| self.state.pending.current.gaps(gap).is_empty())
-                        })
-                })
+            let Some(writers) = &point.writers else {
+                return false;
+            };
+            writers.images.iter().all(|image| {
+                let coverage = &image.geometry.committed_coverage;
+                let epoch = accepted.coverage_epoch.0;
+                if coverage.load(Ordering::Relaxed) == epoch {
+                    return true;
+                }
+                if replicas.owns(image) {
+                    if !self.initialized {
+                        coverage.store(epoch, Ordering::Relaxed);
+                    }
+                    return true;
+                }
+                let mut committed = true;
+                for range in &image.geometry.ranges {
+                    for gap in accepted.current.gaps(range.clone()) {
+                        committed = false;
+                        if !self.state.pending.current.gaps(gap).is_empty() {
+                            return false;
+                        }
+                    }
+                }
+                if committed {
+                    coverage.store(epoch, Ordering::Relaxed);
+                }
+                true
+            })
         })
     }
 

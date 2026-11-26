@@ -57,9 +57,13 @@ pub(crate) struct RetiredProgram {
 impl Program {
     pub(crate) fn scene_lineage_operations(&self, mut visit: impl FnMut(u64, usize, &Op, bool)) {
         for stream in self.0.streams() {
-            let (source, gated) = (stream.source.identity, stream.gate.is_some());
-            for (op, command) in stream.ops().enumerate() {
-                visit(source, op, command, gated);
+            for (at, (command, original, _)) in stream.positioned().enumerate() {
+                visit(
+                    stream.source.identity,
+                    at,
+                    command,
+                    original && stream.gate.is_some(),
+                );
             }
         }
     }
@@ -79,10 +83,19 @@ impl Program {
     }
 
     pub fn mapping_witnesses(&self) -> impl Iterator<Item = crate::MapWitness> + '_ {
-        std::iter::once(&*self.0.source)
-            .chain(self.0.tail.iter().map(|fragment| &*fragment.source))
-            .flat_map(|source| &source.mappings)
-            .map(|mapping| crate::MapWitness(Arc::clone(mapping)))
+        self.0.streams().flat_map(|stream| {
+            stream
+                .source
+                .mappings
+                .iter()
+                .cloned()
+                .map(crate::MapWitness)
+                .chain(
+                    stream
+                        .predicate_reads()
+                        .flat_map(crate::PhysicalSlice::mapping_witnesses),
+                )
+        })
     }
 
     pub(crate) fn timestamp_destinations(&self) -> impl Iterator<Item = &crate::allocation::Span> {
@@ -129,9 +142,10 @@ impl Program {
     }
 
     pub fn refers_to(&self, query: &impl crate::ResourceQuery) -> bool {
-        std::iter::once(&*self.0.source)
-            .chain(self.0.tail.iter().map(|fragment| &*fragment.source))
-            .any(|source| source.refers_to(query))
+        self.0.streams().any(|stream| {
+            stream.source.refers_to(query)
+                || stream.predicate_reads().any(|slice| slice.referred_by(query))
+        })
     }
 
     /// Explain an already rejected lifetime query from current source owners.
@@ -139,15 +153,20 @@ impl Program {
         &self,
         query: &impl crate::ResourceQuery,
     ) -> Option<crate::ResourceMatch> {
-        std::iter::once(&*self.0.source)
-            .chain(self.0.tail.iter().map(|fragment| &*fragment.source))
-            .enumerate()
-            .find_map(|(source, owner)| {
-                owner.resource_match(query).map(|mut matched| {
-                    matched.source = source;
-                    matched
-                })
+        self.0.streams().enumerate().find_map(|(source, stream)| {
+            let matched = stream.source.resource_match(query).or_else(|| {
+                stream
+                    .predicate_reads()
+                    .any(|slice| slice.referred_by(query))
+                    .then(|| {
+                        crate::ResourceMatch::at("predicate_operand", None, None, &stream.source.ops)
+                    })
+            });
+            matched.map(|mut matched| {
+                matched.source = source;
+                matched
             })
+        })
     }
 
     pub fn texture_writes(&self) -> &[crate::TextureAccess] {
@@ -216,7 +235,10 @@ impl Program {
         device: &crate::Device,
     ) -> Result<crate::PredicateDraw, &'static str> {
         predicate::admit(self, device)?;
-        Ok(crate::PredicateDraw(self.clone()))
+        Ok(crate::PredicateDraw {
+            original: self.clone(),
+            launches: Vec::new(),
+        })
     }
 
     /// Qualify the original draw using its exact ordered material selection.
@@ -265,38 +287,6 @@ impl Program {
     pub fn predicates_image_writes(&self) -> bool {
         self.0.gate.is_some()
     }
-
-    pub(crate) fn with_gpu_gate(&self, gate: Arc<crate::predicate::Gate>) -> Self {
-        if platform::frame_trace::event_enabled("nvn_predicate_private_setup")
-            && matches!(
-                self.0.source.ops.first(),
-                Some(Op::Copy {
-                    origin: crate::commands::CopyOrigin::DrawOperand,
-                    ..
-                })
-            )
-        {
-            platform::frame_trace::event(
-                "nvn_predicate_private_setup",
-                format_args!(
-                    "body={:x} copies={}",
-                    self.lifetime_key().0,
-                    self.0.source.ops.len() - 1,
-                ),
-            );
-        }
-        let mut gated = Compiled::unencoded(
-            self.0.source.clone(),
-            self.0.ctx.clone(),
-            self.0.checked.load(Ordering::Relaxed),
-            Product::Linking(Box::default()),
-        );
-        let product = Arc::get_mut(&mut gated.0).unwrap();
-        product._launches = predicate::lend_launches(&self.0._launches);
-        product.gate = Some(gate);
-        product.gate_original = Some(self.0.gate_original.as_ref().unwrap_or(self).clone());
-        gated
-    }
 }
 
 #[derive(Clone, Copy)]
@@ -310,7 +300,7 @@ pub(crate) struct Compiled {
     _bridges: Vec<(usize, Vec<Op>)>,
     _launches: Vec<Op>,
     _report_cuts: Box<[observation::ReportSelection]>,
-    gate: Option<Arc<crate::predicate::Gate>>,
+    gate: Option<crate::predicate::Binding>,
     gate_original: Option<Program>,
     tail: Box<[fusion::Fragment]>,
     product: Product,
@@ -321,7 +311,8 @@ pub(crate) struct Compiled {
 
 enum Product {
     Ready(Encoding),
-    Linking(Box<ordered::Encodings>),
+    // A gated invocation cannot reuse a source-only material selection.
+    Linking(Option<Box<ordered::Encodings>>),
     Recording(preparation::Completion),
 }
 
@@ -443,11 +434,10 @@ impl Compiled {
     pub fn validate(&self, maps: &Maps) -> Result<(), Error> {
         let revision = maps.revision();
         if self.checked.load(Ordering::Relaxed) != revision {
-            if std::iter::once(&*self.source)
-                .chain(self.tail.iter().map(|f| &*f.source))
-                .flat_map(|source| &source.mappings)
-                .any(|m| !maps.current(m))
-            {
+            if self.streams().any(|stream| {
+                stream.source.mappings.iter().any(|m| !maps.current(m))
+                    || stream.predicate_reads().any(|slice| !slice.mappings_current())
+            }) {
                 return Err(Error::StaleMapping);
             }
             self.checked.store(revision, Ordering::Relaxed);
@@ -459,7 +449,7 @@ impl Compiled {
             source: &self.source,
             bridges: &self._bridges,
             launches: &self._launches,
-            gate: self.gate.as_deref(),
+            gate: self.gate.as_ref(),
             report_cuts: &self._report_cuts,
         })
         .chain(self.tail.iter().map(|fragment| fragment.stream()))

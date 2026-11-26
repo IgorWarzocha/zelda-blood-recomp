@@ -10,7 +10,7 @@ pub(super) struct Fragment {
     pub source: Arc<Source>,
     pub bridges: Vec<(usize, Vec<Op>)>,
     pub launches: Vec<Op>,
-    pub gate: Option<Arc<crate::predicate::Gate>>,
+    pub gate: Option<crate::predicate::Binding>,
     pub report_cuts: Box<[super::observation::ReportSelection]>,
 }
 
@@ -20,13 +20,15 @@ impl Fragment {
             source: &self.source,
             bridges: &self.bridges,
             launches: &self.launches,
-            gate: self.gate.as_deref(),
+            gate: self.gate.as_ref(),
             report_cuts: &self.report_cuts,
         }
     }
 
     fn op_count(&self) -> usize {
-        self.source.ops.len() + self.bridges.iter().map(|(_, ops)| ops.len()).sum::<usize>()
+        self.source.ops.len()
+            + usize::from(self.gate.as_ref().is_some_and(|gate| gate.prelude().is_some()))
+            + self.bridges.iter().map(|(_, ops)| ops.len()).sum::<usize>()
     }
 
     fn owned_encoding_input_bytes(&self) -> usize {

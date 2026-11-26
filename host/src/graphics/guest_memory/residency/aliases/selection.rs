@@ -152,13 +152,6 @@ impl AliasPoint {
         self.material_groups(selected)
             .chain(self.images.iter().map(|effect| Group::new(effect)))
     }
-
-    pub(super) fn operands<'p>(
-        &'p self,
-        selected: Option<&'p Prepared>,
-    ) -> impl Iterator<Item = &'p Access> + Clone {
-        self.groups(selected).flat_map(Group::all)
-    }
 }
 
 #[derive(Default)]

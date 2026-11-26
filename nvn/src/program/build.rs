@@ -32,7 +32,7 @@ impl Compiled {
                 source,
                 ctx.clone(),
                 revision,
-                Product::Linking(Box::default()),
+                Product::Linking(Some(Box::default())),
             ));
         }
         Self::build(ctx, source, Vec::new(), Vec::new(), revision, clock)
@@ -102,7 +102,7 @@ impl Compiled {
             source: &source,
             bridges: &bridges,
             launches: &replacements,
-            gate: gate.as_deref(),
+            gate: gate.as_ref(),
             report_cuts: &report_cuts,
         };
         let streams = std::iter::once(stream).chain(tail.iter().map(|f| f.stream()));

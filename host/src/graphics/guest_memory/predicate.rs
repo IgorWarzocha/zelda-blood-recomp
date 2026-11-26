@@ -23,11 +23,11 @@ enum CpuOperand {
 }
 
 #[derive(Clone, Copy)]
-struct CpuWord {
-    at: u64,
-    serial: u64,
+pub(super) struct CpuWord {
+    pub(super) at: u64,
+    pub(super) serial: u64,
     offset: u64,
-    physical: u64,
+    pub(super) physical: u64,
 }
 
 pub(in crate::graphics) enum Ordered {
@@ -45,6 +45,13 @@ enum Word {
 pub(in crate::graphics) struct DeviceWords([Word; 2]);
 
 impl DeviceWords {
+    pub(super) fn reads(self) -> impl Iterator<Item = CpuWord> {
+        self.0.into_iter().filter_map(|word| match word {
+            Word::Raw(word) => Some(word),
+            Word::Immediate(_) => None,
+        })
+    }
+
     pub(in crate::graphics) fn bind(
         self,
         device: &nvn::Device,

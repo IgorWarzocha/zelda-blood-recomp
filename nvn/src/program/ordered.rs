@@ -217,9 +217,8 @@ impl Device {
         program.validate(&self.maps)?;
         let report_cuts = super::observation::report_nominations(program, report_demands);
         let key = if transfers.is_empty()
-            && program.gate.is_none()
             && !program.source.metadata().has_scene
-            && let super::Product::Linking(cache) = &program.product
+            && let super::Product::Linking(Some(cache)) = &program.product
         {
             let key = Encodings::key(launches, report_cuts.clone());
             if let Some(bound) = cache.lookup(&key)? {
@@ -293,14 +292,6 @@ impl Device {
             report_cuts,
         })
     }
-}
-
-pub(super) fn interleaved<'a>(
-    source: &'a super::Source,
-    parts: &'a [(usize, Vec<Op>)],
-    replacements: &'a [Op],
-) -> impl Iterator<Item = (&'a Op, bool)> {
-    interleaved_positions(source, parts, replacements).map(|(op, original, _)| (op, original))
 }
 
 pub(super) fn interleaved_positions<'a>(

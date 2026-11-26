@@ -1,7 +1,7 @@
 //! Retain the complete blocked publication interval at its last raw consumer.
 //! Original source indices carry immutable allocation identity through caching.
 use super::super::{
-    Compiled, Program, Source, buffers, ordered,
+    Compiled, Program, Source, buffers,
     stream::{Entry, Stream},
 };
 use super::outputs::Outputs;
@@ -106,9 +106,7 @@ pub(in crate::program) fn entries<'a>(
     let mut cuts = Vec::new();
     for (source, stream) in streams.enumerate() {
         let mut selected = stream.report_cuts.iter().peekable();
-        for (op, original, index) in
-            ordered::interleaved_positions(stream.source, stream.bridges, stream.launches)
-        {
+        for (op, original, index) in stream.positioned() {
             let mut destinations = Vec::new();
             if original {
                 while let Some(cut) = selected.next_if(|cut| cut.after == index) {
@@ -125,7 +123,11 @@ pub(in crate::program) fn entries<'a>(
             entries.push(Entry {
                 source,
                 op,
-                gate: if original { stream.gate } else { None },
+                gate: if original {
+                    stream.gate.map(crate::predicate::Binding::gate)
+                } else {
+                    None
+                },
                 report_cut,
             });
         }

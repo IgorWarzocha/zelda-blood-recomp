@@ -19,7 +19,7 @@ impl Condition {
         prefix: &[nvn::Program],
         tail: Option<u64>,
         preparation: &mut IssuePreparation,
-    ) -> Option<([nvn::Program; 2], GateInputs)> {
+    ) -> Option<(nvn::Program, GateInputs)> {
         let mut attempt = || {
             if !gpu.device.caps().conditional_rendering {
                 return Err("capability");
@@ -31,22 +31,29 @@ impl Condition {
             let operands = words
                 .bind(gpu.device, self.address)
                 .ok_or("operand-mapping")?;
-            let (draw, inputs) =
+            let (draw, mut inputs) =
                 gpu.resources
                     .qualify_gpu_gated_draw(gpu.device, gpu.space, &body, preparation)?;
             let resources = &*gpu.resources;
-            gpu.device
-                .predicate_programs(draw, operands, self.not_equal, self.address, || {
-                    resources.predicate_lineage(self.address, prefix, tail)
-                })
-                .map(|programs| (programs, inputs))
-                .map_err(|error| {
-                    platform::frame_trace::event(
-                        "nvn_predicate_device",
-                        format_args!("detail={error:?} test={self:?}"),
-                    );
-                    "encoding"
-                })
+            let lineage = || resources.predicate_lineage(self.address, prefix, tail);
+            let encoded = if resources.resident_predicate(words, preparation, &inputs) {
+                gpu.device
+                    .predicate_program(draw, operands, self.not_equal, self.address, lineage)
+            } else {
+                gpu.device
+                    .predicate_programs(draw, operands, self.not_equal, self.address, lineage)
+                    .map(|[comparison, body]| {
+                        inputs.retain_comparison(comparison);
+                        body
+                    })
+            };
+            encoded.map(|body| (body, inputs)).map_err(|error| {
+                platform::frame_trace::event(
+                    "nvn_predicate_device",
+                    format_args!("detail={error:?} test={self:?}"),
+                );
+                "encoding"
+            })
         };
         match attempt() {
             Ok(programs) => Some(programs),

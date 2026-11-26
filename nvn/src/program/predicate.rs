@@ -51,31 +51,10 @@ pub(super) fn selected(
         .collect::<Result<Vec<_>, _>>()?;
     // Every late launch is covered by the exact position check above.
     // Other launches already own their checked binding from construction.
-    if launches.is_empty() {
-        return Ok(crate::PredicateDraw(program.clone()));
-    }
-    let mut selected = Compiled::unencoded(
-        body.source.clone(),
-        body.ctx.clone(),
-        body.checked.load(std::sync::atomic::Ordering::Relaxed),
-        Product::Linking(Box::default()),
-    );
-    let product = Arc::get_mut(&mut selected.0).unwrap();
-    product._launches = launches;
-    // Retain the original logical source and its mapping/retirement identity;
-    // these replacements own native bindings, not a new byte authority.
-    product.gate_original = Some(program.clone());
-    Ok(crate::PredicateDraw(selected))
-}
-
-pub(super) fn lend_launches(launches: &[Op]) -> Vec<Op> {
-    launches
-        .iter()
-        .map(|op| match op {
-            Op::Launch(launch) => Op::Launch(launch.clone()),
-            _ => unreachable!("ordered replacements are launches"),
-        })
-        .collect()
+    Ok(crate::PredicateDraw {
+        original: program.clone(),
+        launches,
+    })
 }
 
 fn shape(program: &Program, device: &Device) -> Result<(), &'static str> {
@@ -207,5 +186,40 @@ fn unsupported(op: &Op) -> &'static str {
         Op::Clear(_) | Op::ColorMask(_) | Op::StencilMask(_) | Op::Launch(_) => {
             unreachable!("native actions were admitted")
         }
+    }
+}
+
+impl crate::PredicateDraw {
+    pub(crate) fn with_gpu_gate(self, gate: crate::predicate::Binding) -> Program {
+        let original = self.original;
+        if platform::frame_trace::event_enabled("nvn_predicate_private_setup")
+            && matches!(
+                original.0.source.ops.first(),
+                Some(Op::Copy {
+                    origin: crate::commands::CopyOrigin::DrawOperand,
+                    ..
+                })
+            )
+        {
+            platform::frame_trace::event(
+                "nvn_predicate_private_setup",
+                format_args!(
+                    "body={:x} copies={}",
+                    original.lifetime_key().0,
+                    original.0.source.ops.len() - 1,
+                ),
+            );
+        }
+        let mut gated = Compiled::unencoded(
+            original.0.source.clone(),
+            original.0.ctx.clone(),
+            original.0.checked.load(std::sync::atomic::Ordering::Relaxed),
+            Product::Linking(None),
+        );
+        let product = Arc::get_mut(&mut gated.0).unwrap();
+        product._launches = self.launches;
+        product.gate = Some(gate);
+        product.gate_original = Some(original);
+        gated
     }
 }

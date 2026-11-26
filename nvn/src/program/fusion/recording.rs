@@ -75,7 +75,7 @@ enum Output {
 fn publish(publication: Publication, program: &Program) -> Result<(), Error> {
     if let Some((source, key)) = publication
         && program.0.encoding()?.generated_use().is_none()
-        && let crate::program::Product::Linking(cache) = &source.0.product
+        && let crate::program::Product::Linking(Some(cache)) = &source.0.product
     {
         cache.insert(key, program)?;
     }

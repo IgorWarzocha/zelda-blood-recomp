@@ -98,7 +98,7 @@ impl Ready {
 
     pub fn push_gate(
         &mut self,
-        pair: [nvn::Program; 2],
+        body: nvn::Program,
         inputs: GateInputs,
         gpu: &mut Gpu<'_>,
     ) -> Result<(), BootFault> {
@@ -106,10 +106,10 @@ impl Ready {
             gpu.device,
             gpu.space,
             &mut self.preparation,
-            &pair,
+            &body,
             inputs,
         )?;
-        self.programs.extend(pair);
+        self.programs.push(body);
         self.gpu_gates += 1;
         Ok(())
     }

@@ -3,6 +3,16 @@
 //! the index at the same owner boundary; holes and pending overlays stay exact.
 use super::*;
 
+/// Identifies one committed byte domain between physical retirements.
+pub(super) struct CoverageEpoch(pub(super) u64);
+
+impl Default for CoverageEpoch {
+    fn default() -> Self {
+        static NEXT: AtomicU64 = AtomicU64::new(1);
+        Self(NEXT.fetch_add(1, Ordering::Relaxed))
+    }
+}
+
 #[derive(Default)]
 pub(super) struct Planes {
     all: Intervals<OwnerPlane>,

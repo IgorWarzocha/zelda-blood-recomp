@@ -11,9 +11,11 @@ use std::sync::{
     Arc, Mutex,
     atomic::{AtomicUsize, Ordering},
 };
+mod binding;
 pub(crate) mod diagnostic;
 pub(crate) mod transfer;
 mod values;
+pub(crate) use binding::Binding;
 
 #[derive(Debug, Default)]
 pub struct PredicateLineage {
@@ -27,7 +29,10 @@ pub enum PredicateOperand {
     Immediate(u64),
     Device(PhysicalSlice),
 }
-pub struct PredicateDraw(pub(crate) Program);
+pub struct PredicateDraw {
+    pub(crate) original: Program,
+    pub(crate) launches: Vec<Op>,
+}
 
 pub(crate) struct Engine {
     ctx: Arc<Context>,
@@ -95,6 +100,51 @@ impl Device {
         guest_address: u64,
         lineage: impl FnOnce() -> PredicateLineage,
     ) -> Result<[Program; 2], Error> {
+        let comparison =
+            self.draw_comparison(&draw, operands, not_equal, guest_address, lineage, false)?;
+        let mut recording = self.begin_recording();
+        self.record(&mut recording, |r| {
+            let result = PhysicalSlice::private(comparison.result().clone(), true);
+            r.attach(&result, false, true, false)?;
+            for read in comparison.reads.iter().flatten() {
+                r.attach(read, true, false, false)?;
+            }
+            r.ops.push(Op::Compare(comparison.clone()));
+            Ok(())
+        })?;
+        let prelude = self.finish_linkable(recording)?;
+        let gated = draw.with_gpu_gate(Binding::Separate(comparison.gate.clone()));
+        Ok([prelude, gated])
+    }
+
+    /// The caller has already admitted the two original reads at this ordered
+    /// cut. Neither a representation bridge nor a preservation copy separates
+    /// this comparison from the gated body. Both still execute on the device.
+    pub fn predicate_program(
+        &mut self,
+        draw: PredicateDraw,
+        operands: [PredicateOperand; 2],
+        not_equal: bool,
+        guest_address: u64,
+        lineage: impl FnOnce() -> PredicateLineage,
+    ) -> Result<Program, Error> {
+        let comparison =
+            self.draw_comparison(&draw, operands, not_equal, guest_address, lineage, true)?;
+        Ok(draw.with_gpu_gate(Binding::inline(comparison)))
+    }
+
+    fn draw_comparison(
+        &mut self,
+        draw: &PredicateDraw,
+        operands: [PredicateOperand; 2],
+        not_equal: bool,
+        guest_address: u64,
+        lineage: impl FnOnce() -> PredicateLineage,
+        inline: bool,
+    ) -> Result<Arc<Comparison>, Error> {
+        if !Arc::ptr_eq(self.context(), &draw.original.0.ctx) {
+            return Err(Error::WrongDevice);
+        }
         if !self.caps().conditional_rendering {
             return Err(Error::Invalid("native render predicate unsupported"));
         }
@@ -126,14 +176,14 @@ impl Device {
             },
         });
         let diagnostic = if engine.tracing {
-            let sources = draw.0.diagnostic_sources();
+            let sources = draw.original.diagnostic_sources();
             if !sources.is_empty() {
                 let ordinal = engine.trace_count.fetch_add(1, Ordering::Relaxed);
                 if ordinal < diagnostic::MAX_SNAPSHOTS {
                     Some(Arc::new(diagnostic::Snapshot::new(
                         self.context(),
                         sources,
-                        draw.0.lifetime_key().0,
+                        draw.original.lifetime_key().0,
                         guest_address,
                         not_equal,
                         &operands,
@@ -154,36 +204,38 @@ impl Device {
         } else {
             None
         };
-        let mut recording = self.begin_recording();
-        self.record(&mut recording, |r| {
-            let result = PhysicalSlice::private(gate.read.span.clone(), true);
-            r.attach(&result, false, true, false)?;
-            let mut words = [u64::from(not_equal) << 2, 0, 0, result.address()];
-            let mut reads = [None, None];
-            for (index, operand) in operands.into_iter().enumerate() {
-                words[index + 1] = match operand {
-                    PredicateOperand::Immediate(value) => value,
-                    PredicateOperand::Device(slice) => {
-                        if slice.size() != 8 || slice.address() % 8 != 0 {
-                            return Err(Error::Invalid("unaligned render predicate operand"));
-                        }
-                        r.attach(&slice, true, false, false)?;
-                        words[0] |= 1 << index;
-                        let address = slice.address();
-                        reads[index] = Some(slice);
-                        address
+        let address = gate.read.span.buffer.address + gate.read.span.offset;
+        let mut words = [u64::from(not_equal) << 2, 0, 0, address];
+        let mut reads = [None, None];
+        for (index, operand) in operands.into_iter().enumerate() {
+            words[index + 1] = match operand {
+                PredicateOperand::Immediate(value) => value,
+                PredicateOperand::Device(slice) => {
+                    if slice.size() != 8 || slice.address() % 8 != 0 {
+                        return Err(Error::Invalid("unaligned render predicate operand"));
                     }
-                };
-            }
-            r.ops.push(Op::Compare(Arc::new(Comparison {
-                gate: gate.clone(),
-                words,
-                reads,
-                diagnostic,
-            })));
-            Ok(())
-        })?;
-        Ok([self.finish_linkable(recording)?, draw.0.with_gpu_gate(gate)])
+                    if !Arc::ptr_eq(self.context(), &slice.span.buffer.ctx) {
+                        return Err(Error::WrongDevice);
+                    }
+                    if inline && !slice.guest_mapped() {
+                        return Err(Error::Invalid("inline predicate requires mapped operands"));
+                    }
+                    if !slice.mappings_current() {
+                        return Err(Error::StaleMapping);
+                    }
+                    words[0] |= 1 << index;
+                    let address = slice.address();
+                    reads[index] = Some(slice);
+                    address
+                }
+            };
+        }
+        Ok(Arc::new(Comparison {
+            gate,
+            words,
+            reads,
+            diagnostic,
+        }))
     }
 }
 

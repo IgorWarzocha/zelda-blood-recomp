@@ -62,7 +62,7 @@ impl Cut<'_> {
             self.state.writer_checks += 1;
             replicas::check_writers(
                 raw_writes.clone(),
-                images.clone().flat_map(rows::Group::all),
+                images.clone().flat_map(rows::Group::writes),
             )?;
         }
         for bytes in raw {
