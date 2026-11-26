@@ -111,7 +111,7 @@ def main():
     parser.add_argument("--memory-gib", type=int, help="optional tighter game RAM limit in GiB; aggregate run capped at 75 percent of physical RAM")
     parser.add_argument("--watch-address", type=lambda value: int(value, 0),
                         help="load mode: log hardware write-watchpoint hits at this guest address")
-    parser.add_argument("--seconds", type=int, help="runtime after the final automatic key release (default: 30); movie-only: after first guest present (default: 60)")
+    parser.add_argument("--seconds", type=int, help="runtime after the final automatic key release, or first guest present for movie-only (default: 60)")
     parser.add_argument("--preparation-seconds", type=int, default=3600,
                         help="separate startup preparation ceiling (default 3600)")
     parser.add_argument("--observe-after-visual-failure-seconds", type=int, default=0,
