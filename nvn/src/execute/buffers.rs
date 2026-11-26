@@ -44,8 +44,9 @@ pub(super) fn admit(
     packet: &ShaderPacket,
     pipeline: &Pipeline,
     graphics: bool,
-) -> Result<(P, bool, BufferScope), Error> {
+) -> Result<(P, bool, BufferScope, bool), Error> {
     let mut stages = 0u8;
+    let mut roots_ordered = true;
     for (stage, root) in packet.roots.iter() {
         if *stage >= 8 || stages & (1 << stage) != 0 {
             return Err(Error::Invalid("shader root position"));
@@ -53,7 +54,9 @@ pub(super) fn admit(
         if !root.belongs(&pipeline.0.ctx) {
             return Err(Error::WrongDevice);
         }
-        stages |= 1 << stage;
+        let bit = 1 << stage;
+        roots_ordered &= stages < bit;
+        stages |= bit;
     }
     let trace_roles = crate::input_authority_diagnostics();
     let mut effects = crate::physical::InputEffects::default();
@@ -89,6 +92,7 @@ pub(super) fn admit(
             },
             conditional_write: effects.conditional_write,
         },
+        roots_ordered,
     ))
 }
 

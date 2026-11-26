@@ -140,8 +140,10 @@ impl RegisterBank {
                 let index = usize::from(index);
                 let run = &self.declaration.layout.runs()[index];
                 let table = &self.tables[index];
-                run.section_words(section.byte, section.words, |slot, lane| table.word(slot, lane))
-                    .collect()
+                run.section_words(section.byte, section.words, |slot, lane| {
+                    table.word(slot, lane)
+                })
+                .collect()
             }
             n::PrivateWordSource::Launch(index) => Arc::from([self.launch[usize::from(index)]]),
             n::PrivateWordSource::Literal(value) => {

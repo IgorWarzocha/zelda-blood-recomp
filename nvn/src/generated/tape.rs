@@ -255,7 +255,7 @@ impl TapeActions {
                             }
                             Ok(())
                         };
-                        let (addresses, patched) = roots::place(
+                        let patched = roots::publish(
                             if layout.explicit {
                                 self.roots.as_mut()
                             } else {
@@ -264,9 +264,9 @@ impl TapeActions {
                             action.roots.clone(),
                             inputs.roots,
                             inputs.root_count,
+                            |bytes| emit(Field::Roots, bytes),
                             (&mut root_work[..3]).try_into().unwrap(),
                         )?;
-                        emit(Field::Roots, roots::bytes(&addresses[..inputs.root_count]))?;
                         if layout.explicit {
                             root_work[2] += u64::from(!patched);
                             root_work[5] += inputs

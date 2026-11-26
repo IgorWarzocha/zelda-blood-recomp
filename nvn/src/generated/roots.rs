@@ -67,49 +67,70 @@ impl Plan {
     }
 }
 
-pub(super) fn place(
-    mut tape: Option<&mut Roots>,
+pub(super) fn publish(
+    tape: Option<&mut Roots>,
     slots: Range<usize>,
     inputs: &[(u8, StageRoot)],
     count: usize,
+    mut emit: impl FnMut(&[u8]) -> Result<(), Error>,
     work: &mut [u64; 3],
-) -> Result<([u64; 8], bool), Error> {
-    let mut addresses = [0; 8];
+) -> Result<bool, Error> {
+    const ZERO: [u8; 64] = [0; 64];
+    let mut target = tape.map(|tape| {
+        let rows = tape.rows[slots].iter_mut().peekable();
+        (&mut tape.storage, rows)
+    });
+    let mut next = 0;
     let mut complete = !inputs.is_empty();
     for (stage, root) in inputs {
         let at = usize::from(*stage);
         if at >= count {
-            continue;
+            break;
         }
-        if let StageRoot::Image(image) = root
-            && let Some(tape) = tape.as_deref_mut()
-            && let Some(slot) = tape.rows[slots.clone()]
-                .iter_mut()
-                .find(|row| row.stage == *stage && row.len >= image.contents().bytes)
+        if next != at {
+            emit(&ZERO[..(at - next) * 8])?;
+        }
+        // Both streams use the Vulkan stage order established at admission.
+        // A changed stage set can leave an older tape row unused.
+        let address = if let Some((storage, rows)) = &mut target
+            && let StageRoot::Image(image) = root
         {
-            let address = tape.storage.address + slot.offset as u64;
-            if slot
-                .previous
-                .as_ref()
-                .is_none_or(|old| !Arc::ptr_eq(old, image.contents()))
+            while rows.next_if(|row| row.stage < *stage).is_some() {}
+            if let Some(slot) = rows.next_if(|row| row.stage == *stage)
+                && slot.len >= image.contents().bytes
             {
-                image
-                    .contents()
-                    .publish(address, slot.previous.as_deref(), |offset, data| {
-                        tape.storage.write_private(slot.offset + offset, data)?;
-                        work[1] += data.len() as u64;
-                        Ok(())
-                    })?;
-                slot.previous = Some(image.contents().clone());
+                let address = storage.address + slot.offset as u64;
+                if slot
+                    .previous
+                    .as_ref()
+                    .is_none_or(|old| !Arc::ptr_eq(old, image.contents()))
+                {
+                    image
+                        .contents()
+                        .publish(address, slot.previous.as_deref(), |offset, data| {
+                            storage.write_private(slot.offset + offset, data)?;
+                            work[1] += data.len() as u64;
+                            Ok(())
+                        })?;
+                    slot.previous = Some(image.contents().clone());
+                }
+                work[0] += 1;
+                address
+            } else {
+                complete = false;
+                root.address()?
             }
-            addresses[at] = address;
-            work[0] += 1;
         } else {
-            addresses[at] = root.address()?;
             complete = false;
-        }
+            root.address()?
+        };
+        emit(&address.to_ne_bytes())?;
+        next = at + 1;
     }
-    Ok((addresses, complete))
+    if next < count {
+        emit(&ZERO[..(count - next) * 8])?;
+    }
+    Ok(complete)
 }
 
 impl Roots {
@@ -118,9 +139,4 @@ impl Roots {
             + (self.rows.capacity() * std::mem::size_of::<Row>()) as u64
             + self.rows.iter().map(|row| row.len as u64).sum::<u64>()
     }
-}
-
-pub(super) fn bytes(words: &[u64]) -> &[u8] {
-    // The packet owns initialized native addresses without padding.
-    unsafe { std::slice::from_raw_parts(words.as_ptr().cast(), std::mem::size_of_val(words)) }
 }
