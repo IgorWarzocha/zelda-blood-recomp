@@ -105,13 +105,15 @@ pub(super) fn publish(
                     .as_ref()
                     .is_none_or(|old| !Arc::ptr_eq(old, image.contents()))
                 {
-                    image
-                        .contents()
-                        .publish(address, slot.previous.as_deref(), |offset, data| {
+                    image.contents().publish(
+                        address,
+                        slot.previous.as_deref(),
+                        |offset, data| {
                             storage.write_private(slot.offset + offset, data)?;
                             work[1] += data.len() as u64;
                             Ok(())
-                        })?;
+                        },
+                    )?;
                     slot.previous = Some(image.contents().clone());
                 }
                 work[0] += 1;
