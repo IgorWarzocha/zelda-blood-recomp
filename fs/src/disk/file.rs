@@ -6,7 +6,7 @@ use std::path::Path;
 
 use std::os::unix::fs::FileExt;
 
-use crate::sha256::Sha256;
+use sha2::{Digest, Sha256};
 
 use super::meta::{DiskId, identity};
 
@@ -98,7 +98,7 @@ pub(crate) fn hash_file(file: &File, offset: u64, size: u64) -> io::Result<[u8; 
         hasher.update(&buffer[..got]);
         done += got as u64;
     }
-    Ok(hasher.finish())
+    Ok(hasher.finalize().into())
 }
 
 fn same_disk_id(left: DiskId, right: DiskId) -> bool {

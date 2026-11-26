@@ -9,3 +9,4 @@ description = "Host filesystem, read-only RomFS, and journaled save transactions
 
 [dependencies]
 platform = { path = "../platform" }
+sha2 = "0.10"

@@ -6,3 +6,6 @@ rust-version.workspace = true
 publish = false
 license = "GPL-3.0-or-later"
 description = "Translate one guest Ampere vertex stage directly to SPIR-V."
+
+[dependencies]
+sha2 = "0.10"

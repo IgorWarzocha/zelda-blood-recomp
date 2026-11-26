@@ -2,7 +2,7 @@
 //!
 //! A name is the raw bytes `strcmp` orders. It is not required to be UTF-8.
 
-use crate::sha256::Sha256;
+use sha2::{Digest, Sha256};
 
 use super::IndexEntry;
 use super::error::LoadError;
@@ -79,7 +79,8 @@ pub(crate) fn parse(bytes: &[u8], expected: &IndexExpectation) -> Result<ImageIn
     if bytes.len() < 24 || bytes.len() >= (128 << 20) {
         return Err(LoadError::IndexSize);
     }
-    if Sha256::hash(bytes) != expected.digest {
+    let digest: [u8; 32] = Sha256::digest(bytes).into();
+    if digest != expected.digest {
         return Err(LoadError::IndexDigest);
     }
     if &bytes[..8] != b"TOTKRFS1" {
