@@ -120,17 +120,21 @@ pub(crate) fn parse(bytes: &[u8], expected: &IndexExpectation) -> Result<ImageIn
     })
 }
 
-pub(crate) fn encode<N: AsRef<[u8]>>(files: &[(N, u64, u64)]) -> Vec<u8> {
+pub(crate) fn encode<'a, I>(files: I) -> Vec<u8>
+where
+    I: IntoIterator<Item = (&'a [u8], u64, u64)>,
+    I::IntoIter: ExactSizeIterator,
+{
+    let files = files.into_iter();
+    let count = files.len() as u64;
     let mut strings = Vec::new();
     let mut rows = Vec::new();
     for (name, offset, size) in files {
-        let name = name.as_ref();
         let name_off = strings.len() as u32;
         strings.extend_from_slice(name);
         strings.push(0);
-        rows.push((*offset, *size, name_off, name.len() as u32 + 1));
+        rows.push((offset, size, name_off, name.len() as u32 + 1));
     }
-    let count = files.len() as u64;
     let strings_offset = 24 + count * 24;
     let mut out = Vec::new();
     out.extend(b"TOTKRFS1");

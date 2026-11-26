@@ -9,4 +9,6 @@ description = "Host filesystem, read-only RomFS, and journaled save transactions
 
 [dependencies]
 platform = { path = "../platform" }
+serde = "1"
+serde_json = "1"
 sha2 = "0.10"
