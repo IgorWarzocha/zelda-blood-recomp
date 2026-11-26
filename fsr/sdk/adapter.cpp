@@ -9,7 +9,7 @@
 static_assert(FFX_UPSCALER_VERSION_MAJOR == 4 &&
               FFX_UPSCALER_VERSION_MINOR == 1 &&
               FFX_UPSCALER_VERSION_PATCH == 2);
-static_assert(sizeof(ZeldaFsrSdkImage) == 24 && sizeof(ZeldaFsrSdkFrame) == 160);
+static_assert(sizeof(ZeldaFsrSdkImage) == 24 && sizeof(ZeldaFsrSdkCamera) == 28 && sizeof(ZeldaFsrSdkFrame) == 160);
 
 namespace {
 constexpr uint64_t fsr412 = 0xf5a5ca1e01001002ULL;
@@ -117,8 +117,7 @@ extern "C" uint32_t zelda_fsr_sdk_create(
     up.maxRenderSize = {rw, rh};
     up.maxUpscaleSize = {ow, oh};
     up.flags = FFX_UPSCALE_ENABLE_HIGH_DYNAMIC_RANGE |
-               FFX_UPSCALE_ENABLE_AUTO_EXPOSURE |
-               FFX_UPSCALE_ENABLE_DEBUG_CHECKING;
+               FFX_UPSCALE_ENABLE_AUTO_EXPOSURE;
     up.fpMessage = message;
     ffxContext ctx = nullptr;
     result = ffxCreateContext(&ctx, &up.header, nullptr);
@@ -137,7 +136,8 @@ extern "C" uint32_t zelda_fsr_sdk_create(
     requirements.header.type = FFX_API_QUERY_DESC_TYPE_UPSCALE_GET_RESOURCE_REQUIREMENTS;
     result = ffxQuery(&ctx, &requirements.header);
     constexpr uint64_t supplied = FFX_API_QUERY_RESOURCE_INPUT_COLOR |
-        FFX_API_QUERY_RESOURCE_INPUT_DEPTH | FFX_API_QUERY_RESOURCE_INPUT_MV;
+        FFX_API_QUERY_RESOURCE_INPUT_DEPTH | FFX_API_QUERY_RESOURCE_INPUT_MV |
+        FFX_API_QUERY_RESOURCE_INPUT_EXPOSURE; // context uses automatic exposure
     if (result != FFX_API_RETURN_OK || (requirements.required_resources & ~supplied)) {
         ffxDestroyContext(&ctx, nullptr);
         return failure("SDK requires unavailable scene inputs",
@@ -164,17 +164,22 @@ extern "C" uint32_t zelda_fsr_sdk_record(void* context, const ZeldaFsrSdkFrame* 
         f->output.image == f->motion.image ||
         !ffxApiIsDepthFormat(static_cast<VkFormat>(f->depth.format)))
         return failure("scene images", FFX_API_RETURN_ERROR_PARAMETER);
-    const float scalars[] = {f->jitter[0], f->jitter[1], f->motion_scale[0],
-        f->motion_scale[1], f->near_plane, f->far_plane, f->fov_y,
+    if (f->camera.valid != 1 || f->camera.reset > 1)
+        return failure("GPU camera packet invalid", FFX_API_RETURN_ERROR_PARAMETER);
+    const float scalars[] = {f->camera.jitter[0], f->camera.jitter[1], f->motion_scale[0],
+        f->motion_scale[1], f->camera.near_plane, f->camera.far_plane, f->camera.fov_y,
         f->meters_per_unit, f->delta_ms, f->pre_exposure, f->sharpness};
     for (float value : scalars)
         if (!std::isfinite(value))
             return failure("nonfinite scene constants", FFX_API_RETURN_ERROR_PARAMETER);
-    if (f->near_plane <= 0 || f->far_plane <= f->near_plane ||
-        f->fov_y <= 0 || f->fov_y >= 3.14159265f || f->meters_per_unit <= 0 ||
+    if (f->camera.near_plane <= 0 || f->camera.far_plane <= f->camera.near_plane ||
+        f->camera.fov_y <= 0 || f->camera.fov_y >= 3.14159265f || f->meters_per_unit <= 0 ||
         f->delta_ms <= 0 || f->pre_exposure <= 0 ||
         f->sharpness < 0 || f->sharpness > 1)
         return failure("scene constant range", FFX_API_RETURN_ERROR_PARAMETER);
+    // The official binary's dispatch ABI takes CPU values. This is the
+    // single camera boundary. A GPU-buffer ABI must also preserve any host
+    // reset-dependent resource scheduling, not just patch shader constants.
     ffxDispatchDescUpscale dispatch{};
     dispatch.header.type = FFX_API_DISPATCH_DESC_TYPE_UPSCALE;
     dispatch.commandList = handle<VkCommandBuffer>(f->command);
@@ -184,16 +189,16 @@ extern "C" uint32_t zelda_fsr_sdk_record(void* context, const ZeldaFsrSdkFrame* 
     dispatch.output = resource(f->output, FFX_API_RESOURCE_STATE_UNORDERED_ACCESS);
     dispatch.renderSize = {rw, rh};
     dispatch.upscaleSize = {ow, oh};
-    dispatch.jitterOffset = {f->jitter[0], f->jitter[1]};
+    dispatch.jitterOffset = {f->camera.jitter[0], f->camera.jitter[1]};
     dispatch.motionVectorScale = {f->motion_scale[0], f->motion_scale[1]};
     dispatch.enableSharpening = f->sharpen != 0;
     dispatch.sharpness = f->sharpness;
     dispatch.frameTimeDelta = f->delta_ms;
     dispatch.preExposure = f->pre_exposure;
-    dispatch.reset = f->reset != 0;
-    dispatch.cameraNear = f->near_plane;
-    dispatch.cameraFar = f->far_plane;
-    dispatch.cameraFovAngleVertical = f->fov_y;
+    dispatch.reset = f->camera.reset != 0;
+    dispatch.cameraNear = f->camera.near_plane;
+    dispatch.cameraFar = f->camera.far_plane;
+    dispatch.cameraFovAngleVertical = f->camera.fov_y;
     dispatch.viewSpaceToMetersFactor = f->meters_per_unit;
     ffxContext ctx = context;
     const auto result = ffxDispatch(&ctx, &dispatch.header);

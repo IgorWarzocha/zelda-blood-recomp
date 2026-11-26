@@ -240,7 +240,6 @@ impl State {
                 device,
                 &composite.frame,
                 pixels.join.world.is_some(),
-                quality::pass_cuts_enabled(),
             ) {
                 Ok(capture) => {
                     pixels.samples.fsr(&capture);

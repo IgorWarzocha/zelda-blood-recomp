@@ -2,7 +2,7 @@ mod capture;
 mod gpu;
 use ash::vk;
 use capture::{Capture, OUTPUT, RENDER, Result};
-use fsr::sdk::{SdkFrame, SdkUpscaler};
+use fsr::sdk::{SdkCamera, SdkFrame, SdkUpscaler};
 use gpu::{Buffer, Commands, Gpu, Image};
 use std::{fs, path::PathBuf};
 
@@ -77,10 +77,9 @@ pub fn run() -> Result<()> {
         cmd.begin()?;
         let frame = SdkFrame {
             command: cmd.raw, color: color.sdk, depth: depth.sdk, motion: motion.sdk, output: output.sdk,
-            jitter: capture.jitter, motion_scale: [1.0; 2],
-            near_plane: capture.near, far_plane: capture.far, fov_y: capture.fov,
-            meters_per_unit, delta_ms, pre_exposure: 1.0, sharpness,
-            reset: u32::from(first || capture.reset), sharpen: 1,
+            camera: SdkCamera { jitter: capture.jitter, reset: u32::from(first || capture.reset),
+                fov_y: capture.fov, near_plane: capture.near, far_plane: capture.far, valid: 1 },
+            motion_scale: [1.0; 2], meters_per_unit, delta_ms, pre_exposure: 1.0, sharpness, sharpen: 1,
         };
         let start = std::time::Instant::now();
         unsafe { sdk.record(&frame)? };
@@ -114,7 +113,7 @@ pub fn run() -> Result<()> {
         if (0..3).all(|i| high[i] <= low[i]) { return Err("SDK emitted constant RGB".into()); }
         fs::write(output_dir.join(format!("epoch-{}-sdk.raw", capture.epoch)), bytes)?;
         eprintln!("epoch={} reset={} record_ms={record_ms:.3} record_submit_wait_ms={completed_ms:.3} rgb_min={low:?} rgb_max={high:?}",
-            capture.epoch, frame.reset);
+            capture.epoch, frame.camera.reset);
         previous = Some(capture.epoch);
     }
     Ok(())

@@ -32,7 +32,7 @@ impl Camera {
             pipeline: vk::Pipeline::null(),
             constants,
             temporal,
-            status: temporal + 16,
+            status: temporal + 24,
         };
         for _ in 0..8 {
             result.buffers.push(Buffer::device_local(

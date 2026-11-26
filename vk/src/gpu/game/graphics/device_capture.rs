@@ -207,20 +207,3 @@ impl<'a> DeviceComputeCapture<'a> {
             .map_compute(pipeline, self.source, self.artifact, shader);
     }
 }
-
-impl fsr::ComputeObserver for DeviceComputeCapture<'_> {
-    fn installed(&self, name: &'static str, pipeline: vk::Pipeline, words: &[u32]) {
-        self.capture.map_compute(
-            pipeline,
-            &format!("fsr.{name}"),
-            None,
-            &DeviceShaderStage {
-                stage: vk::ShaderStageFlags::COMPUTE,
-                spirv: words,
-                specialization: &[],
-                subgroup32: false,
-                full_subgroups: false,
-            },
-        );
-    }
-}

@@ -8,13 +8,20 @@ struct ZeldaFsrSdkImage {
     uint32_t format, width, height, usage;
 };
 
+struct ZeldaFsrSdkCamera {
+    float jitter[2];
+    uint32_t reset;
+    float fov_y, near_plane, far_plane;
+    uint32_t valid;
+};
+
 struct ZeldaFsrSdkFrame {
     uint64_t command;
     ZeldaFsrSdkImage color, depth, motion, output;
-    float jitter[2], motion_scale[2];
-    float near_plane, far_plane, fov_y, meters_per_unit;
-    float delta_ms, pre_exposure, sharpness;
-    uint32_t reset, sharpen;
+    ZeldaFsrSdkCamera camera;
+    float motion_scale[2];
+    float meters_per_unit, delta_ms, pre_exposure, sharpness;
+    uint32_t sharpen;
 };
 
 extern "C" {

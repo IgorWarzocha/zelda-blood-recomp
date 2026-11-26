@@ -14,7 +14,7 @@ pub(super) fn fsr(
             })?;
     let missing = fsr::missing(&requirements.facts);
     let enabled = missing.is_none();
-    eprintln!("vk: FSR 4.1.1 enabled={enabled} missing={missing:?}");
+    eprintln!("vk: FSR SDK 4.1.2 enabled={enabled} fp8_features={} missing={missing:?}", requirements.facts.fp8);
     Ok((requirements, enabled))
 }
 

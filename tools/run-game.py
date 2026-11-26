@@ -257,7 +257,7 @@ def main():
         print(f"Compiler identity mismatch; game not started; artifacts: {out}", flush=True)
         return 1
     command = [str(host_executable), str(args.game_root / "oot-update/exefs"),
-               str(args.game_root / "oot-update/romfs"), str(args.game_root / "fsr411"),
+               str(args.game_root / "oot-update/romfs"), str(args.game_root / "fsr-sdk"),
                "--profile", str(profile) if args.profile is not None else "build/profile-rust",
                "--native-code", str(native_code)]
     host_command = list(command)

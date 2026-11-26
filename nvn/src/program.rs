@@ -404,12 +404,13 @@ impl Encoding {
         Ok(())
     }
 
-    pub fn accepted(&self, value: u64) {
+    pub fn accepted(&self, receipt: &crate::Submission) {
+        let value = receipt.value();
         if !self.generated_commands.is_empty() {
             self.last_generated_use.store(value, Ordering::Release);
         }
         for scene in &self.scene {
-            scene.accepted(value);
+            scene.accepted(receipt);
         }
         for target in &self.writes {
             target.0.writer.store(value, Ordering::Release)

@@ -1,6 +1,5 @@
 //! Official SDK 2.4 Vulkan upscaling through the pinned native Linux bridge.
-//! Requires actual host-visible camera scalars. The GPU-temporal scene route
-//! remains until its owner can provide those scalars without synchronous readback.
+//! Native SDK adapter; scene camera values originate from the ordered GPU capture.
 use ash::vk::{self, Handle};
 use libloading::Library;
 use std::{
@@ -169,14 +168,50 @@ impl SdkImage {
         })
     }
 
-    fn size(self) -> [u32; 2] {
+    pub fn image(self) -> vk::Image { vk::Image::from_raw(self.image) }
+
+    pub fn size(self) -> [u32; 2] {
         [self.width, self.height]
     }
 }
 
-/// Native SDK dispatch values. All temporal and camera scalars must describe
-/// this exact scene; no stale previous-frame jitter or guessed camera cut.
-/// Reset/sharpen are C ABI integers (0 or 1).
+/// Exact packet produced by scene-camera.comp. No stale or invented camera values.
+#[repr(C)]
+#[derive(Clone, Copy, Debug)]
+pub struct SdkCamera {
+    pub jitter: [f32; 2],
+    pub reset: u32,
+    pub fov_y: f32,
+    pub near_plane: f32,
+    pub far_plane: f32,
+    pub valid: u32,
+}
+
+impl SdkCamera {
+    pub const BYTES: usize = 28;
+
+    pub fn from_packet(bytes: &[u8]) -> Result<Self, Error> {
+        if bytes.len() != Self::BYTES {
+            return Err(sdk_error("invalid camera packet length"));
+        }
+        let word = |i: usize| u32::from_le_bytes(bytes[i*4..i*4+4].try_into().unwrap());
+        let f = |i| f32::from_bits(word(i));
+        let packet = Self {
+            jitter: [f(0), f(1)], reset: word(2), fov_y: f(3),
+            near_plane: f(4), far_plane: f(5), valid: word(6),
+        };
+        if packet.valid != 1 || packet.reset > 1 ||
+            !packet.jitter.into_iter().all(f32::is_finite) ||
+            !(0.0 < packet.fov_y && packet.fov_y < std::f32::consts::PI) ||
+            !(packet.near_plane.is_finite() && packet.far_plane.is_finite()
+                && 0.0 < packet.near_plane && packet.near_plane < packet.far_plane) {
+            return Err(sdk_error("GPU camera rejected"));
+        }
+        Ok(packet)
+    }
+}
+
+/// The adapter consumes one exact camera packet as its dispatch input.
 #[repr(C)]
 pub struct SdkFrame {
     pub command: vk::CommandBuffer,
@@ -184,23 +219,20 @@ pub struct SdkFrame {
     pub depth: SdkImage,
     pub motion: SdkImage,
     pub output: SdkImage,
-    pub jitter: [f32; 2],
+    pub camera: SdkCamera,
     pub motion_scale: [f32; 2],
-    pub near_plane: f32,
-    pub far_plane: f32,
-    pub fov_y: f32,
     pub meters_per_unit: f32,
     pub delta_ms: f32,
     pub pre_exposure: f32,
     pub sharpness: f32,
-    pub reset: u32,
     pub sharpen: u32,
 }
 
 const _: () = assert!(std::mem::size_of::<SdkImage>() == 24);
+const _: () = assert!(std::mem::size_of::<SdkCamera>() == SdkCamera::BYTES);
 const _: () = assert!(std::mem::size_of::<SdkFrame>() == 160);
-const _: () = assert!(std::mem::offset_of!(SdkFrame, jitter) == 104);
-const _: () = assert!(std::mem::offset_of!(SdkFrame, reset) == 148);
+const _: () = assert!(std::mem::offset_of!(SdkFrame, camera) == 104);
+const _: () = assert!(std::mem::offset_of!(SdkFrame, sharpen) == 156);
 
 /// Borrow the renderer's existing native device. SDK owns its network,
 /// pipelines, histories and per-effect allocations.
@@ -214,8 +246,12 @@ pub struct SdkUpscaler {
     _owner: Arc<dyn Send + Sync>,
 }
 
-// Keep the context on its creating thread until the upstream bridge's
-// Windows runtime and callbacks have been qualified across worker threads.
+// The pinned native bridge calls ensureThread on every API entry to establish
+// Windows TEB/TLS. The process lease and &mut dispatch exclude concurrent SDK
+// calls. The renderer must retain all GPU work through physical completion.
+// Radeon qualification must exercise creation, dispatch and teardown on the
+// renderer's actual worker threads.
+unsafe impl Send for SdkUpscaler {}
 
 impl SdkUpscaler {
     /// # Safety
@@ -302,5 +338,37 @@ impl Drop for SdkUpscaler {
             self.lease.reusable = false;
             eprintln!("{}", self.loaded.failure(result));
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    fn packet() -> [u8; SdkCamera::BYTES] {
+        let words = [0.25f32.to_bits(), (-0.5f32).to_bits(), 1, 1.0f32.to_bits(),
+                     0.1f32.to_bits(), 100.0f32.to_bits(), 1];
+        let mut bytes = [0; SdkCamera::BYTES];
+        for (dst, word) in bytes.chunks_exact_mut(4).zip(words) {
+            dst.copy_from_slice(&word.to_le_bytes());
+        }
+        bytes
+    }
+    #[test]
+    fn packet_uses_actual_camera_cut_and_projection() {
+        let c = SdkCamera::from_packet(&packet()).unwrap();
+        assert_eq!(c.jitter, [0.25, -0.5]);
+        assert_eq!(c.reset, 1);
+        assert_eq!(c.near_plane, 0.1);
+        assert_eq!(c.far_plane, 100.0);
+    }
+    #[test]
+    fn packet_rejects_invalid_camera() {
+        let mut p = packet();
+        p[24..28].copy_from_slice(&0u32.to_le_bytes());
+        assert!(SdkCamera::from_packet(&p).is_err());
+        p = packet();
+        p[0..4].copy_from_slice(&f32::NAN.to_bits().to_le_bytes());
+        assert!(SdkCamera::from_packet(&p).is_err());
+        assert!(SdkCamera::from_packet(&p[..16]).is_err());
     }
 }

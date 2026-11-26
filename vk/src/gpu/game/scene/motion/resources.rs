@@ -17,7 +17,7 @@ fn memory_type(
         .ok_or(Error::Memory)
 }
 
-pub(super) struct Image {
+pub(in crate::gpu::game::scene) struct Image {
     device: ash::Device,
     pub image: vk::Image,
     pub view: vk::ImageView,
@@ -25,6 +25,8 @@ pub(super) struct Image {
     pub width: u32,
     pub height: u32,
     pub aspect: vk::ImageAspectFlags,
+    format: vk::Format,
+    usage: vk::ImageUsageFlags,
 }
 
 impl Image {
@@ -45,6 +47,8 @@ impl Image {
             width,
             height,
             aspect,
+            format,
+            usage: usage | vk::ImageUsageFlags::SAMPLED,
         };
         let info = vk::ImageCreateInfo::default()
             .image_type(vk::ImageType::TYPE_2D)
@@ -86,13 +90,12 @@ impl Image {
         Ok(result)
     }
 
-    pub fn view(&self) -> fsr::View {
-        fsr::View {
-            image: self.image,
-            view: self.view,
-            width: self.width,
-            height: self.height,
-        }
+    pub fn sdk(&self) -> Result<fsr::sdk::SdkImage, Error> {
+        unsafe { fsr::sdk::SdkImage::new(self.image, &vk::ImageCreateInfo::default()
+            .image_type(vk::ImageType::TYPE_2D).format(self.format)
+            .extent(vk::Extent3D { width: self.width, height: self.height, depth: 1 })
+            .mip_levels(1).array_layers(1).samples(vk::SampleCountFlags::TYPE_1)
+            .tiling(vk::ImageTiling::OPTIMAL).usage(self.usage)) }.map_err(super::super::failure)
     }
 
     pub fn range(&self) -> vk::ImageSubresourceRange {

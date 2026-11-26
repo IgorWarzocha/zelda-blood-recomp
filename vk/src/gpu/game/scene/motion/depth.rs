@@ -25,7 +25,7 @@ impl DepthCaptures {
                 width,
                 height,
                 vk::Format::D32_SFLOAT,
-                vk::ImageUsageFlags::TRANSFER_DST
+                vk::ImageUsageFlags::TRANSFER_DST | vk::ImageUsageFlags::DEPTH_STENCIL_ATTACHMENT
                     | if readback {
                         vk::ImageUsageFlags::TRANSFER_SRC
                     } else {
@@ -106,7 +106,7 @@ impl DepthCaptures {
         self.ready[slot] = false;
     }
 
-    pub fn view(&self, slot: usize) -> fsr::View {
-        self.images[slot].view()
+    pub fn image(&self, slot: usize) -> &Image {
+        &self.images[slot]
     }
 }

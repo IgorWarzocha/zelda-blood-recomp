@@ -15,7 +15,7 @@ use crate::{
     context::Context,
 };
 use ash::vk;
-use native_vk::scene::{SLOTS, SceneDevice, SceneGpu};
+use native_vk::scene::{SLOTS, SceneDevice, SceneGpu, SdkCamera};
 use std::sync::{Arc, Mutex};
 
 pub use crate::readback::color::CapturedColor;
@@ -80,6 +80,7 @@ struct History {
 
 struct Slot {
     output: Output,
+    camera_packet: Arc<Buffer>,
     last_user: Option<Submission>,
 }
 
@@ -100,6 +101,7 @@ struct Frame {
     reset: bool,
     origin: SceneOrigin,
     output: Output,
+    camera_packet: Arc<Buffer>,
     state: Mutex<FrameState>,
 }
 
@@ -108,7 +110,8 @@ struct FrameState {
     captured: bool,
     resolved: bool,
     claimed_capture: bool,
-    accepted_capture: Option<u64>,
+    accepted_capture: Option<Submission>,
+    camera: Option<SdkCamera>,
     accepted_resolve: Option<u64>,
 }
 
@@ -143,7 +146,6 @@ impl Scene {
                     instance: &context.instance,
                     device: &context.vk,
                     physical: context.physical,
-                    family: context.family,
                     memory: &context.heaps,
                     limits: &context.caps.limits,
                     enabled,
@@ -161,6 +163,7 @@ impl Scene {
             .map(|_| {
                 Ok(Slot {
                     output: Output::new(device, extent, capture_color)?,
+                    camera_packet: Buffer::readback(&context, SdkCamera::BYTES as u64)?,
                     last_user: None,
                 })
             })
@@ -218,6 +221,7 @@ impl Scene {
             (Some(prev), prior.checked_add(1) != Some(epoch))
         });
         let output = current.output.clone();
+        let camera_packet = current.camera_packet.clone();
         state.live = Some(epoch);
         Ok(SceneAdmission::Frame(SceneFrame(Arc::new(Frame {
             owner: Arc::clone(&self.owner),
@@ -227,12 +231,29 @@ impl Scene {
             reset,
             origin,
             output,
+            camera_packet,
             state: Mutex::new(FrameState::default()),
         }))))
     }
 }
 
 impl SceneFrame {
+    /// At the existing composite boundary, acquire the exact origin receipt.
+    /// Never wait inside the Vulkan recorder or while holding the renderer.
+    /// TODO: replace this host dependency with a qualified GPU-input SDK bridge;
+    /// the signed FSR4 DLL currently consumes camera scalars on the CPU.
+    pub fn camera_pending(&self) -> Result<Option<Submission>, Error> {
+        let frame = &self.0;
+        let mut state = frame.state.lock().map_err(|_| Error::Invalid("FSR frame poisoned"))?;
+        if state.camera.is_some() { return Ok(None); }
+        let receipt = state.accepted_capture.as_ref().ok_or(Error::Invalid("FSR origin not submitted"))?;
+        if !receipt.completed()? { return Ok(Some(receipt.clone())); }
+        let mapped = crate::readback::DiagnosticReadback::map(&frame.camera_packet)?;
+        let packet = mapped.bytes().get(..SdkCamera::BYTES).ok_or(Error::Invalid("FSR camera packet size"))?;
+        state.camera = Some(SdkCamera::from_packet(packet).map_err(|e| Error::Loader(e.to_string()))?);
+        Ok(None)
+    }
+
     pub fn slot(&self) -> usize {
         self.0.slot
     }
