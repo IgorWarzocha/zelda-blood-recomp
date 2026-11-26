@@ -163,6 +163,7 @@ def verification(out):
                     process=result.get("status", "unknown"),
                     first_present=stages.get("first-guest-present"),
                     nonblank_window=stages.get("video-nonblank-observed"),
+                    post_input_visual=stages.get("post-input-visual-return"),
                     gameplay="unverified", forest="unverified",
                     dpm_restore=dpm.get("restored", "pending/unknown") if dpm else "not-run",
                     acceptance="unverified", artifacts=str(out))
@@ -172,6 +173,7 @@ def verification(out):
              f"Release compiler identity: {(evidence['executable'] or {}).get('compiler_id_verified') if (evidence['executable'] or {}).get('expected_compiler_id') else 'unverified'}",
              f"Guest present: {'observed' if evidence['first_present'] else 'not observed'}; "
              f"nonblank window: {'observed' if evidence['nonblank_window'] else 'not observed'}",
+             f"Post-input visual return: {evidence['post_input_visual']['image'] if evidence['post_input_visual'] else 'not observed'}",
              "Gameplay / forest / 60 FPS acceptance: UNVERIFIED",
              f"DPM restoration: {evidence['dpm_restore']}"]
     (out / "verification.txt").write_text("\n".join(lines) + "\n")

@@ -463,6 +463,8 @@ def main():
     except (OSError, ValueError, KeyError) as error:
         print(f"Observed shader roster not updated: {error}", file=sys.stderr)
     publish(out, args.report_to, "exit")
+    if window_capture.latest:
+        print(f"Last game-window capture: {window_capture.latest} at {window_capture.last_at:.1f}s; scene unverified")
     print(f"{result['outcome']}; game exit {code}; artifacts: {out}")
     return exit_code
 

@@ -144,6 +144,11 @@ class VisualGate:
             stream.write(json.dumps(evidence) + "\n")
         kind = evidence["classification"]
         if kind == "nonblank":
+            if (self.blank_kind == "black" and self.blank_since is not None
+                    and self.interactive_at is not None
+                    and self.blank_since >= self.interactive_at):
+                self.checkpoint("post-input-visual-return", elapsed, image=image_name,
+                                meaning="nonblank after black transition; scene and gameplay unverified")
             self.blank_since = None
             self.blank_kind = None
             if self.movie_at is not None:
