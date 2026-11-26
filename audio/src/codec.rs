@@ -1,7 +1,8 @@
 //! `nn::codec` VP9 and AV1 buffer decoders.
 //!
 //! OoT movies are AV1. The guest demuxer stays in guest code. Submit, acquire,
-//! and NV12 reads follow `ov_codec.c`; pictures come from libvpx or dav1d.
+//! and NV12 reads follow `ov_codec.c`. VP9 pictures come from libvpx. AV1
+//! pictures come from libavcodec.
 
 pub use crate::codec_pixels::Pixels;
 
@@ -76,7 +77,7 @@ pub enum Phase {
 
 /// One guest `Vp9DecoderType` or `Av1DecoderType`.
 ///
-/// Packet bytes go through libvpx or dav1d, which choose the host CPU path.
+/// VP9 packets go through libvpx. AV1 packets go through libavcodec.
 #[derive(Debug)]
 pub struct VideoDecoder {
     pub key: u64,
