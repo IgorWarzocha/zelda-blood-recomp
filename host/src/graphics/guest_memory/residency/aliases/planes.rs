@@ -28,17 +28,13 @@ impl Planes {
         self.all.set(range, value);
     }
 
-    pub fn set_disjoint(
-        &mut self,
-        ranges: &[Range<u64>],
-        value: OwnerPlane,
-    ) -> super::super::intervals::Splice {
+    pub fn set_disjoint(&mut self, ranges: &[Range<u64>], value: OwnerPlane) {
         if matches!(value, OwnerPlane::Image(_)) {
             self.images.set_disjoint(ranges, value.clone());
         } else {
             self.images.remove_disjoint(ranges);
         }
-        self.all.set_disjoint(ranges, value)
+        self.all.set_disjoint(ranges, value);
     }
 
     pub fn remove(&mut self, range: Range<u64>) {

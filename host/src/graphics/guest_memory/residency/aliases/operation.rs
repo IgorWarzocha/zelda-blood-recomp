@@ -154,11 +154,7 @@ impl Cut<'_> {
                 continue;
             }
             let mirror = OwnerPlane::Mirrored(image.surface.downgrade());
-            let splice = self.state.pending.current.set_disjoint(spans, mirror);
-            self.state.mirror_splice_calls += usize::from(spans.len() > 1);
-            self.state.mirror_splice_removed += splice.removed;
-            self.state.mirror_splice_inserted += splice.inserted;
-            self.state.mirror_splice_retained += splice.retained;
+            self.state.pending.current.set_disjoint(spans, mirror);
         }
         for group in images.clone() {
             if self.state.pending.replicas.group_ready(group) {
@@ -200,15 +196,10 @@ impl Cut<'_> {
                 self.state.producer_misses += 1;
                 self.state.producer_ranges_written += access.image.geometry.ranges.len();
                 let ranges = &access.image.geometry.ranges;
-                let splice = self
-                    .state
+                self.state
                     .pending
                     .current
                     .set_disjoint(ranges, OwnerPlane::Image(Arc::new(access.image.clone())));
-                self.state.authority_splice_calls += usize::from(ranges.len() > 1);
-                self.state.authority_splice_removed += splice.removed;
-                self.state.authority_splice_inserted += splice.inserted;
-                self.state.authority_splice_retained += splice.retained;
                 self.state.pending.replicas.produced(&access.image);
             }
         }
