@@ -133,7 +133,6 @@ fn bindgen(prefix: &Path) {
     bindgen::Builder::default()
         .header(header.to_str().unwrap())
         .clang_arg(format!("-I{}", prefix.join("include").display()))
-        .allowlist_function("avcodec_find_decoder")
         .allowlist_function("avcodec_find_decoder_by_name")
         .allowlist_function("avcodec_alloc_context3")
         .allowlist_function("avcodec_free_context")

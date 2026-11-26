@@ -9,7 +9,7 @@
 #![allow(unsafe_code)]
 
 use std::collections::VecDeque;
-use std::ffi::{CStr, CString};
+use std::ffi::CStr;
 
 use crate::Error;
 use crate::codec::Packet;
@@ -289,13 +289,21 @@ impl std::fmt::Debug for Engine {
 }
 
 fn open_vulkan() -> Option<Engine> {
+    // Both registered decoders advertise AV_CODEC_ID_AV1. Lookup by ID
+    // returns libdav1d first in this build, without a Vulkan hwconfig.
+    let codec = unsafe { ffi::avcodec_find_decoder_by_name(c"av1".as_ptr()) };
+    if codec.is_null() || !vulkan_config(codec) {
+        eprintln!(
+            "codec.av1 Vulkan decode unavailable fallback=libdav1d reason=av1 decoder lacks Vulkan hwconfig"
+        );
+        return None;
+    }
     let mut device = std::ptr::null_mut();
-    let name = CString::new("RADV").ok()?;
     let err = unsafe {
         ffi::av_hwdevice_ctx_create(
             &mut device,
             ffi::AVHWDeviceType_AV_HWDEVICE_TYPE_VULKAN,
-            name.as_ptr(),
+            c"RADV".as_ptr(),
             std::ptr::null_mut(),
             0,
         )
@@ -304,14 +312,6 @@ fn open_vulkan() -> Option<Engine> {
         eprintln!(
             "codec.av1 Vulkan decode unavailable fallback=libdav1d reason={}",
             error_text(err)
-        );
-        return None;
-    }
-    let codec = unsafe { ffi::avcodec_find_decoder(ffi::AVCodecID_AV_CODEC_ID_AV1) };
-    if codec.is_null() || !vulkan_config(codec) {
-        unsafe { ffi::av_buffer_unref(&mut device) };
-        eprintln!(
-            "codec.av1 Vulkan decode unavailable fallback=libdav1d reason=av1 vulkan hwaccel missing"
         );
         return None;
     }
@@ -341,8 +341,7 @@ fn open_vulkan() -> Option<Engine> {
 }
 
 fn open_software() -> Result<Engine, Error> {
-    let name = CString::new("libdav1d").unwrap();
-    let codec = unsafe { ffi::avcodec_find_decoder_by_name(name.as_ptr()) };
+    let codec = unsafe { ffi::avcodec_find_decoder_by_name(c"libdav1d".as_ptr()) };
     if codec.is_null() {
         return Err(Error::Rejected(
             "codec: libavcodec could not open the AV1 decoder",
@@ -366,8 +365,7 @@ fn open_software() -> Result<Engine, Error> {
         .unwrap_or(1)
         .max(1);
     unsafe { (*ctx).thread_count = threads };
-    let key = CString::new("max_frame_delay").unwrap();
-    let err = unsafe { ffi::av_opt_set_int((*ctx).priv_data, key.as_ptr(), 2, 0) };
+    let err = unsafe { ffi::av_opt_set_int((*ctx).priv_data, c"max_frame_delay".as_ptr(), 2, 0) };
     if err < 0 {
         let mut ctx = ctx;
         unsafe { ffi::avcodec_free_context(&mut ctx) };
