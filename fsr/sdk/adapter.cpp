@@ -69,6 +69,9 @@ extern "C" uint32_t zelda_fsr_sdk_create(
         return FFX_API_RETURN_ERROR_RUNTIME_ERROR;
     }
 
+    if (ffxvkFsr4Model(nullptr) != 0)
+        return failure("select full hardware model", FFX_API_RETURN_ERROR_RUNTIME_ERROR);
+
     VkDeviceContext dc{handle<VkDevice>(device), handle<VkPhysicalDevice>(physical), proc};
     ffxQueryDescGetVersions versions{};
     versions.header.type = FFX_API_QUERY_DESC_TYPE_GET_VERSIONS;
