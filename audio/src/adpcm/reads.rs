@@ -6,6 +6,11 @@ use std::collections::HashMap;
 const BLOCK_BYTES: u64 = 256;
 type BlockKey = (u64, usize);
 
+pub(super) enum SampleBytes {
+    Frame([u8; 8]),
+    Prefix([u8; 2]),
+}
+
 pub(super) struct Decoded {
     pub buffer: i32,
     pub at: u64,
@@ -118,39 +123,23 @@ impl Reads {
         Ok(context)
     }
 
-    /// Eight frame bytes already in this tick's snapshot. A miss does not read
-    /// guest memory; the caller keeps the existing prefix read.
-    pub(super) fn frame_bytes(&mut self, buffer: &WaveBuffer, offset: u64) -> Option<[u8; 8]> {
-        #[cfg(feature = "adpcm-perf")]
-        if self.scalar {
-            return None;
-        }
-        let block_offset = offset / BLOCK_BYTES * BLOCK_BYTES;
-        let length = buffer.size.checked_sub(block_offset)?.min(BLOCK_BYTES) as usize;
-        let block_address = buffer.address.checked_add(block_offset)?;
-        let key = (block_address, length);
-        let snapshot = match &self.current_block {
-            Some((at, bytes)) if *at == key => bytes.as_slice(),
-            _ => return None,
-        };
-        let begin = (offset - block_offset) as usize;
-        snapshot.get(begin..begin + 8)?.try_into().ok()
-    }
-
     pub(super) fn sample_bytes(
         &mut self,
         memory: &impl Memory,
         buffer: &WaveBuffer,
         offset: u64,
         bytes: usize,
-    ) -> Result<[u8; 2], Error> {
+        at_frame_start: bool,
+    ) -> Result<SampleBytes, Error> {
         let address = buffer
             .address
             .checked_add(offset)
             .ok_or(Error::Rejected("ADPCM wave address wraps"))?;
         #[cfg(feature = "adpcm-perf")]
         if self.scalar {
-            return self.scalar_sample_bytes(memory, address, bytes);
+            return self
+                .scalar_sample_bytes(memory, address, bytes)
+                .map(SampleBytes::Prefix);
         }
         let block_offset = offset / BLOCK_BYTES * BLOCK_BYTES;
         let length = buffer
@@ -167,15 +156,26 @@ impl Reads {
             Some((at, snapshot)) if *at == key => snapshot.as_slice(),
             _ => match self.switch_block(memory, key) {
                 Some(snapshot) => snapshot,
-                None => return self.scalar_sample_bytes(memory, address, bytes),
+                None => {
+                    return self
+                        .scalar_sample_bytes(memory, address, bytes)
+                        .map(SampleBytes::Prefix);
+                }
             },
         };
         let begin = (offset - block_offset) as usize;
+        if at_frame_start
+            && let Some(frame) = snapshot
+                .get(begin..)
+                .and_then(|tail| tail.first_chunk::<8>())
+        {
+            return Ok(SampleBytes::Frame(*frame));
+        }
         // Validate the same prefix as the scalar read; decode only its endpoints.
         let source = snapshot
             .get(begin..begin + bytes)
             .ok_or(Error::Rejected("ADPCM sample outside block snapshot"))?;
-        Ok([source[0], source[bytes - 1]])
+        Ok(SampleBytes::Prefix([source[0], source[bytes - 1]]))
     }
 
     fn switch_block(&mut self, memory: &impl Memory, key: BlockKey) -> Option<&[u8]> {

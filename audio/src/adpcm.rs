@@ -83,35 +83,6 @@ fn sample_inner(
         }
         let at = cursor.at;
         let offset = (at / 14) * 8;
-        // A full frame is one library call. Its fourteen samples stay with this
-        // tick's snapshot and are consumed in order. A short tail never reads
-        // past the bytes that belong to the requested nibble.
-        if at % 14 == 0 && offset.checked_add(8).is_some_and(|end| end <= buffer.size) {
-            // The prefix read is the existing DMA. Once that snapshot is
-            // resident, the frame is copied from it with no second guest read.
-            let mut frame = reads.frame_bytes(buffer, offset);
-            let probed = if frame.is_none() {
-                let probed = reads.sample_bytes(memory, buffer, offset, 2)?;
-                frame = reads.frame_bytes(buffer, offset);
-                Some(probed)
-            } else {
-                None
-            };
-            if let Some(frame) = frame {
-                reads.decoded = Some(reads::Decoded {
-                    buffer: cursor.buffer,
-                    at,
-                    start: [cursor.h1, cursor.h2],
-                    samples: decode_frame(frame, coefficients, [cursor.h1, cursor.h2]),
-                });
-                continue;
-            }
-            if let Some([predictor, packed]) = probed {
-                step_nibble(cursor, predictor, packed, coefficients, at);
-                cursor.at += 1;
-                continue;
-            }
-        }
         let bytes = 2 + (at % 14) as usize / 2;
         if offset
             .checked_add(bytes as u64)
@@ -123,9 +94,30 @@ fn sample_inner(
             );
             return Err(Error::Rejected("ADPCM sample outside wave buffer"));
         }
-        let [predictor, packed] = reads.sample_bytes(memory, buffer, offset, bytes)?;
-        step_nibble(cursor, predictor, packed, coefficients, at);
-        cursor.at += 1;
+        match reads.sample_bytes(memory, buffer, offset, bytes, at % 14 == 0)? {
+            reads::SampleBytes::Frame(mut frame) => {
+                frame[0] &= 0x7f;
+                let start = [cursor.h1, cursor.h2];
+                let samples = gc_adpcm::Dsp {
+                    hist1: start[0],
+                    hist2: start[1],
+                    coefficients,
+                }
+                .decode_frame(frame);
+                let decoded = reads::Decoded {
+                    buffer: cursor.buffer,
+                    at,
+                    start,
+                    samples,
+                };
+                advance_decoded(&decoded, cursor, index);
+                reads.decoded = Some(decoded);
+            }
+            reads::SampleBytes::Prefix([predictor, packed]) => {
+                step_nibble(cursor, predictor, packed, &coefficients, at);
+                cursor.at += 1;
+            }
+        }
     }
     Ok(cursor.h1 as f32 / 32768.0)
 }
@@ -136,77 +128,46 @@ fn apply_decoded(decoded: &reads::Decoded, cursor: &mut Cursor, index: u64) -> b
     }
     // Lookahead decodes with a separate cursor. Matching position alone
     // doesn't prove the same history after a loop or context restart.
-    let history_at = |n: usize| match n {
+    if history_at(decoded, (cursor.at - decoded.at) as usize) != [cursor.h1, cursor.h2] {
+        return false;
+    }
+    advance_decoded(decoded, cursor, index);
+    true
+}
+
+fn advance_decoded(decoded: &reads::Decoded, cursor: &mut Cursor, index: u64) {
+    let last = index.min(decoded.at + 13);
+    [cursor.h1, cursor.h2] = history_at(decoded, (last - decoded.at) as usize + 1);
+    cursor.at = last + 1;
+}
+
+fn history_at(decoded: &reads::Decoded, n: usize) -> [i16; 2] {
+    match n {
         0 => decoded.start,
         1 => [decoded.samples[0], decoded.start[0]],
         _ => [decoded.samples[n - 1], decoded.samples[n - 2]],
-    };
-    if history_at((cursor.at - decoded.at) as usize) != [cursor.h1, cursor.h2] {
-        return false;
     }
-    let last = index.min(decoded.at + 13);
-    [cursor.h1, cursor.h2] = history_at((last - decoded.at) as usize + 1);
-    cursor.at = last + 1;
-    true
 }
 
 fn step_nibble(
     cursor: &mut Cursor,
     predictor: u8,
     packed: u8,
-    coefficients: [i16; 16],
+    coefficients: &[i16; 16],
     index: u64,
 ) {
-    let (scale, pair) = predictor_coefficients(predictor, &coefficients);
-    let mut history = [cursor.h1, cursor.h2];
-    decode_nibble(packed, index as usize, scale, pair, &mut history);
-    [cursor.h1, cursor.h2] = history;
-}
-
-fn predictor_coefficients(header: u8, coefficients: &[i16; 16]) -> (i64, [i64; 2]) {
-    let pair = ((header >> 4) & 7) as usize * 2;
-    (
-        1_i64 << (header & 15),
-        [
-            i64::from(coefficients[pair]),
-            i64::from(coefficients[pair + 1]),
-        ],
-    )
-}
-
-fn decode_frame(frame: [u8; 8], coefficients: [i16; 16], mut history: [i16; 2]) -> [i16; 14] {
-    let (scale, pair) = predictor_coefficients(frame[0], &coefficients);
-    // Bound both gc_adpcm's feedback subtotal and the final accumulator for
-    // any i16 history, including samples saturated earlier in this frame.
-    let bound = (pair[0].abs() + pair[1].abs()) * 32768 + 8 * scale * 2048 + 1024;
-    if bound <= i64::from(i32::MAX) {
-        let mut frame = frame;
-        frame[0] &= 0x7f;
-        return gc_adpcm::Dsp {
-            hist1: history[0],
-            hist2: history[1],
-            coefficients,
-        }
-        .decode_frame(frame);
-    }
-    std::array::from_fn(|i| decode_nibble(frame[1 + i / 2], i, scale, pair, &mut history))
-}
-
-fn decode_nibble(
-    packed: u8,
-    index: usize,
-    scale: i64,
-    pair: [i64; 2],
-    history: &mut [i16; 2],
-) -> i16 {
+    // Only one sample was observed. A padded library call would decode
+    // thirteen unused samples for every narrow read.
+    let scale = 1_i64 << (predictor & 15);
+    let pair = ((predictor >> 4) & 7) as usize * 2;
     let shift = if index & 1 == 1 { 0 } else { 4 };
     let code = i64::from((packed >> shift) & 15);
     let code = if code >= 8 { code - 16 } else { code };
     let sum = code * scale * 2048
         + 1024
-        + pair[0] * i64::from(history[0])
-        + pair[1] * i64::from(history[1]);
+        + i64::from(coefficients[pair]) * i64::from(cursor.h1)
+        + i64::from(coefficients[pair + 1]) * i64::from(cursor.h2);
     let decoded = (sum >> 11).clamp(i64::from(i16::MIN), i64::from(i16::MAX)) as i16;
-    *history = [decoded, history[0]];
-    decoded
+    cursor.h2 = cursor.h1;
+    cursor.h1 = decoded;
 }
