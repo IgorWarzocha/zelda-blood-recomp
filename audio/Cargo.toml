@@ -21,4 +21,6 @@ biquad = "0.6"
 dasp_ring_buffer = "0.11"
 fundsp = { version = "0.23.0", default-features = false, features = ["std"] }
 memory = { path = "../memory" }
+# Linear voice blend only. FFT resampler is unused and would pull realfft.
+rubato = { version = "5.1.0", default-features = false }
 sdl3-sys = "0.7"
