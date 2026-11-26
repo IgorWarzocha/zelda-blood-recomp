@@ -31,7 +31,7 @@ impl FmaFeatures {
     }
 }
 
-/// Retain declared scalar/vector widths during an existing SPIR-V walk.
+/// Widths of `OpTypeFloat` and `OpTypeVector` values seen while a module is parsed.
 /// F64 is deliberately absent from the native emitter's admitted contract.
 #[derive(Default)]
 pub(crate) struct FmaTypes(HashMap<u32, FmaFeatures>);
@@ -57,15 +57,5 @@ impl FmaTypes {
 
     pub fn get(&self, ty: u32) -> Option<FmaFeatures> {
         self.0.get(&ty).copied()
-    }
-
-    pub fn instruction(&mut self, words: &[u32]) -> Result<FmaFeatures, &'static str> {
-        match (words.first().copied().unwrap_or(0) & 0xffff, words.len()) {
-            (22, 3) | (23, 4) => self.declare(words[0] & 0xffff, words[1], &words[2..]),
-            (4427, 6) => return self.get(words[1]).ok_or("unqualified native FMA width"),
-            (4427, _) => return Err("invalid native FMA instruction"),
-            _ => {}
-        }
-        Ok(FmaFeatures::default())
     }
 }
