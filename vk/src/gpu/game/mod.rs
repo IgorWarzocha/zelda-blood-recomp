@@ -15,7 +15,7 @@ mod snapshot;
 mod sparse;
 mod sparse_spare;
 pub use scene::shared as scene_runtime;
-pub use scene::{RecordedScene, SceneCamera, SceneOutput, SceneSettings};
+pub use scene::SceneSettings;
 mod submission;
 pub use buffer_publication::{BufferPublication, BufferUpload};
 pub use buffer_readback::{
@@ -139,7 +139,6 @@ pub struct GameRenderer {
     preparation_workers: usize,
     submissions: submission::Submissions,
     dependencies: dependencies::Dependencies,
-    scene: Option<scene::Scene>,
     host_presenter: Option<present::HostPresenter>,
     external_dependency: Option<(Arc<Timeline>, u64)>,
 }
