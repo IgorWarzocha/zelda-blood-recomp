@@ -46,23 +46,7 @@ pub struct DepthCamera {
     pub camera_offset: u64,
 }
 
-#[derive(Clone, Copy)]
-pub struct CameraStatus {
-    pub buffer: vk::Buffer,
-    pub offset: u64,
-}
-
 impl SceneGpu {
-    pub fn check_assets(settings: &SceneSettings) -> Result<(), Error> {
-        Self::check_settings(settings)?;
-        fsr::load(
-            &settings.assets,
-            &fsr::asset_set(settings.output_width, settings.output_height, false),
-        )
-        .map_err(failure)?;
-        Ok(())
-    }
-
     fn check_settings(settings: &SceneSettings) -> Result<(), Error> {
         if settings.output_width == 0
             || settings.output_height == 0
@@ -186,7 +170,7 @@ impl SceneGpu {
         source: DepthCamera,
         reset: bool,
         fault_bank: Option<vk::Buffer>,
-    ) -> Result<CameraStatus, Error> {
+    ) -> Result<(), Error> {
         if slot >= SLOTS || previous.is_some_and(|n| n >= SLOTS) {
             return Err(failure("invalid scene capture slot"));
         }
@@ -203,14 +187,7 @@ impl SceneGpu {
             fault_bank,
         );
         self.motion.capture_depth(command, slot, source.depth)?;
-        Ok(self.status(slot))
-    }
-
-    pub(super) fn status(&self, slot: usize) -> CameraStatus {
-        CameraStatus {
-            buffer: self.camera.buffer(slot),
-            offset: self.camera.status,
-        }
+        Ok(())
     }
 
     /// Capture the actual GPU jitter/reset and previous-effective minus
@@ -326,20 +303,7 @@ impl SceneGpu {
     /// Enqueue each capture and resolve exactly once in order on the same
     /// graphics/compute queue. Hold slot resources until physical completion.
     /// Caller has ordered the exact HDR input and full-canvas output in GENERAL.
-    pub unsafe fn resolve(
-        &mut self,
-        command: vk::CommandBuffer,
-        slot: usize,
-        color: vk::Image,
-        output: (vk::Image, vk::ImageView),
-        reset: bool,
-    ) -> Result<(), Error> {
-        unsafe { self.resolve_observed(command, slot, color, output, reset, None) }
-    }
-
-    /// # Safety
-    /// Same contract as resolve. Optional timestamps use three fresh queries
-    /// from this queue's device, retained until physical completion.
+    /// Optional timestamps use three fresh queries retained through completion.
     pub unsafe fn resolve_observed(
         &mut self,
         command: vk::CommandBuffer,
