@@ -201,7 +201,8 @@ impl NativeDrawIdentity {
     pub(crate) fn bytes(&self) -> u64 {
         std::mem::size_of::<Self>() as u64
             + std::mem::size_of_val(&*self.vertices) as u64
-            + self.descriptors.bytes() + self.roots.bytes()
+            + self.descriptors.bytes()
+            + self.roots.bytes()
     }
 }
 

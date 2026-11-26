@@ -2,8 +2,8 @@
 use super::policy::{Policy, Storage};
 use super::*;
 mod operands;
-pub(in crate::graphics::guest_shaders) use operands::RegisterBank;
 use operands::Declaration;
+pub(in crate::graphics::guest_shaders) use operands::RegisterBank;
 
 #[derive(Clone, Copy)]
 pub(in crate::graphics::guest_shaders) enum Shape {
@@ -25,7 +25,6 @@ pub(in crate::graphics::guest_shaders) struct Program {
     compute: bool,
     pub slots: u32,
     uniform_mask: u64,
-
 }
 
 impl Program {
@@ -44,8 +43,11 @@ impl Program {
                 continue;
             }
             *installed = true;
-            let operation = if let Some(layout) = n::PrivateBankLayout::new(info,slot) {
-                Operation::Registers(Declaration::new(layout, analysis.operand_layout.ranges(slot)))
+            let operation = if let Some(layout) = n::PrivateBankLayout::new(info, slot) {
+                Operation::Registers(Declaration::new(
+                    layout,
+                    analysis.operand_layout.ranges(slot),
+                ))
             } else {
                 match slot {
                     1 if info.constants_bytes != 0 => Operation::Source {
@@ -53,7 +55,9 @@ impl Program {
                         len: info.constants_bytes as usize,
                     },
                     1 | 2 => continue,
-                    0 | 17 if slot == 0 || info.stage != n::Stage::Geometry => return Err(fault("invalid NVN private bank layout")),
+                    0 | 17 if slot == 0 || info.stage != n::Stage::Geometry => {
+                        return Err(fault("invalid NVN private bank layout"));
+                    }
                     i => Operation::Guest(i - 3),
                 }
             };
@@ -73,7 +77,13 @@ impl Program {
                 Shape::Immutable(len) => Storage::Private(len),
                 Shape::Guest | Shape::Empty => Storage::Mutable,
             }),
-            uniform_mask: operations.iter().filter_map(|(_,op)| match op { Operation::Guest(i) => Some(BufferOwners::uniform_bit(*i)), _ => None }).fold(0, |mask, bit| mask | bit),
+            uniform_mask: operations
+                .iter()
+                .filter_map(|(_, op)| match op {
+                    Operation::Guest(i) => Some(BufferOwners::uniform_bit(*i)),
+                    _ => None,
+                })
+                .fold(0, |mask, bit| mask | bit),
             slots: operations
                 .iter()
                 .fold(0, |slots, (slot, _)| slots | (1 << slot)),
@@ -88,7 +98,8 @@ impl Program {
     pub fn driver_run(&self, table: BindingTable, count: u8) -> Option<usize> {
         self.operations.iter().find_map(|(slot, op)| match op {
             Operation::Registers(driver) if *slot == 0 => driver
-                .layout.runs()
+                .layout
+                .runs()
                 .iter()
                 .position(|run| run.table == table && run.count == usize::from(count)),
             _ => None,
@@ -129,35 +140,71 @@ impl Program {
 }
 
 impl Program {
-    pub fn select(&self, current: &mut Option<Arc<Banks>>, uniforms: &mut Option<BufferProof>, input: &dyn BindingRead, launch: Launch) -> Result<(Arc<Banks>, u32), BootFault> {
-        let owners = (self.uniform_mask != 0).then(|| input.buffer_owners(self.uniform_mask)).flatten();
-        let same_uniforms = current.is_some() && owners.zip(uniforms.as_ref()).is_some_and(|(owners,proof)| owners.matches(proof));
+    pub fn select(
+        &self,
+        current: &mut Option<Arc<Banks>>,
+        uniforms: &mut Option<BufferProof>,
+        input: &dyn BindingRead,
+        launch: Launch,
+    ) -> Result<(Arc<Banks>, u32), BootFault> {
+        let owners = (self.uniform_mask != 0)
+            .then(|| input.buffer_owners(self.uniform_mask))
+            .flatten();
+        let same_uniforms = current.is_some()
+            && owners
+                .zip(uniforms.as_ref())
+                .is_some_and(|(owners, proof)| owners.matches(proof));
         let mut changed = None;
         let mut mask = 0;
         for &(slot, ref operation) in &self.operations {
             let previous = current.as_deref().map(|b| &b.banks[slot]);
             let bank = match operation {
                 Operation::Source { .. } if previous.is_some() => continue,
-                Operation::Source { offset, len } => Bank::Source { offset: *offset, len: *len },
+                Operation::Source { offset, len } => Bank::Source {
+                    offset: *offset,
+                    len: *len,
+                },
                 Operation::Guest(_) if same_uniforms => continue,
                 Operation::Guest(index) => Bank::Guest(input.uniform(*index)?),
                 Operation::Registers(declaration) => {
-                    let prior = match previous { Some(Bank::Registers(r)) => Some(r), _ => None };
-                    let words = if slot == 0 {self.launch_words(launch)?} else {[0;6]};
-                    let Some(registers) = declaration.select(input, words, prior)? else {continue};
+                    let prior = match previous {
+                        Some(Bank::Registers(r)) => Some(r),
+                        _ => None,
+                    };
+                    let words = if slot == 0 {
+                        self.launch_words(launch)?
+                    } else {
+                        [0; 6]
+                    };
+                    let Some(registers) = declaration.select(input, words, prior)? else {
+                        continue;
+                    };
                     Bank::Registers(registers)
                 }
             };
-            if previous.is_some_and(|p| p.same_owner(&bank)) { continue; }
-            changed.get_or_insert_with(|| current.as_deref().cloned().unwrap_or_else(empty)).banks[slot] = bank;
+            if previous.is_some_and(|p| p.same_owner(&bank)) {
+                continue;
+            }
+            changed
+                .get_or_insert_with(|| current.as_deref().cloned().unwrap_or_else(empty))
+                .banks[slot] = bank;
             mask |= 1 << slot;
         }
-        if !same_uniforms { *uniforms = owners.map(|o| o.retain()); }
-        if let Some(next) = changed { *current = Some(Arc::new(next)); }
-        Ok((current.get_or_insert_with(|| Arc::new(empty())).clone(), mask))
+        if !same_uniforms {
+            *uniforms = owners.map(|o| o.retain());
+        }
+        if let Some(next) = changed {
+            *current = Some(Arc::new(next));
+        }
+        Ok((
+            current.get_or_insert_with(|| Arc::new(empty())).clone(),
+            mask,
+        ))
     }
 }
 
 fn empty() -> Banks {
-    Banks { banks: std::array::from_fn(|_| Bank::Empty) }
+    Banks {
+        banks: std::array::from_fn(|_| Bank::Empty),
+    }
 }

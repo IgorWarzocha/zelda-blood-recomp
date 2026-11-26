@@ -1,5 +1,8 @@
 //! A physical ordinary command owns this placement until its last consumer.
-use super::{Slot, Store, words::{Form, Shadow}};
+use super::{
+    Slot, Store,
+    words::{Form, Shadow},
+};
 use crate::{Error, PhysicalSlice, context::Context, operands::Contents, upload_arena::Mapped};
 use std::sync::{Arc, Weak};
 
@@ -28,8 +31,8 @@ impl ResidentImage {
         let address = slot.buffer.address;
         let mut written = 0;
         Mapped::exclusive(&slot.buffer, |bytes| {
-            contents.publish(address, previous.as_deref(), |at,data| {
-                bytes[at..at+data.len()].copy_from_slice(data);
+            contents.publish(address, previous.as_deref(), |at, data| {
+                bytes[at..at + data.len()].copy_from_slice(data);
                 written += data.len() as u64;
                 Ok(())
             })

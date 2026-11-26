@@ -2,8 +2,7 @@
 use super::{banks::Bank, resident::StagePacket, *};
 use n::ScenePostprocessStage as Stage;
 use nvn::{
-    Descriptor, DescriptorMaterial, DescriptorValue, PhysicalUse,
-    ShaderPacket, TextureView,
+    Descriptor, DescriptorMaterial, DescriptorValue, PhysicalUse, ShaderPacket, TextureView,
 };
 use std::collections::BTreeMap;
 mod compaction;
@@ -128,10 +127,7 @@ impl StagePacket {
             .ok_or_else(|| fault("NVN scene stage has no original C0 owner"))
     }
 
-    pub fn fork_scene(
-        &self,
-        request: ScenePatch<'_>,
-    ) -> Result<ShaderPacket, BootFault> {
+    pub fn fork_scene(&self, request: ScenePatch<'_>) -> Result<ShaderPacket, BootFault> {
         let original = self
             .scene
             .as_ref()
@@ -206,21 +202,35 @@ impl StagePacket {
         let mut writes = Vec::new();
         if driver.is_some() {
             let layout = &original.analysis.operand_layout;
-            let mut set = |byte:usize, value:u32| {
-                if let Some(at) = layout.location(0, byte, 4) { writes.push((at,value)); }
+            let mut set = |byte: usize, value: u32| {
+                if let Some(at) = layout.location(0, byte, 4) {
+                    writes.push((at, value));
+                }
             };
-            for &(byte,value) in request.words { set(byte,value); }
-            if let Some(groups) = request.groups {
-                for (index,value) in groups.into_iter().enumerate() { set(4 + index * 4,value); }
+            for &(byte, value) in request.words {
+                set(byte, value);
             }
-            for (byte,pointer) in pointers.into_iter().flatten() {
-                set(byte,pointer as u32);
-                set(byte+4,(pointer >> 32) as u32);
+            if let Some(groups) = request.groups {
+                for (index, value) in groups.into_iter().enumerate() {
+                    set(4 + index * 4, value);
+                }
+            }
+            for (byte, pointer) in pointers.into_iter().flatten() {
+                set(byte, pointer as u32);
+                set(byte + 4, (pointer >> 32) as u32);
             }
         }
-        let image = original.image.fork(root.words().to_vec(), &writes).map_err(fault)?;
-        let slice = image.place(nvn::OperandPlacement::Immutable).map_err(fault)?;
-        let roots = Arc::from([(self.artifact.stage.native_index() as u8,nvn::StageRoot::Physical(slice.clone()))]);
+        let image = original
+            .image
+            .fork(root.words().to_vec(), &writes)
+            .map_err(fault)?;
+        let slice = image
+            .place(nvn::OperandPlacement::Immutable)
+            .map_err(fault)?;
+        let roots = Arc::from([(
+            self.artifact.stage.native_index() as u8,
+            nvn::StageRoot::Physical(slice.clone()),
+        )]);
         let mut materials = [const { None }; 8];
         materials[0] = material;
         uses.push(PhysicalUse {

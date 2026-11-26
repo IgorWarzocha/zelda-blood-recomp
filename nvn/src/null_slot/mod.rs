@@ -77,7 +77,10 @@ impl Preparation {
             p
         };
         drop(cached);
-        let roots = Arc::from([(0, crate::StageRoot::Physical(slot.clone())), (1, crate::StageRoot::Physical(element.clone()))]);
+        let roots = Arc::from([
+            (0, crate::StageRoot::Physical(slot.clone())),
+            (1, crate::StageRoot::Physical(element.clone())),
+        ]);
         Ok(NullCheck {
             pipeline,
             packet: ShaderPacket {

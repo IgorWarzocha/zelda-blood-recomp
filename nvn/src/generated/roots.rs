@@ -27,13 +27,20 @@ impl Plan {
     pub fn add(&mut self, inputs: &[(u8, StageRoot)], count: usize) -> Range<usize> {
         let start = self.rows.len();
         for (stage, root) in inputs {
-            let StageRoot::Image(image) = root else { continue };
+            let StageRoot::Image(image) = root else {
+                continue;
+            };
             if usize::from(*stage) >= count {
                 continue;
             }
             let len = image.contents().bytes;
             let offset = self.size.next_multiple_of(16);
-            self.rows.push(Row { stage: *stage, offset, len, previous: None });
+            self.rows.push(Row {
+                stage: *stage,
+                offset,
+                len,
+                previous: None,
+            });
             self.size = offset + len;
         }
         start..self.rows.len()
@@ -45,13 +52,18 @@ impl Plan {
         }
         let storage = match Storage::new(ctx, self.size as u64, None) {
             Ok(storage) => storage,
-            Err(Error::Vulkan(vk::Result::ERROR_OUT_OF_DEVICE_MEMORY | vk::Result::ERROR_OUT_OF_HOST_MEMORY)) => return Ok(None),
+            Err(Error::Vulkan(
+                vk::Result::ERROR_OUT_OF_DEVICE_MEMORY | vk::Result::ERROR_OUT_OF_HOST_MEMORY,
+            )) => return Ok(None),
             Err(error) => return Err(error),
         };
         if storage.address == 0 || storage.address % 16 != 0 {
             return Ok(None);
         }
-        Ok(Some(Roots { storage, rows: self.rows }))
+        Ok(Some(Roots {
+            storage,
+            rows: self.rows,
+        }))
     }
 }
 
@@ -66,18 +78,28 @@ pub(super) fn place(
     let mut complete = !inputs.is_empty();
     for (stage, root) in inputs {
         let at = usize::from(*stage);
-        if at >= count { continue; }
+        if at >= count {
+            continue;
+        }
         if let StageRoot::Image(image) = root
             && let Some(tape) = tape.as_deref_mut()
-            && let Some(slot) = tape.rows[slots.clone()].iter_mut().find(|row| row.stage == *stage && row.len >= image.contents().bytes)
+            && let Some(slot) = tape.rows[slots.clone()]
+                .iter_mut()
+                .find(|row| row.stage == *stage && row.len >= image.contents().bytes)
         {
             let address = tape.storage.address + slot.offset as u64;
-            if slot.previous.as_ref().is_none_or(|old| !Arc::ptr_eq(old, image.contents())) {
-                image.contents().publish(address, slot.previous.as_deref(), |offset, data| {
-                    tape.storage.write_private(slot.offset + offset, data)?;
-                    work[1] += data.len() as u64;
-                    Ok(())
-                })?;
+            if slot
+                .previous
+                .as_ref()
+                .is_none_or(|old| !Arc::ptr_eq(old, image.contents()))
+            {
+                image
+                    .contents()
+                    .publish(address, slot.previous.as_deref(), |offset, data| {
+                        tape.storage.write_private(slot.offset + offset, data)?;
+                        work[1] += data.len() as u64;
+                        Ok(())
+                    })?;
                 slot.previous = Some(image.contents().clone());
             }
             addresses[at] = address;

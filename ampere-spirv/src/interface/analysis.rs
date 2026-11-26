@@ -1,4 +1,7 @@
-use super::{CBUF_COUNT, ConstantUse, GlobalRoot, ImageHandleSource, ImageUse, IndexedGlobalRoot, ProgramInfo};
+use super::{
+    CBUF_COUNT, ConstantUse, GlobalRoot, ImageHandleSource, ImageUse, IndexedGlobalRoot,
+    ProgramInfo,
+};
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Analysis {

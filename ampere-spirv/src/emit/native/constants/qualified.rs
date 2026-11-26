@@ -44,7 +44,9 @@ impl Gen {
                 continue;
             }
             if let Some(extent) = self.native.as_ref().unwrap().operands.packed_extent(bank) {
-                if bytes as usize > extent { valid = self.false_id; }
+                if bytes as usize > extent {
+                    valid = self.false_id;
+                }
                 continue;
             }
             let bank = self.uconst(bank as u32);

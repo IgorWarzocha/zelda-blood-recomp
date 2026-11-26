@@ -67,7 +67,9 @@ impl BindingRead for BindingProjection<'_> {
         let written = |registers: &Registers| {
             registers.patch.writes[self.stage]
                 .as_ref()
-                .map_or(0, |mask| crate::graphics::guest_shaders::table_mask(table, mask.words()))
+                .map_or(0, |mask| {
+                    crate::graphics::guest_shaders::table_mask(table, mask.words())
+                })
         };
         let local = consumed & written(self.local);
         let inherited = consumed & !local & written(self.incoming);
@@ -126,7 +128,6 @@ impl BindingRead for BindingProjection<'_> {
         owners.local = (written != 0).then_some((written, &self.local.stages[self.stage].bindings));
         Some(owners)
     }
-
 
     fn uniform(&self, slot: usize) -> Result<Range, BootFault> {
         Ok(self.owner(Slot::Uniform(slot)).bindings.ubo[slot])

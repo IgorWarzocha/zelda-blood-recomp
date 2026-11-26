@@ -44,7 +44,9 @@ impl StageOperandImage {
         dense: Vec<(usize, Arc<[u32]>)>,
         mut relocations: Vec<(usize, usize)>,
     ) -> Result<Arc<Self>, Error> {
-        let bytes = total_words.checked_mul(4).ok_or(Error::Invalid("stage operand extent"))?;
+        let bytes = total_words
+            .checked_mul(4)
+            .ok_or(Error::Invalid("stage operand extent"))?;
         if prefix.len() < 88 || prefix.len() > total_words || bytes > u32::MAX as usize {
             return Err(Error::Invalid("stage operand header or extent"));
         }
@@ -53,8 +55,10 @@ impl StageOperandImage {
             if *start < end || !start.is_multiple_of(4) {
                 return Err(Error::Invalid("overlapping stage operand components"));
             }
-            end = start.checked_add(std::mem::size_of_val(&**words))
-                .filter(|&end| end <= bytes).ok_or(Error::Invalid("stage operand component extent"))?;
+            end = start
+                .checked_add(std::mem::size_of_val(&**words))
+                .filter(|&end| end <= bytes)
+                .ok_or(Error::Invalid("stage operand component extent"))?;
         }
         relocations.sort_unstable();
         let mut last = 0;
@@ -65,7 +69,12 @@ impl StageOperandImage {
             last = word + 2;
         }
         Ok(Arc::new(Self {
-            contents: Arc::new(Contents { prefix: prefix.into_boxed_slice(), dense, relocations, bytes }),
+            contents: Arc::new(Contents {
+                prefix: prefix.into_boxed_slice(),
+                dense,
+                relocations,
+                bytes,
+            }),
             ctx: device.context().clone(),
             arena: device.0.shader_data.clone(),
             store: device.0.publications.clone(),
@@ -79,11 +88,7 @@ impl StageOperandImage {
     }
 
     /// Scene companions use their own header and exact ordered word overrides.
-    pub fn fork(
-        &self,
-        prefix: Vec<u32>,
-        writes: &[(usize, u32)],
-    ) -> Result<Arc<Self>, Error> {
+    pub fn fork(&self, prefix: Vec<u32>, writes: &[(usize, u32)]) -> Result<Arc<Self>, Error> {
         if prefix.len() != self.contents.prefix.len() {
             return Err(Error::Invalid("scene operand header extent"));
         }
@@ -145,7 +150,10 @@ impl StageOperandImage {
             return Ok(placed.slice());
         }
         let placed = crate::publication::ResidentImage::place(
-            &self.store, &self.ctx, &self.contents, || self.allocate(mode)
+            &self.store,
+            &self.ctx,
+            &self.contents,
+            || self.allocate(mode),
         )?;
         let result = placed.slice();
         assert!(self.ordinary.set(placed).is_ok());
@@ -154,7 +162,9 @@ impl StageOperandImage {
 
     fn allocate(&self, mode: OperandPlacement) -> Result<PhysicalSlice, Error> {
         let span = match mode {
-            OperandPlacement::Immutable => self.arena.reserve_retained(&self.ctx, self.contents.bytes)?,
+            OperandPlacement::Immutable => self
+                .arena
+                .reserve_retained(&self.ctx, self.contents.bytes)?,
             _ => self.arena.reserve(&self.ctx, self.contents.bytes)?,
         };
         crate::program::shader_data::initialize(&span, |bda, bytes| {
@@ -173,11 +183,15 @@ impl StageOperandImage {
 
 impl Contents {
     fn same(&self, other: &Self) -> bool {
-        self.bytes == other.bytes && self.prefix == other.prefix && self.relocations == other.relocations
+        self.bytes == other.bytes
+            && self.prefix == other.prefix
+            && self.relocations == other.relocations
             && self.dense.len() == other.dense.len()
-            && self.dense.iter().zip(&other.dense).all(|((at, a), (next, b))| {
-                at == next && (Arc::ptr_eq(a,b) || a == b)
-            })
+            && self
+                .dense
+                .iter()
+                .zip(&other.dense)
+                .all(|((at, a), (next, b))| at == next && (Arc::ptr_eq(a, b) || a == b))
     }
 
     pub(crate) fn publish(
@@ -186,29 +200,53 @@ impl Contents {
         previous: Option<&Self>,
         mut write: impl FnMut(usize, &[u8]) -> Result<(), Error>,
     ) -> Result<(), Error> {
-        let same_layout = previous.filter(|old| self.bytes == old.bytes
-            && self.prefix.len() == old.prefix.len() && self.dense.len() == old.dense.len()
-            && self.dense.iter().zip(&old.dense).all(|((at, a), (to, b))| at == to && a.len() == b.len()));
+        let same_layout = previous.filter(|old| {
+            self.bytes == old.bytes
+                && self.prefix.len() == old.prefix.len()
+                && self.dense.len() == old.dense.len()
+                && self
+                    .dense
+                    .iter()
+                    .zip(&old.dense)
+                    .all(|((at, a), (to, b))| at == to && a.len() == b.len())
+        });
         // Relocations are emitted at the final address. A changed relocation
         // list can turn a prior pointer back into ordinary words and vice versa.
         let prior = same_layout.filter(|old| self.relocations == old.relocations);
         let mut first = 0;
         for &(word, target) in &self.relocations {
-            write_changed(first * 4, &self.prefix[first..word], prior.map(|old| &old.prefix[first..word]), &mut write)?;
+            write_changed(
+                first * 4,
+                &self.prefix[first..word],
+                prior.map(|old| &old.prefix[first..word]),
+                &mut write,
+            )?;
             if prior.is_none() {
-                let ptr = address.checked_add(target as u64).ok_or(Error::Invalid("stage operand address overflow"))?;
+                let ptr = address
+                    .checked_add(target as u64)
+                    .ok_or(Error::Invalid("stage operand address overflow"))?;
                 write(word * 4, &ptr.to_le_bytes())?;
             }
             first = word + 2;
         }
-        write_changed(first * 4, &self.prefix[first..], prior.map(|old| &old.prefix[first..]), &mut write)?;
+        write_changed(
+            first * 4,
+            &self.prefix[first..],
+            prior.map(|old| &old.prefix[first..]),
+            &mut write,
+        )?;
         let mut end = self.prefix.len() * 4;
         for (i, (at, words)) in self.dense.iter().enumerate() {
             if same_layout.is_none() {
                 zero_gap(end, *at, &mut write)?;
             }
             if same_layout.is_none_or(|old| !Arc::ptr_eq(words, &old.dense[i].1)) {
-                write_changed(*at, words, same_layout.map(|old| &*old.dense[i].1), &mut write)?;
+                write_changed(
+                    *at,
+                    words,
+                    same_layout.map(|old| &*old.dense[i].1),
+                    &mut write,
+                )?;
             }
             end = at + std::mem::size_of_val(&**words);
         }
@@ -226,7 +264,11 @@ fn write_changed(
     write: &mut impl FnMut(usize, &[u8]) -> Result<(), Error>,
 ) -> Result<(), Error> {
     let Some(old) = previous else {
-        return if words.is_empty() { Ok(()) } else { write(base, word_bytes(words)) };
+        return if words.is_empty() {
+            Ok(())
+        } else {
+            write(base, word_bytes(words))
+        };
     };
     let mut at = 0;
     while at < words.len() {
@@ -244,10 +286,14 @@ fn write_changed(
     Ok(())
 }
 
-fn zero_gap(mut first: usize, end: usize, write: &mut impl FnMut(usize, &[u8]) -> Result<(), Error>) -> Result<(), Error> {
+fn zero_gap(
+    mut first: usize,
+    end: usize,
+    write: &mut impl FnMut(usize, &[u8]) -> Result<(), Error>,
+) -> Result<(), Error> {
     static ZERO: [u8; 256] = [0; 256];
     while first < end {
-        let count = (end-first).min(ZERO.len());
+        let count = (end - first).min(ZERO.len());
         write(first, &ZERO[..count])?;
         first += count;
     }
@@ -275,10 +321,13 @@ impl StageRoot {
     }
 
     pub(crate) fn belongs(&self, ctx: &Arc<Context>) -> bool {
-        Arc::ptr_eq(ctx, match self {
-            Self::Physical(slice) => &slice.span.buffer.ctx,
-            Self::Image(image) => &image.ctx,
-        })
+        Arc::ptr_eq(
+            ctx,
+            match self {
+                Self::Physical(slice) => &slice.span.buffer.ctx,
+                Self::Image(image) => &image.ctx,
+            },
+        )
     }
 }
 
@@ -292,20 +341,36 @@ enum FixedRoot {
 pub(crate) struct FixedRoots(Vec<(u8, FixedRoot)>);
 impl FixedRoots {
     pub(crate) fn new(roots: &[(u8, StageRoot)]) -> Self {
-        Self(roots.iter().map(|(stage, root)| (*stage, match root {
-            StageRoot::Physical(slice) => FixedRoot::Physical(slice.address()),
-            StageRoot::Image(image) => FixedRoot::Image(Arc::downgrade(image)),
-        })).collect())
+        Self(
+            roots
+                .iter()
+                .map(|(stage, root)| {
+                    (
+                        *stage,
+                        match root {
+                            StageRoot::Physical(slice) => FixedRoot::Physical(slice.address()),
+                            StageRoot::Image(image) => FixedRoot::Image(Arc::downgrade(image)),
+                        },
+                    )
+                })
+                .collect(),
+        )
     }
 
     pub(crate) fn matches(&self, roots: &[(u8, StageRoot)]) -> bool {
-        self.0.len() == roots.len() && self.0.iter().zip(roots).all(|((a, old), (b, root))| {
-            a == b && match (old, root) {
-                (FixedRoot::Physical(address), StageRoot::Physical(slice)) => *address == slice.address(),
-                (FixedRoot::Image(previous), StageRoot::Image(image)) => previous.as_ptr() == Arc::as_ptr(image),
-                _ => false,
-            }
-        })
+        self.0.len() == roots.len()
+            && self.0.iter().zip(roots).all(|((a, old), (b, root))| {
+                a == b
+                    && match (old, root) {
+                        (FixedRoot::Physical(address), StageRoot::Physical(slice)) => {
+                            *address == slice.address()
+                        }
+                        (FixedRoot::Image(previous), StageRoot::Image(image)) => {
+                            previous.as_ptr() == Arc::as_ptr(image)
+                        }
+                        _ => false,
+                    }
+            })
     }
 
     pub(crate) fn bytes(&self) -> u64 {
@@ -313,12 +378,13 @@ impl FixedRoots {
     }
 }
 
-
 impl crate::ShaderPacket {
     pub(crate) fn root_addresses(&self) -> Result<[u64; 8], Error> {
         let mut addresses = [0; 8];
         for (stage, root) in self.roots.iter() {
-            *addresses.get_mut(*stage as usize).ok_or(Error::Invalid("shader root position"))? = root.address()?;
+            *addresses
+                .get_mut(*stage as usize)
+                .ok_or(Error::Invalid("shader root position"))? = root.address()?;
         }
         Ok(addresses)
     }

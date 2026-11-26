@@ -1,9 +1,6 @@
 //! Immutable shader inputs keep their address until actual values change.
 //! Buffer ownership, including every native Span, excludes overwrite in flight.
-use crate::{
-    Error, PhysicalSlice, Preparation,
-    allocation::Span,
-};
+use crate::{Error, PhysicalSlice, Preparation, allocation::Span};
 use std::sync::Arc;
 mod operand;
 pub(crate) use operand::ResidentImage;

@@ -77,7 +77,9 @@ impl Publication {
             scene.as_ref().map(|scene| *scene).map_err(|_| ()),
             compatible_reads.then_some(input.analysis.as_ref()),
         );
-        let physical_driver_patch = input.physical_driver_patch(driver_copy_words).filter(|_| matches!(input.operands.banks.banks[0], Bank::Registers(_)));
+        let physical_driver_patch = input
+            .physical_driver_patch(driver_copy_words)
+            .filter(|_| matches!(input.operands.banks.banks[0], Bank::Registers(_)));
         if !same_code {
             if self
                 .facts
@@ -126,7 +128,10 @@ impl Publication {
             active &= active - 1;
             if let Bank::Registers(operand) = &input.operands.banks.banks[slot] {
                 constants[slot] = constant(0, operand.len() as u64)?;
-                if !(slot == 0 && physical_driver_patch.is_some() && input.artifact.stage != n::Stage::Compute) {
+                if !(slot == 0
+                    && physical_driver_patch.is_some()
+                    && input.artifact.stage != n::Stage::Compute)
+                {
                     constants[slot].flags |= n::CBUF_IMMUTABLE;
                 }
                 continue;
@@ -188,7 +193,9 @@ impl Publication {
         let mut state = roots::state(constants, windows.memory, image, facts.fault, input.words);
         state.hint_address = hint_address;
         state.hint_count = hint_count;
-        let (root_image, mirror) = self.root.image(device, input, &state, physical_driver_patch, snapshot)?;
+        let (root_image, mirror) =
+            self.root
+                .image(device, input, &state, physical_driver_patch, snapshot)?;
         if fade_vertex {
             fade_operand = fade::vertex(input, windows.spans.get().unwrap(), &uses);
         }
@@ -208,33 +215,68 @@ impl Publication {
             );
         }
         let physical = physical_driver_patch.is_some() || input.patch_first_group;
-        let inspect = facts.diagnostic || facts.tagged || facts.scene.is_some() || facts.origin_reader || fade_vertex || fade_fragment || snapshot;
+        let inspect = facts.diagnostic
+            || facts.tagged
+            || facts.scene.is_some()
+            || facts.origin_reader
+            || fade_vertex
+            || fade_fragment
+            || snapshot;
         let mode = if physical {
             Some(if input.artifact.stage == n::Stage::Compute {
                 nvn::OperandPlacement::ComputePatch
-            } else { nvn::OperandPlacement::DrawPatch })
+            } else {
+                nvn::OperandPlacement::DrawPatch
+            })
         } else if inspect {
             Some(nvn::OperandPlacement::Immutable)
         } else {
             None
         };
-        let placed = mode.map(|mode| root_image.place(mode)).transpose().map_err(fault)?;
-        let indirect_driver = physical_driver_patch.map(|(byte,size)| {
-            let offset = operands::patch_location(input, mirror, byte as usize, size as usize)
-                .ok_or_else(|| fault("driver patch outside compiled stage operands"))?;
-            placed.as_ref().unwrap().slice(offset as u64,size).map_err(fault)
-        }).transpose()?;
-        let snapshot_driver = if let (Some(first),Some(target),Some((4,12))) = (mirror, placed.as_ref(), physical_driver_patch) {
+        let placed = mode
+            .map(|mode| root_image.place(mode))
+            .transpose()
+            .map_err(fault)?;
+        let indirect_driver = physical_driver_patch
+            .map(|(byte, size)| {
+                let offset = operands::patch_location(input, mirror, byte as usize, size as usize)
+                    .ok_or_else(|| fault("driver patch outside compiled stage operands"))?;
+                placed
+                    .as_ref()
+                    .unwrap()
+                    .slice(offset as u64, size)
+                    .map_err(fault)
+            })
+            .transpose()?;
+        let snapshot_driver = if let (Some(first), Some(target), Some((4, 12))) =
+            (mirror, placed.as_ref(), physical_driver_patch)
+        {
             let offset = first as u64 + 4;
             let mirror = target.slice(offset, 12).map_err(fault)?;
-            indirect_driver.as_ref().filter(|d| d.address() != mirror.address()).map(|_| mirror)
-        } else { None };
-        let indirect_first_group = input.patch_first_group.then(|| placed.as_ref().unwrap().slice(83*4,4)).transpose().map_err(fault)?;
-        let (root, uses) = if let Some(slice) = placed {
-            let root_input = PhysicalUse {range:slice.clone(),write:false,read_role:nvn::PhysicalReadRole::Private};
-            (nvn::StageRoot::Physical(slice),nvn::PhysicalInputs::join([uses, vec![root_input].into()]))
+            indirect_driver
+                .as_ref()
+                .filter(|d| d.address() != mirror.address())
+                .map(|_| mirror)
         } else {
-            (nvn::StageRoot::Image(root_image.clone()),uses)
+            None
+        };
+        let indirect_first_group = input
+            .patch_first_group
+            .then(|| placed.as_ref().unwrap().slice(83 * 4, 4))
+            .transpose()
+            .map_err(fault)?;
+        let (root, uses) = if let Some(slice) = placed {
+            let root_input = PhysicalUse {
+                range: slice.clone(),
+                write: false,
+                read_role: nvn::PhysicalReadRole::Private,
+            };
+            (
+                nvn::StageRoot::Physical(slice),
+                nvn::PhysicalInputs::join([uses, vec![root_input].into()]),
+            )
+        } else {
+            (nvn::StageRoot::Image(root_image.clone()), uses)
         };
         let defer = input.runtime_directory
             && device.caps().partial_descriptors

@@ -5,9 +5,9 @@ pub(super) use policy::Policy as ExecutableBankPolicy;
 pub(super) mod program;
 mod read;
 mod tables;
+pub(super) use program::RegisterBank;
 pub(in crate::graphics) use read::{BindingRead, BufferOwners, BufferProof};
 pub(in crate::graphics) use tables::{BindingTable, TableSources, mask as table_mask};
-pub(super) use program::RegisterBank;
 
 #[derive(Clone, Copy, Debug, Default, Eq, Hash, PartialEq)]
 pub(crate) struct Range {

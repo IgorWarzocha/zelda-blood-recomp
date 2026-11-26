@@ -28,9 +28,16 @@ impl Assembly {
             .flatten()
             .filter_map(|s| s.diagnostic_source.as_deref());
         let diagnostic_sources = sources.clone().next().map(|_| sources.copied().collect());
-        let roots = stages.iter().flatten().map(|stage| {
-            (stage.artifact.stage.native_index() as u8, stage.root.clone())
-        }).collect();
+        let roots = stages
+            .iter()
+            .flatten()
+            .map(|stage| {
+                (
+                    stage.artifact.stage.native_index() as u8,
+                    stage.root.clone(),
+                )
+            })
+            .collect();
         let uses =
             nvn::PhysicalInputs::join(stages.iter().flatten().map(|stage| stage.uses.clone()));
         Self {

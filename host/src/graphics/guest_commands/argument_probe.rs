@@ -16,7 +16,10 @@ pub(super) struct Compute {
     snapshot: Option<(DispatchTarget, Vec<(usize, u64, u64)>, String)>,
 }
 
-pub(super) fn compute(program: &shader::native::Source, bindings: &impl BindingRead) -> Option<Compute> {
+pub(super) fn compute(
+    program: &shader::native::Source,
+    bindings: &impl BindingRead,
+) -> Option<Compute> {
     let arguments = nvn::argument_probe_active();
     let snapshot = nvn::dispatch_capture_active();
     if !arguments && !snapshot {
@@ -43,7 +46,12 @@ pub(super) fn compute(program: &shader::native::Source, bindings: &impl BindingR
         let mut receipt = format!("operand-words\t{}\n", layout.words());
         use std::fmt::Write;
         for (i, span) in layout.ranges(0).iter().enumerate() {
-            writeln!(receipt, "c0-span-{i}\t{}\t{}\t{}", span.logical, span.root, span.bytes).ok()?;
+            writeln!(
+                receipt,
+                "c0-span-{i}\t{}\t{}\t{}",
+                span.logical, span.root, span.bytes
+            )
+            .ok()?;
         }
         Some((target, outputs, receipt))
     });

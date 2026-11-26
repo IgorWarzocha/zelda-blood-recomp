@@ -160,10 +160,16 @@ impl DispatchCapture {
         let driver = driver
             .filter(|r| r.size() == 12 && r.is_private_data())
             .ok_or(Error::Invalid("dispatch capture missing indirect C0 patch"))?;
-        let root = packet.roots.iter().find_map(|(stage, root)| match root {
-            crate::StageRoot::Physical(slice) if *stage == 5 => Some(slice.address()),
-            _ => None,
-        }).ok_or(Error::Invalid("dispatch capture missing placed compute root"))?;
+        let root = packet
+            .roots
+            .iter()
+            .find_map(|(stage, root)| match root {
+                crate::StageRoot::Physical(slice) if *stage == 5 => Some(slice.address()),
+                _ => None,
+            })
+            .ok_or(Error::Invalid(
+                "dispatch capture missing placed compute root",
+            ))?;
         if root == 0
             || !packet.uses.iter().any(|u| {
                 u.range.address() == root && u.range.is_private_data() && u.range.size() >= 352

@@ -113,7 +113,10 @@ impl Dispatch {
                                 &prepared,
                                 &packet,
                                 arguments,
-                                prepared.snapshot_driver.as_ref().or(prepared.indirect_driver.as_ref()),
+                                prepared
+                                    .snapshot_driver
+                                    .as_ref()
+                                    .or(prepared.indirect_driver.as_ref()),
                                 subgroup,
                                 pipeline.identity(),
                             )

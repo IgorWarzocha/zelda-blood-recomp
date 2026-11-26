@@ -325,16 +325,14 @@ impl Compute {
             Dispatch::Direct(groups) => Some(*groups),
             _ => None,
         };
-        let fork = original.fork_scene(
-            ScenePatch {
-                stage: self.stage,
-                words: &self.words,
-                compaction: self.compaction.as_deref(),
-                images: &self.replacements,
-                groups,
-                canonical_output: self.canvas.is_some(),
-            },
-        )?;
+        let fork = original.fork_scene(ScenePatch {
+            stage: self.stage,
+            words: &self.words,
+            compaction: self.compaction.as_deref(),
+            images: &self.replacements,
+            groups,
+            canonical_output: self.canvas.is_some(),
+        })?;
         device
             .record(recording, |r| {
                 if let Some((surface, region)) = &self.initialize {

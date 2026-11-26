@@ -1,6 +1,6 @@
 //! Publication values share one storage owner; fixed records keep a dense shadow.
-use crate::operands::Contents;
 use crate::Error;
+use crate::operands::Contents;
 use std::sync::Arc;
 
 #[derive(Clone, Copy, Eq, Ord, PartialEq, PartialOrd)]

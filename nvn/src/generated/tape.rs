@@ -186,7 +186,12 @@ impl TapeActions {
                 } else {
                     0..0
                 },
-                ordinals: if explicit && operands.roots.iter().any(|(_, root)| matches!(root, crate::StageRoot::Image(_))) {
+                ordinals: if explicit
+                    && operands
+                        .roots
+                        .iter()
+                        .any(|(_, root)| matches!(root, crate::StageRoot::Image(_)))
+                {
                     ordinals.add(operands.ordinals)
                 } else {
                     0..0
@@ -251,7 +256,11 @@ impl TapeActions {
                             Ok(())
                         };
                         let (addresses, patched) = roots::place(
-                            if layout.explicit { self.roots.as_mut() } else { None },
+                            if layout.explicit {
+                                self.roots.as_mut()
+                            } else {
+                                None
+                            },
                             action.roots.clone(),
                             inputs.roots,
                             inputs.root_count,

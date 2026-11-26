@@ -230,8 +230,7 @@ fn captured_subgroup(
             &abi.to_le_bytes(),
             &(Stage::Vertex.native_index() as u32).to_le_bytes(),
         ])) == fingerprint
-    })
-    {
+    }) {
         return Err(format!(
             "captured stage does not match accepted fingerprint: {}",
             path.display()

@@ -1,10 +1,7 @@
 //! Reuse pure queued geometry before materialization. Pointer table contents
 //! and native mapping authority are separate, fresh ordered admissions.
 use super::*;
-use crate::graphics::guest_shaders::{
-    banks::BufferProof,
-    roots::AccessBounds,
-};
+use crate::graphics::guest_shaders::{banks::BufferProof, roots::AccessBounds};
 
 #[derive(Default)]
 pub(super) struct Inputs {
@@ -47,7 +44,10 @@ impl Inputs {
                 ..Default::default()
             };
         }
-        let (banks, changed) = program.banks.select(&mut self.current, &mut self.uniforms, input, launch)?;
+        let (banks, changed) =
+            program
+                .banks
+                .select(&mut self.current, &mut self.uniforms, input, launch)?;
         let words = match &mut self.words {
             Some(previous)
                 if program.same_handle_inputs(source, changed, previous, &banks, launch) =>

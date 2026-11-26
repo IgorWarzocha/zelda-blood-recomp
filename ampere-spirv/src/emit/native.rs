@@ -226,7 +226,12 @@ impl State {
             constant_banks: analysis
                 .native_constants
                 .iter()
-                .filter(|use_| analysis.operand_layout.packed_extent(usize::from(use_.bank)).is_none())
+                .filter(|use_| {
+                    analysis
+                        .operand_layout
+                        .packed_extent(usize::from(use_.bank))
+                        .is_none()
+                })
                 .fold(0, |mask, use_| mask | (1 << use_.bank)),
             root_hints,
             packed_half: spec.preserved_float16,

@@ -3,8 +3,8 @@ use super::*;
 mod bounds;
 mod immutable;
 mod load;
-mod outlined;
 mod operands;
+mod outlined;
 mod qualified;
 mod vector;
 pub(super) use outlined::Load;
@@ -38,7 +38,8 @@ impl Gen {
         if self.stage == Stage::Compute
             && bytes == 4
             && self.uint_literal(bank) == Some(0)
-            && let Some(axis) = self.uint_literal(byte)
+            && let Some(axis) = self
+                .uint_literal(byte)
                 .and_then(crate::analysis::constants::compute_group_axis)
             && let Some(&groups) = self.builtins.get(&24)
         {
