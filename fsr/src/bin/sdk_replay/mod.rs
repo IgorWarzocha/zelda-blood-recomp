@@ -31,7 +31,7 @@ pub fn run() -> Result<()> {
     let depth = Image::new(&gpu, RENDER, vk::Format::D32_SFLOAT, input | vk::ImageUsageFlags::DEPTH_STENCIL_ATTACHMENT, vk::ImageAspectFlags::DEPTH)?;
     let motion = Image::new(&gpu, RENDER, vk::Format::R16G16_SFLOAT, input, vk::ImageAspectFlags::COLOR)?;
     let output = Image::new(&gpu, OUTPUT, vk::Format::R16G16B16A16_SFLOAT,
-        vk::ImageUsageFlags::STORAGE | vk::ImageUsageFlags::SAMPLED | vk::ImageUsageFlags::TRANSFER_SRC,
+        vk::ImageUsageFlags::STORAGE | vk::ImageUsageFlags::SAMPLED | vk::ImageUsageFlags::TRANSFER_SRC | vk::ImageUsageFlags::TRANSFER_DST,
         vk::ImageAspectFlags::COLOR)?;
     let plane = (RENDER[0] * RENDER[1] * 4) as usize;
     let upload = Buffer::new(&gpu, plane * 3, vk::BufferUsageFlags::TRANSFER_SRC)?;
@@ -59,9 +59,15 @@ pub fn run() -> Result<()> {
             image.transition(cmd.raw, L::TRANSFER_DST_OPTIMAL, L::SHADER_READ_ONLY_OPTIMAL,
                 A::TRANSFER_WRITE, A::SHADER_READ, S::COPY, S::COMPUTE_SHADER);
         }
-        output.transition(cmd.raw, if first { L::UNDEFINED } else { L::TRANSFER_SRC_OPTIMAL }, L::GENERAL,
-            if first { A::NONE } else { A::TRANSFER_READ }, A::SHADER_WRITE,
-            if first { S::NONE } else { S::COPY }, S::COMPUTE_SHADER);
+        output.transition(cmd.raw, if first { L::UNDEFINED } else { L::TRANSFER_SRC_OPTIMAL }, L::TRANSFER_DST_OPTIMAL,
+            if first { A::NONE } else { A::TRANSFER_READ }, A::TRANSFER_WRITE,
+            if first { S::NONE } else { S::COPY }, S::CLEAR);
+        // Sentinel detects untouched pixels, even when memory is recycled from the previous replay.
+        unsafe { gpu.device.cmd_clear_color_image(cmd.raw, output.raw, L::TRANSFER_DST_OPTIMAL,
+            &vk::ClearColorValue { float32: [f32::NAN; 4] },
+            &[vk::ImageSubresourceRange::default().aspect_mask(vk::ImageAspectFlags::COLOR).level_count(1).layer_count(1)]) };
+        output.transition(cmd.raw, L::TRANSFER_DST_OPTIMAL, L::GENERAL,
+            A::TRANSFER_WRITE, A::SHADER_WRITE, S::CLEAR, S::COMPUTE_SHADER);
         // The previous dispatch's persistent SDK resources must be visible to the next.
         let history = vk::MemoryBarrier2::default().src_stage_mask(S::COMPUTE_SHADER)
             .src_access_mask(A::SHADER_WRITE).dst_stage_mask(S::COMPUTE_SHADER)
@@ -95,19 +101,19 @@ pub fn run() -> Result<()> {
         cmd.finish()?;
         let bytes = readback.read()?;
         // Reject unwritten/constant/nonfinite RGB output instead of equating API success with pixels.
-        let mut low = f32::INFINITY;
-        let mut high = f32::NEG_INFINITY;
+        let mut low = [f32::INFINITY; 3];
+        let mut high = [f32::NEG_INFINITY; 3];
         for pixel in bytes.chunks_exact(8) {
-            for channel in pixel[..6].chunks_exact(2) {
+            for (i, channel) in pixel[..6].chunks_exact(2).enumerate() {
                 let value = half(u16::from_le_bytes(channel.try_into().unwrap()));
                 if !value.is_finite() { return Err("SDK emitted nonfinite RGB".into()); }
-                low = low.min(value);
-                high = high.max(value);
+                low[i] = low[i].min(value);
+                high[i] = high[i].max(value);
             }
         }
-        if high <= low { return Err("SDK emitted constant RGB".into()); }
+        if (0..3).all(|i| high[i] <= low[i]) { return Err("SDK emitted constant RGB".into()); }
         fs::write(output_dir.join(format!("epoch-{}-sdk.raw", capture.epoch)), bytes)?;
-        eprintln!("epoch={} reset={} record_ms={record_ms:.3} record_submit_wait_ms={completed_ms:.3} rgb=[{low},{high}]",
+        eprintln!("epoch={} reset={} record_ms={record_ms:.3} record_submit_wait_ms={completed_ms:.3} rgb_min={low:?} rgb_max={high:?}",
             capture.epoch, frame.reset);
         previous = Some(capture.epoch);
     }
