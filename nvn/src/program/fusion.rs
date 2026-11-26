@@ -27,7 +27,11 @@ impl Fragment {
 
     fn op_count(&self) -> usize {
         self.source.ops.len()
-            + usize::from(self.gate.as_ref().is_some_and(|gate| gate.prelude().is_some()))
+            + usize::from(
+                self.gate
+                    .as_ref()
+                    .is_some_and(|gate| gate.prelude().is_some()),
+            )
             + self.bridges.iter().map(|(_, ops)| ops.len()).sum::<usize>()
     }
 
@@ -216,8 +220,7 @@ impl OrderedBatch {
             Linked::New(fragment, key) => {
                 let capacity = CommandCapacity::current();
                 let count = fragment.op_count();
-                let standalone =
-                    !fragment.source.can_group() || count > capacity.group_operations;
+                let standalone = !fragment.source.can_group() || count > capacity.group_operations;
                 let fragments_full = self.pending.len() == capacity.group_fragments;
                 let operations_full = self.pending_ops + count > capacity.group_operations;
                 if standalone || fragments_full || operations_full {

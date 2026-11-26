@@ -129,19 +129,16 @@ impl IssueInputs {
         }
     }
 
-    pub(super) fn resident_predicate_word(
-        &self,
-        state: &State,
-        word: predicate::CpuWord,
-    ) -> bool {
+    pub(super) fn resident_predicate_word(&self, state: &State, word: predicate::CpuWord) -> bool {
         let bytes = word.at..word.at + 8;
         let page = word.at & !(PAGE_SIZE - 1);
         for images in [&self.images, &state.images] {
             if images.get(&page).is_some_and(|row| {
                 row.iter().any(|image| {
-                    image.parts.iter().any(|part| {
-                        part.cpu.start < bytes.end && bytes.start < part.cpu.end
-                    })
+                    image
+                        .parts
+                        .iter()
+                        .any(|part| part.cpu.start < bytes.end && bytes.start < part.cpu.end)
                 })
             }) {
                 return false;

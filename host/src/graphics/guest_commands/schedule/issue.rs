@@ -305,7 +305,9 @@ fn trace_event_receipts(queue: &Queue, ready: &mut Ready, receipt: &nvn::Submiss
         }
     }
     for (index, mut edge) in ready.event_edges.drain(..).enumerate() {
-        let superseded = edge.signal_address().is_some_and(|address| last[&address] != index);
+        let superseded = edge
+            .signal_address()
+            .is_some_and(|address| last[&address] != index);
         if !superseded {
             edge.accepted(receipt);
         }

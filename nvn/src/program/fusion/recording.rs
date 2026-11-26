@@ -134,10 +134,7 @@ impl Ordered {
         self.work.singleton_cache_jobs += usize::from(publication.is_some());
         self.work.oversize_jobs += usize::from(group.operations() > capacity.group_operations);
         let input_bytes = if platform::frame_trace::configured() {
-            group.owned_input_bytes()
-                + publication
-                    .as_ref()
-                    .map_or(0, |(_, key)| key.owned_bytes())
+            group.owned_input_bytes() + publication.as_ref().map_or(0, |(_, key)| key.owned_bytes())
         } else {
             0
         };

@@ -213,7 +213,10 @@ impl crate::PredicateDraw {
         let mut gated = Compiled::unencoded(
             original.0.source.clone(),
             original.0.ctx.clone(),
-            original.0.checked.load(std::sync::atomic::Ordering::Relaxed),
+            original
+                .0
+                .checked
+                .load(std::sync::atomic::Ordering::Relaxed),
             Product::Linking(None),
         );
         let product = Arc::get_mut(&mut gated.0).unwrap();

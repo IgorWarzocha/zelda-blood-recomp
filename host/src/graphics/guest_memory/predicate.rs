@@ -356,7 +356,8 @@ impl Resources {
                 CpuOperand::Wait(receipt) => Operand::Wait(receipt),
                 CpuOperand::Device(span) => {
                     if span.has_raw_host_mapping() {
-                        let receipt = self.prepare_host_read(device, std::slice::from_ref(&span))?;
+                        let receipt =
+                            self.prepare_host_read(device, std::slice::from_ref(&span))?;
                         self.remember_sdk_read(at, 8, !receipt.completed().map_err(fault)?)?;
                         Operand::Wait(receipt.into())
                     } else {

@@ -144,7 +144,9 @@ impl Program {
     pub fn refers_to(&self, query: &impl crate::ResourceQuery) -> bool {
         self.0.streams().any(|stream| {
             stream.source.refers_to(query)
-                || stream.predicate_reads().any(|slice| slice.referred_by(query))
+                || stream
+                    .predicate_reads()
+                    .any(|slice| slice.referred_by(query))
         })
     }
 
@@ -159,7 +161,12 @@ impl Program {
                     .predicate_reads()
                     .any(|slice| slice.referred_by(query))
                     .then(|| {
-                        crate::ResourceMatch::at("predicate_operand", None, None, &stream.source.ops)
+                        crate::ResourceMatch::at(
+                            "predicate_operand",
+                            None,
+                            None,
+                            &stream.source.ops,
+                        )
                     })
             });
             matched.map(|mut matched| {
@@ -436,7 +443,9 @@ impl Compiled {
         if self.checked.load(Ordering::Relaxed) != revision {
             if self.streams().any(|stream| {
                 stream.source.mappings.iter().any(|m| !maps.current(m))
-                    || stream.predicate_reads().any(|slice| !slice.mappings_current())
+                    || stream
+                        .predicate_reads()
+                        .any(|slice| !slice.mappings_current())
             }) {
                 return Err(Error::StaleMapping);
             }
