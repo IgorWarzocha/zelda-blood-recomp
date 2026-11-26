@@ -1,6 +1,9 @@
 //! Source-static access shape. Invocation reads keep exact original range authority.
 use super::*;
-use crate::graphics::guest_shaders::banks::{Bank, BindingTable, BufferOwners, program::{Program as BankProgram, Shape}};
+use crate::graphics::guest_shaders::banks::{
+    Bank, BindingTable, BufferOwners,
+    program::{Program as BankProgram, Shape},
+};
 use std::sync::OnceLock;
 
 struct TableBounds {
@@ -82,11 +85,21 @@ impl Program {
         let access = analysis.global_access & ACCESS;
         let layout = analysis.program.driver;
         let bounds = [
-            (BindingTable::Uniform, layout.uniform_buffers, access & n::ACCESS_READ),
+            (
+                BindingTable::Uniform,
+                layout.uniform_buffers,
+                access & n::ACCESS_READ,
+            ),
             (BindingTable::Storage, layout.storage_buffers, access),
-        ].map(|(table, count, access)| {
+        ]
+        .map(|(table, count, access)| {
             let count = if access == 0 { 0 } else { count };
-            TableBounds { table, count, access, run: banks.driver_run(table, count) }
+            TableBounds {
+                table,
+                count,
+                access,
+                run: banks.driver_run(table, count),
+            }
         });
         let mut represented = analysis.unresolved_global_access & ACCESS;
         let mut roots: Vec<_> = analysis
@@ -101,7 +114,8 @@ impl Program {
                 represented |= permission;
                 let span = if root.path.depth != 0 {
                     Err(Failure::Authority)
-                } else if let Some(Shape::Immutable(len)) = banks.shapes.get(usize::from(root.bank)) {
+                } else if let Some(Shape::Immutable(len)) = banks.shapes.get(usize::from(root.bank))
+                {
                     let byte = root.byte as usize;
                     if root.stride == 0 || !byte.is_multiple_of(4) || *len < 8 || byte > *len - 8 {
                         Err(Failure::Boundary)
@@ -119,9 +133,15 @@ impl Program {
             })
             .collect();
         let source_unknown = (analysis.unresolved_global_access | access & !represented) & access;
-        let bound_access = bounds.iter().filter(|b| b.count != 0).fold(ACCESS, |access, b| access & b.access);
+        let bound_access = bounds
+            .iter()
+            .filter(|b| b.count != 0)
+            .fold(ACCESS, |access, b| access & b.access);
         let mask = bounds.iter().fold(0, |mask, b| mask | b.mask());
-        let fallback_mask = bounds.iter().filter(|b| b.run.is_none()).fold(0, |mask, b| mask | b.mask());
+        let fallback_mask = bounds
+            .iter()
+            .filter(|b| b.run.is_none())
+            .fold(0, |mask, b| mask | b.mask());
         let mut counts = Counts::default();
         roots.retain(|root| {
             let emitted = analysis.indexed_global_roots[root.index].access & ACCESS;
@@ -149,18 +169,31 @@ impl Program {
 
     pub fn same_captured_bounds(&self, prior: &Banks, current: &Banks) -> bool {
         match (&prior.banks[0], &current.banks[0]) {
-            (Bank::Private(old), Bank::Private(now)) => Arc::ptr_eq(old, now)
-                || self.bounds.iter().filter_map(|b| b.run).all(|i| now.same_run_owner(old, i)),
+            (Bank::Private(old), Bank::Private(now)) => {
+                Arc::ptr_eq(old, now)
+                    || self
+                        .bounds
+                        .iter()
+                        .filter_map(|b| b.run)
+                        .all(|i| now.same_run_owner(old, i))
+            }
             _ => self.bounds.iter().all(|b| b.run.is_none()),
         }
     }
 
-    pub fn capture_bounds(&self, input: &dyn BindingRead, banks: &Banks) -> Result<Bounds, BootFault> {
+    pub fn capture_bounds(
+        &self,
+        input: &dyn BindingRead,
+        banks: &Banks,
+    ) -> Result<Bounds, BootFault> {
         let mut bound = Vec::new();
         for table in &self.bounds {
             let mut admit = |range: Range| {
                 if range.address != 0 && range.size != 0 {
-                    bound.push(Window { range, access: table.access });
+                    bound.push(Window {
+                        range,
+                        access: table.access,
+                    });
                 }
             };
             if let Some(run) = table.run {
@@ -168,7 +201,10 @@ impl Program {
                     unreachable!("captured declared buffer run")
                 };
                 for &(address, size) in driver.buffer_ranges(run) {
-                    admit(Range { address, size: u64::from(size) });
+                    admit(Range {
+                        address,
+                        size: u64::from(size),
+                    });
                 }
             } else {
                 for i in 0..usize::from(table.count) {

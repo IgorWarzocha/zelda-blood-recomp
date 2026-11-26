@@ -100,14 +100,8 @@ pub(super) struct Draft {
 pub(super) enum Part {
     Barrier(nvn::Barrier),
     Native(nvn::Program),
-    Call {
-        list: Arc<List>,
-        prefix: Context,
-    },
-    Launch {
-        operation: Launch,
-        prefix: Context,
-    },
+    Call { list: Arc<List>, prefix: Context },
+    Launch { operation: Launch, prefix: Context },
     Point(Point),
 }
 
@@ -155,7 +149,12 @@ impl Variant {
                 .iter()
                 .zip(&self.values)
                 .all(|(address, value)| owner.values.get(address) == Some(value))
-            || !(static_list || list.structure.inputs.as_ref().is_some_and(|inputs| inputs.equal(incoming, &self.incoming)))
+            || !(static_list
+                || list
+                    .structure
+                    .inputs
+                    .as_ref()
+                    .is_some_and(|inputs| inputs.equal(incoming, &self.incoming)))
             || !self.native.requirements.current(owner.resources)
         {
             return false;
@@ -245,7 +244,9 @@ impl Structure {
                     match operation {
                         Launch::Clear(_) => inputs.clear(&prefix.graphics),
                         Launch::Dispatch(_) => inputs.dispatch(prefix),
-                        Launch::Texture(copy) if copy.needs_strides() => inputs.note_strides(prefix.strides),
+                        Launch::Texture(copy) if copy.needs_strides() => {
+                            inputs.note_strides(prefix.strides)
+                        }
                         _ => {}
                     }
                 }

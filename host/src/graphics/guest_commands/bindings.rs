@@ -11,8 +11,8 @@ pub(super) mod scalar;
 mod slots;
 pub(in crate::graphics) use projection::BindingProjection;
 pub(in crate::graphics::guest_commands) use projection::OutputBindings;
-use slots::Mask;
 pub(super) use slots::ComputeNeeds;
+use slots::Mask;
 
 #[derive(Clone, Copy, Eq, Ord, PartialEq, PartialOrd)]
 enum Slot {

@@ -172,6 +172,7 @@ impl Device {
         } else {
             None
         };
+        let revision = self.mapping_revision();
         let address = gate.read.span.buffer.address + gate.read.span.offset;
         let mut words = [u64::from(not_equal) << 2, 0, 0, address];
         let mut reads = [None, None];
@@ -208,7 +209,7 @@ impl Device {
         Ok(RenderCondition {
             draw,
             binding: Binding::new(self, comparison, preservation)?,
-            revision: self.mapping_revision(),
+            revision,
         })
     }
 }

@@ -150,7 +150,9 @@ impl Audit {
             self.source_visits
         );
         for (bytes, group) in by_operation.into_iter().take(4) {
-            let nvn::AliasPosition::Operation(index) = group[0].index else { continue };
+            let nvn::AliasPosition::Operation(index) = group[0].index else {
+                continue;
+            };
             let Some(point) = program.access_points().iter().find(|p| p.index == index) else {
                 continue;
             };

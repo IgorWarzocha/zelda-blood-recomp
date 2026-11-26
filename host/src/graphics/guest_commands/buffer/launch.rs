@@ -1,7 +1,7 @@
 //! Independent launch capture uses only the original recorder and SDK operands.
 use super::{BootFault, Buffer, Call, Launch, Part, Recorder, fault};
-use crate::graphics::guest_commands::{clear::Clear, compute::Dispatch, draw_args::Draw};
 use crate::graphics::guest_commands::list::procedures::Cell;
+use crate::graphics::guest_commands::{clear::Clear, compute::Dispatch, draw_args::Draw};
 use std::sync::Arc;
 
 pub(super) enum Kind {
@@ -60,7 +60,12 @@ impl Buffer {
                     self.draw_sites.push(Arc::default());
                 }
                 self.next_draw_site += 1;
-                Some(Cell::recorded_draw(position, ordinal, draw, self.draw_sites[ordinal].clone()))
+                Some(Cell::recorded_draw(
+                    position,
+                    ordinal,
+                    draw,
+                    self.draw_sites[ordinal].clone(),
+                ))
             }
             Launch::Dispatch(dispatch) => {
                 let ordinal = self.next_compute_site;
@@ -68,7 +73,12 @@ impl Buffer {
                     self.compute_sites.push(Arc::default());
                 }
                 self.next_compute_site += 1;
-                Some(Cell::recorded_compute(position, ordinal, dispatch, self.compute_sites[ordinal].clone()))
+                Some(Cell::recorded_compute(
+                    position,
+                    ordinal,
+                    dispatch,
+                    self.compute_sites[ordinal].clone(),
+                ))
             }
             _ => None,
         };
@@ -76,7 +86,10 @@ impl Buffer {
         if let Some(cell) = cell {
             draft.cells.push(cell);
         }
-        draft.push(Part::Launch { operation, prefix: draft.context.clone() });
+        draft.push(Part::Launch {
+            operation,
+            prefix: draft.context.clone(),
+        });
         Ok(())
     }
 }

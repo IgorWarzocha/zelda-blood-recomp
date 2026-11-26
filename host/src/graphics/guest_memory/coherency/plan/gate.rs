@@ -61,7 +61,9 @@ pub(in crate::graphics) struct GateInputs {
 }
 
 impl GateInputs {
-    pub(in crate::graphics) fn preservation_copies(&self) -> &[(nvn::PhysicalSlice, nvn::PhysicalSlice)] {
+    pub(in crate::graphics) fn preservation_copies(
+        &self,
+    ) -> &[(nvn::PhysicalSlice, nvn::PhysicalSlice)] {
         self.extra.as_ref().map_or(&[], |seed| &seed.ranges)
     }
 }
@@ -242,9 +244,7 @@ impl Resources {
             report_demands,
             image_trace,
         )?;
-        preparation
-            .inputs
-            .admit(input, gated);
+        preparation.inputs.admit(input, gated);
         Ok(())
     }
 }

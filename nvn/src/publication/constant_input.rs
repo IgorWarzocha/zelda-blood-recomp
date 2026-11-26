@@ -3,8 +3,8 @@ mod layout;
 mod values;
 pub use layout::Layout;
 use layout::{Origin, Span};
-pub use values::Run;
 use std::{ops::Range, sync::Arc};
+pub use values::Run;
 
 #[derive(Clone)]
 pub struct Inputs {
@@ -57,36 +57,55 @@ impl Inputs {
     }
 
     pub fn word(&self, byte: usize) -> Option<u32> {
-        if byte.checked_add(4)? > self.len() { return None; }
+        if byte.checked_add(4)? > self.len() {
+            return None;
+        }
         let spans = &self.layout.spans;
         let first = spans.partition_point(|span| span.end <= byte);
-        let Some(span) = spans.get(first) else { return Some(0) };
-        if span.start >= byte + 4 { return Some(0) }
+        let Some(span) = spans.get(first) else {
+            return Some(0);
+        };
+        if span.start >= byte + 4 {
+            return Some(0);
+        }
         if span.start <= byte && byte + 4 <= span.end && (byte - span.base).is_multiple_of(4) {
             return Some(self.origin_word(*span, byte - span.base));
         }
         let mut bytes = [0; 4];
-        for span in spans[first..].iter().take_while(|span| span.start < byte + 4) {
-            for at in byte.max(span.start)..(byte+4).min(span.end) {
+        for span in spans[first..]
+            .iter()
+            .take_while(|span| span.start < byte + 4)
+        {
+            for at in byte.max(span.start)..(byte + 4).min(span.end) {
                 let offset = at - span.base;
-                bytes[at-byte] = (self.origin_word(*span, offset) >> (offset % 4 * 8)) as u8;
+                bytes[at - byte] = (self.origin_word(*span, offset) >> (offset % 4 * 8)) as u8;
             }
         }
         Some(u32::from_le_bytes(bytes))
     }
 
     pub(super) fn next_word(
-        &self, span_index: &mut usize, mut at: usize, end: usize,
+        &self,
+        span_index: &mut usize,
+        mut at: usize,
+        end: usize,
     ) -> Option<(u32, u32)> {
         let spans = &self.layout.spans;
         while at < end {
             let span = *spans.get(*span_index)?;
-            if at >= span.end { *span_index += 1; continue; }
+            if at >= span.end {
+                *span_index += 1;
+                continue;
+            }
             at = at.max(span.start & !3);
-            if at >= end { break; }
+            if at >= end {
+                break;
+            }
             if !self.layout.aligned {
                 let word = self.word(at)?;
-                if word != 0 { return Some((at as u32, word)); }
+                if word != 0 {
+                    return Some((at as u32, word));
+                }
                 at += 4;
                 continue;
             }
@@ -97,11 +116,19 @@ impl Inputs {
                     continue;
                 };
                 at = at.max(span.base + next * stride);
-                if at >= span.end { *span_index += 1; at = span.end; continue; }
-                if at >= end { break; }
+                if at >= span.end {
+                    *span_index += 1;
+                    at = span.end;
+                    continue;
+                }
+                if at >= end {
+                    break;
+                }
             }
             let word = self.origin_word(span, at - span.base);
-            if word != 0 { return Some((at as u32, word)); }
+            if word != 0 {
+                return Some((at as u32, word));
+            }
             at += 4;
         }
         None
@@ -110,7 +137,8 @@ impl Inputs {
     /// Physical consumers comparing the same projection only need changed
     /// operands. An unaligned overlay may split a native word across two runs.
     pub(super) fn changed_ranges<'a>(
-        &'a self, older: &'a Self,
+        &'a self,
+        older: &'a Self,
     ) -> Option<impl Iterator<Item = Range<usize>> + 'a> {
         (Arc::ptr_eq(&self.layout, &older.layout) && self.layout.aligned).then(|| {
             self.layout.spans.iter().filter_map(move |span| {

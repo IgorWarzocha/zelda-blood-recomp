@@ -2,10 +2,7 @@
 //! and native mapping authority are separate, fresh ordered admissions.
 use super::*;
 use crate::graphics::guest_shaders::{
-    banks::{
-        BufferProof,
-        program::CapturedBanks,
-    },
+    banks::{BufferProof, program::CapturedBanks},
     roots::AccessBounds,
 };
 
@@ -80,10 +77,16 @@ impl Inputs {
         let (banks, words) = self.values(source, program, input, launch)?;
         let mask = program.windows.owner_mask();
         let fallback = program.windows.fallback_mask;
-        let owners = (fallback != 0).then(|| input.buffer_owners(fallback)).flatten();
-        let bound_loan = (fallback == 0 || owners.zip(self.proof.as_ref())
-            .is_some_and(|(owners, proof)| owners.matches(proof)))
-            && self.geometry_banks.as_ref()
+        let owners = (fallback != 0)
+            .then(|| input.buffer_owners(fallback))
+            .flatten();
+        let bound_loan = (fallback == 0
+            || owners
+                .zip(self.proof.as_ref())
+                .is_some_and(|(owners, proof)| owners.matches(proof)))
+            && self
+                .geometry_banks
+                .as_ref()
                 .is_some_and(|old| program.windows.same_captured_bounds(old, &banks));
         let mut same_bounds = bound_loan;
         if !bound_loan {

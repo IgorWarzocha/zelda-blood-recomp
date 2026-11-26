@@ -112,7 +112,9 @@ impl Registry {
         let (Some(control), Some(product)) = (list.control, list.procedures.as_ref()) else {
             return work;
         };
-        if !product.eligible() { return work; }
+        if !product.eligible() {
+            return work;
+        }
         if self
             .pending
             .get(&control)

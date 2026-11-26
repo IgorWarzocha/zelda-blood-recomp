@@ -211,7 +211,12 @@ impl DrawTemplate {
             result => result.err(),
         };
         let packets = runtime.run(|owner| {
-            owner.shaders.stream_invocations(owner.device, stages, owner.recording_pool, capture_error)
+            owner.shaders.stream_invocations(
+                owner.device,
+                stages,
+                owner.recording_pool,
+                capture_error,
+            )
         });
         Ok(Some(DrawInvocation {
             packets,

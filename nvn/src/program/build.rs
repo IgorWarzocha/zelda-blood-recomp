@@ -32,7 +32,7 @@ impl Compiled {
                 source,
                 ctx.clone(),
                 revision,
-                Product::Linking(Some(Box::default())),
+                Product::Linking(Box::default()),
             ));
         }
         Self::build(ctx, source, Vec::new(), Vec::new(), revision, clock)

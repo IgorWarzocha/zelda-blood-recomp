@@ -334,7 +334,8 @@ impl Uploads {
             .max(ctx.caps.limits.min_uniform_buffer_offset_alignment);
         let (current, page_size) = lifetime.page(n, align);
         let exact = matches!(lifetime, Lifetime::Retained).then_some(page_size);
-        self.registered.get_or_init(|| ctx.upload_arenas.register(&self.pages));
+        self.registered
+            .get_or_init(|| ctx.upload_arenas.register(&self.pages));
         let mut slot = self
             .pages
             .lock()
@@ -370,13 +371,17 @@ impl Uploads {
                 let (local, host) = ctx.renderer.runtime_memory_headroom();
                 let pressured = local.is_some_and(|[used, budget]| {
                     budget.saturating_sub(used).saturating_sub(size) <= budget / 5
-                }) || host.is_some_and(|available| available <= size.saturating_add(self.idle_limit));
+                }) || host
+                    .is_some_and(|available| available <= size.saturating_add(self.idle_limit));
                 if pressured {
                     // No allocator lock spans cross-owner destruction. Recheck
                     // the original size class in case another producer filled it.
                     drop(slot);
                     ctx.reclaim_idle_capacity("upload-growth", false);
-                    slot = self.pages.lock().map_err(|_| Error::Invalid("native upload allocator poisoned"))?;
+                    slot = self
+                        .pages
+                        .lock()
+                        .map_err(|_| Error::Invalid("native upload allocator poisoned"))?;
                     pressure_reclaimed = true;
                     continue;
                 }
@@ -387,10 +392,15 @@ impl Uploads {
                 Buffer::new(ctx, size, true)
             };
             let buffer = match result {
-                Err(Error::Vulkan(ash::vk::Result::ERROR_OUT_OF_DEVICE_MEMORY)) if !oom_reclaimed => {
+                Err(Error::Vulkan(ash::vk::Result::ERROR_OUT_OF_DEVICE_MEMORY))
+                    if !oom_reclaimed =>
+                {
                     drop(slot);
                     ctx.reclaim_idle_capacity("upload-allocation", true);
-                    slot = self.pages.lock().map_err(|_| Error::Invalid("native upload allocator poisoned"))?;
+                    slot = self
+                        .pages
+                        .lock()
+                        .map_err(|_| Error::Invalid("native upload allocator poisoned"))?;
                     oom_reclaimed = true;
                     continue;
                 }

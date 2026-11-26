@@ -214,12 +214,15 @@ impl Device {
             || program.gate.is_some()
             || !program.tail.is_empty()
             || transfers.first().is_some_and(|t| {
-                t.before == AliasPosition::Condition && !matches!(selection, LaunchSelection::Conditional(_))
+                t.before == AliasPosition::Condition
+                    && !matches!(selection, LaunchSelection::Conditional(_))
             })
-            || transfers.last().is_some_and(|t| {
-                t.before >= AliasPosition::Operation(program.source.ops.len())
-            })
+            || transfers
+                .last()
+                .is_some_and(|t| t.before >= AliasPosition::Operation(program.source.ops.len()))
             || transfers.windows(2).any(|w| w[0].before > w[1].before)
+            || matches!(&selection, LaunchSelection::Materials(choices) if !program.source.metadata()
+                .late_launches.iter().copied().eq(choices.iter().map(|choice| choice.at)))
         {
             return Err(Error::Invalid("invalid native alias positions"));
         }
@@ -231,19 +234,19 @@ impl Device {
                     return Err(Error::Invalid("render condition changed original body"));
                 }
                 if self.mapping_revision() != condition.revision
-                    && condition.binding.reads().any(|slice| !slice.mappings_current())
+                    && condition
+                        .binding
+                        .reads()
+                        .any(|slice| !slice.mappings_current())
                 {
                     return Err(Error::StaleMapping);
                 }
                 (condition.draw.launches, Some(condition.binding), None)
             }
             LaunchSelection::Materials(choices) => {
-                if !program.source.metadata().late_launches.iter().copied().eq(choices.iter().map(|choice| choice.at)) {
-                    return Err(Error::Invalid("invalid native launch positions"));
-                }
                 let key = if transfers.is_empty()
                     && !program.source.metadata().has_scene
-                    && let super::Product::Linking(Some(cache)) = &program.product
+                    && let super::Product::Linking(cache) = &program.product
                 {
                     let key = Encodings::key(choices, report_cuts.clone());
                     if let Some(bound) = cache.lookup(&key)? {
@@ -253,12 +256,15 @@ impl Device {
                 } else {
                     None
                 };
-                let launches = choices.iter().map(|choice| {
-                    let Op::Launch(launch) = &program.source.ops[choice.at] else {
-                        return Err(Error::Invalid("ordered material is not a launch"));
-                    };
-                    launch.bind_materials(&choice.bindings).map(Op::Launch)
-                }).collect::<Result<Vec<_>,_>>()?;
+                let launches = choices
+                    .iter()
+                    .map(|choice| {
+                        let Op::Launch(launch) = &program.source.ops[choice.at] else {
+                            return Err(Error::Invalid("ordered material is not a launch"));
+                        };
+                        launch.bind_materials(&choice.bindings).map(Op::Launch)
+                    })
+                    .collect::<Result<Vec<_>, _>>()?;
                 (launches, None, key)
             }
         };
@@ -291,13 +297,16 @@ impl Device {
                 transfers.len()
             );
         }
-        Ok(Linked::New(Fragment {
-            source: program.source.clone(),
-            bridges: parts,
-            launches,
-            gate,
-            report_cuts,
-        }, key))
+        Ok(Linked::New(
+            Fragment {
+                source: program.source.clone(),
+                bridges: parts,
+                launches,
+                gate,
+                report_cuts,
+            },
+            key,
+        ))
     }
 }
 

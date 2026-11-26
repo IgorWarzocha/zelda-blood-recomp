@@ -130,7 +130,8 @@ pub(super) fn finish(
         );
         // All fallible guest checks and the original SDK write have succeeded.
         let mut draft = buffer.open.take().unwrap();
-        let mut procedures = super::super::list::procedures::Product::seal(&buffer.device, &mut draft);
+        let mut procedures =
+            super::super::list::procedures::Product::seal(&buffer.device, &mut draft);
         let applied = owner.and_then(|slot| {
             let product = procedures.as_mut().filter(|product| product.eligible())?;
             Some(state.procedures.adopt(

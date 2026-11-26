@@ -211,11 +211,21 @@ impl<'a> Stream<'a> {
             Some(((crate::AliasPosition::Condition, ops), rest)) => (ops.as_slice(), rest),
             _ => (&[][..], self.bridges),
         };
-        self.gate.into_iter().flat_map(crate::predicate::Binding::uploads)
+        self.gate
+            .into_iter()
+            .flat_map(crate::predicate::Binding::uploads)
             .chain(operands)
-            .chain(self.gate.into_iter().flat_map(crate::predicate::Binding::ops))
+            .chain(
+                self.gate
+                    .into_iter()
+                    .flat_map(crate::predicate::Binding::ops),
+            )
             .map(|op| (op, false, 0))
-            .chain(ordered::interleaved_positions(self.source, body, self.launches))
+            .chain(ordered::interleaved_positions(
+                self.source,
+                body,
+                self.launches,
+            ))
     }
 
     pub fn ops(self) -> impl Iterator<Item = &'a Op> {

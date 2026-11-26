@@ -40,19 +40,48 @@ impl Layout {
             if count > 128 || stride == 0 || !stride.is_multiple_of(4) || width > stride {
                 return Err(Error::Invalid("constant binding layout stride"));
             }
-            let end = count.checked_mul(stride).and_then(|n| at.checked_add(n))
+            let end = count
+                .checked_mul(stride)
+                .and_then(|n| at.checked_add(n))
                 .filter(|&end| end <= len)
                 .ok_or(Error::Invalid("constant binding layout bounds"))?;
-            fields.push((Span { start: at, end, base: at, origin: Origin::Run { index, stride } }, width));
+            fields.push((
+                Span {
+                    start: at,
+                    end,
+                    base: at,
+                    origin: Origin::Run { index, stride },
+                },
+                width,
+            ));
             run_count += 1;
         }
-        if launch.len() > 6 { return Err(Error::Invalid("constant launch layout")); }
-        for (at, origin) in literal.map(|(at, value)| (at, Origin::Literal(value))).into_iter()
-            .chain(launch.iter().enumerate().map(|(i, &at)| (at, Origin::Launch(i))))
+        if launch.len() > 6 {
+            return Err(Error::Invalid("constant launch layout"));
+        }
+        for (at, origin) in literal
+            .map(|(at, value)| (at, Origin::Literal(value)))
+            .into_iter()
+            .chain(
+                launch
+                    .iter()
+                    .enumerate()
+                    .map(|(i, &at)| (at, Origin::Launch(i))),
+            )
         {
-            let end = at.checked_add(4).filter(|&end| end <= len)
+            let end = at
+                .checked_add(4)
+                .filter(|&end| end <= len)
                 .ok_or(Error::Invalid("constant driver word bounds"))?;
-            fields.push((Span { start: at, end, base: at, origin }, 4));
+            fields.push((
+                Span {
+                    start: at,
+                    end,
+                    base: at,
+                    origin,
+                },
+                4,
+            ));
         }
         let mut spans: Vec<_> = fields.iter().map(|&(span, _)| span).collect();
         spans.sort_unstable_by_key(|span| span.start);
@@ -60,13 +89,21 @@ impl Layout {
         if !disjoint {
             spans = overlay(len, &fields);
         }
-        let aligned = spans.iter().all(|span| (span.start | span.end | span.base).is_multiple_of(4));
+        let aligned = spans
+            .iter()
+            .all(|span| (span.start | span.end | span.base).is_multiple_of(4));
         Ok(Arc::new(Self {
-            len, runs: run_count, spans: spans.into(), aligned, sparse: disjoint && aligned,
+            len,
+            runs: run_count,
+            spans: spans.into(),
+            aligned,
+            sparse: disjoint && aligned,
         }))
     }
 
-    pub fn len(&self) -> usize { self.len }
+    pub fn len(&self) -> usize {
+        self.len
+    }
 
     pub fn retained_bytes(&self) -> usize {
         std::mem::size_of_val(self) + std::mem::size_of_val(self.spans.as_ref())
@@ -93,9 +130,15 @@ fn overlay(len: usize, fields: &[(Span, usize)]) -> Vec<Span> {
     while start < len {
         let field = owners[start];
         let mut end = start + 1;
-        while end < len && owners[end] == field { end += 1; }
+        while end < len && owners[end] == field {
+            end += 1;
+        }
         if let Some(index) = field {
-            spans.push(Span { start, end, ..fields[index].0 });
+            spans.push(Span {
+                start,
+                end,
+                ..fields[index].0
+            });
         }
         start = end;
     }

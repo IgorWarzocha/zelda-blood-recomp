@@ -86,7 +86,9 @@ impl Binding {
                 && let Some((offset, size)) = physical_driver_patch
             {
                 *self = Self::Empty;
-                let slice = device.indirect_shader_bank(bytes, input.artifact.stage == n::Stage::Compute).map_err(fault)?;
+                let slice = device
+                    .indirect_shader_bank(bytes, input.artifact.stage == n::Stage::Compute)
+                    .map_err(fault)?;
                 let indirect = Some(slice.slice(offset, size).map_err(fault)?);
                 // Compute's argument copy publishes this private bank before
                 // its consumer. The shader cannot write or guest-alias it.

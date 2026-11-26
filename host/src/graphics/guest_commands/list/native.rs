@@ -9,15 +9,20 @@ impl Native {
         owner: &mut Realize<'_>,
         pending: &mut Option<nvn::Recording>,
     ) -> Result<(), BootFault> {
-        let encode = |native: &mut Native, owner: &mut Realize<'_>, pending: &mut Option<nvn::Recording>| {
-            let recording = pending.get_or_insert_with(|| owner.device.begin_recording());
-            native.requirements.contextual();
-            native.requirements.modes(owner.modes)?;
-            clear.record(graphics, owner.modes, owner.device, recording)?;
-            platform::frame_trace::event("nvn_projected_launch", format_args!("kind=clear"));
-            Ok(true)
-        };
-        if let Some(test) = graphics.condition().flatten().filter(|_| graphics.render_enable() != Some(false)) {
+        let encode =
+            |native: &mut Native, owner: &mut Realize<'_>, pending: &mut Option<nvn::Recording>| {
+                let recording = pending.get_or_insert_with(|| owner.device.begin_recording());
+                native.requirements.contextual();
+                native.requirements.modes(owner.modes)?;
+                clear.record(graphics, owner.modes, owner.device, recording)?;
+                platform::frame_trace::event("nvn_projected_launch", format_args!("kind=clear"));
+                Ok(true)
+            };
+        if let Some(test) = graphics
+            .condition()
+            .flatten()
+            .filter(|_| graphics.render_enable() != Some(false))
+        {
             self.flush(owner, pending)?;
             self.conditional(test, false, owner, encode)?;
         } else {
@@ -66,13 +71,23 @@ impl Native {
         test: super::super::predicate::Condition,
         reference: bool,
         owner: &mut Realize<'_>,
-        encode: impl FnOnce(&mut Self, &mut Realize<'_>, &mut Option<nvn::Recording>) -> Result<bool, BootFault>,
+        encode: impl FnOnce(
+            &mut Self,
+            &mut Realize<'_>,
+            &mut Option<nvn::Recording>,
+        ) -> Result<bool, BootFault>,
     ) -> Result<bool, BootFault> {
         let start = self.programs.len();
         let guard = self.points.len();
-        self.points.push((start, Point::Conditional {
-            test, programs: 0, points: 0, scene_window_reference: reference,
-        }));
+        self.points.push((
+            start,
+            Point::Conditional {
+                test,
+                programs: 0,
+                points: 0,
+                scene_window_reference: reference,
+            },
+        ));
         let scope = self.requirements.conditional_scope();
         let parent = std::mem::replace(&mut self.requirements, scope);
         let mut pending = None;
@@ -93,7 +108,10 @@ impl Native {
             }
         };
         let point_count = self.points.len() - guard - 1;
-        let Point::Conditional { programs, points, .. } = &mut self.points[guard].1 else {
+        let Point::Conditional {
+            programs, points, ..
+        } = &mut self.points[guard].1
+        else {
             unreachable!("original guard position")
         };
         *programs = self.programs.len() - start;

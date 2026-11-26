@@ -36,7 +36,9 @@ use crate::{
 };
 use ash::vk;
 pub use fusion::{LinkedBatch, OrderedBatch};
-pub use ordered::{AccessPoint, AliasPosition, AliasTransfer, LaunchMaterials, LaunchSelection, PhysicalAccess};
+pub use ordered::{
+    AccessPoint, AliasPosition, AliasTransfer, LaunchMaterials, LaunchSelection, PhysicalAccess,
+};
 pub(crate) use ordered::{Positioned, note};
 pub use preparation::{PreparedMetadata, RecordingPool};
 pub use raw::RawProducer;
@@ -305,8 +307,7 @@ pub(crate) struct Compiled {
 
 enum Product {
     Ready(Encoding),
-    // A gated invocation cannot reuse a source-only material selection.
-    Linking(Option<Box<ordered::Encodings>>),
+    Linking(Box<ordered::Encodings>),
     Recording(preparation::Completion),
 }
 

@@ -6,8 +6,8 @@ use crate::{
 };
 use std::sync::Arc;
 mod bank;
-mod retirement;
 pub mod constant_input;
+mod retirement;
 mod storage;
 mod words;
 pub use retirement::DormantInputs;
@@ -111,10 +111,21 @@ impl DataPublication {
         fixed: Option<&Arc<[std::ops::Range<u32>]>>,
         ignored: [u32; 3],
     ) -> Result<PhysicalSlice, Error> {
-        if self.current.as_ref().and_then(|slot| slot.shadow.bank()).is_some_and(|old| old.matches(source, prefix, fixed, ignored)) {
-            return self.lend(device)?.ok_or(Error::Invalid("missing bank publication"));
+        if self
+            .current
+            .as_ref()
+            .and_then(|slot| slot.shadow.bank())
+            .is_some_and(|old| old.matches(source, prefix, fixed, ignored))
+        {
+            return self
+                .lend(device)?
+                .ok_or(Error::Invalid("missing bank publication"));
         }
-        self.publish_input(device, source.len(), bank::Bank::new(source, prefix, fixed, ignored))
+        self.publish_input(
+            device,
+            source.len(),
+            bank::Bank::new(source, prefix, fixed, ignored),
+        )
     }
 
     /// Each original typed row supplies its complete words. The width proof

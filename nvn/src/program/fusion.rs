@@ -32,7 +32,8 @@ impl Fragment {
     }
 
     fn owned_encoding_input_bytes(&self) -> usize {
-        self.launches.capacity() * std::mem::size_of::<Op>()
+        self.gate.as_ref().map_or(0, |gate| gate.owned_input_bytes())
+            + self.launches.capacity() * std::mem::size_of::<Op>()
             + self.bridges.capacity() * std::mem::size_of::<(crate::AliasPosition, Vec<Op>)>()
             + self
                 .bridges
@@ -126,7 +127,13 @@ impl OrderedBatch {
         transfers: &[super::AliasTransfer<'_>],
         launches: &[super::LaunchMaterials],
     ) -> Result<bool, Error> {
-        self.append_observed(device, original, transfers, super::LaunchSelection::Materials(launches), &[])
+        self.append_observed(
+            device,
+            original,
+            transfers,
+            super::LaunchSelection::Materials(launches),
+            &[],
+        )
     }
 
     /// Hints from previously blocked native reads select original report cuts.
@@ -196,7 +203,10 @@ impl OrderedBatch {
         self.check_cut(device)?;
         self.stats.source(original);
         self.logical += 1;
-        if transfers.is_empty() && !original.needs_linking() && matches!(launches, super::LaunchSelection::Materials(_)) {
+        if transfers.is_empty()
+            && !original.needs_linking()
+            && matches!(launches, super::LaunchSelection::Materials(_))
+        {
             self.flush(device, false)?;
             self.recording.lend(original.clone());
             return Ok(false);

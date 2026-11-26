@@ -127,9 +127,11 @@ impl AliasPrefix {
         // image producers at these two exact ranges, including earlier seeds.
         let mut copies = Copies::default();
         for range in reads {
-            accepted.current.visit_images(&self.state.pending.current, range, |part, image| {
-                copies.raw(image, part);
-            });
+            accepted
+                .current
+                .visit_images(&self.state.pending.current, range, |part, image| {
+                    copies.raw(image, part);
+                });
         }
         if copies.is_empty() {
             return Ok(());
@@ -255,10 +257,9 @@ impl AliasPrefix {
         report_demands: Vec<nvn::PhysicalSlice>,
         mut image_trace: Option<&mut crate::graphics::guest_memory::lineage::MaterialImages>,
     ) -> Result<(), BootFault> {
-        if chosen
-            .as_ref()
-            .is_some_and(|(c, _)| c.source != program.lifetime_key().0 || c.points.len() != points.len())
-        {
+        if chosen.as_ref().is_some_and(|(c, _)| {
+            c.source != program.lifetime_key().0 || c.points.len() != points.len()
+        }) {
             return Err(fault(
                 "ordered material selection changed original programme",
             ));

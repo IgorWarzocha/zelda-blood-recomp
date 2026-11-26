@@ -22,7 +22,10 @@ impl Requirements {
     }
 
     pub fn conditional_scope(&self) -> Self {
-        Self { streaming: self.streaming, ..Default::default() }
+        Self {
+            streaming: self.streaming,
+            ..Default::default()
+        }
     }
 
     pub fn contextual(&mut self) {

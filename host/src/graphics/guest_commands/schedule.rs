@@ -93,7 +93,8 @@ impl Prefix {
     ) -> Result<Advance, BootFault> {
         let list = &self.native;
         while let Some((end, point)) = list.points.get(self.point) {
-            if let Some(advance) = ready_prefix(list, &mut self.program, *end, native, queue, gpu)? {
+            if let Some(advance) = ready_prefix(list, &mut self.program, *end, native, queue, gpu)?
+            {
                 return Ok(advance);
             }
             if let (Point::Scene(marker), Some(scene)) = (point, gpu.scene.as_mut()) {
@@ -392,7 +393,9 @@ fn queue_wait(
             "nvn_sync_wait_retained",
             format_args!(
                 "queue_identity={} issue={} producer={}",
-                queue.identity, issue.trace_key(), receipt.value(),
+                queue.identity,
+                issue.trace_key(),
+                receipt.value(),
             ),
         );
     }

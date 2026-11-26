@@ -96,7 +96,10 @@ impl Encoding {
                 })
                 .collect();
             self.count += transfers.len();
-            let count = step.condition.as_ref().map_or(step.launches.len(), |c| c.selected_launches());
+            let count = step
+                .condition
+                .as_ref()
+                .map_or(step.launches.len(), |c| c.selected_launches());
             let selection = match step.condition {
                 Some(condition) => nvn::LaunchSelection::Conditional(condition),
                 None => nvn::LaunchSelection::Materials(&step.launches),
@@ -108,8 +111,7 @@ impl Encoding {
                 selection,
                 &step.report_demands,
             )?;
-            step.selection
-                .emit_encoding(count, transfers.len(), reused);
+            step.selection.emit_encoding(count, transfers.len(), reused);
             Ok(())
         })();
         // A native error must not replace a later error in the earlier
@@ -147,7 +149,10 @@ impl Encoding {
                 .into_iter()
                 .enumerate()
             {
-                if !step.bridges.is_empty() || step.condition.is_some() || programs[at].needs_linking() {
+                if !step.bridges.is_empty()
+                    || step.condition.is_some()
+                    || programs[at].needs_linking()
+                {
                     audit.inspect(at, &programs, step.points, &step.bridges)?;
                 }
                 self.link(device, at, &programs[at], step);

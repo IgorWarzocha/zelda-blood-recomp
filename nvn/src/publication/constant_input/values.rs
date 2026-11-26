@@ -50,28 +50,34 @@ impl Run {
         }
         Ok(Self {
             mask,
-            values: if mask == 0 { Values::Empty } else { wrap(values.into()) },
+            values: if mask == 0 {
+                Values::Empty
+            } else {
+                wrap(values.into())
+            },
         })
     }
 
     pub(super) fn same(&self, other: &Self) -> bool {
-        self.mask == other.mask && match (&self.values, &other.values) {
-            (Values::Empty, Values::Empty) => true,
-            (Values::Roots(a), Values::Roots(b)) => a == b,
-            (Values::Handles(a), Values::Handles(b)) => a == b,
-            (Values::Buffers(a), Values::Buffers(b)) => a == b,
-            _ => false,
-        }
+        self.mask == other.mask
+            && match (&self.values, &other.values) {
+                (Values::Empty, Values::Empty) => true,
+                (Values::Roots(a), Values::Roots(b)) => a == b,
+                (Values::Handles(a), Values::Handles(b)) => a == b,
+                (Values::Buffers(a), Values::Buffers(b)) => a == b,
+                _ => false,
+            }
     }
 
     pub(super) fn same_owner(&self, other: &Self) -> bool {
-        self.mask == other.mask && match (&self.values, &other.values) {
-            (Values::Empty, Values::Empty) => true,
-            (Values::Roots(a), Values::Roots(b)) => Arc::ptr_eq(a,b),
-            (Values::Handles(a), Values::Handles(b)) => Arc::ptr_eq(a,b),
-            (Values::Buffers(a), Values::Buffers(b)) => Arc::ptr_eq(a,b),
-            _ => false,
-        }
+        self.mask == other.mask
+            && match (&self.values, &other.values) {
+                (Values::Empty, Values::Empty) => true,
+                (Values::Roots(a), Values::Roots(b)) => Arc::ptr_eq(a, b),
+                (Values::Handles(a), Values::Handles(b)) => Arc::ptr_eq(a, b),
+                (Values::Buffers(a), Values::Buffers(b)) => Arc::ptr_eq(a, b),
+                _ => false,
+            }
     }
 
     pub(super) fn ranges(&self) -> &[(u64, u32)] {
@@ -88,8 +94,12 @@ impl Run {
     }
 
     pub(super) fn word(&self, slot: usize, lane: usize) -> u32 {
-        let Some(bit) = 1u128.checked_shl(slot as u32) else { return 0 };
-        if self.mask & bit == 0 { return 0; }
+        let Some(bit) = 1u128.checked_shl(slot as u32) else {
+            return 0;
+        };
+        if self.mask & bit == 0 {
+            return 0;
+        }
         let index = (self.mask & (bit - 1)).count_ones() as usize;
         match &self.values {
             Values::Roots(v) if lane == 0 => v[index],

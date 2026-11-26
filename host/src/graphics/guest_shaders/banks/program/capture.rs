@@ -125,12 +125,16 @@ impl PrivateBank {
         let sparse = self.layout.sparse && input.sparse_tables();
         for (index, (run, proof)) in self.runs.iter().zip(proofs).enumerate() {
             let sources = input.table_sources(run.input, u128::MAX >> (128 - run.count), sparse);
-            if sources.qualify(proof, |visit| input.deferred_words(run.input, run.count, visit)) {
+            if sources.qualify(proof, |visit| {
+                input.deferred_words(run.input, run.count, visit)
+            }) {
                 continue;
             }
             let values = run.capture(input, sources.active())?;
             if !prior.is_some_and(|old| old.run_matches(index, &values)) {
-                changed.get_or_insert_with(|| (**prior.unwrap()).clone()).set_run(index, values);
+                changed
+                    .get_or_insert_with(|| (**prior.unwrap()).clone())
+                    .set_run(index, values);
             }
         }
         Ok(changed.map(Arc::new))
@@ -138,7 +142,11 @@ impl PrivateBank {
 }
 
 impl Run {
-    fn capture(&self, input: &dyn BindingRead, active: u128) -> Result<nvn::constant_input::Run, BootFault> {
+    fn capture(
+        &self,
+        input: &dyn BindingRead,
+        active: u128,
+    ) -> Result<nvn::constant_input::Run, BootFault> {
         use nvn::constant_input::Run;
         match self.input {
             BindingTable::Uniform | BindingTable::Storage => Run::buffers(active, |i| {

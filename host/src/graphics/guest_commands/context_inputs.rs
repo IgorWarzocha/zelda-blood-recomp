@@ -41,14 +41,16 @@ impl Inputs {
         if child.clear != 0 {
             self.clear |= child.clear & inherited(&prefix.graphics);
         }
-        self.compute.include(&child.compute, &prefix.registers.patch);
+        self.compute
+            .include(&child.compute, &prefix.registers.patch);
         self.rows |= child.rows && prefix.strides.row.is_none();
         self.images |= child.images && prefix.strides.image.is_none();
     }
 
     pub fn equal(&self, a: &Context, b: &Context) -> bool {
         let graphics = |a: &Graphics, b: &Graphics| {
-            (self.clear & TARGETS == 0 || a.targets.as_ref().map(Arc::as_ptr) == b.targets.as_ref().map(Arc::as_ptr))
+            (self.clear & TARGETS == 0
+                || a.targets.as_ref().map(Arc::as_ptr) == b.targets.as_ref().map(Arc::as_ptr))
                 && (self.clear & ENABLE == 0 || a.render_enable == b.render_enable)
                 && (self.clear & CONDITION == 0 || a.condition == b.condition)
                 && (self.clear & SCISSOR == 0 || a.scissor == b.scissor)
@@ -56,6 +58,7 @@ impl Inputs {
         (!self.rows || a.strides.row == b.strides.row)
             && (!self.images || a.strides.image == b.strides.image)
             && (Arc::ptr_eq(&a.graphics, &b.graphics) || graphics(&a.graphics, &b.graphics))
-            && (Arc::ptr_eq(&a.registers, &b.registers) || self.compute.equal(&a.registers, &b.registers))
+            && (Arc::ptr_eq(&a.registers, &b.registers)
+                || self.compute.equal(&a.registers, &b.registers))
     }
 }

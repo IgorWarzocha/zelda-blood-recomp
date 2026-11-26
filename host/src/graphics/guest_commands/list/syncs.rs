@@ -25,7 +25,9 @@ impl Recording {
             Part::Point(Point::Fence(point)) => Entry::Fence(point.clone()),
             Part::Point(Point::Wait(point)) => Entry::Wait(point.clone()),
             Part::Call { list, .. } => {
-                let Some(sequence) = &list.syncs.0 else { return };
+                let Some(sequence) = &list.syncs.0 else {
+                    return;
+                };
                 Entry::Call(sequence.clone())
             }
             _ => return,

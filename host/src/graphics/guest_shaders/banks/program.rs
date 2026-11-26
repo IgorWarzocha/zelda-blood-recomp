@@ -40,10 +40,14 @@ impl PrivateBank {
             }),
             literal,
             launch,
-        ).map_err(fault)?;
+        )
+        .map_err(fault)?;
         Ok(Self {
             layout,
-            runs: fields.iter().map(|&(_, input, count, _)| Run { input, count }).collect(),
+            runs: fields
+                .iter()
+                .map(|&(_, input, count, _)| Run { input, count })
+                .collect(),
         })
     }
 }
@@ -90,7 +94,10 @@ impl Program {
                 2 if info.stage != n::Stage::Compute => Operation::Private(handles()?),
                 2 => continue,
                 17 if info.stage != n::Stage::Geometry => Operation::Private(PrivateBank::new(
-                    256, &[(0, BindingTable::Root(0), 64, 4)], &[], None,
+                    256,
+                    &[(0, BindingTable::Root(0), 64, 4)],
+                    &[],
+                    None,
                 )?),
                 i => Operation::Guest(i - 3),
             };
@@ -110,7 +117,9 @@ impl Program {
                 Shape::Immutable(len) => Storage::Private(len),
                 Shape::Guest | Shape::Empty => Storage::Mutable,
             }),
-            slots: operations.iter().fold(0, |slots, (slot, _)| slots | (1 << slot)),
+            slots: operations
+                .iter()
+                .fold(0, |slots, (slot, _)| slots | (1 << slot)),
             guest_uniforms: operations.iter().fold(0, |mask, (_, op)| match op {
                 Operation::Guest(index) => mask | (1 << index),
                 _ => mask,
@@ -132,7 +141,9 @@ impl Program {
     /// when another driver field overlays part of its serialized ABI bytes.
     pub fn driver_run(&self, table: BindingTable, count: u8) -> Option<usize> {
         self.operations.iter().find_map(|(slot, op)| match op {
-            Operation::Private(driver) if *slot == 0 => driver.runs.iter()
+            Operation::Private(driver) if *slot == 0 => driver
+                .runs
+                .iter()
                 .position(|run| run.input == table && run.count == count),
             _ => None,
         })
@@ -164,7 +175,9 @@ impl Program {
                 .operations
                 .iter()
                 .map(|(_, operation)| match operation {
-                    Operation::Private(bytes) => std::mem::size_of_val(bytes.runs.as_ref()) + bytes.layout.retained_bytes(),
+                    Operation::Private(bytes) => {
+                        std::mem::size_of_val(bytes.runs.as_ref()) + bytes.layout.retained_bytes()
+                    }
                     _ => 0,
                 })
                 .sum::<usize>()
@@ -202,7 +215,10 @@ fn driver(info: n::ProgramInfo) -> Result<PrivateBank, BootFault> {
     let storage = storage_byte as usize;
     PrivateBank::new(
         0x1000,
-        &[(0x210, BindingTable::Uniform, 16, 16), (storage, BindingTable::Storage, 16, 16)],
+        &[
+            (0x210, BindingTable::Uniform, 16, 16),
+            (storage, BindingTable::Storage, 16, 16),
+        ],
         &[0x644, 0x648, 0x8e0, 0x8e4, 0x8e8, 0x8f0],
         Some((0x610, 2047f32.to_bits())),
     )
@@ -216,6 +232,7 @@ fn handles() -> Result<PrivateBank, BootFault> {
             (0x120, BindingTable::Image, 9, 8),
             (0x168, BindingTable::Sampler, 128, 8),
         ],
-        &[], None,
+        &[],
+        None,
     )
 }

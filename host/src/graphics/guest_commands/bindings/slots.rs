@@ -169,18 +169,27 @@ impl ComputeNeeds {
     }
 
     pub fn include(&mut self, child: &Self, local: &Patch) {
-        let Some(child_mask) = &child.overwritten else { return };
+        let Some(child_mask) = &child.overwritten else {
+            return;
+        };
         self.textures |= child.textures && local.texture_pool.is_none();
         self.samplers |= child.samplers && local.sampler_pool.is_none();
         self.add(child_mask, local.writes[5].as_deref());
     }
 
     pub fn equal(&self, a: &Registers, b: &Registers) -> bool {
-        let Some(mask) = &self.overwritten else { return true };
+        let Some(mask) = &self.overwritten else {
+            return true;
+        };
         let same_pool = |a: &Option<DescriptorPool>, b: &Option<DescriptorPool>| {
             a.as_ref().map(DescriptorPool::identity) == b.as_ref().map(DescriptorPool::identity)
         };
-        let inherited = |patch: &Patch| patch.writes[5].as_deref().unwrap_or(&Mask::EMPTY).without(mask);
+        let inherited = |patch: &Patch| {
+            patch.writes[5]
+                .as_deref()
+                .unwrap_or(&Mask::EMPTY)
+                .without(mask)
+        };
         let a_bits = inherited(&a.patch);
         (!self.textures || same_pool(&a.patch.texture_pool, &b.patch.texture_pool))
             && (!self.samplers || same_pool(&a.patch.sampler_pool, &b.patch.sampler_pool))

@@ -69,12 +69,23 @@ pub(super) struct Plan {
 
 impl Plan {
     pub(super) fn condition(words: &DeviceWords, source: u64, map_revision: u64) -> Self {
-        let mut plan = Self { source, map_revision, ..Self::default() };
+        let mut plan = Self {
+            source,
+            map_revision,
+            ..Self::default()
+        };
         for word in words.reads() {
             let caller = word.caller..word.caller + 8;
-            plan.lineage.map(word.pool.serial, caller, word.at, true, false);
-            let ranges = plan.readers.entry((word.pool.serial, InputRole::Other)).or_default();
-            let reader = Reader { operation: 0, caller_delta: word.caller.wrapping_sub(word.at) };
+            plan.lineage
+                .map(word.pool.serial, caller, word.at, true, false);
+            let ranges = plan
+                .readers
+                .entry((word.pool.serial, InputRole::Other))
+                .or_default();
+            let reader = Reader {
+                operation: 0,
+                caller_delta: word.caller.wrapping_sub(word.at),
+            };
             for gap in ranges.gaps(word.at..word.at + 8) {
                 ranges.set(gap, reader);
             }

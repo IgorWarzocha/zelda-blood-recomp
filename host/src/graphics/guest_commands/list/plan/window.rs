@@ -45,7 +45,11 @@ impl Entry {
 
     fn packets(&mut self) -> Option<&mut StagePackets> {
         match self {
-            Self::Draw(draw) | Self::Conditional { draw: Ok(Some(draw)), .. } => Some(&mut draw.packets),
+            Self::Draw(draw)
+            | Self::Conditional {
+                draw: Ok(Some(draw)),
+                ..
+            } => Some(&mut draw.packets),
             Self::Dispatch(dispatch) => Some(&mut dispatch.packets),
             _ => None,
         }
@@ -116,7 +120,9 @@ impl Window {
         } else {
             self.native.requirements.contextual();
             self.native.requirements.modes(runtime.modes)?;
-            site.capture_invocation(draw, operands, runtime).await?.map(Entry::Draw)
+            site.capture_invocation(draw, operands, runtime)
+                .await?
+                .map(Entry::Draw)
         };
         if let Some(entry) = entry {
             self.push(entry);
@@ -237,18 +243,23 @@ impl Window {
                 draw.record(owner, native, recording)?;
                 self.recorded += 1;
             }
-            Entry::Conditional { test, reference, draw } => {
-                let recorded = native.conditional(test, reference, owner, |native, owner, pending| {
-                    let draw = draw?;
-                    native.requirements.contextual();
-                    native.requirements.modes(owner.modes)?;
-                    if let Some(draw) = draw {
-                        draw.record(owner, native, pending)?;
-                        Ok(true)
-                    } else {
-                        Ok(false)
-                    }
-                })?;
+            Entry::Conditional {
+                test,
+                reference,
+                draw,
+            } => {
+                let recorded =
+                    native.conditional(test, reference, owner, |native, owner, pending| {
+                        let draw = draw?;
+                        native.requirements.contextual();
+                        native.requirements.modes(owner.modes)?;
+                        if let Some(draw) = draw {
+                            draw.record(owner, native, pending)?;
+                            Ok(true)
+                        } else {
+                            Ok(false)
+                        }
+                    })?;
                 self.recorded += usize::from(recorded);
             }
             Entry::Dispatch(compute::CapturedDispatch {
@@ -314,10 +325,16 @@ impl Window {
                 yield_owner().await;
             }
             if let Some(packets) = entry.packets() {
-                packets.wait_ready(runtime.recording_pool, runtime.wait_reservation()).await;
+                packets
+                    .wait_ready(runtime.recording_pool, runtime.wait_reservation())
+                    .await;
             }
             let packets = match entry {
-                Entry::Draw(draw) | Entry::Conditional { draw: Ok(Some(draw)), .. } => draw.packets,
+                Entry::Draw(draw)
+                | Entry::Conditional {
+                    draw: Ok(Some(draw)),
+                    ..
+                } => draw.packets,
                 Entry::Dispatch(dispatch) => dispatch.packets,
                 _ => continue,
             };

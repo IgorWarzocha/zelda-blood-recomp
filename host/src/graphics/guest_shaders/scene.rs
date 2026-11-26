@@ -172,13 +172,16 @@ impl StagePacket {
         let material = replace_images(self, &request)?;
         match (request.stage, request.compaction) {
             (Stage::TileClassify | Stage::TileResolve, Some(compaction)) => {
-                pointers = Some(compaction.bind(
-                    request.stage,
-                    driver
-                        .ok_or_else(|| fault("FSR compaction has no private C0"))?.len(),
-                    &mut root,
-                    &mut uses,
-                )?);
+                pointers = Some(
+                    compaction.bind(
+                        request.stage,
+                        driver
+                            .ok_or_else(|| fault("FSR compaction has no private C0"))?
+                            .len(),
+                        &mut root,
+                        &mut uses,
+                    )?,
+                );
             }
             (Stage::Pack, None) => {
                 root.memory_address = 0;
@@ -199,19 +202,22 @@ impl StagePacket {
             ));
         }
         if let Some(inputs) = driver {
-            let slice = device.preparation().patched_shader_bank(inputs, |bytes| {
-                for &(at, word) in request.words {
-                    bytes[at..at + 4].copy_from_slice(&word.to_le_bytes());
-                }
-                if let Some(groups) = request.groups {
-                    for (dst, group) in bytes[4..16].chunks_exact_mut(4).zip(groups) {
-                        dst.copy_from_slice(&group.to_le_bytes());
+            let slice = device
+                .preparation()
+                .patched_shader_bank(inputs, |bytes| {
+                    for &(at, word) in request.words {
+                        bytes[at..at + 4].copy_from_slice(&word.to_le_bytes());
                     }
-                }
-                for (at, pointer) in pointers.into_iter().flatten() {
-                    bytes[at..at + 8].copy_from_slice(&pointer.to_le_bytes());
-                }
-            }).map_err(fault)?;
+                    if let Some(groups) = request.groups {
+                        for (dst, group) in bytes[4..16].chunks_exact_mut(4).zip(groups) {
+                            dst.copy_from_slice(&group.to_le_bytes());
+                        }
+                    }
+                    for (at, pointer) in pointers.into_iter().flatten() {
+                        bytes[at..at + 8].copy_from_slice(&pointer.to_le_bytes());
+                    }
+                })
+                .map_err(fault)?;
             root.constants[0].address = slice.address();
             uses.push(PhysicalUse {
                 range: slice,
@@ -249,7 +255,10 @@ impl StagePacket {
     }
 }
 
-fn overlay<'a>(original: &'a Original, request: &ScenePatch<'_>) -> Result<Option<&'a nvn::constant_input::Inputs>, BootFault> {
+fn overlay<'a>(
+    original: &'a Original,
+    request: &ScenePatch<'_>,
+) -> Result<Option<&'a nvn::constant_input::Inputs>, BootFault> {
     match request.stage {
         Stage::Composite if request.words.is_empty() && request.groups.is_none() => {
             return Ok(None);

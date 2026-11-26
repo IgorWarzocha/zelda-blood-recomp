@@ -152,8 +152,6 @@ impl Bank {
             _ => false,
         }
     }
-
-
 }
 
 pub(super) fn validate_layout(info: n::ProgramInfo) -> Result<(), BootFault> {

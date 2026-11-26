@@ -28,9 +28,7 @@ impl Condition {
                 .prepared(None)
                 .map_err(|_| "draw-preparation-error")?
                 .ok_or("draw-preparation-pending")?;
-            let operands = words
-                .bind(gpu.device)
-                .ok_or("operand-mapping")?;
+            let operands = words.bind(gpu.device).ok_or("operand-mapping")?;
             let (draw, inputs) =
                 gpu.resources
                     .qualify_gpu_gated_draw(gpu.device, gpu.space, &body, preparation)?;

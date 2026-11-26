@@ -44,7 +44,7 @@ def display_window(boundaries):
                 seconds=(right-left) / 1e9, scope="initial_consecutive_displayed_intervals")
 
 
-def sampled_delta(rows, counters, gauges):
+def sampled_delta(rows, counters, gauges, optional=()):
     if not rows:
         return dict(snapshots=0, available=False)
     first_time, first = rows[0]
@@ -52,13 +52,23 @@ def sampled_delta(rows, counters, gauges):
     missing = [key for key in counters + gauges if key not in first or key not in last]
     resets = [key for key in counters if key in first and key in last and last[key] < first[key]]
     qualified = len(rows) >= 2 and not missing and not resets
+    # Sparse-bank, root-upload and binding counters belonged to different
+    # producer generations. Each optional counter owns its own two endpoints.
+    present = [key for key in optional if key in first or key in last]
+    incomplete = [key for key in present if key not in first or key not in last]
+    optional_resets = [key for key in present if key not in incomplete and last[key] < first[key]]
+    measured = list(counters) + [
+        key for key in present if key not in incomplete and key not in optional_resets
+    ]
     return dict(
         available=True, snapshots=len(rows), qualified=qualified,
         first_snapshot_ns=first_time, last_snapshot_ns=last_time,
         snapshot_seconds=(last_time-first_time) / 1e9,
-        delta={key: last[key]-first[key] for key in counters} if qualified else None,
+        delta={key: last[key]-first[key] for key in measured} if qualified else None,
         last_gauges={key: last[key] for key in gauges if key in last},
         missing_fields=missing, reset_fields=resets,
+        **(dict(incomplete_optional=incomplete, reset_optional=optional_resets)
+           if incomplete or optional_resets else {}),
         scope="first_to_last_counter_snapshot_inside_display_window",
     )
 
@@ -119,11 +129,8 @@ def summarize(events, boundaries, display):
 
 def summarize_counters(kind, rows):
     counters, gauges = COUNTERS[kind]
-    fields = rows[-1][1] if rows else {}
-    schemas = ((INPUT_EFFECTS, ("input_hits", "input_builds"))
-               if kind == "nvn_launch_plan" else (INDEXED,))
-    optional = next((schema for schema in schemas if any(key in fields for key in schema)), ())
-    return sampled_delta(rows, counters + optional, gauges)
+    optional = INPUT_EFFECTS + ("input_hits", "input_builds") if kind == "nvn_launch_plan" else INDEXED
+    return sampled_delta(rows, counters, gauges, optional)
 
 
 def report(summary):
@@ -168,5 +175,8 @@ def report(summary):
                 f"({sample['snapshots']} samples): {sample['delta']}; "
                 f"last gauges={sample['last_gauges']}. Sample endpoints and binding phase lag apply."
             )
+            if sample.get("incomplete_optional") or sample.get("reset_optional"):
+                print(f"Execution plans: {label} optional counters missing an endpoint="
+                      f"{sample['incomplete_optional']}, reset={sample['reset_optional']}.")
         elif sample["available"]:
             print(f"Execution plans: {label} counter delta unavailable: {sample}.")

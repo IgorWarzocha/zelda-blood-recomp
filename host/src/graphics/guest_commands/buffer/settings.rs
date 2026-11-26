@@ -15,9 +15,7 @@ pub(super) fn record(
             buffer.engine = engine;
             if buffer.open.is_some() {
                 buffer.seal_chunk()?;
-                buffer
-                    .list()?
-                    .push(Part::Point(Point::Engine(engine)));
+                buffer.list()?.push(Part::Point(Point::Engine(engine)));
             }
             return Ok(true);
         }

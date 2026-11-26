@@ -99,7 +99,11 @@ impl Compiler {
                     self.inputs(&local);
                     self.steps.push(Step::Dispatch {
                         dispatch: *dispatch,
-                        site: cells.next().expect("recorded dispatch cell").compute().clone(),
+                        site: cells
+                            .next()
+                            .expect("recorded dispatch cell")
+                            .compute()
+                            .clone(),
                         local,
                     });
                     self.other_launches += 1;
@@ -119,16 +123,28 @@ impl Compiler {
                     self.other_launches += 1;
                     self.sample_operations += 1;
                 }
-                Part::Launch { operation: Launch::Clear(clear), prefix } => {
+                Part::Launch {
+                    operation: Launch::Clear(clear),
+                    prefix,
+                } => {
                     let local = self.local(base, prefix);
                     self.inputs(&local);
-                    self.steps.push(Step::Clear { clear: *clear, local });
+                    self.steps.push(Step::Clear {
+                        clear: *clear,
+                        local,
+                    });
                     self.other_launches += 1;
                 }
-                Part::Launch { operation: Launch::Texture(transfer), prefix } => {
+                Part::Launch {
+                    operation: Launch::Texture(transfer),
+                    prefix,
+                } => {
                     let local = self.local(base, prefix);
                     self.inputs(&local);
-                    self.steps.push(Step::Texture { transfer: transfer.clone(), local });
+                    self.steps.push(Step::Texture {
+                        transfer: transfer.clone(),
+                        local,
+                    });
                     self.other_launches += 1;
                 }
                 Part::Call {
