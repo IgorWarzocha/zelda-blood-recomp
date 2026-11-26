@@ -3,10 +3,11 @@
 
 use std::sync::atomic::{AtomicPtr, AtomicU8, Ordering};
 
-use crate::PAGE_SIZE;
-use crate::sync::Mutex;
+use parking_lot::Mutex;
 
-static LOCK: Mutex = Mutex::new();
+use crate::PAGE_SIZE;
+
+static LOCK: Mutex<()> = Mutex::new(());
 
 pub(crate) const LIMIT: u64 = crate::ADDRESS_SPACE_END;
 pub(crate) const PAGE: u64 = PAGE_SIZE;
@@ -69,6 +70,6 @@ pub(crate) fn byte(page: u64) -> u8 {
     unsafe { AtomicU8::from_ptr(table.add(page as usize)).load(Ordering::Relaxed) }
 }
 
-pub(crate) fn lock() -> &'static Mutex {
+pub(crate) fn lock() -> &'static Mutex<()> {
     &LOCK
 }

@@ -1,9 +1,9 @@
 //! Linux host platform.
 //!
 //! The runtime calls this crate instead of the operating system. Ownership
-//! follows `runtime/platform/platform.h`. Threads, time, locks, memory, and
-//! files follow `runtime/platform/linux.c`. Recursive mutexes, one-time
-//! initialisation, and events follow `runtime/platform/common.c`.
+//! follows `runtime/platform/platform.h`. Threads, time, memory, and files
+//! follow `runtime/platform/linux.c`. Exclusive host locks are
+//! `parking_lot::Mutex`. One-time host initialisation is `std::sync::Once`.
 //!
 //! x86 floating-point control and the C atomic macros are not part of this
 //! crate. Callers use `std::sync::atomic` when they need a full barrier.

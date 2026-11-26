@@ -4,7 +4,9 @@
 
 use std::sync::atomic::{AtomicI32, AtomicU64, Ordering};
 
-use crate::{Address, Result, os, sync::Mutex, time};
+use parking_lot::Mutex;
+
+use crate::{Address, Result, os, time};
 
 /// How long [`Interrupt::stop`] waits before giving the thread back.
 pub const INTERRUPT_WAIT_NS: u64 = 200_000;
@@ -167,27 +169,28 @@ extern "C" fn intr_handler(
 
 fn install_signal() -> Result<libc::c_int> {
     static SIGNAL: AtomicI32 = AtomicI32::new(0);
-    static INSTALL: Mutex = Mutex::new();
+    static INSTALL: Mutex<()> = Mutex::new(());
     let existing = SIGNAL.load(Ordering::Acquire);
     if existing != 0 {
         return Ok(existing);
     }
-    INSTALL.lock()?;
-    let existing = SIGNAL.load(Ordering::Relaxed);
-    if existing != 0 {
-        INSTALL.unlock()?;
-        return Ok(existing);
-    }
-    let signal = unsafe { sigrtmin() } + 4;
-    let mut action: libc::sigaction = unsafe { std::mem::zeroed() };
-    action.sa_sigaction = intr_handler as *const () as usize;
-    action.sa_flags = libc::SA_SIGINFO | libc::SA_RESTART | libc::SA_ONSTACK;
-    unsafe { libc::sigemptyset(&mut action.sa_mask) };
-    let rc = unsafe { libc::sigaction(signal, &action, std::ptr::null_mut()) };
-    if rc == 0 {
-        SIGNAL.store(signal, Ordering::Release);
-    }
-    INSTALL.unlock()?;
+    let (rc, signal) = {
+        let _guard = INSTALL.lock();
+        let existing = SIGNAL.load(Ordering::Relaxed);
+        if existing != 0 {
+            return Ok(existing);
+        }
+        let signal = unsafe { sigrtmin() } + 4;
+        let mut action: libc::sigaction = unsafe { std::mem::zeroed() };
+        action.sa_sigaction = intr_handler as *const () as usize;
+        action.sa_flags = libc::SA_SIGINFO | libc::SA_RESTART | libc::SA_ONSTACK;
+        unsafe { libc::sigemptyset(&mut action.sa_mask) };
+        let rc = unsafe { libc::sigaction(signal, &action, std::ptr::null_mut()) };
+        if rc == 0 {
+            SIGNAL.store(signal, Ordering::Release);
+        }
+        (rc, signal)
+    };
     if rc != 0 {
         return os::fail();
     }

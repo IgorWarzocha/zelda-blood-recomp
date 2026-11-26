@@ -1,20 +1,8 @@
-//! Locks, condition variables, and the helpers built on them.
+//! Host notification list.
 //!
-//! [`Mutex`] and [`Cond`] are the Linux futex objects from `linux.c`.
-//! [`RMutex`], [`Once`], and [`Event`] follow `common.c` and are shared by
-//! every host. [`Default`] is unlocked, with no kernel object yet.
+//! Exclusive host locks live at their owners as `parking_lot::Mutex`.
+//! One-time host initialisation uses `std::sync::Once`.
 
-mod cond;
-mod event;
-mod futex;
-mod mutex;
 mod notifications;
-mod once;
-mod rmutex;
 
-pub use cond::Cond;
-pub use event::{Event, EventReset};
-pub use mutex::Mutex;
 pub use notifications::{Notifications, Subscription};
-pub use once::Once;
-pub use rmutex::RMutex;
