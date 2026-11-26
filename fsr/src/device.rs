@@ -1,4 +1,4 @@
-//! Own a standalone FSR device or borrow the renderer's enabled device.
+//! Borrow the renderer's enabled device.
 
 use std::sync::Arc;
 
@@ -42,20 +42,12 @@ pub struct Upscaler {
 unsafe impl Send for Upscaler {}
 
 pub(crate) struct Gpu {
-    ownership: Ownership,
-    instance: ash::Instance,
+    _owner: Arc<dyn Send + Sync>,
+    memory_properties: vk::PhysicalDeviceMemoryProperties,
     device: ash::Device,
-    physical: vk::PhysicalDevice,
-    family: u32,
     pub(crate) push: PushFn,
-    pub(crate) name: String,
     ubo_align: u64,
     storage_align: u64,
-}
-
-enum Ownership {
-    Owned { _entry: ash::Entry },
-    Borrowed { _owner: Arc<dyn Send + Sync> },
 }
 
 pub(crate) struct Built {
@@ -102,12 +94,6 @@ pub(crate) struct GpuBuffer {
 }
 
 impl Upscaler {
-    /// Create a standalone discrete AMD logical device with FSR prerequisites.
-    pub fn open() -> Result<Self, Error> {
-        let gpu = Gpu::open()?;
-        Ok(Self { built: None, gpu })
-    }
-
     /// Attach to the renderer's existing device, without submitting or waiting.
     ///
     /// # Safety
@@ -127,15 +113,6 @@ impl Upscaler {
     ) -> Result<Self, Error> {
         let gpu = unsafe { Gpu::borrow(instance, device, physical, family, enabled, owner) }?;
         Ok(Self { built: None, gpu })
-    }
-
-    pub fn device_name(&self) -> &str {
-        &self.gpu.name
-    }
-
-    /// Queue the desktop will submit on. This crate does not submit.
-    pub fn queue_family(&self) -> u32 {
-        self.gpu.family
     }
 
     /// The caller must retire all prior recorded FSR work before rebuilding.
@@ -210,13 +187,3 @@ impl Gpu {
     }
 }
 
-impl Drop for Gpu {
-    fn drop(&mut self) {
-        if matches!(self.ownership, Ownership::Owned { .. }) {
-            unsafe {
-                self.device.destroy_device(None);
-                self.instance.destroy_instance(None);
-            }
-        }
-    }
-}
