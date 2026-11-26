@@ -29,10 +29,8 @@ pub struct PageRun {
 
 /// Reserves `[addr, addr + len)` inaccessible, exactly there.
 pub fn reserve(addr: Address, len: u64, watch_writes: bool) -> Result<()> {
-    table::lock().lock()?;
-    let result = reserve_locked(addr.raw(), len, watch_writes);
-    table::lock().unlock()?;
-    result
+    let _guard = table::lock().lock();
+    reserve_locked(addr.raw(), len, watch_writes)
 }
 
 fn reserve_locked(addr: u64, len: u64, watch_writes: bool) -> Result<()> {
