@@ -1,4 +1,13 @@
 //! Linked-channel RMS compressor from Ryujinx.Audio/MacNativeGames (MIT).
+//!
+//! fundsp 0.23 is not this effect. It has no compressor. `limiter` is a
+//! lookahead peak ceiling (`max(1, peak * 1.10)` after a delay of
+//! `round(sample_rate * attack)` frames), `afollow` is three halfway-time
+//! one-poles, and `Meter::Rms` is a mono smoother whose coefficient is
+//! `0.5^(1/(timescale * sample_rate))`. This state machine keeps the guest
+//! one-pole coefficient, linked mean square, ±1.5 dB quadratic knee, ratio
+//! law, 0.08 gain hysteresis, makeup `threshold * 0.5 * (1/ratio - 1) - 3`,
+//! and the statistics record.
 use super::{CompressorParam, channel_ok};
 use crate::Error;
 
