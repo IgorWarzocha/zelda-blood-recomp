@@ -15,7 +15,6 @@ mod heap;
 mod inputs;
 mod linked;
 mod plan;
-mod predicate;
 pub(super) mod products;
 mod resolve;
 mod sampled;
@@ -42,14 +41,18 @@ pub trait SampledImage: Send + Sync {
 /// One resolved logical material, for use by the same operation's encoder.
 #[derive(Clone)]
 pub struct MaterialBinding {
-    pub(crate) source: DescriptorMaterial,
-    pub(crate) resolved: DescriptorMaterial,
+    source: DescriptorMaterial,
+    resolved: DescriptorMaterial,
     selected_surfaces: Option<Arc<[u64]>>,
     omitted_deferred: usize,
     reused: bool,
 }
 
 impl MaterialBinding {
+    pub(crate) fn matches_source(&self, source: &DescriptorMaterial) -> bool {
+        self.source.identity() == source.identity()
+    }
+
     pub fn material(&self) -> &DescriptorMaterial {
         &self.resolved
     }
@@ -78,7 +81,6 @@ struct Material {
     logical_count: usize,
     products: products::Products,
     measurement: std::sync::OnceLock<charge::Measurement>,
-    predicate: std::sync::OnceLock<Result<predicate::Proof, &'static str>>,
     launch_key: std::sync::OnceLock<u64>,
     samplers: Box<[SamplerGroup]>,
     arrays: Box<[SampledBinding]>,
@@ -100,7 +102,6 @@ struct Ordered {
     logical_count: usize,
     count: usize,
     deferred: usize,
-    read_only: bool,
     mandatory_surfaces: Arc<[Surface]>,
     resolved: Mutex<linked::Selections>,
 }
@@ -112,24 +113,6 @@ impl DescriptorMaterial {
 
     pub fn ordered_count(&self) -> usize {
         self.0.ordered.as_ref().map_or(0, |o| o.count)
-    }
-
-    /// Without an operation-local selected receipt, every possible ordered
-    /// row needs an immutable proof. Selected ready products take resolve_ready
-    /// and actual native binding instead of warming a deferred catalogue.
-    pub(crate) fn predicate_ready(&self) -> Result<(), &'static str> {
-        if self.deferred_count() != 0 {
-            return Err("deferred-material");
-        }
-        if self
-            .0
-            .ordered
-            .as_ref()
-            .is_some_and(|ordered| !ordered.read_only)
-        {
-            return Err("writable-ordered-material");
-        }
-        Ok(())
     }
 
     pub fn texture_identity(&self, ordinal: usize) -> Option<u64> {

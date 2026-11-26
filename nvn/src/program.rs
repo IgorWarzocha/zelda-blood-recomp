@@ -237,17 +237,6 @@ impl Program {
         !self.0.source.metadata().late_launches.is_empty()
     }
 
-    pub fn predicate_draw(
-        &self,
-        device: &crate::Device,
-    ) -> Result<crate::PredicateDraw, &'static str> {
-        predicate::admit(self, device)?;
-        Ok(crate::PredicateDraw {
-            original: self.clone(),
-            launches: Vec::new(),
-        })
-    }
-
     /// Qualify the original draw using its exact ordered material selection.
     /// The returned body retains those native bindings through physical issue.
     pub fn predicate_draw_selected(

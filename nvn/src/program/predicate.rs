@@ -7,16 +7,6 @@ use crate::{
 use std::sync::Arc;
 mod diagnostic;
 
-pub(super) fn admit(program: &Program, device: &Device) -> Result<(), &'static str> {
-    shape(program, device)?;
-    for op in &program.0.source.ops {
-        if let Op::Launch(launch) = op {
-            launch.predicate_ready()?;
-        }
-    }
-    Ok(())
-}
-
 /// Own the exact successful operation-local selection, without asking an
 /// unused captured catalogue row to become ready.
 pub(super) fn selected(
@@ -42,11 +32,10 @@ pub(super) fn selected(
             let Op::Launch(launch) = &body.source.ops[choice.at] else {
                 return Err("draw-selected-operation");
             };
-            let bound = launch
+            launch
                 .bind_materials(&choice.bindings)
-                .map_err(|_| "draw-selected-binding")?;
-            bound.predicate_ready()?;
-            Ok(Op::Launch(bound))
+                .map(Op::Launch)
+                .map_err(|_| "draw-selected-binding")
         })
         .collect::<Result<Vec<_>, _>>()?;
     // Every late launch is covered by the exact position check above.
@@ -136,7 +125,7 @@ fn source_shape(source: &Source) -> Result<(), &'static str> {
             Op::Barrier(_) => {}
             Op::Launch(_) => {
                 // Non-late launches own a checked native binding. The caller
-                // qualifies each late launch's original or selected material.
+                // qualifies each late launch's selected material.
             }
             Op::Copy {
                 dst,

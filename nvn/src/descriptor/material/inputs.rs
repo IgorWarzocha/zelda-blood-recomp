@@ -187,7 +187,6 @@ impl DescriptorMaterial {
         let mut slots = Vec::new();
         let mut counts = BTreeMap::new();
         let mut deferred = 0;
-        let mut read_only = true;
         let mut binding_ids: BTreeSet<_> = sparse.iter().copied().collect();
         for (i, d) in descriptors.iter().enumerate() {
             binding_ids.insert(d.binding);
@@ -197,7 +196,6 @@ impl DescriptorMaterial {
                 DescriptorValue::OrderedSampled(_) | DescriptorValue::DeferredSampled(_)
             ) {
                 slots.push(ordinal);
-                read_only &= !d.write;
                 *counts.entry(d.binding).or_default() += 1;
                 deferred += usize::from(matches!(d.value, DescriptorValue::DeferredSampled(_)));
             }
@@ -258,7 +256,6 @@ impl DescriptorMaterial {
                 counts,
                 groups: groups.into_boxed_slice(),
                 deferred,
-                read_only,
                 mandatory_surfaces: surfaces
                     .values()
                     .filter_map(|(surface, write, required)| {
@@ -278,7 +275,6 @@ impl DescriptorMaterial {
             logical_count,
             products: Default::default(),
             measurement: Default::default(),
-            predicate: Default::default(),
             launch_key: Default::default(),
             samplers: samplers.into_boxed_slice(),
             arrays: arrays.into_boxed_slice(),

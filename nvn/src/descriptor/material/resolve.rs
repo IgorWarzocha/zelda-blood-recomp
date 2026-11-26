@@ -145,6 +145,14 @@ impl DescriptorMaterial {
                 self.0.arrays.to_vec(),
                 Some(&self.0),
             );
+            // Only fully resolved products may enter either the exact lookup
+            // or the complete nomination. Consumers bind the selected rows
+            // without requalifying the ordered material's catalogue.
+            if material.0.ordered.is_some() {
+                return Err(Error::Invalid(
+                    "ordered material resolution left unresolved rows",
+                ));
+            }
             (material, omitted_deferred)
         };
         if complete {

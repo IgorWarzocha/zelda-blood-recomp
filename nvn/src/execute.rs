@@ -43,7 +43,6 @@ pub(crate) struct Launch {
     buffer_operands: Option<Arc<[crate::hazards::Use]>>,
     resources: plan::Invocation,
     plan: Option<plan::WeakPlan>,
-    predicate: std::sync::OnceLock<Result<(), &'static str>>,
     generated: std::sync::OnceLock<Result<crate::generated::Shape, &'static str>>,
     native_state: std::sync::OnceLock<Option<Arc<GeneratedIdentity>>>,
 }
@@ -94,17 +93,6 @@ impl Launch {
             .any(|m| m.ordered_count() != 0)
     }
 
-    pub(crate) fn predicate_ready(&self) -> Result<(), &'static str> {
-        if !self.needs_materials() {
-            // The original invocation already owns its checked native binding.
-            return Ok(());
-        }
-        *self.predicate.get_or_init(|| {
-            self.pipeline
-                .predicate_materials(&self.packet.materials, self.action.binding_layouts())
-        })
-    }
-
     pub(crate) fn bind_materials(&self, resolved: &[MaterialBinding]) -> Result<Arc<Self>, Error> {
         let mut choices = resolved.iter();
         let mut packet = self.packet.clone();
@@ -112,9 +100,9 @@ impl Launch {
             if material.ordered_count() != 0 {
                 let binding = choices
                     .next()
-                    .filter(|b| b.source.identity() == material.identity())
+                    .filter(|b| b.matches_source(material))
                     .ok_or(Error::Invalid("missing ordered launch material"))?;
-                *material = binding.resolved.clone();
+                *material = binding.material().clone();
             }
         }
         if choices.next().is_some() {
@@ -128,7 +116,6 @@ impl Launch {
         Ok(Arc::new(Self {
             resources,
             plan: self.plan.clone(),
-            predicate: Default::default(),
             generated: Default::default(),
             native_state: Default::default(),
             samples: self.samples.clone(),
@@ -161,7 +148,7 @@ impl Launch {
                 } else {
                     let Some(choice) = choices
                         .next()
-                        .filter(|choice| choice.source.identity() == source.identity())
+                        .filter(|choice| choice.matches_source(source))
                     else {
                         return false;
                     };
@@ -312,7 +299,6 @@ impl Recorder<'_> {
         self.ops.push(Op::Launch(Arc::new(Launch {
             resources,
             plan: plan.map(LaunchPlan::downgrade),
-            predicate: Default::default(),
             generated: Default::default(),
             native_state: Default::default(),
             samples: samples.cloned(),
