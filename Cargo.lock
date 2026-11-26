@@ -345,6 +345,7 @@ name = "fsr"
 version = "0.0.0"
 dependencies = [
  "ash",
+ "libloading",
 ]
 
 [[package]]
