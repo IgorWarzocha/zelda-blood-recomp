@@ -88,6 +88,12 @@ fn download(
         return Err(rejected(err, "codec: AV1 decode failed"));
     }
     let nv12 = unsafe { adopt_nv12(software, w, h, uv_stride, ch, len)? };
+    static REPORTED: std::sync::Once = std::sync::Once::new();
+    REPORTED.call_once(|| {
+        eprintln!(
+            "codec.av1 first Vulkan picture transferred to NV12 width={width} height={height}"
+        )
+    });
     Ok((nv12, width, height, pts))
 }
 

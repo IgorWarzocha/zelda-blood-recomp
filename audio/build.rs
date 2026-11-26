@@ -92,6 +92,9 @@ fn build_ffmpeg(target: &Path, prefix: &Path, headers: &Path) {
             "--disable-doc",
             "--disable-network",
             "--disable-autodetect",
+            // Vulkan owns HW decode; software AV1 uses the system libdav1d
+            // with its own SIMD. No standalone NASM toolchain is needed.
+            "--disable-x86asm",
             "--disable-avdevice",
             "--disable-avformat",
             "--disable-avfilter",
@@ -102,7 +105,6 @@ fn build_ffmpeg(target: &Path, prefix: &Path, headers: &Path) {
             "--enable-avcodec",
             "--enable-avutil",
             "--enable-decoder=av1,libdav1d",
-            "--enable-parser=av1",
             "--enable-hwaccel=av1_vulkan",
             "--enable-vulkan",
             "--enable-libdav1d",

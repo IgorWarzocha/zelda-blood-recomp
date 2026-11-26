@@ -7,7 +7,6 @@ use crate::codec::Packet;
 use std::collections::VecDeque;
 use std::sync::{Arc, Condvar, Mutex};
 use std::thread::JoinHandle;
-use std::time::Duration;
 use std::time::Instant;
 
 const INPUTS: usize = 4;
@@ -236,8 +235,7 @@ fn run(shared: &Shared, mut decoder: Decoder) -> Result<(), Error> {
         let trailing = decoder.take_trailing_eos();
         let decode_us = started.elapsed().as_micros();
         let count = decoded.len();
-        let backpressured = decoder.backpressured();
-        if count == 0 && !packets.is_empty() && !backpressured {
+        if count == 0 && !packets.is_empty() {
             return Err(Error::Rejected("codec: packet submitted after AV1 end"));
         }
         if trailing {
@@ -245,7 +243,7 @@ fn run(shared: &Shared, mut decoder: Decoder) -> Result<(), Error> {
                 last.end = true;
             }
         }
-        runnable = count == 1 || !packets.is_empty() || backpressured;
+        runnable = count == 1;
         let pictures: Vec<_> = decoded.into_iter().map(publish).collect();
         let mut state = shared.state.lock().map_err(poisoned)?;
         if state.epoch == epoch {
@@ -265,17 +263,6 @@ fn run(shared: &Shared, mut decoder: Decoder) -> Result<(), Error> {
         // A flush invalidates only private pending outputs, never published
         // guest slots. The next iteration resets the decoder before new input.
         shared.wake.notify_all();
-        if count == 0 && backpressured {
-            // Pinned old Slot clones can outlive a decoder incarnation. Bound
-            // retries without blocking flush/stop behind physical ring space.
-            // Lease release needs no registry/worker lock and is observed here.
-            drop(
-                shared
-                    .wake
-                    .wait_timeout(state, Duration::from_millis(2))
-                    .map_err(poisoned)?,
-            );
-        }
     }
 }
 

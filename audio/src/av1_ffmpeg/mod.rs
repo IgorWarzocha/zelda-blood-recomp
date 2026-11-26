@@ -104,10 +104,6 @@ impl Engine {
         trailing
     }
 
-    pub(crate) fn backpressured(&self) -> bool {
-        false
-    }
-
     pub(crate) fn drain(
         &mut self,
         waiting: usize,
@@ -339,10 +335,9 @@ fn open_vulkan() -> Option<Engine> {
         unsafe { ffi::avcodec_free_context(&mut ctx) };
         return None;
     }
-    eprintln!(
-        "codec.av1 native_decoder=libavcodec-vulkan device_selector=RADV handoff=hwframe-to-guest-NV12"
-    );
-    engine(ctx, true)
+    let engine = engine(ctx, true)?;
+    eprintln!("codec.av1 native_decoder=libavcodec-vulkan device_selector=RADV");
+    Some(engine)
 }
 
 fn open_software() -> Result<Engine, Error> {
