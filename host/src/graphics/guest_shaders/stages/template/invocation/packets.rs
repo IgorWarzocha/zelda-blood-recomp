@@ -1,9 +1,9 @@
 //! One captured draw's stages may finish independently of later captures.
 mod activation;
 use super::*;
-use activation::{Activation, Next};
 use crate::graphics::guest_commands::prefix_trace;
 use crate::graphics::native_backend::PreparationCounts;
+use activation::{Activation, Next};
 use std::task::{Context, Poll};
 
 async fn wait_receipt(
