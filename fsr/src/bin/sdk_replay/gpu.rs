@@ -1,5 +1,5 @@
 use ash::vk;
-use fsr::sdk::SdkImage;
+use fsr::sdk::{SdkImage, features::{Float8, CooperativeMatrix2}};
 use std::{ffi::CStr, sync::Arc};
 use super::capture::Result;
 
@@ -55,6 +55,12 @@ impl Gpu {
         let mut coherent = vk::PhysicalDeviceCoherentMemoryFeaturesAMD::default();
         let mut cooperative = vk::PhysicalDeviceCooperativeMatrixFeaturesKHR::default();
         let mut mixed = fsr::features::MixedFeatures::default();
+        let mut float8 = Float8::default();
+        let mut matrix2 = CooperativeMatrix2::default();
+        let fp8_extensions = has(c"VK_KHR_cooperative_matrix") && has(c"VK_EXT_shader_float8") && has(c"VK_NV_cooperative_matrix2");
+        if props.device_id == 0x7550 && !fp8_extensions {
+            return Err("RX 9070-series SDK replay requires all three FP8 matrix extensions".into());
+        }
         let mut features = vk::PhysicalDeviceFeatures2::default()
             .push_next(&mut f11).push_next(&mut f12).push_next(&mut f13);
         if has(c"VK_KHR_compute_shader_derivatives") {
@@ -73,7 +79,31 @@ impl Gpu {
             names.push(c"VK_VALVE_shader_mixed_float_dot_product".as_ptr());
             features = features.push_next(&mut mixed);
         }
+        if fp8_extensions {
+            names.push(c"VK_EXT_shader_float8".as_ptr());
+            names.push(c"VK_NV_cooperative_matrix2".as_ptr());
+            features = features.push_next(&mut float8).push_next(&mut matrix2);
+        }
         unsafe { instance.get_physical_device_features2(physical, &mut features) };
+        let core = features.features;
+        let fp8 = fp8_extensions && cooperative.cooperative_matrix != 0 && float8.shader_float8 != 0
+            && float8.cooperative_matrix != 0 && matrix2.conversions != 0
+            && f12.shader_float16 != 0 && f11.storage_buffer16_bit_access != 0
+            && f11.variable_pointers != 0 && f12.vulkan_memory_model != 0
+            && f13.subgroup_size_control != 0 && core.shader_int16 != 0
+            && core.shader_storage_image_write_without_format != 0;
+        if props.device_id == 0x7550 && !fp8 {
+            return Err("RX 9070-series device lacks required FP8 shader/matrix feature bits".into());
+        }
+        eprintln!("SDK replay: FP8 feature admission={fp8} (not provider/model proof)");
+        if f13.synchronization2 == 0 { return Err("synchronization2 is required".into()); }
+        let mut features = vk::PhysicalDeviceFeatures2::default().features(core)
+            .push_next(&mut f11).push_next(&mut f12).push_next(&mut f13);
+        if has(c"VK_KHR_compute_shader_derivatives") { features = features.push_next(&mut derivatives); }
+        if has(c"VK_AMD_device_coherent_memory") { features = features.push_next(&mut coherent); }
+        if has(c"VK_KHR_cooperative_matrix") { features = features.push_next(&mut cooperative); }
+        if has(c"VK_VALVE_shader_mixed_float_dot_product") { features = features.push_next(&mut mixed); }
+        if fp8_extensions { features = features.push_next(&mut float8).push_next(&mut matrix2); }
         let queues = [vk::DeviceQueueCreateInfo::default()
             .queue_family_index(family).queue_priorities(&[1.0])];
         let info = vk::DeviceCreateInfo::default().queue_create_infos(&queues)
