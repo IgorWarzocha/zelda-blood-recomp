@@ -30,10 +30,6 @@ pub(in crate::graphics::guest_shaders) struct PacketInputs<'a> {
 }
 
 impl PacketInputs<'_> {
-    pub(super) fn omits_first_instance(&self) -> bool {
-        self.artifact.stage != n::Stage::Compute && !self.artifact.interface.first_instance_constant
-    }
-
     /// Physical mirrors may omit source-proved unused or builtin-supplied words.
     /// The logical driver patch still excludes GPU-produced values from CPU selectors.
     pub(super) fn driver_copy_words(
