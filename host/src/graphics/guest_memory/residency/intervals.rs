@@ -1,4 +1,9 @@
 //! Disjoint authority intervals; the overlay contains only this queue cut.
+//!
+//! Runs stay in this `BTreeMap`. `rangemap` 1.9.0 coalesces equal owners, but
+//! its insert and remove clone neighbours and rebalance one run, which is
+//! slower here for a tiled publish, an unchanged proof, hole retention, and
+//! revocation than one ordered pass.
 use std::{collections::BTreeMap, ops::Range};
 
 pub(in crate::graphics::guest_memory) struct Intervals<T>(BTreeMap<u64, (u64, T)>);
