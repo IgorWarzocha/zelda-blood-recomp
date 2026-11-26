@@ -133,8 +133,10 @@ impl Registry {
                 if writers_complete {
                     // Prove a superset, independent of current registration.
                     // The ordered cut still consumes only live guest bytes.
-                    derived.writers =
-                        replicas::check_writers(point.physical.iter(), derived.operands(None)).ok();
+                    derived.writers = replicas::WriterProof::admit(
+                        point.physical.iter(),
+                        derived.groups(None).flat_map(rows::Group::writes),
+                    );
                 }
                 rows.push(derived);
             }

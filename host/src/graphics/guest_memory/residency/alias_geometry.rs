@@ -3,6 +3,10 @@ use super::*;
 use crate::graphics::guest_memory::pool::StorageSpan;
 
 pub(super) struct AliasGeometry {
+    /// Positive coverage by the committed byte ledger. Overwrites replace
+    /// producers but only retirement can remove coverage. A pending-only
+    /// producer must never publish this receipt.
+    pub committed_coverage: AtomicU64,
     pub ranges: Vec<Range<u64>>,
     /// Affine CPU-mapped storage. The same physical intervals drive page guards and GPU transfers.
     pub cpu: Option<(Arc<Pool>, u64)>,
@@ -75,6 +79,7 @@ impl Owner {
                     let backing = span.pool.physical(span.offset, span.bytes)?;
                     let start = backing.address();
                     Ok(Arc::new(AliasGeometry {
+                        committed_coverage: AtomicU64::default(),
                         backing,
                         cpu: None,
                         ranges: vec![start..start + span.bytes],
@@ -114,6 +119,7 @@ impl Owner {
             vec![base..base + span.bytes]
         };
         let geometry = Arc::new(AliasGeometry {
+            committed_coverage: AtomicU64::default(),
             ranges,
             cpu: span
                 .pool

@@ -129,6 +129,33 @@ impl IssueInputs {
         }
     }
 
+    pub(super) fn resident_predicate_word(&self, state: &State, word: predicate::CpuWord) -> bool {
+        let bytes = word.at..word.at + 8;
+        let page = word.at & !(PAGE_SIZE - 1);
+        for images in [&self.images, &state.images] {
+            if images.range(page..bytes.end).any(|(_, row)| {
+                row.iter().any(|image| {
+                    image
+                        .parts
+                        .iter()
+                        .any(|part| part.cpu.start < bytes.end && bytes.start < part.cpu.end)
+                })
+            }) {
+                return false;
+            }
+        }
+        // A partial prefix write still needs the canonical holes that the
+        // ordinary comparison captures. A newer foreign owner cannot lend bytes.
+        let current = self
+            .raw
+            .overlaps(bytes.clone())
+            .next()
+            .or_else(|| state.raw.overlaps(bytes.clone()).next());
+        current.is_some_and(|(span, owner)| {
+            span == bytes && owner.0.serial == word.serial && owner.0.is_live()
+        })
+    }
+
     pub(super) fn raw_holes(
         &self,
         range: Range<u64>,

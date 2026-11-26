@@ -98,7 +98,7 @@ impl Ready {
 
     pub fn push_gate(
         &mut self,
-        pair: [nvn::Program; 2],
+        body: nvn::Program,
         inputs: GateInputs,
         gpu: &mut Gpu<'_>,
     ) -> Result<(), BootFault> {
@@ -106,10 +106,10 @@ impl Ready {
             gpu.device,
             gpu.space,
             &mut self.preparation,
-            &pair,
+            &body,
             inputs,
         )?;
-        self.programs.extend(pair);
+        self.programs.push(body);
         self.gpu_gates += 1;
         Ok(())
     }
@@ -305,7 +305,9 @@ fn trace_event_receipts(queue: &Queue, ready: &mut Ready, receipt: &nvn::Submiss
         }
     }
     for (index, mut edge) in ready.event_edges.drain(..).enumerate() {
-        let superseded = edge.signal_address().is_some_and(|address| last[&address] != index);
+        let superseded = edge
+            .signal_address()
+            .is_some_and(|address| last[&address] != index);
         if !superseded {
             edge.accepted(receipt);
         }

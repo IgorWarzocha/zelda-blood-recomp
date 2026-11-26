@@ -53,11 +53,18 @@ impl IssuePreparation {
 }
 
 pub(in crate::graphics) struct GateInputs {
+    comparison: Option<nvn::Program>,
     input: OperationInput,
     chosen: Choices,
     protection: Option<Protection>,
     extra: Option<(seed::Seed, nvn::Program)>,
     predecessors: usize,
+}
+
+impl GateInputs {
+    pub(in crate::graphics) fn retain_comparison(&mut self, program: nvn::Program) {
+        self.comparison = Some(program);
+    }
 }
 
 impl Resources {
@@ -143,6 +150,7 @@ impl Resources {
         Ok((
             draw,
             GateInputs {
+                comparison: None,
                 input,
                 chosen,
                 protection,
@@ -152,29 +160,50 @@ impl Resources {
         ))
     }
 
+    /// Consume both eight-byte operands at the original compare cut. A complete
+    /// raw source needs neither a CPU seed nor an image-to-raw bridge. A
+    /// preservation copy after the compare still requires a physical boundary.
+    pub(in crate::graphics) fn resident_predicate(
+        &self,
+        words: DeviceWords,
+        preparation: &IssuePreparation,
+        inputs: &GateInputs,
+    ) -> bool {
+        if inputs.extra.is_some() || input_trace::active() {
+            return false;
+        }
+        let Ok(state) = self.coherence.authority.lock() else {
+            return false;
+        };
+        words.reads().all(|word| {
+            preparation.inputs.resident_predicate_word(&state, word)
+                && !self.aliases.gated_preservation_has_image(
+                    preparation.aliases.as_ref(),
+                    word.physical..word.physical + 8,
+                )
+        })
+    }
+
     pub(in crate::graphics) fn accept_gpu_gated_draw(
         &mut self,
         device: &mut nvn::Device,
         space: &SharedSpace,
         preparation: &mut IssuePreparation,
-        programs: &[nvn::Program; 2],
+        body: &nvn::Program,
         inputs: GateInputs,
     ) -> Result<(), BootFault> {
-        let _trace =
-            platform::frame_trace::Span::begin("nvn_issue", format_args!("conditional_accept=1"));
-        // The comparison is real native work immediately before this one
-        // original conditional body. Selected launch and input owners are moved,
-        // not re-derived after that comparison changes the physical sequence.
-        let (comparison, capture_loan) =
-            self.capture_issue_input(device, space, &programs[0], &preparation.inputs)?;
-        self.append_issue_input(
-            device,
-            capture_loan,
-            preparation,
-            &programs[0],
-            comparison,
-            None,
-        )?;
+        let _trace = platform::frame_trace::Span::begin(
+            "nvn_issue",
+            format_args!(
+                "conditional_accept=1 compare_inline={}",
+                u8::from(inputs.comparison.is_none()),
+            ),
+        );
+        if let Some(comparison) = inputs.comparison {
+            let (input, loan) =
+                self.capture_issue_input(device, space, &comparison, &preparation.inputs)?;
+            self.append_issue_input(device, loan, preparation, &comparison, input, None)?;
+        }
         let extra = inputs.extra.map(|(seed, program)| {
             preparation.aliases.as_mut().unwrap().push_seed(
                 &mut self.aliases,
@@ -187,14 +216,14 @@ impl Resources {
             device,
             WordLoan::new(Some(space), None),
             preparation,
-            &programs[1],
+            body,
             inputs.input,
             Some(inputs.chosen),
         )?;
         preparation
             .inputs
             .admit_preservation(inputs.protection, extra, inputs.predecessors);
-        preparation.prepared += 2;
+        preparation.prepared += 1;
         Ok(())
     }
 

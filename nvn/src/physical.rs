@@ -58,6 +58,10 @@ impl PhysicalSlice {
             .map(|mapping| crate::MapWitness(Arc::clone(mapping)))
     }
 
+    pub(crate) fn guest_mapped(&self) -> bool {
+        !self.origin.mappings().is_empty()
+    }
+
     /// Retain complete affine geometry with every original mapping owner.
     /// A narrowed projection never discards rows from its source binding.
     pub fn binding_span(&self) -> Option<crate::BindingSpan> {
