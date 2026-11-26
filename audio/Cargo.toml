@@ -18,4 +18,6 @@ required-features = ["adpcm-perf"]
 [dependencies]
 ash = "0.38"
 memory = { path = "../memory" }
+# Linear voice blend only. FFT resampler is unused and would pull realfft.
+rubato = { version = "5.1.0", default-features = false }
 sdl3-sys = "0.7"

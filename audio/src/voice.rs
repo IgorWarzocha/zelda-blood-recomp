@@ -1,6 +1,9 @@
 //! Resampled voice walk. Only the ADPCM cursor is written back.
 //!
 //! `voice_render` in `audio_mixer.c`. The renderer advances the voice afterwards.
+//! Each output sample blends the current and next guest sample with rubato's
+//! linear kernel. The fractional phase, wave-buffer loops and ADPCM lookahead
+//! stay on this walk.
 
 use crate::Error;
 use crate::adpcm::{self, Cursor};
@@ -72,7 +75,13 @@ pub fn render(
                 reads.as_ref(),
                 &mut adpcm_reads,
             )?;
-            let mixed = f64::from(first) + (f64::from(second) - f64::from(first)) * fraction;
+            // rubato's two-point linear kernel, `y0 + x * (y1 - y0)`, in f64
+            // so the cast to the mix buffer matches the previous blend.
+            // Phase, loop jumps and the ADPCM lookahead stay on this walk:
+            // a block resampler keeps its own history and would cross a
+            // wave-buffer boundary.
+            let mixed =
+                rubato::interpolation::interp_lin(fraction, &[f64::from(first), f64::from(second)]);
             out[channel][frame] = mixed as f32;
         }
         fraction += advance;
