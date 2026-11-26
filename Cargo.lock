@@ -338,6 +338,8 @@ name = "fs"
 version = "0.0.0"
 dependencies = [
  "platform",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]
