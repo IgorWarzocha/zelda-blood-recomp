@@ -1,4 +1,5 @@
 - `DecodedSource` owns immutable analysis and proved CFG → analysis, barriers and emission. Reuse without reparsing or reproving. Structure only with entry, exit and effect proofs. Failed proof → dispatch at every legal PC, including straight-region interiors.
+- `spirv` assembles modules with rspirv 0.13 (Apache-2.0, SPIR-V 1.4 grammar): instruction layout, ids and the binary. Keep type, constant, specialization and decoration dedup here; rspirv rescans types and does not reuse constants. Readonly physical-storage blocks stay uninterned. Do not run SPIRV-Tools inside assembly. `spirv-opt` and `spirv-val` stay in the shader optimizer, which already chooses passes per artifact. An unconditional tools pass copies the module and dominates compile time.
 
 ### Operand proofs
 
