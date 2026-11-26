@@ -1,4 +1,4 @@
-//! Scene kernels shared by both Vulkan command owners. Does not submit, wait,
+//! Scene kernels owned by the NVN renderer. Does not submit, wait,
 //! classify guest draws, or acknowledge scene output.
 use super::{
     SceneSettings,
