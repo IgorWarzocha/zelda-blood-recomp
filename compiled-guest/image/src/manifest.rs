@@ -1,9 +1,5 @@
 use serde::Deserialize;
-use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
-use std::fs::File;
-use std::io::Read;
-use std::path::Path;
 
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 
@@ -23,7 +19,6 @@ pub struct Module {
     pub base: u64,
     pub size: u64,
     text: [u64; 2],
-    sha256: String,
     pub entries: Vec<u64>,
 }
 
@@ -53,12 +48,22 @@ pub struct Expected {
 }
 
 impl Manifest {
-    pub fn validate(&self, expected: &Expected, exefs: &Path) -> Result<()> {
+    pub fn validate(&self, expected: &Expected) -> Result<()> {
         if self.schema != 1 || !(1..=16).contains(&self.modules.len()) {
             return Err("invalid execution manifest schema or module count".into());
         }
         if !(1..=32).contains(&expected.exefs_sha256.len()) {
             return Err("invalid ExeFS inventory size".into());
+        }
+        if expected.exefs_sha256.iter().any(|(name, hash)| {
+            matches!(name.as_str(), "" | "." | "..")
+                || !name
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'.')
+                || hash.len() != 64
+                || !hash.bytes().all(|b| b.is_ascii_hexdigit())
+        }) {
+            return Err("invalid ExeFS inventory metadata".into());
         }
         let mut last_end = 0;
         let mut names = BTreeSet::new();
@@ -69,7 +74,7 @@ impl Manifest {
                 .checked_add(module.size)
                 .ok_or("module address overflow")?;
             if !names.insert(&module.name)
-                || expected.exefs_sha256.get(&module.name) != Some(&module.sha256)
+                || !expected.exefs_sha256.contains_key(&module.name)
                 || module.base < last_end
                 || start < module.base
                 || end > image_end
@@ -122,35 +127,6 @@ impl Manifest {
             })
         {
             return Err("invalid runtime patch inventory".into());
-        }
-        expected.verify_files(exefs)
-    }
-}
-
-impl Expected {
-    fn verify_files(&self, exefs: &Path) -> Result<()> {
-        let mut buffer = vec![0; 1024 * 1024];
-        for (name, expected) in &self.exefs_sha256 {
-            if matches!(name.as_str(), "" | "." | "..")
-                || !name
-                    .bytes()
-                    .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'.')
-                || expected.len() != 64
-            {
-                return Err(format!("invalid ExeFS inventory entry: {name:?}").into());
-            }
-            let mut file = File::open(exefs.join(name))?;
-            let mut hash = Sha256::new();
-            loop {
-                let len = file.read(&mut buffer)?;
-                if len == 0 {
-                    break;
-                }
-                hash.update(&buffer[..len]);
-            }
-            if format!("{:x}", hash.finalize()) != *expected {
-                return Err(format!("ExeFS hash mismatch: {name}").into());
-            }
         }
         Ok(())
     }

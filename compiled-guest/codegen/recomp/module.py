@@ -34,9 +34,9 @@ def _read_encoded(img, off, enc, pc_base):
 
 
 class Module:
-    def __init__(self, name, path, base, simd='c', *, digest=False):
+    def __init__(self, name, path, base, simd='c'):
         self.name = name
-        self.nso = Nso(str(path), digest=digest)
+        self.nso = Nso(str(path))
         self.base = base
         n = self.nso
         self.image = bytes(n.image)

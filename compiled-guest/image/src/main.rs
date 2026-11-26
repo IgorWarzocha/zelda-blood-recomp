@@ -139,10 +139,10 @@ fn directory(records: &mut Records, manifest: &Manifest) -> Result<usize> {
     Ok(count)
 }
 
-fn compile(manifest: &Path, expected: &Path, exefs: &Path, tick_hz: u32, out: &Path) -> Result<()> {
+fn compile(manifest: &Path, expected: &Path, tick_hz: u32, out: &Path) -> Result<()> {
     let manifest: Manifest = serde_json::from_slice(&fs::read(manifest)?)?;
     let expected: Expected = serde_json::from_slice(&fs::read(expected)?)?;
-    manifest.validate(&expected, exefs)?;
+    manifest.validate(&expected)?;
     let mut records = Records::new();
     metadata(&mut records, &manifest, &expected, tick_hz)?;
     patch_table(&mut records, &manifest)?;
@@ -165,12 +165,12 @@ fn main() -> Result<()> {
         .skip(1)
         .map(PathBuf::from)
         .collect::<Vec<_>>();
-    let [manifest, expected, exefs, tick, out] = args.as_slice() else {
-        return Err("usage: guest-image MANIFEST EXPECTED EXEFS TICK_HZ OUT.o".into());
+    let [manifest, expected, tick, out] = args.as_slice() else {
+        return Err("usage: guest-image MANIFEST EXPECTED TICK_HZ OUT.o".into());
     };
     let tick_hz: u32 = tick.to_str().ok_or("invalid counter frequency")?.parse()?;
     if tick_hz == 0 {
         return Err("counter frequency must be nonzero".into());
     }
-    compile(manifest, expected, exefs, tick_hz, out)
+    compile(manifest, expected, tick_hz, out)
 }

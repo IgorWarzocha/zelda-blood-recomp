@@ -20,8 +20,6 @@ pub struct Module {
     pub base: u64,
     pub size: u64,
     pub text: [u64; 2],
-    pub sha256: String,
-    pub patched_text_sha256: String,
     pub entries: Vec<u64>,
     #[serde(default)]
     pub procedures: Vec<ProcedureExtent>,

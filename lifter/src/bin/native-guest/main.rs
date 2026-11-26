@@ -308,8 +308,6 @@ fn code_bytes(
         &fs::read(exefs.join(&module.name))?,
         module.base,
         module.text,
-        &module.sha256,
-        &module.patched_text_sha256,
         &input.image,
     )?)
 }

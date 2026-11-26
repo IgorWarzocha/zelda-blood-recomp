@@ -156,8 +156,6 @@ def main():
     for name, sha in hashes.items():
         if Path(name).name != name or not re.fullmatch('[a-f0-9]{64}', sha):
             raise ValueError('invalid ExeFS hash entry')
-        if hashlib.sha256((args.exefs / name).read_bytes()).hexdigest() != sha:
-            raise ValueError(f'ExeFS hash mismatch: {name}')
     out = args.out.resolve()
     out.parent.mkdir(parents=True, exist_ok=True)
     work = out.parent / (out.stem + '-objects')

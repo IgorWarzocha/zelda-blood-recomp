@@ -525,7 +525,6 @@ dependencies = [
  "object",
  "serde",
  "serde_json",
- "sha2",
 ]
 
 [[package]]
@@ -702,7 +701,6 @@ dependencies = [
  "layout",
  "serde",
  "serde_json",
- "sha2",
 ]
 
 [[package]]

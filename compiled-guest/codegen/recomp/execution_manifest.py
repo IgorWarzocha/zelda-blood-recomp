@@ -1,6 +1,5 @@
 """Transport original checked execution metadata, without emitting guest C."""
 
-import hashlib
 import json
 import sys
 
@@ -111,7 +110,7 @@ def write(exefs, out, layout, selected, table, discover, publish):
     for name, base, size in layout:
         if name not in selected:
             continue
-        mod = Module(name, exefs / name, base, digest=True)
+        mod = Module(name, exefs / name, base)
         if mod.nso.size != size:
             raise ValueError(f'{name}: executable image changed after layout')
         patches.check(table, mod, name)
@@ -121,10 +120,8 @@ def write(exefs, out, layout, selected, table, discover, publish):
         if not len(entries):
             raise ValueError(f'{name}: no declared guest entry points')
         start, end = int(mod.lo), int(mod.hi)
-        text = memoryview(mod.image)[start - base:end - base]
         modules.append(dict(
             name=name, base=base, size=size, text=[start, end],
-            sha256=mod.nso.sha256, patched_text_sha256=hashlib.sha256(text).hexdigest(),
             entries=entries.tolist(), **branches(mod, entries), **original_procedures(mod, entries),
         ))
         print(f'{name}: {len(entries)} declared execution entries', file=sys.stderr, flush=True)

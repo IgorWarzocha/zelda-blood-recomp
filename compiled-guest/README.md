@@ -1,6 +1,6 @@
 # Compiled guest execution
 
-Build the game's native execution library from its checked original ExeFS and
+Build the game's native execution library from its trusted immutable ExeFS and
 execution manifest. The normal product uses the Rust `native-guest` compiler,
 Rust image metadata and Rust execution bridge. Small assembly gateways own
 stack transfers after Rust returns. Generated C and the C bridge are migration
@@ -29,7 +29,7 @@ python3 compiled-guest/tools/link_guest.py \
 ```
 
 Choose a new output path for each candidate. The linker refuses to replace an
-existing library. It checks the original modules and image patches, requires
+existing library. It checks the module layout and image patches, requires
 every declared guest entry, and rejects unresolved native symbols. The adjacent
 `oot-rust-native-objects` directory retains private source maps, module objects,
 and the exact compiler, source and linked ELF identities. `--native-jobs` bounds

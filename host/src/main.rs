@@ -149,7 +149,7 @@ fn run(
     let modules = exefs::prepared(exefs)?;
     npdm::check(exefs)?;
     let layout = place::layout(&modules)?;
-    let mut native = native_load::open(native, exefs, &layout, profile)?;
+    let mut native = native_load::open(native, &layout, profile)?;
     let resolution::Configuration {
         settings,
         scene,

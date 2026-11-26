@@ -2,8 +2,6 @@
 //!
 //! A name is the raw bytes `strcmp` orders. It is not required to be UTF-8.
 
-use sha2::{Digest, Sha256};
-
 use super::IndexEntry;
 use super::error::LoadError;
 use super::options::IndexExpectation;
@@ -78,10 +76,6 @@ impl ImageIndex {
 pub(crate) fn parse(bytes: &[u8], expected: &IndexExpectation) -> Result<ImageIndex, LoadError> {
     if bytes.len() < 24 || bytes.len() >= (128 << 20) {
         return Err(LoadError::IndexSize);
-    }
-    let digest: [u8; 32] = Sha256::digest(bytes).into();
-    if digest != expected.digest {
-        return Err(LoadError::IndexDigest);
     }
     if &bytes[..8] != b"TOTKRFS1" {
         return Err(LoadError::IndexFormat);

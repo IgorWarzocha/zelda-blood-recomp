@@ -1,4 +1,4 @@
-- Production uses `native-guest` with checked original NSOs and execution manifests; `native-object` is a mixed-build diagnostic. Keep Cranelift out of default runtime dependencies.
+- Production uses `native-guest` with trusted immutable NSOs and structurally checked execution manifests; `native-object` is a mixed-build diagnostic. Keep Cranelift out of default runtime dependencies.
 - Use real `cpu::Cpu` offsets and direct guest addresses. No Kirikae masking or helper ABI.
 - Preserve declared continuations, local labels, patch alternatives and spin gates. Unsupported instructions fail production emission, not guest traps or C fallback. Keep native arithmetic on SSA values; exceptional helpers take only typed operands and the original FPCR.
 - Preserve unsigned guest pointers through PAC/AUT/XPAC. RETAA/RETAB → native trampoline. PACGA is separate.

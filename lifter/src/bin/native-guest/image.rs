@@ -1,6 +1,5 @@
 //! Read the original NSO text, then apply exactly the declared permanent patches.
 use serde::Deserialize;
-use sha2::{Digest, Sha256};
 
 #[derive(Deserialize)]
 pub struct ImageWord {
@@ -13,13 +12,8 @@ pub fn load(
     bytes: &[u8],
     base: u64,
     text: [u64; 2],
-    sha256: &str,
-    patched_sha256: &str,
     patches: &[ImageWord],
 ) -> Result<Vec<u8>, String> {
-    if format!("{:x}", Sha256::digest(bytes)) != sha256 {
-        return Err("original NSO hash does not match execution manifest".into());
-    }
     if bytes.len() < 0x100 || &bytes[..4] != b"NSO0" {
         return Err("malformed NSO header".into());
     }
@@ -52,9 +46,6 @@ pub fn load(
             return Err(format!("original text patch mismatch at {:#x}", patch.pc));
         }
         slot.copy_from_slice(&patch.replacement.to_le_bytes());
-    }
-    if format!("{:x}", Sha256::digest(&image[mem_off..])) != patched_sha256 {
-        return Err("patched text hash does not match execution manifest".into());
     }
     Ok(image)
 }

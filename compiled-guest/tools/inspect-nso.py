@@ -2,7 +2,6 @@
 """Resolve static guest call targets from one prepared NSO, without running it."""
 import argparse
 from collections import defaultdict
-import hashlib
 import json
 import os
 from pathlib import Path
@@ -61,7 +60,6 @@ def relocation(image, address, symbol):
 def main():
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("module", type=Path, help="exact prepared ExeFS NSO file")
-    p.add_argument("--expect-sha256", help="require this original module SHA-256")
     query = p.add_mutually_exclusive_group(required=True)
     query.add_argument("--procedure", help="exact name in a relocated name table")
     query.add_argument("--slot", type=lambda v: int(v, 0), help="module-relative GOT or data slot")
@@ -72,12 +70,8 @@ def main():
     if bool(args.segment) != bool(args.out):
         p.error("--segment and --out require each other")
     try:
-        with args.module.open("rb") as stream:
-            digest = hashlib.file_digest(stream, "sha256").hexdigest()
-        if args.expect_sha256 and digest != args.expect_sha256.lower():
-            raise ValueError("original module SHA-256 does not match")
         image = Nso(args.module)
-        result = dict(module=args.module.name, sha256=digest, build_id=image.build_id)
+        result = dict(module=args.module.name, build_id=image.build_id)
         if args.segment:
             offset, length = getattr(image, args.segment)
             with os.fdopen(os.open(args.out, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "wb") as out:

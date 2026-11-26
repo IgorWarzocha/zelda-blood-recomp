@@ -23,12 +23,11 @@ pub(crate) fn apply(
     dir: &Path,
     optional: bool,
     index: &ImageIndex,
-    image: &File,
     out: &mut Vec<Draft>,
 ) -> Result<bool, LoadError> {
     match read_manifest(dir) {
         Ok(None) => Ok(true),
-        Ok(Some(text)) => match parse(&text, dir, index, image) {
+        Ok(Some(text)) => match parse(&text, dir, index) {
             Ok(files) => {
                 out.extend(files);
                 Ok(true)
@@ -53,24 +52,19 @@ fn read_manifest(dir: &Path) -> Result<Option<String>, LoadError> {
     }
 }
 
-fn parse(
-    text: &str,
-    dir: &Path,
-    index: &ImageIndex,
-    image: &File,
-) -> Result<Vec<Draft>, LoadError> {
+fn parse(text: &str, dir: &Path, index: &ImageIndex) -> Result<Vec<Draft>, LoadError> {
     let mut drafts = Vec::new();
     for line in text.split_inclusive('\n') {
         let line = line.trim_end_matches(['\n', '\r']);
         if line.is_empty() || line.starts_with('#') {
             continue;
         }
-        drafts.push(one_line(line, dir, index, image)?);
+        drafts.push(one_line(line, dir, index)?);
     }
     Ok(drafts)
 }
 
-fn one_line(line: &str, dir: &Path, index: &ImageIndex, image: &File) -> Result<Draft, LoadError> {
+fn one_line(line: &str, dir: &Path, index: &ImageIndex) -> Result<Draft, LoadError> {
     let mut parts = line.split('\t');
     let name = parts.next().ok_or(LoadError::Manifest)?;
     let size_text = parts.next().ok_or(LoadError::Manifest)?;
@@ -82,25 +76,15 @@ fn one_line(line: &str, dir: &Path, index: &ImageIndex, image: &File) -> Result<
     let size = parse_size(size_text)?;
     let digest = parse_hex(sha_text).ok_or(LoadError::Manifest)?;
     let added = orig_text == "-";
-    let original = if added {
-        None
-    } else {
-        Some(parse_hex(orig_text).ok_or(LoadError::Manifest)?)
-    };
+    if !added {
+        parse_hex(orig_text).ok_or(LoadError::Manifest)?;
+    }
     let found = index.find(name);
     if added && found.is_some() {
         return Err(LoadError::OverlayAdded);
     }
     if !added && found.is_none() {
         return Err(LoadError::OverlayMissing);
-    }
-    if let (Some(row_index), Some(original)) = (found, original) {
-        let row = index.row(row_index);
-        let got =
-            disk::hash_file(image, row.offset, row.size).map_err(|_| LoadError::OverlayOriginal)?;
-        if got != original {
-            return Err(LoadError::OverlayOriginal);
-        }
     }
     let host = dir.join(name);
     let file = File::open(&host).map_err(|_| LoadError::OverlayMissing)?;

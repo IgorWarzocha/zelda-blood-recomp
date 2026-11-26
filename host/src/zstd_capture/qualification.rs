@@ -25,12 +25,8 @@ pub fn error(detail: impl Into<String>) -> Error {
 }
 
 pub fn qualify(native: &NativeGuest) -> Result<(), Error> {
-    // native_load has already verified every complete ExeFS hash, layout and
-    // generated-image ABI. rt_module still validates every image patch before
-    // mapping/sealing, and no guest can execute before that owner completes.
-    // This pins both complete original modules, including the original SDK
-    // memmove dependency, and rejects patches in the selected code closure.
-    // A build ID, entry PC or short prologue is insufficient.
+    // Immutable ExeFS inputs are trusted. Match the compiled product's declared
+    // identities and layout, and reject patches in the selected code closure.
     if !native
         .expected_hashes()
         .iter()

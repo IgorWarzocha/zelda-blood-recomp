@@ -1,6 +1,6 @@
 # Private guest-code generation
 
-This frontend discovers AArch64 public entries and emits the checked execution
+This frontend discovers AArch64 public entries and emits the execution
 manifest used by the Rust native compiler. It retains original instruction,
 patch and continuation identities, and nominates unambiguous original unwind
 procedures for independent proof by the compiler. It runs at build time.

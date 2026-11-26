@@ -91,7 +91,10 @@ pub(crate) fn hash_file(file: &File, offset: u64, size: u64) -> io::Result<[u8; 
             .checked_add(done)
             .ok_or_else(|| io::Error::new(ErrorKind::InvalidInput, "hash offset"))?;
         let want = ((size - done) as usize).min(buffer.len());
-        let got = file.read_at(&mut buffer[..want], at)?;
+        let got = match file.read_at(&mut buffer[..want], at) {
+            Err(error) if error.kind() == ErrorKind::Interrupted => continue,
+            result => result?,
+        };
         if got == 0 {
             return Err(io::Error::new(ErrorKind::UnexpectedEof, "hash"));
         }

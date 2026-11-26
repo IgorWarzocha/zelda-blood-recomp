@@ -1,6 +1,4 @@
-//! Refuse compiled tables from a different module layout or ExeFS.
-
-mod verified;
+//! Bind the trusted compiled guest to the prepared module layout.
 
 use std::path::Path;
 
@@ -11,7 +9,6 @@ use crate::{error::Error, fault::BootFault};
 
 pub(crate) fn open(
     path: &Path,
-    exefs: &Path,
     layout: &[LayoutEntry],
     profile: &Path,
 ) -> Result<NativeGuest, Error> {
@@ -36,39 +33,12 @@ pub(crate) fn open(
             )));
         }
     }
-    let hashes = guest.expected_hashes();
-    for required in ["main", "subsdk0", "sdk", "main.npdm"] {
-        if hashes.iter().filter(|hash| hash.name == required).count() != 1 {
-            return Err(fault(format!("missing or duplicated {required} hash")));
-        }
-    }
-    let mut verification = verified::Verification::open(profile);
-    for hash in hashes {
-        if !["main", "subsdk0", "sdk", "rtld", "main.npdm"].contains(&hash.name.as_str())
-            || hash.sha256.len() != 64
-            || !hash.sha256.bytes().all(|b| b.is_ascii_hexdigit())
-        {
-            return Err(fault("invalid compiled ExeFS hash metadata"));
-        }
-        let matches = verification
-            .verify(exefs, &hash.name, &hash.sha256)
-            .map_err(|error| fault(format!("cannot verify {}: {error}", hash.name)))?;
-        if !matches {
-            return Err(fault(format!(
-                "compiled ExeFS hash mismatch: {}",
-                hash.name
-            )));
-        }
-    }
-    verification
-        .finish(exefs)
-        .map_err(|error| fault(error.to_string()))?;
     // SAFETY: the initial DSO owner has not been published to workers.
     let headroom = || platform::memory::memory_headroom().map(|p| p.available_bytes);
     unsafe { guest.prepare_hot_text(path, profile, fs::hash_file, headroom) }
         .map_err(|error| fault(error.to_string()))?;
     eprintln!(
-        "host: compiled guest verified ({} functions)",
+        "host: compiled guest layout matched ({} functions)",
         guest
             .modules()
             .iter()

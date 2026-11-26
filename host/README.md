@@ -23,7 +23,7 @@ cargo build -p host --locked
   --profile build/profile-rust
 ```
 
-The host checks the compiled library's ExeFS hashes, module layout and counter rate. It validates all generated image-patch originals before sealing the relocated modules. There is no interpreter fallback. `--native-code` selects another trusted library. Its default is `build/compiled-guest/oot-update.so`.
+The host trusts the immutable ExeFS inputs and checks the compiled library's module layout and counter rate. It validates all generated image-patch originals before sealing the relocated modules. There is no interpreter fallback. `--native-code` selects another trusted library. Its default is `build/compiled-guest/oot-update.so`.
 
 The default profile is `build/profile-rust`, separate from the C version's saves. Account identity, settings and performance logs belong to that profile. `romfs.bin` may be a link.
 

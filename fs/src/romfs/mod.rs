@@ -17,12 +17,11 @@ mod options;
 mod overlay;
 mod path;
 mod prepared;
-mod proof;
 mod read_profile;
 mod trace;
 
 pub use error::LoadError;
-pub use options::{IndexExpectation, LoadOptions, Patches, VerifyMode};
+pub use options::{IndexExpectation, LoadOptions, Patches};
 pub use overlay::{FileIdentity, Overlay};
 pub use path::{mount_name_ok, relative_ok, relative_path};
 

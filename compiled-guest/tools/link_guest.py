@@ -75,7 +75,7 @@ def link(args):
     work.mkdir(mode=0o700, parents=True)
     manifest_sha = digest(args.manifest)
     data, dispatch = work / 'image.o', work / 'dispatch.o'
-    run(args.image_tool, args.manifest, args.expected, args.exefs, str(args.tick_hz), data)
+    run(args.image_tool, args.manifest, args.expected, str(args.tick_hz), data)
     run(args.rustc, '--edition=2024', '--crate-name=guest_image_dispatch', '--crate-type=lib',
         '--target=x86_64-unknown-linux-gnu', '--emit=obj', '-O', '-Cpanic=abort',
         '-Crelocation-model=pic', ROOT / 'image/dispatch.rs', '-o', dispatch)

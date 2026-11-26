@@ -1,24 +1,16 @@
 //! SHA-256 for RomFS index, image, and overlay checks.
 
-use sha2::{Digest, Sha256};
-
 /// Stream a file through SHA-256. The digest is the whole file, in order.
 pub fn hash_file(path: &std::path::Path) -> std::io::Result<String> {
-    use std::io::Read;
-    let mut file = std::fs::File::open(path)?;
-    let mut hasher = Sha256::new();
-    let mut buffer = [0; 64 * 1024];
-    loop {
-        let count = match file.read(&mut buffer) {
-            Err(error) if error.kind() == std::io::ErrorKind::Interrupted => continue,
-            result => result?,
-        };
-        if count == 0 {
-            break;
-        }
-        hasher.update(&buffer[..count]);
+    let file = std::fs::File::open(path)?;
+    let metadata = file.metadata()?;
+    if !metadata.is_file() {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            "hash requires a regular file",
+        ));
     }
-    Ok(hex(&hasher.finalize().into()))
+    Ok(hex(&crate::disk::hash_file(&file, 0, metadata.len())?))
 }
 
 pub(crate) fn hex(digest: &[u8; 32]) -> String {

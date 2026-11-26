@@ -3,12 +3,12 @@ name: retain-runtime-proofs
 description: "Use when hot paths repeat validation, scan unchanged metadata, copy immutable data or move unexpectedly large values."
 ---
 
-Trust already validated resources for the lifetime and scope established by
-their owners. Make reuse the default. Validate new or changed inputs at creation
-or ingestion and carry the result with its stable owner identity. Downstream
-consumers should use that result without rehashing bytes, rebuilding dependency
-graphs or rescanning metadata. A repeated check needs a named dependency that
-could have changed and a reason the existing owner or generation cannot detect it.
+Trust inputs their owner guarantees are immutable, including dumped game files.
+Do not hash or validate them to detect changes that cannot happen. For replaceable
+inputs, validate actual changes once and carry the result with its owner identity.
+Downstream consumers reuse it without rehashing bytes, rebuilding dependency
+graphs or rescanning metadata. A check needs a real invalidator or a distinct
+observable obligation, not just a precedent in existing code.
 
 Apply this to the complete chain of compatible consumers once a repeated-work
 class is established. Retain the source product, its derived metadata and its
