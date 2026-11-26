@@ -17,5 +17,6 @@ required-features = ["adpcm-perf"]
 
 [dependencies]
 ash = "0.38"
+biquad = "0.6"
 memory = { path = "../memory" }
 sdl3-sys = "0.7"

@@ -158,6 +158,7 @@ fn biquad(
         }
         return Ok(());
     }
+    let coefficients = crate::biquad_filter::coefficients(slot.numerator, slot.denominator);
     let base = offset[mix_id as usize];
     let limit = mixes[mix_id as usize].buffer_count;
     for channel in 0..channels {
@@ -175,13 +176,12 @@ fn biquad(
         }
         let source = channel_owned(buf, frame, base + input);
         let start = (base + output) as usize * frame;
-        for (sample_index, sample) in source.iter().enumerate() {
-            let y = slot.numerator[0] * *sample + slot.biquad_z[channel][0];
-            slot.biquad_z[channel][0] =
-                slot.numerator[1] * *sample + slot.denominator[0] * y + slot.biquad_z[channel][1];
-            slot.biquad_z[channel][1] = slot.numerator[2] * *sample + slot.denominator[1] * y;
-            buf[start + sample_index] = y;
-        }
+        crate::biquad_filter::apply_into(
+            &mut slot.biquad_z[channel],
+            coefficients,
+            &source,
+            &mut buf[start..start + source.len()],
+        );
     }
     Ok(())
 }

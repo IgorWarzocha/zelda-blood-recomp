@@ -14,6 +14,7 @@ mod av1_decode;
 mod av1_gpu;
 mod av1_headers;
 mod av1_worker;
+mod biquad_filter;
 mod clock;
 pub mod codec;
 mod codec_flow;
