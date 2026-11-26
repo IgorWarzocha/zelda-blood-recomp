@@ -2,9 +2,12 @@ name: Scoped runtime build
 on:
   workflow_dispatch:
   push:
-    branches: [fix/354-execution-path]
+    branches: [fix/354-execution-path, perf/382-*]
 permissions:
   contents: read
+concurrency:
+  group: runtime-${{ github.ref }}
+  cancel-in-progress: true
 jobs:
   nvn:
     runs-on: ubuntu-24.04
@@ -13,13 +16,28 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
+          fetch-depth: 0
       - name: Install production compiler and shader tools
         run: |
           rustup toolchain install 1.100.0 --profile minimal --component rustfmt
           sudo apt-get update
           sudo apt-get install -y glslang-tools pkg-config libvulkan-dev
-      - name: Check production formatting
-        run: rustfmt +1.100.0 --check --edition 2024 --config skip_children=true 'host/src/graphics/guest_memory/residency/aliases/replicas.rs' 'host/src/graphics/guest_memory/residency/aliases/replicas/groups.rs' 'nvn/build.rs' 'nvn/src/execute.rs' 'nvn/src/execute/buffers.rs' 'nvn/src/execute/generated/identity.rs' 'nvn/src/execute/native_draw.rs' 'nvn/src/generated/mod.rs' 'nvn/src/hazards.rs' 'nvn/src/hazards/buffers.rs' 'nvn/src/physical/inputs.rs' 'nvn/src/physical/inputs/plan.rs' 'nvn/src/predicate.rs' 'nvn/src/program.rs' 'nvn/src/program/buffers.rs' 'nvn/src/program/compare_batch.rs' 'nvn/src/program/encode.rs' 'nvn/src/program/outputs/batch.rs' 'nvn/src/program/outputs/capture.rs' 'nvn/src/program/rendering.rs' 'nvn/src/program/stream.rs' 'nvn/src/program/stream/recording.rs' 'nvn/src/program/tapes.rs' 'nvn/src/program/tapes/compares.rs' 'nvn/src/program/tapes/draws.rs' 'nvn/src/program/tapes/identity.rs' 'nvn/src/program/tapes/images.rs' 'nvn/src/program/tapes/matching.rs' 'nvn/src/program/tapes/native.rs' 'nvn/src/program/tapes/plan.rs' 'nvn/src/program/tapes/prepare.rs' 'nvn/src/program/tapes/queries.rs' 'nvn/src/program/tapes/record.rs' 'nvn/src/program/tapes/regions.rs' 'nvn/src/timestamp/mod.rs'
+      - name: Check changed production formatting
+        run: |
+          git diff --name-only --diff-filter=AM origin/main...HEAD -- '*.rs' > changed-rust.txt
+          if [ -s changed-rust.txt ]; then
+            xargs -r -d '\n' rustfmt +1.100.0 --edition 2024 --config skip_children=true < changed-rust.txt
+          fi
+          git diff --binary > runtime-format.patch
+          git diff --exit-code
+      - name: Preserve exact formatting correction
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: runtime-formatting
+          path: runtime-format.patch
+          if-no-files-found: ignore
+          retention-days: 3
       - name: Build native runtime and emit optimised MIR
         run: |
           rustc +1.100.0 --version --verbose
@@ -48,6 +66,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
+          fetch-depth: 0
       - name: Install production compiler and shader tools
         run: |
           rustup toolchain install 1.100.0 --profile minimal --component rustfmt
@@ -117,6 +136,7 @@ jobs:
       - name: Build host and emit optimised MIR
         run: |
           rustc +1.100.0 --version --verbose
+          cargo +1.100.0 build --locked --release -p host
           cargo +1.100.0 rustc --locked -p host --bin host --release -- --emit=mir
       - name: Preserve compiler evidence
         if: always()

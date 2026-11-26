@@ -207,7 +207,7 @@ pub(super) struct Realize<'a> {
     pub resources: &'a ReadResources,
     pub shaders: &'a mut guest_shaders::State,
     pub render: &'a mut render::Cache,
-    pub recording_pool: &'a nvn::RecordingPool,
+    pub recording_pool: &'a Arc<nvn::RecordingPool>,
     pub modes: DeviceModes,
     pub scene_enabled: bool,
 }
