@@ -1,8 +1,8 @@
 //! Bounded movie decode-ahead. The worker owns compressed bytes and decoder;
 //! guest slots/fences are still published by the caller after real completion.
 use crate::Error;
-use crate::av1_backend::Engine as Decoder;
-use crate::av1_decode::PictureOut;
+use crate::av1_ffmpeg::Engine as Decoder;
+use crate::av1_ffmpeg::PictureOut;
 use crate::codec::Packet;
 use std::collections::VecDeque;
 use std::sync::{Arc, Condvar, Mutex};

@@ -3,7 +3,7 @@ use std::sync::Arc;
 
 enum Storage {
     Owned(Vec<u8>),
-    Mapped(crate::av1_gpu::PublishedReadback),
+    Mapped(crate::av1_ffmpeg::PublishedBuffer),
 }
 
 #[derive(Clone)]
@@ -17,7 +17,7 @@ impl Pixels {
         }
     }
 
-    pub(crate) fn mapped(lease: crate::av1_gpu::PublishedReadback) -> Self {
+    pub(crate) fn mapped(lease: crate::av1_ffmpeg::PublishedBuffer) -> Self {
         Self(Arc::new(Storage::Mapped(lease)))
     }
 }
