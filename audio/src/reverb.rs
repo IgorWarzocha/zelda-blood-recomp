@@ -3,6 +3,12 @@
 //! The record layout matches `runtime/audio_reverb.h` (MacNativeGames and Ryujinx.Audio, MIT).
 //! Algorithm attribution and permission are in `effects/LICENSE-MIT`.
 //! Processing does not touch a device or guest memory.
+//!
+//! fundsp 0.23.0 is a different network. `Delay` wraps at `N + 1` and the nested
+//! allpass feeds back the previous delay output, so both leave this line's output
+//! inside the first delay period. `Tap` and `TapLinear` interpolate. `reverb_stereo`,
+//! `reverb2_stereo`, `reverb3_stereo` and `reverb4_stereo` are other FDNs. Reference
+//! lengths, wrap, taps, coefficients and the channel map stay in this module.
 
 use crate::Error;
 use crate::audren::VOICE_CHANNELS;

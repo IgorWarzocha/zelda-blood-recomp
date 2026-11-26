@@ -1,4 +1,8 @@
 //! Standard reverb FDN from Ryujinx.Audio/MacNativeGames audio_effects.c (MIT).
+//!
+//! `Line` wraps at `count - 1`, retains samples across `set`, and reads integer taps.
+//! fundsp 0.23.0 `Delay` uses another modulus and clears storage when its length
+//! changes. Q14 gains and the early/late channel map stay here.
 use super::{
     ReverbParam, channel_ok,
     line::{Line, gain10, samples},
