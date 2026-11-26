@@ -11,6 +11,20 @@ use crate::audren::VOICE_CHANNELS;
 pub(crate) mod delay;
 mod network;
 
+pub(crate) fn samples(khz: u32, ms: f32) -> usize {
+    (khz as f32 * ms).round_ties_even() as usize
+}
+
+pub(crate) fn gain10(x: f32) -> f32 {
+    if x >= 0.0 {
+        1.0
+    } else if x <= -5.3 {
+        0.0
+    } else {
+        10.0_f32.powf(x)
+    }
+}
+
 /// `Reverb3dParam`. `status` is at byte 72.
 #[repr(C)]
 #[derive(Clone, Copy, Debug, PartialEq)]

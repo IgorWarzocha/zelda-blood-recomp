@@ -77,10 +77,6 @@ impl DelayLine {
     }
 }
 
-pub(super) fn samples(khz: u32, ms: f32) -> usize {
-    (khz as f32 * ms).round_ties_even() as usize
-}
-
 pub(crate) fn passthrough() -> DirectForm1<f32> {
     DirectForm1::new(Coefficients {
         a1: 0.0,
@@ -91,7 +87,7 @@ pub(crate) fn passthrough() -> DirectForm1<f32> {
     })
 }
 
-/// One-pole `y = b0*x + b1*x_prev + feedback*y_prev`, then clear the filter state.
+/// Set one-pole coefficients without changing the filter history.
 pub(crate) fn retune(filter: &mut DirectForm1<f32>, b0: f32, b1: f32, feedback: f32) {
     filter.update_coefficients(Coefficients {
         a1: -feedback,
@@ -100,5 +96,4 @@ pub(crate) fn retune(filter: &mut DirectForm1<f32>, b0: f32, b1: f32, feedback: 
         b1,
         b2: 0.0,
     });
-    filter.reset_state();
 }

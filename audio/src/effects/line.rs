@@ -1,25 +1,13 @@
 //! Ryujinx.Audio delay timing, via MacNativeGames audio_effects.c (MIT).
 
+use crate::reverb::samples;
+
 #[derive(Clone, Debug, Default)]
 pub(super) struct Line {
     pub data: Vec<f32>,
     pub max: usize,
     pub count: usize,
     at: usize,
-}
-
-pub(super) fn samples(rate: u32, ms: f32) -> usize {
-    (rate as f32 * ms).round_ties_even() as usize
-}
-
-pub(super) fn gain10(x: f32) -> f32 {
-    if x >= 0.0 {
-        1.0
-    } else if x <= -5.3 {
-        0.0
-    } else {
-        10.0_f32.powf(x)
-    }
 }
 
 impl Line {

@@ -1,11 +1,11 @@
 //! Standard reverb FDN from Ryujinx.Audio/MacNativeGames audio_effects.c (MIT).
 //! Delay storage is `dasp_ring_buffer`. The one-pole damping is a Direct Form I biquad.
-use super::{
-    ReverbParam, channel_ok,
-    line::{gain10, samples},
-};
+use super::{ReverbParam, channel_ok};
 use crate::Error;
-use crate::reverb::delay::{DelayLine, passthrough, retune};
+use crate::reverb::{
+    delay::{DelayLine, passthrough, retune},
+    gain10, samples,
+};
 use biquad::{Biquad, DirectForm1};
 
 const FDN: [[f32; 4]; 4] = [

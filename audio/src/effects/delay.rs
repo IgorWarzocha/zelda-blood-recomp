@@ -1,9 +1,7 @@
 //! Delay network from Ryujinx.Audio/MacNativeGames audio_effects.c (MIT).
-use super::{
-    DelayParam, channel_ok,
-    line::{Line, samples},
-};
+use super::{DelayParam, channel_ok, line::Line};
 use crate::Error;
+use crate::reverb::samples;
 
 #[derive(Clone, Debug)]
 pub(super) struct Delay {

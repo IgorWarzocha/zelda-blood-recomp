@@ -1,7 +1,8 @@
 //! Ryujinx.Audio Reverb3d network, via MacNativeGames audio_reverb.c (MIT).
 use super::{
     Param,
-    delay::{self, DelayLine, samples},
+    delay::{self, DelayLine},
+    gain10, samples,
 };
 use crate::Error;
 use biquad::{Biquad, DirectForm1};
@@ -35,15 +36,6 @@ pub(super) struct Network {
     pre_filter: DirectForm1<f32>,
 }
 
-fn gain10(x: f32) -> f32 {
-    if x >= 0.0 {
-        1.0
-    } else if x <= -5.3 {
-        0.0
-    } else {
-        10.0_f32.powf(x)
-    }
-}
 fn radians(x: f32) -> f32 {
     x * std::f32::consts::PI / 180.0
 }
@@ -102,6 +94,7 @@ impl Network {
     pub fn update(&mut self, p: &Param) -> Result<(), Error> {
         validate(p)?;
         let khz = p.sample_rate / 1000;
+        // All damping histories must be cleared even if a later line update fails.
         for filter in &mut self.damp {
             filter.reset_state();
         }
