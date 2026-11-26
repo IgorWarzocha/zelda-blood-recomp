@@ -70,12 +70,20 @@ impl BindingRead for BindingProjection<'_> {
                 .map_or(0, |mask| table.mask(mask.words()))
         };
         let local = consumed & written(self.local);
-        let inherited = consumed & !local & if sparse { written(self.incoming) } else { u128::MAX };
+        let inherited = consumed
+            & !local
+            & if sparse {
+                written(self.incoming)
+            } else {
+                u128::MAX
+            };
         let local_stage = &self.local.stages[self.stage];
         let incoming_stage = &self.incoming.stages[self.stage];
-        let deferred = matches!(table, BindingTable::Image | BindingTable::Texture | BindingTable::Sampler)
-            && ((local != 0 && local_stage.deferred.is_some())
-                || (inherited != 0 && incoming_stage.deferred.is_some()));
+        let deferred = matches!(
+            table,
+            BindingTable::Image | BindingTable::Texture | BindingTable::Sampler
+        ) && ((local != 0 && local_stage.deferred.is_some())
+            || (inherited != 0 && incoming_stage.deferred.is_some()));
         TableSources::new(
             table,
             (local, &local_stage.bindings),
@@ -99,7 +107,9 @@ impl BindingRead for BindingProjection<'_> {
         let first = slot(0);
         let last = slot(usize::from(count) - 1);
         for (is_local, registers) in [(true, self.local), (false, self.incoming)] {
-            let Some(symbols) = &registers.stages[self.stage].deferred else { continue };
+            let Some(symbols) = &registers.stages[self.stage].deferred else {
+                continue;
+            };
             for (&key, address) in symbols.range(first..=last) {
                 let local = self.local.patch.writes[self.stage]
                     .as_ref()

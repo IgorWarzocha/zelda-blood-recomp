@@ -50,15 +50,17 @@ impl<'a> TableSources<'a> {
         deferred: bool,
     ) -> Self {
         Self {
-            parts: [local, inherited].map(|(mask, bindings)| {
-                (mask != 0).then(|| (mask, table.table(bindings)))
-            }),
+            parts: [local, inherited]
+                .map(|(mask, bindings)| (mask != 0).then(|| (mask, table.table(bindings)))),
             deferred,
         }
     }
 
     pub(super) fn active(&self) -> u128 {
-        self.parts.iter().flatten().fold(0, |mask, (part, _)| mask | part)
+        self.parts
+            .iter()
+            .flatten()
+            .fold(0, |mask, (part, _)| mask | part)
     }
 
     /// Retain new evidence only at a change. Missing deferred words always
@@ -69,15 +71,17 @@ impl<'a> TableSources<'a> {
         mut observe: impl FnMut(&mut dyn FnMut(usize, Option<u64>)),
     ) -> bool {
         if let Some(proof) = prior
-            && self.parts.iter().zip(&proof.parts).all(|(part, old)| {
-                match (part, old) {
+            && self
+                .parts
+                .iter()
+                .zip(&proof.parts)
+                .all(|(part, old)| match (part, old) {
                     (Some((mask, table)), Some((old_mask, owner))) => {
                         mask == old_mask && Arc::as_ptr(table) == owner.as_ptr()
                     }
                     (None, None) => true,
                     _ => false,
-                }
-            })
+                })
         {
             let mut next = proof.symbols.iter();
             let mut same = true;
@@ -101,7 +105,9 @@ impl<'a> TableSources<'a> {
             });
         }
         *prior = Some(TableProof {
-            parts: self.parts.map(|part| part.map(|(mask, table)| (mask, Arc::downgrade(table)))),
+            parts: self
+                .parts
+                .map(|part| part.map(|(mask, table)| (mask, Arc::downgrade(table)))),
             symbols: symbols.into_boxed_slice(),
         });
         false

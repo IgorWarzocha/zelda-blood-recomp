@@ -35,7 +35,6 @@ pub(super) struct Reasons {
     input_bytes: u64,
 }
 
-
 impl Reasons {
     // Count exact selector payload bytes presented to the material cache.
     pub(super) fn request(&mut self, key: &Key) {

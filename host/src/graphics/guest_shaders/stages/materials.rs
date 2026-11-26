@@ -24,7 +24,9 @@ pub(super) struct Key {
 impl Key {
     fn retained_bytes(&self) -> usize {
         // Key and selector slice each retain an Arc allocation.
-        std::mem::size_of::<Self>() + 4 * std::mem::size_of::<usize>() + std::mem::size_of_val(self.words.as_ref())
+        std::mem::size_of::<Self>()
+            + 4 * std::mem::size_of::<usize>()
+            + std::mem::size_of_val(self.words.as_ref())
     }
 }
 

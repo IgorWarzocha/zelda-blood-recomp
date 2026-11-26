@@ -211,7 +211,6 @@ impl Charge {
     }
 }
 
-
 #[derive(Default)]
 struct Use {
     children: Vec<Shared>,

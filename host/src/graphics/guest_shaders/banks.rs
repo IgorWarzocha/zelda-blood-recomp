@@ -6,9 +6,9 @@ pub(super) use policy::Policy as ExecutableBankPolicy;
 pub(super) mod program;
 mod read;
 mod tables;
-pub(in crate::graphics) use tables::{BindingTable, TableSources};
 pub(super) use payload::Payload;
 pub(in crate::graphics) use read::{BindingRead, BufferOwners, BufferProof};
+pub(in crate::graphics) use tables::{BindingTable, TableSources};
 
 #[derive(Clone, Copy, Debug, Default, Eq, Hash, PartialEq)]
 pub(crate) struct Range {
@@ -38,7 +38,10 @@ struct TableData<T, const N: usize> {
 
 impl<T: Clone, const N: usize> Clone for TableData<T, N> {
     fn clone(&self) -> Self {
-        Self { values: self.values.clone(), version: Default::default() }
+        Self {
+            values: self.values.clone(),
+            version: Default::default(),
+        }
     }
 }
 

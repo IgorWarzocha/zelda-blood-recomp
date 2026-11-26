@@ -1,7 +1,7 @@
 //! One recorded site retains its latest logical bank products. The source
 //! owns run order and destinations. The submitting projection owns live words.
-use super::*;
 use super::super::tables::TableProof;
+use super::*;
 
 #[derive(Default)]
 pub(in crate::graphics::guest_shaders) struct CapturedBanks {
@@ -40,14 +40,18 @@ impl CapturedBanks {
         let mut sparse = SparseWrites::default();
         let mut driver = None;
         let same_guests = program.guest_uniforms != 0
-            && input.table_sources(BindingTable::Uniform, program.guest_uniforms, false)
+            && input
+                .table_sources(BindingTable::Uniform, program.guest_uniforms, false)
                 .qualify(&mut self.guest_uniforms, |_| {});
 
         for (slot, operation) in &program.operations {
             let old = self.banks.as_ref().map(|banks| &banks.banks[*slot]);
             let new = match operation {
                 Operation::Source { .. } if old.is_some() => continue,
-                Operation::Source { offset, len } => Bank::Source { offset: *offset, len: *len },
+                Operation::Source { offset, len } => Bank::Source {
+                    offset: *offset,
+                    len: *len,
+                },
                 Operation::Guest(_) if same_guests => continue,
                 Operation::Guest(i) => Bank::Guest(input.uniform(*i)?),
                 Operation::Bytes(bytes) => {
@@ -67,7 +71,8 @@ impl CapturedBanks {
                         words,
                         *slot != 0 || self.driver == driver,
                         &mut sparse,
-                    )? else {
+                    )?
+                    else {
                         continue;
                     };
                     Bank::Bytes(payload)
@@ -77,9 +82,9 @@ impl CapturedBanks {
                 continue;
             }
             changed_slots |= 1 << slot;
-            changed.get_or_insert_with(|| {
-                self.banks.as_deref().cloned().unwrap_or_else(empty)
-            }).banks[*slot] = new;
+            changed
+                .get_or_insert_with(|| self.banks.as_deref().cloned().unwrap_or_else(empty))
+                .banks[*slot] = new;
         }
         if let Some(banks) = changed {
             self.banks = Some(Arc::new(banks));
@@ -91,7 +96,9 @@ impl CapturedBanks {
 }
 
 fn empty() -> Banks {
-    Banks { banks: std::array::from_fn(|_| Bank::Empty) }
+    Banks {
+        banks: std::array::from_fn(|_| Bank::Empty),
+    }
 }
 
 impl Bytes {
@@ -110,7 +117,9 @@ impl Bytes {
         let mut changed = 0u16;
         for (i, (run, proof)) in self.runs.iter().zip(proofs).enumerate() {
             let sources = run.sources(input, sparse);
-            if !sources.qualify(proof, |visit| input.deferred_words(run.input, run.count, visit)) {
+            if !sources.qualify(proof, |visit| {
+                input.deferred_words(run.input, run.count, visit)
+            }) {
                 changed |= 1 << i;
             }
         }
@@ -136,7 +145,9 @@ impl Bytes {
                 let end = run.at + usize::from(run.count) * usize::from(run.stride);
                 let first = prior.partition_point(|&(at, _)| usize::from(at) < run.at);
                 let rest = &prior[first..];
-                words.extend_from_slice(&rest[..rest.partition_point(|&(at, _)| usize::from(at) < end)]);
+                words.extend_from_slice(
+                    &rest[..rest.partition_point(|&(at, _)| usize::from(at) < end)],
+                );
             } else {
                 run.write(&mut out, input, run.sources(input, sparse).active())?;
             }

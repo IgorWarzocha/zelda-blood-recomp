@@ -90,7 +90,12 @@ impl StageSite {
         bindings: &dyn BindingRead,
         launch: Launch,
     ) -> Result<Arc<[Option<u32>]>, BootFault> {
-        let (_, words, _) = self.0.inputs.lock().map_err(fault)?.values(source, program, bindings, launch)?;
+        let (_, words, _) = self
+            .0
+            .inputs
+            .lock()
+            .map_err(fault)?
+            .values(source, program, bindings, launch)?;
         Ok(words)
     }
 
@@ -140,9 +145,7 @@ impl StageSite {
             return None;
         }
         let key = &product.cache_key;
-        if key.directories != directories
-            || key.null_descriptor != null_descriptor
-        {
+        if key.directories != directories || key.null_descriptor != null_descriptor {
             return None;
         }
         if !std::ptr::eq(prior.words.as_ptr(), Arc::as_ptr(words)) {
@@ -154,7 +157,12 @@ impl StageSite {
         Some(materials::Selected::loan(product))
     }
 
-    pub(super) fn remember(&self, selected: &materials::Selected, scope: &Arc<DescriptorScope>, words: &Arc<[Option<u32>]>) {
+    pub(super) fn remember(
+        &self,
+        selected: &materials::Selected,
+        scope: &Arc<DescriptorScope>,
+        words: &Arc<[Option<u32>]>,
+    ) {
         *self.0.material.lock().unwrap() = Some(Prior {
             product: selected.nominate(),
             scope: Arc::downgrade(scope),

@@ -190,10 +190,13 @@ impl Program {
                 Operation::Guest(index) => mask | (1 << index),
                 _ => mask,
             }),
-            runs: operations.iter().map(|(_, op)| match op {
-                Operation::Bytes(bytes) => bytes.runs.len(),
-                _ => 0,
-            }).sum(),
+            runs: operations
+                .iter()
+                .map(|(_, op)| match op {
+                    Operation::Bytes(bytes) => bytes.runs.len(),
+                    _ => 0,
+                })
+                .sum(),
             operations: operations.into_boxed_slice(),
             shapes,
             compute: info.stage == n::Stage::Compute,

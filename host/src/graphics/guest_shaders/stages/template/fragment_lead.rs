@@ -33,7 +33,10 @@ impl State {
             return;
         }
         let source = &template.source;
-        let Ok(words) = procedure.site.preview_words(source, program, bindings, launch) else {
+        let Ok(words) = procedure
+            .site
+            .preview_words(source, program, bindings, launch)
+        else {
             return;
         };
         // Only recorded words and the frozen submission descriptor book can

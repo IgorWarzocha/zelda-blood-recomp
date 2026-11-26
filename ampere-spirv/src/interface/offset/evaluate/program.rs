@@ -97,8 +97,14 @@ impl ScalarProgram {
 
     /// Visit the original word coordinates of this admitted root, including
     /// all conditionals, without activating a numeric evaluator.
-    pub fn visit_constant_words(&self, expression: &ScalarExpr, mut visit: impl FnMut(u8, u32)) -> bool {
-        let Some(root) = self.0.existing(expression) else { return false };
+    pub fn visit_constant_words(
+        &self,
+        expression: &ScalarExpr,
+        mut visit: impl FnMut(u8, u32),
+    ) -> bool {
+        let Some(root) = self.0.existing(expression) else {
+            return false;
+        };
         for &slot in &self.0.nodes[root].words {
             let (bank, byte) = self.0.words[slot];
             visit(bank, byte);
