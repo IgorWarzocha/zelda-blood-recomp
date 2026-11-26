@@ -121,7 +121,7 @@ impl Encodings {
                 launch
                     .bindings
                     .iter()
-                    .map(|b| b.resolved.identity())
+                    .map(|b| b.material().identity())
                     .chain(std::iter::once(0))
             })
             .collect();
