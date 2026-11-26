@@ -1,6 +1,11 @@
 //! Linked-channel RMS compressor from Ryujinx.Audio/MacNativeGames (MIT).
+//!
+//! fundsp owns the one-pole envelope and the power-to-gain conversion.
+//! The ±1.5 dB knee, ratio, 0.08 hysteresis, makeup and statistics stay the guest law.
 use super::{CompressorParam, channel_ok};
 use crate::Error;
+use fundsp::combinator::ScalarOrPair;
+use fundsp::math::{log10, pow};
 
 #[derive(Clone, Debug)]
 pub(super) struct Compressor {
@@ -29,6 +34,26 @@ fn validate(p: &CompressorParam) -> Result<(), Error> {
     Ok(())
 }
 
+fn follow(coeff: f32, target: f32, state: f32) -> f32 {
+    coeff.filter_pole(target, state, coeff, coeff)
+}
+
+fn power_db(power: f32) -> f32 {
+    10.0 * log10(power)
+}
+
+fn db_to_gain(db: f32) -> f32 {
+    pow(10.0, db / 20.0)
+}
+
+fn makeup_db(param: &CompressorParam) -> f32 {
+    if param.makeup != 0 {
+        param.threshold * 0.5 * (1.0 / param.ratio - 1.0) - 3.0
+    } else {
+        0.0
+    }
+}
+
 impl Compressor {
     pub fn new(mut param: CompressorParam) -> Result<Self, Error> {
         validate(&param)?;
@@ -55,12 +80,7 @@ impl Compressor {
         self.param = param;
         if param.status < 2 {
             self.last_alpha = param.attack;
-            let makeup = if param.makeup != 0 {
-                param.threshold * 0.5 * (1.0 / param.ratio - 1.0) - 3.0
-            } else {
-                0.0
-            };
-            self.output_gain = 10.0_f32.powf((param.output_gain + makeup) / 20.0);
+            self.output_gain = db_to_gain(param.output_gain + makeup_db(&param));
         }
         Ok(())
     }
@@ -75,8 +95,8 @@ impl Compressor {
         let p = &self.param;
         let n = p.channels as usize;
         let mean = input[..n].iter().map(|x| x * x).sum::<f32>() / n as f32;
-        self.input_mean += p.input_gain * (mean - self.input_mean);
-        let db = 10.0 * self.input_mean.max(1e-10).log10();
+        self.input_mean = follow(p.input_gain, mean, self.input_mean);
+        let db = power_db(self.input_mean.max(1e-10));
         let mut z = 1.0;
         if db >= p.threshold - 1.5 {
             let g = if db >= p.threshold + 1.5 {
@@ -84,7 +104,7 @@ impl Compressor {
             } else {
                 (db - p.threshold + 1.5).powi(2) * (-(1.0 - 1.0 / p.ratio) / 6.0)
             };
-            z = 10.0_f32.powf(g / 20.0);
+            z = db_to_gain(g);
         }
         let mut target = z;
         let diff = self.last_target - z;
@@ -98,7 +118,7 @@ impl Compressor {
             }
             self.last_alpha
         };
-        self.gain_mean += alpha * (z - self.gain_mean);
+        self.gain_mean = follow(alpha, z, self.gain_mean);
         self.last_target = target;
         self.last_alpha = alpha;
         let mut out = [0.0; 6];
