@@ -138,10 +138,7 @@ fn allocate(
     req: vk::MemoryRequirements,
     flags: vk::MemoryPropertyFlags,
 ) -> Result<vk::DeviceMemory, Error> {
-    let props = unsafe {
-        gpu.instance
-            .get_physical_device_memory_properties(gpu.physical)
-    };
+    let props = &gpu.memory_properties;
     let mut index = None;
     for candidate in 0..props.memory_type_count {
         let kind = props.memory_types[candidate as usize];
