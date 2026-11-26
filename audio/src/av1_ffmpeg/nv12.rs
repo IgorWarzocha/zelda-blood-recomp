@@ -1,35 +1,17 @@
 use super::ffi;
-use super::{HwPicture, PictureOut, Surface, rejected};
+use super::{Picture, rejected};
 use crate::Error;
 
-pub(super) fn transfer(item: HwPicture) -> Result<PictureOut, Error> {
-    let HwPicture { mut frame, end } = item;
+pub(super) fn finish(mut frame: *mut ffi::AVFrame, end: bool) -> Result<Picture, Error> {
     let result = materialize(frame);
     unsafe { ffi::av_frame_free(&mut frame) };
     let (nv12, width, height, pts) = result?;
-    Ok(PictureOut {
-        image: Surface {
-            width,
-            height,
-            nv12,
-        },
+    Ok(Picture {
+        width,
+        height,
+        nv12,
         pts,
         end,
-    })
-}
-
-pub(super) fn finish_software(mut frame: *mut ffi::AVFrame) -> Result<PictureOut, Error> {
-    let result = materialize(frame);
-    unsafe { ffi::av_frame_free(&mut frame) };
-    let (nv12, width, height, pts) = result?;
-    Ok(PictureOut {
-        image: Surface {
-            width,
-            height,
-            nv12,
-        },
-        pts,
-        end: false,
     })
 }
 
@@ -113,12 +95,11 @@ unsafe fn adopt_nv12(
             && !(*frame).buf[0].is_null()
     };
     let pixels = if tight {
-        let buf = unsafe { ffi::av_buffer_ref((*frame).buf[0]) };
+        // Move the frame's reference to the published bytes. Releasing the
+        // frame must no longer release this buffer.
+        let buf = unsafe { std::mem::replace(&mut (*frame).buf[0], std::ptr::null_mut()) };
         let ptr = unsafe { (*frame).data[0] as *const u8 };
         unsafe { ffi::av_frame_free(&mut frame) };
-        if buf.is_null() {
-            return Err(Error::Rejected("codec: out of memory for an AV1 picture"));
-        }
         Ok(crate::codec::Pixels::mapped(PublishedBuffer {
             buf,
             ptr,

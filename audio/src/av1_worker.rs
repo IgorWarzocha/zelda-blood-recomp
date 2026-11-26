@@ -1,8 +1,7 @@
 //! Bounded movie decode-ahead. The worker owns compressed bytes and decoder;
 //! guest slots/fences are still published by the caller after real completion.
 use crate::Error;
-use crate::av1_ffmpeg::Engine as Decoder;
-use crate::av1_ffmpeg::PictureOut;
+use crate::av1_ffmpeg::{Engine as Decoder, Output, Picture};
 use crate::codec::Packet;
 use std::collections::VecDeque;
 use std::sync::{Arc, Condvar, Mutex};
@@ -11,14 +10,6 @@ use std::time::Instant;
 
 const INPUTS: usize = 4;
 const PICTURES: usize = 3;
-
-pub(crate) struct Picture {
-    pub nv12: crate::codec::Pixels,
-    pub width: u16,
-    pub height: u16,
-    pub pts: i64,
-    pub end: bool,
-}
 
 #[derive(Default)]
 struct State {
@@ -231,48 +222,35 @@ fn run(shared: &Shared, mut decoder: Decoder) -> Result<(), Error> {
         state.busy = true;
         drop(state);
         let started = Instant::now();
-        let mut decoded = decoder.drain(1, &mut packets)?;
-        let trailing = decoder.take_trailing_eos();
+        let output = decoder.next_picture(&mut packets)?;
         let decode_us = started.elapsed().as_micros();
-        let count = decoded.len();
-        if count == 0 && !packets.is_empty() {
+        runnable = matches!(&output, Output::Picture(_));
+        if !runnable && !packets.is_empty() {
             return Err(Error::Rejected("codec: packet submitted after AV1 end"));
         }
-        if trailing {
-            if let Some(last) = decoded.last_mut() {
-                last.end = true;
-            }
-        }
-        runnable = count == 1;
-        let pictures: Vec<_> = decoded.into_iter().map(publish).collect();
         let mut state = shared.state.lock().map_err(poisoned)?;
         if state.epoch == epoch {
             state.decode_us += decode_us;
             state.max_decode_us = state.max_decode_us.max(decode_us);
-            state.decoded += count as u64;
-            state.output.extend(pictures);
-            if trailing && count == 0 {
-                if let Some(last) = state.output.back_mut() {
-                    last.end = true;
-                } else {
-                    state.late_eos = true;
+            match output {
+                Output::Picture(picture) => {
+                    state.decoded += 1;
+                    state.output.push_back(picture);
                 }
+                Output::LateEos => {
+                    if let Some(last) = state.output.back_mut() {
+                        last.end = true;
+                    } else {
+                        state.late_eos = true;
+                    }
+                }
+                Output::Pending => {}
             }
             state.busy = runnable;
         }
         // A flush invalidates only private pending outputs, never published
         // guest slots. The next iteration resets the decoder before new input.
         shared.wake.notify_all();
-    }
-}
-
-fn publish(frame: PictureOut) -> Picture {
-    Picture {
-        width: frame.image.width,
-        height: frame.image.height,
-        nv12: frame.image.nv12,
-        pts: frame.pts,
-        end: frame.end,
     }
 }
 

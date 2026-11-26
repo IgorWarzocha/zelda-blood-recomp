@@ -126,7 +126,15 @@ fn bindgen(prefix: &Path) {
     let header = out_dir.join("av_wrapper.h");
     std::fs::write(
         &header,
-        "#include <libavcodec/avcodec.h>\n#include <libavutil/opt.h>\n#include <libavutil/hwcontext.h>\n#include <libavutil/error.h>\n",
+        r#"#include <libavcodec/avcodec.h>
+#include <libavutil/opt.h>
+#include <libavutil/hwcontext.h>
+#include <libavutil/error.h>
+enum {
+    AUDIO_AVERROR_AGAIN = AVERROR(EAGAIN),
+    AUDIO_AVERROR_EOF = AVERROR_EOF,
+};
+"#,
     )
     .unwrap();
     let ffi = out_dir.join("ffmpeg_ffi.rs");
@@ -150,7 +158,6 @@ fn bindgen(prefix: &Path) {
         .allowlist_function("av_hwdevice_ctx_create")
         .allowlist_function("av_hwframe_transfer_data")
         .allowlist_function("av_buffer_alloc")
-        .allowlist_function("av_buffer_ref")
         .allowlist_function("av_buffer_unref")
         .allowlist_function("av_opt_set_int")
         .allowlist_function("av_strerror")
@@ -162,37 +169,13 @@ fn bindgen(prefix: &Path) {
         .allowlist_type("AVCodecHWConfig")
         .allowlist_type("AVPixelFormat")
         .allowlist_type("AVHWDeviceType")
-        .allowlist_type("AVCodecID")
+        .allowlist_var("AUDIO_AVERROR_.*")
         .layout_tests(false)
         .generate()
         .expect("bindgen ffmpeg")
         .write_to_file(&ffi)
         .expect("write ffmpeg bindings");
-    let err_c = out_dir.join("av_err.c");
-    std::fs::write(
-        &err_c,
-        r#"#include <stdio.h>
-#include <libavutil/error.h>
-int main(void) {
-    printf("pub const EAGAIN: i32 = %d;\n", AVERROR(EAGAIN));
-    printf("pub const EOF: i32 = %d;\n", AVERROR_EOF);
-    return 0;
-}
-"#,
-    )
-    .unwrap();
-    let err_bin = out_dir.join("av_err");
-    run(Command::new("gcc")
-        .arg(format!("-I{}", prefix.join("include").display()))
-        .arg(&err_c)
-        .arg("-o")
-        .arg(&err_bin));
-    let text = Command::new(&err_bin).output().expect("av error constants");
-    assert!(text.status.success());
-    let err_rs = out_dir.join("ffmpeg_err.rs");
-    std::fs::write(&err_rs, text.stdout).unwrap();
     println!("cargo:rustc-env=AV1_FFI={}", ffi.display());
-    println!("cargo:rustc-env=AV1_ERR={}", err_rs.display());
 }
 
 fn download(url: &str, dest: &Path, sha: &str) {

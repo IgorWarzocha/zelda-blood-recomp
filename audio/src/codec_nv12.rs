@@ -19,9 +19,7 @@ pub fn read(
     let Some(slot) = decoder.slots.get(slot) else {
         return Err(Error::Rejected("codec slot"));
     };
-    let Some(nv12) = slot.nv12.as_slice().get(..) else {
-        return Ok(());
-    };
+    let nv12 = slot.nv12.as_slice();
     if nv12.is_empty() || slot.width == 0 {
         return Ok(());
     }

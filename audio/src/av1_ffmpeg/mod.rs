@@ -13,7 +13,7 @@ use std::ffi::CStr;
 
 use crate::Error;
 use crate::codec::Packet;
-use nv12::{finish_software, transfer};
+use nv12::finish;
 
 mod nv12;
 pub(crate) use nv12::PublishedBuffer;
@@ -29,29 +29,28 @@ pub(crate) use nv12::PublishedBuffer;
 pub(super) mod ffi {
     include!(env!("AV1_FFI"));
 }
-pub(super) mod err {
-    include!(env!("AV1_ERR"));
-}
 
 /// `AV_CODEC_HW_CONFIG_METHOD_HW_DEVICE_CTX`.
 const HW_DEVICE_CTX: i32 = 0x01;
 const WINDOW: usize = 3;
 
-pub struct PictureOut {
-    pub image: Surface,
+pub(crate) struct Picture {
+    pub width: u16,
+    pub height: u16,
+    pub nv12: crate::codec::Pixels,
     pub pts: i64,
     pub end: bool,
 }
 
-pub(crate) struct Surface {
-    pub width: u16,
-    pub height: u16,
-    pub nv12: crate::codec::Pixels,
+pub(crate) enum Output {
+    Picture(Picture),
+    LateEos,
+    Pending,
 }
 
-pub(super) struct HwPicture {
-    pub(super) frame: *mut ffi::AVFrame,
-    pub(super) end: bool,
+struct HwPicture {
+    frame: *mut ffi::AVFrame,
+    end: bool,
 }
 
 pub(crate) struct Engine {
@@ -63,7 +62,6 @@ pub(crate) struct Engine {
     flush_sent: bool,
     av1_end: u8,
     produced: bool,
-    trailing_eos: bool,
     inflight: VecDeque<HwPicture>,
 }
 
@@ -95,40 +93,9 @@ impl Engine {
         self.flush_sent = false;
         self.av1_end = 0;
         self.produced = false;
-        self.trailing_eos = false;
     }
 
-    pub(crate) fn take_trailing_eos(&mut self) -> bool {
-        let trailing = self.trailing_eos;
-        self.trailing_eos = false;
-        trailing
-    }
-
-    pub(crate) fn drain(
-        &mut self,
-        waiting: usize,
-        packets: &mut VecDeque<Packet>,
-    ) -> Result<Vec<PictureOut>, Error> {
-        let mut out = Vec::new();
-        while out.len() < waiting {
-            match self.next_picture(packets)? {
-                Some(picture) => out.push(picture),
-                None => break,
-            }
-        }
-        if self.trailing_eos {
-            if let Some(last) = out.last_mut() {
-                last.end = true;
-                self.trailing_eos = false;
-            }
-        }
-        Ok(out)
-    }
-
-    fn next_picture(
-        &mut self,
-        packets: &mut VecDeque<Packet>,
-    ) -> Result<Option<PictureOut>, Error> {
+    pub(crate) fn next_picture(&mut self, packets: &mut VecDeque<Packet>) -> Result<Output, Error> {
         let mut blocked = false;
         loop {
             if self.av1_end == 2 || (self.hw && self.inflight.len() >= WINDOW) {
@@ -140,25 +107,15 @@ impl Engine {
                     self.inflight.push_back(HwPicture { frame, end: false });
                     continue;
                 }
-                let picture = finish_software(frame)?;
-                self.produced = true;
-                return Ok(Some(picture));
+                return self.finish(frame, false);
             }
             if blocked {
                 return Err(Error::Rejected("codec: AV1 decode made no progress"));
             }
             if self.av1_end == 1 {
                 self.av1_end = 2;
-                if self.hw {
-                    if let Some(last) = self.inflight.back_mut() {
-                        last.end = true;
-                    } else if !self.produced {
-                        return Err(Error::Rejected(
-                            "codec: AV1 end of movie without a decoded picture",
-                        ));
-                    } else {
-                        self.trailing_eos = true;
-                    }
+                if let Some(last) = self.inflight.back_mut() {
+                    last.end = true;
                     return self.take_ready();
                 }
                 if !self.produced {
@@ -166,8 +123,7 @@ impl Engine {
                         "codec: AV1 end of movie without a decoded picture",
                     ));
                 }
-                self.trailing_eos = true;
-                return Ok(None);
+                return Ok(Output::LateEos);
             }
             if !self.loaded {
                 let Some(packet) = packets.pop_front() else {
@@ -186,13 +142,17 @@ impl Engine {
         }
     }
 
-    fn take_ready(&mut self) -> Result<Option<PictureOut>, Error> {
+    fn take_ready(&mut self) -> Result<Output, Error> {
         let Some(item) = self.inflight.pop_front() else {
-            return Ok(None);
+            return Ok(Output::Pending);
         };
-        let picture = transfer(item)?;
+        self.finish(item.frame, item.end)
+    }
+
+    fn finish(&mut self, frame: *mut ffi::AVFrame, end: bool) -> Result<Output, Error> {
+        let picture = finish(frame, end)?;
         self.produced = true;
-        Ok(Some(picture))
+        Ok(Output::Picture(picture))
     }
 
     fn load(&mut self, packet: Packet) -> Result<(), Error> {
@@ -220,7 +180,7 @@ impl Engine {
 
     fn send_loaded(&mut self) -> Result<bool, Error> {
         let err = unsafe { ffi::avcodec_send_packet(self.ctx, self.packet) };
-        if err == err::EAGAIN {
+        if err == ffi::AUDIO_AVERROR_AGAIN {
             return Ok(true);
         }
         if err < 0 {
@@ -233,7 +193,7 @@ impl Engine {
 
     fn send_flush(&mut self) -> Result<(), Error> {
         let err = unsafe { ffi::avcodec_send_packet(self.ctx, std::ptr::null()) };
-        if err < 0 && err != err::EOF {
+        if err < 0 && err != ffi::AUDIO_AVERROR_EOF {
             return Err(rejected(err, "codec: AV1 decode failed"));
         }
         self.flush_sent = true;
@@ -246,7 +206,7 @@ impl Engine {
             return Err(Error::Rejected("codec: out of memory for an AV1 picture"));
         }
         let err = unsafe { ffi::avcodec_receive_frame(self.ctx, frame) };
-        if err == err::EAGAIN || err == err::EOF {
+        if err == ffi::AUDIO_AVERROR_AGAIN || err == ffi::AUDIO_AVERROR_EOF {
             let mut frame = frame;
             unsafe { ffi::av_frame_free(&mut frame) };
             return Ok(None);
@@ -405,7 +365,6 @@ fn engine(ctx: *mut ffi::AVCodecContext, hw: bool) -> Option<Engine> {
         flush_sent: false,
         av1_end: 0,
         produced: false,
-        trailing_eos: false,
         inflight: VecDeque::new(),
     })
 }
