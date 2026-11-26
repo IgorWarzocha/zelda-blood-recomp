@@ -116,38 +116,34 @@ fn apply_biquads(
         }
         let q14 = voice.input.biquads[filter];
         let float = voice.float_biquads[filter];
-        let (a0, a1, a2, b1, b2) = coefficients(voice.use_float_biquads, q14, float);
+        let coefficients = coefficients(voice.use_float_biquads, q14, float);
         for channel in 0..channels {
-            let state = &mut voice.biquad_state[filter][channel];
-            for sample in 0..frames {
-                let x = scratch[channel][sample];
-                let y = a0 * x + state[0];
-                state[0] = a1 * x + b1 * y + state[1];
-                state[1] = a2 * x + b2 * y;
-                scratch[channel][sample] = y;
-            }
+            crate::biquad_filter::apply_in_place(
+                &mut voice.biquad_state[filter][channel],
+                coefficients,
+                &mut scratch[channel][..frames],
+            );
         }
     }
 }
 
-fn coefficients(float_biquads: bool, q14: Biquad, float: BiquadFloat) -> (f32, f32, f32, f32, f32) {
-    if float_biquads {
-        (
-            float.numerator[0],
-            float.numerator[1],
-            float.numerator[2],
-            float.denominator[0],
-            float.denominator[1],
-        )
+fn coefficients(float_biquads: bool, q14: Biquad, float: BiquadFloat) -> biquad::Coefficients<f32> {
+    let (numerator, denominator) = if float_biquads {
+        (float.numerator, float.denominator)
     } else {
         (
-            f32::from(q14.numerator[0]) / 16384.0,
-            f32::from(q14.numerator[1]) / 16384.0,
-            f32::from(q14.numerator[2]) / 16384.0,
-            f32::from(q14.denominator[0]) / 16384.0,
-            f32::from(q14.denominator[1]) / 16384.0,
+            [
+                f32::from(q14.numerator[0]) / 16384.0,
+                f32::from(q14.numerator[1]) / 16384.0,
+                f32::from(q14.numerator[2]) / 16384.0,
+            ],
+            [
+                f32::from(q14.denominator[0]) / 16384.0,
+                f32::from(q14.denominator[1]) / 16384.0,
+            ],
         )
-    }
+    };
+    crate::biquad_filter::coefficients(numerator, denominator)
 }
 
 fn mix_split(

@@ -53,14 +53,11 @@ pub fn filter<'a>(dest: &'a mut SplitDest, input: &'a [f32], scratch: &'a mut [f
             continue;
         }
         let biquad = dest.biquads[index];
-        let state = &mut dest.state[index];
-        for sample in &mut scratch[..frames] {
-            let x = *sample;
-            let y = biquad.numerator[0] * x + state[0];
-            state[0] = biquad.numerator[1] * x + biquad.denominator[0] * y + state[1];
-            state[1] = biquad.numerator[2] * x + biquad.denominator[1] * y;
-            *sample = y;
-        }
+        crate::biquad_filter::apply_in_place(
+            &mut dest.state[index],
+            crate::biquad_filter::coefficients(biquad.numerator, biquad.denominator),
+            &mut scratch[..frames],
+        );
     }
     &scratch[..frames]
 }
