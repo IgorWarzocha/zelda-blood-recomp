@@ -17,8 +17,15 @@ use std::{
 use crate::Error;
 
 type Create = unsafe extern "C" fn(
-    *const c_char, u64, u64, vk::PFN_vkGetDeviceProcAddr,
-    u32, u32, u32, u32, *mut *mut c_void,
+    *const c_char,
+    u64,
+    u64,
+    vk::PFN_vkGetDeviceProcAddr,
+    u32,
+    u32,
+    u32,
+    u32,
+    *mut *mut c_void,
 ) -> u32;
 type Record = unsafe extern "C" fn(*mut c_void, *const SdkFrame) -> u32;
 type Destroy = unsafe extern "C" fn(*mut c_void) -> u32;
@@ -45,7 +52,8 @@ struct Lease {
 
 impl Lease {
     fn acquire() -> Result<Self, Error> {
-        ACTIVE.compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+        ACTIVE
+            .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
             .map_err(|_| sdk_error("bridge permits one live SDK context per process"))?;
         Ok(Self { reusable: true })
     }
@@ -69,11 +77,16 @@ impl Loaded {
         let dlls = dlls.canonicalize().map_err(sdk_error)?;
         if let Some(loaded) = LIBRARY.get() {
             if path != loaded.path || dlls != loaded.dlls {
-                return Err(sdk_error("bridge and DLL directory are fixed for this process"));
+                return Err(sdk_error(
+                    "bridge and DLL directory are fixed for this process",
+                ));
             }
             return Ok(loaded);
         }
-        for name in ["amd_fidelityfx_loader_vk.dll", "amd_fidelityfx_upscaler_vk.dll"] {
+        for name in [
+            "amd_fidelityfx_loader_vk.dll",
+            "amd_fidelityfx_upscaler_vk.dll",
+        ] {
             if !dlls.join(name).is_file() {
                 return Err(sdk_error(format!("missing {}", dlls.join(name).display())));
             }
@@ -92,8 +105,12 @@ impl Loaded {
             }
         };
         // The exclusive context lease serializes initialization.
-        LIBRARY.set(loaded).map_err(|_| sdk_error("bridge already loaded"))?;
-        LIBRARY.get().ok_or_else(|| sdk_error("bridge initialization failed"))
+        LIBRARY
+            .set(loaded)
+            .map_err(|_| sdk_error("bridge already loaded"))?;
+        LIBRARY
+            .get()
+            .ok_or_else(|| sdk_error("bridge initialization failed"))
     }
 
     fn failure(&self, code: u32) -> Error {
@@ -137,7 +154,9 @@ impl SdkImage {
                 vk::ImageCreateFlags::MUTABLE_FORMAT | vk::ImageCreateFlags::CUBE_COMPATIBLE,
             )
         {
-            return Err(sdk_error("SDK requires an unambiguous whole single-sample 2D image"));
+            return Err(sdk_error(
+                "SDK requires an unambiguous whole single-sample 2D image",
+            ));
         }
         Ok(Self {
             image: image.as_raw(),
@@ -235,7 +254,13 @@ impl SdkUpscaler {
         }
         let context = NonNull::new(context).ok_or_else(|| sdk_error("null SDK context"))?;
         Ok(Self {
-            context, loaded, render, output, poisoned: false, lease, _owner: owner,
+            context,
+            loaded,
+            render,
+            output,
+            poisoned: false,
+            lease,
+            _owner: owner,
         })
     }
 
@@ -248,10 +273,14 @@ impl SdkUpscaler {
     /// The bridge's SDK records into this command buffer; no submission here.
     pub unsafe fn record(&mut self, frame: &SdkFrame) -> Result<(), Error> {
         if self.poisoned {
-            return Err(sdk_error("failed SDK dispatch; retire and recreate context"));
+            return Err(sdk_error(
+                "failed SDK dispatch; retire and recreate context",
+            ));
         }
         if frame.color.size() != self.render || frame.output.size() != self.output {
-            return Err(sdk_error("SDK render/output extent changed; retire and recreate context"));
+            return Err(sdk_error(
+                "SDK render/output extent changed; retire and recreate context",
+            ));
         }
         let result = unsafe { (self.loaded.record)(self.context.as_ptr(), frame) };
         if result != 0 {
