@@ -49,11 +49,4 @@ impl Line {
         }
         old
     }
-    pub fn tap(&self, sample: usize, offset: i32) -> f32 {
-        let mut at = self.at as i64 - sample as i64 - i64::from(offset);
-        if at < 0 {
-            at += self.count as i64;
-        }
-        self.data[usize::try_from(at).expect("validated effect delay tap")]
-    }
 }

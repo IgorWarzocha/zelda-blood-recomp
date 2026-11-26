@@ -1,9 +1,10 @@
 //! Ryujinx.Audio Reverb3d network, via MacNativeGames audio_reverb.c (MIT).
 use super::{
     Param,
-    delay::{Delay, samples},
+    delay::{self, DelayLine, samples},
 };
 use crate::Error;
+use biquad::{Biquad, DirectForm1};
 
 const FDN_MIN: [f32; 4] = [5.0, 6.0, 13.0, 14.0];
 const FDN_MAX: [f32; 4] = [45.704, 82.782, 149.94, 271.58];
@@ -20,23 +21,18 @@ const EARLY_GAIN: [f32; 20] = [
 
 #[derive(Clone, Debug)]
 pub(super) struct Network {
-    fdn: [Delay; 4],
-    allpass1: [Delay; 4],
-    allpass2: [Delay; 4],
-    pre: Delay,
-    center: Delay,
+    fdn: [DelayLine; 4],
+    allpass1: [DelayLine; 4],
+    allpass2: [DelayLine; 4],
+    pre: DelayLine,
+    center: DelayLine,
     early_time: [usize; 20],
     reflection_time: usize,
-    pre_previous: f32,
-    pre_gain: f32,
-    pre_target: f32,
     early_gain: f32,
     late_gain: f32,
     diffusion: f32,
-    direct: [f32; 4],
-    current: [f32; 4],
-    output: [f32; 4],
-    history: [f32; 4],
+    damp: [DirectForm1<f32>; 4],
+    pre_filter: DirectForm1<f32>,
 }
 
 fn gain10(x: f32) -> f32 {
@@ -87,23 +83,18 @@ impl Network {
         validate(p)?;
         let khz = p.sample_rate / 1000;
         let mut s = Self {
-            fdn: std::array::from_fn(|i| Delay::new(khz, FDN_MAX[i])),
-            allpass1: std::array::from_fn(|i| Delay::new(khz, AP1[i])),
-            allpass2: std::array::from_fn(|i| Delay::new(khz, AP2[i])),
-            pre: Delay::new(khz, 400.0),
-            center: Delay::new(khz, 5.0),
+            fdn: std::array::from_fn(|i| DelayLine::new(samples(khz, FDN_MAX[i]))),
+            allpass1: std::array::from_fn(|i| DelayLine::new(samples(khz, AP1[i]))),
+            allpass2: std::array::from_fn(|i| DelayLine::new(samples(khz, AP2[i]))),
+            pre: DelayLine::new(samples(khz, 400.0)),
+            center: DelayLine::new(samples(khz, 5.0)),
             early_time: [0; 20],
             reflection_time: 0,
-            pre_previous: 0.0,
-            pre_gain: 0.0,
-            pre_target: 0.0,
             early_gain: 0.0,
             late_gain: 0.0,
             diffusion: 0.0,
-            direct: [0.0; 4],
-            current: [0.0; 4],
-            output: [0.0; 4],
-            history: [0.0; 4],
+            damp: std::array::from_fn(|_| delay::passthrough()),
+            pre_filter: delay::passthrough(),
         };
         s.update(p)?;
         Ok(s)
@@ -111,50 +102,58 @@ impl Network {
     pub fn update(&mut self, p: &Param) -> Result<(), Error> {
         validate(p)?;
         let khz = p.sample_rate / 1000;
-        self.history = [0.0; 4];
-        self.pre_previous = 0.0;
+        for filter in &mut self.damp {
+            filter.reset_state();
+        }
+        self.pre_filter.reset_state();
         self.early_gain = gain10((p.room_gain + p.reflections_gain).min(5000.0) / 2000.0);
         self.late_gain = gain10((p.room_gain + p.reverb_gain).min(5000.0) / 2000.0);
         let hf = gain10(p.room_hf / 2000.0);
-        if hf < 1.0 {
+        let (pre_target, pre_gain) = if hf < 1.0 {
             let a = 1.0 - hf;
             let b = 2.0 - 2.0 * hf * radians(256.0 * p.hf_reference / p.sample_rate as f32).cos();
-            self.pre_gain = (b - (b * b - 4.0 * a * a).sqrt()) / (2.0 * a);
-            self.pre_target = 1.0 - self.pre_gain;
+            let pre_gain = (b - (b * b - 4.0 * a * a).sqrt()) / (2.0 * a);
+            (1.0 - pre_gain, pre_gain)
         } else {
-            self.pre_gain = 0.0;
-            self.pre_target = 1.0;
-        }
+            (1.0, 0.0)
+        };
+        delay::retune(&mut self.pre_filter, pre_target, 0.0, pre_gain);
         self.reflection_time = samples(khz, 1000.0 * (p.reflection_delay + p.reverb_delay));
         self.diffusion = 0.6 * p.diffusion * 0.01;
         for i in 0..4 {
-            self.fdn[i].set(samples(
+            let length = samples(
                 khz,
                 FDN_MIN[i] + p.density / 100.0 * (FDN_MAX[i] - FDN_MIN[i]),
-            ))?;
-            let n = (self.fdn[i].delay + self.allpass1[i].delay + self.allpass2[i].delay) as f32;
+            );
+            if length > self.fdn[i].max() {
+                return Err(Error::Rejected("reverb delay exceeds capacity"));
+            }
+            self.fdn[i].set(length);
+            let n =
+                (self.fdn[i].delay() + self.allpass1[i].delay() + self.allpass2[i].delay()) as f32;
             let a = -60.0 * n / (p.decay_time * p.sample_rate as f32);
             let b = a / p.hf_decay_ratio;
             let angle = radians(128.0 * 0.5 * p.hf_reference / p.sample_rate as f32);
             let c = angle.cos() / angle.sin();
             let d = gain10((b - a) / 40.0);
             let e = gain10((b + a) / 40.0) * 0.7071;
-            self.direct[i] = e * (d * c + 1.0) / (c + d);
-            self.current[i] = e * (1.0 - d * c) / (c + d);
-            self.output[i] = (c - d) / (c + d);
-            if ![self.direct[i], self.current[i], self.output[i]]
+            let direct = e * (d * c + 1.0) / (c + d);
+            let current = e * (1.0 - d * c) / (c + d);
+            let output = (c - d) / (c + d);
+            if ![direct, current, output]
                 .iter()
                 .all(|value| value.is_finite())
             {
                 return Err(Error::Rejected("invalid reverb3d filter coefficients"));
             }
+            delay::retune(&mut self.damp[i], direct, current, output);
         }
         for (i, time) in EARLY_TIME.iter().enumerate() {
             let n = samples(
                 khz,
                 p.reflection_delay * 1000.0 + time * 1000.0 * (p.reverb_delay * 0.9998 + 0.02),
             );
-            self.early_time[i] = n.min(self.pre.cap);
+            self.early_time[i] = n.min(self.pre.max());
         }
         Ok(())
     }
@@ -166,23 +165,21 @@ impl Network {
             4 => [0, 0, 0, 1, 1, 1, 1, 2, 2, 2, 1, 1, 1, 0, 0, 0, 0, 3, 3, 3],
             _ => [4, 5, 0, 5, 0, 5, 1, 5, 1, 5, 1, 5, 1, 5, 2, 5, 2, 5, 2, 5],
         };
-        let tap = self.pre.tap(self.reflection_time);
+        let tap = self.pre.at(self.reflection_time);
         let mut early = [0.0; 6];
         for i in 0..20 {
-            let x = self.pre.tap(self.early_time[i]) * EARLY_GAIN[i];
+            let x = self.pre.at(self.early_time[i]) * EARLY_GAIN[i];
             early[map[i]] += x;
             if channels == 6 {
                 early[map[i]] += x;
             }
         }
         let sum = input[..channels].iter().sum::<f32>();
-        self.pre_previous = sum * self.pre_target + self.pre_previous * self.pre_gain;
-        self.pre.update(self.pre_previous);
+        self.pre.write(self.pre_filter.run(sum));
         let mut fb = [0.0; 4];
         for (i, value) in fb.iter_mut().enumerate() {
             let x = self.fdn[i].read();
-            *value = x * self.direct[i] + self.history[i];
-            self.history[i] = x * self.current[i] + *value * self.output[i];
+            *value = self.damp[i].run(x);
         }
         let feedback = [fb[2] + fb[1], -fb[0] - fb[3], fb[0] - fb[3], fb[1] - fb[2]];
         let mut v = [0.0; 4];
@@ -190,7 +187,7 @@ impl Network {
             let first =
                 self.allpass1[i].allpass(tap * self.late_gain + feedback[i], self.diffusion);
             v[i] = self.allpass2[i].allpass(first, -0.9 * self.diffusion);
-            self.fdn[i].update(v[i]);
+            self.fdn[i].write(v[i]);
         }
         for c in 0..channels {
             if channels == 6 && c == 4 {

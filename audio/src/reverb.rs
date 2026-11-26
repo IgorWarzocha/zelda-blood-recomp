@@ -3,11 +3,12 @@
 //! The record layout matches `runtime/audio_reverb.h` (MacNativeGames and Ryujinx.Audio, MIT).
 //! Algorithm attribution and permission are in `effects/LICENSE-MIT`.
 //! Processing does not touch a device or guest memory.
+//! Delay storage is `dasp_ring_buffer`. One-pole damping is a Direct Form I biquad.
 
 use crate::Error;
 use crate::audren::VOICE_CHANNELS;
 
-mod delay;
+pub(crate) mod delay;
 mod network;
 
 /// `Reverb3dParam`. `status` is at byte 72.
