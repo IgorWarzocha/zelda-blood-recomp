@@ -195,39 +195,28 @@ impl Publisher {
                 Ok(work) => {
                     let space = self.space.clone();
                     let raw = self.raw.clone();
-                    let independent = work.fits_independent_lane();
                     let traced = platform::frame_trace::event_enabled("nvn_fault_publication");
                     let offered_ns = traced.then(platform::frame_trace::now_ns);
                     let batch = work.batch();
-                    if traced && independent {
+                    if traced {
                         trace(page, "dma-independent-enqueue", Some(batch), false);
                     }
-                    let publish = Box::new(move || {
+                    return Ok(CpuGuardProgress::PublishIndependent(Box::new(move || {
                         let worker_start_ns = traced.then(platform::frame_trace::now_ns);
                         let (committed, written_pages, stage_space_ns) = raw
                             .commit_staged_raw(&space, work, traced)
                             .map_err(|error| error.to_string())?;
                         let (stage_ready_ns, space_acquired_ns) =
                             stage_space_ns.map_or((None, None), |(a, b)| (Some(a), Some(b)));
-                        let route = if independent {
-                            "dma-independent"
-                        } else {
-                            "dma-detached"
-                        };
                         platform::frame_trace::event(
                             "nvn_fault_publication",
                             format_args!(
-                                "page={} generation={} route={route} pending=Some({batch}) committed={committed} fault_tid={} fault_offset={} write=false published_pages={written_pages} offered_ns={offered_ns:?} worker_start_ns={worker_start_ns:?} stage_ready_ns={stage_ready_ns:?} space_acquired_ns={space_acquired_ns:?}",
+                                "page={} generation={} route=dma-independent pending=Some({batch}) committed={committed} fault_tid={} fault_offset={} write=false published_pages={written_pages} offered_ns={offered_ns:?} worker_start_ns={worker_start_ns:?} stage_ready_ns={stage_ready_ns:?} space_acquired_ns={space_acquired_ns:?}",
                                 page.address, page.generation, page.tid, page.offset,
                             ),
                         );
                         Ok(())
-                    });
-                    return Ok(if independent {
-                        CpuGuardProgress::PublishIndependent(publish)
-                    } else {
-                        CpuGuardProgress::Work(publish)
-                    });
+                    })));
                 }
                 Err(original) => original,
             }
