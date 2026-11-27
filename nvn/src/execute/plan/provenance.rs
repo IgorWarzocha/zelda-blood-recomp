@@ -11,7 +11,7 @@ const EVENT: &str = "nvn_launch_provenance";
 const SITES_PER_COHORT: usize = 4;
 const VISITS: usize = 96;
 mod issue;
-pub(crate) use issue::{Occurrence, accepted, mark_launch, physical_observed};
+pub(crate) use issue::{Occurrence, accepted, mark_launch};
 
 #[derive(Default)]
 struct Window {

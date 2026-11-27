@@ -1,9 +1,10 @@
-//! Join the selected binding decision to the source actually accepted by NVN.
-//! No new submission, wait, GPU readback, or fault/guest-publication claim.
-use super::{EVENT, Sample, enabled, frame_trace, window};
-use crate::{Submission, execute::Launch, timeline::Timeline};
+//! Selected decisions borrow the accepted submission's original receipt.
+//! Join its timeline/value to nvn_graphics_transfer_retirement, not to
+//! a timestamp match, fault verdict, or CPU-visible publication.
+use super::{EVENT, Sample, frame_trace, window};
+use crate::{Submission, execute::Launch};
 use std::{
-    collections::{HashMap, VecDeque},
+    collections::HashMap,
     sync::{Arc, Weak},
 };
 
@@ -13,15 +14,9 @@ const MAX_ACCEPTED: usize = 4096;
 #[derive(Default)]
 pub(super) struct Window {
     launches: HashMap<usize, (Weak<Launch>, Sample)>,
-    timelines: HashMap<usize, Watched>,
     scanned: usize,
     accepted: usize,
     capped: bool,
-}
-
-struct Watched {
-    _timeline: Weak<Timeline>,
-    pending: VecDeque<u64>,
 }
 
 pub(crate) struct Occurrence<'a> {
@@ -56,8 +51,9 @@ pub(crate) fn accepted<'a>(
     if issue.capped || issue.launches.is_empty() {
         return;
     }
-    let timeline = Arc::as_ptr(&receipt.timeline) as usize;
+    let timeline = receipt.timeline.trace_id;
     let value = receipt.value();
+    let accepted_ns = receipt.trace_accepted_ns;
     let mut selected = Vec::new();
     for occurrence in occurrences {
         if issue.scanned == MAX_SCANNED || issue.accepted == MAX_ACCEPTED {
@@ -71,22 +67,13 @@ pub(crate) fn accepted<'a>(
             selected.push((*sample, occurrence));
         }
     }
-    if !selected.is_empty() {
-        let row = issue.timelines.entry(timeline).or_insert_with(|| Watched {
-            _timeline: Arc::downgrade(&receipt.timeline),
-            pending: VecDeque::new(),
-        });
-        if row.pending.back() != Some(&value) {
-            row.pending.push_back(value);
-        }
-    }
     let capped = issue.capped;
     drop(window);
     for (sample, occurrence) in selected {
         frame_trace::event(
             EVENT,
             format_args!(
-                "edge=accepted site={:x} visit={} source={} op={} issued_program={} stream={} timeline={timeline:x} value={value} gated={} scope=submission_tail",
+                "edge=accepted site={:x} visit={} source={} op={} issued_program={} stream={} timeline={timeline} value={value} accepted_ns={accepted_ns} gated={} scope=submission_tail",
                 sample.site,
                 sample.visit,
                 occurrence.source,
@@ -103,32 +90,4 @@ pub(crate) fn accepted<'a>(
             format_args!("coverage=issue_cap max_scans={MAX_SCANNED} max_accepted={MAX_ACCEPTED}"),
         );
     }
-}
-
-#[inline]
-pub(crate) fn physical_observed(timeline: &Arc<Timeline>, observed: u64) {
-    if enabled() {
-        observed_selected(timeline, observed);
-    }
-}
-
-#[cold]
-fn observed_selected(timeline: &Arc<Timeline>, observed: u64) {
-    let timeline = Arc::as_ptr(timeline) as usize;
-    let mut window = window().lock().unwrap();
-    let Some(row) = window.issue.timelines.get_mut(&timeline) else {
-        return;
-    };
-    let completed = row.pending.partition_point(|value| *value <= observed);
-    if completed == 0 {
-        return;
-    }
-    row.pending.drain(..completed);
-    drop(window);
-    frame_trace::event(
-        EVENT,
-        format_args!(
-            "edge=physical_observed timeline={timeline:x} value={observed} tracked_receipts={completed} scope=physical_only"
-        ),
-    );
 }
