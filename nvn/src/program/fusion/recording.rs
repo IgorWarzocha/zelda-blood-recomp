@@ -3,6 +3,18 @@
 use super::{Device, Error, Fragment, Program};
 use crate::{CommandCapacity, PreparedMetadata, RecordingPool, program::Compiled};
 use std::collections::VecDeque;
+use std::sync::atomic::{AtomicU64, Ordering};
+
+const ENCODING_EVENT: &str = "nvn_ordered_encoding";
+static NEXT_TRACE_CUT: AtomicU64 = AtomicU64::new(1);
+
+struct Trace {
+    cut: u64,
+    ordinal: usize,
+    operations: usize,
+    fragments: usize,
+    inline: bool,
+}
 
 pub(super) struct Group {
     pub(super) first: Fragment,
@@ -34,8 +46,8 @@ impl Group {
                 .sum::<usize>()
     }
 
-    fn record(self, device: &Device) -> (Result<Program, Error>, u64) {
-        encode(self, |group| {
+    fn record(self, device: &Device, trace: Option<Trace>) -> (Result<Program, Error>, u64) {
+        encode(self, trace, |group| {
             Compiled::build_streams(
                 device.context(),
                 group.first,
@@ -50,13 +62,37 @@ impl Group {
 
 fn encode(
     group: Group,
+    trace: Option<Trace>,
     record: impl FnOnce(Group) -> Result<Program, Error>,
 ) -> (Result<Program, Error>, u64) {
     let begin = platform::frame_trace::configured().then(platform::frame_trace::now_ns);
+    let begin_cpu = trace
+        .as_ref()
+        .and_then(|_| platform::frame_trace::thread_cpu_ns());
     let result = record(group);
     let ns = begin.map_or(0, |begin| {
         platform::frame_trace::now_ns().saturating_sub(begin)
     });
+    if let (Some(trace), Some(begin)) = (trace, begin) {
+        let cpu = begin_cpu
+            .zip(platform::frame_trace::thread_cpu_ns())
+            .map(|(before, after)| after.saturating_sub(before));
+        platform::frame_trace::event(
+            ENCODING_EVENT,
+            format_args!(
+                "cut={} ordinal={} operations={} fragments={} inline_offer={} begin_ns={begin} end_ns={} cpu_ns={} cpu_available={} ok={}",
+                trace.cut,
+                trace.ordinal,
+                trace.operations,
+                trace.fragments,
+                trace.inline,
+                begin + ns,
+                cpu.unwrap_or(0),
+                cpu.is_some(),
+                result.is_ok(),
+            ),
+        );
+    }
     (result, ns)
 }
 
@@ -91,6 +127,7 @@ pub(super) struct Work {
     pub(super) inline_jobs: usize,
     pub(super) first_offer_ns: u64,
     pub(super) finish_start_ns: u64,
+    pub(super) trace_cut: u64,
     pub(super) claimed: usize,
     pub(super) service_ns: u64,
     pub(super) join_ns: u64,
@@ -113,6 +150,27 @@ pub(super) struct Ordered {
 }
 
 impl Ordered {
+    fn encoding_trace(
+        &mut self,
+        group: &Group,
+        operations: Option<usize>,
+        inline: bool,
+    ) -> Option<Trace> {
+        if !platform::frame_trace::event_enabled(ENCODING_EVENT) {
+            return None;
+        }
+        if self.work.trace_cut == 0 {
+            self.work.trace_cut = NEXT_TRACE_CUT.fetch_add(1, Ordering::Relaxed);
+        }
+        Some(Trace {
+            cut: self.work.trace_cut,
+            ordinal: self.work.submitted + self.work.inline_jobs,
+            operations: operations.unwrap_or_else(|| group.operations()),
+            fragments: 1 + group.tail.len(),
+            inline,
+        })
+    }
+
     pub(super) fn len(&self) -> usize {
         self.programs.len() + self.pending.len()
     }
@@ -132,13 +190,15 @@ impl Ordered {
             self.drain_ready()?;
         }
         self.work.singleton_cache_jobs += usize::from(publication.is_some());
-        self.work.oversize_jobs += usize::from(group.operations() > capacity.group_operations);
+        let operations = group.operations();
+        self.work.oversize_jobs += usize::from(operations > capacity.group_operations);
         let input_bytes = if platform::frame_trace::configured() {
             group.owned_input_bytes() + publication.as_ref().map_or(0, |(_, key)| key.owned_bytes())
         } else {
             0
         };
         let count = 1 + group.tail.len();
+        let trace = self.encoding_trace(&group, Some(operations), false);
         let context = device.context().clone();
         let clock = device.timestamps.as_ref().map(|clock| clock.engine.clone());
         let tapes = device.native_tapes.clone();
@@ -147,7 +207,7 @@ impl Ordered {
             self.work.first_offer_ns = platform::frame_trace::now_ns();
         }
         let job = pool.prepare_claimable("ordered_encoding", count, move || {
-            encode(group, |group| {
+            encode(group, trace, |group| {
                 Compiled::build_streams(
                     &context,
                     group.first,
@@ -188,8 +248,9 @@ impl Ordered {
             // Scene/window recording still consumes its ordered host state.
             self.drain()?;
         }
+        let trace = self.encoding_trace(&group, None, true);
         self.work.inline_jobs += 1;
-        let (product, ns) = group.record(device);
+        let (product, ns) = group.record(device, trace);
         self.work.service_ns += ns;
         // Issue can encode the independent tail while workers finish earlier
         // groups, but an earlier failure still wins.
