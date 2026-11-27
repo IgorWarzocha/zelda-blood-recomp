@@ -1,5 +1,8 @@
 //! Resident native-address ABI. No guest address is used as a host pointer.
 use super::*;
+use rspirv2::core::operands::{Capability, Decoration, StorageClass};
+use rspirv2::operand::IdRef;
+use rspirv2::operand::LiteralInteger;
 mod addressing;
 mod arithmetic;
 mod sampling;
@@ -123,26 +126,26 @@ impl State {
             });
         }
         let uint64 = module.type_int(64, 0);
-        module.capability_raw(39); // Int8
-        module.capability_raw(22); // Int16
-        module.capability_raw(4448); // StorageBuffer8BitAccess
+        module.capability(Capability::Int8); // Int8
+        module.capability(Capability::Int16); // Int16
+        module.capability(Capability::StorageBuffer8BitAccess); // StorageBuffer8BitAccess
         module.extension("SPV_KHR_8bit_storage");
-        module.capability_raw(4433); // StorageBuffer16BitAccess
+        module.capability(Capability::StorageBuffer16BitAccess); // StorageBuffer16BitAccess
         let uint8 = module.type_int(8, 0);
         let uint16 = module.type_int(16, 0);
-        let ptr8 = module.type_pointer(5349, uint8);
-        let ptr16 = module.type_pointer(5349, uint16);
-        let ptr32 = module.type_pointer(5349, uint);
-        let ptr64 = module.type_pointer(5349, uint64);
+        let ptr8 = module.type_pointer(StorageClass::PhysicalStorageBuffer, uint8);
+        let ptr16 = module.type_pointer(StorageClass::PhysicalStorageBuffer, uint16);
+        let ptr32 = module.type_pointer(StorageClass::PhysicalStorageBuffer, uint);
+        let ptr64 = module.type_pointer(StorageClass::PhysicalStorageBuffer, uint64);
         let eight = module.constant(uint, STAGE_COUNT as u32);
         let array = module.type_array(uint64, eight);
-        module.decorate(array, 6, &[8]);
+        module.decorate(array, Decoration::ArrayStride(LiteralInteger(8)));
         let structure = module.type_struct(&[array]);
-        module.decorate(structure, 2, &[]);
-        module.member_decorate(structure, 0, 35, 0);
-        let push_ty = module.type_pointer(9, structure);
-        let push64 = module.type_pointer(9, uint64);
-        let push = module.variable(push_ty, 9);
+        module.decorate(structure, Decoration::Block);
+        module.member_decorate(structure, 0, Decoration::Offset(LiteralInteger(0)));
+        let push_ty = module.type_pointer(StorageClass::PushConstant, structure);
+        let push64 = module.type_pointer(StorageClass::PushConstant, uint64);
+        let push = module.variable(push_ty, StorageClass::PushConstant);
         let mut local_bytes = guest.info.local_bytes;
         for word in &guest.words {
             if matches!(word.opcode(), 0x387 | 0x983 | 0x987) {
@@ -162,16 +165,16 @@ impl State {
         let shared_words = module.constant(uint, shared_bytes.div_ceil(4).max(1));
         let local_array = module.type_array(uint, local_words);
         let shared_array = module.type_array(uint, shared_words);
-        let local_ty = module.type_pointer(6, local_array);
-        let shared_ty = module.type_pointer(4, shared_array);
-        let local = module.variable(local_ty, 6);
+        let local_ty = module.type_pointer(StorageClass::Private, local_array);
+        let shared_ty = module.type_pointer(StorageClass::Workgroup, shared_array);
+        let local = module.variable(local_ty, StorageClass::Private);
         let shared = if matches!(guest.stage, Stage::Compute | Stage::Task | Stage::Mesh) {
-            module.variable(shared_ty, 4)
+            module.variable(shared_ty, StorageClass::Workgroup)
         } else {
             0
         };
-        let local_pointer = module.type_pointer(6, uint);
-        let shared_pointer = module.type_pointer(4, uint);
+        let local_pointer = module.type_pointer(StorageClass::Private, uint);
+        let shared_pointer = module.type_pointer(StorageClass::Workgroup, uint);
         let (fragment_outputs, fragment_depth, fragment_mask) =
             stages::fragment_declarations(module, guest, spec);
         let (images, samplers) = images::declare(module, spec, uint)?;
@@ -192,7 +195,7 @@ impl State {
                 .is_some_and(|m| m.primitive_lines.contains(&23));
         let palette = if writes_rate {
             module.extension("SPV_KHR_fragment_shading_rate");
-            module.capability_raw(4422);
+            module.capability(Capability::FragmentShadingRateKHR);
             (0..16)
                 .map(|i| module.spec_constant(uint, 0, 0x56520000 + i))
                 .collect()
@@ -311,8 +314,8 @@ impl State {
     }
 
     pub fn function_variables(&mut self, module: &mut Module, uint: u32) {
-        let p32 = module.type_pointer(7, uint);
-        let p64 = module.type_pointer(7, self.uint64);
+        let p32 = module.type_pointer(StorageClass::Function, uint);
+        let p64 = module.type_pointer(StorageClass::Function, self.uint64);
         self.lo = module.fn_var(p32);
         self.hi = module.fn_var(p32);
         self.resolved = module.fn_var(p64);
@@ -414,8 +417,7 @@ impl Gen {
     }
 
     pub(super) fn native_widen(&mut self, value: u32) -> u32 {
-        self.module
-            .with_id(113, self.native.as_ref().unwrap().uint64, &[value])
+        spv_result!(self.module, OpUConvert, self.native.as_ref().unwrap().uint64, unsigned_value: IdRef::from(value))
     }
 
     pub(super) fn native_pair(&mut self, low: u32, high: u32) -> u32 {
@@ -423,19 +425,17 @@ impl Gen {
         let high = self.native_widen(high);
         let shift = self.native_u64(32);
         let ty = self.native.as_ref().unwrap().uint64;
-        let high = self.module.with_id(196, ty, &[high, shift]);
-        self.module.with_id(197, ty, &[low, high])
+        let high = spv_shift!(self.module, OpShiftLeftLogical, ty, high, shift);
+        spv_binary!(self.module, OpBitwiseOr, ty, low, high)
     }
 
     pub(super) fn native_add(&mut self, address: u32, bytes: u32) -> u32 {
         let ty = self.native.as_ref().unwrap().uint64;
-        self.module.with_id(128, ty, &[address, bytes])
+        spv_binary!(self.module, OpIAdd, ty, address, bytes)
     }
 
     pub(super) fn native_read32(&mut self, address: u32) -> u32 {
-        let pointer = self
-            .module
-            .with_id(120, self.native.as_ref().unwrap().ptr32, &[address]);
+        let pointer = spv_result!(self.module, OpConvertUToPtr, self.native.as_ref().unwrap().ptr32, integer_value: IdRef::from(address));
         self.native_global_load(self.uint_ty, pointer, 4, None)
     }
 }

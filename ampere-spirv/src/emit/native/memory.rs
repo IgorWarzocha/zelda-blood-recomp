@@ -1,6 +1,9 @@
 //! Native memory spaces and addressing, without flattening guest allocations.
 use super::*;
 use crate::instruction::Word;
+use rspirv2::core::inst::{OpControlBarrier, OpMemoryBarrier};
+use rspirv2::core::operands::StorageClass;
+use rspirv2::operand::{IdMemorySemantics, IdRef, IdScope};
 
 impl Gen {
     pub(super) fn native_uniform(&mut self, register: u32) -> u32 {
@@ -32,7 +35,11 @@ impl Gen {
             }
             let workgroup = self.uconst(2);
             let semantics = self.memory_semantics(0x100 | 0x40 | 0x800 | 0x8);
-            self.module.code(224, &[workgroup, workgroup, semantics]);
+            self.module.emit(OpControlBarrier {
+                execution: IdScope::from(workgroup),
+                memory: IdScope::from(workgroup),
+                semantics: IdMemorySemantics::from(semantics),
+            });
         } else {
             let scope = if op == 0x992 {
                 let scope = word.bits(76, 3);
@@ -56,7 +63,11 @@ impl Gen {
         // barrier would wait for invocations that never arrive.
         let scope = self.uconst(3);
         let semantics = self.memory_semantics(0x108);
-        self.module.code(224, &[scope, scope, semantics]);
+        self.module.emit(OpControlBarrier {
+            execution: IdScope::from(scope),
+            memory: IdScope::from(scope),
+            semantics: IdMemorySemantics::from(semantics),
+        });
     }
 
     pub(super) fn native_fence(&mut self, scope: u32) {
@@ -73,7 +84,10 @@ impl Gen {
         };
         let scope = self.uconst(scope);
         let semantics = self.memory_semantics(0x100 | 0x40 | 0x800 | 0x8);
-        self.module.code(225, &[scope, semantics]);
+        self.module.emit(OpMemoryBarrier {
+            memory: IdScope::from(scope),
+            semantics: IdMemorySemantics::from(semantics),
+        });
     }
 
     pub(super) fn native_local(&mut self, word: Word) -> Result<(), Error> {
@@ -113,19 +127,19 @@ impl Gen {
         let mut base = self.reg(word.bits(24, 8) as u8);
         if shared && word.bits(78, 2) != 0 {
             let shift = self.uconst(word.bits(78, 2) + 1);
-            base = self.module.with_id(196, self.uint_ty, &[base, shift]);
+            base = spv_shift!(self.module, OpShiftLeftLogical, self.uint_ty, base, shift);
         }
         if word.bits(91, 1) != 0 {
             let uniform = word.bits(if store { 64 } else { 32 }, 6);
             let value = self.native_uniform(uniform);
-            base = self.module.with_id(128, self.uint_ty, &[base, value]);
+            base = spv_binary!(self.module, OpIAdd, self.uint_ty, base, value);
         }
         let offset = self.uconst(word.bits(40, 24));
-        let address = self.module.with_id(128, self.uint_ty, &[base, offset]);
+        let address = spv_binary!(self.module, OpIAdd, self.uint_ty, base, offset);
         let extent = bytes * components;
         let valid = if size >= extent {
             let limit = self.uconst(size - extent);
-            self.module.with_id(178, self.bool_ty, &[address, limit])
+            spv_binary!(self.module, OpULessThanEqual, self.bool_ty, address, limit)
         } else {
             self.false_id
         };
@@ -147,9 +161,9 @@ impl Gen {
         self.module.label_id(body);
         for component in 0..components {
             let bump = self.uconst(component * bytes);
-            let at = self.module.with_id(128, self.uint_ty, &[address, bump]);
+            let at = spv_binary!(self.module, OpIAdd, self.uint_ty, address, bump);
             let two = self.uconst(2);
-            let index = self.module.with_id(194, self.uint_ty, &[at, two]);
+            let index = spv_shift!(self.module, OpShiftRightLogical, self.uint_ty, at, two);
             let pointer = self.module.access_chain(pointer_ty, space, &[index]);
             if store {
                 let value = if data == 255 {
@@ -158,7 +172,15 @@ impl Gen {
                     self.reg(data + component as u8)
                 };
                 if bytes == 4 {
-                    self.coherent_store(pointer, value, if shared { 4 } else { 6 });
+                    self.coherent_store(
+                        pointer,
+                        value,
+                        if shared {
+                            StorageClass::Workgroup
+                        } else {
+                            StorageClass::Private
+                        },
+                    );
                 } else {
                     self.native_subword_store(pointer, at, value, bytes, shared);
                 }
@@ -166,18 +188,27 @@ impl Gen {
                 let mut value = if shared && bytes < 4 {
                     let scope = self.uconst(2);
                     let semantics = self.shared_rmw_semantics().0;
-                    self.module
-                        .with_id(227, self.uint_ty, &[pointer, scope, semantics])
+                    spv_result!(self.module, OpAtomicLoad, self.uint_ty, pointer: IdRef::from(pointer), memory: IdScope::from(scope), semantics: IdMemorySemantics::from(semantics))
                 } else {
-                    self.coherent_load(self.uint_ty, pointer, if shared { 4 } else { 6 })
+                    self.coherent_load(
+                        self.uint_ty,
+                        pointer,
+                        if shared {
+                            StorageClass::Workgroup
+                        } else {
+                            StorageClass::Private
+                        },
+                    )
                 };
                 if bytes < 4 {
                     let three = self.uconst(3);
-                    let lane = self.module.with_id(199, self.uint_ty, &[at, three]);
-                    let shift = self.module.with_id(196, self.uint_ty, &[lane, three]);
-                    value = self.module.with_id(194, self.uint_ty, &[value, shift]);
+                    let lane = spv_binary!(self.module, OpBitwiseAnd, self.uint_ty, at, three);
+                    let shift =
+                        spv_shift!(self.module, OpShiftLeftLogical, self.uint_ty, lane, three);
+                    value =
+                        spv_shift!(self.module, OpShiftRightLogical, self.uint_ty, value, shift);
                     let mask = self.uconst(if bytes == 1 { 0xff } else { 0xffff });
-                    value = self.module.with_id(199, self.uint_ty, &[value, mask]);
+                    value = spv_binary!(self.module, OpBitwiseAnd, self.uint_ty, value, mask);
                     if kind == 1 || kind == 3 {
                         value = self.sign_extend(value, bytes as u8);
                     }
@@ -199,26 +230,24 @@ impl Gen {
         shared: bool,
     ) {
         let three = self.uconst(3);
-        let lane = self.module.with_id(199, self.uint_ty, &[address, three]);
-        let shift = self.module.with_id(196, self.uint_ty, &[lane, three]);
+        let lane = spv_binary!(self.module, OpBitwiseAnd, self.uint_ty, address, three);
+        let shift = spv_shift!(self.module, OpShiftLeftLogical, self.uint_ty, lane, three);
         let mask = self.uconst(if bytes == 1 { 0xff } else { 0xffff });
-        let value = self.module.with_id(199, self.uint_ty, &[value, mask]);
-        let bits = self.module.with_id(196, self.uint_ty, &[value, shift]);
-        let mask = self.module.with_id(196, self.uint_ty, &[mask, shift]);
-        let keep = self.module.with_id(200, self.uint_ty, &[mask]);
+        let value = spv_binary!(self.module, OpBitwiseAnd, self.uint_ty, value, mask);
+        let bits = spv_shift!(self.module, OpShiftLeftLogical, self.uint_ty, value, shift);
+        let mask = spv_shift!(self.module, OpShiftLeftLogical, self.uint_ty, mask, shift);
+        let keep = spv_unary!(self.module, OpNot, self.uint_ty, mask);
         if !shared {
             let old = self.module.load(self.uint_ty, pointer);
-            let kept = self.module.with_id(199, self.uint_ty, &[old, keep]);
-            let value = self.module.with_id(197, self.uint_ty, &[kept, bits]);
+            let kept = spv_binary!(self.module, OpBitwiseAnd, self.uint_ty, old, keep);
+            let value = spv_binary!(self.module, OpBitwiseOr, self.uint_ty, kept, bits);
             self.module.store(pointer, value);
             return;
         }
         let scope = self.uconst(2);
         let (load_semantics, success_semantics, failure_semantics) = self.shared_rmw_semantics();
         let seen = self.native.as_ref().unwrap().cas_seen;
-        let initial = self
-            .module
-            .with_id(227, self.uint_ty, &[pointer, scope, load_semantics]);
+        let initial = spv_result!(self.module, OpAtomicLoad, self.uint_ty, pointer: IdRef::from(pointer), memory: IdScope::from(scope), semantics: IdMemorySemantics::from(load_semantics));
         self.store(seen, initial);
         let head = self.module.id();
         let next = self.module.id();
@@ -226,22 +255,11 @@ impl Gen {
         self.module.branch(head);
         self.module.label_id(head);
         let old = self.module.load(self.uint_ty, seen);
-        let kept = self.module.with_id(199, self.uint_ty, &[old, keep]);
-        let value = self.module.with_id(197, self.uint_ty, &[kept, bits]);
-        let observed = self.module.with_id(
-            230,
-            self.uint_ty,
-            &[
-                pointer,
-                scope,
-                success_semantics,
-                failure_semantics,
-                value,
-                old,
-            ],
-        );
+        let kept = spv_binary!(self.module, OpBitwiseAnd, self.uint_ty, old, keep);
+        let value = spv_binary!(self.module, OpBitwiseOr, self.uint_ty, kept, bits);
+        let observed = spv_result!(self.module, OpAtomicCompareExchange, self.uint_ty, pointer: IdRef::from(pointer), memory: IdScope::from(scope), equal: IdMemorySemantics::from(success_semantics), unequal: IdMemorySemantics::from(failure_semantics), value: IdRef::from(value), comparator: IdRef::from(old));
         self.store(seen, observed);
-        let success = self.module.with_id(170, self.bool_ty, &[observed, old]);
+        let success = spv_binary!(self.module, OpIEqual, self.bool_ty, observed, old);
         self.module.loop_merge(done, next);
         self.module.branch_cond(success, done, next);
         self.module.label_id(next);

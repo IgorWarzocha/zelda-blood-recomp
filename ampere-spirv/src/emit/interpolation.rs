@@ -1,5 +1,6 @@
 //! Guest interpolation planes and host fragment-input qualification.
 use super::*;
+use rspirv2::core::operands::Decoration;
 
 impl Gen {
     fn interpolation_mode(&self, slot: Slot) -> u8 {
@@ -41,7 +42,7 @@ impl Gen {
                         self.bool_ty,
                         self.vec2,
                         self.vec4,
-                        15,
+                        rspirv2::core::operands::BuiltIn::FragCoord,
                         4,
                     );
                 }
@@ -52,13 +53,13 @@ impl Gen {
                 continue;
             };
             if flat {
-                self.module.decorate(variable, 14, &[]);
+                self.module.decorate(variable, Decoration::Flat);
             } else {
                 if self.interpolation_mode(slot) == 3 {
-                    self.module.decorate(variable, 13, &[]);
+                    self.module.decorate(variable, Decoration::NoPerspective);
                 }
                 if centroid {
-                    self.module.decorate(variable, 16, &[]);
+                    self.module.decorate(variable, Decoration::Centroid);
                 }
             }
         }

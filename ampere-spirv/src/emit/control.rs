@@ -11,8 +11,13 @@ impl Gen {
             return execution;
         }
         let condition = self.guard(guard.condition);
-        self.module
-            .with_id(167, self.bool_ty, &[execution, condition])
+        spv_binary!(
+            self.module,
+            OpLogicalAnd,
+            self.bool_ty,
+            execution,
+            condition
+        )
     }
 
     pub(super) fn term(&mut self, term: &Term, exit: u32, cont: u32) -> Result<(), Error> {
@@ -27,7 +32,8 @@ impl Gen {
                 } else {
                     let outer = self.guard(guard);
                     let inner = self.guard(condition);
-                    let condition = self.module.with_id(167, self.bool_ty, &[outer, inner]);
+                    let condition =
+                        spv_binary!(self.module, OpLogicalAnd, self.bool_ty, outer, inner);
                     let returned = self.module.id();
                     let merge = self.module.id();
                     self.module.selection_merge(merge);
@@ -50,9 +56,7 @@ impl Gen {
                     let cond = self.branch_guard(guard);
                     let target = self.uconst(target as u32);
                     let fall = self.uconst(fall as u32);
-                    let chosen = self
-                        .module
-                        .with_id(169, self.uint_ty, &[cond, target, fall]);
+                    let chosen = self.module.select(self.uint_ty, cond, target, fall);
                     self.store(self.pc, chosen);
                     self.module.branch(cont);
                 }
@@ -76,12 +80,10 @@ impl Gen {
                     self.reg(reg)
                 };
                 let shift = self.uconst(4);
-                let index = self.module.with_id(194, self.uint_ty, &[raw, shift]);
+                let index = spv_shift!(self.module, OpShiftRightLogical, self.uint_ty, raw, shift);
                 let condition = self.guard(guard);
                 let fall = self.uconst(fall as u32);
-                let index = self
-                    .module
-                    .with_id(169, self.uint_ty, &[condition, index, fall]);
+                let index = self.module.select(self.uint_ty, condition, index, fall);
                 self.store(self.pc, index);
                 self.module.branch(cont);
             }

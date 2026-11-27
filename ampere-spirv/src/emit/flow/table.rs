@@ -1,5 +1,7 @@
 //! A bounded indirect branch keeps its executed register and one case body.
 use super::*;
+use rspirv2::core::inst::OpUnreachable;
+use rspirv2::operand::{IdRef, LiteralConst};
 
 impl Gen {
     pub(super) fn source_table_switch(
@@ -15,7 +17,7 @@ impl Gen {
         }
         let raw = self.reg(reg);
         let shift = self.uconst(4);
-        let pc = self.module.with_id(194, self.uint_ty, &[raw, shift]);
+        let pc = spv_shift!(self.module, OpShiftRightLogical, self.uint_ty, raw, shift);
         let labels: Vec<_> = cases.iter().map(|_| self.module.id()).collect();
         let missing = self.module.id();
         let merge = self.module.id();
@@ -23,17 +25,17 @@ impl Gen {
         self.module.switch(
             pc,
             missing,
-            &cases
+            cases
                 .iter()
                 .zip(&labels)
-                .map(|(case, &label)| (case.entry as u32, label))
-                .collect::<Vec<_>>(),
-        );
+                .map(|(case, &label)| (LiteralConst::from(case.entry as u32), IdRef::from(label)))
+                .collect(),
+        )?;
         self.module.label_id(missing);
         // The qualified immutable source certificate excludes this value. Do
         // not turn it into one of the real arms if the ABI contract is broken.
         let shift = self.uconst(4);
-        let byte = self.module.with_id(196, self.uint_ty, &[pc, shift]);
+        let byte = spv_shift!(self.module, OpShiftLeftLogical, self.uint_ty, pc, shift);
         let address = self.native_widen(byte);
         self.native_fault(address, 16, crate::interface::ACCESS_EXECUTE, u32::MAX);
         self.module.ret();
@@ -53,7 +55,7 @@ impl Gen {
         self.module.label_id(merge);
         if !local_merge {
             // Non-tail exits still belong to the enclosing synthetic loop.
-            self.module.code(255, &[]);
+            self.module.emit(OpUnreachable);
         }
         Ok(())
     }

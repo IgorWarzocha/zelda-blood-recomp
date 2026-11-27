@@ -25,7 +25,7 @@ impl Gen {
             }
             raw = self.bitcast(self.uint_ty, value);
         } else if operand.neg {
-            raw = self.module.with_id(130, self.uint_ty, &[self.zero, raw]);
+            raw = spv_binary!(self.module, OpISub, self.uint_ty, self.zero, raw);
         }
         Ok(raw)
     }
@@ -46,13 +46,13 @@ impl Gen {
         } else {
             let old = self.load(self.fn_uint, var);
             let cond = self.guard(guard);
-            self.module.with_id(169, self.uint_ty, &[cond, value, old])
+            self.module.select(self.uint_ty, cond, value, old)
         };
         self.store(var, value);
     }
 
     pub(super) fn bitcast(&mut self, ty: u32, value: u32) -> u32 {
-        self.module.with_id(124, ty, &[value])
+        spv_unary!(self.module, OpBitcast, ty, value)
     }
 
     pub(super) fn reg(&mut self, index: u8) -> u32 {
@@ -84,7 +84,7 @@ impl Gen {
         // literal operand from an indexed or scalar fallback expression.
         if self.stage == Stage::Vertex {
             let byte = self.uconst(byte);
-            return self.module.with_id(128, self.uint_ty, &[base, byte]);
+            return spv_binary!(self.module, OpIAdd, self.uint_ty, base, byte);
         }
         if let Some(base) = self.uint_literal(base) {
             return self.uconst(base.wrapping_add(byte));
@@ -93,12 +93,12 @@ impl Gen {
             return base;
         }
         let byte = self.uconst(byte);
-        self.module.with_id(128, self.uint_ty, &[base, byte])
+        spv_binary!(self.module, OpIAdd, self.uint_ty, base, byte)
     }
 
     pub(super) fn fconst(&mut self, bits: u32) -> u32 {
         let raw = self.uconst(bits);
-        self.module.with_id(124, self.float_ty, &[raw])
+        spv_unary!(self.module, OpBitcast, self.float_ty, raw)
     }
 
     pub(super) fn guard(&mut self, guard: Guard) -> u32 {
@@ -116,7 +116,7 @@ impl Gen {
         };
         let value = self.module.load(self.bool_ty, pointer);
         if guard.negate {
-            self.module.with_id(168, self.bool_ty, &[value])
+            spv_unary!(self.module, OpLogicalNot, self.bool_ty, value)
         } else {
             value
         }

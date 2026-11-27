@@ -1,5 +1,7 @@
 //! One bounded tail-copy loop, not hundreds of physical stores per fault site.
 use super::*;
+use rspirv2::core::operands::{FunctionControl, StorageClass};
+use rspirv2::operand::IdRef;
 
 #[derive(Clone, Copy)]
 pub(super) struct Writer {
@@ -26,13 +28,19 @@ impl Gen {
             return;
         };
         let (uint64, physical_pointer) = (native.uint64, native.ptr32);
-        let array_pointer = self.module.type_pointer(7, writer.array);
+        let array_pointer = self
+            .module
+            .type_pointer(StorageClass::Function, writer.array);
         // Preserve this sharing through SPIRV-Tools; the driver also sees the
         // bounded copy loop even when it lowers function calls by inlining.
-        self.module
-            .function_control(writer.function, self.void_ty, writer.signature, 2);
-        let address = self.module.with_id(55, uint64, &[]);
-        let snapshot = self.module.with_id(55, writer.array, &[]);
+        self.module.function_control(
+            writer.function,
+            self.void_ty,
+            writer.signature,
+            FunctionControl::DontInline,
+        );
+        let address = self.module.parameter(uint64);
+        let snapshot = self.module.parameter(writer.array);
         self.module.label();
         let values = self.module.fn_var(array_pointer);
         let cursor = self.module.fn_var(self.fn_uint);
@@ -48,21 +56,28 @@ impl Gen {
         self.module.branch(head);
         self.module.label_id(head);
         let index = self.module.load(self.uint_ty, cursor);
-        let more = self.module.with_id(176, self.bool_ty, &[index, count]);
-        self.module.code(246, &[done, next, 2]); // DontUnroll: keep the diagnostic cold path compact.
+        let more = spv_binary!(self.module, OpULessThan, self.bool_ty, index, count);
+        // Keep the diagnostic cold path compact.
+        let mut loop_control = rspirv2::core::operands::LoopControl::default();
+        loop_control.set_dont_unroll(true);
+        self.module.emit(rspirv2::core::inst::OpLoopMerge {
+            merge_block: IdRef::from(done),
+            continue_target: IdRef::from(next),
+            loop_control,
+        });
         self.module.branch_cond(more, body, done);
         self.module.label_id(body);
         let pointer = self.module.access_chain(self.fn_uint, values, &[index]);
         let value = self.module.load(self.uint_ty, pointer);
         let four = self.uconst(4);
-        let byte = self.module.with_id(132, self.uint_ty, &[index, four]);
+        let byte = spv_binary!(self.module, OpIMul, self.uint_ty, index, four);
         let byte = self.native_widen(byte);
         let at = self.native_add(tail, byte);
-        let pointer = self.module.with_id(120, physical_pointer, &[at]);
+        let pointer = spv_result!(self.module, OpConvertUToPtr, physical_pointer, integer_value: IdRef::from(at));
         self.module.store_aligned(pointer, value, 4);
         self.module.branch(next);
         self.module.label_id(next);
-        let index = self.module.with_id(128, self.uint_ty, &[index, self.one]);
+        let index = spv_binary!(self.module, OpIAdd, self.uint_ty, index, self.one);
         self.module.store(cursor, index);
         self.module.branch(head);
         self.module.label_id(done);
@@ -70,7 +85,7 @@ impl Gen {
         // and the allocation cookie is never rewritten.
         let offset = self.native_u64((FAULT_WORDS * 4) as u64);
         let at = self.native_add(address, offset);
-        let pointer = self.module.with_id(120, physical_pointer, &[at]);
+        let pointer = spv_result!(self.module, OpConvertUToPtr, physical_pointer, integer_value: IdRef::from(at));
         let marker = self.uconst(if self.stage == Stage::Fragment {
             FAULT_CAPTURE_FRAGMENT_MAGIC
         } else {

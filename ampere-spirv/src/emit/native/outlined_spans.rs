@@ -1,5 +1,8 @@
 //! Share one admission search instead of cloning its CFG at every access.
 use super::*;
+use rspirv2::core::inst::OpReturnValue;
+use rspirv2::core::operands::{FunctionControl, StorageClass};
+use rspirv2::operand::IdRef;
 
 #[derive(Clone, Copy)]
 pub(super) struct Lookup {
@@ -26,7 +29,7 @@ pub(super) fn declare(
     let cache_pointer = cached.then(|| {
         let length = module.constant(uint, 9);
         let array = module.type_array(uint64, length);
-        module.type_pointer(7, array)
+        module.type_pointer(StorageClass::Function, array)
     });
     let mut params = vec![uint64, uint, uint64, uint, uint];
     params.extend(cache_pointer);
@@ -89,12 +92,12 @@ impl Gen {
         let count = self.native_root32(1);
         let bytes = self.uconst(bytes);
         let access = self.uconst(access);
-        let mut args = vec![lookup.function, directory, count, guest, bytes, access];
+        let mut args = vec![directory, count, guest, bytes, access];
         args.extend(lookup.cache);
         if let Some((matched, admitted)) = hint {
             args.extend([matched, admitted]);
         }
-        self.module.with_id(57, ty, &args)
+        self.module.call(ty, lookup.function, &args)
     }
 
     /// Called after main closes. Only parameters, helper-local variables and module
@@ -111,23 +114,27 @@ impl Gen {
 
     fn native_span_lookup_emit(&mut self, lookup: Lookup) {
         let ty = self.native.as_ref().unwrap().uint64;
-        let ptr64 = self.module.type_pointer(7, ty);
+        let ptr64 = self.module.type_pointer(StorageClass::Function, ty);
         // Request sharing through the maintained optimizer. Driver inlining
         // remains a separate compilation decision.
-        self.module
-            .function_control(lookup.function, ty, lookup.signature, 2);
-        let directory = self.module.with_id(55, ty, &[]);
-        let count = self.module.with_id(55, self.uint_ty, &[]);
-        let guest = self.module.with_id(55, ty, &[]);
-        let bytes = self.module.with_id(55, self.uint_ty, &[]);
-        let access = self.module.with_id(55, self.uint_ty, &[]);
+        self.module.function_control(
+            lookup.function,
+            ty,
+            lookup.signature,
+            FunctionControl::DontInline,
+        );
+        let directory = self.module.parameter(ty);
+        let count = self.module.parameter(self.uint_ty);
+        let guest = self.module.parameter(ty);
+        let bytes = self.module.parameter(self.uint_ty);
+        let access = self.module.parameter(self.uint_ty);
         let cache = lookup
             .cache_pointer
-            .map(|pointer| self.module.with_id(55, pointer, &[]));
+            .map(|pointer| self.module.parameter(pointer));
         let hint = lookup.hinted.then(|| {
             (
-                self.module.with_id(55, self.bool_ty, &[]),
-                self.module.with_id(55, ty, &[]),
+                self.module.parameter(self.bool_ty),
+                self.module.parameter(ty),
             )
         });
         self.module.label();
@@ -165,7 +172,9 @@ impl Gen {
         } else {
             result
         };
-        self.module.code(254, &[result]);
+        self.module.emit(OpReturnValue {
+            value: IdRef::from(result),
+        });
         self.module.function_end();
     }
 }

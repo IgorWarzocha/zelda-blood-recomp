@@ -5,6 +5,7 @@ use crate::{
     decode::Inst,
     program::{Guest, Stage},
 };
+use rspirv2::core::inst::OpUnreachable;
 use std::{
     collections::{BTreeMap, HashSet},
     mem::size_of,
@@ -317,7 +318,7 @@ impl super::Gen {
         // In particular, C1 keeps its zero-result indirect edge to PC zero.
         self.dispatch_flow(guest, instructions, dispatch, fallback)?;
         self.module.label_id(merge);
-        self.module.code(255, &[]);
+        self.module.emit(OpUnreachable);
         Ok(())
     }
 

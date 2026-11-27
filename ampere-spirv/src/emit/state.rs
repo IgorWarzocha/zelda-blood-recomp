@@ -1,5 +1,6 @@
 //! Native shader function and register-state construction.
 use super::*;
+use rspirv2::core::operands::{BuiltIn, Capability, Decoration, Dim, StorageClass};
 
 impl Gen {
     pub(super) fn prepare(
@@ -24,11 +25,11 @@ impl Gen {
         let pair_ty = module.type_struct(&[uint_ty, uint_ty]);
         let void_ty = module.type_void();
         let function_ty = module.type_function(void_ty);
-        let fn_uint = module.type_pointer(7, uint_ty);
-        let fn_bool = module.type_pointer(7, bool_ty);
-        let sb_uint = module.type_pointer(12, uint_ty);
-        let in_float = module.type_pointer(1, float_ty);
-        let out_float = module.type_pointer(3, float_ty);
+        let fn_uint = module.type_pointer(StorageClass::Function, uint_ty);
+        let fn_bool = module.type_pointer(StorageClass::Function, bool_ty);
+        let sb_uint = module.type_pointer(StorageClass::StorageBuffer, uint_ty);
+        let in_float = module.type_pointer(StorageClass::Input, float_ty);
+        let out_float = module.type_pointer(StorageClass::Output, float_ty);
         let true_id = module.const_true(bool_ty);
         let false_id = module.const_false(bool_ty);
         let zero = module.constant(uint_ty, 0);
@@ -53,7 +54,11 @@ impl Gen {
         for (key, dim, binding) in if native.is_some() {
             Vec::new()
         } else {
-            vec![(1u8, 1u32, 2u32), (2, 2, 3), (3, 3, 4)]
+            vec![
+                (1u8, Dim::Dim2D, 2u32),
+                (2, Dim::Dim3D, 3),
+                (3, Dim::Cube, 4),
+            ]
         } {
             images.insert(key, image_array(module, float_ty, dim, binding, length));
         }
@@ -61,7 +66,7 @@ impl Gen {
         let mut outputs = BTreeMap::new();
         let mut builtins = BTreeMap::new();
         if native.is_some() && guest.stage == Stage::Vertex {
-            module.capability_raw(4427); // DrawParameters
+            module.capability(Capability::DrawParameters); // DrawParameters
             builtin_var(
                 module,
                 &mut inputs,
@@ -70,24 +75,32 @@ impl Gen {
                 bool_ty,
                 vec2,
                 vec4,
-                4425,
+                BuiltIn::BaseInstance,
                 1,
             );
         }
-        if native.is_some() && guest.stage == Stage::Compute
-            && prepared.analysis.constants.iter().any(|usage| usage.bank == 0)
+        if native.is_some()
+            && guest.stage == Stage::Compute
+            && prepared
+                .analysis
+                .constants
+                .iter()
+                .any(|usage| usage.bank == 0)
         {
             // Input uvec3, BuiltIn NumWorkgroups (SPIR-V 24).
             // The entry point already retains every declared builtin variable.
-            let pointer = module.type_pointer(1, vec3u);
-            let var = module.variable(pointer, 1);
-            module.decorate(var, 11, &[24]);
+            let pointer = module.type_pointer(StorageClass::Input, vec3u);
+            let var = module.variable(pointer, StorageClass::Input);
+            module.decorate(var, Decoration::BuiltIn(BuiltIn::NumWorkgroups));
             builtins.insert(24, var);
         }
         if specialization.is_some_and(|spec| spec.fault_capture) {
             if guest.stage == Stage::Fragment {
                 declare_builtin(module, &mut builtins, uint_ty, vec3u, bool_ty, 19, true);
-                for (name, builtin, width) in [("frag", 15, 4), ("front", 17, 0)] {
+                for (name, builtin, width) in [
+                    ("frag", BuiltIn::FragCoord, 4),
+                    ("front", BuiltIn::FrontFacing, 0),
+                ] {
                     builtin_var(
                         module,
                         &mut inputs,

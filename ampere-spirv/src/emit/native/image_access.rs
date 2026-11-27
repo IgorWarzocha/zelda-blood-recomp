@@ -2,6 +2,9 @@
 use super::images::Declaration;
 use super::*;
 use crate::instruction::Word;
+use rspirv2::core::operands::{Capability, Decoration};
+use rspirv2::core::{inst::OpImageWrite, operands::ImageOperands};
+use rspirv2::operand::IdRef;
 
 impl Gen {
     pub(super) fn native_image_operation(&mut self, word: Word) -> Result<(), Error> {
@@ -10,7 +13,7 @@ impl Gen {
         let handle = self.native_image_handle(use_);
         let key = if use_.kind == ImageKind::Sampled {
             let mask = self.uconst(0xfffff);
-            self.module.with_id(199, self.uint_ty, &[handle, mask])
+            spv_binary!(self.module, OpBitwiseAnd, self.uint_ty, handle, mask)
         } else {
             handle
         };
@@ -27,8 +30,8 @@ impl Gen {
         for image in candidates {
             let element = self.native_image_element(image.lookup, key);
             let count = self.uconst(image.binding.count);
-            let valid = self.module.with_id(176, self.bool_ty, &[element, count]);
-            matched = self.module.with_id(166, self.bool_ty, &[matched, valid]);
+            let valid = spv_binary!(self.module, OpULessThan, self.bool_ty, element, count);
+            matched = spv_binary!(self.module, OpLogicalOr, self.bool_ty, matched, valid);
             let body = self.module.id();
             let merge = self.module.id();
             self.module.selection_merge(merge);
@@ -52,7 +55,7 @@ impl Gen {
                         self.module
                             .access_chain(image.pointer, image.variable, &[element]);
                     if image.binding.count != 1 {
-                        self.module.decorate(pointer, 5300, &[]);
+                        self.module.decorate(pointer, Decoration::NonUniform);
                     }
                     self.native_surface_atomic(word, &image, pointer)?;
                 }
@@ -79,7 +82,7 @@ impl Gen {
             values[0]
         } else {
             let ty = self.module.type_vector(self.int_ty, values.len() as u32);
-            self.module.with_id(80, ty, values)
+            self.module.construct(ty, values)
         }
     }
 
@@ -100,7 +103,7 @@ impl Gen {
         {
             return Err(self.native_mode(word));
         }
-        self.module.capability_raw(50); // ImageQuery
+        self.module.capability(Capability::ImageQuery); // ImageQuery
         let dimensions = match image.binding.shape {
             ImageShape::D1 | ImageShape::Buffer => 1,
             ImageShape::D2 | ImageShape::Cube => 2,
@@ -117,9 +120,9 @@ impl Gen {
         let query = if has_level {
             let register = word.bits(24, 8) + u32::from(word.opcode() == 0x370);
             let level = self.reg(register.min(255) as u8);
-            self.module.with_id(103, ty, &[descriptor, level])
+            spv_result!(self.module, OpImageQuerySizeLod, ty, image: IdRef::from(descriptor), level_of_detail: IdRef::from(level))
         } else {
-            self.module.with_id(104, ty, &[descriptor])
+            spv_result!(self.module, OpImageQuerySize, ty, image: IdRef::from(descriptor))
         };
         let mut values = Vec::new();
         for component in 0..4 {
@@ -130,10 +133,10 @@ impl Gen {
                 if dimensions == 1 {
                     query
                 } else {
-                    self.module.with_id(81, self.uint_ty, &[query, component])
+                    self.module.extract(self.uint_ty, query, component)
                 }
             } else if component == 3 && has_level {
-                self.module.with_id(106, self.uint_ty, &[descriptor])
+                spv_result!(self.module, OpImageQueryLevels, self.uint_ty, image: IdRef::from(descriptor))
             } else {
                 self.one
             };
@@ -178,15 +181,19 @@ impl Gen {
         let coordinate = self.native_coordinate(&values);
         let ty = self.module.type_vector(image.scalar, 4);
         let mask = word.bits(72, 4);
-        let mut texel = vec![descriptor, coordinate];
-        if self.vulkan_memory_model {
-            texel.push(0x400); // NonPrivateTexel: ordered by explicit barriers.
-        }
+        let image_operands = self.vulkan_memory_model.then(|| {
+            // NonPrivateTexel: ordered by explicit barriers.
+            let mut access = ImageOperands::new();
+            access.set_non_private_texel(true);
+            access
+        });
         if store {
             // A partial typed-image write preserves the other components.
             // NVN format/channel semantics require an image read, never zeros.
             let previous = if mask != 15 {
-                Some(self.module.with_id(98, ty, &texel))
+                Some(
+                    spv_result!(self.module, OpImageRead, ty, image: IdRef::from(descriptor), coordinate: IdRef::from(coordinate), image_operands: image_operands.clone()),
+                )
             } else {
                 None
             };
@@ -203,15 +210,19 @@ impl Gen {
                     }
                 } else {
                     self.module
-                        .with_id(81, image.scalar, &[previous.unwrap(), component])
+                        .extract(image.scalar, previous.unwrap(), component)
                 };
                 values.push(value);
             }
-            let value = self.module.with_id(80, ty, &values);
-            texel.insert(2, value);
-            self.module.code(99, &texel);
+            let value = self.module.construct(ty, &values);
+            self.module.emit(OpImageWrite {
+                image: IdRef::from(descriptor),
+                coordinate: IdRef::from(coordinate),
+                texel: IdRef::from(value),
+                image_operands,
+            });
         } else {
-            let result = self.module.with_id(98, ty, &texel);
+            let result = spv_result!(self.module, OpImageRead, ty, image: IdRef::from(descriptor), coordinate: IdRef::from(coordinate), image_operands: image_operands);
             let values = self.native_image_components(word, image, result);
             // SULD has one contiguous destination, not TEX's second pair.
             let base = word.bits(16, 8);
@@ -250,9 +261,9 @@ impl Gen {
                     }
                 }
                 _ => {
-                    let value =
-                        self.module
-                            .with_id(81, image.scalar, &[result, u32::from(selector - 2)]);
+                    let value = self
+                        .module
+                        .extract(image.scalar, result, u32::from(selector - 2));
                     if image.binding.component == Scalar::Uint {
                         value
                     } else {
@@ -334,20 +345,21 @@ impl Gen {
             })
             .collect();
         let coordinate = self.native_coordinate(&coordinates);
-        let mut arguments = vec![descriptor, coordinate];
-        let mut flags = 0;
-        let mut extra = Vec::new();
+        let mut image_operands = None;
         if ms {
-            flags |= 64;
-            extra.push(self.reg((base_b + u32::from(dim == 5)).min(255) as u8));
+            let sample = self.reg((base_b + u32::from(dim == 5)).min(255) as u8);
+            image_operands
+                .get_or_insert_with(ImageOperands::new)
+                .set_sample(Some(IdRef::from(sample)));
         } else if image.binding.shape != ImageShape::Buffer {
-            flags |= 2;
             let value = if level {
                 self.reg((base_b + u32::from(dim == 5)).min(255) as u8)
             } else {
                 self.zero
             };
-            extra.push(value);
+            image_operands
+                .get_or_insert_with(ImageOperands::new)
+                .set_lod(Some(IdRef::from(value)));
         }
         if offset {
             if ms || dim != 1 {
@@ -361,20 +373,16 @@ impl Gen {
             for i in 0..2 {
                 let start = self.uconst(i * 4);
                 components.push(
-                    self.module
-                        .with_id(202, self.int_ty, &[packed, start, width]),
+                    spv_result!(self.module, OpBitFieldSExtract, self.int_ty, base: IdRef::from(packed), offset: IdRef::from(start), count: IdRef::from(width)),
                 );
             }
             let off = self.native_coordinate(&components);
-            flags |= 16;
-            extra.push(off);
-        }
-        if flags != 0 {
-            arguments.push(flags);
-            arguments.extend(extra);
+            image_operands
+                .get_or_insert_with(ImageOperands::new)
+                .set_offset(Some(IdRef::from(off)));
         }
         let ty = self.module.type_vector(image.scalar, 4);
-        let result = self.module.with_id(95, ty, &arguments);
+        let result = spv_result!(self.module, OpImageFetch, ty, image: IdRef::from(descriptor), coordinate: IdRef::from(coordinate), image_operands: image_operands);
         let values = self.native_image_components(word, image, result);
         self.native_texture_results(word, &values);
         Ok(())
@@ -391,7 +399,7 @@ impl Gen {
                     let zero = self.zero;
                     self.bitcast(self.float_ty, zero)
                 };
-                let vector = self.module.with_id(80, self.vec2, &[low, high]);
+                let vector = self.module.construct(self.vec2, &[low, high]);
                 let packed = self.module.ext(self.uint_ty, self.glsl, 58, &[vector]);
                 if destination != 255 {
                     self.module.store(self.regs[destination as usize], packed);

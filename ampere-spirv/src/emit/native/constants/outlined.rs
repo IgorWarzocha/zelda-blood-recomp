@@ -1,5 +1,8 @@
 //! Static banks share guarded loads without duplicating their cold failure CFG.
 use super::*;
+use rspirv2::core::inst::OpReturnValue;
+use rspirv2::core::operands::FunctionControl;
+use rspirv2::operand::IdRef;
 
 #[derive(Clone, Copy)]
 pub(in crate::emit::native) struct Load {
@@ -55,10 +58,10 @@ impl Gen {
         let (physical, size) = self.native_cbuf_descriptor(bank);
         let fault = self.native_root64(ROOT_FAULT_WORD);
         let site = self.uconst(site);
-        Some(self.module.with_id(
-            57,
+        Some(self.module.call(
             self.uint_ty,
-            &[load.function, physical, size, byte, fault, bank, site],
+            load.function,
+            &[physical, size, byte, fault, bank, site],
         ))
     }
 
@@ -71,14 +74,18 @@ impl Gen {
             let Some(load) = load else { continue };
             let bytes = 1 << (index % 3);
             let readonly = index >= 3;
-            self.module
-                .function_control(load.function, self.uint_ty, load.signature, 2);
-            let physical = self.module.with_id(55, ty, &[]);
-            let size = self.module.with_id(55, self.uint_ty, &[]);
-            let byte = self.module.with_id(55, self.uint_ty, &[]);
-            let fault = self.module.with_id(55, ty, &[]);
-            let bank = self.module.with_id(55, self.uint_ty, &[]);
-            let site = self.module.with_id(55, self.uint_ty, &[]);
+            self.module.function_control(
+                load.function,
+                self.uint_ty,
+                load.signature,
+                FunctionControl::DontInline,
+            );
+            let physical = self.module.parameter(ty);
+            let size = self.module.parameter(self.uint_ty);
+            let byte = self.module.parameter(self.uint_ty);
+            let fault = self.module.parameter(ty);
+            let bank = self.module.parameter(self.uint_ty);
+            let site = self.module.parameter(self.uint_ty);
             self.module.label();
             let width = self.uconst(bytes);
             let bounds = self.native_cbuf_bounds(size, byte, bytes);
@@ -98,7 +105,7 @@ impl Gen {
             };
             let word = self.native_cbuf_memory_read(scalar, pointer, at, bytes, readonly);
             let word = if bytes < 4 {
-                self.module.with_id(113, self.uint_ty, &[word])
+                spv_result!(self.module, OpUConvert, self.uint_ty, unsigned_value: IdRef::from(word))
             } else {
                 word
             };
@@ -120,12 +127,10 @@ impl Gen {
             self.module.label_id(failed_done);
             self.module.branch(done);
             self.module.label_id(done);
-            let result = self.module.with_id(
-                245,
-                self.uint_ty,
-                &[word, read_done, self.zero, failed_done],
-            );
-            self.module.code(254, &[result]);
+            let result = spv_result!(self.module, OpPhi, self.uint_ty, pair_id_ref_id_ref: [(IdRef::from(word), IdRef::from(read_done)), (IdRef::from(self.zero), IdRef::from(failed_done))].into_iter().collect());
+            self.module.emit(OpReturnValue {
+                value: IdRef::from(result),
+            });
             self.module.function_end();
         }
     }

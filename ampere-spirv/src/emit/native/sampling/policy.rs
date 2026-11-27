@@ -1,5 +1,6 @@
 //! Select compact sampler behaviour once before typed image dispatch.
 use super::*;
+use rspirv2::operand::IdRef;
 
 #[derive(Clone, Copy)]
 pub(in crate::emit::native) struct Policy {
@@ -62,7 +63,7 @@ impl Gen {
         }
         let middle = runs.len() / 2;
         let boundary = self.uconst(runs[middle].0);
-        let lower = self.module.with_id(176, self.bool_ty, &[element, boundary]);
+        let lower = spv_binary!(self.module, OpULessThan, self.bool_ty, element, boundary);
         let left = self.module.id();
         let right = self.module.id();
         let left_done = self.module.id();
@@ -81,7 +82,6 @@ impl Gen {
         self.module.label_id(right_done);
         self.module.branch(done);
         self.module.label_id(done);
-        self.module
-            .with_id(245, self.uint_ty, &[a, left_done, b, right_done])
+        spv_result!(self.module, OpPhi, self.uint_ty, pair_id_ref_id_ref: [(IdRef::from(a), IdRef::from(left_done)), (IdRef::from(b), IdRef::from(right_done))].into_iter().collect())
     }
 }

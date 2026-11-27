@@ -3,6 +3,9 @@
 //! hardware summation order need not match the software FMA reference bitwise.
 use super::*;
 use crate::instruction::Word;
+use rspirv2::core::inst::OpControlBarrier;
+use rspirv2::core::operands::{BuiltIn, Capability, Decoration, StorageClass};
+use rspirv2::operand::{IdMemorySemantics, IdScope};
 mod effects;
 mod operands;
 mod pair;
@@ -114,19 +117,19 @@ impl State {
             1
         };
         module.extension("SPV_KHR_cooperative_matrix");
-        module.capability_raw(6022);
-        module.capability_raw(9);
+        module.capability(Capability::CooperativeMatrixKHR);
+        module.capability(Capability::Float16);
         let half = module.type_half();
         let length = module.constant(uint, words.checked_mul(banks as u32)?);
         // KHR cooperative load/store interpret the pointed-to storage as matrix
         // components. A u32 therefore carries two F16 components without an
         // unpack-to-F32 conversion or separate scalar shared-memory accesses.
         let array = module.type_array(uint, length);
-        let pointer = module.type_pointer(4, array);
-        let scratch = module.variable(pointer, 4);
-        let pointer = module.type_pointer(1, uint);
-        let subgroup = module.variable(pointer, 1);
-        module.decorate(subgroup, 11, &[40]);
+        let pointer = module.type_pointer(StorageClass::Workgroup, array);
+        let scratch = module.variable(pointer, StorageClass::Workgroup);
+        let pointer = module.type_pointer(StorageClass::Input, uint);
+        let subgroup = module.variable(pointer, StorageClass::Input);
+        module.decorate(subgroup, Decoration::BuiltIn(BuiltIn::SubgroupId));
         let scope = module.constant(uint, 3);
         let dimension = module.constant(uint, 16);
         let types = std::array::from_fn(|use_| {
@@ -152,22 +155,28 @@ impl State {
 impl Gen {
     fn native_matrix_pointer(&mut self, index: u32) -> u32 {
         let state = self.native.as_ref().unwrap().matrix.unwrap();
-        let pointer = self.module.type_pointer(4, self.uint_ty);
+        let pointer = self
+            .module
+            .type_pointer(StorageClass::Workgroup, self.uint_ty);
         self.module.access_chain(pointer, state.scratch, &[index])
     }
     fn native_matrix_index(&mut self, base: u32, offset: u32) -> u32 {
         let offset = self.uconst(offset);
-        self.module.with_id(128, self.uint_ty, &[base, offset])
+        spv_binary!(self.module, OpIAdd, self.uint_ty, base, offset)
     }
     fn native_matrix_put(&mut self, base: u32, offset: u32, value: u32) {
         let index = self.native_matrix_index(base, offset);
         let pointer = self.native_matrix_pointer(index);
-        self.coherent_store(pointer, value, 4);
+        self.coherent_store(pointer, value, StorageClass::Workgroup);
     }
     fn native_matrix_barrier(&mut self) {
         let scope = self.uconst(3);
         let semantics = self.memory_semantics(0x108);
-        self.module.code(224, &[scope, scope, semantics]);
+        self.module.emit(OpControlBarrier {
+            execution: IdScope::from(scope),
+            memory: IdScope::from(scope),
+            semantics: IdMemorySemantics::from(semantics),
+        });
     }
     pub(super) fn native_cooperative_hmma(&mut self, word: Word, depth: u8) -> Result<(), Error> {
         let layout = self.native_matrix_layout(1, 0);

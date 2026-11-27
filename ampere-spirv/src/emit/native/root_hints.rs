@@ -1,5 +1,6 @@
 //! Queue-proven translation metadata, never snapshots of guest pointer contents.
 use super::*;
+use rspirv2::operand::IdRef;
 
 #[derive(Clone, Copy)]
 struct Entry {
@@ -86,16 +87,14 @@ impl Gen {
         let count = self.native_root32(ROOT_HINT_COUNT_WORD);
         let ty = self.native.as_ref().unwrap().uint64;
         let zero = self.native_u64(0);
-        let present = self.module.with_id(171, self.bool_ty, &[directory, zero]);
+        let present = spv_binary!(self.module, OpINotEqual, self.bool_ty, directory, zero);
         for (slot, requests) in requests.into_iter().enumerate() {
             if requests.is_empty() {
                 continue;
             }
             let index = self.uconst(slot as u32);
-            let in_bounds = self.module.with_id(176, self.bool_ty, &[index, count]);
-            let valid = self
-                .module
-                .with_id(167, self.bool_ty, &[present, in_bounds]);
+            let in_bounds = spv_binary!(self.module, OpULessThan, self.bool_ty, index, count);
+            let valid = spv_binary!(self.module, OpLogicalAnd, self.bool_ty, present, in_bounds);
             let absent = self.module.id();
             let load = self.module.id();
             let merge = self.module.id();
@@ -119,20 +118,16 @@ impl Gen {
             let access = self.native_metadata32(at);
             self.module.branch(merge);
             self.module.label_id(merge);
-            let base = self.module.with_id(245, ty, &[zero, absent, base, load]);
-            let physical = self
-                .module
-                .with_id(245, ty, &[zero, absent, physical, load]);
-            let bytes = self.module.with_id(245, ty, &[zero, absent, bytes, load]);
-            let access = self
-                .module
-                .with_id(245, self.uint_ty, &[self.zero, absent, access, load]);
+            let base = spv_result!(self.module, OpPhi, ty, pair_id_ref_id_ref: [(IdRef::from(zero), IdRef::from(absent)), (IdRef::from(base), IdRef::from(load))].into_iter().collect());
+            let physical = spv_result!(self.module, OpPhi, ty, pair_id_ref_id_ref: [(IdRef::from(zero), IdRef::from(absent)), (IdRef::from(physical), IdRef::from(load))].into_iter().collect());
+            let bytes = spv_result!(self.module, OpPhi, ty, pair_id_ref_id_ref: [(IdRef::from(zero), IdRef::from(absent)), (IdRef::from(bytes), IdRef::from(load))].into_iter().collect());
+            let access = spv_result!(self.module, OpPhi, self.uint_ty, pair_id_ref_id_ref: [(IdRef::from(self.zero), IdRef::from(absent)), (IdRef::from(access), IdRef::from(load))].into_iter().collect());
             let span = Span {
                 base,
                 bytes,
                 access,
             };
-            let bias = self.module.with_id(130, ty, &[physical, base]);
+            let bias = spv_binary!(self.module, OpISub, ty, physical, base);
             for (bytes, access) in requests {
                 let entry = self.native_prepare_hint(span, bias, bytes, access);
                 self.native
@@ -148,23 +143,33 @@ impl Gen {
     fn native_prepare_hint(&mut self, span: Span, bias: u32, bytes: u32, access: u32) -> Entry {
         let ty = self.native.as_ref().unwrap().uint64;
         let need = self.native_u64(u64::from(bytes));
-        let enough = self.module.with_id(174, self.bool_ty, &[span.bytes, need]);
+        let enough = spv_binary!(
+            self.module,
+            OpUGreaterThanEqual,
+            self.bool_ty,
+            span.bytes,
+            need
+        );
         let requested = self.uconst(access);
-        let flags = self
-            .module
-            .with_id(199, self.uint_ty, &[span.access, requested]);
-        let permitted = self.module.with_id(170, self.bool_ty, &[flags, requested]);
-        let valid = self.module.with_id(167, self.bool_ty, &[enough, permitted]);
-        let limit = self.module.with_id(130, ty, &[span.bytes, need]);
+        let flags = spv_binary!(
+            self.module,
+            OpBitwiseAnd,
+            self.uint_ty,
+            span.access,
+            requested
+        );
+        let permitted = spv_binary!(self.module, OpIEqual, self.bool_ty, flags, requested);
+        let valid = spv_binary!(self.module, OpLogicalAnd, self.bool_ty, enough, permitted);
+        let limit = spv_binary!(self.module, OpISub, ty, span.bytes, need);
         let upper = self.native_add(span.base, limit);
-        let overflow = self.module.with_id(176, self.bool_ty, &[upper, span.base]);
+        let overflow = spv_binary!(self.module, OpULessThan, self.bool_ty, upper, span.base);
         let maximum = self.native_u64(u64::MAX);
         // Preserve the original non-wrapping guest >= base domain even if
         // the metadata extent itself extends beyond the address space.
-        let upper = self.module.with_id(169, ty, &[overflow, maximum, upper]);
-        let lower = self.module.with_id(169, ty, &[valid, span.base, maximum]);
+        let upper = self.module.select(ty, overflow, maximum, upper);
+        let lower = self.module.select(ty, valid, span.base, maximum);
         let zero = self.native_u64(0);
-        let upper = self.module.with_id(169, ty, &[valid, upper, zero]);
+        let upper = self.module.select(ty, valid, upper, zero);
         // An empty or unpermitted hint is the impossible interval [MAX, 0].
         Entry { lower, upper, bias }
     }
@@ -194,16 +199,24 @@ impl Gen {
         // Reverse selection preserves the original first matching hint, including
         // a matched physical-zero sentinel. No guest bytes are read here.
         for entry in entries.into_iter().rev() {
-            let after = self
-                .module
-                .with_id(174, self.bool_ty, &[guest, entry.lower]);
-            let before = self
-                .module
-                .with_id(178, self.bool_ty, &[guest, entry.upper]);
-            let valid = self.module.with_id(167, self.bool_ty, &[after, before]);
+            let after = spv_binary!(
+                self.module,
+                OpUGreaterThanEqual,
+                self.bool_ty,
+                guest,
+                entry.lower
+            );
+            let before = spv_binary!(
+                self.module,
+                OpULessThanEqual,
+                self.bool_ty,
+                guest,
+                entry.upper
+            );
+            let valid = spv_binary!(self.module, OpLogicalAnd, self.bool_ty, after, before);
             let admitted = self.native_add(guest, entry.bias);
-            physical = self.module.with_id(169, ty, &[valid, admitted, physical]);
-            matched = self.module.with_id(166, self.bool_ty, &[matched, valid]);
+            physical = self.module.select(ty, valid, admitted, physical);
+            matched = spv_binary!(self.module, OpLogicalOr, self.bool_ty, matched, valid);
         }
         if let Some(result) =
             self.native_outlined_hint_span(guest, bytes, access, matched, physical)

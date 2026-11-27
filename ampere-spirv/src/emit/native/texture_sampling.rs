@@ -3,6 +3,9 @@ use super::images::Declaration;
 use super::sampling::Policy;
 use super::*;
 use crate::instruction::Word;
+use rspirv2::core::operands::Decoration;
+use rspirv2::core::operands::ImageOperands;
+use rspirv2::operand::IdRef;
 
 impl Gen {
     pub(super) fn native_texture(&mut self, word: Word) -> Result<(), Error> {
@@ -20,9 +23,15 @@ impl Gen {
         let use_ = crate::analysis::image_use(word, self.native.as_ref().unwrap().site).unwrap();
         let handle = self.native_image_handle(use_);
         let mask = self.uconst(0xfffff);
-        let texture = self.module.with_id(199, self.uint_ty, &[handle, mask]);
+        let texture = spv_binary!(self.module, OpBitwiseAnd, self.uint_ty, handle, mask);
         let shift = self.uconst(20);
-        let sampler_handle = self.module.with_id(194, self.uint_ty, &[handle, shift]);
+        let sampler_handle = spv_shift!(
+            self.module,
+            OpShiftRightLogical,
+            self.uint_ty,
+            handle,
+            shift
+        );
         let n = self.native.as_ref().unwrap();
         let candidates: Vec<_> = n
             .images
@@ -86,7 +95,7 @@ impl Gen {
                     sampler.binding.uses_runtime_map_policy(),
                 );
                 let count = self.uconst(sampler.descriptor_count);
-                let valid = self.module.with_id(176, self.bool_ty, &[element, count]);
+                let valid = spv_binary!(self.module, OpULessThan, self.bool_ty, element, count);
                 let policy = self.native_sampler_policy(&sampler.binding, element, retained_policy);
                 (sampler, element, valid, policy)
             })
@@ -95,7 +104,7 @@ impl Gen {
         for image in candidates {
             let element = self.native_image_element(image.lookup, texture);
             let count = self.uconst(image.binding.count);
-            let image_valid = self.module.with_id(176, self.bool_ty, &[element, count]);
+            let image_valid = spv_binary!(self.module, OpULessThan, self.bool_ty, element, count);
             for (sampler, sampler_element, sampler_valid, policy) in &samplers {
                 let (sampler_element, sampler_valid) = (*sampler_element, *sampler_valid);
                 let offset = if matches!(word.opcode(), 0xb63 | 0xf63) {
@@ -103,12 +112,20 @@ impl Gen {
                 } else {
                     operands.offset.is_some()
                 };
-                let directory_valid =
-                    self.module
-                        .with_id(167, self.bool_ty, &[image_valid, sampler_valid]);
-                matched = self
-                    .module
-                    .with_id(166, self.bool_ty, &[matched, directory_valid]);
+                let directory_valid = spv_binary!(
+                    self.module,
+                    OpLogicalAnd,
+                    self.bool_ty,
+                    image_valid,
+                    sampler_valid
+                );
+                matched = spv_binary!(
+                    self.module,
+                    OpLogicalOr,
+                    self.bool_ty,
+                    matched,
+                    directory_valid
+                );
                 let supported = self.native_sampler_supported(
                     word,
                     &image,
@@ -117,12 +134,20 @@ impl Gen {
                     directory_valid,
                     sampler_handle,
                 );
-                let sampler_valid =
-                    self.module
-                        .with_id(167, self.bool_ty, &[sampler_valid, supported]);
-                let valid = self
-                    .module
-                    .with_id(167, self.bool_ty, &[image_valid, sampler_valid]);
+                let sampler_valid = spv_binary!(
+                    self.module,
+                    OpLogicalAnd,
+                    self.bool_ty,
+                    sampler_valid,
+                    supported
+                );
+                let valid = spv_binary!(
+                    self.module,
+                    OpLogicalAnd,
+                    self.bool_ty,
+                    image_valid,
+                    sampler_valid
+                );
                 let body = self.module.id();
                 let merge = self.module.id();
                 self.module.selection_merge(merge);
@@ -137,11 +162,9 @@ impl Gen {
                 );
                 let sampler_element = if sampler.numeric == SamplerNumeric::Mixed {
                     let two = self.uconst(2);
-                    let base = self
-                        .module
-                        .with_id(132, self.uint_ty, &[sampler_element, two]);
+                    let base = spv_binary!(self.module, OpIMul, self.uint_ty, sampler_element, two);
                     let kind = self.uconst(u32::from(image.binding.component != Scalar::Float));
-                    self.module.with_id(128, self.uint_ty, &[base, kind])
+                    spv_binary!(self.module, OpIAdd, self.uint_ty, base, kind)
                 } else {
                     sampler_element
                 };
@@ -153,11 +176,9 @@ impl Gen {
                     sampler.physical_count,
                 );
                 let sampled_type = self.module.type_sampled_image(image.image);
-                let sampled = self
-                    .module
-                    .with_id(86, sampled_type, &[image_id, sampler_id]);
+                let sampled = spv_result!(self.module, OpSampledImage, sampled_type, image: IdRef::from(image_id), sampler: IdRef::from(sampler_id));
                 if image.binding.count != 1 || sampler.physical_count != 1 {
-                    self.module.decorate(sampled, 5300, &[]);
+                    self.module.decorate(sampled, Decoration::NonUniform);
                 }
                 match word.opcode() {
                     0xb63 | 0xf63 => self.native_gather(word, &image, sampled, *policy)?,
@@ -202,7 +223,7 @@ impl Gen {
         if image.binding.arrayed {
             let register = operands.coordinates[0];
             let layer = self.reg(register);
-            let layer = self.module.with_id(112, self.float_ty, &[layer]);
+            let layer = spv_result!(self.module, OpConvertUToF, self.float_ty, unsigned_value: IdRef::from(layer));
             coordinates.remove(0);
             coordinates.push(layer);
         }
@@ -213,16 +234,13 @@ impl Gen {
             let ty = self
                 .module
                 .type_vector(self.float_ty, coordinates.len() as u32);
-            self.module.with_id(80, ty, &coordinates)
+            self.module.construct(ty, &coordinates)
         };
-        let mut arguments = vec![sampled, coordinate];
-        let depth = if let Some(reference) = operands.reference {
+        let reference = operands.reference.map(|reference| {
             let value = self.reg(reference);
-            arguments.push(self.bitcast(self.float_ty, value));
-            true
-        } else {
-            false
-        };
+            IdRef::from(self.bitcast(self.float_ty, value))
+        });
+        let depth = reference.is_some();
         // Physical depth images also support ordinary, non-comparison reads.
         // Only Dref operations require a comparison-capable depth image.
         if depth && !image.binding.depth {
@@ -231,24 +249,26 @@ impl Gen {
         let mode = word.bits(87, 3);
         let explicit =
             gradients.is_some() || matches!(mode, 1 | 3 | 7) || self.stage != Stage::Fragment;
-        let mut image_operands = 0;
-        let mut extra = Vec::new();
+        let mut image_operands = None;
         if let Some((dx, dy)) = gradients {
-            image_operands |= 4;
-            extra.extend([dx, dy]);
+            image_operands
+                .get_or_insert_with(ImageOperands::new)
+                .set_grad(Some((IdRef::from(dx), IdRef::from(dy))));
         } else if matches!(mode, 2 | 6) {
             // Bias uses implicit fragment derivatives; explicit stages have no
             // legal derivatives and the native base level is zero.
             if self.stage != Stage::Fragment {
                 return Err(self.native_mode(word));
             }
-            image_operands |= 1;
             let value = self.reg(operands.lod.unwrap());
-            extra.push(self.bitcast(self.float_ty, value));
+            image_operands
+                .get_or_insert_with(ImageOperands::new)
+                .set_bias(Some(IdRef::from(self.bitcast(self.float_ty, value))));
         } else if explicit {
-            image_operands |= 2;
             let value = operands.lod.map(|r| self.reg(r)).unwrap_or(self.zero);
-            extra.push(self.bitcast(self.float_ty, value));
+            image_operands
+                .get_or_insert_with(ImageOperands::new)
+                .set_lod(Some(IdRef::from(self.bitcast(self.float_ty, value))));
         }
         if let Some(offset) = operands.offset {
             self.native_offset_operand(true)?;
@@ -265,35 +285,38 @@ impl Gen {
                 let start = self.uconst(component * 4);
                 let width = self.uconst(4);
                 offsets.push(
-                    self.module
-                        .with_id(202, self.int_ty, &[packed, start, width]),
+                    spv_result!(self.module, OpBitFieldSExtract, self.int_ty, base: IdRef::from(packed), offset: IdRef::from(start), count: IdRef::from(width)),
                 );
             }
             let offset = if dimensions == 1 {
                 offsets[0]
             } else {
                 let ty = self.module.type_vector(self.int_ty, dimensions);
-                self.module.with_id(80, ty, &offsets)
+                self.module.construct(ty, &offsets)
             };
-            image_operands |= 16;
-            extra.push(offset);
-        }
-        if image_operands != 0 {
-            arguments.push(image_operands);
-            arguments.extend(extra);
+            image_operands
+                .get_or_insert_with(ImageOperands::new)
+                .set_offset(Some(IdRef::from(offset)));
         }
         let ty = if depth {
             self.float_ty
         } else {
             self.module.type_vector(image.scalar, 4)
         };
-        let opcode = match (depth, explicit) {
-            (false, false) => 87,
-            (false, true) => 88,
-            (true, false) => 89,
-            (true, true) => 90,
+        let result = match (reference, explicit) {
+            (None, false) => {
+                spv_result!(self.module, OpImageSampleImplicitLod, ty, sampled_image: IdRef::from(sampled), coordinate: IdRef::from(coordinate), image_operands: image_operands)
+            }
+            (None, true) => {
+                spv_result!(self.module, OpImageSampleExplicitLod, ty, sampled_image: IdRef::from(sampled), coordinate: IdRef::from(coordinate), image_operands: image_operands.expect("explicit sample has LOD or gradients"))
+            }
+            (Some(reference), false) => {
+                spv_result!(self.module, OpImageSampleDrefImplicitLod, ty, sampled_image: IdRef::from(sampled), coordinate: IdRef::from(coordinate), id_ref: reference, image_operands: image_operands)
+            }
+            (Some(reference), true) => {
+                spv_result!(self.module, OpImageSampleDrefExplicitLod, ty, sampled_image: IdRef::from(sampled), coordinate: IdRef::from(coordinate), id_ref: reference, image_operands: image_operands.expect("explicit sample has LOD or gradients"))
+            }
         };
-        let result = self.module.with_id(opcode, ty, &arguments);
         let mut values = Vec::new();
         for component in 0..4 {
             if word.bits(72, 4) & (1 << component) == 0 {
@@ -302,7 +325,7 @@ impl Gen {
             let value = if depth {
                 result
             } else {
-                self.module.with_id(81, image.scalar, &[result, component])
+                self.module.extract(image.scalar, result, component)
             };
             values.push(if depth || image.binding.component != Scalar::Uint {
                 self.bitcast(self.uint_ty, value)

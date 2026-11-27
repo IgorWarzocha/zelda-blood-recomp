@@ -1,13 +1,17 @@
 //! Arrayed geometry/tessellation IO. Native vertex handles index actual input
 //! vertices; tessellation-control output is owned by BuiltIn InvocationId.
 use super::*;
+mod modes;
 use crate::instruction::Word;
+use rspirv2::core::inst::{OpEmitVertex, OpEndPrimitive};
+use rspirv2::core::operands::{BuiltIn, Capability, Decoration, ExecutionMode, StorageClass};
+use rspirv2::operand::LiteralInteger;
 
 #[derive(Clone, Copy)]
 struct Attribute {
     variable: u32,
     scalar: u32,
-    storage: u32,
+    storage: StorageClass,
     vertices: u32,
     component: Option<u32>,
 }
@@ -16,7 +20,7 @@ pub(in crate::emit) struct State {
     attributes: BTreeMap<(u32, bool, bool), Attribute>,
     invocation: u32,
     input_vertices: u32,
-    modes: Vec<(u32, Vec<u32>)>,
+    modes: Vec<ExecutionMode>,
 }
 
 impl State {
@@ -33,76 +37,11 @@ impl State {
         ) {
             return Ok(None);
         }
-        let mut modes = Vec::new();
-        let input_vertices = match guest.stage {
-            Stage::Geometry => {
-                let input = spec.geometry_input.ok_or(Error::Control)?;
-                modes.push((
-                    match input {
-                        GeometryInput::Points => 19,
-                        GeometryInput::Lines => 20,
-                        GeometryInput::LinesAdjacency => 21,
-                        GeometryInput::Triangles => 22,
-                        GeometryInput::TrianglesAdjacency => 23,
-                    },
-                    vec![],
-                ));
-                modes.push((0, vec![guest.info.invocations]));
-                modes.push((
-                    match guest.info.output_topology {
-                        1 => 27,
-                        6 => 28,
-                        7 => 29,
-                        _ => return Err(Error::Control),
-                    },
-                    vec![],
-                ));
-                if guest.info.max_output_vertices == 0 {
-                    return Err(Error::Control);
-                }
-                modes.push((26, vec![guest.info.max_output_vertices]));
-                input.vertices()
-            }
-            Stage::TessControl => {
-                if guest.info.max_output_vertices == 0 || guest.info.max_output_vertices > 32 {
-                    return Err(Error::Control);
-                }
-                modes.push((26, vec![guest.info.max_output_vertices]));
-                spec.patch_vertices
-            }
-            Stage::TessEval => {
-                let tess = spec.tess_eval.ok_or(Error::Control)?;
-                modes.push((
-                    match tess.domain {
-                        TessDomain::Triangles => 22,
-                        TessDomain::Quads => 24,
-                        TessDomain::Isolines => 25,
-                    },
-                    vec![],
-                ));
-                modes.push((
-                    match tess.spacing {
-                        TessSpacing::Equal => 1,
-                        TessSpacing::FractionalEven => 2,
-                        TessSpacing::FractionalOdd => 3,
-                    },
-                    vec![],
-                ));
-                modes.push((if tess.clockwise { 4 } else { 5 }, vec![]));
-                if tess.point_mode {
-                    modes.push((10, vec![]));
-                }
-                spec.patch_vertices
-            }
-            _ => unreachable!(),
-        };
-        if input_vertices == 0 || input_vertices > 32 {
-            return Err(Error::Control);
-        }
+        let (modes, input_vertices) = modes::declarations(guest, spec)?;
         let invocation = if matches!(guest.stage, Stage::Geometry | Stage::TessControl) {
-            let pointer = module.type_pointer(1, uint);
-            let variable = module.variable(pointer, 1);
-            module.decorate(variable, 11, &[8]);
+            let pointer = module.type_pointer(StorageClass::Input, uint);
+            let variable = module.variable(pointer, StorageClass::Input);
+            module.decorate(variable, Decoration::BuiltIn(BuiltIn::InvocationId));
             variable
         } else {
             0
@@ -138,15 +77,27 @@ impl State {
                 if !patch && matches!(address, 0x2f0 | 0x2f4) && guest.stage == Stage::TessEval {
                     output = false;
                 }
-                let storage = if output { 3 } else { 1 };
+                let storage = if output {
+                    StorageClass::Output
+                } else {
+                    StorageClass::Input
+                };
                 let (group, component, width, builtin, location, scalar, per_vertex) = if patch {
                     match address {
-                        0..=0xc => (0, Some(address / 4), 4, Some(11), None, float, false),
+                        0..=0xc => (
+                            0,
+                            Some(address / 4),
+                            4,
+                            Some(BuiltIn::TessLevelOuter),
+                            None,
+                            float,
+                            false,
+                        ),
                         0x10..=0x14 => (
                             0x10,
                             Some((address - 0x10) / 4),
                             2,
-                            Some(12),
+                            Some(BuiltIn::TessLevelInner),
                             None,
                             float,
                             false,
@@ -169,18 +120,50 @@ impl State {
                     }
                 } else {
                     match address {
-                        0x5c if output && guest.stage == Stage::Geometry => {
-                            (address, None, 1, Some(4432), None, uint, false)
+                        0x5c if output && guest.stage == Stage::Geometry => (
+                            address,
+                            None,
+                            1,
+                            Some(BuiltIn::PrimitiveShadingRateKHR),
+                            None,
+                            uint,
+                            false,
+                        ),
+                        0x60 => (
+                            address,
+                            None,
+                            1,
+                            Some(BuiltIn::PrimitiveId),
+                            None,
+                            int,
+                            false,
+                        ),
+                        0x64 if output => {
+                            (address, None, 1, Some(BuiltIn::Layer), None, int, false)
                         }
-                        0x60 => (address, None, 1, Some(7), None, int, false),
-                        0x64 if output => (address, None, 1, Some(9), None, int, false),
-                        0x68 if output => (address, None, 1, Some(10), None, int, false),
-                        0x6c if output => (address, None, 1, Some(1), None, float, true),
+                        0x68 if output => (
+                            address,
+                            None,
+                            1,
+                            Some(BuiltIn::ViewportIndex),
+                            None,
+                            int,
+                            false,
+                        ),
+                        0x6c if output => (
+                            address,
+                            None,
+                            1,
+                            Some(BuiltIn::PointSize),
+                            None,
+                            float,
+                            true,
+                        ),
                         0x70..=0x7c => (
                             0x70,
                             Some((address - 0x70) / 4),
                             4,
-                            Some(0),
+                            Some(BuiltIn::Position),
                             None,
                             float,
                             true,
@@ -216,12 +199,12 @@ impl State {
                             )
                         }
                         0x2c0..=0x2dc => {
-                            module.capability_raw(32);
+                            module.capability(Capability::ClipDistance);
                             (
                                 0x2c0,
                                 Some((address - 0x2c0) / 4),
                                 8,
-                                Some(3),
+                                Some(BuiltIn::ClipDistance),
                                 None,
                                 float,
                                 true,
@@ -231,7 +214,7 @@ impl State {
                             0x2f0,
                             Some((address - 0x2f0) / 4),
                             3,
-                            Some(13),
+                            Some(BuiltIn::TessCoord),
                             None,
                             float,
                             false,
@@ -259,9 +242,9 @@ impl State {
                 let variable = if let Some(&variable) = declarations.get(&key) {
                     variable
                 } else {
-                    let mut ty = if width == 4 && builtin == Some(0) {
+                    let mut ty = if width == 4 && builtin == Some(BuiltIn::Position) {
                         module.type_vector(scalar, 4)
-                    } else if builtin == Some(13) {
+                    } else if builtin == Some(BuiltIn::TessCoord) {
                         module.type_vector(scalar, 3)
                     } else if width > 1 {
                         let length = module.constant(uint, width);
@@ -276,14 +259,14 @@ impl State {
                     let pointer = module.type_pointer(storage, ty);
                     let variable = module.variable(pointer, storage);
                     if let Some(builtin) = builtin {
-                        module.decorate(variable, 11, &[builtin]);
+                        module.decorate(variable, Decoration::BuiltIn(builtin));
                     }
                     if let Some((location, component)) = location {
-                        module.decorate(variable, 30, &[location]);
-                        module.decorate(variable, 31, &[component]);
+                        module.decorate(variable, Decoration::Location(LiteralInteger(location)));
+                        module.decorate(variable, Decoration::Component(LiteralInteger(component)));
                     }
                     if patch {
-                        module.decorate(variable, 15, &[]);
+                        module.decorate(variable, Decoration::Patch);
                     }
                     declarations.insert(key, variable);
                     variable
@@ -322,8 +305,8 @@ impl State {
 impl Gen {
     pub(in crate::emit) fn native_vertex_modes(&mut self, function: u32) {
         if let Some(stage) = self.native.as_ref().and_then(|n| n.vertex_stage.as_ref()) {
-            for (mode, literals) in stage.modes.clone() {
-                self.module.execution_mode(function, mode, &literals);
+            for mode in stage.modes.iter().cloned() {
+                self.module.execution_mode(function, mode);
             }
         }
     }
@@ -374,7 +357,7 @@ impl Gen {
                     vertex
                 };
                 let limit = self.uconst(attribute.vertices);
-                let valid = self.module.with_id(176, self.bool_ty, &[vertex, limit]);
+                let valid = spv_binary!(self.module, OpULessThan, self.bool_ty, vertex, limit);
                 let body = self.module.id();
                 let fault = self.module.id();
                 self.module.selection_merge(merge);
@@ -462,10 +445,10 @@ impl Gen {
             return Err(self.native_mode(word));
         }
         if word.bits(78, 1) != 0 {
-            self.module.code(218, &[]);
+            self.module.emit(OpEmitVertex);
         }
         if word.bits(79, 1) != 0 {
-            self.module.code(219, &[]);
+            self.module.emit(OpEndPrimitive);
         }
         Ok(())
     }

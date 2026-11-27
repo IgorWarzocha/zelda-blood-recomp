@@ -1,5 +1,6 @@
 //! Unknown PCs retain every legal entry without merging every register at each one.
 use super::*;
+use rspirv2::operand::{IdRef, LiteralConst};
 mod chains;
 
 struct Region<'a> {
@@ -61,7 +62,7 @@ impl Gen {
         let checked_pc = finish.map(|finish| {
             let pc = self.load(self.fn_uint, self.pc);
             let finish = self.uconst(finish as u32);
-            let done = self.module.with_id(170, self.bool_ty, &[pc, finish]);
+            let done = spv_binary!(self.module, OpIEqual, self.bool_ty, pc, finish);
             (pc, done)
         });
         self.module.loop_merge(exit, cont);
@@ -80,15 +81,16 @@ impl Gen {
             .flat_map(|&ordinal| {
                 let region = &regions[ordinal];
                 let label = labels[ordinal];
-                (region.index..region.entry_end).map(move |index| (index as u32, label))
+                (region.index..region.entry_end)
+                    .map(move |index| (LiteralConst::from(index as u32), IdRef::from(label)))
             })
             .collect();
         self.module.selection_merge(after);
-        self.module.switch(pc, missing, &cases);
+        self.module.switch(pc, missing, cases)?;
         self.module.label_id(missing);
         if self.native.is_some() {
             let shift = self.uconst(4);
-            let byte = self.module.with_id(196, self.uint_ty, &[pc, shift]);
+            let byte = spv_shift!(self.module, OpShiftLeftLogical, self.uint_ty, pc, shift);
             let address = self.native_widen(byte);
             self.native_fault(address, 16, crate::interface::ACCESS_EXECUTE, u32::MAX);
         }
@@ -271,7 +273,7 @@ impl Gen {
         let first = self.uconst(start as u32);
         // A direct fallthrough still carries its earlier dispatch PC. It also
         // enters the complete region, without any per-instruction entry checks.
-        let complete = self.module.with_id(178, self.bool_ty, &[pc, first]);
+        let complete = spv_binary!(self.module, OpULessThanEqual, self.bool_ty, pc, first);
         let full = self.module.id();
         let partial = self.module.id();
         let done = self.module.id();
@@ -285,7 +287,7 @@ impl Gen {
         // without merging the whole register file at every original case.
         for index in start + 1..end - 1 {
             let site = self.uconst(index as u32);
-            let entered = self.module.with_id(178, self.bool_ty, &[pc, site]);
+            let entered = spv_binary!(self.module, OpULessThanEqual, self.bool_ty, pc, site);
             let run = self.module.id();
             let next = self.module.id();
             self.module.selection_merge(next);

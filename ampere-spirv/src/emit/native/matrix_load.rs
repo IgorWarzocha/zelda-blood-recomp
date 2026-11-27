@@ -1,6 +1,7 @@
 //! Guest matrix-fragment loads with exact shared-memory admission.
 use super::*;
 use crate::instruction::Word;
+use rspirv2::core::operands::StorageClass;
 mod outlined;
 mod transpose;
 pub(super) use outlined::Load;
@@ -26,7 +27,7 @@ impl Gen {
         let mut base = self.reg(word.bits(24, 8) as u8);
         if word.bits(91, 1) != 0 {
             let uniform = self.native_uniform(word.bits(32, 6));
-            base = self.module.with_id(128, self.uint_ty, &[base, uniform]);
+            base = spv_binary!(self.module, OpIAdd, self.uint_ty, base, uniform);
         } else if word.bits(32, 8) != 0 {
             return Err(self.native_mode(word));
         }
@@ -48,32 +49,38 @@ impl Gen {
         let lane = self.native_lane();
         let three = self.uconst(3);
         let two = self.uconst(2);
-        let row = self.module.with_id(194, self.uint_ty, &[lane, two]);
-        let column = self.module.with_id(199, self.uint_ty, &[lane, three]);
+        let row = spv_shift!(self.module, OpShiftRightLogical, self.uint_ty, lane, two);
+        let column = spv_binary!(self.module, OpBitwiseAnd, self.uint_ty, lane, three);
         let mut addresses = Vec::new();
         for matrix in 0..count {
             if transposed {
-                let first_row = self.module.with_id(196, self.uint_ty, &[column, self.one]);
-                let column_byte = self.module.with_id(196, self.uint_ty, &[row, self.one]);
+                let first_row = spv_shift!(
+                    self.module,
+                    OpShiftLeftLogical,
+                    self.uint_ty,
+                    column,
+                    self.one
+                );
+                let column_byte =
+                    spv_shift!(self.module, OpShiftLeftLogical, self.uint_ty, row, self.one);
                 for half in 0..2 {
                     let bump = self.uconst(matrix * 8 + half);
-                    let source_lane = self.module.with_id(128, self.uint_ty, &[first_row, bump]);
+                    let source_lane =
+                        spv_binary!(self.module, OpIAdd, self.uint_ty, first_row, bump);
                     let address = self.native_shuffle(base, source_lane);
-                    let address = self
-                        .module
-                        .with_id(128, self.uint_ty, &[address, column_byte]);
-                    let address = self.module.with_id(128, self.uint_ty, &[address, offset]);
+                    let address =
+                        spv_binary!(self.module, OpIAdd, self.uint_ty, address, column_byte);
+                    let address = spv_binary!(self.module, OpIAdd, self.uint_ty, address, offset);
                     addresses.push(address);
                 }
             } else {
                 let bump = self.uconst(matrix * 8);
-                let source_lane = self.module.with_id(128, self.uint_ty, &[row, bump]);
+                let source_lane = spv_binary!(self.module, OpIAdd, self.uint_ty, row, bump);
                 let address = self.native_shuffle(base, source_lane);
-                let column_byte = self.module.with_id(196, self.uint_ty, &[column, two]);
-                let address = self
-                    .module
-                    .with_id(128, self.uint_ty, &[address, column_byte]);
-                let address = self.module.with_id(128, self.uint_ty, &[address, offset]);
+                let column_byte =
+                    spv_shift!(self.module, OpShiftLeftLogical, self.uint_ty, column, two);
+                let address = spv_binary!(self.module, OpIAdd, self.uint_ty, address, column_byte);
+                let address = spv_binary!(self.module, OpIAdd, self.uint_ty, address, offset);
                 addresses.push(address);
             }
         }
@@ -107,24 +114,22 @@ impl Gen {
                     (
                         self.module
                             .ext(self.uint_ty, self.glsl, 41, &[*a_max, *b_max]),
-                        self.module.with_id(197, self.uint_ty, &[*a_bits, *b_bits]),
+                        spv_binary!(self.module, OpBitwiseOr, self.uint_ty, *a_bits, *b_bits),
                     )
                 })
                 .collect();
         }
         let (maximum, bits) = ranges[0];
         let mask = self.uconst(bytes - 1);
-        let alignment = self.module.with_id(199, self.uint_ty, &[bits, mask]);
-        let aligned = self
-            .module
-            .with_id(170, self.bool_ty, &[alignment, self.zero]);
+        let alignment = spv_binary!(self.module, OpBitwiseAnd, self.uint_ty, bits, mask);
+        let aligned = spv_binary!(self.module, OpIEqual, self.bool_ty, alignment, self.zero);
         let bounded = if size >= bytes {
             let limit = self.uconst(size - bytes);
-            self.module.with_id(178, self.bool_ty, &[maximum, limit])
+            spv_binary!(self.module, OpULessThanEqual, self.bool_ty, maximum, limit)
         } else {
             self.false_id
         };
-        let valid = self.module.with_id(167, self.bool_ty, &[aligned, bounded]);
+        let valid = spv_binary!(self.module, OpLogicalAnd, self.bool_ty, aligned, bounded);
         let fast = self.module.id();
         let slow = self.module.id();
         let done = self.module.id();
@@ -162,8 +167,14 @@ impl Gen {
             }
             let value = if transposed {
                 let shift = self.uconst(16);
-                let high = self.module.with_id(196, self.uint_ty, &[words[1], shift]);
-                self.module.with_id(197, self.uint_ty, &[words[0], high])
+                let high = spv_shift!(
+                    self.module,
+                    OpShiftLeftLogical,
+                    self.uint_ty,
+                    words[1],
+                    shift
+                );
+                spv_binary!(self.module, OpBitwiseOr, self.uint_ty, words[0], high)
             } else {
                 words[0]
             };
@@ -179,17 +190,15 @@ impl Gen {
         let n = self.native.as_ref().unwrap();
         let (size, result, site) = (n.shared_bytes, n.cb_result, n.site);
         let mask = self.uconst(bytes - 1);
-        let alignment = self.module.with_id(199, self.uint_ty, &[address, mask]);
-        let aligned = self
-            .module
-            .with_id(170, self.bool_ty, &[alignment, self.zero]);
+        let alignment = spv_binary!(self.module, OpBitwiseAnd, self.uint_ty, address, mask);
+        let aligned = spv_binary!(self.module, OpIEqual, self.bool_ty, alignment, self.zero);
         let bounded = if size >= bytes {
             let limit = self.uconst(size - bytes);
-            self.module.with_id(178, self.bool_ty, &[address, limit])
+            spv_binary!(self.module, OpULessThanEqual, self.bool_ty, address, limit)
         } else {
             self.false_id
         };
-        let valid = self.module.with_id(167, self.bool_ty, &[aligned, bounded]);
+        let valid = spv_binary!(self.module, OpLogicalAnd, self.bool_ty, aligned, bounded);
         let body = self.module.id();
         let fault = self.module.id();
         let done = self.module.id();
@@ -212,17 +221,17 @@ impl Gen {
         let n = self.native.as_ref().unwrap();
         let (space, pointer) = (n.shared, n.shared_pointer);
         let two = self.uconst(2);
-        let index = self.module.with_id(194, self.uint_ty, &[address, two]);
+        let index = spv_shift!(self.module, OpShiftRightLogical, self.uint_ty, address, two);
         let pointer = self.module.access_chain(pointer, space, &[index]);
-        let value = self.coherent_load(self.uint_ty, pointer, 4);
+        let value = self.coherent_load(self.uint_ty, pointer, StorageClass::Workgroup);
         if bytes == 2 {
             let mask = self.uconst(2);
-            let lane = self.module.with_id(199, self.uint_ty, &[address, mask]);
+            let lane = spv_binary!(self.module, OpBitwiseAnd, self.uint_ty, address, mask);
             let three = self.uconst(3);
-            let shift = self.module.with_id(196, self.uint_ty, &[lane, three]);
-            let value = self.module.with_id(194, self.uint_ty, &[value, shift]);
+            let shift = spv_shift!(self.module, OpShiftLeftLogical, self.uint_ty, lane, three);
+            let value = spv_shift!(self.module, OpShiftRightLogical, self.uint_ty, value, shift);
             let mask = self.uconst(0xffff);
-            self.module.with_id(199, self.uint_ty, &[value, mask])
+            spv_binary!(self.module, OpBitwiseAnd, self.uint_ty, value, mask)
         } else {
             value
         }

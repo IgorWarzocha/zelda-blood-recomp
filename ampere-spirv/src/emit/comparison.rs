@@ -1,5 +1,6 @@
 //! Float comparison predicates and numeric FSET results are distinct values.
 use super::*;
+use rspirv2::operand::IdRef;
 
 impl Gen {
     pub(super) fn float_set(
@@ -19,21 +20,14 @@ impl Gen {
         }
         let comparison = self.float_comparison(cmp, left, right);
         let predicate = self.guard(input);
-        let opcode = match combine {
-            0 => 167, // LogicalAnd
-            1 => 166, // LogicalOr
-            2 => 164, // LogicalNotEqual (XOR)
+        let condition = match combine {
+            0..=2 => self.combine_float_predicate(u32::from(combine), comparison, predicate),
             _ => return Err(Error::Control),
         };
-        let condition = self
-            .module
-            .with_id(opcode, self.bool_ty, &[comparison, predicate]);
         // FSET.BF is numeric 1.0/0.0. An all-ones predicate mask is a NaN
         // when consumed by the guest's following FMUL/FFMA colour arithmetic.
         let one = self.uconst(0x3f80_0000);
-        Ok(self
-            .module
-            .with_id(169, self.uint_ty, &[condition, one, self.zero]))
+        Ok(self.module.select(self.uint_ty, condition, one, self.zero))
     }
 
     pub(super) fn float_comparison(&mut self, code: u8, left: u32, right: u32) -> u32 {
@@ -45,25 +39,66 @@ impl Gen {
         }
         let left = self.bitcast(self.float_ty, left);
         let right = self.bitcast(self.float_ty, right);
+        self.float_comparison_values(u32::from(code), left, right)
+    }
+
+    pub(super) fn combine_float_predicate(&mut self, combine: u32, left: u32, right: u32) -> u32 {
+        match combine {
+            0 => spv_binary!(self.module, OpLogicalAnd, self.bool_ty, left, right),
+            1 => spv_binary!(self.module, OpLogicalOr, self.bool_ty, left, right),
+            _ => spv_binary!(self.module, OpLogicalEqual, self.bool_ty, left, right),
+        }
+    }
+
+    pub(super) fn float_comparison_values(&mut self, code: u32, left: u32, right: u32) -> u32 {
+        if code == 0 {
+            return self.false_id;
+        }
+        if code == 15 {
+            return self.true_id;
+        }
         if code == 7 || code == 8 {
-            let a_nan = self.module.with_id(156, self.bool_ty, &[left]);
-            let b_nan = self.module.with_id(156, self.bool_ty, &[right]);
-            let any = self.module.with_id(166, self.bool_ty, &[a_nan, b_nan]);
+            let a_nan = spv_result!(self.module, OpIsNan, self.bool_ty, x: IdRef::from(left));
+            let b_nan = spv_result!(self.module, OpIsNan, self.bool_ty, x: IdRef::from(right));
+            let any = spv_binary!(self.module, OpLogicalOr, self.bool_ty, a_nan, b_nan);
             return if code == 8 {
                 any
             } else {
-                self.module.with_id(168, self.bool_ty, &[any])
+                spv_unary!(self.module, OpLogicalNot, self.bool_ty, any)
             };
         }
-        let opcode = match code & 7 {
-            1 => 184,
-            2 => 180,
-            3 => 188,
-            4 => 186,
-            5 => 182,
-            6 => 190,
+        match code {
+            1 => spv_binary!(self.module, OpFOrdLessThan, self.bool_ty, left, right),
+            2 => spv_binary!(self.module, OpFOrdEqual, self.bool_ty, left, right),
+            3 => spv_binary!(self.module, OpFOrdLessThanEqual, self.bool_ty, left, right),
+            4 => spv_binary!(self.module, OpFOrdGreaterThan, self.bool_ty, left, right),
+            5 => spv_binary!(self.module, OpFOrdNotEqual, self.bool_ty, left, right),
+            6 => spv_binary!(
+                self.module,
+                OpFOrdGreaterThanEqual,
+                self.bool_ty,
+                left,
+                right
+            ),
+            9 => spv_binary!(self.module, OpFUnordLessThan, self.bool_ty, left, right),
+            10 => spv_binary!(self.module, OpFUnordEqual, self.bool_ty, left, right),
+            11 => spv_binary!(
+                self.module,
+                OpFUnordLessThanEqual,
+                self.bool_ty,
+                left,
+                right
+            ),
+            12 => spv_binary!(self.module, OpFUnordGreaterThan, self.bool_ty, left, right),
+            13 => spv_binary!(self.module, OpFUnordNotEqual, self.bool_ty, left, right),
+            14 => spv_binary!(
+                self.module,
+                OpFUnordGreaterThanEqual,
+                self.bool_ty,
+                left,
+                right
+            ),
             _ => unreachable!(),
-        } + u32::from(code >= 8);
-        self.module.with_id(opcode, self.bool_ty, &[left, right])
+        }
     }
 }

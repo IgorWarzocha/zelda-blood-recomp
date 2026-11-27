@@ -1,23 +1,33 @@
+use crate::error::Error;
 use crate::interface::{FmaFeatures, FmaTypes};
-use rspirv::binary::Assemble;
-use rspirv::dr::{ModuleHeader, Operand};
+use rspirv2::core::{inst::*, inst_meta::*, operands::*};
+use rspirv2::inst::{Inst, MaybeIdResult};
+use rspirv2::module::{SpirvHeader, SpirvVersion};
+use rspirv2::op_switch::{OpSwitch, OpSwitchResolvedTarget, OpSwitchTarget, OpSwitchTargetLen};
+use rspirv2::operand::*;
+use rspirv2::vec::RawInstVec;
 use std::collections::{HashMap, HashSet};
 
-/// SPIR-V 1.4 module assembled in specification order.
+mod types;
+
+/// Zelda's stable section order and interned declaration IDs. Instructions
+/// are encoded into packed sections at the producer; no instruction tree.
+#[derive(Default)]
 pub(crate) struct Module {
     next: u32,
-    capabilities: Vec<u32>,
-    extensions: Vec<u32>,
-    imports: Vec<u32>,
-    entry: Vec<u32>,
-    annotations: Vec<u32>,
-    types: Vec<u32>,
-    code: Vec<u32>,
-    type_ids: HashMap<(u32, Vec<u32>), u32>,
+    capabilities: RawInstVec,
+    extensions: RawInstVec,
+    imports: RawInstVec,
+    entry: RawInstVec,
+    annotations: RawInstVec,
+    types: RawInstVec,
+    code: RawInstVec,
+    type_ids: HashMap<(u16, Vec<u32>), u32>,
     constant_ids: HashMap<(u32, u64, bool), u32>,
     word_constants: HashMap<u32, (u32, u32)>,
     specialization_ids: HashMap<u32, (u32, u32, u32)>,
-    decoration_ids: HashSet<Vec<u32>>,
+    decoration_ids: HashSet<(u32, Decoration)>,
+    member_decoration_ids: HashSet<(u32, u32, Decoration)>,
     fma_features: FmaFeatures,
     fma_types: FmaTypes,
     fma_declared: bool,
@@ -27,21 +37,7 @@ impl Module {
     pub(crate) fn new() -> Self {
         Self {
             next: 1,
-            capabilities: Vec::new(),
-            extensions: Vec::new(),
-            imports: Vec::new(),
-            entry: Vec::new(),
-            annotations: Vec::new(),
-            types: Vec::new(),
-            code: Vec::new(),
-            type_ids: HashMap::new(),
-            constant_ids: HashMap::new(),
-            word_constants: HashMap::new(),
-            specialization_ids: HashMap::new(),
-            decoration_ids: HashSet::new(),
-            fma_features: FmaFeatures::default(),
-            fma_types: FmaTypes::default(),
-            fma_declared: false,
+            ..Self::default()
         }
     }
 
@@ -56,172 +52,122 @@ impl Module {
     }
 
     pub(crate) fn capability_shader(&mut self) {
-        put(&mut self.capabilities, 17, &[1]);
+        self.capability(Capability::Shader);
     }
 
-    pub(crate) fn capability_raw(&mut self, capability: u32) {
-        put(&mut self.capabilities, 17, &[capability]);
+    pub(crate) fn capability(&mut self, capability: Capability) {
+        self.capabilities.push_inst(OpCapability { capability });
     }
 
     pub(crate) fn import_glsl(&mut self) -> u32 {
-        let id = self.id();
-        put_string(&mut self.imports, 11, &[id], "GLSL.std.450", &[]);
-        id
+        let id_result = IdResult(self.id());
+        self.imports.push_inst(OpExtInstImport {
+            id_result,
+            name: LiteralString("GLSL.std.450".into()),
+        });
+        id_result.0
     }
 
     pub(crate) fn memory_model(&mut self) {
-        put(&mut self.imports, 14, &[0, 1]);
+        self.imports.push_inst(OpMemoryModel {
+            addressing_model: AddressingModel::Logical,
+            memory_model: MemoryModel::GLSL450,
+        });
     }
 
     pub(crate) fn physical_memory_model(&mut self, vulkan: bool) {
-        self.capability_raw(11); // Int64
-        self.capability_raw(5347); // PhysicalStorageBufferAddresses
+        self.capability(Capability::Int64);
+        self.capability(Capability::PhysicalStorageBufferAddresses);
         self.extension("SPV_KHR_physical_storage_buffer");
         if vulkan {
             self.extension("SPV_KHR_vulkan_memory_model");
-            self.capability_raw(5345);
-            self.capability_raw(5346);
+            self.capability(Capability::VulkanMemoryModel);
+            self.capability(Capability::VulkanMemoryModelDeviceScope);
         }
-        put(&mut self.imports, 14, &[5348, if vulkan { 3 } else { 1 }]);
+        self.imports.push_inst(OpMemoryModel {
+            addressing_model: AddressingModel::PhysicalStorageBuffer64,
+            memory_model: if vulkan {
+                MemoryModel::Vulkan
+            } else {
+                MemoryModel::GLSL450
+            },
+        });
     }
 
     pub(crate) fn extension(&mut self, name: &str) {
-        put_string(&mut self.extensions, 10, &[], name, &[]);
+        self.extensions.push_inst(OpExtension {
+            name: LiteralString(name.into()),
+        });
     }
 
-    pub(crate) fn entry(&mut self, model: u32, function: u32, interface: &[u32]) {
-        put_string(&mut self.entry, 15, &[model, function], "main", interface);
-    }
-
-    pub(crate) fn decorate(&mut self, target: u32, decoration: u32, extra: &[u32]) {
-        let mut operands = vec![target, decoration];
-        operands.extend_from_slice(extra);
-        self.annotation(71, &operands);
-    }
-
-    pub(crate) fn member_decorate(
+    pub(crate) fn entry(
         &mut self,
-        structure: u32,
-        member: u32,
-        decoration: u32,
-        value: u32,
+        execution_model: ExecutionModel,
+        function: u32,
+        interface: &[u32],
     ) {
-        self.annotation(72, &[structure, member, decoration, value]);
+        self.entry.push_inst(OpEntryPoint {
+            execution_model,
+            entry_point: IdRef::from(function),
+            name: LiteralString("main".into()),
+            interface: refs(interface),
+        });
     }
 
-    pub(crate) fn type_void(&mut self) -> u32 {
-        self.ty(19, &[])
+    pub(crate) fn execution_mode(&mut self, function: u32, mode: ExecutionMode) {
+        self.entry.push_inst(OpExecutionMode {
+            entry_point: IdRef::from(function),
+            mode,
+        });
     }
 
-    pub(crate) fn type_int(&mut self, width: u32, signed: u32) -> u32 {
-        self.ty(21, &[width, signed])
-    }
-
-    pub(crate) fn type_float(&mut self) -> u32 {
-        self.ty(22, &[32])
-    }
-
-    pub(crate) fn type_half(&mut self) -> u32 {
-        self.ty(22, &[16])
-    }
-
-    pub(crate) fn type_cooperative_matrix(
-        &mut self,
-        half: u32,
-        scope: u32,
-        rows: u32,
-        columns: u32,
-        use_: u32,
-    ) -> u32 {
-        self.ty(4456, &[half, scope, rows, columns, use_])
-    }
-
-    pub(crate) fn type_vector(&mut self, element: u32, count: u32) -> u32 {
-        self.ty(23, &[element, count])
-    }
-
-    pub(crate) fn type_pointer(&mut self, storage: u32, ty: u32) -> u32 {
-        self.ty(32, &[storage, ty])
-    }
-
-    pub(crate) fn type_struct(&mut self, members: &[u32]) -> u32 {
-        self.ty(30, members)
-    }
-
-    pub(crate) fn type_readonly_physical_block(&mut self, member: u32) -> u32 {
-        // Access decorations distinguish this type from an otherwise identical
-        // mutable aggregate. Do not intern it solely by its member types.
-        let structure = self.id();
-        put(&mut self.types, 30, &[structure, member]);
-        self.decorate(structure, 2, &[]); // Block
-        self.member_decorate(structure, 0, 35, 0); // Offset
-        self.annotation(72, &[structure, 0, 24]); // NonWritable has no operands.
-        self.type_pointer(5349, structure)
-    }
-
-    pub(crate) fn type_function(&mut self, result: u32) -> u32 {
-        self.type_function_params(result, &[])
-    }
-
-    pub(crate) fn type_function_params(&mut self, result: u32, parameters: &[u32]) -> u32 {
-        let mut fields = vec![result];
-        fields.extend_from_slice(parameters);
-        self.ty(33, &fields)
-    }
-
-    pub(crate) fn constant(&mut self, ty: u32, bits: u32) -> u32 {
-        self.scalar_constant(ty, u64::from(bits), false)
-    }
-
-    pub(crate) fn constant64(&mut self, ty: u32, bits: u64) -> u32 {
-        self.scalar_constant(ty, bits, true)
-    }
-
-    fn scalar_constant(&mut self, ty: u32, bits: u64, wide: bool) -> u32 {
-        let key = (ty, bits, wide);
-        if let Some(&id) = self.constant_ids.get(&key) {
-            return id;
+    pub(crate) fn decorate(&mut self, target: u32, decoration: Decoration) {
+        if self.decoration_ids.insert((target, decoration.clone())) {
+            self.annotations.push_inst(OpDecorate {
+                target: IdRef::from(target),
+                decoration,
+            });
         }
-        let id = self.id();
-        let operands = [ty, id, bits as u32, (bits >> 32) as u32];
-        put(&mut self.types, 43, &operands[..if wide { 4 } else { 3 }]);
-        self.constant_ids.insert(key, id);
-        if !wide {
-            self.word_constants.insert(id, (ty, bits as u32));
+    }
+
+    pub(crate) fn member_decorate(&mut self, structure: u32, member: u32, decoration: Decoration) {
+        if self
+            .member_decoration_ids
+            .insert((structure, member, decoration.clone()))
+        {
+            self.annotations.push_inst(OpMemberDecorate {
+                structure_type: IdRef::from(structure),
+                member: LiteralInteger(member),
+                decoration,
+            });
         }
-        id
-    }
-
-    /// Exact literal IDs, excluding specialization constants and expressions.
-    pub(crate) fn word_literal(&self, ty: u32, id: u32) -> Option<u32> {
-        let &(actual, value) = self.word_constants.get(&id)?;
-        (actual == ty).then_some(value)
-    }
-
-    pub(crate) fn spec_constant(&mut self, ty: u32, bits: u32, spec_id: u32) -> u32 {
-        if let Some(&(id, old_ty, old_bits)) = self.specialization_ids.get(&spec_id) {
-            assert_eq!((ty, bits), (old_ty, old_bits), "conflicting native SpecId");
-            return id;
-        }
-        let id = self.id();
-        put(&mut self.types, 50, &[ty, id, bits]);
-        self.decorate(id, 1, &[spec_id]);
-        self.specialization_ids.insert(spec_id, (id, ty, bits));
-        id
-    }
-
-    pub(crate) fn variable(&mut self, pointer: u32, storage: u32) -> u32 {
-        let id = self.id();
-        put(&mut self.types, 59, &[pointer, id, storage]);
-        id
     }
 
     pub(crate) fn function(&mut self, id: u32, result: u32, ty: u32) {
-        self.function_control(id, result, ty, 0);
+        self.function_control(id, result, ty, FunctionControl::None);
     }
 
-    pub(crate) fn function_control(&mut self, id: u32, result: u32, ty: u32, control: u32) {
-        put(&mut self.code, 54, &[result, id, control, ty]);
+    pub(crate) fn function_control(
+        &mut self,
+        id: u32,
+        result: u32,
+        ty: u32,
+        function_control: FunctionControl,
+    ) {
+        self.emit(OpFunction {
+            id_result_type: IdResultType::from(result),
+            id_result: IdResult(id),
+            function_control,
+            function_type: IdRef::from(ty),
+        });
+    }
+
+    pub(crate) fn parameter(&mut self, ty: u32) -> u32 {
+        spv_result!(*self, OpFunctionParameter, ty)
+    }
+
+    pub(crate) fn call(&mut self, ty: u32, function: u32, args: &[u32]) -> u32 {
+        spv_result!(*self, OpFunctionCall, ty, function: IdRef::from(function), id_ref: refs(args))
     }
 
     pub(crate) fn label(&mut self) -> u32 {
@@ -231,51 +177,88 @@ impl Module {
     }
 
     pub(crate) fn label_id(&mut self, id: u32) {
-        put(&mut self.code, 248, &[id]);
+        self.emit(OpLabel {
+            id_result: IdResult(id),
+        });
     }
 
     pub(crate) fn load(&mut self, ty: u32, pointer: u32) -> u32 {
-        let id = self.id();
-        put(&mut self.code, 61, &[ty, id, pointer]);
-        id
+        self.load_memory(ty, pointer, None)
     }
 
     pub(crate) fn load_aligned(&mut self, ty: u32, pointer: u32, alignment: u32) -> u32 {
-        self.with_id(61, ty, &[pointer, 2, alignment])
+        self.load_memory(ty, pointer, Some(aligned(alignment)))
+    }
+
+    pub(crate) fn load_memory(
+        &mut self,
+        ty: u32,
+        pointer: u32,
+        memory_access: Option<MemoryAccess>,
+    ) -> u32 {
+        spv_result!(*self, OpLoad, ty, pointer: IdRef::from(pointer), memory_access: memory_access)
     }
 
     pub(crate) fn store_aligned(&mut self, pointer: u32, value: u32, alignment: u32) {
-        put(&mut self.code, 62, &[pointer, value, 2, alignment]);
+        self.store_memory(pointer, value, Some(aligned(alignment)));
     }
 
     pub(crate) fn store(&mut self, pointer: u32, value: u32) {
-        put(&mut self.code, 62, &[pointer, value]);
+        self.store_memory(pointer, value, None);
+    }
+
+    pub(crate) fn store_memory(
+        &mut self,
+        pointer: u32,
+        value: u32,
+        memory_access: Option<MemoryAccess>,
+    ) {
+        self.emit(OpStore {
+            pointer: IdRef::from(pointer),
+            object: IdRef::from(value),
+            memory_access,
+        });
     }
 
     /// Workgroup load under the Vulkan memory model: non-private, visible to `scope`.
     pub(crate) fn load_visible(&mut self, ty: u32, pointer: u32, scope: u32) -> u32 {
-        self.with_id(61, ty, &[pointer, 0x30, scope])
+        let mut access = MemoryAccess::new();
+        access.set_non_private_pointer(true);
+        access.set_make_pointer_visible(Some(IdScope::from(scope)));
+        self.load_memory(ty, pointer, Some(access))
     }
 
     /// Workgroup store under the Vulkan memory model: non-private, available to `scope`.
     pub(crate) fn store_available(&mut self, pointer: u32, value: u32, scope: u32) {
-        put(&mut self.code, 62, &[pointer, value, 0x28, scope]);
+        let mut access = MemoryAccess::new();
+        access.set_non_private_pointer(true);
+        access.set_make_pointer_available(Some(IdScope::from(scope)));
+        self.store_memory(pointer, value, Some(access));
     }
 
     pub(crate) fn access_chain(&mut self, ty: u32, base: u32, indexes: &[u32]) -> u32 {
-        let id = self.id();
-        put_parts(&mut self.code, 65, &[ty, id, base], indexes);
-        id
+        spv_result!(*self, OpAccessChain, ty, base: IdRef::from(base), indexes: refs(indexes))
+    }
+
+    pub(crate) fn construct(&mut self, ty: u32, constituents: &[u32]) -> u32 {
+        spv_result!(*self, OpCompositeConstruct, ty, constituents: refs(constituents))
+    }
+
+    pub(crate) fn extract(&mut self, ty: u32, composite: u32, index: u32) -> u32 {
+        spv_result!(*self, OpCompositeExtract, ty,
+            composite: IdRef::from(composite), indexes: std::iter::once(LiteralInteger(index)).collect())
+    }
+
+    pub(crate) fn select(&mut self, ty: u32, condition: u32, yes: u32, no: u32) -> u32 {
+        spv_result!(*self, OpSelect, ty, condition: IdRef::from(condition), object_1: IdRef::from(yes), object_2: IdRef::from(no))
     }
 
     pub(crate) fn fmul(&mut self, ty: u32, left: u32, right: u32) -> u32 {
-        self.with_id(133, ty, &[left, right])
+        spv_binary!(*self, OpFMul, ty, left, right)
     }
 
     pub(crate) fn fneg(&mut self, ty: u32, value: u32) -> u32 {
-        let id = self.id();
-        put(&mut self.code, 127, &[ty, id, value]);
-        id
+        spv_unary!(*self, OpFNegate, ty, value)
     }
 
     pub(crate) fn ext(&mut self, ty: u32, set: u32, operation: u32, args: &[u32]) -> u32 {
@@ -287,140 +270,112 @@ impl Module {
         {
             if !self.fma_declared {
                 self.extension("SPV_KHR_fma");
-                self.capability_raw(6030); // FMAKHR
+                self.capability(Capability::FMAKHR);
                 self.fma_declared = true;
             }
-            return self.with_id(4427, ty, args); // OpFmaKHR, same guest operands/modifiers
+            let [a, b, c] = *args else {
+                unreachable!("GLSL Fma takes three arguments")
+            };
+            return spv_result!(*self, OpFmaKHR, ty, operand_1: IdRef::from(a), operand_2: IdRef::from(b), operand_3: IdRef::from(c));
         }
-        let id = self.id();
-        put_parts(&mut self.code, 12, &[ty, id, set, operation], args);
+        let id = spv_result!(*self, OpExtInst, ty, set: IdRef::from(set), instruction: LiteralInteger(operation), id_ref: refs(args));
         if operation == 50 {
-            // GLSL Fma needs one consistent precision choice across shaders.
-            // NoContraction alone does not guarantee IEEE-fused target results.
-            self.decorate(id, 42, &[]);
+            // GLSL Fma needs a consistent precision choice, not automatic fusion.
+            self.decorate(id, Decoration::NoContraction);
         }
         id
     }
 
-    pub(crate) fn code(&mut self, opcode: u32, operands: &[u32]) {
-        put(&mut self.code, opcode, operands);
-    }
-
-    pub(crate) fn with_id(&mut self, opcode: u32, ty: u32, rest: &[u32]) -> u32 {
-        let id = self.id();
-        put_parts(&mut self.code, opcode, &[ty, id], rest);
-        if matches!(opcode, 129 | 131 | 133 | 136 | 140..=148 | 4427) {
-            // Guest floating operations expose each rounding boundary. Keep
-            // scalar and vector arithmetic from being fused or reassociated.
-            self.decorate(id, 42, &[]); // NoContraction
+    pub(crate) fn emit<I: Inst>(&mut self, instruction: I) -> I::IdResult {
+        let id = self.code.push_inst(instruction);
+        if [
+            OP_F_ADD.opcode,
+            OP_F_SUB.opcode,
+            OP_F_MUL.opcode,
+            OP_F_DIV.opcode,
+            OP_F_REM.opcode,
+            OP_F_MOD.opcode,
+            OP_VECTOR_TIMES_SCALAR.opcode,
+            OP_MATRIX_TIMES_SCALAR.opcode,
+            OP_VECTOR_TIMES_MATRIX.opcode,
+            OP_MATRIX_TIMES_VECTOR.opcode,
+            OP_MATRIX_TIMES_MATRIX.opcode,
+            OP_OUTER_PRODUCT.opcode,
+            OP_DOT.opcode,
+            OP_FMA_KHR.opcode,
+        ]
+        .contains(&I::META.opcode)
+        {
+            // Guest float arithmetic exposes each rounding boundary.
+            self.decorate(id.to_optional().unwrap().0, Decoration::NoContraction);
         }
         id
     }
 
     pub(crate) fn fn_var(&mut self, pointer: u32) -> u32 {
-        let id = self.id();
-        put(&mut self.code, 59, &[pointer, id, 7]);
-        id
+        spv_result!(*self, OpVariable, pointer, storage_class: StorageClass::Function, initializer: None)
     }
 
     pub(crate) fn ret(&mut self) {
-        put(&mut self.code, 253, &[]);
+        self.emit(OpReturn);
     }
-
     pub(crate) fn kill(&mut self) {
-        put(&mut self.code, 252, &[]);
+        self.emit(OpKill);
     }
-
+    pub(crate) fn function_end(&mut self) {
+        self.emit(OpFunctionEnd);
+    }
     pub(crate) fn branch(&mut self, target: u32) {
-        put(&mut self.code, 249, &[target]);
+        self.emit(OpBranch {
+            target_label: IdRef::from(target),
+        });
     }
 
     pub(crate) fn branch_cond(&mut self, cond: u32, then: u32, otherwise: u32) {
-        put(&mut self.code, 250, &[cond, then, otherwise]);
+        self.emit(OpBranchConditional {
+            condition: IdRef::from(cond),
+            true_label: IdRef::from(then),
+            false_label: IdRef::from(otherwise),
+            branch_weights: Default::default(),
+        });
     }
 
     pub(crate) fn loop_merge(&mut self, merge: u32, continue_target: u32) {
-        put(&mut self.code, 246, &[merge, continue_target, 0]);
+        self.emit(OpLoopMerge {
+            merge_block: IdRef::from(merge),
+            continue_target: IdRef::from(continue_target),
+            loop_control: LoopControl::default(),
+        });
     }
 
     pub(crate) fn selection_merge(&mut self, merge: u32) {
-        put(&mut self.code, 247, &[merge, 0]);
+        self.emit(OpSelectionMerge {
+            merge_block: IdRef::from(merge),
+            selection_control: SelectionControl::None,
+        });
     }
 
-    pub(crate) fn switch(&mut self, selector: u32, default: u32, cases: &[(u32, u32)]) {
-        self.code.push(instruction_word(251, 2 + 2 * cases.len()));
-        self.code.extend([selector, default]);
-        for &(value, label) in cases {
-            self.code.extend([value, label]);
-        }
-    }
-
-    pub(crate) fn type_bool(&mut self) -> u32 {
-        self.ty(20, &[])
-    }
-
-    pub(crate) fn type_runtime_array(&mut self, element: u32) -> u32 {
-        self.ty(29, &[element])
-    }
-
-    pub(crate) fn type_array(&mut self, element: u32, length: u32) -> u32 {
-        self.ty(28, &[element, length])
-    }
-
-    pub(crate) fn type_image(&mut self, sampled_ty: u32, dim: u32) -> u32 {
-        self.ty(25, &[sampled_ty, dim, 0, 0, 0, 1, 0])
-    }
-
-    pub(crate) fn native_image_type(
+    pub(crate) fn switch(
         &mut self,
-        scalar: u32,
-        dim: u32,
-        depth: bool,
-        arrayed: bool,
-        multisampled: bool,
-        storage: bool,
-        format: u32,
-    ) -> u32 {
-        self.ty(
-            25,
-            &[
-                scalar,
-                dim,
-                u32::from(depth),
-                u32::from(arrayed),
-                u32::from(multisampled),
-                if storage { 2 } else { 1 },
-                format,
-            ],
-        )
-    }
-
-    pub(crate) fn type_sampler(&mut self) -> u32 {
-        self.ty(26, &[])
-    }
-
-    pub(crate) fn type_sampled_image(&mut self, image: u32) -> u32 {
-        self.ty(27, &[image])
-    }
-
-    pub(crate) fn const_true(&mut self, ty: u32) -> u32 {
-        let id = self.id();
-        put(&mut self.types, 41, &[ty, id]);
-        id
-    }
-
-    pub(crate) fn const_false(&mut self, ty: u32) -> u32 {
-        let id = self.id();
-        put(&mut self.types, 42, &[ty, id]);
-        id
-    }
-
-    pub(crate) fn execution_mode(&mut self, function: u32, mode: u32, extra: &[u32]) {
-        put_parts(&mut self.entry, 16, &[function, mode], extra);
-    }
-
-    pub(crate) fn function_end(&mut self) {
-        put(&mut self.code, 56, &[]);
+        selector: u32,
+        default: u32,
+        cases: Vec<(LiteralConst, IdRef)>,
+    ) -> Result<(), Error> {
+        // SPIR-V's instruction word count is u16. Reject an oversized guest
+        // dispatcher rather than panicking inside the encoder.
+        if cases.len() > (usize::from(u16::MAX) - 3) / 2 {
+            return Err(Error::Code);
+        }
+        let target = OpSwitchResolvedTarget {
+            len: OpSwitchTargetLen::One,
+            target: cases,
+        };
+        self.emit(OpSwitch {
+            selector: IdRef::from(selector),
+            default: IdRef::from(default),
+            target: OpSwitchTarget::Resolved(target),
+        });
+        Ok(())
     }
 
     pub(crate) fn finish(self) -> Vec<u32> {
@@ -433,57 +388,23 @@ impl Module {
             self.types,
             self.code,
         ];
-        let mut words = Vec::with_capacity(5 + sections.iter().map(Vec::len).sum::<usize>());
-        let mut header = ModuleHeader::new(self.next);
-        header.set_version(1, 4);
-        header.generator = 0;
-        header.assemble_into(&mut words);
+        let header = SpirvHeader::new(SpirvVersion::new(1, 4), 0, self.next).to_array();
+        let mut words =
+            Vec::with_capacity(header.len() + sections.iter().map(|s| s.0.len()).sum::<usize>());
+        words.extend(header);
         for section in sections {
-            words.extend(section);
+            words.extend(section.into_vec());
         }
         words
     }
-
-    fn ty(&mut self, opcode: u32, operands: &[u32]) -> u32 {
-        let key = (opcode, operands.to_vec());
-        if let Some(&id) = self.type_ids.get(&key) {
-            return id;
-        }
-        let id = self.id();
-        put_parts(&mut self.types, opcode, &[id], operands);
-        self.fma_types.declare(opcode, id, operands);
-        self.type_ids.insert(key, id);
-        id
-    }
-
-    fn annotation(&mut self, opcode: u32, operands: &[u32]) {
-        let mut key = vec![opcode];
-        key.extend_from_slice(operands);
-        if self.decoration_ids.insert(key) {
-            put(&mut self.annotations, opcode, operands);
-        }
-    }
 }
 
-fn instruction_word(opcode: u32, operand_words: usize) -> u32 {
-    ((1 + operand_words) as u32) << 16 | opcode
+fn aligned(alignment: u32) -> MemoryAccess {
+    let mut access = MemoryAccess::new();
+    access.set_aligned(Some(LiteralInteger(alignment)));
+    access
 }
 
-fn put(buf: &mut Vec<u32>, opcode: u32, operands: &[u32]) {
-    put_parts(buf, opcode, operands, &[]);
-}
-
-fn put_parts(buf: &mut Vec<u32>, opcode: u32, head: &[u32], tail: &[u32]) {
-    buf.push(instruction_word(opcode, head.len() + tail.len()));
-    buf.extend_from_slice(head);
-    buf.extend_from_slice(tail);
-}
-
-fn put_string(buf: &mut Vec<u32>, opcode: u32, head: &[u32], text: &str, tail: &[u32]) {
-    let start = buf.len();
-    buf.push(0);
-    buf.extend_from_slice(head);
-    Operand::from(text).assemble_into(buf);
-    buf.extend_from_slice(tail);
-    buf[start] = instruction_word(opcode, buf.len() - start - 1);
+fn refs(values: &[u32]) -> ZeroOrMore<IdRef> {
+    values.iter().copied().map(IdRef::from).collect()
 }

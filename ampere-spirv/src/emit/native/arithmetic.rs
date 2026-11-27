@@ -1,6 +1,7 @@
 //! Native carry predicates and uniform predicate banks are architectural state.
 use super::*;
 use crate::instruction::Word;
+use rspirv2::operand::IdRef;
 
 impl Gen {
     pub(super) fn native_float_minmax(&mut self, word: Word) -> Result<(), Error> {
@@ -21,18 +22,16 @@ impl Gen {
         let min = self.module.ext(self.float_ty, self.glsl, 79, &[a, b]);
         let max = self.module.ext(self.float_ty, self.glsl, 80, &[a, b]);
         let predicate = self.native_predicate_field(word, 87, false);
-        let value = self
-            .module
-            .with_id(169, self.float_ty, &[predicate, min, max]);
+        let value = self.module.select(self.float_ty, predicate, min, max);
         let mut value = self.bitcast(self.uint_ty, value);
         if word.bits(81, 1) != 0 {
-            let anan = self.module.with_id(156, self.bool_ty, &[a]);
-            let bnan = self.module.with_id(156, self.bool_ty, &[b]);
-            let unordered = self.module.with_id(166, self.bool_ty, &[anan, bnan]);
+            let anan = spv_result!(self.module, OpIsNan, self.bool_ty, x: IdRef::from(a));
+            let bnan = spv_result!(self.module, OpIsNan, self.bool_ty, x: IdRef::from(b));
+            let unordered = spv_binary!(self.module, OpLogicalOr, self.bool_ty, anan, bnan);
             let canonical = self.uconst(0x7fffffff);
             value = self
                 .module
-                .with_id(169, self.uint_ty, &[unordered, canonical, value]);
+                .select(self.uint_ty, unordered, canonical, value);
         }
         self.write(Dest::Reg(word.bits(16, 8) as u8), value, Guard::always());
         Ok(())
@@ -71,7 +70,7 @@ impl Gen {
         let signed = kind & 1 == 0;
         if word.bits(75, 1) != 0 {
             let mask = self.uconst(width - 1);
-            amount = self.module.with_id(199, self.uint_ty, &[amount, mask]);
+            amount = spv_binary!(self.module, OpBitwiseAnd, self.uint_ty, amount, mask);
         } else {
             let limit = self.uconst(width);
             amount = self
@@ -91,31 +90,47 @@ impl Gen {
         let mut shifted = if right && signed {
             let signed = self.module.type_int(64, 1);
             let value = self.bitcast(signed, pair);
-            let value = self.module.with_id(195, signed, &[value, bounded]);
+            let value = spv_shift!(self.module, OpShiftRightArithmetic, signed, value, bounded);
             self.bitcast(uint64, value)
         } else {
-            self.module
-                .with_id(if right { 194 } else { 196 }, uint64, &[pair, bounded])
+            if right {
+                spv_shift!(self.module, OpShiftRightLogical, uint64, pair, bounded)
+            } else {
+                spv_shift!(self.module, OpShiftLeftLogical, uint64, pair, bounded)
+            }
         };
         let limit = self.uconst(64);
-        let at_limit = self.module.with_id(174, self.bool_ty, &[amount, limit]);
+        let at_limit = spv_binary!(
+            self.module,
+            OpUGreaterThanEqual,
+            self.bool_ty,
+            amount,
+            limit
+        );
         let zero = self.native_u64(0);
         let fill = if right && signed {
             let sign = self.uconst(31);
             let signed = self.bitcast(self.int_ty, high);
-            let sign = self.module.with_id(195, self.int_ty, &[signed, sign]);
+            let sign = spv_shift!(
+                self.module,
+                OpShiftRightArithmetic,
+                self.int_ty,
+                signed,
+                sign
+            );
             let signed64 = self.module.type_int(64, 1);
-            let sign = self.module.with_id(114, signed64, &[sign]);
+            let sign =
+                spv_result!(self.module, OpSConvert, signed64, signed_value: IdRef::from(sign));
             self.bitcast(uint64, sign)
         } else {
             zero
         };
-        shifted = self.module.with_id(169, uint64, &[at_limit, fill, shifted]);
+        shifted = self.module.select(uint64, at_limit, fill, shifted);
         if word.bits(80, 1) != 0 {
             let shift = self.native_u64(32);
-            shifted = self.module.with_id(194, uint64, &[shifted, shift]);
+            shifted = spv_shift!(self.module, OpShiftRightLogical, uint64, shifted, shift);
         }
-        let value = self.module.with_id(113, self.uint_ty, &[shifted]);
+        let value = spv_result!(self.module, OpUConvert, self.uint_ty, unsigned_value: IdRef::from(shifted));
         self.write(
             if uniform {
                 Dest::Ur(word.bits(16, 6) as u8)
@@ -188,10 +203,10 @@ impl Gen {
         let add = |this: &mut Self, sum: u32, source: u32, carries: &mut u32| {
             if carry_live {
                 let [value, carry] = this.native_add_carry(sum, source);
-                *carries = this.module.with_id(128, this.uint_ty, &[*carries, carry]);
+                *carries = spv_binary!(this.module, OpIAdd, this.uint_ty, *carries, carry);
                 value
             } else {
-                this.module.with_id(128, this.uint_ty, &[sum, source])
+                spv_binary!(this.module, OpIAdd, this.uint_ty, sum, source)
             }
         };
         let mut sum = None;
@@ -200,7 +215,7 @@ impl Gen {
         for (source, negate) in sources.into_iter().zip(negations) {
             let source = if negate {
                 correction += u32::from(!extended);
-                self.module.with_id(200, self.uint_ty, &[source])
+                spv_unary!(self.module, OpNot, self.uint_ty, source)
             } else {
                 source
             };
@@ -213,9 +228,9 @@ impl Gen {
         if extended {
             for bit in [87, 77] {
                 let predicate = self.native_predicate_field(word, bit, uniform);
-                let carry =
-                    self.module
-                        .with_id(169, self.uint_ty, &[predicate, self.one, self.zero]);
+                let carry = self
+                    .module
+                    .select(self.uint_ty, predicate, self.one, self.zero);
                 sum = add(self, sum, carry, &mut carry_count);
             }
         } else if correction != 0 {
@@ -226,9 +241,20 @@ impl Gen {
         let carries = if carry_live {
             let two = self.uconst(2);
             [
-                self.module
-                    .with_id(174, self.bool_ty, &[carry_count, self.one]),
-                self.module.with_id(174, self.bool_ty, &[carry_count, two]),
+                spv_binary!(
+                    self.module,
+                    OpUGreaterThanEqual,
+                    self.bool_ty,
+                    carry_count,
+                    self.one
+                ),
+                spv_binary!(
+                    self.module,
+                    OpUGreaterThanEqual,
+                    self.bool_ty,
+                    carry_count,
+                    two
+                ),
             ]
         } else {
             [self.false_id; 2]
@@ -274,7 +300,7 @@ impl Gen {
         );
         let target = word.bits(81, 3) as usize;
         if target < 7 {
-            let flag = self.module.with_id(171, self.bool_ty, &[value, self.zero]);
+            let flag = spv_binary!(self.module, OpINotEqual, self.bool_ty, value, self.zero);
             let pointer = if uniform {
                 self.upreds[target]
             } else {

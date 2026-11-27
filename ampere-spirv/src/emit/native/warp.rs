@@ -1,6 +1,8 @@
 //! NVIDIA 32-lane collectives on native 32- or 64-lane Radeon subgroups.
 use super::*;
 use crate::instruction::Word;
+use rspirv2::core::operands::GroupOperation;
+use rspirv2::operand::{IdRef, IdScope};
 
 impl Gen {
     fn native_warp32(&self) -> bool {
@@ -13,7 +15,7 @@ impl Gen {
             return lane;
         }
         let mask = self.uconst(31);
-        self.module.with_id(199, self.uint_ty, &[lane, mask])
+        spv_binary!(self.module, OpBitwiseAnd, self.uint_ty, lane, mask)
     }
 
     pub(in crate::emit) fn native_shuffle(&mut self, value: u32, lane: u32) -> u32 {
@@ -23,33 +25,38 @@ impl Gen {
 
     fn native_shuffle_index(&mut self, lane: u32) -> u32 {
         let mask = self.uconst(31);
-        let lane = self.module.with_id(199, self.uint_ty, &[lane, mask]);
+        let lane = spv_binary!(self.module, OpBitwiseAnd, self.uint_ty, lane, mask);
         if self.native_warp32() {
             lane
         } else {
             let actual = self.builtin_uint(41);
             let mask = self.uconst(!31);
-            let base = self.module.with_id(199, self.uint_ty, &[actual, mask]);
-            self.module.with_id(197, self.uint_ty, &[base, lane])
+            let base = spv_binary!(self.module, OpBitwiseAnd, self.uint_ty, actual, mask);
+            spv_binary!(self.module, OpBitwiseOr, self.uint_ty, base, lane)
         }
     }
 
     fn native_shuffle_absolute(&mut self, value: u32, lane: u32) -> u32 {
         let scope = self.uconst(3);
-        self.module
-            .with_id(345, self.uint_ty, &[scope, value, lane])
+        spv_result!(self.module, OpGroupNonUniformShuffle, self.uint_ty, execution: IdScope::from(scope), value: IdRef::from(value), invocation_id: IdRef::from(lane))
     }
 
     pub(in crate::emit) fn native_ballot(&mut self, condition: u32) -> u32 {
         let scope = self.uconst(3);
-        let ballot = self.module.with_id(339, self.vec4u, &[scope, condition]);
+        let ballot = spv_result!(self.module, OpGroupNonUniformBallot, self.vec4u, execution: IdScope::from(scope), predicate: IdRef::from(condition));
         if self.native_warp32() {
-            return self.module.with_id(81, self.uint_ty, &[ballot, 0]);
+            return self.module.extract(self.uint_ty, ballot, 0);
         }
         let actual = self.builtin_uint(41);
         let shift = self.uconst(5);
-        let warp = self.module.with_id(194, self.uint_ty, &[actual, shift]);
-        self.module.with_id(77, self.uint_ty, &[ballot, warp])
+        let warp = spv_shift!(
+            self.module,
+            OpShiftRightLogical,
+            self.uint_ty,
+            actual,
+            shift
+        );
+        spv_result!(self.module, OpVectorExtractDynamic, self.uint_ty, vector: IdRef::from(ballot), index: IdRef::from(warp))
     }
 
     pub(super) fn native_vote(&mut self, word: Word, guard: Guard) -> Result<(), Error> {
@@ -82,20 +89,25 @@ impl Gen {
         if output != 7 {
             let predicate = if self.native_warp32() {
                 let scope = self.uconst(3);
-                let opcode = match mode {
-                    0 => 334, // OpGroupNonUniformAll
-                    1 => 335, // OpGroupNonUniformAny
-                    _ => 336, // OpGroupNonUniformAllEqual
-                };
-                self.module.with_id(opcode, self.bool_ty, &[scope, flag])
+                match mode {
+                    0 => {
+                        spv_result!(self.module, OpGroupNonUniformAll, self.bool_ty, execution: IdScope::from(scope), predicate: IdRef::from(flag))
+                    }
+                    1 => {
+                        spv_result!(self.module, OpGroupNonUniformAny, self.bool_ty, execution: IdScope::from(scope), predicate: IdRef::from(flag))
+                    }
+                    _ => {
+                        spv_result!(self.module, OpGroupNonUniformAllEqual, self.bool_ty, execution: IdScope::from(scope), value: IdRef::from(flag))
+                    }
+                }
             } else {
                 let active = self.native_ballot(self.true_id);
-                let all = self.module.with_id(170, self.bool_ty, &[votes, active]);
-                let none = self.module.with_id(170, self.bool_ty, &[votes, self.zero]);
+                let all = spv_binary!(self.module, OpIEqual, self.bool_ty, votes, active);
+                let none = spv_binary!(self.module, OpIEqual, self.bool_ty, votes, self.zero);
                 match mode {
                     0 => all,
-                    1 => self.module.with_id(168, self.bool_ty, &[none]),
-                    _ => self.module.with_id(166, self.bool_ty, &[all, none]),
+                    1 => spv_unary!(self.module, OpLogicalNot, self.bool_ty, none),
+                    _ => spv_binary!(self.module, OpLogicalOr, self.bool_ty, all, none),
                 }
             };
             let pointer = if uniform {
@@ -123,9 +135,7 @@ impl Gen {
             if mask & segment == 0 && control & within == within {
                 let scope = self.uconst(3);
                 let mask = self.uconst(mask);
-                let result = self
-                    .module
-                    .with_id(346, self.uint_ty, &[scope, input, mask]);
+                let result = spv_result!(self.module, OpGroupNonUniformShuffleXor, self.uint_ty, execution: IdScope::from(scope), value: IdRef::from(input), mask: IdRef::from(mask));
                 self.write(Dest::Reg(word.bits(16, 8) as u8), result, guard);
                 if output != 7 {
                     self.store(self.preds[output], self.true_id);
@@ -145,36 +155,47 @@ impl Gen {
             self.uconst(word.bits(40, 13))
         };
         let mask = self.uconst(31);
-        let amount = self.module.with_id(199, self.uint_ty, &[amount, mask]);
+        let amount = spv_binary!(self.module, OpBitwiseAnd, self.uint_ty, amount, mask);
         let eight = self.uconst(8);
-        let segment = self.module.with_id(194, self.uint_ty, &[control, eight]);
-        let segment = self.module.with_id(199, self.uint_ty, &[segment, mask]);
-        let low = self.module.with_id(199, self.uint_ty, &[lane, segment]);
-        let inverse = self.module.with_id(200, self.uint_ty, &[segment]);
-        let clamp = self.module.with_id(199, self.uint_ty, &[control, inverse]);
-        let clamp = self.module.with_id(199, self.uint_ty, &[clamp, mask]);
-        let high = self.module.with_id(197, self.uint_ty, &[low, clamp]);
+        let segment = spv_shift!(
+            self.module,
+            OpShiftRightLogical,
+            self.uint_ty,
+            control,
+            eight
+        );
+        let segment = spv_binary!(self.module, OpBitwiseAnd, self.uint_ty, segment, mask);
+        let low = spv_binary!(self.module, OpBitwiseAnd, self.uint_ty, lane, segment);
+        let inverse = spv_unary!(self.module, OpNot, self.uint_ty, segment);
+        let clamp = spv_binary!(self.module, OpBitwiseAnd, self.uint_ty, control, inverse);
+        let clamp = spv_binary!(self.module, OpBitwiseAnd, self.uint_ty, clamp, mask);
+        let high = spv_binary!(self.module, OpBitwiseOr, self.uint_ty, low, clamp);
         let mode = word.bits(58, 2);
         let index = match mode {
             0 => {
-                let index = self.module.with_id(199, self.uint_ty, &[amount, inverse]);
-                self.module.with_id(197, self.uint_ty, &[low, index])
+                let index = spv_binary!(self.module, OpBitwiseAnd, self.uint_ty, amount, inverse);
+                spv_binary!(self.module, OpBitwiseOr, self.uint_ty, low, index)
             }
-            1 => self.module.with_id(130, self.uint_ty, &[lane, amount]),
-            2 => self.module.with_id(128, self.uint_ty, &[lane, amount]),
-            _ => self.module.with_id(198, self.uint_ty, &[lane, amount]),
+            1 => spv_binary!(self.module, OpISub, self.uint_ty, lane, amount),
+            2 => spv_binary!(self.module, OpIAdd, self.uint_ty, lane, amount),
+            _ => spv_binary!(self.module, OpBitwiseXor, self.uint_ty, lane, amount),
         };
         let valid = if mode == 1 {
-            let no_underflow = self.module.with_id(174, self.bool_ty, &[lane, amount]);
-            let in_segment = self.module.with_id(174, self.bool_ty, &[index, low]);
-            self.module
-                .with_id(167, self.bool_ty, &[no_underflow, in_segment])
+            let no_underflow =
+                spv_binary!(self.module, OpUGreaterThanEqual, self.bool_ty, lane, amount);
+            let in_segment =
+                spv_binary!(self.module, OpUGreaterThanEqual, self.bool_ty, index, low);
+            spv_binary!(
+                self.module,
+                OpLogicalAnd,
+                self.bool_ty,
+                no_underflow,
+                in_segment
+            )
         } else {
-            self.module.with_id(178, self.bool_ty, &[index, high])
+            spv_binary!(self.module, OpULessThanEqual, self.bool_ty, index, high)
         };
-        let index = self
-            .module
-            .with_id(169, self.uint_ty, &[valid, index, lane]);
+        let index = self.module.select(self.uint_ty, valid, index, lane);
         let result = self.native_shuffle(input, index);
         self.write(Dest::Reg(word.bits(16, 8) as u8), result, guard);
         if output != 7 {
@@ -190,8 +211,8 @@ impl Gen {
             let mut all = self.true_id;
             for component in 0..if word.bits(73, 1) != 0 { 2 } else { 1 } {
                 let value = self.reg(source + component);
-                let same = self.module.with_id(336, self.bool_ty, &[scope, value]);
-                all = self.module.with_id(167, self.bool_ty, &[all, same]);
+                let same = spv_result!(self.module, OpGroupNonUniformAllEqual, self.bool_ty, execution: IdScope::from(scope), value: IdRef::from(value));
+                all = spv_binary!(self.module, OpLogicalAnd, self.bool_ty, all, same);
             }
             let dest = word.bits(81, 3) as usize;
             if dest != 7 {
@@ -207,11 +228,11 @@ impl Gen {
         for component in 0..if word.bits(73, 1) != 0 { 2 } else { 1 } {
             let value = self.reg(source + component);
             let other = self.native_shuffle(value, first);
-            let same = self.module.with_id(170, self.bool_ty, &[value, other]);
-            equal = self.module.with_id(167, self.bool_ty, &[equal, same]);
+            let same = spv_binary!(self.module, OpIEqual, self.bool_ty, value, other);
+            equal = spv_binary!(self.module, OpLogicalAnd, self.bool_ty, equal, same);
         }
         let votes = self.native_ballot(equal);
-        let all = self.module.with_id(170, self.bool_ty, &[votes, active]);
+        let all = spv_binary!(self.module, OpIEqual, self.bool_ty, votes, active);
         let dest = word.bits(81, 3) as usize;
         if dest != 7 {
             self.store(self.preds[dest], all);
@@ -222,26 +243,9 @@ impl Gen {
     pub(super) fn native_redux(&mut self, word: Word) -> Result<(), Error> {
         let mode = word.word(2) & !0x200;
         let signed = word.bits(73, 1) != 0;
-        let opcode = match mode {
-            0xc000 => 349,
-            0x10000 => {
-                if signed {
-                    353
-                } else {
-                    354
-                }
-            }
-            0x14000 => {
-                if signed {
-                    356
-                } else {
-                    357
-                }
-            }
-            0x4000 => 360,
-            0x8000 => 361,
-            _ => return Err(self.native_mode(word)),
-        };
+        if !matches!(mode, 0xc000 | 0x10000 | 0x14000 | 0x4000 | 0x8000) {
+            return Err(self.native_mode(word));
+        }
         let value = self.reg(word.bits(24, 8) as u8);
         let value = if signed {
             self.bitcast(self.int_ty, value)
@@ -250,11 +254,37 @@ impl Gen {
         };
         let ty = if signed { self.int_ty } else { self.uint_ty };
         let scope = self.uconst(3);
-        let result = if self.native_warp32() {
-            self.module.with_id(opcode, ty, &[scope, 0, value])
+        let (operation, cluster_size) = if self.native_warp32() {
+            (GroupOperation::Reduce, None)
         } else {
-            let cluster = self.uconst(32);
-            self.module.with_id(opcode, ty, &[scope, 3, value, cluster])
+            (
+                GroupOperation::ClusteredReduce,
+                Some(IdRef::from(self.uconst(32))),
+            )
+        };
+        let result = match (mode, signed) {
+            (0xc000, _) => {
+                spv_result!(self.module, OpGroupNonUniformIAdd, ty, execution: IdScope::from(scope), operation: operation, value: IdRef::from(value), cluster_size: cluster_size)
+            }
+            (0x10000, true) => {
+                spv_result!(self.module, OpGroupNonUniformSMin, ty, execution: IdScope::from(scope), operation: operation, value: IdRef::from(value), cluster_size: cluster_size)
+            }
+            (0x10000, false) => {
+                spv_result!(self.module, OpGroupNonUniformUMin, ty, execution: IdScope::from(scope), operation: operation, value: IdRef::from(value), cluster_size: cluster_size)
+            }
+            (0x14000, true) => {
+                spv_result!(self.module, OpGroupNonUniformSMax, ty, execution: IdScope::from(scope), operation: operation, value: IdRef::from(value), cluster_size: cluster_size)
+            }
+            (0x14000, false) => {
+                spv_result!(self.module, OpGroupNonUniformUMax, ty, execution: IdScope::from(scope), operation: operation, value: IdRef::from(value), cluster_size: cluster_size)
+            }
+            (0x4000, _) => {
+                spv_result!(self.module, OpGroupNonUniformBitwiseOr, ty, execution: IdScope::from(scope), operation: operation, value: IdRef::from(value), cluster_size: cluster_size)
+            }
+            (0x8000, _) => {
+                spv_result!(self.module, OpGroupNonUniformBitwiseXor, ty, execution: IdScope::from(scope), operation: operation, value: IdRef::from(value), cluster_size: cluster_size)
+            }
+            _ => unreachable!(),
         };
         let result = if signed {
             self.bitcast(self.uint_ty, result)
@@ -284,7 +314,7 @@ impl Gen {
         if self.native_warp32() && guard.is_always() {
             let source = self.reg(word.bits(24, 8) as u8);
             let scope = self.uconst(3);
-            let value = self.module.with_id(338, self.uint_ty, &[scope, source]);
+            let value = spv_result!(self.module, OpGroupNonUniformBroadcastFirst, self.uint_ty, execution: IdScope::from(scope), value: IdRef::from(source));
             self.write(Dest::Ur(word.bits(16, 8) as u8), value, Guard::always());
             return Ok(());
         }
@@ -348,22 +378,27 @@ impl Gen {
     }
 
     fn native_r2ur_any(&mut self, participants: u32) -> u32 {
-        self.module
-            .with_id(171, self.bool_ty, &[participants, self.zero])
+        spv_binary!(
+            self.module,
+            OpINotEqual,
+            self.bool_ty,
+            participants,
+            self.zero
+        )
     }
 
     fn native_r2ur_write(&mut self, word: Word, value: u32, any: u32) {
         let target = word.bits(16, 8) as usize;
         if target < 63 {
             let old = self.module.load(self.uint_ty, self.urs[target]);
-            let value = self.module.with_id(169, self.uint_ty, &[any, value, old]);
+            let value = self.module.select(self.uint_ty, any, value, old);
             self.store(self.urs[target], value);
         }
     }
 
     fn native_round_half(&mut self, value: u32) -> u32 {
         let zero = self.fconst(0);
-        let pair = self.module.with_id(80, self.vec2, &[value, zero]);
+        let pair = self.module.construct(self.vec2, &[value, zero]);
         let packed = self.module.ext(self.uint_ty, self.glsl, 58, &[pair]);
         self.unpack(packed).0
     }
@@ -394,21 +429,21 @@ impl Gen {
         }
         let lane = self.native_lane();
         let three = self.uconst(3);
-        let low = self.module.with_id(199, self.uint_ty, &[lane, three]);
+        let low = spv_binary!(self.module, OpBitwiseAnd, self.uint_ty, lane, three);
         let a_mask = self.uconst(0x1c);
-        let a_base = self.module.with_id(199, self.uint_ty, &[lane, a_mask]);
-        let b_base = self.module.with_id(196, self.uint_ty, &[low, three]);
+        let a_base = spv_binary!(self.module, OpBitwiseAnd, self.uint_ty, lane, a_mask);
+        let b_base = spv_shift!(self.module, OpShiftLeftLogical, self.uint_ty, low, three);
         for pair in 0..depth / 2 {
             let pair_lane = self.uconst(u32::from(pair & 3));
-            let a_lane = self.module.with_id(128, self.uint_ty, &[a_base, pair_lane]);
-            let b_lane = self.module.with_id(128, self.uint_ty, &[b_base, pair_lane]);
+            let a_lane = spv_binary!(self.module, OpIAdd, self.uint_ty, a_base, pair_lane);
+            let b_lane = spv_binary!(self.module, OpIAdd, self.uint_ty, b_base, pair_lane);
             for row in 0..2u8 {
                 let packed = self.reg(a + if pair >= 4 { 2 } else { 0 } + row);
                 let packed = self.native_shuffle(packed, a_lane);
                 let av = self.unpack(packed);
                 for col in 0..2u8 {
                     let col_lane = self.uconst(u32::from(col) * 4);
-                    let from = self.module.with_id(128, self.uint_ty, &[b_lane, col_lane]);
+                    let from = spv_binary!(self.module, OpIAdd, self.uint_ty, b_lane, col_lane);
                     let packed = self.reg(b + pair / 4);
                     let packed = self.native_shuffle(packed, from);
                     let bv = self.unpack(packed);
@@ -430,11 +465,9 @@ impl Gen {
             }
         }
         for row in 0..2u8 {
-            let pair = self.module.with_id(
-                80,
-                self.vec2,
-                &accum[row as usize * 2..row as usize * 2 + 2],
-            );
+            let pair = self
+                .module
+                .construct(self.vec2, &accum[row as usize * 2..row as usize * 2 + 2]);
             let packed = self.module.ext(self.uint_ty, self.glsl, 58, &[pair]);
             self.write(Dest::Reg(dest + row), packed, guard);
         }

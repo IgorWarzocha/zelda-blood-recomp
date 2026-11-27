@@ -3,6 +3,7 @@
 //! internal path merges without changing another lane's observations.
 use super::*;
 use crate::instruction::Word;
+use rspirv2::operand::IdRef;
 
 #[derive(Clone)]
 pub(in crate::emit) struct Block {
@@ -98,7 +99,9 @@ impl Gen {
             let reached = incoming[ordinal]
                 .iter()
                 .copied()
-                .reduce(|left, right| self.module.with_id(166, self.bool_ty, &[left, right]))
+                .reduce(|left, right| {
+                    spv_binary!(self.module, OpLogicalOr, self.bool_ty, left, right)
+                })
                 .unwrap_or(self.false_id);
             let header = self.module.id();
             let run = self.module.id();
@@ -140,15 +143,10 @@ impl Gen {
                 } else {
                     // The false incoming value represents a block which did
                     // not execute. The predicate is read only at its real PC.
-                    let taken = self.module.with_id(
-                        245,
-                        self.bool_ty,
-                        &[condition, done, self.false_id, header],
-                    );
-                    let not_taken = self.module.with_id(168, self.bool_ty, &[taken]);
-                    let fell = self
-                        .module
-                        .with_id(167, self.bool_ty, &[reached, not_taken]);
+                    let taken = spv_result!(self.module, OpPhi, self.bool_ty, pair_id_ref_id_ref: [(IdRef::from(condition), IdRef::from(done)), (IdRef::from(self.false_id), IdRef::from(header))].into_iter().collect());
+                    let not_taken = spv_unary!(self.module, OpLogicalNot, self.bool_ty, taken);
+                    let fell =
+                        spv_binary!(self.module, OpLogicalAnd, self.bool_ty, reached, not_taken);
                     edge(target, taken)?;
                     edge(block.branch.unwrap() + 1, fell)?;
                 }

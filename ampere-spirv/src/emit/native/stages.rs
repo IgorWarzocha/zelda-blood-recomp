@@ -1,6 +1,8 @@
 //! Native stage outputs. Fragment results live in registers selected by SPH;
 //! they are not generic AST attribute stores or an invented default colour.
 use super::*;
+use rspirv2::core::operands::{BuiltIn, Decoration, StorageClass};
+use rspirv2::operand::LiteralInteger;
 
 type FragmentDeclarations = (Vec<FragmentOutput>, Option<(u32, u8)>, Option<(u32, u8)>);
 
@@ -29,14 +31,17 @@ pub(super) fn fragment_declarations(
             Scalar::Sint => module.type_int(32, 1),
             Scalar::Uint => module.type_int(32, 0),
         };
-        let pointer = module.type_pointer(3, ty);
+        let pointer = module.type_pointer(StorageClass::Output, ty);
         for component in 0..4 {
             if mask & (1 << component) == 0 {
                 continue;
             }
-            let variable = module.variable(pointer, 3);
-            module.decorate(variable, 30, &[location as u32]);
-            module.decorate(variable, 31, &[component]);
+            let variable = module.variable(pointer, StorageClass::Output);
+            module.decorate(
+                variable,
+                Decoration::Location(LiteralInteger(location as u32)),
+            );
+            module.decorate(variable, Decoration::Component(LiteralInteger(component)));
             colors.push(FragmentOutput {
                 variable,
                 register: register_base + component as u8,
@@ -48,9 +53,9 @@ pub(super) fn fragment_declarations(
     let component_count = guest.info.fragment_mask.count_ones() as u8;
     let depth = if guest.info.fragment_depth {
         let float = module.type_float();
-        let pointer = module.type_pointer(3, float);
-        let variable = module.variable(pointer, 3);
-        module.decorate(variable, 11, &[22]);
+        let pointer = module.type_pointer(StorageClass::Output, float);
+        let variable = module.variable(pointer, StorageClass::Output);
+        module.decorate(variable, Decoration::BuiltIn(BuiltIn::FragDepth));
         Some((variable, component_count + 1))
     } else {
         None
@@ -60,9 +65,9 @@ pub(super) fn fragment_declarations(
         let uint = module.type_int(32, 0);
         let one = module.constant(uint, 1);
         let array = module.type_array(int, one);
-        let pointer = module.type_pointer(3, array);
-        let variable = module.variable(pointer, 3);
-        module.decorate(variable, 11, &[20]);
+        let pointer = module.type_pointer(StorageClass::Output, array);
+        let variable = module.variable(pointer, StorageClass::Output);
+        module.decorate(variable, Decoration::BuiltIn(BuiltIn::SampleMask));
         Some((variable, component_count))
     } else {
         None
@@ -79,14 +84,14 @@ impl Gen {
             .filter(|p| p.len() == 16)
             .ok_or(Error::Control)?;
         let mask = self.uconst(15);
-        let selector = self.module.with_id(199, self.uint_ty, &[value, mask]);
+        let selector = spv_binary!(self.module, OpBitwiseAnd, self.uint_ty, value, mask);
         let mut rate = palette[0];
         for i in 1..16 {
             let code = self.uconst(i);
-            let active = self.module.with_id(170, self.bool_ty, &[selector, code]);
+            let active = spv_binary!(self.module, OpIEqual, self.bool_ty, selector, code);
             rate = self
                 .module
-                .with_id(169, self.uint_ty, &[active, palette[i as usize], rate]);
+                .select(self.uint_ty, active, palette[i as usize], rate);
         }
         Ok(rate)
     }
@@ -94,11 +99,9 @@ impl Gen {
         // NVN compares target zero's alpha before any depth/colour export.
         let flags = self.native_root32(3);
         let mask = self.uconst(15);
-        let function = self.module.with_id(199, self.uint_ty, &[flags, mask]);
+        let function = spv_binary!(self.module, OpBitwiseAnd, self.uint_ty, flags, mask);
         if !self.native.as_ref().unwrap().fragment_alpha {
-            let never = self
-                .module
-                .with_id(170, self.bool_ty, &[function, self.one]);
+            let never = spv_binary!(self.module, OpIEqual, self.bool_ty, function, self.one);
             let alive = self.module.id();
             let killed = self.module.id();
             self.module.selection_merge(alive);
@@ -112,33 +115,22 @@ impl Gen {
         let reference = self.bitcast(self.float_ty, reference);
         let alpha = self.reg(3);
         let alpha = self.bitcast(self.float_ty, alpha);
-        let mut accepted = self
-            .module
-            .with_id(170, self.bool_ty, &[function, self.zero]);
-        for (native, operation) in [
-            (1, None),
-            (2, Some(184)),
-            (3, Some(180)),
-            (4, Some(188)),
-            (5, Some(186)),
-            (6, Some(183)),
-            (7, Some(190)),
-            (8, None),
+        let mut accepted = spv_binary!(self.module, OpIEqual, self.bool_ty, function, self.zero);
+        for (native, comparison) in [
+            (1, 0),
+            (2, 1),
+            (3, 2),
+            (4, 3),
+            (5, 4),
+            (6, 13),
+            (7, 6),
+            (8, 15),
         ] {
             let code = self.uconst(native);
-            let selected = self.module.with_id(170, self.bool_ty, &[function, code]);
-            let passes = match operation {
-                Some(op) => self.module.with_id(op, self.bool_ty, &[alpha, reference]),
-                None => {
-                    if native == 8 {
-                        self.true_id
-                    } else {
-                        self.false_id
-                    }
-                }
-            };
-            let passes = self.module.with_id(167, self.bool_ty, &[selected, passes]);
-            accepted = self.module.with_id(166, self.bool_ty, &[accepted, passes]);
+            let selected = spv_binary!(self.module, OpIEqual, self.bool_ty, function, code);
+            let passes = self.float_comparison_values(comparison, alpha, reference);
+            let passes = spv_binary!(self.module, OpLogicalAnd, self.bool_ty, selected, passes);
+            accepted = spv_binary!(self.module, OpLogicalOr, self.bool_ty, accepted, passes);
         }
         let alive = self.module.id();
         let killed = self.module.id();
@@ -178,7 +170,7 @@ impl Gen {
             if let Some((variable, register)) = sample_mask {
                 let value = self.reg(register);
                 let value = self.bitcast(self.int_ty, value);
-                let pointer = self.module.type_pointer(3, self.int_ty);
+                let pointer = self.module.type_pointer(StorageClass::Output, self.int_ty);
                 let pointer = self.module.access_chain(pointer, variable, &[self.index0]);
                 self.module.store(pointer, value);
             }

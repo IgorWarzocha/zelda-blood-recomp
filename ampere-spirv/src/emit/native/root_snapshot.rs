@@ -85,9 +85,9 @@ impl Gen {
         // Dynamic bank selection retains its executed lookup. Only private
         // descriptor metadata is cached; guest constant contents never are.
         let stride = self.uconst(16);
-        let offset = self.module.with_id(132, self.uint_ty, &[bank, stride]);
+        let offset = spv_binary!(self.module, OpIMul, self.uint_ty, bank, stride);
         let header = self.uconst(ROOT_CBUF_WORD * 4);
-        let offset = self.module.with_id(128, self.uint_ty, &[offset, header]);
+        let offset = spv_binary!(self.module, OpIAdd, self.uint_ty, offset, header);
         let offset = self.native_widen(offset);
         let entry = self.native_add(self.native.as_ref().unwrap().root, offset);
         let physical = self.native_metadata64(entry);
@@ -101,8 +101,7 @@ impl Gen {
         // Only present banks lend an extent, including compatibility-zero
         // eligibility. A malformed null address cannot authorize a read.
         let zero = self.native_u64(0);
-        let present = self.module.with_id(171, self.bool_ty, &[physical, zero]);
-        self.module
-            .with_id(169, self.uint_ty, &[present, bytes, self.zero])
+        let present = spv_binary!(self.module, OpINotEqual, self.bool_ty, physical, zero);
+        self.module.select(self.uint_ty, present, bytes, self.zero)
     }
 }

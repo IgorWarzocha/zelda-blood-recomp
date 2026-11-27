@@ -1,4 +1,6 @@
 //! Native module orchestration and owned SPIR-V emission state.
+use rspirv2::core::operands::{Capability, ExecutionMode};
+use rspirv2::{core::operands::ExecutionModel, operand::LiteralInteger};
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::attribute::{self, Slot};
@@ -109,15 +111,15 @@ fn module_inner(
             .unwrap_or_default(),
     );
     module.capability_shader();
-    module.capability_raw(2);
-    module.capability_raw(3);
-    module.capability_raw(50);
-    module.capability_raw(61);
-    module.capability_raw(62);
-    module.capability_raw(63);
-    module.capability_raw(64);
-    module.capability_raw(65);
-    module.capability_raw(67);
+    module.capability(Capability::Geometry);
+    module.capability(Capability::Tessellation);
+    module.capability(Capability::ImageQuery);
+    module.capability(Capability::GroupNonUniform);
+    module.capability(Capability::GroupNonUniformVote);
+    module.capability(Capability::GroupNonUniformArithmetic);
+    module.capability(Capability::GroupNonUniformBallot);
+    module.capability(Capability::GroupNonUniformShuffle);
+    module.capability(Capability::GroupNonUniformClustered);
     let glsl = module.import_glsl();
     let vulkan_memory_model = specialization.is_some_and(|spec| {
         spec.cooperative_matrix
@@ -196,19 +198,19 @@ fn module_inner(
     }
     interface.extend(code.images.values().map(|(var, ..)| *var));
     let model = match guest.stage {
-        Stage::Vertex => 0,
-        Stage::TessControl => 1,
-        Stage::TessEval => 2,
-        Stage::Geometry => 3,
-        Stage::Fragment => 4,
-        Stage::Compute | Stage::Task | Stage::Mesh => 5,
+        Stage::Vertex => ExecutionModel::Vertex,
+        Stage::TessControl => ExecutionModel::TessellationControl,
+        Stage::TessEval => ExecutionModel::TessellationEvaluation,
+        Stage::Geometry => ExecutionModel::Geometry,
+        Stage::Fragment => ExecutionModel::Fragment,
+        Stage::Compute | Stage::Task | Stage::Mesh => ExecutionModel::GLCompute,
     };
     let (model, function) = if guest.mesh.is_some() {
         (
             if guest.stage == Stage::Task {
-                5364
+                ExecutionModel::TaskEXT
             } else {
-                5365
+                ExecutionModel::MeshEXT
             },
             code.native_mesh_entry(function)?,
         )
@@ -217,13 +219,17 @@ fn module_inner(
     };
     code.module.entry(model, function, &interface);
     if guest.stage == Stage::Fragment {
-        code.module.execution_mode(function, 7, &[]);
+        code.module
+            .execution_mode(function, ExecutionMode::OriginUpperLeft);
         if guest.info.fragment_depth {
-            code.module.execution_mode(function, 12, &[]);
+            code.module
+                .execution_mode(function, ExecutionMode::DepthReplacing);
         }
     }
     if matches!(guest.stage, Stage::Compute | Stage::Task | Stage::Mesh) {
-        code.module.execution_mode(function, 17, &guest.local_size);
+        let [x, y, z] = guest.local_size.map(LiteralInteger);
+        code.module
+            .execution_mode(function, ExecutionMode::LocalSize(x, y, z));
     }
     code.native_mesh_modes(function);
     code.native_packed_half_modes(function);

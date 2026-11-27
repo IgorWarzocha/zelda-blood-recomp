@@ -1,6 +1,10 @@
 //! Guest global addresses, admitted vector accesses and exact scalar fallbacks.
 use super::*;
 use crate::instruction::Word;
+use rspirv2::core::operands::MemoryAccess;
+use rspirv2::core::operands::StorageClass;
+use rspirv2::operand::LiteralInteger;
+use rspirv2::operand::{IdRef, IdScope};
 
 impl Gen {
     fn native_global_address(&mut self, word: Word, store: bool) -> Result<u32, Error> {
@@ -28,9 +32,9 @@ impl Gen {
         };
         let offset = (word.word(1) as i32) >> 8;
         if !register64 && !uniform64 {
-            let sum = self.module.with_id(128, self.uint_ty, &[low, ur_low]);
+            let sum = spv_binary!(self.module, OpIAdd, self.uint_ty, low, ur_low);
             let offset = self.uconst(offset as u32);
-            let sum = self.module.with_id(128, self.uint_ty, &[sum, offset]);
+            let sum = spv_binary!(self.module, OpIAdd, self.uint_ty, sum, offset);
             Ok(self.native_widen(sum))
         } else {
             let reg = self.native_pair(low, high);
@@ -94,12 +98,12 @@ impl Gen {
         let vector_done = if words > 1 {
             let physical = self.native_find_span(address, bytes * words, access, site, false);
             let zero = self.native_u64(0);
-            let resident = self.module.with_id(171, self.bool_ty, &[physical, zero]);
+            let resident = spv_binary!(self.module, OpINotEqual, self.bool_ty, physical, zero);
             let mask = self.native_u64(u64::from(bytes - 1));
             let ty = self.native.as_ref().unwrap().uint64;
-            let alignment = self.module.with_id(199, ty, &[physical, mask]);
-            let aligned = self.module.with_id(170, self.bool_ty, &[alignment, zero]);
-            let valid = self.module.with_id(167, self.bool_ty, &[resident, aligned]);
+            let alignment = spv_binary!(self.module, OpBitwiseAnd, ty, physical, mask);
+            let aligned = spv_binary!(self.module, OpIEqual, self.bool_ty, alignment, zero);
+            let valid = spv_binary!(self.module, OpLogicalAnd, self.bool_ty, resident, aligned);
             let fast = self.module.id();
             let slow = self.module.id();
             let done = self.module.id();
@@ -130,15 +134,15 @@ impl Gen {
                 continue;
             }
             let zero64 = self.native_u64(0);
-            let resident = self.module.with_id(171, self.bool_ty, &[physical, zero64]);
+            let resident = spv_binary!(self.module, OpINotEqual, self.bool_ty, physical, zero64);
             let valid = if bytes == 1 {
                 resident
             } else {
                 let mask = self.native_u64(u64::from(bytes - 1));
                 let ty = self.native.as_ref().unwrap().uint64;
-                let alignment = self.module.with_id(199, ty, &[physical, mask]);
-                let aligned = self.module.with_id(170, self.bool_ty, &[alignment, zero64]);
-                self.module.with_id(167, self.bool_ty, &[resident, aligned])
+                let alignment = spv_binary!(self.module, OpBitwiseAnd, ty, physical, mask);
+                let aligned = spv_binary!(self.module, OpIEqual, self.bool_ty, alignment, zero64);
+                spv_binary!(self.module, OpLogicalAnd, self.bool_ty, resident, aligned)
             };
             // Missing and unaligned components report the same guest fault
             // before touching this component's destination or physical bytes.
@@ -157,7 +161,7 @@ impl Gen {
                 2 => (n.uint16, n.ptr16),
                 _ => (self.uint_ty, n.ptr32),
             };
-            let pointer = self.module.with_id(120, pointer_ty, &[physical]);
+            let pointer = spv_result!(self.module, OpConvertUToPtr, pointer_ty, integer_value: IdRef::from(physical));
             if store {
                 let value = if data == 255 {
                     self.zero
@@ -165,7 +169,7 @@ impl Gen {
                     self.reg(data + component as u8)
                 };
                 let value = if bytes < 4 {
-                    self.module.with_id(113, value_ty, &[value])
+                    spv_result!(self.module, OpUConvert, value_ty, unsigned_value: IdRef::from(value))
                 } else {
                     value
                 };
@@ -173,7 +177,7 @@ impl Gen {
             } else {
                 let value = self.native_global_load(value_ty, pointer, bytes, cta_scope);
                 let value = if bytes < 4 {
-                    self.module.with_id(113, self.uint_ty, &[value])
+                    spv_result!(self.module, OpUConvert, self.uint_ty, unsigned_value: IdRef::from(value))
                 } else {
                     value
                 };
@@ -208,8 +212,10 @@ impl Gen {
         cta_scope: Option<u32>,
     ) {
         let ty = self.module.type_vector(self.uint_ty, words);
-        let pointer_ty = self.module.type_pointer(5349, ty);
-        let pointer = self.module.with_id(120, pointer_ty, &[physical]);
+        let pointer_ty = self
+            .module
+            .type_pointer(StorageClass::PhysicalStorageBuffer, ty);
+        let pointer = spv_result!(self.module, OpConvertUToPtr, pointer_ty, integer_value: IdRef::from(physical));
         // Guest vector forms require scalar-word alignment, not vector alignment.
         if store {
             let values: Vec<_> = (0..words)
@@ -221,13 +227,13 @@ impl Gen {
                     }
                 })
                 .collect();
-            let value = self.module.with_id(80, ty, &values);
+            let value = self.module.construct(ty, &values);
             self.native_global_store(pointer, value, 4, cta_scope);
         } else {
             let value = self.native_global_load(ty, pointer, 4, cta_scope);
             if data != 255 {
                 for component in 0..words {
-                    let word = self.module.with_id(81, self.uint_ty, &[value, component]);
+                    let word = self.module.extract(self.uint_ty, value, component);
                     self.write(Dest::Reg(data + component as u8), word, Guard::always());
                 }
             }
@@ -241,18 +247,9 @@ impl Gen {
         alignment: u32,
         cta_scope: Option<u32>,
     ) -> u32 {
-        if let Some(scope) = cta_scope {
-            // PhysicalStorageBuffer requires Aligned even for scoped access.
-            // Aligned | MakePointerVisible | NonPrivatePointer.
-            self.module
-                .with_id(61, ty, &[pointer, 0x32, alignment, scope])
-        } else if self.vulkan_memory_model {
-            // NonPrivatePointer participates in explicit shader barriers
-            // without making this access implicitly available or visible.
-            self.module.with_id(61, ty, &[pointer, 0x22, alignment])
-        } else {
-            self.module.load_aligned(ty, pointer, alignment)
-        }
+        let mut access = self.global_memory_access(alignment, cta_scope.is_some());
+        access.set_make_pointer_visible(cta_scope.map(IdScope::from));
+        self.module.load_memory(ty, pointer, Some(access))
     }
 
     pub(super) fn native_global_store(
@@ -262,14 +259,17 @@ impl Gen {
         alignment: u32,
         cta_scope: Option<u32>,
     ) {
-        if let Some(scope) = cta_scope {
-            // Aligned | MakePointerAvailable | NonPrivatePointer.
-            self.module
-                .code(62, &[pointer, value, 0x2a, alignment, scope]);
-        } else if self.vulkan_memory_model {
-            self.module.code(62, &[pointer, value, 0x22, alignment]);
-        } else {
-            self.module.store_aligned(pointer, value, alignment);
-        }
+        let mut access = self.global_memory_access(alignment, cta_scope.is_some());
+        access.set_make_pointer_available(cta_scope.map(IdScope::from));
+        self.module.store_memory(pointer, value, Some(access));
+    }
+
+    fn global_memory_access(&self, alignment: u32, scoped: bool) -> MemoryAccess {
+        // Physical storage always requires Aligned. A non-private unscoped
+        // access participates in explicit Vulkan memory-model barriers.
+        let mut access = MemoryAccess::new();
+        access.set_aligned(Some(LiteralInteger(alignment)));
+        access.set_non_private_pointer(scoped || self.vulkan_memory_model);
+        access
     }
 }

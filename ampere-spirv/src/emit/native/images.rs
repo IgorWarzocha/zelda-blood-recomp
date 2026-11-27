@@ -1,5 +1,7 @@
 //! Typed native descriptor declarations and guest-handle directory access.
 use super::*;
+use rspirv2::core::operands::{Capability, Decoration, Dim, ImageFormat, StorageClass};
+use rspirv2::operand::LiteralInteger;
 mod cache;
 mod lookup;
 mod runtime;
@@ -37,34 +39,42 @@ pub(super) fn declare(
     let ranges = lookup::ranges(spec)?;
     if !spec.images.is_empty() || !spec.samplers.is_empty() {
         module.extension("SPV_EXT_descriptor_indexing");
-        module.capability_raw(5301); // ShaderNonUniform
+        module.capability(Capability::ShaderNonUniform); // ShaderNonUniform
     }
     let mut images = Vec::new();
     for binding in &spec.images {
         let buffer = binding.shape == ImageShape::Buffer;
         let storage = binding.kind == ImageKind::Storage;
-        module.capability_raw(match (buffer, storage) {
-            (false, false) => 5307,
-            (false, true) => 5309,
-            (true, false) => 5311,
-            (true, true) => 5312,
+        module.capability(match (buffer, storage) {
+            (false, false) => Capability::SampledImageArrayNonUniformIndexing,
+            (false, true) => Capability::StorageImageArrayNonUniformIndexing,
+            (true, false) => Capability::UniformTexelBufferArrayNonUniformIndexing,
+            (true, true) => Capability::StorageTexelBufferArrayNonUniformIndexing,
         });
         if storage {
-            module.capability_raw(49);
-            module.capability_raw(55);
-            module.capability_raw(56);
+            module.capability(Capability::StorageImageExtendedFormats);
+            module.capability(Capability::StorageImageReadWithoutFormat);
+            module.capability(Capability::StorageImageWriteWithoutFormat);
         }
         if binding.shape == ImageShape::D1 {
-            module.capability_raw(if storage { 44 } else { 43 });
+            module.capability(if storage {
+                Capability::Image1D
+            } else {
+                Capability::Sampled1D
+            });
         }
         if buffer {
-            module.capability_raw(if storage { 47 } else { 46 });
+            module.capability(if storage {
+                Capability::ImageBuffer
+            } else {
+                Capability::SampledBuffer
+            });
         }
         if binding.shape == ImageShape::Cube && binding.arrayed {
-            module.capability_raw(45);
+            module.capability(Capability::SampledCubeArray);
         }
         if binding.multisampled && binding.arrayed {
-            module.capability_raw(48);
+            module.capability(Capability::ImageMSArray);
         }
         let scalar = match binding.component {
             Scalar::Float => module.type_float(),
@@ -72,11 +82,11 @@ pub(super) fn declare(
             Scalar::Uint => uint,
         };
         let dim = match binding.shape {
-            ImageShape::D1 => 0,
-            ImageShape::D2 => 1,
-            ImageShape::D3 => 2,
-            ImageShape::Cube => 3,
-            ImageShape::Buffer => 5,
+            ImageShape::D1 => Dim::Dim1D,
+            ImageShape::D2 => Dim::Dim2D,
+            ImageShape::D3 => Dim::Dim3D,
+            ImageShape::Cube => Dim::Cube,
+            ImageShape::Buffer => Dim::Buffer,
         };
         let image = module.native_image_type(
             scalar,
@@ -87,26 +97,29 @@ pub(super) fn declare(
             storage,
             if storage {
                 match binding.format {
-                    98 => 33,
-                    99 => 24,
-                    _ => 0,
+                    98 => ImageFormat::R32ui,
+                    99 => ImageFormat::R32i,
+                    _ => ImageFormat::Unknown,
                 }
             } else {
-                0
+                ImageFormat::Unknown
             },
         );
         let array = if binding.runtime_array(spec.runtime_sampled_images) {
-            module.capability_raw(5302); // RuntimeDescriptorArray
+            module.capability(Capability::RuntimeDescriptorArray); // RuntimeDescriptorArray
             module.type_runtime_array(image)
         } else {
             let count = module.constant(uint, binding.count);
             module.type_array(image, count)
         };
-        let array_pointer = module.type_pointer(0, array);
-        let variable = module.variable(array_pointer, 0);
-        module.decorate(variable, 34, &[0]);
-        module.decorate(variable, 33, &[binding.binding]);
-        let pointer = module.type_pointer(0, image);
+        let array_pointer = module.type_pointer(StorageClass::UniformConstant, array);
+        let variable = module.variable(array_pointer, StorageClass::UniformConstant);
+        module.decorate(variable, Decoration::DescriptorSet(LiteralInteger(0)));
+        module.decorate(
+            variable,
+            Decoration::Binding(LiteralInteger(binding.binding)),
+        );
+        let pointer = module.type_pointer(StorageClass::UniformConstant, image);
         let mut binding = binding.clone();
         if binding.runtime_array(spec.runtime_sampled_images) {
             binding.count = RUNTIME_SAMPLED_COUNT;
@@ -125,21 +138,24 @@ pub(super) fn declare(
     let directory = spec.runtime_image_directory();
     let numeric = SamplerNumeric::for_images(&spec.images);
     for binding in &spec.samplers {
-        module.capability_raw(5307);
+        module.capability(Capability::SampledImageArrayNonUniformIndexing);
         let ty = module.type_sampler();
         let runtime = binding.runtime_array(directory);
         let array = if runtime {
-            module.capability_raw(5302); // RuntimeDescriptorArray
+            module.capability(Capability::RuntimeDescriptorArray); // RuntimeDescriptorArray
             module.type_runtime_array(ty)
         } else {
             let count = module.constant(uint, numeric.physical_count(binding.count));
             module.type_array(ty, count)
         };
-        let array_pointer = module.type_pointer(0, array);
-        let variable = module.variable(array_pointer, 0);
-        module.decorate(variable, 34, &[0]);
-        module.decorate(variable, 33, &[binding.binding]);
-        let pointer = module.type_pointer(0, ty);
+        let array_pointer = module.type_pointer(StorageClass::UniformConstant, array);
+        let variable = module.variable(array_pointer, StorageClass::UniformConstant);
+        module.decorate(variable, Decoration::DescriptorSet(LiteralInteger(0)));
+        module.decorate(
+            variable,
+            Decoration::Binding(LiteralInteger(binding.binding)),
+        );
+        let pointer = module.type_pointer(StorageClass::UniformConstant, ty);
         samplers.push(Sampler {
             binding: binding.clone(),
             descriptor_count: if runtime { u32::MAX } else { binding.count },
@@ -168,7 +184,7 @@ impl Gen {
         }
         // Offset requires ImageGatherExtended even on non-gather instructions.
         // Vulkan maintenance8 permits those additional sample/fetch uses.
-        self.module.capability_raw(25);
+        self.module.capability(Capability::ImageGatherExtended);
         Ok(())
     }
 
@@ -201,15 +217,15 @@ impl Gen {
         // therefore use a literal index without a non-uniform descriptor path.
         let element = if count == 1 { self.zero } else { element };
         if count != 1 {
-            self.module.decorate(element, 5300, &[]);
+            self.module.decorate(element, Decoration::NonUniform);
         }
         let pointer = self.module.access_chain(pointer, variable, &[element]);
         if count != 1 {
-            self.module.decorate(pointer, 5300, &[]);
+            self.module.decorate(pointer, Decoration::NonUniform);
         }
         let descriptor = self.module.load(ty, pointer);
         if count != 1 {
-            self.module.decorate(descriptor, 5300, &[]);
+            self.module.decorate(descriptor, Decoration::NonUniform);
         }
         descriptor
     }

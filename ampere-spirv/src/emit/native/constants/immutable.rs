@@ -1,6 +1,7 @@
 //! The selected executable retains the host's admitted private-bank policy.
 //! Actual loads keep their original bounds, fault order and alias semantics.
 use super::*;
+use rspirv2::operand::IdRef;
 
 impl Gen {
     pub(super) fn native_cbuf_readonly(&self, bank: u32) -> Option<bool> {
@@ -25,7 +26,7 @@ impl Gen {
         if readonly {
             self.native_readonly_data(ty, address, bytes)
         } else {
-            let pointer = self.module.with_id(120, pointer, &[address]);
+            let pointer = spv_result!(self.module, OpConvertUToPtr, pointer, integer_value: IdRef::from(address));
             self.native_global_load(ty, pointer, bytes, None)
         }
     }
@@ -44,10 +45,10 @@ impl Gen {
         // The original executed bank guard dominates this dynamic selection.
         // Select from the executable's policy; never reload root-bank flags.
         let mask = self.uconst(self.native.as_ref().unwrap().readonly_constant_banks);
-        let shifted = self.module.with_id(194, self.uint_ty, &[mask, bank]);
+        let shifted = spv_shift!(self.module, OpShiftRightLogical, self.uint_ty, mask, bank);
         let one = self.uconst(1);
-        let bits = self.module.with_id(199, self.uint_ty, &[shifted, one]);
-        let immutable = self.module.with_id(171, self.bool_ty, &[bits, self.zero]);
+        let bits = spv_binary!(self.module, OpBitwiseAnd, self.uint_ty, shifted, one);
+        let immutable = spv_binary!(self.module, OpINotEqual, self.bool_ty, bits, self.zero);
         let readonly = self.module.id();
         let mutable = self.module.id();
         let done = self.module.id();
@@ -60,7 +61,6 @@ impl Gen {
         let current = self.native_cbuf_memory_read(ty, pointer, address, bytes, false);
         self.module.branch(done);
         self.module.label_id(done);
-        self.module
-            .with_id(245, ty, &[fixed, readonly, current, mutable])
+        spv_result!(self.module, OpPhi, ty, pair_id_ref_id_ref: [(IdRef::from(fixed), IdRef::from(readonly)), (IdRef::from(current), IdRef::from(mutable))].into_iter().collect())
     }
 }

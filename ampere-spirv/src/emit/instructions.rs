@@ -1,5 +1,7 @@
 //! Typed decode-result dispatch and instruction-side effects.
 use super::*;
+use rspirv2::core::inst::OpMemoryBarrier;
+use rspirv2::operand::{IdMemorySemantics, IdRef, IdScope};
 
 impl Gen {
     /// Emit one instruction or a native HMMA region. The caller supplies
@@ -61,7 +63,10 @@ impl Gen {
             Inst::Barrier => {
                 let scope = self.uconst(1);
                 let semantics = self.memory_semantics(0x100 | 0x40 | 0x800 | 0x8);
-                self.module.code(225, &[scope, semantics]);
+                self.module.emit(OpMemoryBarrier {
+                    memory: IdScope::from(scope),
+                    semantics: IdMemorySemantics::from(semantics),
+                });
             }
             Inst::Alu {
                 dest,
@@ -96,14 +101,14 @@ impl Gen {
                         continue;
                     }
                     let value = if invert {
-                        self.module.with_id(168, self.bool_ty, &[bit])
+                        spv_unary!(self.module, OpLogicalNot, self.bool_ty, bit)
                     } else {
                         bit
                     };
                     let combined = match combine {
-                        0 => self.module.with_id(167, self.bool_ty, &[value, input]),
-                        1 => self.module.with_id(166, self.bool_ty, &[value, input]),
-                        _ => self.module.with_id(164, self.bool_ty, &[value, input]),
+                        0 => spv_binary!(self.module, OpLogicalAnd, self.bool_ty, value, input),
+                        1 => spv_binary!(self.module, OpLogicalOr, self.bool_ty, value, input),
+                        _ => spv_binary!(self.module, OpLogicalEqual, self.bool_ty, value, input),
                     };
                     let pointer = if uniform {
                         self.upreds[target as usize]
@@ -133,7 +138,7 @@ impl Gen {
                 } else {
                     self.uint_ty
                 };
-                let value = self.module.with_id(169, ty, &[cond, left, right]);
+                let value = self.module.select(ty, cond, left, right);
                 let value = if floating {
                     self.bitcast(self.uint_ty, value)
                 } else {
@@ -347,9 +352,7 @@ impl Gen {
                     None => self.uconst(lane),
                 };
                 let scope = self.uconst(3);
-                let shuffled = self
-                    .module
-                    .with_id(345, self.uint_ty, &[scope, value, lane]);
+                let shuffled = spv_result!(self.module, OpGroupNonUniformShuffle, self.uint_ty, execution: IdScope::from(scope), value: IdRef::from(value), invocation_id: IdRef::from(lane));
                 self.write(Dest::Reg(dest), shuffled, guard);
             }
             Inst::Special { dest, id, guard } => {

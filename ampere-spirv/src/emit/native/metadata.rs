@@ -1,5 +1,7 @@
 //! Immutable runtime-owned metadata, distinct from guest memory and fault writes.
 use super::*;
+use rspirv2::core::operands::StorageClass;
+use rspirv2::operand::IdRef;
 
 pub(super) struct Readers {
     word: u32,
@@ -22,14 +24,14 @@ impl Readers {
 impl Gen {
     pub(super) fn native_metadata32(&mut self, address: u32) -> u32 {
         let n = self.native.as_ref().unwrap();
-        let block = self.module.with_id(120, n.metadata.word, &[address]);
+        let block = spv_result!(self.module, OpConvertUToPtr, n.metadata.word, integer_value: IdRef::from(address));
         let pointer = self.module.access_chain(n.ptr32, block, &[self.zero]);
         self.module.load_aligned(self.uint_ty, pointer, 4)
     }
 
     pub(super) fn native_metadata64(&mut self, address: u32) -> u32 {
         let n = self.native.as_ref().unwrap();
-        let block = self.module.with_id(120, n.metadata.pair, &[address]);
+        let block = spv_result!(self.module, OpConvertUToPtr, n.metadata.pair, integer_value: IdRef::from(address));
         let pointer = self.module.access_chain(n.ptr64, block, &[self.zero]);
         self.module.load_aligned(n.uint64, pointer, 8)
     }
@@ -53,8 +55,11 @@ impl Gen {
                 .insert(ty, block);
             block
         });
-        let base = self.module.with_id(120, block, &[address]);
-        let pointer = self.module.type_pointer(5349, ty);
+        let base =
+            spv_result!(self.module, OpConvertUToPtr, block, integer_value: IdRef::from(address));
+        let pointer = self
+            .module
+            .type_pointer(StorageClass::PhysicalStorageBuffer, ty);
         let pointer = self.module.access_chain(pointer, base, &[self.zero]);
         self.native_global_load(ty, pointer, alignment, None)
     }

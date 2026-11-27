@@ -1,6 +1,8 @@
 //! Packed guest words enter and leave cooperative fragments through u32 LDS.
 use super::*;
 use super::{operands::Operands, region::Accumulator};
+use rspirv2::core::operands::StorageClass;
+use rspirv2::operand::IdRef;
 
 struct Tile {
     bbase: Vec<u32>,
@@ -23,14 +25,14 @@ impl Gen {
         let lane = self.native_lane();
         let two = self.uconst(2);
         let mask = self.uconst(3);
-        let row = self.module.with_id(194, self.uint_ty, &[lane, two]);
-        let pair = self.module.with_id(199, self.uint_ty, &[lane, mask]);
+        let row = spv_shift!(self.module, OpShiftRightLogical, self.uint_ty, lane, two);
+        let pair = spv_binary!(self.module, OpBitwiseAnd, self.uint_ty, lane, mask);
         let eight = self.uconst(8);
-        let r = self.module.with_id(132, self.uint_ty, &[row, eight]);
-        let index = self.module.with_id(128, self.uint_ty, &[r, pair]);
+        let r = spv_binary!(self.module, OpIMul, self.uint_ty, row, eight);
+        let index = spv_binary!(self.module, OpIAdd, self.uint_ty, r, pair);
         let subgroup = self.module.load(self.uint_ty, state.subgroup);
         let words = self.uconst(state.tile_words * state.banks as u32);
-        let base = self.module.with_id(132, self.uint_ty, &[subgroup, words]);
+        let base = spv_binary!(self.module, OpIMul, self.uint_ty, subgroup, words);
         let base = if bank == 0 {
             base
         } else {
@@ -41,7 +43,7 @@ impl Gen {
             .collect();
         let ai = abase
             .iter()
-            .map(|&base| self.module.with_id(128, self.uint_ty, &[base, index]))
+            .map(|&base| spv_binary!(self.module, OpIAdd, self.uint_ty, base, index))
             .collect();
         let mut tiles = Vec::with_capacity(groups);
         for group in 0..groups {
@@ -51,10 +53,10 @@ impl Gen {
                 .collect();
             let bi = bbase
                 .iter()
-                .map(|&base| self.module.with_id(128, self.uint_ty, &[base, index]))
+                .map(|&base| spv_binary!(self.module, OpIAdd, self.uint_ty, base, index))
                 .collect();
             let cbase = self.native_matrix_index(base, b_offset + state.kplanes as u32 * 128);
-            let ci = self.module.with_id(128, self.uint_ty, &[cbase, index]);
+            let ci = spv_binary!(self.module, OpIAdd, self.uint_ty, cbase, index);
             tiles.push(Tile {
                 bbase,
                 cbase,
@@ -134,7 +136,7 @@ impl Gen {
         let state = layout.state;
         let groups = words.len().div_ceil(2);
         let zero = self.fconst(0);
-        let zero = self.module.with_id(115, state.half, &[zero]);
+        let zero = spv_result!(self.module, OpFConvert, state.half, float_value: IdRef::from(zero));
         let mut accumulators = initial.to_vec();
         for group in 0..groups {
             let first = group * 2;
@@ -143,7 +145,7 @@ impl Gen {
                     .iter()
                     .all(|word| word.bits(64, 8) == 255)
             {
-                accumulators[group] = Some(self.module.with_id(80, state.types[2], &[zero]));
+                accumulators[group] = Some(self.module.construct(state.types[2], &[zero]));
             }
             if accumulators[group].is_some() {
                 continue;
@@ -197,7 +199,9 @@ impl Gen {
                 });
                 // Separate MMAs preserve both guest K8 F16 rounding boundaries.
                 // Disjoint K planes eliminate only the scratch overwrite edge.
-                *accumulator = Some(self.module.with_id(4459, state.types[2], &[a, b, c]));
+                *accumulator = Some(
+                    spv_result!(self.module, OpCooperativeMatrixMulAddKHR, state.types[2], a: IdRef::from(a), b: IdRef::from(b), c: IdRef::from(c), cooperative_matrix_operands: None),
+                );
             }
             if !prestaged && k + 1 < steps {
                 self.native_matrix_barrier();
@@ -233,7 +237,8 @@ impl Gen {
                     for row in 0..2u32 {
                         let index = self.native_matrix_index(tile.ci, row * 64 + column as u32 * 4);
                         let pointer = self.native_matrix_pointer(index);
-                        let value = self.coherent_load(self.uint_ty, pointer, 4);
+                        let value =
+                            self.coherent_load(self.uint_ty, pointer, StorageClass::Workgroup);
                         packed.push((destination + row as u8, value));
                     }
                 }

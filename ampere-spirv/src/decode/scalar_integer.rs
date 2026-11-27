@@ -378,20 +378,13 @@ pub(super) fn shift_any(
 }
 
 pub(super) fn redux(word: Word, guard: Guard) -> Result<Inst, Error> {
-    let scale = match word.word(2) {
-        0x14000 => 356,
-        0x10000 => 354,
-        0x4000 => 358,
-        0x8000 => 359,
-        _ => 349,
-    };
     Ok(Inst::Alu {
         dest: Dest::Ur(word.bits(16, 8) as u8),
         op: Alu::Redux,
         a: reg_or_ur(word, 24, false),
         b: zero_op(),
         c: zero_op(),
-        scale,
+        scale: word.word(2),
         sat: false,
         guard,
     })

@@ -36,26 +36,24 @@ impl Gen {
                 a = self.native_half_flush(a, scalar_f32);
                 b = self.native_half_flush(b, scalar_f32);
             }
-            let mut value = self.module.with_id(133, self.float_ty, &[a, b]);
+            let mut value = spv_binary!(self.module, OpFMul, self.float_ty, a, b);
             if flush && scalar_f32 {
                 value = self.native_half_flush(value, true);
             }
             if fmz {
                 // D3D9 multiply: zero times NaN/infinity is positive zero.
                 let zero = self.fconst(0);
-                let a_zero = self.module.with_id(180, self.bool_ty, &[a, zero]);
-                let b_zero = self.module.with_id(180, self.bool_ty, &[b, zero]);
-                let any_zero = self.module.with_id(166, self.bool_ty, &[a_zero, b_zero]);
-                value = self
-                    .module
-                    .with_id(169, self.float_ty, &[any_zero, zero, value]);
+                let a_zero = spv_binary!(self.module, OpFOrdEqual, self.bool_ty, a, zero);
+                let b_zero = spv_binary!(self.module, OpFOrdEqual, self.bool_ty, b, zero);
+                let any_zero = spv_binary!(self.module, OpLogicalOr, self.bool_ty, a_zero, b_zero);
+                value = self.module.select(self.float_ty, any_zero, zero, value);
             }
             if word.bits(77, 1) != 0 {
                 value = self.native_half_saturate(value);
             }
             values.push(value);
         }
-        let pair = self.module.with_id(80, self.vec2, &values);
+        let pair = self.module.construct(self.vec2, &values);
         let mut value = self.module.ext(self.uint_ty, self.glsl, 58, &[pair]);
         if flush && !scalar_f32 {
             // Flush the rounded F16 product, not an F32 value just below the
@@ -73,20 +71,23 @@ impl Gen {
         let mut result = self.zero;
         for lane in 0..2 {
             let shift = self.uconst(lane * 16);
-            let bits = self.module.with_id(194, self.uint_ty, &[packed, shift]);
-            let bits = self.module.with_id(199, self.uint_ty, &[bits, lane_mask]);
-            let exponent = self
-                .module
-                .with_id(199, self.uint_ty, &[bits, exponent_mask]);
-            let denormal = self
-                .module
-                .with_id(170, self.bool_ty, &[exponent, self.zero]);
-            let signed_zero = self.module.with_id(199, self.uint_ty, &[bits, sign_mask]);
+            let bits = spv_shift!(
+                self.module,
+                OpShiftRightLogical,
+                self.uint_ty,
+                packed,
+                shift
+            );
+            let bits = spv_binary!(self.module, OpBitwiseAnd, self.uint_ty, bits, lane_mask);
+            let exponent =
+                spv_binary!(self.module, OpBitwiseAnd, self.uint_ty, bits, exponent_mask);
+            let denormal = spv_binary!(self.module, OpIEqual, self.bool_ty, exponent, self.zero);
+            let signed_zero = spv_binary!(self.module, OpBitwiseAnd, self.uint_ty, bits, sign_mask);
             let bits = self
                 .module
-                .with_id(169, self.uint_ty, &[denormal, signed_zero, bits]);
-            let bits = self.module.with_id(196, self.uint_ty, &[bits, shift]);
-            result = self.module.with_id(197, self.uint_ty, &[result, bits]);
+                .select(self.uint_ty, denormal, signed_zero, bits);
+            let bits = spv_shift!(self.module, OpShiftLeftLogical, self.uint_ty, bits, shift);
+            result = spv_binary!(self.module, OpBitwiseOr, self.uint_ty, result, bits);
         }
         result
     }

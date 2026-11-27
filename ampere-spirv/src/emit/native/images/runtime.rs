@@ -19,10 +19,16 @@ impl Gen {
         let directory = self.native_root64(ROOT_IMAGES_WORD);
         let total = self.native_root32(2);
         let groups = self.uconst(header.groups);
-        let enough = self.module.with_id(174, self.bool_ty, &[total, groups]);
+        let enough = spv_binary!(
+            self.module,
+            OpUGreaterThanEqual,
+            self.bool_ty,
+            total,
+            groups
+        );
         let zero64 = self.native_u64(0);
-        let present = self.module.with_id(171, self.bool_ty, &[directory, zero64]);
-        let valid = self.module.with_id(167, self.bool_ty, &[enough, present]);
+        let present = spv_binary!(self.module, OpINotEqual, self.bool_ty, directory, zero64);
+        let valid = spv_binary!(self.module, OpLogicalAnd, self.bool_ty, enough, present);
         let body = self.module.id();
         let done = self.module.id();
         self.module.selection_merge(done);
@@ -33,9 +39,9 @@ impl Gen {
         let at = self.native_add(directory, four);
         let marker = self.native_metadata32(at);
         let magic = self.uconst(crate::interface::ImageMapSlice::MAGIC);
-        let is_magic = self.module.with_id(170, self.bool_ty, &[tag, magic]);
-        let is_zero = self.module.with_id(170, self.bool_ty, &[marker, self.zero]);
-        let segmented = self.module.with_id(167, self.bool_ty, &[is_magic, is_zero]);
+        let is_magic = spv_binary!(self.module, OpIEqual, self.bool_ty, tag, magic);
+        let is_zero = spv_binary!(self.module, OpIEqual, self.bool_ty, marker, self.zero);
+        let segmented = spv_binary!(self.module, OpLogicalAnd, self.bool_ty, is_magic, is_zero);
         let resident = self.module.id();
         let flat = self.module.id();
         let joined = self.module.id();
@@ -72,21 +78,25 @@ impl Gen {
         let version = at(self, directory, 8);
         let actual_groups = at(self, directory, 12);
         let expected_version = self.uconst(crate::interface::ImageMapSlice::VERSION);
-        let same_version = self
-            .module
-            .with_id(170, self.bool_ty, &[version, expected_version]);
+        let same_version = spv_binary!(
+            self.module,
+            OpIEqual,
+            self.bool_ty,
+            version,
+            expected_version
+        );
         let groups = self.uconst(header.groups);
-        let same_groups = self
-            .module
-            .with_id(170, self.bool_ty, &[actual_groups, groups]);
+        let same_groups = spv_binary!(self.module, OpIEqual, self.bool_ty, actual_groups, groups);
         let expected_total = self.uconst(header.groups + 1);
-        let same_total = self
-            .module
-            .with_id(170, self.bool_ty, &[total, expected_total]);
-        let valid = self
-            .module
-            .with_id(167, self.bool_ty, &[same_version, same_groups]);
-        let valid = self.module.with_id(167, self.bool_ty, &[valid, same_total]);
+        let same_total = spv_binary!(self.module, OpIEqual, self.bool_ty, total, expected_total);
+        let valid = spv_binary!(
+            self.module,
+            OpLogicalAnd,
+            self.bool_ty,
+            same_version,
+            same_groups
+        );
+        let valid = spv_binary!(self.module, OpLogicalAnd, self.bool_ty, valid, same_total);
         let body = self.module.id();
         let done = self.module.id();
         self.module.selection_merge(done);
@@ -100,35 +110,40 @@ impl Gen {
         let pointer = self.native_add(address, eight);
         let rows = self.native_metadata64(pointer);
         let expected_binding = self.uconst(binding);
-        let same_binding =
-            self.module
-                .with_id(170, self.bool_ty, &[actual_binding, expected_binding]);
+        let same_binding = spv_binary!(
+            self.module,
+            OpIEqual,
+            self.bool_ty,
+            actual_binding,
+            expected_binding
+        );
         let count_valid = match header.count {
             lookup::Count::Exact(expected) => {
                 let expected = self.uconst(expected);
-                self.module.with_id(170, self.bool_ty, &[count, expected])
+                spv_binary!(self.module, OpIEqual, self.bool_ty, count, expected)
             }
             lookup::Count::Runtime { maximum } => {
                 let maximum = self.uconst(maximum);
-                let lower = self.module.with_id(172, self.bool_ty, &[count, self.one]);
-                let upper = self.module.with_id(178, self.bool_ty, &[count, maximum]);
-                self.module.with_id(167, self.bool_ty, &[lower, upper])
+                let lower = spv_binary!(self.module, OpUGreaterThan, self.bool_ty, count, self.one);
+                let upper =
+                    spv_binary!(self.module, OpULessThanEqual, self.bool_ty, count, maximum);
+                spv_binary!(self.module, OpLogicalAnd, self.bool_ty, lower, upper)
             }
         };
         let zero64 = self.native_u64(0);
-        let present = self.module.with_id(171, self.bool_ty, &[rows, zero64]);
+        let present = spv_binary!(self.module, OpINotEqual, self.bool_ty, rows, zero64);
         let mask = self.native_u64(3);
         let ty = self.native.as_ref().unwrap().uint64;
-        let low = self.module.with_id(199, ty, &[rows, mask]);
-        let aligned = self.module.with_id(170, self.bool_ty, &[low, zero64]);
+        let low = spv_binary!(self.module, OpBitwiseAnd, ty, rows, mask);
+        let aligned = spv_binary!(self.module, OpIEqual, self.bool_ty, low, zero64);
         let wide_count = self.native_widen(count);
         let stride = self.native_u64(16);
-        let bytes = self.module.with_id(132, ty, &[wide_count, stride]);
+        let bytes = spv_binary!(self.module, OpIMul, ty, wide_count, stride);
         let end = self.native_add(rows, bytes);
-        let no_wrap = self.module.with_id(174, self.bool_ty, &[end, rows]);
+        let no_wrap = spv_binary!(self.module, OpUGreaterThanEqual, self.bool_ty, end, rows);
         let mut valid = same_binding;
         for check in [count_valid, present, aligned, no_wrap] {
-            valid = self.module.with_id(167, self.bool_ty, &[valid, check]);
+            valid = spv_binary!(self.module, OpLogicalAnd, self.bool_ty, valid, check);
         }
         let search = self.module.id();
         let checked = self.module.id();
@@ -141,11 +156,9 @@ impl Gen {
         {
             let result = self.native.as_ref().unwrap().cb_result;
             let element = self.module.load(self.uint_ty, result);
-            let valid = self.module.with_id(176, self.bool_ty, &[element, count]);
+            let valid = spv_binary!(self.module, OpULessThan, self.bool_ty, element, count);
             let absent = self.uconst(u32::MAX);
-            let bounded = self
-                .module
-                .with_id(169, self.uint_ty, &[valid, element, absent]);
+            let bounded = self.module.select(self.uint_ty, valid, element, absent);
             self.module.store(result, bounded);
         }
         self.module.branch(checked);
@@ -180,33 +193,42 @@ impl Gen {
         let end = at(self, 8);
         let actual_total = at(self, 12);
         let expected_binding = self.uconst(binding);
-        let same_binding =
-            self.module
-                .with_id(170, self.bool_ty, &[actual_binding, expected_binding]);
-        let same_total = self
-            .module
-            .with_id(170, self.bool_ty, &[actual_total, total]);
-        let after_headers = self.module.with_id(174, self.bool_ty, &[first, groups]);
-        let nonempty = self.module.with_id(176, self.bool_ty, &[first, end]);
-        let within = self.module.with_id(178, self.bool_ty, &[end, total]);
-        let count = self.module.with_id(130, self.uint_ty, &[end, first]);
+        let same_binding = spv_binary!(
+            self.module,
+            OpIEqual,
+            self.bool_ty,
+            actual_binding,
+            expected_binding
+        );
+        let same_total = spv_binary!(self.module, OpIEqual, self.bool_ty, actual_total, total);
+        let after_headers = spv_binary!(
+            self.module,
+            OpUGreaterThanEqual,
+            self.bool_ty,
+            first,
+            groups
+        );
+        let nonempty = spv_binary!(self.module, OpULessThan, self.bool_ty, first, end);
+        let within = spv_binary!(self.module, OpULessThanEqual, self.bool_ty, end, total);
+        let count = spv_binary!(self.module, OpISub, self.uint_ty, end, first);
         let count_valid = match header.count {
             lookup::Count::Exact(expected) => {
                 let expected = self.uconst(expected);
-                self.module.with_id(170, self.bool_ty, &[count, expected])
+                spv_binary!(self.module, OpIEqual, self.bool_ty, count, expected)
             }
             lookup::Count::Runtime { maximum } => {
                 // Independent texture20 and sampler12 bounds cover real map
                 // occupancy. Neither bound allocates or authorizes a tail.
                 let maximum = self.uconst(maximum);
-                let lower = self.module.with_id(172, self.bool_ty, &[count, self.one]);
-                let upper = self.module.with_id(178, self.bool_ty, &[count, maximum]);
-                self.module.with_id(167, self.bool_ty, &[lower, upper])
+                let lower = spv_binary!(self.module, OpUGreaterThan, self.bool_ty, count, self.one);
+                let upper =
+                    spv_binary!(self.module, OpULessThanEqual, self.bool_ty, count, maximum);
+                spv_binary!(self.module, OpLogicalAnd, self.bool_ty, lower, upper)
             }
         };
         let mut shape = same_binding;
         for check in [same_total, after_headers, nonempty, within, count_valid] {
-            shape = self.module.with_id(167, self.bool_ty, &[shape, check]);
+            shape = spv_binary!(self.module, OpLogicalAnd, self.bool_ty, shape, check);
         }
         let search = self.module.id();
         let checked = self.module.id();
@@ -216,10 +238,8 @@ impl Gen {
         self.native_search_image_group(directory, binding, first, end, handle, policy);
         {
             let element = self.module.load(self.uint_ty, result);
-            let valid = self.module.with_id(176, self.bool_ty, &[element, count]);
-            let bounded = self
-                .module
-                .with_id(169, self.uint_ty, &[valid, element, absent]);
+            let valid = spv_binary!(self.module, OpULessThan, self.bool_ty, element, count);
+            let bounded = self.module.select(self.uint_ty, valid, element, absent);
             self.module.store(result, bounded);
         }
         self.module.branch(checked);

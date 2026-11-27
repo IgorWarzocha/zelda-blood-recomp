@@ -1,5 +1,6 @@
 //! Stage attributes, position stores and builtin value construction.
 use super::*;
+use rspirv2::core::operands::StorageClass;
 use std::collections::BTreeSet;
 
 impl Gen {
@@ -65,7 +66,7 @@ impl Gen {
                             address: address as u16,
                         })?;
                     let base = self.module.load(self.uint_ty, base);
-                    self.module.with_id(130, self.uint_ty, &[value, base])
+                    spv_binary!(self.module, OpISub, self.uint_ty, value, base)
                 } else {
                     value
                 });
@@ -76,9 +77,7 @@ impl Gen {
                     address: address as u16,
                 })?;
                 let bit = self.module.load(self.bool_ty, var);
-                return Ok(self
-                    .module
-                    .with_id(169, self.uint_ty, &[bit, self.one, self.zero]));
+                return Ok(self.module.select(self.uint_ty, bit, self.one, self.zero));
             }
             _ if self.native.is_some() => {
                 return Err(Error::Attribute {
@@ -152,17 +151,23 @@ impl Gen {
                 if id == 0 {
                     return Ok(lane);
                 }
-                let shifted = self.module.with_id(196, self.uint_ty, &[self.one, lane]);
+                let shifted = spv_shift!(
+                    self.module,
+                    OpShiftLeftLogical,
+                    self.uint_ty,
+                    self.one,
+                    lane
+                );
                 if id == 56 {
                     return Ok(shifted);
                 }
-                let lt = self.module.with_id(130, self.uint_ty, &[shifted, self.one]);
-                let le = self.module.with_id(197, self.uint_ty, &[lt, shifted]);
+                let lt = spv_binary!(self.module, OpISub, self.uint_ty, shifted, self.one);
+                let le = spv_binary!(self.module, OpBitwiseOr, self.uint_ty, lt, shifted);
                 Ok(match id {
                     57 => lt,
                     58 => le,
-                    59 => self.module.with_id(200, self.uint_ty, &[le]),
-                    _ => self.module.with_id(200, self.uint_ty, &[lt]),
+                    59 => spv_unary!(self.module, OpNot, self.uint_ty, le),
+                    _ => spv_unary!(self.module, OpNot, self.uint_ty, lt),
                 })
             }
             19 => {
@@ -171,9 +176,7 @@ impl Gen {
                     opcode: 0,
                 })?;
                 let bit = self.module.load(self.bool_ty, var);
-                Ok(self
-                    .module
-                    .with_id(169, self.uint_ty, &[bit, self.one, self.zero]))
+                Ok(self.module.select(self.uint_ty, bit, self.one, self.zero))
             }
             33 | 34 | 35 => self.vec_lane(27, id - 33),
             37 | 38 | 39 => self.vec_lane(26, id - 37),
@@ -188,16 +191,40 @@ impl Gen {
                 let rate = self.builtin_uint(4444);
                 let mask = self.uconst(3);
                 let two = self.uconst(2);
-                let width = self.module.with_id(194, self.uint_ty, &[rate, two]);
-                let width = self.module.with_id(199, self.uint_ty, &[width, mask]);
-                let height = self.module.with_id(199, self.uint_ty, &[rate, mask]);
-                let width = self.module.with_id(196, self.uint_ty, &[self.one, width]);
-                let height = self.module.with_id(196, self.uint_ty, &[self.one, height]);
+                let width = spv_shift!(self.module, OpShiftRightLogical, self.uint_ty, rate, two);
+                let width = spv_binary!(self.module, OpBitwiseAnd, self.uint_ty, width, mask);
+                let height = spv_binary!(self.module, OpBitwiseAnd, self.uint_ty, rate, mask);
+                let width = spv_shift!(
+                    self.module,
+                    OpShiftLeftLogical,
+                    self.uint_ty,
+                    self.one,
+                    width
+                );
+                let height = spv_shift!(
+                    self.module,
+                    OpShiftLeftLogical,
+                    self.uint_ty,
+                    self.one,
+                    height
+                );
                 let eight = self.uconst(8);
                 let sixteen = self.uconst(16);
-                let width = self.module.with_id(196, self.uint_ty, &[width, eight]);
-                let height = self.module.with_id(196, self.uint_ty, &[height, sixteen]);
-                Ok(self.module.with_id(197, self.uint_ty, &[width, height]))
+                let width = spv_shift!(self.module, OpShiftLeftLogical, self.uint_ty, width, eight);
+                let height = spv_shift!(
+                    self.module,
+                    OpShiftLeftLogical,
+                    self.uint_ty,
+                    height,
+                    sixteen
+                );
+                Ok(spv_binary!(
+                    self.module,
+                    OpBitwiseOr,
+                    self.uint_ty,
+                    width,
+                    height
+                ))
             }
             132 => Ok(self.uconst(0x0001_0100)),
             _ if self.native.is_some() => Err(Error::Mode {
@@ -221,7 +248,7 @@ impl Gen {
             opcode: 0,
         })?;
         let loaded = self.module.load(self.vec3u, var);
-        Ok(self.module.with_id(81, self.uint_ty, &[loaded, lane]))
+        Ok(self.module.extract(self.uint_ty, loaded, lane))
     }
 
     pub(super) fn packed_tid(&mut self) -> Result<u32, Error> {
@@ -230,10 +257,10 @@ impl Gen {
         let z = self.vec_lane(27, 2)?;
         let sixteen = self.uconst(16);
         let twenty_six = self.uconst(26);
-        let y = self.module.with_id(196, self.uint_ty, &[y, sixteen]);
-        let z = self.module.with_id(196, self.uint_ty, &[z, twenty_six]);
-        let xy = self.module.with_id(197, self.uint_ty, &[x, y]);
-        Ok(self.module.with_id(197, self.uint_ty, &[xy, z]))
+        let y = spv_shift!(self.module, OpShiftLeftLogical, self.uint_ty, y, sixteen);
+        let z = spv_shift!(self.module, OpShiftLeftLogical, self.uint_ty, z, twenty_six);
+        let xy = spv_binary!(self.module, OpBitwiseOr, self.uint_ty, x, y);
+        Ok(spv_binary!(self.module, OpBitwiseOr, self.uint_ty, xy, z))
     }
 
     /// Components of a vertex varying the entry does not store unconditionally.
@@ -289,7 +316,15 @@ impl Gen {
                     location,
                     component,
                 };
-                scalar_io(module, outputs, slot, out_float, 3, location, component);
+                scalar_io(
+                    module,
+                    outputs,
+                    slot,
+                    out_float,
+                    StorageClass::Output,
+                    location,
+                    component,
+                );
                 defaults.push((outputs[&slot], component));
             }
         }

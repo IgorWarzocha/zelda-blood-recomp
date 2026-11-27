@@ -2,6 +2,8 @@
 //! non-atomic host-style read/modify/write and never an unconditional ADD.
 use super::*;
 use crate::instruction::Word;
+use rspirv2::core::operands::{Capability, StorageClass};
+use rspirv2::operand::{IdMemorySemantics, IdRef, IdScope};
 
 impl Gen {
     pub(super) fn native_surface_atomic(
@@ -40,32 +42,43 @@ impl Gen {
             coordinates[0]
         } else {
             let ty = self.module.type_vector(self.int_ty, dimensions);
-            self.module.with_id(80, ty, &coordinates)
+            self.module.construct(ty, &coordinates)
         };
-        let pointer_type = self.module.type_pointer(11, self.uint_ty);
-        let pointer = self
-            .module
-            .with_id(60, pointer_type, &[descriptor, coordinate, self.zero]);
+        let pointer_type = self.module.type_pointer(StorageClass::Image, self.uint_ty);
+        let pointer = spv_result!(self.module, OpImageTexelPointer, pointer_type, image: IdRef::from(descriptor), coordinate: IdRef::from(coordinate), sample: IdRef::from(self.zero));
         let scope = self.one; // Device
         let semantics = self.memory_semantics(0x808); // ImageMemory | AcquireRelease
         let value = self.reg(word.bits(32, 8) as u8);
-        let opcode = match operation {
-            0 => 234,
-            1 => 237,
-            2 => 239,
-            3 => 232,
-            4 => 233,
-            5 => 240,
-            6 => 241,
-            7 => 242,
-            8 => 229,
+        let result = match operation {
+            0 => {
+                spv_result!(self.module, OpAtomicIAdd, self.uint_ty, pointer: IdRef::from(pointer), memory: IdScope::from(scope), semantics: IdMemorySemantics::from(semantics), value: IdRef::from(value))
+            }
+            1 => {
+                spv_result!(self.module, OpAtomicUMin, self.uint_ty, pointer: IdRef::from(pointer), memory: IdScope::from(scope), semantics: IdMemorySemantics::from(semantics), value: IdRef::from(value))
+            }
+            2 => {
+                spv_result!(self.module, OpAtomicUMax, self.uint_ty, pointer: IdRef::from(pointer), memory: IdScope::from(scope), semantics: IdMemorySemantics::from(semantics), value: IdRef::from(value))
+            }
+            3 => {
+                spv_result!(self.module, OpAtomicIIncrement, self.uint_ty, pointer: IdRef::from(pointer), memory: IdScope::from(scope), semantics: IdMemorySemantics::from(semantics))
+            }
+            4 => {
+                spv_result!(self.module, OpAtomicIDecrement, self.uint_ty, pointer: IdRef::from(pointer), memory: IdScope::from(scope), semantics: IdMemorySemantics::from(semantics))
+            }
+            5 => {
+                spv_result!(self.module, OpAtomicAnd, self.uint_ty, pointer: IdRef::from(pointer), memory: IdScope::from(scope), semantics: IdMemorySemantics::from(semantics), value: IdRef::from(value))
+            }
+            6 => {
+                spv_result!(self.module, OpAtomicOr, self.uint_ty, pointer: IdRef::from(pointer), memory: IdScope::from(scope), semantics: IdMemorySemantics::from(semantics), value: IdRef::from(value))
+            }
+            7 => {
+                spv_result!(self.module, OpAtomicXor, self.uint_ty, pointer: IdRef::from(pointer), memory: IdScope::from(scope), semantics: IdMemorySemantics::from(semantics), value: IdRef::from(value))
+            }
+            8 => {
+                spv_result!(self.module, OpAtomicExchange, self.uint_ty, pointer: IdRef::from(pointer), memory: IdScope::from(scope), semantics: IdMemorySemantics::from(semantics), value: IdRef::from(value))
+            }
             _ => unreachable!(),
         };
-        let mut operands = vec![pointer, scope, semantics];
-        if !matches!(operation, 3 | 4) {
-            operands.push(value);
-        }
-        let result = self.module.with_id(opcode, self.uint_ty, &operands);
         let destination = word.bits(16, 8) as usize;
         if !reduction && destination < 255 {
             self.module.store(self.regs[destination], result);
@@ -96,7 +109,7 @@ impl Gen {
             return Err(self.native_mode(word));
         }
         if wide {
-            self.module.capability_raw(12);
+            self.module.capability(Capability::Int64Atomics);
         } // Int64Atomics
         let n = self.native.as_ref().unwrap();
         let site = n.site;
@@ -116,10 +129,10 @@ impl Gen {
             let stride = word.bits(78, 2);
             if stride != 0 {
                 let amount = self.uconst(stride + 1);
-                low = self.module.with_id(196, self.uint_ty, &[low, amount]);
+                low = spv_shift!(self.module, OpShiftLeftLogical, self.uint_ty, low, amount);
             }
             let offset = self.uconst(offset as u32);
-            let address = self.module.with_id(128, self.uint_ty, &[low, offset]);
+            let address = spv_binary!(self.module, OpIAdd, self.uint_ty, low, offset);
             self.native_widen(address)
         } else if extended {
             let high = if uniform {
@@ -134,7 +147,7 @@ impl Gen {
             self.native_add(base, offset)
         } else {
             let offset = self.uconst(offset as u32);
-            let address = self.module.with_id(128, self.uint_ty, &[low, offset]);
+            let address = spv_binary!(self.module, OpIAdd, self.uint_ty, low, offset);
             self.native_widen(address)
         };
         let (pointer, valid) = if shared {
@@ -143,42 +156,41 @@ impl Gen {
                 return Err(self.native_mode(word));
             }
             let (space, pointer, size) = (n.shared, n.shared_pointer, n.shared_bytes);
-            let at = self.module.with_id(113, self.uint_ty, &[guest]);
+            let at = spv_result!(self.module, OpUConvert, self.uint_ty, unsigned_value: IdRef::from(guest));
             let mask = self.uconst(3);
-            let alignment = self.module.with_id(199, self.uint_ty, &[at, mask]);
-            let aligned = self
-                .module
-                .with_id(170, self.bool_ty, &[alignment, self.zero]);
+            let alignment = spv_binary!(self.module, OpBitwiseAnd, self.uint_ty, at, mask);
+            let aligned = spv_binary!(self.module, OpIEqual, self.bool_ty, alignment, self.zero);
             let bounded = if size >= 4 {
                 let limit = self.uconst(size - 4);
-                self.module.with_id(178, self.bool_ty, &[at, limit])
+                spv_binary!(self.module, OpULessThanEqual, self.bool_ty, at, limit)
             } else {
                 self.false_id
             };
-            let valid = self.module.with_id(167, self.bool_ty, &[aligned, bounded]);
+            let valid = spv_binary!(self.module, OpLogicalAnd, self.bool_ty, aligned, bounded);
             let shift = self.uconst(2);
-            let index = self.module.with_id(194, self.uint_ty, &[at, shift]);
+            let index = spv_shift!(self.module, OpShiftRightLogical, self.uint_ty, at, shift);
             // Out-of-range pointers are never dereferenced, but selecting a
             // legal index also avoids creating an invalid logical pointer.
-            let index = self
-                .module
-                .with_id(169, self.uint_ty, &[valid, index, self.zero]);
+            let index = self.module.select(self.uint_ty, valid, index, self.zero);
             (self.module.access_chain(pointer, space, &[index]), valid)
         } else {
             let physical = self.native_resolve(guest, bytes, ACCESS_READ | ACCESS_WRITE, site);
             let zero = self.native_u64(0);
-            let resident = self.module.with_id(171, self.bool_ty, &[physical, zero]);
+            let resident = spv_binary!(self.module, OpINotEqual, self.bool_ty, physical, zero);
             let mask = self.native_u64(u64::from(bytes - 1));
             let uint64 = self.native.as_ref().unwrap().uint64;
-            let alignment = self.module.with_id(199, uint64, &[physical, mask]);
-            let aligned = self.module.with_id(170, self.bool_ty, &[alignment, zero]);
-            let valid = self.module.with_id(167, self.bool_ty, &[resident, aligned]);
+            let alignment = spv_binary!(self.module, OpBitwiseAnd, uint64, physical, mask);
+            let aligned = spv_binary!(self.module, OpIEqual, self.bool_ty, alignment, zero);
+            let valid = spv_binary!(self.module, OpLogicalAnd, self.bool_ty, resident, aligned);
             let pointer = if wide {
                 self.native.as_ref().unwrap().ptr64
             } else {
                 self.native.as_ref().unwrap().ptr32
             };
-            (self.module.with_id(120, pointer, &[physical]), valid)
+            (
+                spv_result!(self.module, OpConvertUToPtr, pointer, integer_value: IdRef::from(physical)),
+                valid,
+            )
         };
         let body = self.module.id();
         let fault = self.module.id();
@@ -224,18 +236,7 @@ impl Gen {
             } else {
                 self.reg(replacement)
             };
-            self.module.with_id(
-                230,
-                ty,
-                &[
-                    pointer,
-                    scope,
-                    semantics,
-                    read_semantics,
-                    replacement,
-                    value,
-                ],
-            )
+            spv_result!(self.module, OpAtomicCompareExchange, ty, pointer: IdRef::from(pointer), memory: IdScope::from(scope), equal: IdMemorySemantics::from(semantics), unequal: IdMemorySemantics::from(read_semantics), value: IdRef::from(replacement), comparator: IdRef::from(value))
         } else if matches!(operation, 3 | 4) || floating {
             self.native_atomic_loop(
                 pointer,
@@ -250,38 +251,44 @@ impl Gen {
             )?
         } else {
             let signed = matches!(kind, 1 | 5);
-            let opcode = match operation {
-                0 => 234,
+            match operation {
+                0 => {
+                    spv_result!(self.module, OpAtomicIAdd, ty, pointer: IdRef::from(pointer), memory: IdScope::from(scope), semantics: IdMemorySemantics::from(semantics), value: IdRef::from(value))
+                }
+                1 if signed => {
+                    spv_result!(self.module, OpAtomicSMin, ty, pointer: IdRef::from(pointer), memory: IdScope::from(scope), semantics: IdMemorySemantics::from(semantics), value: IdRef::from(value))
+                }
                 1 => {
-                    if signed {
-                        236
-                    } else {
-                        237
-                    }
+                    spv_result!(self.module, OpAtomicUMin, ty, pointer: IdRef::from(pointer), memory: IdScope::from(scope), semantics: IdMemorySemantics::from(semantics), value: IdRef::from(value))
+                }
+                2 if signed => {
+                    spv_result!(self.module, OpAtomicSMax, ty, pointer: IdRef::from(pointer), memory: IdScope::from(scope), semantics: IdMemorySemantics::from(semantics), value: IdRef::from(value))
                 }
                 2 => {
-                    if signed {
-                        238
-                    } else {
-                        239
-                    }
+                    spv_result!(self.module, OpAtomicUMax, ty, pointer: IdRef::from(pointer), memory: IdScope::from(scope), semantics: IdMemorySemantics::from(semantics), value: IdRef::from(value))
                 }
-                5 => 240,
-                6 => 241,
-                7 => 242,
-                8 => 229,
+                5 => {
+                    spv_result!(self.module, OpAtomicAnd, ty, pointer: IdRef::from(pointer), memory: IdScope::from(scope), semantics: IdMemorySemantics::from(semantics), value: IdRef::from(value))
+                }
+                6 => {
+                    spv_result!(self.module, OpAtomicOr, ty, pointer: IdRef::from(pointer), memory: IdScope::from(scope), semantics: IdMemorySemantics::from(semantics), value: IdRef::from(value))
+                }
+                7 => {
+                    spv_result!(self.module, OpAtomicXor, ty, pointer: IdRef::from(pointer), memory: IdScope::from(scope), semantics: IdMemorySemantics::from(semantics), value: IdRef::from(value))
+                }
+                8 => {
+                    spv_result!(self.module, OpAtomicExchange, ty, pointer: IdRef::from(pointer), memory: IdScope::from(scope), semantics: IdMemorySemantics::from(semantics), value: IdRef::from(value))
+                }
                 _ => unreachable!(),
-            };
-            self.module
-                .with_id(opcode, ty, &[pointer, scope, semantics, value])
+            }
         };
         let destination = word.bits(16, 8) as u8;
         if !reduction && destination != 255 {
             if wide {
-                let low = self.module.with_id(113, self.uint_ty, &[result]);
+                let low = spv_result!(self.module, OpUConvert, self.uint_ty, unsigned_value: IdRef::from(result));
                 let shift = self.native_u64(32);
-                let high = self.module.with_id(194, ty, &[result, shift]);
-                let high = self.module.with_id(113, self.uint_ty, &[high]);
+                let high = spv_shift!(self.module, OpShiftRightLogical, ty, result, shift);
+                let high = spv_result!(self.module, OpUConvert, self.uint_ty, unsigned_value: IdRef::from(high));
                 self.module.store(self.regs[destination as usize], low);
                 if destination < 254 {
                     self.module.store(self.regs[destination as usize + 1], high);
@@ -312,9 +319,7 @@ impl Gen {
         } else {
             self.native.as_ref().unwrap().cas_seen
         };
-        let initial = self
-            .module
-            .with_id(227, ty, &[pointer, scope, read_semantics]);
+        let initial = spv_result!(self.module, OpAtomicLoad, ty, pointer: IdRef::from(pointer), memory: IdScope::from(scope), semantics: IdMemorySemantics::from(read_semantics));
         self.module.store(seen, initial);
         let head = self.module.id();
         let next = self.module.id();
@@ -330,7 +335,7 @@ impl Gen {
             let old = self.bitcast(self.float_ty, old);
             let value = self.bitcast(self.float_ty, value);
             let value = match operation {
-                0 => self.module.with_id(129, self.float_ty, &[old, value]),
+                0 => spv_binary!(self.module, OpFAdd, self.float_ty, old, value),
                 1 => self.module.ext(self.float_ty, self.glsl, 37, &[old, value]),
                 2 => self.module.ext(self.float_ty, self.glsl, 40, &[old, value]),
                 _ => return Err(Error::Code),
@@ -338,22 +343,18 @@ impl Gen {
             let value = self.bitcast(self.uint_ty, value);
             self.native_flush_float(value)
         } else if operation == 3 {
-            let limit = self.module.with_id(174, self.bool_ty, &[old, value]);
-            let plus = self.module.with_id(128, ty, &[old, one]);
-            self.module.with_id(169, ty, &[limit, zero, plus])
+            let limit = spv_binary!(self.module, OpUGreaterThanEqual, self.bool_ty, old, value);
+            let plus = spv_binary!(self.module, OpIAdd, ty, old, one);
+            self.module.select(ty, limit, zero, plus)
         } else {
-            let is_zero = self.module.with_id(170, self.bool_ty, &[old, zero]);
-            let above = self.module.with_id(172, self.bool_ty, &[old, value]);
-            let reset = self.module.with_id(166, self.bool_ty, &[is_zero, above]);
-            let minus = self.module.with_id(130, ty, &[old, one]);
-            self.module.with_id(169, ty, &[reset, value, minus])
+            let is_zero = spv_binary!(self.module, OpIEqual, self.bool_ty, old, zero);
+            let above = spv_binary!(self.module, OpUGreaterThan, self.bool_ty, old, value);
+            let reset = spv_binary!(self.module, OpLogicalOr, self.bool_ty, is_zero, above);
+            let minus = spv_binary!(self.module, OpISub, ty, old, one);
+            self.module.select(ty, reset, value, minus)
         };
-        let observed = self.module.with_id(
-            230,
-            ty,
-            &[pointer, scope, semantics, read_semantics, replacement, old],
-        );
-        let success = self.module.with_id(170, self.bool_ty, &[observed, old]);
+        let observed = spv_result!(self.module, OpAtomicCompareExchange, ty, pointer: IdRef::from(pointer), memory: IdScope::from(scope), equal: IdMemorySemantics::from(semantics), unequal: IdMemorySemantics::from(read_semantics), value: IdRef::from(replacement), comparator: IdRef::from(old));
+        let success = spv_binary!(self.module, OpIEqual, self.bool_ty, observed, old);
         self.module.store(seen, observed);
         self.module.loop_merge(done, next);
         self.module.branch_cond(success, done, next);
@@ -365,15 +366,11 @@ impl Gen {
 
     pub(in crate::emit) fn native_flush_float(&mut self, bits: u32) -> u32 {
         let exponent_mask = self.uconst(0x7f800000);
-        let exponent = self
-            .module
-            .with_id(199, self.uint_ty, &[bits, exponent_mask]);
-        let denormal = self
-            .module
-            .with_id(170, self.bool_ty, &[exponent, self.zero]);
+        let exponent = spv_binary!(self.module, OpBitwiseAnd, self.uint_ty, bits, exponent_mask);
+        let denormal = spv_binary!(self.module, OpIEqual, self.bool_ty, exponent, self.zero);
         let sign_mask = self.uconst(0x80000000);
-        let signed_zero = self.module.with_id(199, self.uint_ty, &[bits, sign_mask]);
+        let signed_zero = spv_binary!(self.module, OpBitwiseAnd, self.uint_ty, bits, sign_mask);
         self.module
-            .with_id(169, self.uint_ty, &[denormal, signed_zero, bits])
+            .select(self.uint_ty, denormal, signed_zero, bits)
     }
 }

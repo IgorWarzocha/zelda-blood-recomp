@@ -44,14 +44,14 @@ impl Gen {
             return Ok(());
         }
         let two = self.uconst(2);
-        let word = self.module.with_id(194, self.uint_ty, &[sum, two]);
+        let word = spv_shift!(self.module, OpShiftRightLogical, self.uint_ty, sum, two);
         for lane in 0..words {
             let index = if flat {
                 let bump = self.uconst(u32::from(lane));
-                self.module.with_id(128, self.uint_ty, &[word, bump])
+                spv_binary!(self.module, OpIAdd, self.uint_ty, word, bump)
             } else {
                 let bank_base = self.uconst(bank * 16384 + u32::from(lane));
-                self.module.with_id(128, self.uint_ty, &[bank_base, word])
+                spv_binary!(self.module, OpIAdd, self.uint_ty, bank_base, word)
             };
             let pointer = self
                 .module
@@ -93,8 +93,8 @@ impl Gen {
         let base = self.uconst(bank * 16384 + word);
         let index = self.reg(reg);
         let two = self.uconst(2);
-        let shifted = self.module.with_id(194, self.uint_ty, &[index, two]);
-        let sum = self.module.with_id(128, self.uint_ty, &[base, shifted]);
+        let shifted = spv_shift!(self.module, OpShiftRightLogical, self.uint_ty, index, two);
+        let sum = spv_binary!(self.module, OpIAdd, self.uint_ty, base, shifted);
         let cbuf = self.cbuf;
         let element = self.sb_uint;
         let pointer = self.module.access_chain(element, cbuf, &[self.index0, sum]);

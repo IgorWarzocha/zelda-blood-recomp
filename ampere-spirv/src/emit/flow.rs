@@ -1,5 +1,6 @@
 //! Structured guest regions and single-entry natural loops without a PC switch.
 use super::*;
+use rspirv2::core::inst::OpUnreachable;
 mod acyclic;
 mod break_join;
 mod closed;
@@ -332,7 +333,7 @@ impl Gen {
                     }
                     self.module.label_id(merge);
                     if !left_falls && !right_falls {
-                        self.module.code(255, &[]);
+                        self.module.emit(OpUnreachable);
                     }
                 }
                 Node::Break {
@@ -389,7 +390,8 @@ impl Gen {
                     let merge = if !guard.is_always() || !secondary.is_always() {
                         let outer = self.guard(*guard);
                         let inner = self.guard(secondary);
-                        let condition = self.module.with_id(167, self.bool_ty, &[outer, inner]);
+                        let condition =
+                            spv_binary!(self.module, OpLogicalAnd, self.bool_ty, outer, inner);
                         let run = self.module.id();
                         let merge = self.module.id();
                         self.module.selection_merge(merge);

@@ -71,7 +71,7 @@ impl Gen {
             if target != 7 {
                 return Err(self.native_mode(word));
             }
-            b = self.module.with_id(130, self.uint_ty, &[self.zero, b]);
+            b = spv_binary!(self.module, OpISub, self.uint_ty, self.zero, b);
         }
         let shift = word.bits(75, 5);
         let shifted = if high {
@@ -81,7 +81,13 @@ impl Gen {
                 }
                 let sign = self.uconst(31);
                 let signed = self.bitcast(self.int_ty, a);
-                let sign = self.module.with_id(195, self.int_ty, &[signed, sign]);
+                let sign = spv_shift!(
+                    self.module,
+                    OpShiftRightArithmetic,
+                    self.int_ty,
+                    signed,
+                    sign
+                );
                 self.bitcast(self.uint_ty, sign)
             } else {
                 self.native_address_register(word.bits(64, 8), uniform)?
@@ -90,22 +96,23 @@ impl Gen {
                 upper
             } else {
                 let remaining = self.uconst(32 - shift);
-                let lower = self.module.with_id(194, self.uint_ty, &[a, remaining]);
+                let lower =
+                    spv_shift!(self.module, OpShiftRightLogical, self.uint_ty, a, remaining);
                 let shift = self.uconst(shift);
-                let upper = self.module.with_id(196, self.uint_ty, &[upper, shift]);
-                self.module.with_id(197, self.uint_ty, &[upper, lower])
+                let upper = spv_shift!(self.module, OpShiftLeftLogical, self.uint_ty, upper, shift);
+                spv_binary!(self.module, OpBitwiseOr, self.uint_ty, upper, lower)
             }
         } else {
             let shift = self.uconst(shift);
-            self.module.with_id(196, self.uint_ty, &[a, shift])
+            spv_shift!(self.module, OpShiftLeftLogical, self.uint_ty, a, shift)
         };
         let (mut value, carry) = if target < 7 {
             let [value, carry] = self.native_add_carry(shifted, b);
-            let carry = self.module.with_id(171, self.bool_ty, &[carry, self.zero]);
+            let carry = spv_binary!(self.module, OpINotEqual, self.bool_ty, carry, self.zero);
             (value, carry)
         } else {
             (
-                self.module.with_id(128, self.uint_ty, &[shifted, b]),
+                spv_binary!(self.module, OpIAdd, self.uint_ty, shifted, b),
                 self.false_id,
             )
         };
@@ -113,8 +120,8 @@ impl Gen {
             let predicate = self.native_address_predicate(word, uniform);
             let carry = self
                 .module
-                .with_id(169, self.uint_ty, &[predicate, self.one, self.zero]);
-            value = self.module.with_id(128, self.uint_ty, &[value, carry]);
+                .select(self.uint_ty, predicate, self.one, self.zero);
+            value = spv_binary!(self.module, OpIAdd, self.uint_ty, value, carry);
         }
         self.native_address_write(word.bits(16, 8), uniform, value);
         self.native_address_carry(target, uniform, carry);
@@ -205,9 +212,9 @@ impl Gen {
                 self.native_add_words(product, sum_addend, carry_live);
             if extended {
                 let predicate = self.native_address_predicate(word, uniform);
-                let extra =
-                    self.module
-                        .with_id(169, self.uint_ty, &[predicate, self.one, self.zero]);
+                let extra = self
+                    .module
+                    .select(self.uint_ty, predicate, self.one, self.zero);
                 let addend = if high {
                     [self.zero, extra]
                 } else {
@@ -218,7 +225,7 @@ impl Gen {
                 low = next_low;
                 high_value = next_high;
                 if carry_live {
-                    carry = self.module.with_id(166, self.bool_ty, &[carry, next_carry]);
+                    carry = spv_binary!(self.module, OpLogicalOr, self.bool_ty, carry, next_carry);
                 }
             }
             self.native_address_write(destination, uniform, if high { high_value } else { low });
@@ -230,21 +237,21 @@ impl Gen {
             let negative = word.bits(75, 1) != 0 || (op == 0xe24 && word.bits(63, 1) != 0);
             let c = if negative {
                 if extended {
-                    self.module.with_id(200, self.uint_ty, &[c])
+                    spv_unary!(self.module, OpNot, self.uint_ty, c)
                 } else {
-                    self.module.with_id(130, self.uint_ty, &[self.zero, c])
+                    spv_binary!(self.module, OpISub, self.uint_ty, self.zero, c)
                 }
             } else {
                 c
             };
-            let product = self.module.with_id(132, self.uint_ty, &[a, b]);
-            let mut value = self.module.with_id(128, self.uint_ty, &[product, c]);
+            let product = spv_binary!(self.module, OpIMul, self.uint_ty, a, b);
+            let mut value = spv_binary!(self.module, OpIAdd, self.uint_ty, product, c);
             if extended {
                 let predicate = self.native_address_predicate(word, uniform);
-                let carry =
-                    self.module
-                        .with_id(169, self.uint_ty, &[predicate, self.one, self.zero]);
-                value = self.module.with_id(128, self.uint_ty, &[value, carry]);
+                let carry = self
+                    .module
+                    .select(self.uint_ty, predicate, self.one, self.zero);
+                value = spv_binary!(self.module, OpIAdd, self.uint_ty, value, carry);
             }
             self.native_address_write(destination, uniform, value);
         }

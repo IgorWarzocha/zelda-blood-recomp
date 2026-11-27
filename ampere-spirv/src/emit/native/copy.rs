@@ -3,6 +3,8 @@
 //! copy groups, not omitted copies or invented scoreboard completion.
 use super::*;
 use crate::instruction::Word;
+use rspirv2::core::operands::StorageClass;
+use rspirv2::operand::IdRef;
 
 impl Gen {
     pub(super) fn native_global_to_shared(&mut self, word: Word) -> Result<(), Error> {
@@ -24,7 +26,7 @@ impl Gen {
         let address = self.reg(word.bits(16, 8) as u8);
         let offset = (word.bits(48, 16) as i16 as i32) << 4;
         let offset = self.uconst(offset as u32);
-        let address = self.module.with_id(128, self.uint_ty, &[address, offset]);
+        let address = spv_binary!(self.module, OpIAdd, self.uint_ty, address, offset);
         let low = self.reg(global);
         let high = self.reg(global + 1);
         let guest = self.native_pair(low, high);
@@ -38,16 +40,14 @@ impl Gen {
         });
         let bounded = if shared_bytes >= 16 {
             let limit = self.uconst(shared_bytes - 16);
-            self.module.with_id(178, self.bool_ty, &[address, limit])
+            spv_binary!(self.module, OpULessThanEqual, self.bool_ty, address, limit)
         } else {
             self.false_id
         };
         let mask = self.uconst(3);
-        let alignment = self.module.with_id(199, self.uint_ty, &[address, mask]);
-        let aligned = self
-            .module
-            .with_id(170, self.bool_ty, &[alignment, self.zero]);
-        let valid = self.module.with_id(167, self.bool_ty, &[bounded, aligned]);
+        let alignment = spv_binary!(self.module, OpBitwiseAnd, self.uint_ty, address, mask);
+        let aligned = spv_binary!(self.module, OpIEqual, self.bool_ty, alignment, self.zero);
+        let valid = spv_binary!(self.module, OpLogicalAnd, self.bool_ty, bounded, aligned);
         let body = self.module.id();
         let fault = self.module.id();
         let done = self.module.id();
@@ -80,11 +80,13 @@ impl Gen {
         self.module.branch_cond(valid, vector, scalar);
         self.module.label_id(vector);
         let ty = self.module.type_vector(self.uint_ty, 4);
-        let pointer = self.module.type_pointer(5349, ty);
-        let pointer = self.module.with_id(120, pointer, &[physical]);
+        let pointer = self
+            .module
+            .type_pointer(StorageClass::PhysicalStorageBuffer, ty);
+        let pointer = spv_result!(self.module, OpConvertUToPtr, pointer, integer_value: IdRef::from(physical));
         let value = self.native_global_load(ty, pointer, 4, None);
         for component in 0..4 {
-            let word = self.module.with_id(81, self.uint_ty, &[value, component]);
+            let word = self.module.extract(self.uint_ty, value, component);
             self.native_copy_store(address, component, word);
         }
         self.module.branch(loaded);
@@ -101,23 +103,29 @@ impl Gen {
 
     fn native_copy_aligned(&mut self, physical: u32) -> u32 {
         let zero = self.native_u64(0);
-        let resident = self.module.with_id(171, self.bool_ty, &[physical, zero]);
+        let resident = spv_binary!(self.module, OpINotEqual, self.bool_ty, physical, zero);
         let mask = self.native_u64(3);
         let ty = self.native.as_ref().unwrap().uint64;
-        let alignment = self.module.with_id(199, ty, &[physical, mask]);
-        let aligned = self.module.with_id(170, self.bool_ty, &[alignment, zero]);
-        self.module.with_id(167, self.bool_ty, &[resident, aligned])
+        let alignment = spv_binary!(self.module, OpBitwiseAnd, ty, physical, mask);
+        let aligned = spv_binary!(self.module, OpIEqual, self.bool_ty, alignment, zero);
+        spv_binary!(self.module, OpLogicalAnd, self.bool_ty, resident, aligned)
     }
 
     fn native_copy_store(&mut self, address: u32, component: u32, value: u32) {
         let n = self.native.as_ref().unwrap();
         let (shared, pointer) = (n.shared, n.shared_pointer);
         let shift = self.uconst(2);
-        let index = self.module.with_id(194, self.uint_ty, &[address, shift]);
+        let index = spv_shift!(
+            self.module,
+            OpShiftRightLogical,
+            self.uint_ty,
+            address,
+            shift
+        );
         let offset = self.uconst(component);
-        let index = self.module.with_id(128, self.uint_ty, &[index, offset]);
+        let index = spv_binary!(self.module, OpIAdd, self.uint_ty, index, offset);
         let pointer = self.module.access_chain(pointer, shared, &[index]);
-        self.coherent_store(pointer, value, 4);
+        self.coherent_store(pointer, value, StorageClass::Workgroup);
     }
 
     fn native_copy_scalar(&mut self, guest: u32, address: u32, site: u32) {
@@ -130,14 +138,14 @@ impl Gen {
             let at = self.native_add(guest, offset);
             let physical = self.native_resolve(at, 4, ACCESS_READ, site);
             let zero = self.native_u64(0);
-            let resident = self.module.with_id(171, self.bool_ty, &[physical, zero]);
+            let resident = spv_binary!(self.module, OpINotEqual, self.bool_ty, physical, zero);
             let mask = self.native_u64(3);
             let ty = self.native.as_ref().unwrap().uint64;
-            let alignment = self.module.with_id(199, ty, &[physical, mask]);
-            let aligned = self.module.with_id(170, self.bool_ty, &[alignment, zero]);
-            let valid = self.module.with_id(167, self.bool_ty, &[resident, aligned]);
-            let bad = self.module.with_id(168, self.bool_ty, &[aligned]);
-            let bad = self.module.with_id(167, self.bool_ty, &[resident, bad]);
+            let alignment = spv_binary!(self.module, OpBitwiseAnd, ty, physical, mask);
+            let aligned = spv_binary!(self.module, OpIEqual, self.bool_ty, alignment, zero);
+            let valid = spv_binary!(self.module, OpLogicalAnd, self.bool_ty, resident, aligned);
+            let bad = spv_unary!(self.module, OpLogicalNot, self.bool_ty, aligned);
+            let bad = spv_binary!(self.module, OpLogicalAnd, self.bool_ty, resident, bad);
             let fault = self.module.id();
             let checked = self.module.id();
             self.module.selection_merge(checked);

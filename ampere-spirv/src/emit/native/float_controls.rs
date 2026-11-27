@@ -1,5 +1,7 @@
 //! Denormal execution modes apply to an entire entry point, not one guest ALU.
 use super::*;
+use rspirv2::core::operands::{Capability, ExecutionMode};
+use rspirv2::operand::LiteralInteger;
 
 pub(super) fn module_flush_safe(guest: &Guest, insts: &[Inst]) -> bool {
     // Graphics wrappers and native instruction helpers can perform F32 work
@@ -59,14 +61,17 @@ impl Gen {
         }
         if self.native.as_ref().is_some_and(|n| !n.denorm_flush_used) {
             self.native.as_mut().unwrap().denorm_flush_used = true;
-            self.module.capability_raw(4465); // DenormFlushToZero
+            self.module.capability(Capability::DenormFlushToZero); // DenormFlushToZero
         }
         true
     }
 
     pub(in crate::emit) fn native_denorm_flush_mode(&mut self, function: u32) {
         if self.native.as_ref().is_some_and(|n| n.denorm_flush_used) {
-            self.module.execution_mode(function, 4460, &[32]); // DenormFlushToZero
+            self.module.execution_mode(
+                function,
+                ExecutionMode::DenormFlushToZero(LiteralInteger(32)),
+            ); // DenormFlushToZero
         }
     }
 }

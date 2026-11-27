@@ -2,6 +2,8 @@
 use super::images::Declaration;
 use super::*;
 use crate::instruction::Word;
+use rspirv2::core::operands::ImageOperands;
+use rspirv2::operand::IdRef;
 mod policy;
 mod wrap;
 pub(super) use policy::Policy;
@@ -23,14 +25,14 @@ impl Gen {
             self.module.type_vector(self.float_ty, values.len() as u32)
         };
         let coordinate = self.native_float_coordinate(&values);
-        let mut dx = self.module.with_id(207, ty, &[coordinate]);
-        let mut dy = self.module.with_id(208, ty, &[coordinate]);
+        let mut dx = spv_result!(self.module, OpDPdx, ty, p: IdRef::from(coordinate));
+        let mut dy = spv_result!(self.module, OpDPdy, ty, p: IdRef::from(coordinate));
         if matches!(word.bits(87, 3), 2 | 6) {
             let bias = self.native_float_register(u32::from(operands.lod.unwrap()));
             let scale = self.module.ext(self.float_ty, self.glsl, 29, &[bias]); // Exp2
             let scale = self.native_float_coordinate(&vec![scale; values.len()]);
-            dx = self.module.with_id(133, ty, &[dx, scale]);
-            dy = self.module.with_id(133, ty, &[dy, scale]);
+            dx = spv_binary!(self.module, OpFMul, ty, dx, scale);
+            dy = spv_binary!(self.module, OpFMul, ty, dy, scale);
         }
         (dx, dy)
     }
@@ -45,7 +47,7 @@ impl Gen {
             values[0]
         } else {
             let ty = self.module.type_vector(self.float_ty, values.len() as u32);
-            self.module.with_id(80, ty, values)
+            self.module.construct(ty, values)
         }
     }
 
@@ -74,8 +76,8 @@ impl Gen {
             // TXD's packed parameter follows x,y; its low16 bits are layer.
             let packed = self.reg((a + 2).min(255) as u8);
             let mask = self.uconst(65535);
-            let layer = self.module.with_id(199, self.uint_ty, &[packed, mask]);
-            values.push(self.module.with_id(112, self.float_ty, &[layer]));
+            let layer = spv_binary!(self.module, OpBitwiseAnd, self.uint_ty, packed, mask);
+            values.push(spv_result!(self.module, OpConvertUToF, self.float_ty, unsigned_value: IdRef::from(layer)));
         }
         let x = [
             self.native_float_register(b),
@@ -92,9 +94,7 @@ impl Gen {
         let (dx, dy) = gradients.unwrap();
         let coordinate = self.native_float_coordinate(&values);
         let ty = self.module.type_vector(image.scalar, 4);
-        let result = self
-            .module
-            .with_id(88, ty, &[sampled, coordinate, 4, dx, dy]);
+        let result = spv_result!(self.module, OpImageSampleExplicitLod, ty, sampled_image: IdRef::from(sampled), coordinate: IdRef::from(coordinate), image_operands: { let mut image_operands = ImageOperands::new(); image_operands.set_grad(Some((IdRef::from(dx), IdRef::from(dy)))); image_operands });
         let values = self.native_sample_components(word, image, result);
         self.native_texture_results(word, &values);
         Ok(())
@@ -126,19 +126,17 @@ impl Gen {
             .map(|i| self.native_float_register(if i < in_a { a + i } else { b + i - in_a }))
             .collect();
         let coordinate = self.native_float_coordinate(&values);
-        let result = self.module.with_id(105, self.vec2, &[sampled, coordinate]);
+        let result = spv_result!(self.module, OpImageQueryLod, self.vec2, sampled_image: IdRef::from(sampled), coordinate: IdRef::from(coordinate));
         let mut values = Vec::new();
         for component in 0..2 {
             if word.bits(72, 4) & (1 << component) == 0 {
                 continue;
             }
             // Ampere reports clamped/unclamped in the opposite GLSL order.
-            let value = self
-                .module
-                .with_id(81, self.float_ty, &[result, component ^ 1]);
+            let value = self.module.extract(self.float_ty, result, component ^ 1);
             let scale = self.fconst(256f32.to_bits());
             let value = self.module.fmul(self.float_ty, value, scale);
-            let value = self.module.with_id(110, self.int_ty, &[value]);
+            let value = spv_result!(self.module, OpConvertFToS, self.int_ty, float_value: IdRef::from(value));
             values.push(self.bitcast(self.uint_ty, value));
         }
         self.native_texture_results(word, &values);
@@ -175,7 +173,7 @@ impl Gen {
         if array {
             // As for TEX, native array gather lists layer,x,y.
             let layer = self.reg(a as u8);
-            let layer = self.module.with_id(112, self.float_ty, &[layer]);
+            let layer = spv_result!(self.module, OpConvertUToF, self.float_ty, unsigned_value: IdRef::from(layer));
             coordinate = vec![
                 self.native_float_register(a + 1),
                 self.native_float_register(b),
@@ -194,8 +192,7 @@ impl Gen {
         let ty = self.module.type_vector(scalar, 4);
         let mut results = Vec::new();
         for tap in 0..if offset_mode == 2 { 4 } else { 1 } {
-            let mut arguments = vec![sampled, coordinate, reference];
-            if offset_mode != 0 {
+            let image_operands = if offset_mode != 0 {
                 self.native_offset_operand(false)?;
                 let packed =
                     self.reg((b + if offset_mode == 2 { tap / 2 } else { 0 }).min(255) as u8);
@@ -207,20 +204,24 @@ impl Gen {
                 } else {
                     4
                 });
-                let x = self
-                    .module
-                    .with_id(202, self.int_ty, &[packed, start_x, width]);
-                let y = self
-                    .module
-                    .with_id(202, self.int_ty, &[packed, start_y, width]);
+                let x = spv_result!(self.module, OpBitFieldSExtract, self.int_ty, base: IdRef::from(packed), offset: IdRef::from(start_x), count: IdRef::from(width));
+                let y = spv_result!(self.module, OpBitFieldSExtract, self.int_ty, base: IdRef::from(packed), offset: IdRef::from(start_y), count: IdRef::from(width));
                 let ty = self.module.type_vector(self.int_ty, 2);
-                let offset = self.module.with_id(80, ty, &[x, y]);
-                arguments.extend([16, offset]);
-            }
-            results.push(
-                self.module
-                    .with_id(if depth { 97 } else { 96 }, ty, &arguments),
-            );
+                let offset = self.module.construct(ty, &[x, y]);
+                let mut access = ImageOperands::new();
+                access.set_offset(Some(IdRef::from(offset)));
+                Some(access)
+            } else {
+                None
+            };
+            let result = if depth {
+                spv_result!(self.module, OpImageDrefGather, ty, sampled_image: IdRef::from(sampled),
+                    coordinate: IdRef::from(coordinate), id_ref: IdRef::from(reference), image_operands: image_operands)
+            } else {
+                spv_result!(self.module, OpImageGather, ty, sampled_image: IdRef::from(sampled),
+                    coordinate: IdRef::from(coordinate), component: IdRef::from(reference), image_operands: image_operands)
+            };
+            results.push(result);
         }
         let mut values = Vec::new();
         for component in 0..4 {
@@ -232,7 +233,7 @@ impl Gen {
             } else {
                 0
             }];
-            let value = self.module.with_id(81, scalar, &[result, component]);
+            let value = self.module.extract(scalar, result, component);
             values.push(if depth || image.binding.component != Scalar::Uint {
                 self.bitcast(self.uint_ty, value)
             } else {
@@ -254,7 +255,7 @@ impl Gen {
             if word.bits(72, 4) & (1 << component) == 0 {
                 continue;
             }
-            let value = self.module.with_id(81, image.scalar, &[result, component]);
+            let value = self.module.extract(image.scalar, result, component);
             values.push(if image.binding.component == Scalar::Uint {
                 value
             } else {

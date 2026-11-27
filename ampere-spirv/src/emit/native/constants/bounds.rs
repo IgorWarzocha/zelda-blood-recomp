@@ -17,22 +17,20 @@ impl Gen {
             let valid = match offset.checked_add(bytes) {
                 Some(end) if aligned == self.true_id => {
                     let end = self.uconst(end);
-                    self.module.with_id(174, self.bool_ty, &[size, end])
+                    spv_binary!(self.module, OpUGreaterThanEqual, self.bool_ty, size, end)
                 }
                 _ => self.false_id,
             };
             return Bounds { valid, aligned };
         }
         let end = self.uint_offset(byte, bytes);
-        let no_wrap = self.module.with_id(174, self.bool_ty, &[end, byte]);
-        let in_bounds = self.module.with_id(178, self.bool_ty, &[end, size]);
-        let extent = self
-            .module
-            .with_id(167, self.bool_ty, &[no_wrap, in_bounds]);
+        let no_wrap = spv_binary!(self.module, OpUGreaterThanEqual, self.bool_ty, end, byte);
+        let in_bounds = spv_binary!(self.module, OpULessThanEqual, self.bool_ty, end, size);
+        let extent = spv_binary!(self.module, OpLogicalAnd, self.bool_ty, no_wrap, in_bounds);
         let mask = self.uconst(bytes - 1);
-        let low = self.module.with_id(199, self.uint_ty, &[byte, mask]);
-        let aligned = self.module.with_id(170, self.bool_ty, &[low, self.zero]);
-        let valid = self.module.with_id(167, self.bool_ty, &[extent, aligned]);
+        let low = spv_binary!(self.module, OpBitwiseAnd, self.uint_ty, byte, mask);
+        let aligned = spv_binary!(self.module, OpIEqual, self.bool_ty, low, self.zero);
+        let valid = spv_binary!(self.module, OpLogicalAnd, self.bool_ty, extent, aligned);
         Bounds { valid, aligned }
     }
 
@@ -48,22 +46,32 @@ impl Gen {
             if !(3..end).contains(&bank) {
                 return self.false_id;
             }
-            let present = self.module.with_id(171, self.bool_ty, &[size, self.zero]);
+            let present = spv_binary!(self.module, OpINotEqual, self.bool_ty, size, self.zero);
             return if bounds.aligned == self.true_id {
                 present
             } else {
-                self.module
-                    .with_id(167, self.bool_ty, &[present, bounds.aligned])
+                spv_binary!(
+                    self.module,
+                    OpLogicalAnd,
+                    self.bool_ty,
+                    present,
+                    bounds.aligned
+                )
             };
         }
         let first = self.uconst(3);
         let end = self.uconst(end);
-        let lower = self.module.with_id(174, self.bool_ty, &[bank, first]);
-        let upper = self.module.with_id(176, self.bool_ty, &[bank, end]);
-        let user = self.module.with_id(167, self.bool_ty, &[lower, upper]);
-        let nonempty = self.module.with_id(171, self.bool_ty, &[size, self.zero]);
-        let user = self.module.with_id(167, self.bool_ty, &[user, nonempty]);
-        self.module
-            .with_id(167, self.bool_ty, &[user, bounds.aligned])
+        let lower = spv_binary!(self.module, OpUGreaterThanEqual, self.bool_ty, bank, first);
+        let upper = spv_binary!(self.module, OpULessThan, self.bool_ty, bank, end);
+        let user = spv_binary!(self.module, OpLogicalAnd, self.bool_ty, lower, upper);
+        let nonempty = spv_binary!(self.module, OpINotEqual, self.bool_ty, size, self.zero);
+        let user = spv_binary!(self.module, OpLogicalAnd, self.bool_ty, user, nonempty);
+        spv_binary!(
+            self.module,
+            OpLogicalAnd,
+            self.bool_ty,
+            user,
+            bounds.aligned
+        )
     }
 }

@@ -1,5 +1,6 @@
 //! Exact three-input truth tables lowered to small Boolean expressions.
 use super::*;
+use rspirv2::operand::IdRef;
 use std::sync::OnceLock;
 
 #[derive(Clone, Copy)]
@@ -115,21 +116,33 @@ impl Gen {
             Expression::Input(index) => inputs[index],
             Expression::Not(input) => {
                 let input = self.logic3_expression(inputs, input, boolean, values);
-                self.module
-                    .with_id(if boolean { 168 } else { 200 }, ty, &[input])
+                if boolean {
+                    spv_unary!(self.module, OpLogicalNot, ty, input)
+                } else {
+                    spv_result!(self.module, OpNot, ty, operand: IdRef::from(input))
+                }
             }
             Expression::Binary(operation, left, right) => {
                 let left = self.logic3_expression(inputs, left, boolean, values);
                 let right = self.logic3_expression(inputs, right, boolean, values);
-                let opcode = match (boolean, operation) {
-                    (true, Operation::And) => 167,
-                    (true, Operation::Or) => 166,
-                    (true, Operation::Xor) => 165,
-                    (false, Operation::And) => 199,
-                    (false, Operation::Or) => 197,
-                    (false, Operation::Xor) => 198,
-                };
-                self.module.with_id(opcode, ty, &[left, right])
+                match (boolean, operation) {
+                    (true, Operation::And) => {
+                        spv_binary!(self.module, OpLogicalAnd, ty, left, right)
+                    }
+                    (true, Operation::Or) => spv_binary!(self.module, OpLogicalOr, ty, left, right),
+                    (true, Operation::Xor) => {
+                        spv_binary!(self.module, OpLogicalNotEqual, ty, left, right)
+                    }
+                    (false, Operation::And) => {
+                        spv_binary!(self.module, OpBitwiseAnd, ty, left, right)
+                    }
+                    (false, Operation::Or) => {
+                        spv_binary!(self.module, OpBitwiseOr, ty, left, right)
+                    }
+                    (false, Operation::Xor) => {
+                        spv_binary!(self.module, OpBitwiseXor, ty, left, right)
+                    }
+                }
             }
         };
         values[table as usize] = Some(value);

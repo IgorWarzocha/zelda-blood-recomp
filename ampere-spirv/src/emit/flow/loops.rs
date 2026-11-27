@@ -1,11 +1,12 @@
 //! Loop labels own real backedges, while guarded exits remain normal guest returns.
 use super::*;
+use rspirv2::operand::{IdRef, ZeroOrMore};
 
 pub(super) struct LoopExits {
     merge: u32,
     continued: Option<u32>,
     // OpPhi pairs: which tail to run, and the actual predecessor label.
-    selection: Option<Vec<u32>>,
+    selection: Option<ZeroOrMore<(IdRef, IdRef)>>,
     epilogue: Option<Epilogue>,
 }
 
@@ -25,7 +26,7 @@ impl LoopExits {
 
     fn record(&mut self, value: u32, predecessor: u32) {
         if let Some(selection) = &mut self.selection {
-            selection.extend([value, predecessor]);
+            selection.push((IdRef::from(value), IdRef::from(predecessor)));
         }
     }
 }
@@ -80,7 +81,7 @@ impl Gen {
         let mut exits = LoopExits {
             merge,
             continued: None,
-            selection: select_tail.then(Vec::new),
+            selection: select_tail.then(ZeroOrMore::new),
             epilogue,
         };
         self.forward_nodes(flow, body, Some(&mut exits))?;
@@ -106,7 +107,7 @@ impl Gen {
         self.module.label_id(merge);
         Ok(exits
             .selection
-            .map(|pairs| self.module.with_id(245, self.bool_ty, &pairs)))
+            .map(|pairs| spv_result!(self.module, OpPhi, self.bool_ty, pair_id_ref_id_ref: pairs)))
     }
 
     pub(super) fn continue_loop(
@@ -128,7 +129,7 @@ impl Gen {
         let mut exits = LoopExits {
             merge,
             continued: Some(continued),
-            selection: select_tail.then(Vec::new),
+            selection: select_tail.then(ZeroOrMore::new),
             epilogue: None,
         };
         // Each original backedge evaluates its own predicate and barrier in
@@ -148,7 +149,7 @@ impl Gen {
         self.module.label_id(merge);
         Ok(exits
             .selection
-            .map(|pairs| self.module.with_id(245, self.bool_ty, &pairs)))
+            .map(|pairs| spv_result!(self.module, OpPhi, self.bool_ty, pair_id_ref_id_ref: pairs)))
     }
 
     pub(super) fn natural_loop_continue(

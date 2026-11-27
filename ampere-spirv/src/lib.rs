@@ -9,6 +9,8 @@ mod analysis;
 mod attribute;
 mod blocks;
 mod decode;
+#[macro_use]
+mod spirv_macros;
 mod emit;
 mod error;
 mod instruction;
@@ -135,7 +137,7 @@ fn artifact_fingerprint(spirv: &[u32], stage: Stage) -> [u8; 32] {
     #[cfg(target_endian = "big")]
     let spirv = spirv.iter().map(|word| word.to_le()).collect::<Vec<_>>();
     sha256_parts([
-        bytemuck::cast_slice(spirv.as_ref()),
+        rspirv2::cast_words_to_ne_bytes(spirv.as_ref()),
         &interface::ABI_VERSION.to_le_bytes(),
         &(stage.native_index() as u32).to_le_bytes(),
     ])

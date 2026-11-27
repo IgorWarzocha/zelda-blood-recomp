@@ -1,5 +1,8 @@
 //! Cold scalar matrix-load guards share code without moving warp operations.
 use super::*;
+use rspirv2::core::inst::OpReturnValue;
+use rspirv2::core::operands::FunctionControl;
+use rspirv2::operand::IdRef;
 
 #[derive(Clone, Copy)]
 pub(in crate::emit::native) struct Load {
@@ -38,7 +41,7 @@ impl Gen {
         let site = self.uconst(self.native.as_ref().unwrap().site);
         Some(
             self.module
-                .with_id(57, self.uint_ty, &[load.function, address, fault, site]),
+                .call(self.uint_ty, load.function, &[address, fault, site]),
         )
     }
 
@@ -50,24 +53,26 @@ impl Gen {
         for (index, load) in loads.into_iter().enumerate() {
             let Some(load) = load else { continue };
             let bytes = 2 << index;
-            self.module
-                .function_control(load.function, self.uint_ty, load.signature, 2);
-            let address = self.module.with_id(55, self.uint_ty, &[]);
-            let fault = self.module.with_id(55, ty, &[]);
-            let site = self.module.with_id(55, self.uint_ty, &[]);
+            self.module.function_control(
+                load.function,
+                self.uint_ty,
+                load.signature,
+                FunctionControl::DontInline,
+            );
+            let address = self.module.parameter(self.uint_ty);
+            let fault = self.module.parameter(ty);
+            let site = self.module.parameter(self.uint_ty);
             self.module.label();
             let mask = self.uconst(bytes - 1);
-            let alignment = self.module.with_id(199, self.uint_ty, &[address, mask]);
-            let aligned = self
-                .module
-                .with_id(170, self.bool_ty, &[alignment, self.zero]);
+            let alignment = spv_binary!(self.module, OpBitwiseAnd, self.uint_ty, address, mask);
+            let aligned = spv_binary!(self.module, OpIEqual, self.bool_ty, alignment, self.zero);
             let bounded = if size >= bytes {
                 let limit = self.uconst(size - bytes);
-                self.module.with_id(178, self.bool_ty, &[address, limit])
+                spv_binary!(self.module, OpULessThanEqual, self.bool_ty, address, limit)
             } else {
                 self.false_id
             };
-            let valid = self.module.with_id(167, self.bool_ty, &[aligned, bounded]);
+            let valid = spv_binary!(self.module, OpLogicalAnd, self.bool_ty, aligned, bounded);
             let read = self.module.id();
             let failed = self.module.id();
             let done = self.module.id();
@@ -84,10 +89,10 @@ impl Gen {
             let word = self.native_matrix_shared_word(address, bytes);
             self.module.branch(done);
             self.module.label_id(done);
-            let result = self
-                .module
-                .with_id(245, self.uint_ty, &[word, read, self.zero, failed]);
-            self.module.code(254, &[result]);
+            let result = spv_result!(self.module, OpPhi, self.uint_ty, pair_id_ref_id_ref: [(IdRef::from(word), IdRef::from(read)), (IdRef::from(self.zero), IdRef::from(failed))].into_iter().collect());
+            self.module.emit(OpReturnValue {
+                value: IdRef::from(result),
+            });
             self.module.function_end();
         }
     }

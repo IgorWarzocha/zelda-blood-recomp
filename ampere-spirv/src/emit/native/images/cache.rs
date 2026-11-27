@@ -1,5 +1,7 @@
 //! Bounded invocation-local reuse of complete immutable typed handle rows.
 use super::*;
+use rspirv2::core::operands::StorageClass;
+use rspirv2::operand::IdRef;
 
 const MAX_GROUPS: usize = 8;
 
@@ -66,8 +68,8 @@ impl Cache {
     pub(in crate::emit::native) fn function_variables(&mut self, module: &mut Module, uint: u32) {
         self.entries.clear();
         let boolean = module.type_bool();
-        let flag = module.type_pointer(7, boolean);
-        let word = module.type_pointer(7, uint);
+        let flag = module.type_pointer(StorageClass::Function, boolean);
+        let word = module.type_pointer(StorageClass::Function, uint);
         for &(range, policy) in &self.planned {
             if !range.singleton() {
                 self.entries.insert(
@@ -134,15 +136,10 @@ impl Gen {
         self.module.branch(done);
         self.module.label_id(done);
         let missing = self.uconst(u32::MAX);
-        let key = self
-            .module
-            .with_id(245, self.uint_ty, &[key, body, self.zero, absent]);
-        let element = self
-            .module
-            .with_id(245, self.uint_ty, &[element, body, missing, absent]);
+        let key = spv_result!(self.module, OpPhi, self.uint_ty, pair_id_ref_id_ref: [(IdRef::from(key), IdRef::from(body)), (IdRef::from(self.zero), IdRef::from(absent))].into_iter().collect());
+        let element = spv_result!(self.module, OpPhi, self.uint_ty, pair_id_ref_id_ref: [(IdRef::from(element), IdRef::from(body)), (IdRef::from(missing), IdRef::from(absent))].into_iter().collect());
         let policy = policy.map(|policy| {
-            self.module
-                .with_id(245, self.uint_ty, &[policy, body, missing, absent])
+            spv_result!(self.module, OpPhi, self.uint_ty, pair_id_ref_id_ref: [(IdRef::from(policy), IdRef::from(body)), (IdRef::from(missing), IdRef::from(absent))].into_iter().collect())
         });
         self.native.as_mut().unwrap().image_cache.entries.insert(
             range.binding,
@@ -177,14 +174,10 @@ impl Gen {
                 element,
                 policy: Some(policy),
             }) => {
-                let matched = self.module.with_id(170, self.bool_ty, &[handle, key]);
+                let matched = spv_binary!(self.module, OpIEqual, self.bool_ty, handle, key);
                 let missing = self.uconst(u32::MAX);
-                let element = self
-                    .module
-                    .with_id(169, self.uint_ty, &[matched, element, missing]);
-                let policy = self
-                    .module
-                    .with_id(169, self.uint_ty, &[matched, policy, missing]);
+                let element = self.module.select(self.uint_ty, matched, element, missing);
+                let policy = self.module.select(self.uint_ty, matched, policy, missing);
                 (element, Some(policy))
             }
             Some(
@@ -214,10 +207,9 @@ impl Gen {
             .copied();
         match entry {
             Some(Entry::Singleton { key, element, .. }) => {
-                let equal = self.module.with_id(170, self.bool_ty, &[handle, key]);
+                let equal = spv_binary!(self.module, OpIEqual, self.bool_ty, handle, key);
                 let missing = self.uconst(u32::MAX);
-                self.module
-                    .with_id(169, self.uint_ty, &[equal, element, missing])
+                self.module.select(self.uint_ty, equal, element, missing)
             }
             Some(entry @ Entry::Recent { .. }) => self.native_image_recent(range, handle, entry).0,
             None => self.native_image_element_uncached(range, handle),
@@ -241,12 +233,8 @@ impl Gen {
         };
         let valid_value = self.module.load(self.bool_ty, valid);
         let cached_key = self.module.load(self.uint_ty, key);
-        let equal = self
-            .module
-            .with_id(170, self.bool_ty, &[handle, cached_key]);
-        let hit = self
-            .module
-            .with_id(167, self.bool_ty, &[valid_value, equal]);
+        let equal = spv_binary!(self.module, OpIEqual, self.bool_ty, handle, cached_key);
+        let hit = spv_binary!(self.module, OpLogicalAnd, self.bool_ty, valid_value, equal);
         let miss = self.module.id();
         let done = self.module.id();
         self.module.selection_merge(done);

@@ -12,10 +12,7 @@ impl Gen {
         let value = self
             .module
             .spec_constant(self.uint_ty, 0, STATE_SPECIALIZATION_BASE + word);
-        let enabled = self
-            .module
-            .with_id(171, self.bool_ty, &[enabled, self.zero]);
-        self.module
-            .with_id(169, self.uint_ty, &[enabled, value, raw])
+        let enabled = spv_binary!(self.module, OpINotEqual, self.bool_ty, enabled, self.zero);
+        self.module.select(self.uint_ty, enabled, value, raw)
     }
 }

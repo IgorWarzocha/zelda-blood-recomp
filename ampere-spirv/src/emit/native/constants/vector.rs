@@ -1,5 +1,7 @@
 //! Full vector admission falls back to per-word bounds and fault ordering.
 use super::*;
+use rspirv2::core::operands::StorageClass;
+use rspirv2::operand::IdRef;
 
 impl Gen {
     pub(in crate::emit) fn native_cbuf_coordinates(
@@ -13,9 +15,15 @@ impl Gen {
                 return (self.uconst(address >> 16), self.uconst(address & 65535));
             }
             let shift = self.uconst(16);
-            let bank = self.module.with_id(194, self.uint_ty, &[address, shift]);
+            let bank = spv_shift!(
+                self.module,
+                OpShiftRightLogical,
+                self.uint_ty,
+                address,
+                shift
+            );
             let mask = self.uconst(65535);
-            let byte = self.module.with_id(199, self.uint_ty, &[address, mask]);
+            let byte = spv_binary!(self.module, OpBitwiseAnd, self.uint_ty, address, mask);
             (bank, byte)
         } else {
             (self.uconst(bank), address)
@@ -44,22 +52,20 @@ impl Gen {
         }
         let (physical, size) = self.native_cbuf_vector_descriptor(bank);
         let width = self.uconst(words * 4);
-        let size_ok = self.module.with_id(174, self.bool_ty, &[size, width]);
-        let limit = self.module.with_id(130, self.uint_ty, &[size, width]);
-        let offset_ok = self.module.with_id(178, self.bool_ty, &[byte, limit]);
-        let valid = self
-            .module
-            .with_id(167, self.bool_ty, &[size_ok, offset_ok]);
+        let size_ok = spv_binary!(self.module, OpUGreaterThanEqual, self.bool_ty, size, width);
+        let limit = spv_binary!(self.module, OpISub, self.uint_ty, size, width);
+        let offset_ok = spv_binary!(self.module, OpULessThanEqual, self.bool_ty, byte, limit);
+        let valid = spv_binary!(self.module, OpLogicalAnd, self.bool_ty, size_ok, offset_ok);
         let mask = self.uconst(3);
-        let low = self.module.with_id(199, self.uint_ty, &[byte, mask]);
-        let aligned = self.module.with_id(170, self.bool_ty, &[low, self.zero]);
-        let mut valid = self.module.with_id(167, self.bool_ty, &[valid, aligned]);
+        let low = spv_binary!(self.module, OpBitwiseAnd, self.uint_ty, byte, mask);
+        let aligned = spv_binary!(self.module, OpIEqual, self.bool_ty, low, self.zero);
+        let mut valid = spv_binary!(self.module, OpLogicalAnd, self.bool_ty, valid, aligned);
         if flat {
             // Flat addressing extracts the bank separately for every word.
             // A vector must not cross that 16-bit byte-field boundary.
             let end = self.uconst(65536 - words * 4);
-            let same_bank = self.module.with_id(178, self.bool_ty, &[byte, end]);
-            valid = self.module.with_id(167, self.bool_ty, &[valid, same_bank]);
+            let same_bank = spv_binary!(self.module, OpULessThanEqual, self.bool_ty, byte, end);
+            valid = spv_binary!(self.module, OpLogicalAnd, self.bool_ty, valid, same_bank);
         }
         let fast = self.module.id();
         let slow = self.module.id();
@@ -77,14 +83,16 @@ impl Gen {
 
     fn native_cbuf_vector_read(&mut self, bank: u32, at: u32, words: u32) -> Vec<u32> {
         let ty = self.module.type_vector(self.uint_ty, words);
-        let pointer = self.module.type_pointer(5349, ty);
+        let pointer = self
+            .module
+            .type_pointer(StorageClass::PhysicalStorageBuffer, ty);
         // Bank word alignment does not imply natural vector alignment.
         // A mixed dynamic bank can borrow neither immutable ownership nor a
         // second guarded vector arm. Its original alias-visible form suffices.
         let readonly = self.native_cbuf_readonly(bank) == Some(true);
         let vector = self.native_cbuf_memory_read(ty, pointer, at, 4, readonly);
         (0..words)
-            .map(|component| self.module.with_id(81, self.uint_ty, &[vector, component]))
+            .map(|component| self.module.extract(self.uint_ty, vector, component))
             .collect()
     }
 
@@ -116,12 +124,8 @@ impl Gen {
         self.module.label_id(slow_end);
         self.module.branch(done);
         self.module.label_id(done);
-        let low = self
-            .module
-            .with_id(245, self.uint_ty, &[fast[0], fast_end, low, slow_end]);
-        let high = self
-            .module
-            .with_id(245, self.uint_ty, &[fast[1], fast_end, high, slow_end]);
+        let low = spv_result!(self.module, OpPhi, self.uint_ty, pair_id_ref_id_ref: [(IdRef::from(fast[0]), IdRef::from(fast_end)), (IdRef::from(low), IdRef::from(slow_end))].into_iter().collect());
+        let high = spv_result!(self.module, OpPhi, self.uint_ty, pair_id_ref_id_ref: [(IdRef::from(fast[1]), IdRef::from(fast_end)), (IdRef::from(high), IdRef::from(slow_end))].into_iter().collect());
         (low, high)
     }
 
@@ -133,7 +137,7 @@ impl Gen {
             return (self.native_u64(0), self.zero);
         }
         let count = self.uconst(CBUF_COUNT as u32);
-        let valid = self.module.with_id(176, self.bool_ty, &[bank, count]);
+        let valid = spv_binary!(self.module, OpULessThan, self.bool_ty, bank, count);
         let absent = self.module.id();
         let load = self.module.id();
         let done = self.module.id();
@@ -147,12 +151,8 @@ impl Gen {
         self.module.label_id(done);
         let zero = self.native_u64(0);
         let ty = self.native.as_ref().unwrap().uint64;
-        let physical = self
-            .module
-            .with_id(245, ty, &[zero, absent, physical, load]);
-        let size = self
-            .module
-            .with_id(245, self.uint_ty, &[self.zero, absent, size, load]);
+        let physical = spv_result!(self.module, OpPhi, ty, pair_id_ref_id_ref: [(IdRef::from(zero), IdRef::from(absent)), (IdRef::from(physical), IdRef::from(load))].into_iter().collect());
+        let size = spv_result!(self.module, OpPhi, self.uint_ty, pair_id_ref_id_ref: [(IdRef::from(self.zero), IdRef::from(absent)), (IdRef::from(size), IdRef::from(load))].into_iter().collect());
         (physical, size)
     }
 }

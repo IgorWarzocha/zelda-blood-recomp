@@ -1,5 +1,6 @@
 //! Executed sampler compatibility faults and mirror coordinate transforms.
 use super::*;
+use rspirv2::operand::{IdRef, LiteralInteger};
 
 impl Gen {
     pub(in crate::emit::native) fn native_sampler_supported(
@@ -27,14 +28,16 @@ impl Gen {
         // Legacy clamp needs filter-aware edges. Mirror offsets precede
         // wrapping. Neither operation is expressed by the installed sampler.
         let mask = self.uconst((axes << 16) | if offset { axes << 20 } else { 0 });
-        let invalid = self.module.with_id(199, self.uint_ty, &[policy.bits, mask]);
-        let supported = self
-            .module
-            .with_id(170, self.bool_ty, &[invalid, self.zero]);
-        let invalid = self.module.with_id(168, self.bool_ty, &[supported]);
-        let executed = self
-            .module
-            .with_id(167, self.bool_ty, &[directory_valid, invalid]);
+        let invalid = spv_binary!(self.module, OpBitwiseAnd, self.uint_ty, policy.bits, mask);
+        let supported = spv_binary!(self.module, OpIEqual, self.bool_ty, invalid, self.zero);
+        let invalid = spv_unary!(self.module, OpLogicalNot, self.bool_ty, supported);
+        let executed = spv_binary!(
+            self.module,
+            OpLogicalAnd,
+            self.bool_ty,
+            directory_valid,
+            invalid
+        );
         let fault = self.module.id();
         let merge = self.module.id();
         self.module.selection_merge(merge);
@@ -43,11 +46,15 @@ impl Gen {
         // Shifting drops the internal high flags and retains the original raw
         // S/T/R diagnostic bits in precisely their previous positions.
         let shift = self.uconst(SAMPLER_WRAP_SHIFT);
-        let raw = self
-            .module
-            .with_id(196, self.uint_ty, &[policy.bits, shift]);
+        let raw = spv_shift!(
+            self.module,
+            OpShiftLeftLogical,
+            self.uint_ty,
+            policy.bits,
+            shift
+        );
         let base = self.uconst(ACCESS_READ | ACCESS_IMAGE | ACCESS_SAMPLER_WRAP);
-        let access = self.module.with_id(197, self.uint_ty, &[raw, base]);
+        let access = spv_binary!(self.module, OpBitwiseOr, self.uint_ty, raw, base);
         let address = self.native_widen(sampler_handle);
         let site = self.native.as_ref().unwrap().site;
         self.native_fault_access(address, 4, access, site);
@@ -75,23 +82,23 @@ impl Gen {
                 continue;
             }
             let mask = self.uconst(1 << (20 + axis));
-            let selected = self.module.with_id(199, self.uint_ty, &[policy.bits, mask]);
-            let mirror = self
-                .module
-                .with_id(171, self.bool_ty, &[selected, self.zero]);
+            let selected = spv_binary!(self.module, OpBitwiseAnd, self.uint_ty, policy.bits, mask);
+            let mirror = spv_binary!(self.module, OpINotEqual, self.bool_ty, selected, self.zero);
             // LOD derivatives must come from the original guest coordinates.
             // Border filtering remains in the host sampler after this transform.
             if let Some((dx, dy)) = gradients {
                 let zero = self.fconst(0f32.to_bits());
-                let negative = self.module.with_id(184, self.bool_ty, &[*coordinate, zero]);
-                let reflect = self.module.with_id(167, self.bool_ty, &[mirror, negative]);
+                let negative =
+                    spv_binary!(self.module, OpFOrdLessThan, self.bool_ty, *coordinate, zero);
+                let reflect =
+                    spv_binary!(self.module, OpLogicalAnd, self.bool_ty, mirror, negative);
                 *dx = self.native_reflect_gradient(*dx, dimensions, axis, reflect);
                 *dy = self.native_reflect_gradient(*dy, dimensions, axis, reflect);
             }
             let absolute = self.module.ext(self.float_ty, self.glsl, 4, &[*coordinate]);
             *coordinate = self
                 .module
-                .with_id(169, self.float_ty, &[mirror, absolute, *coordinate]);
+                .select(self.float_ty, mirror, absolute, *coordinate);
         }
     }
 
@@ -105,19 +112,17 @@ impl Gen {
         let component = if dimensions == 1 {
             gradient
         } else {
-            self.module
-                .with_id(81, self.float_ty, &[gradient, axis as u32])
+            self.module.extract(self.float_ty, gradient, axis as u32)
         };
-        let negative = self.module.with_id(127, self.float_ty, &[component]);
+        let negative = spv_unary!(self.module, OpFNegate, self.float_ty, component);
         let component = self
             .module
-            .with_id(169, self.float_ty, &[reflect, negative, component]);
+            .select(self.float_ty, reflect, negative, component);
         if dimensions == 1 {
             component
         } else {
             let ty = self.module.type_vector(self.float_ty, dimensions as u32);
-            self.module
-                .with_id(82, ty, &[component, gradient, axis as u32])
+            spv_result!(self.module, OpCompositeInsert, ty, object: IdRef::from(component), composite: IdRef::from(gradient), indexes: [LiteralInteger(axis as u32)].into_iter().collect())
         }
     }
 }

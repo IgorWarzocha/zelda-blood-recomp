@@ -1,5 +1,6 @@
 //! Executed constant-bank accesses retain per-load alignment and extent guards.
 use super::*;
+use rspirv2::operand::IdRef;
 mod bounds;
 mod immutable;
 mod load;
@@ -37,12 +38,13 @@ impl Gen {
         if self.stage == Stage::Compute
             && bytes == 4
             && self.uint_literal(bank) == Some(0)
-            && let Some(axis) = self.uint_literal(byte)
+            && let Some(axis) = self
+                .uint_literal(byte)
                 .and_then(crate::analysis::constants::compute_group_axis)
             && let Some(&groups) = self.builtins.get(&24)
         {
             let values = self.module.load(self.vec3u, groups);
-            return self.module.with_id(81, self.uint_ty, &[values, axis]);
+            return self.module.extract(self.uint_ty, values, axis);
         }
         if let Some(value) = self.native_qualified_cbuf(bank, byte, bytes) {
             return value;
@@ -66,7 +68,7 @@ impl Gen {
         }
 
         let count = self.uconst(CBUF_COUNT as u32);
-        let valid_bank = self.module.with_id(176, self.bool_ty, &[bank, count]);
+        let valid_bank = spv_binary!(self.module, OpULessThan, self.bool_ty, bank, count);
         let valid_label = self.module.id();
         let bad_label = self.module.id();
         let done = self.module.id();
@@ -74,9 +76,7 @@ impl Gen {
         self.module.branch_cond(valid_bank, valid_label, bad_label);
         self.module.label_id(bad_label);
         let unbound_bank = self.uconst(24);
-        let unbound = self
-            .module
-            .with_id(170, self.bool_ty, &[bank, unbound_bank]);
+        let unbound = spv_binary!(self.module, OpIEqual, self.bool_ty, bank, unbound_bank);
         let failed = self.module.id();
         let checked = self.module.id();
         self.module.selection_merge(checked);
@@ -91,8 +91,7 @@ impl Gen {
         let (value, read_end) = self.native_guarded_cbuf(bank, byte, site, bytes);
         self.module.branch(done);
         self.module.label_id(done);
-        self.module
-            .with_id(245, self.uint_ty, &[self.zero, checked, value, read_end])
+        spv_result!(self.module, OpPhi, self.uint_ty, pair_id_ref_id_ref: [(IdRef::from(self.zero), IdRef::from(checked)), (IdRef::from(value), IdRef::from(read_end))].into_iter().collect())
     }
 
     /// Valid bank index; byte authority remains an executed condition.
@@ -130,9 +129,7 @@ impl Gen {
         self.module.label_id(failed);
         self.module.branch(merged);
         self.module.label_id(merged);
-        let word = self
-            .module
-            .with_id(245, self.uint_ty, &[word, read_end, self.zero, failed]);
+        let word = spv_result!(self.module, OpPhi, self.uint_ty, pair_id_ref_id_ref: [(IdRef::from(word), IdRef::from(read_end)), (IdRef::from(self.zero), IdRef::from(failed))].into_iter().collect());
         (word, merged)
     }
 
@@ -145,7 +142,7 @@ impl Gen {
         };
         let word = self.native_cbuf_read(bank, ty, pointer, address, bytes);
         if bytes < 4 {
-            self.module.with_id(113, self.uint_ty, &[word])
+            spv_result!(self.module, OpUConvert, self.uint_ty, unsigned_value: IdRef::from(word))
         } else {
             word
         }

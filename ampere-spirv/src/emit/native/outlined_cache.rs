@@ -1,5 +1,8 @@
 //! Invocation-local admission metadata shared by the outlined lookup calls.
 use super::*;
+use rspirv2::core::inst::OpReturnValue;
+use rspirv2::core::operands::StorageClass;
+use rspirv2::operand::IdRef;
 
 impl Gen {
     pub(super) fn native_outlined_cache_open(&mut self) {
@@ -15,7 +18,7 @@ impl Gen {
 
     fn outlined_cache_word(&mut self, cache: u32, index: u32) -> u32 {
         let ty = self.native.as_ref().unwrap().uint64;
-        let pointer = self.module.type_pointer(7, ty);
+        let pointer = self.module.type_pointer(StorageClass::Function, ty);
         let index = self.uconst(index);
         self.module.access_chain(pointer, cache, &[index])
     }
@@ -41,25 +44,25 @@ impl Gen {
             let physical = self.outlined_cache_load(cache, entry * 4 + 1);
             let size = self.outlined_cache_load(cache, entry * 4 + 2);
             let flags = self.outlined_cache_load(cache, entry * 4 + 3);
-            let delta = self.module.with_id(130, ty, &[guest, base]);
-            let after = self.module.with_id(174, self.bool_ty, &[guest, base]);
-            let inside = self.module.with_id(176, self.bool_ty, &[delta, size]);
-            let inside = self.module.with_id(167, self.bool_ty, &[after, inside]);
-            let remaining = self.module.with_id(130, ty, &[size, delta]);
-            let enough = self.module.with_id(178, self.bool_ty, &[need, remaining]);
-            let permission = self.module.with_id(199, ty, &[flags, requested]);
-            let permitted = self
-                .module
-                .with_id(170, self.bool_ty, &[permission, requested]);
-            let range = self.module.with_id(167, self.bool_ty, &[inside, enough]);
-            let valid = self.module.with_id(167, self.bool_ty, &[range, permitted]);
+            let delta = spv_binary!(self.module, OpISub, ty, guest, base);
+            let after = spv_binary!(self.module, OpUGreaterThanEqual, self.bool_ty, guest, base);
+            let inside = spv_binary!(self.module, OpULessThan, self.bool_ty, delta, size);
+            let inside = spv_binary!(self.module, OpLogicalAnd, self.bool_ty, after, inside);
+            let remaining = spv_binary!(self.module, OpISub, ty, size, delta);
+            let enough = spv_binary!(self.module, OpULessThanEqual, self.bool_ty, need, remaining);
+            let permission = spv_binary!(self.module, OpBitwiseAnd, ty, flags, requested);
+            let permitted = spv_binary!(self.module, OpIEqual, self.bool_ty, permission, requested);
+            let range = spv_binary!(self.module, OpLogicalAnd, self.bool_ty, inside, enough);
+            let valid = spv_binary!(self.module, OpLogicalAnd, self.bool_ty, range, permitted);
             let hit = self.module.id();
             let miss = self.module.id();
             self.module.selection_merge(miss);
             self.module.branch_cond(valid, hit, miss);
             self.module.label_id(hit);
             let address = self.native_add(physical, delta);
-            self.module.code(254, &[address]);
+            self.module.emit(OpReturnValue {
+                value: IdRef::from(address),
+            });
             self.module.label_id(miss);
         }
     }
@@ -77,7 +80,7 @@ impl Gen {
         let next = self.outlined_cache_load(cache, 8);
         for entry in 0..2 {
             let index = self.native_u64(u64::from(entry));
-            let selected = self.module.with_id(170, self.bool_ty, &[next, index]);
+            let selected = spv_binary!(self.module, OpIEqual, self.bool_ty, next, index);
             let fill = self.module.id();
             let done = self.module.id();
             self.module.selection_merge(done);
@@ -91,7 +94,7 @@ impl Gen {
             self.module.label_id(done);
         }
         let one = self.native_u64(1);
-        let next = self.module.with_id(198, ty, &[next, one]);
+        let next = spv_binary!(self.module, OpBitwiseXor, ty, next, one);
         let pointer = self.outlined_cache_word(cache, 8);
         self.module.store(pointer, next);
     }

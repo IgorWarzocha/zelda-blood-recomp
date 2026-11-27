@@ -1,6 +1,9 @@
 //! EXT task/mesh entry wrappers.
 //! Guest exits return to a uniform wrapper before payload publication/export.
 use super::*;
+use rspirv2::core::inst::{OpControlBarrier, OpEmitMeshTasksEXT, OpSetMeshOutputsEXT};
+use rspirv2::core::operands::{BuiltIn, Capability, Decoration, ExecutionMode, StorageClass};
+use rspirv2::operand::{IdMemorySemantics, IdRef, IdScope, LiteralInteger};
 mod stage;
 use crate::mesh_info::Info;
 
@@ -26,7 +29,7 @@ pub(super) struct State {
     outputs: Vec<Output>,
 }
 
-fn array(module: &mut Module, scalar: u32, count: u32, storage: u32, uint: u32) -> u32 {
+fn array(module: &mut Module, scalar: u32, count: u32, storage: StorageClass, uint: u32) -> u32 {
     let count = module.constant(uint, count.max(1));
     let array = module.type_array(scalar, count);
     let pointer = module.type_pointer(storage, array);
@@ -35,32 +38,50 @@ fn array(module: &mut Module, scalar: u32, count: u32, storage: u32, uint: u32) 
 impl State {
     pub fn declare(module: &mut Module, info: &Info, uint: u32) -> Result<Self, Error> {
         module.extension("SPV_EXT_mesh_shader");
-        module.capability_raw(5283);
-        let payload = array(module, uint, info.payload_words, 5402, uint);
+        module.capability(Capability::MeshShadingEXT);
+        let payload = array(
+            module,
+            uint,
+            info.payload_words,
+            StorageClass::TaskPayloadWorkgroupEXT,
+            uint,
+        );
         let attributes = if info.task {
             0
         } else {
-            array(module, uint, info.attribute_words(), 4, uint)
+            array(
+                module,
+                uint,
+                info.attribute_words(),
+                StorageClass::Workgroup,
+                uint,
+            )
         };
         let map = if info.task {
             0
         } else {
-            array(module, uint, info.map_words(), 4, uint)
+            array(
+                module,
+                uint,
+                info.map_words(),
+                StorageClass::Workgroup,
+                uint,
+            )
         };
         let count = if info.task {
             0
         } else {
-            array(module, uint, 1, 4, uint)
+            array(module, uint, 1, StorageClass::Workgroup, uint)
         };
-        let input = module.type_pointer(1, uint);
-        let local = module.variable(input, 1);
-        module.decorate(local, 11, &[29]);
+        let input = module.type_pointer(StorageClass::Input, uint);
+        let local = module.variable(input, StorageClass::Input);
+        module.decorate(local, Decoration::BuiltIn(BuiltIn::LocalInvocationIndex));
         let vec3 = module.type_vector(uint, 3);
-        let input = module.type_pointer(1, vec3);
-        let group = module.variable(input, 1);
-        module.decorate(group, 11, &[26]);
-        let groups = module.variable(input, 1);
-        module.decorate(groups, 11, &[24]);
+        let input = module.type_pointer(StorageClass::Input, vec3);
+        let group = module.variable(input, StorageClass::Input);
+        module.decorate(group, Decoration::BuiltIn(BuiltIn::WorkgroupId));
+        let groups = module.variable(input, StorageClass::Input);
+        module.decorate(groups, Decoration::BuiltIn(BuiltIn::NumWorkgroups));
         let mut outputs = Vec::new();
         let mut position = None;
         for primitive in [false, true] {
@@ -81,9 +102,10 @@ impl State {
                         position
                     } else {
                         let vec4 = module.type_vector(scalar, 4);
-                        let variable = array(module, vec4, info.vertices, 3, uint);
-                        module.decorate(variable, 11, &[0]);
-                        module.decorate(variable, 18, &[]); // Invariant Position
+                        let variable =
+                            array(module, vec4, info.vertices, StorageClass::Output, uint);
+                        module.decorate(variable, Decoration::BuiltIn(BuiltIn::Position));
+                        module.decorate(variable, Decoration::Invariant); // Invariant Position
                         position = Some(variable);
                         variable
                     }
@@ -96,33 +118,38 @@ impl State {
                         } else {
                             info.vertices
                         },
-                        3,
+                        StorageClass::Output,
                         uint,
                     )
                 };
                 if line >= 32 {
-                    module.decorate(variable, 30, &[(line - 32) / 4]);
-                    module.decorate(variable, 31, &[(line - 32) % 4]);
+                    module.decorate(
+                        variable,
+                        Decoration::Location(LiteralInteger((line - 32) / 4)),
+                    );
+                    module.decorate(
+                        variable,
+                        Decoration::Component(LiteralInteger((line - 32) % 4)),
+                    );
                 } else if line < 28 {
                     module.decorate(
                         variable,
-                        11,
-                        &[match line {
-                            23 => 4432,
-                            24 => 7,
-                            25 => 9,
-                            26 => 10,
-                            27 => 1,
-                            28..=31 => 0,
+                        Decoration::BuiltIn(match line {
+                            23 => BuiltIn::PrimitiveShadingRateKHR,
+                            24 => BuiltIn::PrimitiveId,
+                            25 => BuiltIn::Layer,
+                            26 => BuiltIn::ViewportIndex,
+                            27 => BuiltIn::PointSize,
+                            28..=31 => BuiltIn::Position,
                             _ => return Err(Error::Control),
-                        }],
+                        }),
                     );
                 }
                 if primitive {
-                    module.decorate(variable, 5271, &[]);
+                    module.decorate(variable, Decoration::PerPrimitiveEXT);
                 }
                 if line < 27 {
-                    module.decorate(variable, 14, &[]);
+                    module.decorate(variable, Decoration::Flat);
                 }
                 outputs.push(Output {
                     primitive,
@@ -140,8 +167,15 @@ impl State {
             } else {
                 module.type_vector(uint, info.indices)
             };
-            let variable = array(module, ty, info.primitives, 3, uint);
-            module.decorate(variable, 11, &[5293 + info.indices]);
+            let variable = array(module, ty, info.primitives, StorageClass::Output, uint);
+            module.decorate(
+                variable,
+                Decoration::BuiltIn(match info.indices {
+                    1 => BuiltIn::PrimitivePointIndicesEXT,
+                    2 => BuiltIn::PrimitiveLineIndicesEXT,
+                    _ => BuiltIn::PrimitiveTriangleIndicesEXT,
+                }),
+            );
             variable
         };
         Ok(Self {
@@ -177,11 +211,11 @@ impl State {
 }
 
 impl Gen {
-    fn mesh_pointer(&mut self, variable: u32, index: u32, storage: u32) -> u32 {
+    fn mesh_pointer(&mut self, variable: u32, index: u32, storage: StorageClass) -> u32 {
         let pointer = self.module.type_pointer(storage, self.uint_ty);
         self.module.access_chain(pointer, variable, &[index])
     }
-    fn mesh_read(&mut self, variable: u32, index: u32, storage: u32) -> u32 {
+    fn mesh_read(&mut self, variable: u32, index: u32, storage: StorageClass) -> u32 {
         let pointer = self.mesh_pointer(variable, index, storage);
         self.coherent_load(self.uint_ty, pointer, storage)
     }
@@ -191,25 +225,32 @@ impl Gen {
         // and TaskPayloadWorkgroupEXT, so one payload store reaches every lane.
         // The Vulkan memory model also makes that store available and visible.
         let semantics = self.memory_semantics(0x108);
-        self.module.code(224, &[workgroup, workgroup, semantics]);
+        self.module.emit(OpControlBarrier {
+            execution: IdScope::from(workgroup),
+            memory: IdScope::from(workgroup),
+            semantics: IdMemorySemantics::from(semantics),
+        });
     }
     pub(in crate::emit) fn native_mesh_modes(&mut self, function: u32) {
         let Some(mesh) = self.native.as_ref().and_then(|n| n.mesh.as_ref()) else {
             return;
         };
         if !mesh.info.task {
-            self.module
-                .execution_mode(function, 26, &[mesh.info.vertices]);
-            self.module
-                .execution_mode(function, 5270, &[mesh.info.primitives]);
+            self.module.execution_mode(
+                function,
+                ExecutionMode::OutputVertices(LiteralInteger(mesh.info.vertices)),
+            );
+            self.module.execution_mode(
+                function,
+                ExecutionMode::OutputPrimitivesEXT(LiteralInteger(mesh.info.primitives)),
+            );
             self.module.execution_mode(
                 function,
                 match mesh.info.indices {
-                    1 => 27,
-                    2 => 5269,
-                    _ => 5298,
+                    1 => ExecutionMode::OutputPoints,
+                    2 => ExecutionMode::OutputLinesEXT,
+                    _ => ExecutionMode::OutputTrianglesEXT,
                 },
-                &[],
             );
         }
     }
@@ -229,11 +270,15 @@ impl Gen {
         // count. Only local invocation 0 writes the zero; every lane then
         // reaches the barrier before the guest runs.
         let (variable, index, storage) = if mesh.info.task {
-            (mesh.payload, self.one, 5402)
+            (
+                mesh.payload,
+                self.one,
+                StorageClass::TaskPayloadWorkgroupEXT,
+            )
         } else {
-            (mesh.count, self.zero, 4)
+            (mesh.count, self.zero, StorageClass::Workgroup)
         };
-        let first = self.module.with_id(170, self.bool_ty, &[local, self.zero]);
+        let first = spv_binary!(self.module, OpIEqual, self.bool_ty, local, self.zero);
         let init = self.module.id();
         let merged = self.module.id();
         self.module.selection_merge(merged);
@@ -244,15 +289,23 @@ impl Gen {
         self.module.branch(merged);
         self.module.label_id(merged);
         self.mesh_barrier();
-        self.module.with_id(57, self.void_ty, &[guest]);
+        self.module.call(self.void_ty, guest, &[]);
         self.mesh_barrier();
         if mesh.info.task {
-            let count = self.mesh_read(mesh.payload, self.one, 5402);
-            self.module
-                .code(5294, &[count, self.one, self.one, mesh.payload]);
+            let count = self.mesh_read(
+                mesh.payload,
+                self.one,
+                StorageClass::TaskPayloadWorkgroupEXT,
+            );
+            self.module.emit(OpEmitMeshTasksEXT {
+                group_count_x: IdRef::from(count),
+                group_count_y: IdRef::from(self.one),
+                group_count_z: IdRef::from(self.one),
+                payload: Some(IdRef::from(mesh.payload)),
+            });
             // EmitMeshTasksEXT terminates this block; no OpReturn follows.
         } else {
-            let count = self.mesh_read(mesh.count, self.zero, 4);
+            let count = self.mesh_read(mesh.count, self.zero, StorageClass::Workgroup);
             let max_primitives = self.uconst(mesh.info.primitives);
             let count = self
                 .module
@@ -266,13 +319,14 @@ impl Gen {
             // registers and writes one, and the command processor
             // desynchronizes.
             let groups = self.module.load(self.vec3u, mesh.groups);
-            let groups = self.module.with_id(81, self.uint_ty, &[groups, 0]);
-            let empty = self.module.with_id(170, self.bool_ty, &[groups, self.zero]);
-            let count = self
-                .module
-                .with_id(169, self.uint_ty, &[empty, self.zero, count]);
+            let groups = self.module.extract(self.uint_ty, groups, 0);
+            let empty = spv_binary!(self.module, OpIEqual, self.bool_ty, groups, self.zero);
+            let count = self.module.select(self.uint_ty, empty, self.zero, count);
             let max_vertices = self.uconst(mesh.info.vertices);
-            self.module.code(5295, &[max_vertices, count]);
+            self.module.emit(OpSetMeshOutputsEXT {
+                vertex_count: IdRef::from(max_vertices),
+                primitive_count: IdRef::from(count),
+            });
             for primitive in [false, true] {
                 let limit = if primitive {
                     mesh.info.primitives
@@ -281,9 +335,9 @@ impl Gen {
                 };
                 for first in (0..limit).step_by(mesh.info.threads as usize) {
                     let first = self.uconst(first);
-                    let index = self.module.with_id(128, self.uint_ty, &[local, first]);
+                    let index = spv_binary!(self.module, OpIAdd, self.uint_ty, local, first);
                     let bound = if primitive { count } else { max_vertices };
-                    let active = self.module.with_id(176, self.bool_ty, &[index, bound]);
+                    let active = spv_binary!(self.module, OpULessThan, self.bool_ty, index, bound);
                     let body = self.module.id();
                     let merged = self.module.id();
                     self.module.selection_merge(merged);
@@ -291,12 +345,12 @@ impl Gen {
                     self.module.label_id(body);
                     if primitive {
                         let size = self.uconst(mesh.info.indices);
-                        let start = self.module.with_id(132, self.uint_ty, &[index, size]);
+                        let start = spv_binary!(self.module, OpIMul, self.uint_ty, index, size);
                         let mut indices = Vec::new();
                         for component in 0..mesh.info.indices {
                             let at = self.uconst(4 + component);
-                            let at = self.module.with_id(128, self.uint_ty, &[start, at]);
-                            let value = self.mesh_read(mesh.map, at, 4);
+                            let at = spv_binary!(self.module, OpIAdd, self.uint_ty, start, at);
+                            let value = self.mesh_read(mesh.map, at, StorageClass::Workgroup);
                             let last = self.uconst(mesh.info.vertices - 1);
                             indices.push(self.module.ext(
                                 self.uint_ty,
@@ -309,9 +363,9 @@ impl Gen {
                             (self.uint_ty, indices[0])
                         } else {
                             let ty = self.module.type_vector(self.uint_ty, mesh.info.indices);
-                            (ty, self.module.with_id(80, ty, &indices))
+                            (ty, self.module.construct(ty, &indices))
                         };
-                        let pointer = self.module.type_pointer(3, ty);
+                        let pointer = self.module.type_pointer(StorageClass::Output, ty);
                         let pointer = self.module.access_chain(pointer, mesh.indices, &[index]);
                         self.module.store(pointer, value);
                     }
@@ -337,22 +391,22 @@ impl Gen {
             &mesh.info.vertex_lines
         };
         let shift = self.uconst(5);
-        let row = self.module.with_id(194, self.uint_ty, &[index, shift]);
+        let row = spv_shift!(self.module, OpShiftRightLogical, self.uint_ty, index, shift);
         let pitch = self.uconst(lines.len() as u32 * 32);
-        let first = self.module.with_id(132, self.uint_ty, &[row, pitch]);
+        let first = spv_binary!(self.module, OpIMul, self.uint_ty, row, pitch);
         let mask = self.uconst(31);
-        let lane = self.module.with_id(199, self.uint_ty, &[index, mask]);
-        let first = self.module.with_id(128, self.uint_ty, &[first, lane]);
+        let lane = spv_binary!(self.module, OpBitwiseAnd, self.uint_ty, index, mask);
+        let first = spv_binary!(self.module, OpIAdd, self.uint_ty, first, lane);
         let region = self.uconst(if primitive {
             mesh.info.primitive_base()
         } else {
             0
         });
-        let first = self.module.with_id(128, self.uint_ty, &[first, region]);
+        let first = spv_binary!(self.module, OpIAdd, self.uint_ty, first, region);
         for (ordinal, line) in lines.iter().enumerate() {
             let offset = self.uconst(ordinal as u32 * 32);
-            let at = self.module.with_id(128, self.uint_ty, &[first, offset]);
-            let value = self.mesh_read(mesh.attributes, at, 4);
+            let at = spv_binary!(self.module, OpIAdd, self.uint_ty, first, offset);
+            let value = self.mesh_read(mesh.attributes, at, StorageClass::Workgroup);
             let output = mesh
                 .outputs
                 .iter()
@@ -365,7 +419,9 @@ impl Gen {
             } else {
                 self.bitcast(output.scalar, value)
             };
-            let pointer = self.module.type_pointer(3, output.scalar);
+            let pointer = self
+                .module
+                .type_pointer(StorageClass::Output, output.scalar);
             let indexes = if (28..32).contains(line) {
                 vec![index, self.uconst(line - 28)]
             } else {

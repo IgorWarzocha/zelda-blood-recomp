@@ -70,10 +70,7 @@ impl Gen {
                     self.preds[predicate]
                 };
                 let flag = self.module.load(self.bool_ty, pointer);
-                values.push(
-                    self.module
-                        .with_id(169, self.uint_ty, &[flag, self.one, self.zero]),
-                );
+                values.push(self.module.select(self.uint_ty, flag, self.one, self.zero));
             }
         }
         if self.stage == Stage::Fragment {
@@ -81,31 +78,28 @@ impl Gen {
                 .module
                 .load(self.vec4, self.inputs[&Slot::FragCoord(0)]);
             for component in 0..4 {
-                let value = self.module.with_id(81, self.float_ty, &[vector, component]);
-                values.push(self.module.with_id(124, self.uint_ty, &[value]));
+                let value = self.module.extract(self.float_ty, vector, component);
+                values.push(spv_unary!(self.module, OpBitcast, self.uint_ty, value));
             }
             let front = self
                 .module
                 .load(self.bool_ty, self.inputs[&Slot::FrontFacing]);
-            values.push(
-                self.module
-                    .with_id(169, self.uint_ty, &[front, self.one, self.zero]),
-            );
+            values.push(self.module.select(self.uint_ty, front, self.one, self.zero));
             values.push(self.zero);
         } else {
             for builtin in [27, 26] {
                 let pointer = self.builtins[&builtin];
                 let vector = self.module.load(self.vec3u, pointer);
                 for component in 0..3 {
-                    values.push(self.module.with_id(81, self.uint_ty, &[vector, component]));
+                    values.push(self.module.extract(self.uint_ty, vector, component));
                 }
             }
         }
         debug_assert_eq!(values.len() + 1, FAULT_CAPTURE_WORDS);
         // Snapshot before the call: the helper cannot reference entry SSA or
         // observe registers after the elected instruction continues.
-        let snapshot = self.module.with_id(80, writer.array, &values);
+        let snapshot = self.module.construct(writer.array, &values);
         self.module
-            .with_id(57, self.void_ty, &[writer.function, address, snapshot]);
+            .call(self.void_ty, writer.function, &[address, snapshot]);
     }
 }

@@ -1,5 +1,8 @@
 //! Share scalar access/fault control flow while retaining each reached operand.
 use super::*;
+use rspirv2::core::inst::OpReturnValue;
+use rspirv2::core::operands::FunctionControl;
+use rspirv2::operand::IdRef;
 
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 struct Shape {
@@ -73,10 +76,10 @@ impl Gen {
         let fault = self.native_root64(ROOT_FAULT_WORD);
         let site = self.uconst(site);
         let incoming = self.reg(data);
-        let value = self.module.with_id(
-            57,
+        let value = self.module.call(
             self.uint_ty,
-            &[accessor.function, guest, physical, fault, site, incoming],
+            accessor.function,
+            &[guest, physical, fault, site, incoming],
         );
         if !store && data != 255 {
             self.write(Dest::Reg(data), value, Guard::always());
@@ -101,23 +104,27 @@ impl Gen {
 
     fn native_global_accessor_emit(&mut self, shape: Shape, accessor: Accessor) {
         let ty = self.native.as_ref().unwrap().uint64;
-        self.module
-            .function_control(accessor.function, self.uint_ty, accessor.signature, 2);
-        let guest = self.module.with_id(55, ty, &[]);
-        let physical = self.module.with_id(55, ty, &[]);
-        let fault_address = self.module.with_id(55, ty, &[]);
-        let site = self.module.with_id(55, self.uint_ty, &[]);
-        let incoming = self.module.with_id(55, self.uint_ty, &[]);
+        self.module.function_control(
+            accessor.function,
+            self.uint_ty,
+            accessor.signature,
+            FunctionControl::DontInline,
+        );
+        let guest = self.module.parameter(ty);
+        let physical = self.module.parameter(ty);
+        let fault_address = self.module.parameter(ty);
+        let site = self.module.parameter(self.uint_ty);
+        let incoming = self.module.parameter(self.uint_ty);
         self.module.label();
         let zero = self.native_u64(0);
-        let resident = self.module.with_id(171, self.bool_ty, &[physical, zero]);
+        let resident = spv_binary!(self.module, OpINotEqual, self.bool_ty, physical, zero);
         let valid = if shape.bytes == 1 {
             resident
         } else {
             let mask = self.native_u64(u64::from(shape.bytes - 1));
-            let alignment = self.module.with_id(199, ty, &[physical, mask]);
-            let aligned = self.module.with_id(170, self.bool_ty, &[alignment, zero]);
-            self.module.with_id(167, self.bool_ty, &[resident, aligned])
+            let alignment = spv_binary!(self.module, OpBitwiseAnd, ty, physical, mask);
+            let aligned = spv_binary!(self.module, OpIEqual, self.bool_ty, alignment, zero);
+            spv_binary!(self.module, OpLogicalAnd, self.bool_ty, resident, aligned)
         };
         let body = self.module.id();
         let failed = self.module.id();
@@ -140,11 +147,11 @@ impl Gen {
             2 => (native.uint16, native.ptr16),
             _ => (self.uint_ty, native.ptr32),
         };
-        let pointer = self.module.with_id(120, pointer, &[physical]);
+        let pointer = spv_result!(self.module, OpConvertUToPtr, pointer, integer_value: IdRef::from(physical));
         let scope = shape.cta.then(|| self.uconst(2));
         let value = if shape.store {
             let value = if shape.bytes < 4 {
-                self.module.with_id(113, scalar, &[incoming])
+                spv_result!(self.module, OpUConvert, scalar, unsigned_value: IdRef::from(incoming))
             } else {
                 incoming
             };
@@ -153,7 +160,7 @@ impl Gen {
         } else {
             let value = self.native_global_load(scalar, pointer, shape.bytes, scope);
             let value = if shape.bytes < 4 {
-                self.module.with_id(113, self.uint_ty, &[value])
+                spv_result!(self.module, OpUConvert, self.uint_ty, unsigned_value: IdRef::from(value))
             } else {
                 value
             };
@@ -167,10 +174,10 @@ impl Gen {
         self.module.label_id(done);
         // Sign extension belongs only to the successful read. A failed byte or
         // halfword load must not reinterpret the previous 32-bit register value.
-        let value = self
-            .module
-            .with_id(245, self.uint_ty, &[value, body, incoming, failed]);
-        self.module.code(254, &[value]);
+        let value = spv_result!(self.module, OpPhi, self.uint_ty, pair_id_ref_id_ref: [(IdRef::from(value), IdRef::from(body)), (IdRef::from(incoming), IdRef::from(failed))].into_iter().collect());
+        self.module.emit(OpReturnValue {
+            value: IdRef::from(value),
+        });
         self.module.function_end();
     }
 }

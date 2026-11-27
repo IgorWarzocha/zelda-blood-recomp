@@ -1,6 +1,8 @@
 //! Packed native arithmetic under the host's denorm-preserving F16 contract.
 use super::*;
 use crate::decode::HalfSource;
+use rspirv2::core::operands::{Capability, ExecutionMode};
+use rspirv2::operand::{IdRef, LiteralInteger};
 
 #[derive(Clone, Copy)]
 pub(super) enum Operation {
@@ -25,9 +27,9 @@ impl Gen {
             return None;
         }
         if !self.native.as_ref().unwrap().packed_half_used {
-            self.module.capability_raw(9); // Float16
-            self.module.capability_raw(4464); // DenormPreserve
-            self.module.capability_raw(4467); // RoundingModeRTE
+            self.module.capability(Capability::Float16); // Float16
+            self.module.capability(Capability::DenormPreserve); // DenormPreserve
+            self.module.capability(Capability::RoundingModeRTE); // RoundingModeRTE
             self.native.as_mut().unwrap().packed_half_used = true;
         }
         let half = self.module.type_half();
@@ -36,22 +38,22 @@ impl Gen {
         for &(source, mut bits) in sources {
             if source.absolute {
                 let magnitude = self.uconst(0x7fff7fff);
-                bits = self.module.with_id(199, self.uint_ty, &[bits, magnitude]);
+                bits = spv_binary!(self.module, OpBitwiseAnd, self.uint_ty, bits, magnitude);
             }
             if source.negate {
                 let sign = self.uconst(0x80008000);
-                bits = self.module.with_id(198, self.uint_ty, &[bits, sign]);
+                bits = spv_binary!(self.module, OpBitwiseXor, self.uint_ty, bits, sign);
             }
             let mut value = self.bitcast(pair, bits);
             if source.swizzle >= 2 {
                 let lane = source.swizzle - 2;
-                value = self.module.with_id(79, pair, &[value, value, lane, lane]);
+                value = spv_result!(self.module, OpVectorShuffle, pair, vector_1: IdRef::from(value), vector_2: IdRef::from(value), components: [LiteralInteger(lane), LiteralInteger(lane)].into_iter().collect());
             }
             operands.push(value);
         }
         let value = match operation {
-            Operation::Add => self.module.with_id(129, pair, &operands),
-            Operation::Multiply => self.module.with_id(133, pair, &operands),
+            Operation::Add => spv_binary!(self.module, OpFAdd, pair, operands[0], operands[1]),
+            Operation::Multiply => spv_binary!(self.module, OpFMul, pair, operands[0], operands[1]),
             Operation::Fma => self.module.ext(pair, self.glsl, 50, &operands),
         };
         Some(self.bitcast(self.uint_ty, value))
@@ -59,8 +61,10 @@ impl Gen {
 
     pub(in crate::emit) fn native_packed_half_modes(&mut self, function: u32) {
         if self.native.as_ref().is_some_and(|n| n.packed_half_used) {
-            self.module.execution_mode(function, 4459, &[16]); // DenormPreserve
-            self.module.execution_mode(function, 4462, &[16]); // RoundingModeRTE
+            self.module
+                .execution_mode(function, ExecutionMode::DenormPreserve(LiteralInteger(16))); // DenormPreserve
+            self.module
+                .execution_mode(function, ExecutionMode::RoundingModeRTE(LiteralInteger(16))); // RoundingModeRTE
         }
     }
 }

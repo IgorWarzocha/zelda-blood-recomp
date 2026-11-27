@@ -1,5 +1,7 @@
 //! Texture lookup operands, results and query lowering.
 use super::*;
+use rspirv2::core::operands::ImageOperands;
+use rspirv2::operand::IdRef;
 
 impl Gen {
     pub(super) fn tex_size(&mut self, dest: u8, index: u32, guard: Guard) -> Result<(), Error> {
@@ -7,10 +9,11 @@ impl Gen {
         let index = self.uconst(index);
         let pointer = self.module.access_chain(element, var, &[index]);
         let sampled = self.module.load(sampled_ty, pointer);
-        let image = self.module.with_id(100, image_ty, &[sampled]);
+        let image =
+            spv_result!(self.module, OpImage, image_ty, sampled_image: IdRef::from(sampled));
         let lod = self.zero;
-        let size = self.module.with_id(103, self.vec2u, &[image, lod]);
-        let bits = self.module.with_id(81, self.uint_ty, &[size, 0]);
+        let size = spv_result!(self.module, OpImageQuerySizeLod, self.vec2u, image: IdRef::from(image), level_of_detail: IdRef::from(lod));
+        let bits = self.module.extract(self.uint_ty, size, 0);
         self.write(Dest::Reg(dest), bits, guard);
         Ok(())
     }
@@ -41,7 +44,7 @@ impl Gen {
                 continue;
             }
             let ty = if float { self.float_ty } else { self.uint_ty };
-            let lane = self.module.with_id(81, ty, &[vector, component]);
+            let lane = self.module.extract(ty, vector, component);
             let bits = if float {
                 self.bitcast(self.uint_ty, lane)
             } else {
@@ -66,14 +69,13 @@ impl Gen {
         let y = self.reg(y);
         let x = self.bitcast(self.float_ty, x);
         let y = self.bitcast(self.float_ty, y);
-        let coord = self.module.with_id(80, self.vec2, &[x, y]);
+        let coord = self.module.construct(self.vec2, &[x, y]);
         let comp = self.uconst(component);
         let taps = if self.implicit_lod() {
-            self.module.with_id(96, self.vec4, &[sampled, coord, comp])
+            spv_result!(self.module, OpImageGather, self.vec4, sampled_image: IdRef::from(sampled), coordinate: IdRef::from(coord), component: IdRef::from(comp), image_operands: None)
         } else {
             let lod = self.fconst(0);
-            self.module
-                .with_id(88, self.vec4, &[sampled, coord, 2, lod])
+            spv_result!(self.module, OpImageSampleExplicitLod, self.vec4, sampled_image: IdRef::from(sampled), coordinate: IdRef::from(coord), image_operands: { let mut image_operands = ImageOperands::new(); image_operands.set_lod(Some(IdRef::from(lod))); image_operands })
         };
         self.write_vec4_mask(dest, taps, 0xf, guard, true);
         Ok(())
@@ -93,16 +95,17 @@ impl Gen {
         let y = self.reg(coords[1]);
         let x = self.bitcast(self.float_ty, x);
         let y = self.bitcast(self.float_ty, y);
-        let coord = self.module.with_id(80, self.vec2, &[x, y]);
+        let coord = self.module.construct(self.vec2, &[x, y]);
         if !self.implicit_lod() {
             self.write(Dest::Reg(dest), self.zero, guard);
             return Ok(());
         }
-        let lod = self.module.with_id(105, self.vec2, &[sampled, coord]);
-        let raw = self.module.with_id(81, self.float_ty, &[lod, 0]);
+        let lod = spv_result!(self.module, OpImageQueryLod, self.vec2, sampled_image: IdRef::from(sampled), coordinate: IdRef::from(coord));
+        let raw = self.module.extract(self.float_ty, lod, 0);
         let scale = self.fconst(0x4380_0000);
         let scaled = self.module.fmul(self.float_ty, raw, scale);
-        let fixed = self.module.with_id(110, self.int_ty, &[scaled]);
+        let fixed =
+            spv_result!(self.module, OpConvertFToS, self.int_ty, float_value: IdRef::from(scaled));
         let bits = self.bitcast(self.uint_ty, fixed);
         self.write(Dest::Reg(dest), bits, guard);
         Ok(())
@@ -128,16 +131,14 @@ impl Gen {
         let d3 = self.reg(deriv.wrapping_add(3));
         let x = self.bitcast(self.float_ty, x);
         let y = self.bitcast(self.float_ty, y);
-        let coord = self.module.with_id(80, self.vec2, &[x, y]);
+        let coord = self.module.construct(self.vec2, &[x, y]);
         let dx0 = self.bitcast(self.float_ty, d0);
         let dx1 = self.bitcast(self.float_ty, d1);
         let dy0 = self.bitcast(self.float_ty, d2);
         let dy1 = self.bitcast(self.float_ty, d3);
-        let dx = self.module.with_id(80, self.vec2, &[dx0, dx1]);
-        let dy = self.module.with_id(80, self.vec2, &[dy0, dy1]);
-        let sampled_vec = self
-            .module
-            .with_id(88, self.vec4, &[sampled, coord, 4, dx, dy]);
+        let dx = self.module.construct(self.vec2, &[dx0, dx1]);
+        let dy = self.module.construct(self.vec2, &[dy0, dy1]);
+        let sampled_vec = spv_result!(self.module, OpImageSampleExplicitLod, self.vec4, sampled_image: IdRef::from(sampled), coordinate: IdRef::from(coord), image_operands: { let mut image_operands = ImageOperands::new(); image_operands.set_grad(Some((IdRef::from(dx), IdRef::from(dy)))); image_operands });
         self.write_vec4_mask(dest, sampled_vec, mask, guard, true);
         Ok(())
     }
@@ -155,12 +156,13 @@ impl Gen {
         let index = self.uconst(index);
         let pointer = self.module.access_chain(element, var, &[index]);
         let sampled = self.module.load(sampled_ty, pointer);
-        let image = self.module.with_id(100, image_ty, &[sampled]);
+        let image =
+            spv_result!(self.module, OpImage, image_ty, sampled_image: IdRef::from(sampled));
         let _ = count;
         let x = self.reg(coords[0]);
         let y = self.reg(coords[1]);
-        let coord = self.module.with_id(80, self.vec2u, &[x, y]);
-        let fetched = self.module.with_id(95, self.vec4, &[image, coord]);
+        let coord = self.module.construct(self.vec2u, &[x, y]);
+        let fetched = spv_result!(self.module, OpImageFetch, self.vec4, image: IdRef::from(image), coordinate: IdRef::from(coord), image_operands: None);
         self.write_vec4_mask(dest, fetched, mask, guard, true);
         Ok(())
     }
@@ -209,23 +211,20 @@ impl Gen {
         let coord = if coords == 1 {
             values[0]
         } else {
-            self.module.with_id(80, coord_ty, &values)
+            self.module.construct(coord_ty, &values)
         };
         let sampled_vec = if self.implicit_lod() {
-            self.module.with_id(87, self.vec4, &[sampled, coord])
+            spv_result!(self.module, OpImageSampleImplicitLod, self.vec4, sampled_image: IdRef::from(sampled), coordinate: IdRef::from(coord), image_operands: None)
         } else {
             let lod = self.fconst(0);
-            self.module
-                .with_id(88, self.vec4, &[sampled, coord, 2, lod])
+            spv_result!(self.module, OpImageSampleExplicitLod, self.vec4, sampled_image: IdRef::from(sampled), coordinate: IdRef::from(coord), image_operands: { let mut image_operands = ImageOperands::new(); image_operands.set_lod(Some(IdRef::from(lod))); image_operands })
         };
         let mut slot = 0u8;
         for component in 0u32..4 {
             if mask & (1 << component) == 0 {
                 continue;
             }
-            let lane = self
-                .module
-                .with_id(81, self.float_ty, &[sampled_vec, component]);
+            let lane = self.module.extract(self.float_ty, sampled_vec, component);
             let bits = self.bitcast(self.uint_ty, lane);
             self.write(Dest::Reg(dest.wrapping_add(slot)), bits, guard);
             slot += 1;

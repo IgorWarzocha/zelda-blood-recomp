@@ -146,7 +146,7 @@ impl Gen {
             let offset = self.native_u64(u64::from(range.first) * 16);
             let address = self.native_add(directory, offset);
             let key = self.native_metadata32(address);
-            let equal = self.module.with_id(170, self.bool_ty, &[key, handle]);
+            let equal = spv_binary!(self.module, OpIEqual, self.bool_ty, key, handle);
             let found = self.module.id();
             let checked = self.module.id();
             self.module.selection_merge(checked);
@@ -169,11 +169,11 @@ impl Gen {
     pub(super) fn native_image_directory(&mut self, range: Range) -> (u32, u32) {
         let count = self.native_root32(2);
         let expected = self.uconst(range.total);
-        let shape = self.module.with_id(170, self.bool_ty, &[count, expected]);
+        let shape = spv_binary!(self.module, OpIEqual, self.bool_ty, count, expected);
         let directory = self.native_root64(ROOT_IMAGES_WORD);
         let zero = self.native_u64(0);
-        let present = self.module.with_id(171, self.bool_ty, &[directory, zero]);
-        let valid = self.module.with_id(167, self.bool_ty, &[shape, present]);
+        let present = spv_binary!(self.module, OpINotEqual, self.bool_ty, directory, zero);
+        let valid = spv_binary!(self.module, OpLogicalAnd, self.bool_ty, shape, present);
         (directory, valid)
     }
 
@@ -190,25 +190,21 @@ impl Gen {
             let at = self.native_add(address, four);
             let group = self.native_metadata32(at);
             let expected = self.uconst(binding);
-            self.module.with_id(170, self.bool_ty, &[group, expected])
+            spv_binary!(self.module, OpIEqual, self.bool_ty, group, expected)
         });
         let absent = self.uconst(u32::MAX);
         let eight = self.native_u64(8);
         let at = self.native_add(address, eight);
         let mut element = self.native_metadata32(at);
         if let Some(matched) = matched {
-            element = self
-                .module
-                .with_id(169, self.uint_ty, &[matched, element, absent]);
+            element = self.module.select(self.uint_ty, matched, element, absent);
         }
         if policy {
             let offset = self.native_u64(u64::from(SAMPLER_POLICY_MAP_WORD) * 4);
             let at = self.native_add(address, offset);
             let mut policy = self.native_metadata32(at);
             if let Some(matched) = matched {
-                policy = self
-                    .module
-                    .with_id(169, self.uint_ty, &[matched, policy, absent]);
+                policy = self.module.select(self.uint_ty, matched, policy, absent);
             }
             self.module
                 .store(self.native.as_ref().unwrap().image_policy_result, policy);
@@ -249,21 +245,25 @@ impl Gen {
         self.module.label_id(head);
         let low = self.module.load(self.uint_ty, lo);
         let high = self.module.load(self.uint_ty, hi);
-        let more = self.module.with_id(176, self.bool_ty, &[low, high]);
+        let more = spv_binary!(self.module, OpULessThan, self.bool_ty, low, high);
         self.module.loop_merge(done, next);
         self.module.branch_cond(more, body, done);
         self.module.label_id(body);
-        let distance = self.module.with_id(130, self.uint_ty, &[high, low]);
-        let half = self
-            .module
-            .with_id(194, self.uint_ty, &[distance, self.one]);
-        let middle = self.module.with_id(128, self.uint_ty, &[low, half]);
+        let distance = spv_binary!(self.module, OpISub, self.uint_ty, high, low);
+        let half = spv_shift!(
+            self.module,
+            OpShiftRightLogical,
+            self.uint_ty,
+            distance,
+            self.one
+        );
+        let middle = spv_binary!(self.module, OpIAdd, self.uint_ty, low, half);
         let index = self.native_widen(middle);
         let stride = self.native_u64(16);
-        let offset = self.module.with_id(132, ty, &[index, stride]);
+        let offset = spv_binary!(self.module, OpIMul, ty, index, stride);
         let address = self.native_add(directory, offset);
         let key = self.native_metadata32(address);
-        let equal = self.module.with_id(170, self.bool_ty, &[key, handle]);
+        let equal = spv_binary!(self.module, OpIEqual, self.bool_ty, key, handle);
         let found = self.module.id();
         let search = self.module.id();
         let checked = self.module.id();
@@ -275,14 +275,10 @@ impl Gen {
         self.module.store(lo, high);
         self.module.branch(checked);
         self.module.label_id(search);
-        let before = self.module.with_id(176, self.bool_ty, &[key, handle]);
-        let after = self.module.with_id(128, self.uint_ty, &[middle, self.one]);
-        let new_low = self
-            .module
-            .with_id(169, self.uint_ty, &[before, after, low]);
-        let new_high = self
-            .module
-            .with_id(169, self.uint_ty, &[before, high, middle]);
+        let before = spv_binary!(self.module, OpULessThan, self.bool_ty, key, handle);
+        let after = spv_binary!(self.module, OpIAdd, self.uint_ty, middle, self.one);
+        let new_low = self.module.select(self.uint_ty, before, after, low);
+        let new_high = self.module.select(self.uint_ty, before, high, middle);
         self.module.store(lo, new_low);
         self.module.store(hi, new_high);
         self.module.branch(checked);

@@ -48,13 +48,13 @@ impl Gen {
         for lane in 0..2 {
             let left = self.native_half_lane(left, a.swizzle, lane, a.absolute, a.negate);
             let right = self.native_half_lane(right, b.swizzle, lane, b.absolute, b.negate);
-            let mut value = self.module.with_id(129, self.float_ty, &[left, right]);
+            let mut value = spv_binary!(self.module, OpFAdd, self.float_ty, left, right);
             if word.bits(77, 1) != 0 {
                 value = self.native_half_saturate(value);
             }
             values.push(value);
         }
-        let pair = self.module.with_id(80, self.vec2, &values);
+        let pair = self.module.construct(self.vec2, &values);
         let value = self.module.ext(self.uint_ty, self.glsl, 58, &[pair]);
         self.write(destination, value, guard);
         Ok(())
@@ -83,11 +83,17 @@ impl Gen {
                 return Err(self.native_mode(word));
             }
             let shift = self.uconst(16);
-            let low = self.module.with_id(194, self.uint_ty, &[b_bits, shift]);
-            let high = self.module.with_id(196, self.uint_ty, &[b_bits, shift]);
-            let swapped = self.module.with_id(197, self.uint_ty, &[low, high]);
+            let low = spv_shift!(
+                self.module,
+                OpShiftRightLogical,
+                self.uint_ty,
+                b_bits,
+                shift
+            );
+            let high = spv_shift!(self.module, OpShiftLeftLogical, self.uint_ty, b_bits, shift);
+            let swapped = spv_binary!(self.module, OpBitwiseOr, self.uint_ty, low, high);
             let sign = self.uconst(0x8000);
-            b_bits = self.module.with_id(198, self.uint_ty, &[swapped, sign]);
+            b_bits = spv_binary!(self.module, OpBitwiseXor, self.uint_ty, swapped, sign);
         }
         let packed = if let Some(value) = self.native_packed_half(
             packed_half::Operation::Fma,
@@ -107,7 +113,7 @@ impl Gen {
                 }
                 values.push(value);
             }
-            let pair = self.module.with_id(80, self.vec2, &values);
+            let pair = self.module.construct(self.vec2, &values);
             self.module.ext(self.uint_ty, self.glsl, 58, &[pair])
         };
         let value = if relu {
@@ -119,8 +125,7 @@ impl Gen {
                 uniform: false,
             });
             let clipped = self.native_half_relu(packed);
-            self.module
-                .with_id(169, self.uint_ty, &[enabled, clipped, packed])
+            self.module.select(self.uint_ty, enabled, clipped, packed)
         } else {
             packed
         };
@@ -145,26 +150,42 @@ impl Gen {
         let mut result = self.zero;
         for lane in 0..2 {
             let shift = self.uconst(lane * 16);
-            let bits = self.module.with_id(194, self.uint_ty, &[packed, shift]);
-            let bits = self.module.with_id(199, self.uint_ty, &[bits, mask]);
-            let magnitude = self
-                .module
-                .with_id(199, self.uint_ty, &[bits, magnitude_mask]);
-            let nan = self
-                .module
-                .with_id(172, self.bool_ty, &[magnitude, infinity]);
-            let negative = self.module.with_id(199, self.uint_ty, &[bits, sign]);
-            let negative = self
-                .module
-                .with_id(171, self.bool_ty, &[negative, self.zero]);
+            let bits = spv_shift!(
+                self.module,
+                OpShiftRightLogical,
+                self.uint_ty,
+                packed,
+                shift
+            );
+            let bits = spv_binary!(self.module, OpBitwiseAnd, self.uint_ty, bits, mask);
+            let magnitude = spv_binary!(
+                self.module,
+                OpBitwiseAnd,
+                self.uint_ty,
+                bits,
+                magnitude_mask
+            );
+            let nan = spv_binary!(
+                self.module,
+                OpUGreaterThan,
+                self.bool_ty,
+                magnitude,
+                infinity
+            );
+            let negative = spv_binary!(self.module, OpBitwiseAnd, self.uint_ty, bits, sign);
+            let negative = spv_binary!(self.module, OpINotEqual, self.bool_ty, negative, self.zero);
+            let clipped = self.module.select(self.uint_ty, negative, self.zero, bits);
             let clipped = self
                 .module
-                .with_id(169, self.uint_ty, &[negative, self.zero, bits]);
-            let clipped = self
-                .module
-                .with_id(169, self.uint_ty, &[nan, magnitude_mask, clipped]);
-            let clipped = self.module.with_id(196, self.uint_ty, &[clipped, shift]);
-            result = self.module.with_id(197, self.uint_ty, &[result, clipped]);
+                .select(self.uint_ty, nan, magnitude_mask, clipped);
+            let clipped = spv_shift!(
+                self.module,
+                OpShiftLeftLogical,
+                self.uint_ty,
+                clipped,
+                shift
+            );
+            result = spv_binary!(self.module, OpBitwiseOr, self.uint_ty, result, clipped);
         }
         result
     }
@@ -219,12 +240,9 @@ impl Gen {
             let max = self
                 .module
                 .ext(self.float_ty, self.glsl, 80, &[left, right]);
-            output.push(
-                self.module
-                    .with_id(169, self.float_ty, &[condition, min, max]),
-            );
+            output.push(self.module.select(self.float_ty, condition, min, max));
         }
-        let pair = self.module.with_id(80, self.vec2, &output);
+        let pair = self.module.construct(self.vec2, &output);
         let packed = self.module.ext(self.uint_ty, self.glsl, 58, &[pair]);
         self.write(Dest::Reg(word.bits(16, 8) as u8), packed, guard);
         Ok(())
@@ -278,11 +296,11 @@ impl Gen {
         for lane in 0..2 {
             let left = self.half_setp_lane(left_bits, a, lane, ftz);
             let right = self.half_setp_lane(right_bits, b, lane, ftz);
-            lanes[lane] = self.half_setp_cmp(code, left, right);
+            lanes[lane] = self.float_comparison_values(code, left, right);
         }
         let (first, second) = if word.bits(71, 1) != 0 {
-            let both = self.module.with_id(167, self.bool_ty, &lanes);
-            let complement = self.module.with_id(168, self.bool_ty, &[both]);
+            let both = spv_binary!(self.module, OpLogicalAnd, self.bool_ty, lanes[0], lanes[1]);
+            let complement = spv_unary!(self.module, OpLogicalNot, self.bool_ty, both);
             (both, complement)
         } else {
             (lanes[0], lanes[1])
@@ -292,16 +310,11 @@ impl Gen {
             negate: word.bits(90, 1) != 0,
             uniform: false,
         });
-        let logic = match combine {
-            0 => 167,
-            1 => 166,
-            _ => 164,
-        };
         for (target, bit) in [(word.bits(81, 3), first), (word.bits(84, 3), second)] {
             if target == 7 {
                 continue;
             }
-            let value = self.module.with_id(logic, self.bool_ty, &[bit, input]);
+            let value = self.combine_float_predicate(combine, bit, input);
             self.store(self.preds[target as usize], value);
         }
         Ok(())
@@ -331,43 +344,11 @@ impl Gen {
         // A denormal binary16 is below the smallest normal binary16, 2^-14.
         let limit = self.fconst(0x3880_0000);
         let magnitude = self.module.ext(self.float_ty, self.glsl, 4, &[value]);
-        let tiny = self.module.with_id(184, self.bool_ty, &[magnitude, limit]);
+        let tiny = spv_binary!(self.module, OpFOrdLessThan, self.bool_ty, magnitude, limit);
         let bits = self.bitcast(self.uint_ty, value);
         let sign = self.uconst(0x8000_0000);
-        let signed_zero = self.module.with_id(199, self.uint_ty, &[bits, sign]);
+        let signed_zero = spv_binary!(self.module, OpBitwiseAnd, self.uint_ty, bits, sign);
         let signed_zero = self.bitcast(self.float_ty, signed_zero);
-        self.module
-            .with_id(169, self.float_ty, &[tiny, signed_zero, value])
-    }
-
-    fn half_setp_cmp(&mut self, code: u32, left: u32, right: u32) -> u32 {
-        if code == 0 {
-            return self.false_id;
-        }
-        if code == 15 {
-            return self.true_id;
-        }
-        if code == 7 || code == 8 {
-            let left_nan = self.module.with_id(156, self.bool_ty, &[left]);
-            let right_nan = self.module.with_id(156, self.bool_ty, &[right]);
-            let any = self
-                .module
-                .with_id(166, self.bool_ty, &[left_nan, right_nan]);
-            return if code == 8 {
-                any
-            } else {
-                self.module.with_id(168, self.bool_ty, &[any])
-            };
-        }
-        let opcode = match code & 7 {
-            1 => 184,
-            2 => 180,
-            3 => 188,
-            4 => 186,
-            5 => 182,
-            6 => 190,
-            _ => return self.false_id,
-        } + u32::from(code >= 8);
-        self.module.with_id(opcode, self.bool_ty, &[left, right])
+        self.module.select(self.float_ty, tiny, signed_zero, value)
     }
 }

@@ -1,5 +1,7 @@
 //! Scalar arithmetic, comparisons and bitwise arithmetic lowering.
 use super::*;
+use rspirv2::core::operands::GroupOperation;
+use rspirv2::operand::{IdRef, IdScope};
 mod directed_mul;
 mod fma_rtz;
 mod logic;
@@ -23,7 +25,7 @@ impl Gen {
     fn bit_count_source(&mut self, operand: Operand, invert: bool) -> Result<u32, Error> {
         let value = self.operand(operand, false)?;
         Ok(if invert {
-            self.module.with_id(200, self.uint_ty, &[value])
+            spv_unary!(self.module, OpNot, self.uint_ty, value)
         } else {
             value
         })
@@ -66,7 +68,7 @@ impl Gen {
                     }
                 }
                 let mut value = match op {
-                    Alu::FAdd => self.module.with_id(129, self.float_ty, &[left, right]),
+                    Alu::FAdd => spv_binary!(self.module, OpFAdd, self.float_ty, left, right),
                     Alu::FFma => {
                         self.module
                             .ext(self.float_ty, self.glsl, 50, &[left, right, third])
@@ -105,22 +107,28 @@ impl Gen {
             Alu::IAdd => {
                 let left = self.operand(a, false)?;
                 let right = self.operand(b, false)?;
-                self.module.with_id(128, self.uint_ty, &[left, right])
+                spv_binary!(self.module, OpIAdd, self.uint_ty, left, right)
             }
             Alu::IMulAdd => {
                 let left = self.operand(a, false)?;
                 let right = self.operand(b, false)?;
                 let add = self.operand(c, false)?;
-                let product = self.module.with_id(132, self.uint_ty, &[left, right]);
-                self.module.with_id(128, self.uint_ty, &[product, add])
+                let product = spv_binary!(self.module, OpIMul, self.uint_ty, left, right);
+                spv_binary!(self.module, OpIAdd, self.uint_ty, product, add)
             }
-            Alu::Shl => self.shift(196, a, b)?,
-            Alu::Shr => self.shift(194, a, b)?,
+            Alu::Shl => self.shift(true, a, b)?,
+            Alu::Shr => self.shift(false, a, b)?,
             Alu::Sar => {
                 let raw = self.operand(a, false)?;
                 let left = self.bitcast(self.int_ty, raw);
                 let amount = self.operand(b, false)?;
-                let shifted = self.module.with_id(195, self.int_ty, &[left, amount]);
+                let shifted = spv_shift!(
+                    self.module,
+                    OpShiftRightArithmetic,
+                    self.int_ty,
+                    left,
+                    amount
+                );
                 self.bitcast(self.uint_ty, shifted)
             }
             Alu::Lop3 { lut } => self.lop3(a, b, c, lut)?,
@@ -130,7 +138,7 @@ impl Gen {
             Alu::Mufu { op } => self.mufu(op, a)?,
             Alu::Popc { invert } => {
                 let value = self.bit_count_source(a, invert)?;
-                self.module.with_id(205, self.uint_ty, &[value])
+                spv_result!(self.module, OpBitCount, self.uint_ty, base: IdRef::from(value))
             }
             Alu::Flo {
                 signed,
@@ -155,24 +163,40 @@ impl Gen {
                 };
                 if distance {
                     let none = self.uconst(u32::MAX);
-                    let absent = self.module.with_id(170, self.bool_ty, &[msb, none]);
+                    let absent = spv_binary!(self.module, OpIEqual, self.bool_ty, msb, none);
                     let top = self.uconst(31);
-                    let clz = self.module.with_id(130, self.uint_ty, &[top, msb]);
-                    self.module.with_id(169, self.uint_ty, &[absent, none, clz])
+                    let clz = spv_binary!(self.module, OpISub, self.uint_ty, top, msb);
+                    self.module.select(self.uint_ty, absent, none, clz)
                 } else {
                     msb
                 }
             }
             Alu::BitRev => {
                 let value = self.operand(a, false)?;
-                self.module.with_id(204, self.uint_ty, &[value])
+                spv_result!(self.module, OpBitReverse, self.uint_ty, base: IdRef::from(value))
             }
             Alu::PackF16 { merge } => self.pack_f16(a, b, merge)?,
             Alu::F2ip => self.f2ip(a, b)?,
             Alu::Redux => {
                 let value = self.operand(a, false)?;
                 let scope = self.uconst(3);
-                self.module.with_id(scale, self.uint_ty, &[scope, 0, value])
+                match scale {
+                    0x10000 => {
+                        spv_result!(self.module, OpGroupNonUniformUMin, self.uint_ty, execution: IdScope::from(scope), operation: GroupOperation::Reduce, value: IdRef::from(value), cluster_size: None)
+                    }
+                    0x14000 => {
+                        spv_result!(self.module, OpGroupNonUniformSMax, self.uint_ty, execution: IdScope::from(scope), operation: GroupOperation::Reduce, value: IdRef::from(value), cluster_size: None)
+                    }
+                    0x4000 => {
+                        spv_result!(self.module, OpGroupNonUniformFMax, self.uint_ty, execution: IdScope::from(scope), operation: GroupOperation::Reduce, value: IdRef::from(value), cluster_size: None)
+                    }
+                    0x8000 => {
+                        spv_result!(self.module, OpGroupNonUniformBitwiseAnd, self.uint_ty, execution: IdScope::from(scope), operation: GroupOperation::Reduce, value: IdRef::from(value), cluster_size: None)
+                    }
+                    _ => {
+                        spv_result!(self.module, OpGroupNonUniformIAdd, self.uint_ty, execution: IdScope::from(scope), operation: GroupOperation::Reduce, value: IdRef::from(value), cluster_size: None)
+                    }
+                }
             }
             Alu::FloatSet {
                 cmp,
@@ -197,37 +221,39 @@ impl Gen {
                 let width = self.operand(b, false)?;
                 if signed {
                     let value = self.bitcast(self.int_ty, value);
-                    let value = self
-                        .module
-                        .with_id(202, self.int_ty, &[value, self.zero, width]);
+                    let value = spv_result!(self.module, OpBitFieldSExtract, self.int_ty, base: IdRef::from(value), offset: IdRef::from(self.zero), count: IdRef::from(width));
                     self.bitcast(self.uint_ty, value)
                 } else {
-                    self.module
-                        .with_id(203, self.uint_ty, &[value, self.zero, width])
+                    spv_result!(self.module, OpBitFieldUExtract, self.uint_ty, base: IdRef::from(value), offset: IdRef::from(self.zero), count: IdRef::from(width))
                 }
             }
             Alu::IAbs => {
                 let value = self.operand(a, false)?;
                 let signed = self.bitcast(self.int_ty, value);
-                let neg = self.module.with_id(126, self.int_ty, &[signed]);
+                let neg = spv_unary!(self.module, OpSNegate, self.int_ty, signed);
                 let negative = self.bitcast(self.uint_ty, neg);
                 let zero = self.bitcast(self.int_ty, self.zero);
-                let flag = self.module.with_id(177, self.bool_ty, &[signed, zero]);
-                self.module
-                    .with_id(169, self.uint_ty, &[flag, negative, value])
+                let flag = spv_binary!(self.module, OpSLessThan, self.bool_ty, signed, zero);
+                self.module.select(self.uint_ty, flag, negative, value)
             }
             Alu::LeaHi => {
                 let value = self.operand(a, false)?;
                 let amount = self.operand(b, false)?;
                 let addend = self.operand(c, false)?;
-                let shifted = self.module.with_id(194, self.uint_ty, &[value, amount]);
-                self.module.with_id(128, self.uint_ty, &[shifted, addend])
+                let shifted = spv_shift!(
+                    self.module,
+                    OpShiftRightLogical,
+                    self.uint_ty,
+                    value,
+                    amount
+                );
+                spv_binary!(self.module, OpIAdd, self.uint_ty, shifted, addend)
             }
             Alu::MulHi => {
                 let left = self.operand(a, false)?;
                 let right = self.operand(b, false)?;
-                let pair = self.module.with_id(151, self.pair_ty, &[left, right]);
-                self.module.with_id(81, self.uint_ty, &[pair, 1])
+                let pair = spv_binary!(self.module, OpUMulExtended, self.pair_ty, left, right);
+                self.module.extract(self.uint_ty, pair, 1)
             }
         };
         Ok(value)
@@ -239,20 +265,19 @@ impl Gen {
         let b = self.module.ext(self.float_ty, self.glsl, 4, &[b]);
         let smaller = self.module.ext(self.float_ty, self.glsl, 79, &[a, b]);
         let zero = self.fconst(0);
-        let is_zero = self.module.with_id(180, self.bool_ty, &[smaller, zero]);
-        self.module
-            .with_id(169, self.float_ty, &[is_zero, zero, product])
+        let is_zero = spv_binary!(self.module, OpFOrdEqual, self.bool_ty, smaller, zero);
+        self.module.select(self.float_ty, is_zero, zero, product)
     }
 
     /// FFMA.DNZ. The fast shape is `Fma(b == 0 ? 0 : a, a == 0 ? 0 : b, c + 0)`.
     /// `c + 0` turns a -0 addend into +0, so a zero factor yields +0 + c.
     fn dnz_fma(&mut self, a: u32, b: u32, c: u32) -> u32 {
         let zero = self.fconst(0);
-        let addend = self.module.with_id(129, self.float_ty, &[c, zero]);
-        let a_zero = self.module.with_id(180, self.bool_ty, &[a, zero]);
-        let b_zero = self.module.with_id(180, self.bool_ty, &[b, zero]);
-        let factor_a = self.module.with_id(169, self.float_ty, &[b_zero, zero, a]);
-        let factor_b = self.module.with_id(169, self.float_ty, &[a_zero, zero, b]);
+        let addend = spv_binary!(self.module, OpFAdd, self.float_ty, c, zero);
+        let a_zero = spv_binary!(self.module, OpFOrdEqual, self.bool_ty, a, zero);
+        let b_zero = spv_binary!(self.module, OpFOrdEqual, self.bool_ty, b, zero);
+        let factor_a = self.module.select(self.float_ty, b_zero, zero, a);
+        let factor_b = self.module.select(self.float_ty, a_zero, zero, b);
         self.module
             .ext(self.float_ty, self.glsl, 50, &[factor_a, factor_b, addend])
     }
@@ -262,16 +287,18 @@ impl Gen {
     fn flush_f32(&mut self, value: u32) -> u32 {
         let bits = self.bitcast(self.uint_ty, value);
         let magnitude_mask = self.uconst(0x7fff_ffff);
-        let magnitude = self
-            .module
-            .with_id(199, self.uint_ty, &[bits, magnitude_mask]);
+        let magnitude = spv_binary!(
+            self.module,
+            OpBitwiseAnd,
+            self.uint_ty,
+            bits,
+            magnitude_mask
+        );
         let smallest = self.uconst(0x0080_0000);
-        let below = self
-            .module
-            .with_id(176, self.bool_ty, &[magnitude, smallest]);
+        let below = spv_binary!(self.module, OpULessThan, self.bool_ty, magnitude, smallest);
         let sign_mask = self.uconst(0x8000_0000);
-        let sign = self.module.with_id(199, self.uint_ty, &[bits, sign_mask]);
-        let flushed = self.module.with_id(169, self.uint_ty, &[below, sign, bits]);
+        let sign = spv_binary!(self.module, OpBitwiseAnd, self.uint_ty, bits, sign_mask);
+        let flushed = self.module.select(self.uint_ty, below, sign, bits);
         self.bitcast(self.float_ty, flushed)
     }
 
@@ -306,37 +333,6 @@ impl Gen {
         }
         let left = self.operand(a, floating)?;
         let right = self.operand(b, floating)?;
-        let opcode = if floating {
-            match cmp {
-                Cmp::Lt => 184,
-                Cmp::Eq => 180,
-                Cmp::Le => 188,
-                Cmp::Gt => 186,
-                Cmp::Ne => 182,
-                Cmp::Ge => 190,
-                _ => 180,
-            }
-        } else if signed {
-            match cmp {
-                Cmp::Lt => 177,
-                Cmp::Eq => 170,
-                Cmp::Le => 179,
-                Cmp::Gt => 173,
-                Cmp::Ne => 171,
-                Cmp::Ge => 175,
-                _ => 170,
-            }
-        } else {
-            match cmp {
-                Cmp::Lt => 176,
-                Cmp::Eq => 170,
-                Cmp::Le => 178,
-                Cmp::Gt => 172,
-                Cmp::Ne => 171,
-                Cmp::Ge => 174,
-                _ => 170,
-            }
-        };
         let left = if !floating && signed {
             self.bitcast(self.int_ty, left)
         } else {
@@ -357,13 +353,53 @@ impl Gen {
         } else {
             right
         };
-        Ok(self.module.with_id(opcode, self.bool_ty, &[left, right]))
+        Ok(if floating {
+            match cmp {
+                Cmp::Lt => spv_binary!(self.module, OpFOrdLessThan, self.bool_ty, left, right),
+                Cmp::Eq => spv_binary!(self.module, OpFOrdEqual, self.bool_ty, left, right),
+                Cmp::Le => spv_binary!(self.module, OpFOrdLessThanEqual, self.bool_ty, left, right),
+                Cmp::Gt => spv_binary!(self.module, OpFOrdGreaterThan, self.bool_ty, left, right),
+                Cmp::Ne => spv_binary!(self.module, OpFOrdNotEqual, self.bool_ty, left, right),
+                Cmp::Ge => spv_binary!(
+                    self.module,
+                    OpFOrdGreaterThanEqual,
+                    self.bool_ty,
+                    left,
+                    right
+                ),
+                _ => spv_binary!(self.module, OpFOrdEqual, self.bool_ty, left, right),
+            }
+        } else if signed {
+            match cmp {
+                Cmp::Lt => spv_binary!(self.module, OpSLessThan, self.bool_ty, left, right),
+                Cmp::Eq => spv_binary!(self.module, OpIEqual, self.bool_ty, left, right),
+                Cmp::Le => spv_binary!(self.module, OpSLessThanEqual, self.bool_ty, left, right),
+                Cmp::Gt => spv_binary!(self.module, OpSGreaterThan, self.bool_ty, left, right),
+                Cmp::Ne => spv_binary!(self.module, OpINotEqual, self.bool_ty, left, right),
+                Cmp::Ge => spv_binary!(self.module, OpSGreaterThanEqual, self.bool_ty, left, right),
+                _ => spv_binary!(self.module, OpIEqual, self.bool_ty, left, right),
+            }
+        } else {
+            match cmp {
+                Cmp::Lt => spv_binary!(self.module, OpULessThan, self.bool_ty, left, right),
+                Cmp::Eq => spv_binary!(self.module, OpIEqual, self.bool_ty, left, right),
+                Cmp::Le => spv_binary!(self.module, OpULessThanEqual, self.bool_ty, left, right),
+                Cmp::Gt => spv_binary!(self.module, OpUGreaterThan, self.bool_ty, left, right),
+                Cmp::Ne => spv_binary!(self.module, OpINotEqual, self.bool_ty, left, right),
+                Cmp::Ge => spv_binary!(self.module, OpUGreaterThanEqual, self.bool_ty, left, right),
+                _ => spv_binary!(self.module, OpIEqual, self.bool_ty, left, right),
+            }
+        })
     }
 
-    pub(super) fn shift(&mut self, opcode: u32, a: Operand, b: Operand) -> Result<u32, Error> {
+    pub(super) fn shift(&mut self, left_shift: bool, a: Operand, b: Operand) -> Result<u32, Error> {
         let left = self.operand(a, false)?;
         let amount = self.operand(b, false)?;
-        Ok(self.module.with_id(opcode, self.uint_ty, &[left, amount]))
+        Ok(if left_shift {
+            spv_shift!(self.module, OpShiftLeftLogical, self.uint_ty, left, amount)
+        } else {
+            spv_shift!(self.module, OpShiftRightLogical, self.uint_ty, left, amount)
+        })
     }
 
     pub(super) fn lop3(
@@ -388,7 +424,6 @@ impl Gen {
     ) -> Result<u32, Error> {
         let left = self.operand(a, false)?;
         let right = self.operand(b, false)?;
-        let cmp = if signed { 177 } else { 176 };
         let l = if signed {
             self.bitcast(self.int_ty, left)
         } else {
@@ -399,12 +434,14 @@ impl Gen {
         } else {
             right
         };
-        let less = self.module.with_id(cmp, self.bool_ty, &[l, r]);
+        let less = if signed {
+            spv_binary!(self.module, OpSLessThan, self.bool_ty, l, r)
+        } else {
+            spv_binary!(self.module, OpULessThan, self.bool_ty, l, r)
+        };
         let minimum = self.guard(select);
-        let take_left = self.module.with_id(164, self.bool_ty, &[less, minimum]);
-        Ok(self
-            .module
-            .with_id(169, self.uint_ty, &[take_left, left, right]))
+        let take_left = spv_binary!(self.module, OpLogicalEqual, self.bool_ty, less, minimum);
+        Ok(self.module.select(self.uint_ty, take_left, left, right))
     }
 
     pub(super) fn mufu(&mut self, op: u8, a: Operand) -> Result<u32, Error> {
@@ -421,7 +458,7 @@ impl Gen {
             3 => self.module.ext(self.float_ty, self.glsl, 30, &[value]),
             4 => {
                 let one = self.fconst(0x3f80_0000);
-                self.module.with_id(136, self.float_ty, &[one, value])
+                spv_binary!(self.module, OpFDiv, self.float_ty, one, value)
             }
             5 => self.module.ext(self.float_ty, self.glsl, 32, &[value]),
             8 => self.module.ext(self.float_ty, self.glsl, 31, &[value]),

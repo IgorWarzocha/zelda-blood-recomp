@@ -46,11 +46,11 @@ impl Gen {
             let bank = self.uconst(bank as u32);
             let (physical, size) = self.native_cbuf_descriptor(bank);
             let bytes = self.uconst(bytes);
-            let enough = self.module.with_id(174, self.bool_ty, &[size, bytes]);
-            let low = self.module.with_id(199, address_ty, &[physical, mask]);
-            let aligned = self.module.with_id(170, self.bool_ty, &[low, zero]);
-            let admitted = self.module.with_id(167, self.bool_ty, &[enough, aligned]);
-            valid = self.module.with_id(167, self.bool_ty, &[valid, admitted]);
+            let enough = spv_binary!(self.module, OpUGreaterThanEqual, self.bool_ty, size, bytes);
+            let low = spv_binary!(self.module, OpBitwiseAnd, address_ty, physical, mask);
+            let aligned = spv_binary!(self.module, OpIEqual, self.bool_ty, low, zero);
+            let admitted = spv_binary!(self.module, OpLogicalAnd, self.bool_ty, enough, aligned);
+            valid = spv_binary!(self.module, OpLogicalAnd, self.bool_ty, valid, admitted);
         }
         // Only descriptor snapshots are inspected. Failure neither reads guest
         // bytes nor reports a fault; the original source arm still owns both.

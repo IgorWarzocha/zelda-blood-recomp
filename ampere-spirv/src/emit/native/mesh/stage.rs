@@ -6,15 +6,15 @@ impl Gen {
     fn native_linear_mesh_group(&mut self, mesh: &State) -> u32 {
         let id = self.module.load(self.vec3u, mesh.group);
         let size = self.module.load(self.vec3u, mesh.groups);
-        let x = self.module.with_id(81, self.uint_ty, &[id, 0]);
-        let y = self.module.with_id(81, self.uint_ty, &[id, 1]);
-        let z = self.module.with_id(81, self.uint_ty, &[id, 2]);
-        let sx = self.module.with_id(81, self.uint_ty, &[size, 0]);
-        let sy = self.module.with_id(81, self.uint_ty, &[size, 1]);
-        let z = self.module.with_id(132, self.uint_ty, &[z, sy]);
-        let yz = self.module.with_id(128, self.uint_ty, &[y, z]);
-        let yz = self.module.with_id(132, self.uint_ty, &[yz, sx]);
-        self.module.with_id(128, self.uint_ty, &[x, yz])
+        let x = self.module.extract(self.uint_ty, id, 0);
+        let y = self.module.extract(self.uint_ty, id, 1);
+        let z = self.module.extract(self.uint_ty, id, 2);
+        let sx = self.module.extract(self.uint_ty, size, 0);
+        let sy = self.module.extract(self.uint_ty, size, 1);
+        let z = spv_binary!(self.module, OpIMul, self.uint_ty, z, sy);
+        let yz = spv_binary!(self.module, OpIAdd, self.uint_ty, y, z);
+        let yz = spv_binary!(self.module, OpIMul, self.uint_ty, yz, sx);
+        spv_binary!(self.module, OpIAdd, self.uint_ty, x, yz)
     }
 
     pub(in crate::emit::native) fn native_stage_buffer(&mut self, word: Word) -> Result<(), Error> {
@@ -34,9 +34,9 @@ impl Gen {
         }
         let base = self.reg(word.bits(24, 8) as u8);
         let offset = self.uconst(word.bits(40, 24));
-        let address = self.module.with_id(128, self.uint_ty, &[base, offset]);
+        let address = spv_binary!(self.module, OpIAdd, self.uint_ty, base, offset);
         let two = self.uconst(2);
-        let index = self.module.with_id(194, self.uint_ty, &[address, two]);
+        let index = spv_shift!(self.module, OpShiftRightLogical, self.uint_ty, address, two);
         let (variable, storage, count, index) = if region == 0 && write {
             if mesh.info.task {
                 return Err(self.native_mode(word));
@@ -45,14 +45,29 @@ impl Gen {
                 if word.bits(24, 8) != 255 || word.bits(40, 24) != 3 || word.bits(78, 1) != 0 {
                     return Err(self.native_mode(word));
                 }
-                (mesh.count, 4, 1, self.zero)
+                (mesh.count, StorageClass::Workgroup, 1, self.zero)
             } else {
-                (mesh.map, 4, mesh.info.map_words(), address)
+                (
+                    mesh.map,
+                    StorageClass::Workgroup,
+                    mesh.info.map_words(),
+                    address,
+                )
             }
         } else if mesh.info.task || !output {
-            (mesh.payload, 5402, mesh.info.payload_words, index)
+            (
+                mesh.payload,
+                StorageClass::TaskPayloadWorkgroupEXT,
+                mesh.info.payload_words,
+                index,
+            )
         } else {
-            (mesh.attributes, 4, mesh.info.attribute_words(), index)
+            (
+                mesh.attributes,
+                StorageClass::Workgroup,
+                mesh.info.attribute_words(),
+                index,
+            )
         };
         let input_group = !write && !output && mesh.info.task;
         let group_override = !write && !output && !mesh.info.task;
@@ -60,17 +75,18 @@ impl Gen {
         if input_group {
             let group = self.native_linear_mesh_group(&mesh);
             let first = self.native_root32(83);
-            let group = self.module.with_id(128, self.uint_ty, &[group, first]);
+            let group = spv_binary!(self.module, OpIAdd, self.uint_ty, group, first);
             let group = if wide {
                 group
             } else {
                 let mask = self.uconst(3);
-                let lane = self.module.with_id(199, self.uint_ty, &[address, mask]);
+                let lane = spv_binary!(self.module, OpBitwiseAnd, self.uint_ty, address, mask);
                 let three = self.uconst(3);
-                let shift = self.module.with_id(196, self.uint_ty, &[lane, three]);
-                let value = self.module.with_id(194, self.uint_ty, &[group, shift]);
+                let shift = spv_shift!(self.module, OpShiftLeftLogical, self.uint_ty, lane, three);
+                let value =
+                    spv_shift!(self.module, OpShiftRightLogical, self.uint_ty, group, shift);
                 let mask = self.uconst(255);
-                self.module.with_id(199, self.uint_ty, &[value, mask])
+                spv_binary!(self.module, OpBitwiseAnd, self.uint_ty, value, mask)
             };
             if data != 255 {
                 self.module.store(self.regs[data as usize], group);
@@ -78,7 +94,7 @@ impl Gen {
             return Ok(());
         }
         let bound = self.uconst(count);
-        let valid = self.module.with_id(176, self.bool_ty, &[index, bound]);
+        let valid = spv_binary!(self.module, OpULessThan, self.bool_ty, index, bound);
         let body = self.module.id();
         let fault = self.module.id();
         let merged = self.module.id();
@@ -101,7 +117,7 @@ impl Gen {
                 value
             } else {
                 let mask = self.uconst(255);
-                self.module.with_id(199, self.uint_ty, &[value, mask])
+                spv_binary!(self.module, OpBitwiseAnd, self.uint_ty, value, mask)
             };
             if region == 3 && !wide {
                 return Err(self.native_mode(word));
@@ -114,23 +130,19 @@ impl Gen {
                 let mut group = self.native_linear_mesh_group(&mesh);
                 if !mesh.info.paired_task {
                     let first = self.native_root32(83);
-                    group = self.module.with_id(128, self.uint_ty, &[group, first]);
+                    group = spv_binary!(self.module, OpIAdd, self.uint_ty, group, first);
                 }
-                let zero = self
-                    .module
-                    .with_id(170, self.bool_ty, &[address, self.zero]);
-                value = self
-                    .module
-                    .with_id(169, self.uint_ty, &[zero, group, value]);
+                let zero = spv_binary!(self.module, OpIEqual, self.bool_ty, address, self.zero);
+                value = self.module.select(self.uint_ty, zero, group, value);
             }
             if !wide {
                 let mask = self.uconst(3);
-                let lane = self.module.with_id(199, self.uint_ty, &[address, mask]);
+                let lane = spv_binary!(self.module, OpBitwiseAnd, self.uint_ty, address, mask);
                 let three = self.uconst(3);
-                let shift = self.module.with_id(196, self.uint_ty, &[lane, three]);
-                value = self.module.with_id(194, self.uint_ty, &[value, shift]);
+                let shift = spv_shift!(self.module, OpShiftLeftLogical, self.uint_ty, lane, three);
+                value = spv_shift!(self.module, OpShiftRightLogical, self.uint_ty, value, shift);
                 let mask = self.uconst(255);
-                value = self.module.with_id(199, self.uint_ty, &[value, mask]);
+                value = spv_binary!(self.module, OpBitwiseAnd, self.uint_ty, value, mask);
             }
             if data != 255 {
                 self.module.store(self.regs[data as usize], value);
