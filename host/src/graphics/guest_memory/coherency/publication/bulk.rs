@@ -3,10 +3,10 @@ use super::*;
 impl State {
     /// One generation was armed inside one canonical mapping. Join full
     /// adjacent staging slices only after rechecking every page's receipt.
-    pub(super) fn publish_run(
+    pub(super) fn publish_run<const DETACHED: bool>(
         &mut self,
         memory: &mut memory::AddressSpace,
-        aliases: &mut residency::Aliases,
+        releases: &residency::HostReleases,
         guard: &memory::CpuGuard,
         source: &Published,
         pages: &[PageBytes],
@@ -29,6 +29,7 @@ impl State {
                 || page.masked.is_some()
                 || self.guards.at(end) != Some(&first.generation)
                 || self.versions.at(end) != Some(&w.submission)
+                || (DETACHED && self.pending_publication_overlap(end..end + PAGE_SIZE))
             {
                 break;
             }
@@ -60,16 +61,16 @@ impl State {
                 base,
             )));
         }
-        self.published_range(aliases, base..end)?;
+        self.published_range(releases, base..end)?;
         Ok(n)
     }
 
     pub(super) fn published_range(
         &mut self,
-        aliases: &mut residency::Aliases,
+        releases: &residency::HostReleases,
         span: Range<u64>,
     ) -> Result<(), BootFault> {
-        let mut releases = aliases.host_visible.lock();
+        let mut releases = releases.lock();
         for (range, owner) in self.raw.overlaps(span.clone()) {
             if owner.0.has_mapped_raw() {
                 let raw = owner.0.cpu_slice(range.start, range.end - range.start)?;

@@ -113,7 +113,16 @@ impl Aliases {
         &self,
         range: Range<u64>,
     ) -> Option<HostVisible> {
-        let releases = self.host_visible.lock();
+        self.host_visible.observation(range)
+    }
+}
+
+impl HostReleases {
+    pub(in crate::graphics::guest_memory) fn observation(
+        &self,
+        range: Range<u64>,
+    ) -> Option<HostVisible> {
+        let releases = self.lock();
         let (part, original) = releases.ranges.overlaps(range.clone()).next()?;
         (part == range).then(|| original.clone())
     }

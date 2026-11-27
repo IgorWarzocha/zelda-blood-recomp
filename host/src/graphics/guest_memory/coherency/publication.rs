@@ -29,6 +29,14 @@ pub(in crate::graphics) struct PagePublication {
     blocked_read: Vec<fault_release::BlockedRead>,
 }
 
+pub(in crate::graphics) struct StagedRaw(PagePublication);
+
+impl StagedRaw {
+    pub(in crate::graphics) fn batch(&self) -> u64 {
+        self.0.readback.as_ref().unwrap().receipt().value()
+    }
+}
+
 struct PageBytes {
     work: PendingPage,
     masked: Option<(Vec<u8>, Vec<Range<usize>>)>,
@@ -69,6 +77,16 @@ impl PagePublication {
         self.readback.is_none()
             && self.codecs.is_empty()
             && matches!(self.pages.as_slice(), [page] if !page.direct.is_empty())
+    }
+
+    pub(in crate::graphics) fn into_staged_raw(self) -> Result<StagedRaw, Self> {
+        // All image sources contribute a codec, including ones that need
+        // no conversion. A raw readback has no borrowed mapped patches.
+        if self.readback.is_some() && self.codecs.is_empty() {
+            Ok(StagedRaw(self))
+        } else {
+            Err(self)
+        }
     }
 
     fn finish_timeout(self, ns: u64) -> Result<ReadyPage, BootFault> {
@@ -169,18 +187,36 @@ impl Coherence {
         memory: &mut memory::AddressSpace,
         ready: ReadyPage,
     ) -> Result<bool, BootFault> {
-        let mut state = self.authority.lock()?;
+        self.authority
+            .commit_ready::<false>(&aliases.host_visible, memory, ready)
+            .map(|(committed, _)| committed)
+    }
+}
+
+impl Authority {
+    fn commit_ready<const DETACHED: bool>(
+        &self,
+        releases: &residency::HostReleases,
+        memory: &mut memory::AddressSpace,
+        ready: ReadyPage,
+    ) -> Result<(bool, usize), BootFault> {
+        let mut state = self.lock()?;
         let guard = memory
             .cpu_guard()
             .ok_or_else(|| fault("missing armed NVN CPU guard"))?;
         let mut complete = true;
+        let mut written = 0;
         let (mut runs, mut joined) = (0, 0);
         let mut pages = ready.pages.as_slice();
         while let Some((page, rest)) = pages.split_first() {
-            let n = state.publish_run(memory, aliases, &guard, &ready.source, pages)?;
+            let n =
+                state.publish_run::<DETACHED>(memory, releases, &guard, &ready.source, pages)?;
             if n != 0 {
                 runs += 1;
                 joined += n;
+                if DETACHED {
+                    written += n;
+                }
                 pages = &pages[n..];
                 continue;
             }
@@ -191,9 +227,10 @@ impl Coherence {
             };
             if generation != page.work.generation
                 || state.versions.at(address) != Some(&page.work.submission)
+                || (DETACHED && state.pending_publication_overlap(address..address + PAGE_SIZE))
                 || page.work.direct.iter().any(|patch| {
-                    aliases
-                        .host_observation(patch.range())
+                    releases
+                        .observation(patch.range())
                         .is_none_or(|current| current != patch.release)
                 })
             {
@@ -221,7 +258,10 @@ impl Coherence {
             {
                 return Err(fault(("NVN CPU guard changed before publication", address)));
             }
-            state.published_range(aliases, address..address + PAGE_SIZE)?;
+            state.published_range(releases, address..address + PAGE_SIZE)?;
+            if DETACHED {
+                written += 1;
+            }
             if platform::frame_trace::event_enabled("nvn_native_point_publish") {
                 for patch in &page.work.direct {
                     if let Some(point) = &patch.point {
@@ -265,11 +305,12 @@ impl Coherence {
                 format_args!("runs={runs} pages={joined}"),
             );
         }
-        Ok(complete
+        let committed = complete
             && ready
                 .scope
                 .into_iter()
-                .all(|span| state.guards.overlaps(span).next().is_none()))
+                .all(|span| state.guards.overlaps(span).next().is_none());
+        Ok((committed, written))
     }
 }
 

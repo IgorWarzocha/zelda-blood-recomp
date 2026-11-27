@@ -5,9 +5,13 @@ use super::native_backend::{GuestDevice, SharedDevice, lock_device, try_lock_pub
 use crate::{fault::BootFault, map::SharedSpace};
 use memory::{CpuGuardBroker, CpuGuardFault, CpuGuardOwner, CpuGuardProgress};
 use std::{
-    sync::{Arc, Mutex, TryLockError},
+    sync::{Arc, LazyLock, Mutex, TryLockError},
     time::Duration,
 };
+
+static DETACHED_RAW_READBACK: LazyLock<bool> = LazyLock::new(|| {
+    std::env::var_os("ZELDA_NVN_DETACHED_RAW_READBACK").as_deref() == Some("1".as_ref())
+});
 
 pub(crate) fn start_native(
     space: SharedSpace,
@@ -186,6 +190,31 @@ impl Publisher {
             unreachable!("native guard admission resolved before polling");
         };
         let work = work.take().unwrap();
+        let work = if !page.write && *DETACHED_RAW_READBACK {
+            match work.into_staged_raw() {
+                Ok(work) => {
+                    let space = self.space.clone();
+                    let raw = self.raw.clone();
+                    return Ok(CpuGuardProgress::Work(Box::new(move || {
+                        let batch = work.batch();
+                        let (committed, written_pages) = raw
+                            .commit_staged_raw(&space, work)
+                            .map_err(|error| error.to_string())?;
+                        platform::frame_trace::event(
+                            "nvn_fault_publication",
+                            format_args!(
+                                "page={} generation={} route=dma-detached pending=Some({batch}) committed={committed} fault_tid={} fault_offset={} write=false published_pages={written_pages}",
+                                page.address, page.generation, page.tid, page.offset,
+                            ),
+                        );
+                        Ok(())
+                    })));
+                }
+                Err(original) => original,
+            }
+        } else {
+            work
+        };
         if work.inline_direct()
             && let Some(mut guest) = try_lock_publication(&self.device)?
             && let Some(mut memory) = try_space(&self.space)?

@@ -28,6 +28,20 @@ impl Resources {
 }
 
 impl NativeRawPublication {
+    pub(in crate::graphics) fn commit_staged_raw(
+        &self,
+        space: &SharedSpace,
+        work: StagedRaw,
+    ) -> Result<(bool, usize), BootFault> {
+        // Staging owns its completed byte snapshot. Carry the original
+        // guards and writer verdicts into the same canonical commit without
+        // borrowing GuestDevice. An issue in progress leaves pending authority.
+        let ready = work.0.finish_ready()?;
+        let mut memory = locked_space(space)?;
+        self.authority
+            .commit_ready::<true>(&self.releases, &mut memory, ready)
+    }
+
     pub(in crate::graphics) fn begin(
         &self,
         fault_page: memory::CpuGuardFault,
