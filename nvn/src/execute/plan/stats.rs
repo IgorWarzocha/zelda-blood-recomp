@@ -7,6 +7,7 @@ static WATCH_OWNERS: AtomicU64 = AtomicU64::new(0);
 static BINDING_HITS: AtomicU64 = AtomicU64::new(0);
 static BINDING_BUILDS: AtomicU64 = AtomicU64::new(0);
 static BINDING_SCHEMA_LENDS: AtomicU64 = AtomicU64::new(0);
+static BINDING_WRAPPER_RESTORES: AtomicU64 = AtomicU64::new(0);
 static BINDING_MISSES: [AtomicU64; 5] = [const { AtomicU64::new(0) }; 5];
 
 /// Furthest exact prefix among this plan's retained candidates. This does not
@@ -27,8 +28,8 @@ static RETIRED: AtomicU64 = AtomicU64::new(0);
 static RACES: AtomicU64 = AtomicU64::new(0);
 static AFTER_EVICTION: AtomicU64 = AtomicU64::new(0);
 static ACROSS_SITES: AtomicU64 = AtomicU64::new(0);
-static DECLINES: [AtomicU64; 4] = [const { AtomicU64::new(0) }; 4];
-static EVICTIONS: [AtomicU64; 4] = [const { AtomicU64::new(0) }; 4];
+static DECLINES: [AtomicU64; 5] = [const { AtomicU64::new(0) }; 5];
+static EVICTIONS: [AtomicU64; 5] = [const { AtomicU64::new(0) }; 5];
 
 pub(super) fn request(planned: bool) {
     PLANNED.fetch_add(u64::from(planned), Ordering::Relaxed);
@@ -39,13 +40,14 @@ pub(super) fn request(planned: bool) {
         platform::frame_trace::event(
             "nvn_launch_plan",
             format_args!(
-                "requests={requests} planned={} watch_requests={} watch_owners={} binding_hits={} binding_builds={} binding_schema_lends={} binding_miss_empty={} binding_miss_schema={} binding_miss_targets={} binding_miss_layout={} binding_miss_rows={} deferred={} evicted={} unretained={} entries={entries} host_bytes={host} heap_bytes={heap} backing_bytes={backing} cross_site_binding={} repeat_evicted_key={} revoked={} publish_races={} decline_collision={} decline_oversize={} decline_retired={} decline_backing={} evict_entries={} evict_host={} evict_heap={} evict_backing={}",
+                "requests={requests} planned={} watch_requests={} watch_owners={} binding_hits={} binding_builds={} binding_schema_lends={} binding_wrapper_restores_in_capture={} binding_miss_empty={} binding_miss_schema={} binding_miss_targets={} binding_miss_layout={} binding_miss_rows={} deferred={} evicted={} unretained={} entries={entries} host_bytes={host} heap_bytes={heap} backing_bytes={backing} cross_site_binding={} repeat_evicted_key={} revoked={} publish_races={} decline_collision={} decline_oversize={} decline_retired={} decline_backing={} decline_product={} evict_entries={} evict_host={} evict_heap={} evict_backing={} evict_product={}",
                 get(&PLANNED),
                 get(&WATCH_REQUESTS),
                 get(&WATCH_OWNERS),
                 get(&BINDING_HITS),
                 get(&BINDING_BUILDS),
                 get(&BINDING_SCHEMA_LENDS),
+                get(&BINDING_WRAPPER_RESTORES),
                 get(&BINDING_MISSES[BindingMiss::Empty as usize]),
                 get(&BINDING_MISSES[BindingMiss::Schema as usize]),
                 get(&BINDING_MISSES[BindingMiss::Targets as usize]),
@@ -62,10 +64,12 @@ pub(super) fn request(planned: bool) {
                 get(&DECLINES[1]),
                 get(&DECLINES[2]),
                 get(&DECLINES[3]),
+                get(&DECLINES[4]),
                 get(&EVICTIONS[0]),
                 get(&EVICTIONS[1]),
                 get(&EVICTIONS[2]),
                 get(&EVICTIONS[3]),
+                get(&EVICTIONS[4]),
             ),
         );
     }
@@ -84,6 +88,11 @@ pub(super) fn binding_build(reason: BindingMiss) {
     BINDING_BUILDS.fetch_add(1, Ordering::Relaxed);
     BINDING_MISSES[reason as usize].fetch_add(1, Ordering::Relaxed);
 }
+pub(super) fn wrapper_restore() {
+    if platform::frame_trace::event_enabled("nvn_launch_plan") {
+        BINDING_WRAPPER_RESTORES.fetch_add(1, Ordering::Relaxed);
+    }
+}
 pub(super) fn deferred() {
     DEFERRED.fetch_add(1, Ordering::Relaxed);
 }
@@ -94,6 +103,8 @@ pub(super) fn evicted(reason: &str) {
         "host" => 1,
         "heap" => 2,
         "backing" => 3,
+        "product" => 4,
+        "product" => 4,
         _ => unreachable!(),
     }]
     .fetch_add(1, Ordering::Relaxed);

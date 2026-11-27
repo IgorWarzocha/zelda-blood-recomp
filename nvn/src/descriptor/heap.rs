@@ -44,25 +44,29 @@ impl Default for Bindings {
 }
 
 struct Key {
-    owners: [usize; 8],
+    owners: [Option<WeakMaterial>; 8],
     layouts: super::DescriptorLayout,
 }
 impl PartialEq for Key {
     fn eq(&self, other: &Self) -> bool {
-        self.owners == other.owners && self.layouts.same_owner(&other.layouts)
+        self.layouts.same_owner(&other.layouts)
+            && self.owners.iter().zip(&other.owners).all(|(a, b)| {
+                a.as_ref().map(WeakMaterial::identity) == b.as_ref().map(WeakMaterial::identity)
+            })
     }
 }
 impl Eq for Key {}
 impl std::hash::Hash for Key {
     fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
-        std::hash::Hash::hash(&self.owners, state);
+        for owner in &self.owners {
+            std::hash::Hash::hash(&owner.as_ref().map(WeakMaterial::identity), state);
+        }
         std::hash::Hash::hash(&self.layouts.identity(), state);
     }
 }
 
 pub(crate) struct HeapBound {
     pub snapshot: GraphicsHeapSnapshot,
-    _materials: [Option<DescriptorMaterial>; 8],
 }
 
 pub(super) fn error(e: native_vk::Error) -> Error {
@@ -119,12 +123,10 @@ impl HeapPlan {
         materials: &[Option<DescriptorMaterial>; 8],
         layouts: &super::DescriptorLayout,
     ) -> Result<Arc<Bound>, Error> {
-        let mut owners = [0; 8];
-        for (owner, stage) in owners.iter_mut().zip(materials.iter().flatten()) {
-            *owner = stage.identity();
-        }
         let key = Key {
-            owners,
+            owners: materials
+                .each_ref()
+                .map(|m| m.as_ref().map(DescriptorMaterial::downgrade)),
             layouts: layouts.clone(),
         };
         {
@@ -147,10 +149,9 @@ impl HeapPlan {
             super::material::products::fallback();
             self.snapshot(ctx, schema, rows, &live)?
         };
-        let bound = Arc::new(Bound::Heap(HeapBound {
-            snapshot,
-            _materials: materials.clone(),
-        }));
+        // The native snapshot keeps the immutable heap/table storage. The
+        // qualified Launch packet owns the exact descriptor targets.
+        let bound = Arc::new(Bound::Heap(HeapBound { snapshot }));
         let mut cache = self
             .cache
             .lock()
@@ -161,7 +162,9 @@ impl HeapPlan {
         }
         cache.live.insert(key, Arc::downgrade(&bound));
         if cache.live.len() >= cache.prune_at {
-            cache.live.retain(|_, entry| entry.strong_count() != 0);
+            cache.live.retain(|key, entry| {
+                entry.strong_count() != 0 && key.owners.iter().flatten().all(WeakMaterial::is_live)
+            });
             cache.prune_at = cache.live.len().saturating_mul(2).max(128);
         }
         Ok(bound)

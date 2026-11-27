@@ -70,9 +70,12 @@ impl<'a> Watch<'a> {
             .or_insert((owner, bytes));
     }
 
-    pub(crate) fn buffer(&mut self, slice: &'a crate::PhysicalSlice) {
+    pub(crate) fn buffer(&mut self, slice: &'a crate::PhysicalSlice, retained: bool) {
         let buffer = &slice.span.buffer;
-        self.add(&buffer.plans, buffer.size)
+        self.add(
+            &buffer.plans,
+            if retained { buffer.memory.bytes } else { 0 },
+        )
     }
 
     pub(super) fn image(&mut self, image: &'a crate::Surface) {
@@ -99,17 +102,6 @@ impl<'a> Watch<'a> {
             .values()
             .map(|(owner, _)| owner.watch(revoke))
             .collect()
-    }
-}
-
-impl Binding {
-    pub(super) fn watch_into<'a>(&'a self, watch: &mut Watch<'a>) {
-        for image in self.images.iter() {
-            watch.image(&image.surface);
-        }
-        for material in self.materials.iter().flatten() {
-            material.watch_launch_plan(watch);
-        }
     }
 }
 

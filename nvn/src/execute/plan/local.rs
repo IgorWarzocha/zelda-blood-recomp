@@ -37,14 +37,13 @@ fn same(a: &Option<Weak<View>>, b: Option<&TextureView>) -> bool {
     }
 }
 
-fn empty() -> Arc<TextureEffects> {
-    static EMPTY: OnceLock<Arc<TextureEffects>> = OnceLock::new();
-    EMPTY
-        .get_or_init(|| Arc::new(TextureEffects::new(Vec::new())))
-        .clone()
-}
-
 impl Local {
+    pub(super) fn empty_effects() -> Arc<TextureEffects> {
+        static EMPTY: OnceLock<Arc<TextureEffects>> = OnceLock::new();
+        EMPTY
+            .get_or_init(|| Arc::new(TextureEffects::new(Vec::new())))
+            .clone()
+    }
     pub(super) fn watch_targets<'a>(action: &'a Action, watch: &mut lifetime::Watch<'a>) {
         if let Action::Draw(draw) = action {
             let views = draw
@@ -120,7 +119,7 @@ impl Local {
         }
         let rows = accesses.finish();
         if rows.is_empty() {
-            empty()
+            Self::empty_effects()
         } else {
             Arc::new(TextureEffects::new(rows))
         }

@@ -1,7 +1,7 @@
 //! Merge all aliases of one launch before choosing its image dependencies.
 use super::{Action, Pipeline, ShaderPacket};
 use crate::{
-    Surface,
+    Surface, WeakSurface,
     output::{AttachmentSlot, AttachmentStores},
 };
 use ash::vk;
@@ -15,6 +15,54 @@ pub(crate) struct ImageUse {
     pub(crate) shader_read: bool,
     pub(crate) attachment_only: bool,
     pub(crate) guest_write: bool,
+}
+
+/// A physical role is stable across wrapper lifetimes, not across an image
+/// incarnation. Holding it does not keep an image or its bytes alive.
+pub(crate) struct ImageRole {
+    image: WeakSurface,
+    stages: P,
+    access: A,
+    shader_read: bool,
+    attachment_only: bool,
+    guest_write: bool,
+}
+
+impl ImageRole {
+    pub(crate) fn capture(row: &ImageUse) -> Self {
+        Self {
+            image: row.surface.downgrade(),
+            stages: row.stages,
+            access: row.access,
+            shader_read: row.shader_read,
+            attachment_only: row.attachment_only,
+            guest_write: row.guest_write,
+        }
+    }
+
+    pub(super) fn restore(&self) -> Option<ImageUse> {
+        Some(ImageUse {
+            surface: self.image.upgrade()?,
+            stages: self.stages,
+            access: self.access,
+            shader_read: self.shader_read,
+            attachment_only: self.attachment_only,
+            guest_write: self.guest_write,
+        })
+    }
+
+    pub(crate) fn matches(&self, row: &ImageUse) -> bool {
+        self.image.matches(&row.surface)
+            && self.stages == row.stages
+            && self.access == row.access
+            && self.shader_read == row.shader_read
+            && self.attachment_only == row.attachment_only
+            && self.guest_write == row.guest_write
+    }
+
+    pub(crate) fn expired(&self) -> bool {
+        !self.image.is_live()
+    }
 }
 
 impl ImageUse {

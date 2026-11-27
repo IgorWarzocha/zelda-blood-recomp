@@ -17,7 +17,7 @@ pub(crate) use native_draw::NativeDrawIdentity;
 pub(crate) mod plan;
 pub use plan::LaunchPlan;
 mod window_trace;
-pub(crate) use images::ImageUse;
+pub(crate) use images::{ImageRole, ImageUse};
 #[derive(Clone)]
 enum Action {
     Dispatch([u32; 3]),
@@ -192,7 +192,10 @@ impl Launch {
         self.resources.images()
     }
     pub(crate) fn image_owner(&self) -> Option<&Arc<[ImageUse]>> {
-        self.resources.binding().map(|binding| &binding.images)
+        self.resources.image_owner()
+    }
+    pub(crate) fn image_roles(&self) -> Option<&Arc<[ImageRole]>> {
+        self.resources.image_roles()
     }
     pub(crate) fn attachment_stores(&self) -> crate::output::AttachmentStores {
         self.resources.attachment_stores()

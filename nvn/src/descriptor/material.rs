@@ -75,6 +75,27 @@ impl MaterialBinding {
 #[derive(Clone)]
 pub struct DescriptorMaterial(Arc<Material>);
 
+#[derive(Clone)]
+pub(crate) struct WeakMaterial(std::sync::Weak<Material>);
+
+impl WeakMaterial {
+    pub(crate) fn identity(&self) -> usize {
+        self.0.as_ptr() as usize
+    }
+
+    pub(crate) fn is_live(&self) -> bool {
+        self.0.strong_count() != 0
+    }
+
+    pub(crate) fn matches(&self, current: &DescriptorMaterial) -> bool {
+        self.identity() == current.identity()
+            || self
+                .0
+                .upgrade()
+                .is_some_and(|m| DescriptorMaterial(m).same_bindings(current))
+    }
+}
+
 struct Material {
     descriptors: Box<[Descriptor]>,
     binding_ids: Box<[u32]>,
@@ -248,6 +269,10 @@ impl DescriptorMaterial {
 
     pub fn identity(&self) -> usize {
         Arc::as_ptr(&self.0) as usize
+    }
+
+    pub(crate) fn downgrade(&self) -> WeakMaterial {
+        WeakMaterial(Arc::downgrade(&self.0))
     }
 
     pub fn lifetime_key(&self) -> (usize, std::sync::Weak<dyn Send + Sync>) {

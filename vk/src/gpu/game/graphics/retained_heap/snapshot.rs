@@ -232,6 +232,18 @@ impl GraphicsHeapSnapshot {
         )
     }
 
+    pub fn optionally_retainable(&self) -> bool {
+        self.indexed
+            .as_ref()
+            .is_none_or(super::indexed::Indexed::optionally_retainable)
+    }
+
+    pub fn has_shared_products(&self) -> bool {
+        self.indexed
+            .as_ref()
+            .is_some_and(super::indexed::Indexed::has_shared_products)
+    }
+
     /// A stable physical heap only. It carries no current descriptor admission.
     pub fn resident_heap_identity(&self) -> Option<usize> {
         self.indexed.as_ref().map(|indexed| indexed.identity())

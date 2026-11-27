@@ -13,7 +13,7 @@ mod inputs;
 pub(super) struct Indexed {
     heap: Arc<ResidentHeap>,
     _arrays: Vec<GraphicsHeapArray>,
-    _products: Vec<super::GraphicsHeapBindingProduct>,
+    products: Vec<super::GraphicsHeapBindingProduct>,
     roots: Box<[u8]>,
     operands: Box<[OrdinalOperand]>,
     private_bytes: u64,
@@ -83,7 +83,7 @@ impl Indexed {
             },
             heap: heap.clone(),
             _arrays: Vec::with_capacity(groups.len()),
-            _products: Vec::new(),
+            products: Vec::new(),
             roots: vec![0; plan.0.bindings.len() * 8].into_boxed_slice(),
             operands: vec![OrdinalOperand::default(); plan.0.bindings.len()].into_boxed_slice(),
         };
@@ -191,6 +191,7 @@ impl Indexed {
                 arrays: built._arrays,
                 bindings,
                 private_bytes: built.private_bytes,
+                retention: Default::default(),
             },
         ))))
     }
@@ -237,7 +238,7 @@ impl Indexed {
         Ok(Some(Self {
             heap: heap.clone(),
             _arrays: Vec::new(),
-            _products: products.to_vec(),
+            products: products.to_vec(),
             roots,
             operands,
             private_bytes: 0,
@@ -246,6 +247,14 @@ impl Indexed {
 
     pub(super) fn allocation_bytes(&self) -> u64 {
         self.private_bytes
+    }
+    pub(super) fn optionally_retainable(&self) -> bool {
+        self.products
+            .iter()
+            .all(super::GraphicsHeapBindingProduct::retained)
+    }
+    pub(super) fn has_shared_products(&self) -> bool {
+        !self.products.is_empty()
     }
     pub(super) fn identity(&self) -> usize {
         Arc::as_ptr(&self.heap) as usize

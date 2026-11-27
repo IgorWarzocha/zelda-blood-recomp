@@ -45,10 +45,11 @@ impl DescriptorMaterial {
     pub(crate) fn watch_launch_plan<'a>(
         &'a self,
         watch: &mut crate::execute::plan::lifetime::Watch<'a>,
+        retained: bool,
     ) {
         for d in self.0.descriptors.iter() {
             if let DescriptorValue::Buffer(slice) = &d.value {
-                watch.buffer(slice);
+                watch.buffer(slice, retained);
             }
         }
     }

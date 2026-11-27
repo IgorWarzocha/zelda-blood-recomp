@@ -15,51 +15,16 @@ use std::{
     },
 };
 
-static HOST: AtomicU64 = AtomicU64::new(0);
-static HEAP: AtomicU64 = AtomicU64::new(0);
 static BUILDS: AtomicU64 = AtomicU64::new(0);
 static LENDS: AtomicU64 = AtomicU64::new(0);
 static REQUALIFIED: AtomicU64 = AtomicU64::new(0);
 static COMPOSED: AtomicU64 = AtomicU64::new(0);
 static FALLBACKS: AtomicU64 = AtomicU64::new(0);
 static REFUSALS: AtomicU64 = AtomicU64::new(0);
-struct Charge {
-    host: u64,
-    heap: u64,
-}
-fn take(counter: &AtomicU64, bytes: u64, limit: u64) -> bool {
-    counter
-        .try_update(Relaxed, Relaxed, |old| {
-            old.checked_add(bytes).filter(|&next| next <= limit)
-        })
-        .is_ok()
-}
-impl Charge {
-    fn new(host: usize, heap: u64) -> Option<Self> {
-        if !take(&HOST, host as u64, 32 * 1024 * 1024) {
-            return None;
-        }
-        if !take(&HEAP, heap, 128 * 1024 * 1024) {
-            HOST.fetch_sub(host as u64, Relaxed);
-            return None;
-        }
-        Some(Self {
-            host: host as u64,
-            heap,
-        })
-    }
-}
-impl Drop for Charge {
-    fn drop(&mut self) {
-        HOST.fetch_sub(self.host, Relaxed);
-        HEAP.fetch_sub(self.heap, Relaxed);
-    }
-}
 struct Entry {
     context: Weak<Context>,
     bindings: Box<[BindingLayout]>,
     native: GraphicsHeapBindingProduct,
-    _charge: Charge,
 }
 struct Current {
     entry: Arc<Entry>,
@@ -129,21 +94,17 @@ impl DescriptorMaterial {
             return Ok(None);
         };
         BUILDS.fetch_add(1, Relaxed);
-        let bytes = size_of::<Entry>()
-            + 2 * size_of::<usize>()
-            + size_of_val(bindings.as_ref())
-            + native.metadata_bytes();
+        let bytes = size_of::<Entry>() + 2 * size_of::<usize>() + size_of_val(bindings.as_ref());
         // Retain one current product, not a history of changing operands.
         // Existing composed snapshots own their successful product independently.
         current.take();
-        if let Some(charge) = Charge::new(bytes, native.allocation_bytes()) {
+        if native.retain(bytes) {
             *current = Some(Current {
                 live: Arc::downgrade(live),
                 entry: Arc::new(Entry {
                     context: Arc::downgrade(ctx),
                     bindings,
                     native: native.clone(),
-                    _charge: charge,
                 }),
             });
         } else {
@@ -179,17 +140,15 @@ pub fn binding_product_totals() -> impl std::fmt::Display {
             )
         }
     }
-    Totals(
-        [
-            &BUILDS,
-            &LENDS,
-            &REQUALIFIED,
-            &COMPOSED,
-            &FALLBACKS,
-            &REFUSALS,
-            &HOST,
-            &HEAP,
-        ]
-        .map(|counter| counter.load(Relaxed)),
-    )
+    let [host, heap] = GraphicsHeapBindingProduct::retained_bytes();
+    Totals([
+        BUILDS.load(Relaxed),
+        LENDS.load(Relaxed),
+        REQUALIFIED.load(Relaxed),
+        COMPOSED.load(Relaxed),
+        FALLBACKS.load(Relaxed),
+        REFUSALS.load(Relaxed),
+        host,
+        heap,
+    ])
 }
