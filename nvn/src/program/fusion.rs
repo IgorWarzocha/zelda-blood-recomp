@@ -172,27 +172,6 @@ impl OrderedBatch {
         Ok(())
     }
 
-    /// The already admitted head can be sealed without a recorder wait. The
-    /// open group, if present, is only original independent recording work;
-    /// none of the following logical inputs has entered this group.
-    pub fn sealable_head(&self) -> usize {
-        if self.failed {
-            0
-        } else {
-            let ready = self.recording.ready_worker_prefix();
-            if ready != 0
-                && self
-                    .pending
-                    .iter()
-                    .all(|part| part.source.can_record_independently())
-            {
-                ready
-            } else {
-                0
-            }
-        }
-    }
-
     /// Close only the encoding group. Host alias/guard preparation and queue
     /// acceptance remain one transaction around this physical wait position.
     pub fn wait_before(
@@ -223,7 +202,7 @@ impl OrderedBatch {
         if transfers.is_empty() && !original.needs_linking() {
             self.flush(device, false)?;
             self.logical += 1;
-            self.recording.lend(self.logical, original.clone());
+            self.recording.lend(original.clone());
             return Ok(false);
         }
         let preencoded = matches!(original.0.product, Product::Ready(_));
@@ -235,7 +214,7 @@ impl OrderedBatch {
             Linked::Cached(program) => {
                 self.flush(device, false)?;
                 self.logical += 1;
-                self.recording.lend(self.logical, program);
+                self.recording.lend(program);
                 self.stats.reused += 1;
                 Ok(true)
             }
@@ -293,13 +272,12 @@ impl OrderedBatch {
         let group = recording::Group { first, tail };
         let independent = group.can_record_independently();
         if let Some(pool) = self.pool.as_deref().filter(|_| independent && !tail_cut) {
-            self.recording
-                .start(device, pool, self.logical, group, cache)?;
+            self.recording.start(device, pool, group, cache)?;
         } else {
             let program = self
                 .recording
                 .record_inline(device, group, independent, cache)?;
-            self.recording.lend(self.logical, program);
+            self.recording.lend(program);
         }
         self.stats.recorded += 1;
         self.pending_ops = 0;
@@ -314,13 +292,12 @@ impl OrderedBatch {
         }
         self.flush(device, true)?;
         self.recording.drain()?;
-        debug_assert_eq!(self.recording.logical_end, self.logical);
         self.stats.record_wall_ns = self.recording.work.service_ns;
         self.stats.recording = self.recording.work;
         Ok(LinkedBatch {
             programs: self.recording.programs,
             waits: self.waits,
-            logical: self.recording.logical_end,
+            logical: self.logical,
             stats: self.stats,
         })
     }

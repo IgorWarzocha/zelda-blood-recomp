@@ -72,13 +72,6 @@ enum Output {
     },
 }
 
-struct Slot {
-    // Exclusive index in the original linked sequence, including seed and
-    // compare programmes. Never derived from the command-buffer count.
-    logical_end: usize,
-    output: Output,
-}
-
 fn publish(publication: Publication, program: &Program) -> Result<(), Error> {
     if let Some((source, key)) = publication
         && program.0.encoding()?.generated_use().is_none()
@@ -112,9 +105,8 @@ pub(super) struct Work {
 #[derive(Default)]
 pub(super) struct Ordered {
     pub(super) programs: Vec<Program>,
-    pub(super) logical_end: usize,
     pub(super) work: Work,
-    pending: VecDeque<Slot>,
+    pending: VecDeque<Output>,
     outstanding: usize,
     outstanding_input_bytes: usize,
     failure: Option<Error>,
@@ -125,24 +117,10 @@ impl Ordered {
         self.programs.len() + self.pending.len()
     }
 
-    pub(super) fn ready_worker_prefix(&self) -> usize {
-        if self.work.submitted != 0
-            && self.pending.iter().rev().all(|slot| match &slot.output {
-                Output::Ready(_) => true,
-                Output::Encoding { job, .. } => job.ready(),
-            })
-        {
-            self.len()
-        } else {
-            0
-        }
-    }
-
     pub(super) fn start(
         &mut self,
         device: &Device,
         pool: &RecordingPool,
-        logical_end: usize,
         group: Group,
         publication: Publication,
     ) -> Result<(), Error> {
@@ -180,13 +158,10 @@ impl Ordered {
                 )
             })
         });
-        self.pending.push_back(Slot {
-            logical_end,
-            output: Output::Encoding {
-                job,
-                publication,
-                input_bytes,
-            },
+        self.pending.push_back(Output::Encoding {
+            job,
+            publication,
+            input_bytes,
         });
         self.outstanding += 1;
         self.outstanding_input_bytes += input_bytes;
@@ -224,15 +199,11 @@ impl Ordered {
         Ok(program)
     }
 
-    pub(super) fn lend(&mut self, logical_end: usize, program: Program) {
+    pub(super) fn lend(&mut self, program: Program) {
         if self.pending.is_empty() {
             self.programs.push(program);
-            self.logical_end = logical_end;
         } else {
-            self.pending.push_back(Slot {
-                logical_end,
-                output: Output::Ready(program),
-            });
+            self.pending.push_back(Output::Ready(program));
         }
     }
 
@@ -247,7 +218,7 @@ impl Ordered {
     }
 
     fn drain_ready(&mut self) -> Result<(), Error> {
-        while self.pending.front().is_some_and(|slot| match &slot.output {
+        while self.pending.front().is_some_and(|slot| match slot {
             Output::Ready(_) => true,
             Output::Encoding { job, .. } => job.ready(),
         }) {
@@ -257,11 +228,7 @@ impl Ordered {
     }
 
     fn next(&mut self, full: bool) -> Result<(), Error> {
-        let Slot {
-            logical_end,
-            output,
-        } = self.pending.pop_front().unwrap();
-        let program = match self.take_next(output, full) {
+        let program = match self.take_next(full) {
             Ok(program) => program,
             Err(error) => {
                 self.failure = Some(error.clone());
@@ -269,12 +236,11 @@ impl Ordered {
             }
         };
         self.programs.push(program);
-        self.logical_end = logical_end;
         Ok(())
     }
 
-    fn take_next(&mut self, output: Output, full: bool) -> Result<Program, Error> {
-        let program = match output {
+    fn take_next(&mut self, full: bool) -> Result<Program, Error> {
+        let program = match self.pending.pop_front().unwrap() {
             Output::Ready(program) => program,
             Output::Encoding {
                 job,

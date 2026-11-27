@@ -36,10 +36,6 @@ impl IssuePreparation {
             .is_none_or(|prefix| prefix.programs() == 0)
     }
 
-    pub(super) fn sealable_head(&self) -> usize {
-        self.aliases.as_ref().map_or(0, AliasPrefix::sealable_head)
-    }
-
     pub(in crate::graphics) fn changes_event(&self, address: u64) -> bool {
         self.aliases
             .as_ref()

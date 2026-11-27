@@ -45,7 +45,6 @@ pub struct Device {
     pub(crate) world_trace: Option<Box<crate::program::world_trace::Trace>>,
     pub(crate) postprocess_lineage: Option<crate::scene::PostprocessLineage>,
     submitted: u64,
-    streamed_head: u64,
     deferred_graphics_wait: Option<u64>,
     mapped_uploads: mapped_uploads::MappedUploads,
     pending: VecDeque<(u64, Program)>,
@@ -62,16 +61,6 @@ impl Device {
     }
     pub(crate) fn observed_completion(&self) -> u64 {
         self.timeline.observed()
-    }
-
-    /// One early head can be in flight. Reuse the normal progress frontier;
-    /// running out of credit never adds a counter query or stops admission.
-    pub fn can_offer_graphics_head(&self) -> bool {
-        self.timeline.observed() >= self.streamed_head
-    }
-
-    pub fn accept_graphics_head(&mut self, receipt: &Submission) {
-        self.streamed_head = receipt.value();
     }
 
     pub fn graphics_storage_dma_buf(&self) -> Option<&native_vk::graphics::GraphicsStorageImport> {
@@ -119,7 +108,6 @@ impl Device {
             timeline,
             maps,
             submitted: 0,
-            streamed_head: 0,
             deferred_graphics_wait: None,
             mapped_uploads: Default::default(),
             pending: Default::default(),

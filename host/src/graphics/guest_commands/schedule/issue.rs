@@ -3,11 +3,6 @@
 use super::*;
 use crate::graphics::guest_memory::{BoundGate, IssuePreparation, PredicatePrefix, PreparedIssue};
 
-struct PositionedEdge {
-    at: usize,
-    edge: super::events::Edge,
-}
-
 #[derive(Default)]
 pub(super) struct Ready {
     pub programs: Vec<nvn::Program>,
@@ -17,8 +12,7 @@ pub(super) struct Ready {
     owned_programs: usize,
     gpu_gates: usize,
     producer: Option<nvn::Submission>,
-    streamed_head: bool,
-    event_edges: Vec<PositionedEdge>,
+    event_edges: Vec<super::events::Edge>,
     pub preparation: IssuePreparation,
 }
 
@@ -47,10 +41,7 @@ impl Ready {
     }
 
     pub fn mark_event(&mut self, edge: super::events::Edge) {
-        self.event_edges.push(PositionedEdge {
-            at: self.programs.len(),
-            edge,
-        });
+        self.event_edges.push(edge);
     }
 
     pub fn wait_after(&mut self, receipt: nvn::Submission) {
@@ -107,81 +98,9 @@ impl Ready {
                 &self.programs,
                 &mut self.preparation,
                 self.producer.is_some(),
-                false,
             )?,
             PreparedIssue::All
         ))
-    }
-
-    /// Advance the original input cursor. At most one ready head is issued
-    /// before the usual semantic or capacity cut. The suffix retains the same
-    /// programmes and original queue cursor, with no live input captured yet.
-    pub fn prepare_for_suffix(
-        &mut self,
-        queue: &mut Queue,
-        gpu: &mut Gpu<'_>,
-    ) -> Result<bool, BootFault> {
-        if self.streamed_head || !gpu.device.can_offer_graphics_head() {
-            return self.prepare(gpu);
-        }
-        match gpu.resources.prepare_issue_prefix(
-            gpu.device,
-            gpu.space,
-            &self.programs,
-            &mut self.preparation,
-            self.producer.is_some(),
-            true,
-        )? {
-            PreparedIssue::All => Ok(true),
-            PreparedIssue::GuardedImage => Ok(false),
-            PreparedIssue::Head { programs, groups } => {
-                self.submit_head(queue, gpu, programs, groups)?;
-                self.prepare(gpu)
-            }
-        }
-    }
-
-    fn submit_head(
-        &mut self,
-        queue: &mut Queue,
-        gpu: &mut Gpu<'_>,
-        programs: usize,
-        groups: usize,
-    ) -> Result<(), BootFault> {
-        let producer = self.producer.take();
-        let receipt = gpu.resources.submit_prepared_issue(
-            gpu.device,
-            gpu.space,
-            self.preparation.take(),
-            producer.as_ref(),
-        )?;
-        gpu.device.accept_graphics_head(&receipt);
-        gpu.accepted_submission = true;
-        let edges = self.event_edges.partition_point(|edge| {
-            edge.at < programs || (edge.at == programs && edge.edge.signal_address().is_some())
-        });
-        trace_event_receipts(queue, &mut self.event_edges, edges, &receipt, "submitted");
-        for edge in &mut self.event_edges {
-            edge.at -= programs;
-        }
-        platform::frame_trace::event(
-            "nvn_issue_cut",
-            format_args!(
-                "cause=ready-sealed-head queue_identity={} batch={} programs={programs} native_groups={groups} suffix_programs={} reservation_ends=0 retained_prefixes=0 gpu_gates={} wait_producer={:?} ready_slot_bytes={}",
-                queue.identity,
-                receipt.value(),
-                self.programs.len() - programs,
-                self.gpu_gates,
-                producer.as_ref().map(nvn::Submission::value),
-                self.programs.capacity() * size_of::<nvn::Program>(),
-            ),
-        );
-        queue.tail = Some(receipt);
-        drop(self.programs.drain(..programs));
-        self.gpu_gates = 0;
-        self.prefix = PredicatePrefix::default();
-        self.streamed_head = true;
-        Ok(())
     }
 
     pub fn push_gate(&mut self, bound: BoundGate, gpu: &mut Gpu<'_>) -> Result<(), BootFault> {
@@ -313,7 +232,7 @@ pub(super) fn flush(
     if batch.wait_only() {
         return defer_wait(queue, gpu, batch, cause);
     }
-    let prepared = batch.prepare_for_suffix(queue, gpu)?;
+    let prepared = batch.prepare(gpu)?;
     let producer = batch.producer.take();
     let input = batch.preparation.take();
     let receipt = if prepared {
@@ -329,7 +248,7 @@ pub(super) fn flush(
         )?
     };
     gpu.accepted_submission = true;
-    trace_all_events(queue, batch, &receipt, "submitted");
+    trace_event_receipts(queue, &mut batch.event_edges, &receipt, "submitted");
     platform::frame_trace::event(
         "nvn_issue_cut",
         format_args!(
@@ -369,7 +288,7 @@ fn defer_wait(
         .device
         .defer_graphics_wait(&producer, queue.tail.as_ref())
         .map_err(fault)?;
-    trace_all_events(queue, batch, &receipt, "deferred");
+    trace_event_receipts(queue, &mut batch.event_edges, &receipt, "deferred");
     platform::frame_trace::event(
         "nvn_issue_idle_wait",
         format_args!(
@@ -384,27 +303,21 @@ fn defer_wait(
     finish(queue, gpu, batch)
 }
 
-fn trace_all_events(queue: &Queue, ready: &mut Ready, receipt: &nvn::Submission, status: &str) {
-    let count = ready.event_edges.len();
-    trace_event_receipts(queue, &mut ready.event_edges, count, receipt, status);
-}
-
 fn trace_event_receipts(
     queue: &Queue,
-    edges: &mut Vec<PositionedEdge>,
-    count: usize,
+    edges: &mut Vec<super::events::Edge>,
     receipt: &nvn::Submission,
     status: &str,
 ) {
     // Only the last signal of a word can inherit the latest-word table entry.
     // Keep superseded occurrences in order without lending a later receipt.
     let mut last = std::collections::BTreeMap::new();
-    for (index, PositionedEdge { edge, .. }) in edges[..count].iter().enumerate() {
+    for (index, edge) in edges.iter().enumerate() {
         if let Some(address) = edge.signal_address() {
             last.insert(address, index);
         }
     }
-    for (index, PositionedEdge { mut edge, .. }) in edges.drain(..count).enumerate() {
+    for (index, mut edge) in edges.drain(..).enumerate() {
         let superseded = edge
             .signal_address()
             .is_some_and(|address| last[&address] != index);
@@ -426,7 +339,6 @@ fn finish(queue: &Queue, gpu: &Gpu<'_>, batch: &mut Ready) -> Result<(), BootFau
     }
     batch.programs.clear();
     batch.gpu_gates = 0;
-    batch.streamed_head = false;
     batch.prefix = PredicatePrefix::default();
     batch.retire_owners(gpu);
     Ok(())

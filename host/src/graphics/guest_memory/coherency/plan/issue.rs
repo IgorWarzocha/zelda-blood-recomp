@@ -5,12 +5,11 @@ use super::*;
 pub(in crate::graphics) enum PreparedIssue {
     All,
     GuardedImage,
-    Head { programs: usize, groups: usize },
 }
 
 impl Resources {
-    /// Extend only new logical work. A ready head stops before any of the next
-    /// original programme's inputs has been captured or its effects admitted.
+    /// Extend only new logical work. A guarded image import consumes the
+    /// already admitted prefix before the original input cursor can advance.
     pub(in crate::graphics) fn prepare_issue_prefix(
         &mut self,
         device: &mut nvn::Device,
@@ -18,7 +17,6 @@ impl Resources {
         logical: &[nvn::Program],
         preparation: &mut IssuePreparation,
         wait_pending: bool,
-        offer_head: bool,
     ) -> Result<PreparedIssue, BootFault> {
         if preparation.prepared > logical.len() {
             return Err(fault(
@@ -30,15 +28,6 @@ impl Resources {
             format_args!("programs={}", logical.len() - preparation.prepared),
         );
         while let Some(program) = logical.get(preparation.prepared) {
-            if offer_head && preparation.prepared != 0 {
-                let groups = preparation.sealable_head();
-                if groups != 0 {
-                    return Ok(PreparedIssue::Head {
-                        programs: preparation.prepared,
-                        groups,
-                    });
-                }
-            }
             if self.has_pending_image_import(program) {
                 if !preparation.is_empty() || wait_pending {
                     return Ok(PreparedIssue::GuardedImage);
@@ -63,7 +52,7 @@ impl Resources {
     ) -> Result<nvn::Submission, BootFault> {
         let mut preparation = IssuePreparation::default();
         if let PreparedIssue::GuardedImage =
-            self.prepare_issue_prefix(device, space, logical, &mut preparation, false, false)?
+            self.prepare_issue_prefix(device, space, logical, &mut preparation, false)?
         {
             self.submit_after_guarded_image(device, space, logical, preparation, None)
         } else {
@@ -102,7 +91,7 @@ impl Resources {
                 ),
             );
             if !matches!(
-                self.prepare_issue_prefix(device, space, logical, &mut preparation, false, false)?,
+                self.prepare_issue_prefix(device, space, logical, &mut preparation, false)?,
                 PreparedIssue::GuardedImage
             ) {
                 return self.submit_prepared_issue(device, space, preparation, None);

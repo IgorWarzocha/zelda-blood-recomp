@@ -28,16 +28,6 @@ impl Encoding {
         self.waits.push_back((self.logical, producer));
     }
 
-    pub(super) fn sealable_head(&self) -> usize {
-        if !self.seeds.is_empty() || !self.waits.is_empty() {
-            return 0;
-        }
-        match &self.linked {
-            Some(Ok(linked)) => linked.sealable_head(),
-            _ => 0,
-        }
-    }
-
     pub(super) fn seed(&mut self, program: nvn::Program, audit: bool) {
         let at = self.logical;
         self.logical += 1;
