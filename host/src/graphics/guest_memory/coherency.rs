@@ -99,6 +99,7 @@ impl Coherence {
     }
 
     pub fn retire(&mut self, serial: u64) {
+        self.first_write.retire(serial);
         self.sources.retire(serial);
         self.plans.retire(serial);
         self.fault_releases.retire(serial);

@@ -53,6 +53,7 @@ impl HostMap {
         mapping.note_source_receipt(start, end);
         self.has_cpu_source_receipts = true;
         let valid = Arc::new(AtomicBool::new(true));
+        history.sync.bind_source_pilot(&valid);
         history
             .sync
             .subscribe_source_ranges(vec![(start, end)], &valid);

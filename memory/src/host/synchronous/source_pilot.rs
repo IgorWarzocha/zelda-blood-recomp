@@ -2,7 +2,16 @@
 //! It retains no CPU pages and shares the broker's first-write subscribers.
 use super::Synchronous;
 use crate::PAGE_SIZE;
-use std::{io, ops::Range, time::Instant};
+use std::{
+    cell::Cell,
+    io,
+    ops::Range,
+    sync::{
+        Arc, Weak,
+        atomic::{AtomicBool, Ordering},
+    },
+    time::Instant,
+};
 
 pub(super) struct Activity {
     range: Range<u64>,
@@ -10,6 +19,8 @@ pub(super) struct Activity {
     write_fault_ns: u128,
     reprotected_pages: u64,
     reprotect_ns: u128,
+    witness: Weak<AtomicBool>,
+    expiry_reported: Cell<bool>,
 }
 
 impl Activity {
@@ -48,8 +59,34 @@ impl Synchronous {
             write_fault_ns: 0,
             reprotected_pages: 0,
             reprotect_ns: 0,
+            witness: Weak::new(),
+            expiry_reported: Cell::new(false),
         });
         Ok(true)
+    }
+
+    pub(in crate::host) fn bind_source_pilot(&mut self, valid: &Arc<AtomicBool>) {
+        self.source_pilot
+            .as_mut()
+            .expect("promoted source scope")
+            .witness = Arc::downgrade(valid);
+    }
+
+    pub(super) fn note_source_pilot_expired(&self, start: u64, end: u64, reason: &'static str) {
+        if let Some(pilot) = &self.source_pilot
+            && start < pilot.range.end
+            && pilot.range.start < end
+            && !pilot.expiry_reported.get()
+            && pilot
+                .witness
+                .upgrade()
+                .is_some_and(|valid| !valid.load(Ordering::Acquire))
+        {
+            pilot.expiry_reported.set(true);
+            eprintln!(
+                "memory: raw seed first-write revoked reason={reason} trigger={start:#x}..{end:#x}"
+            );
+        }
     }
 
     pub(in crate::host) fn source_pilot_fault_start(&self, page: u64) -> Option<Instant> {

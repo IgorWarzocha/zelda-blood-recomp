@@ -4,7 +4,7 @@ use std::io;
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
 use std::os::raw::{c_int, c_long, c_ulong};
 
-use super::cpu_watch::CpuWatchCounts;
+use super::cpu_watch::WatchCapture;
 
 const FAULT_LOCATION: u64 = (1 << 8) | (1 << 11); // THREAD_ID and EXACT_ADDRESS
 const FEATURES: u64 = (1 << 15) | (1 << 13) | (1 << 12) | (1 << 10) | FAULT_LOCATION;
@@ -250,7 +250,8 @@ impl NativeWatch {
         &self,
         addr: u64,
         len: u64,
-        mut counts: Option<&mut CpuWatchCounts>,
+        mut watch: Option<&mut WatchCapture>,
+        mapping: Option<(usize, u64, bool)>,
         mut record: impl FnMut(Region),
     ) -> io::Result<()> {
         // The caller holds AddressSpace through source-epoch accounting.
@@ -258,12 +259,12 @@ impl NativeWatch {
         // later broker resumes do not extend that observation's freshness.
         for (start, end, sync) in self.guard.harvest_spans(addr, len)? {
             if sync {
-                if let Some(counts) = counts.as_deref_mut() {
+                if let Some(counts) = watch.as_deref_mut().map(|watch| &mut watch.counts) {
                     counts.sync_spans += 1;
                     counts.sync_pages += (end - start) / super::PAGE_SIZE;
                 }
                 for (start, end) in self.guard.harvest_sync(start, end)? {
-                    if let Some(counts) = counts.as_deref_mut() {
+                    if let Some(counts) = watch.as_deref_mut().map(|watch| &mut watch.counts) {
                         counts.sync_dirty_pages += (end - start) / super::PAGE_SIZE;
                     }
                     record(Region {
@@ -273,13 +274,12 @@ impl NativeWatch {
                     });
                 }
             } else {
-                if let Some(counts) = counts.as_deref_mut() {
-                    counts.async_spans += 1;
-                    counts.async_pages += (end - start) / super::PAGE_SIZE;
+                if let Some(watch) = watch.as_deref_mut() {
+                    watch.async_span(start, end, mapping);
                 }
                 self.scan(start, end - start, 0, &mut |dirty| {
                     self.scan(dirty.start, dirty.end - dirty.start, 3, &mut |reset| {
-                        if let Some(counts) = counts.as_deref_mut() {
+                        if let Some(counts) = watch.as_deref_mut().map(|watch| &mut watch.counts) {
                             counts.async_dirty_pages +=
                                 (reset.end - reset.start) / super::PAGE_SIZE;
                         }

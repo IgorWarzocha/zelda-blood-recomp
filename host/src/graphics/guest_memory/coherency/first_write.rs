@@ -82,4 +82,15 @@ impl Trial {
             _ => *self = Self::Candidate(key, u32::from(clean)),
         }
     }
+
+    pub(super) fn retire(&mut self, pool: u64) {
+        if matches!(self, Self::Promoted(key) if key.pool == pool) {
+            *self = Self::Stopped;
+            eprintln!("nvn: raw seed first-write trial pool={pool} result=retired");
+            platform::frame_trace::event(
+                "nvn_raw_seed_trial",
+                format_args!("pool={pool} result=retired"),
+            );
+        }
+    }
 }

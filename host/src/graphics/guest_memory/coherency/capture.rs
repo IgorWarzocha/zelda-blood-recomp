@@ -65,6 +65,10 @@ impl Coherence {
                         return Ok(());
                     }
                     self.first_write = first_write::Trial::Stopped;
+                    eprintln!(
+                        "nvn: raw seed first-write trial pool={} result=ordinary-fallback",
+                        pool.serial,
+                    );
                     platform::frame_trace::event(
                         "nvn_raw_seed_trial",
                         format_args!("pool={} result=revoked-or-shadowed", pool.serial),
@@ -81,6 +85,7 @@ impl Coherence {
             }
             let prior = staged.reused_bytes;
             let before = (watch && input_trace::large_watch::wanted(&range)).then(|| {
+                observation.record_async_watch_spans();
                 staged
                     .trace_rows
                     .large_watch
@@ -102,6 +107,11 @@ impl Coherence {
                 self.first_write
                     .observe(key, staged.reused_bytes - prior == bytes);
             }
+            let scans = if before.is_some() {
+                observation.take_async_watch_spans()
+            } else {
+                Default::default()
+            };
             if watch
                 && let Some(counts) = observation.take_watch_counts()
                 && (counts.async_spans != 0 || counts.sync_spans != 0)
@@ -115,6 +125,7 @@ impl Coherence {
                         plan,
                         pool,
                         counts,
+                        scans,
                         staged.reused_bytes - old_reused,
                         staged.stamps.len() - old_stamps,
                         staged

@@ -90,13 +90,13 @@ impl CpuGuard {
         Ok(())
     }
 
-    pub(super) fn invalidate_source_receipts(&self, start: u64, end: u64) {
+    pub(super) fn invalidate_source_receipts(&self, start: u64, end: u64, reason: &'static str) {
         self.0
             .state
             .lock()
             .unwrap_or_else(|error| error.into_inner())
             .sync
-            .invalidate_source_receipts(start, end);
+            .invalidate_source_receipts_for(start, end, reason);
     }
 
     pub(super) fn fd(&self, synchronous: bool) -> std::os::fd::RawFd {
@@ -158,7 +158,9 @@ impl CpuGuard {
             .checked_add(1)
             .ok_or_else(|| io::Error::other("native CPU guard generation exhausted"))?;
         state.generation = generation;
-        state.sync.invalidate_source_receipts(start, end);
+        state
+            .sync
+            .invalidate_source_receipts_for(start, end, "gpu-guard");
         state.pages.assign(start, end, generation);
         let mut index = 0;
         while index < newly_revoked.len() {

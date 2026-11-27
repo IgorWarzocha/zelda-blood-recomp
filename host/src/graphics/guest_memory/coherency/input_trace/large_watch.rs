@@ -1,7 +1,9 @@
-//! Original large CPU holes whose complete page envelope reached one async
-//! scan. Count repeated scans without keeping one trace record per consumer.
+//! Original large CPU holes and their first two actual async harvest spans.
+//! A split, partial or truncated envelope remains visible without another
+//! mapping query or one row per consumer.
 use super::*;
 use crate::graphics::guest_memory::lineage::hex;
+use memory::CpuAsyncWatchSpan;
 
 const EVENT: &str = "nvn_input_watch_range";
 const COVERAGE: &str = "nvn_input_watch_range_coverage";
@@ -44,6 +46,10 @@ struct Sample {
     raw: Option<u64>,
     range: Range<u64>,
     mapping: Mapping,
+    scans: [Option<CpuAsyncWatchSpan>; 2],
+    async_spans: u64,
+    async_pages: u64,
+    sync_pages: u64,
     topology_changed: bool,
     old: Option<(u64, u64)>,
     mixed_stamps: bool,
@@ -98,24 +104,21 @@ impl Rows {
         plan: &Plan,
         pool: &Pool,
         counts: memory::CpuWatchCounts,
+        scans: [Option<CpuAsyncWatchSpan>; 2],
         reused: u64,
         stamp_count: usize,
         first_change: Option<Range<u64>>,
     ) {
         let Some(Probe {
             range,
-            mapping: Some(mapping),
+            mapping,
             old,
             mixed_stamps,
         }) = self.current.take()
         else {
             return;
         };
-        let pages = (range.end - 1) / PAGE_SIZE - range.start / PAGE_SIZE + 1;
-        // First-touch spans are disjoint subsets of this page envelope.
-        // One async span with complete coverage therefore identifies it
-        // exactly, without carrying a per-page observation list.
-        if counts.async_spans != 1 || counts.async_pages != pages || counts.sync_spans != 0 {
+        if scans[0].is_none() {
             return;
         }
         if self.samples.len() == MAX_OPERATION_ROWS {
@@ -158,7 +161,11 @@ impl Rows {
             raw: pool.physical_range().map(|range| range.start),
             copied: range.end - range.start - reused,
             range,
-            mapping,
+            mapping: mapping.unwrap_or_default(),
+            scans,
+            async_spans: counts.async_spans,
+            async_pages: counts.async_pages,
+            sync_pages: counts.sync_pages,
             topology_changed: false,
             old,
             mixed_stamps,
@@ -201,6 +208,10 @@ impl Accepted {
                     && row.pool == item.pool
                     && row.range == item.range
                     && row.mapping.0 == item.mapping.0
+                    && row.scans == item.scans
+                    && row.async_spans == item.async_spans
+                    && row.async_pages == item.async_pages
+                    && row.sync_pages == item.sync_pages
                     && row.role == item.role
                     && row.shaders == item.shaders
             });
@@ -260,10 +271,28 @@ impl Accepted {
                 .map_or((0, 0), |r| (r.start, r.end - r.start));
             let begin = row.range.start;
             let end = row.range.end;
+            let scans = row
+                .scans
+                .iter()
+                .flatten()
+                .map(|scan| {
+                    format!(
+                        "{:#x}@{:#x}..{:#x}+{:#x}:{}",
+                        scan.mapping,
+                        scan.start,
+                        scan.end,
+                        scan.start - scan.map_base,
+                        u8::from(scan.shared),
+                    )
+                })
+                .collect::<Vec<_>>()
+                .join(",");
+            let scan_geometry_complete =
+                row.async_spans == row.scans.iter().flatten().count() as u64;
             platform::frame_trace::event(
                 EVENT,
                 format_args!(
-                    "batch={batch} pool={} pool_cpu={:#x} pool_bytes={} pool_flags={:#x} pool_raw={:#x} gpu_gated={} cpu={begin:#x} bytes={} page_start={:#x} page_end={:#x} cpu_map={mapping:#x} offset={offset:#x} topology={topology} topology_changed={} shared={shared} uses={} async_dirty_pages={} copied_bytes={} changed_ranges={} first_change={change:#x} first_change_bytes={change_bytes} seed_native_epoch={native} seed_canonical_epoch={canonical} mixed_stamps={} same_program_write_overlap={} source={} role={role:?} role_op={operation} role_cpu={cpu:#x} role_bytes={len} caller={caller:#x} native_map={native_map:#x} shaders={shaders} projection_truncated={}",
+                    "batch={batch} pool={} pool_cpu={:#x} pool_bytes={} pool_flags={:#x} pool_raw={:#x} gpu_gated={} cpu={begin:#x} bytes={} page_start={:#x} page_end={:#x} cpu_map={mapping:#x} offset={offset:#x} topology={topology} topology_changed={} shared={shared} uses={} async_dirty_pages={} copied_bytes={} changed_ranges={} first_change={change:#x} first_change_bytes={change_bytes} seed_native_epoch={native} seed_canonical_epoch={canonical} mixed_stamps={} same_program_write_overlap={} source={} role={role:?} role_op={operation} role_cpu={cpu:#x} role_bytes={len} caller={caller:#x} native_map={native_map:#x} shaders={shaders} projection_truncated={} async_spans_per_use={} async_pages_per_use={} sync_pages_per_use={} scan_geometry_complete={scan_geometry_complete} scans={scans}",
                     row.pool,
                     row.pool_cpu,
                     row.pool_bytes,
@@ -282,6 +311,9 @@ impl Accepted {
                     row.write_overlap,
                     row.source,
                     row.projection_truncated,
+                    row.async_spans,
+                    row.async_pages,
+                    row.sync_pages,
                 ),
             );
         }

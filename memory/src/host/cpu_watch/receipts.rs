@@ -94,8 +94,22 @@ impl HostMap {
     }
 
     pub(in crate::host) fn invalidate_source_receipts(&self, start: u64, end: u64) {
+        self.invalidate_source_receipts_for(start, end, "mapping-or-watch");
+    }
+
+    pub(in crate::host) fn invalidate_source_receipts_for(
+        &self,
+        start: u64,
+        end: u64,
+        reason: &'static str,
+    ) {
         if self.has_cpu_source_receipts {
-            self.invalidate_source_receipts_in(self.overlapping_maps(start, end), start, end);
+            self.invalidate_source_receipts_in(
+                self.overlapping_maps(start, end),
+                start,
+                end,
+                reason,
+            );
         }
     }
 
@@ -104,6 +118,7 @@ impl HostMap {
         selected: std::ops::Range<usize>,
         start: u64,
         end: u64,
+        reason: &'static str,
     ) {
         // AddressSpace serializes this conservative rejection hint with
         // admission. Keep exact readers only in the history owner.
@@ -116,7 +131,7 @@ impl HostMap {
         {
             self.cpu_guard()
                 .expect("CPU receipt requires native watch")
-                .invalidate_source_receipts(start, end);
+                .invalidate_source_receipts(start, end, reason);
         }
     }
 }

@@ -24,11 +24,24 @@ impl Synchronous {
     }
 
     pub(in crate::host) fn invalidate_source_receipts(&self, start: u64, end: u64) -> bool {
-        self.source_readers.invalidate(start, end - start)
+        self.invalidate_source_receipts_for(start, end, "mapping-or-watch")
+    }
+
+    pub(in crate::host) fn invalidate_source_receipts_for(
+        &self,
+        start: u64,
+        end: u64,
+        reason: &'static str,
+    ) -> bool {
+        let expired = self.source_readers.invalidate(start, end - start);
+        if expired {
+            self.note_source_pilot_expired(start, end, reason);
+        }
+        expired
     }
 
     pub(super) fn expire_first_write(&self, start: u64, end: u64) {
-        if self.invalidate_source_receipts(start, end) {
+        if self.invalidate_source_receipts_for(start, end, "synchronous-write-grant") {
             static EXPIRED: AtomicU64 = AtomicU64::new(0);
             let count = EXPIRED.fetch_add(1, Ordering::Relaxed) + 1;
             if count.is_power_of_two() {

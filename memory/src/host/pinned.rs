@@ -15,7 +15,7 @@ impl HostMap {
             return Err(Fail { addr, size: len });
         }
         if write {
-            self.invalidate_source_receipts(addr, addr + len);
+            self.invalidate_source_receipts_for(addr, addr + len, "unlocked-write-pin");
         }
         self.insert_pin(addr, len, write)
     }
@@ -28,7 +28,7 @@ impl HostMap {
         // A foreign writer cannot fault through guest PTEs. Future captures
         // exclude this pin; preserve prior ones before handing out the alias.
         self.preserve_cpu_generations(addr, len)?;
-        self.invalidate_source_receipts(addr, addr + len);
+        self.invalidate_source_receipts_for(addr, addr + len, "foreign-alias-pin");
         self.insert_pin(addr, len, false)
     }
 
