@@ -4,15 +4,17 @@ use super::*;
 mod admission;
 use std::{
     collections::{BTreeSet, HashMap},
-    sync::atomic::{AtomicU64, AtomicUsize, Ordering::Relaxed},
+    sync::atomic::{AtomicU8, AtomicU64, AtomicUsize, Ordering::Relaxed},
 };
 
 const SHARDS: usize = 8;
+const ALL_SHARDS: u8 = ((1u16 << SHARDS) - 1) as u8;
+const _: () = assert!(SHARDS <= u8::BITS as usize);
 const HOST_BASE: usize = 64 << 20;
 const HOST_FLOOR: u64 = 32 << 20;
 const HOST_CEILING: u64 = 128 << 20;
 const HOST_RESERVE: u64 = 4 << 30;
-const HOST_TRIM_PER_SHARD: usize = 64;
+const HOST_TRIM_PER_CUT: usize = 64;
 const HEAP_LIMIT: u64 = (256 << 20) / SHARDS as u64;
 const EVICTED_HISTORY: usize = 4096;
 // Legacy descriptor sets still own targets. Native heap recipes never enter
@@ -30,6 +32,10 @@ pub(crate) struct Cache {
     backing: Arc<Mutex<Backing>>,
     clock: AtomicU64,
     host_limit: AtomicUsize,
+    // The ordered device owner samples the target and services this debt.
+    // Worker admissions only read host_limit and never increase the target.
+    host_trim: AtomicU8,
+    trim_cursor: AtomicU8,
 }
 
 impl Default for Cache {
@@ -39,6 +45,8 @@ impl Default for Cache {
             backing: Default::default(),
             clock: AtomicU64::new(0),
             host_limit: AtomicUsize::new(HOST_BASE),
+            host_trim: AtomicU8::new(0),
+            trim_cursor: AtomicU8::new(0),
         }
     }
 }
@@ -177,20 +185,73 @@ impl Cache {
         let limit = headroom.map_or(HOST_BASE, |free| {
             (free.saturating_sub(HOST_RESERVE) / 32).clamp(HOST_FLOOR, HOST_CEILING) as usize
         });
-        self.host_limit.store(limit, Relaxed);
+        let previous = self.host_limit.swap(limit, Relaxed);
+        if previous > limit {
+            self.host_trim.store(ALL_SHARDS, Relaxed);
+        }
+        if platform::frame_trace::event_enabled("nvn_launch_plan_budget") {
+            platform::frame_trace::event(
+                "nvn_launch_plan_budget",
+                format_args!(
+                    "edge=target available_bytes={headroom:?} previous_bytes={previous} limit_bytes={limit} due={}",
+                    self.host_trim.load(Relaxed)
+                ),
+            );
+        }
+    }
+
+    pub(crate) fn trim_host_budget(&self) {
+        let mut due = self.host_trim.load(Relaxed);
+        if due == 0 {
+            return;
+        }
+        use platform::frame_trace as trace;
+        let event = "nvn_launch_plan_budget";
+        let timing = trace::event_enabled(event).then(|| (trace::now_ns(), trace::thread_cpu_ns()));
+        let limit = self.host_limit() / SHARDS;
+        let start = self.trim_cursor.load(Relaxed) as usize;
         let mut retired = Vec::new();
-        for shard in &self.shards {
-            let Ok(mut state) = shard.try_lock() else {
+        for i in (start..start + SHARDS).map(|i| i % SHARDS) {
+            let bit = 1u8 << i;
+            if due & bit == 0 {
+                continue;
+            }
+            let Ok(mut state) = self.shards[i].try_lock() else {
                 continue;
             };
-            for _ in 0..HOST_TRIM_PER_SHARD {
-                if state.host <= limit / SHARDS {
+            let before = state.host;
+            for _ in 0..HOST_TRIM_PER_CUT {
+                if state.host <= limit {
                     break;
                 }
                 let &(_, victim) = state.order.first().unwrap();
                 state.evict(victim, &mut retired, "host");
             }
+            let after = state.host;
+            if after <= limit {
+                due &= !bit;
+            }
+            drop(state);
+            if !retired.is_empty() {
+                self.trim_cursor.store(((i + 1) % SHARDS) as u8, Relaxed);
+                let rows = retired.len();
+                drop(retired);
+                if let Some((begin_ns, cpu)) = timing {
+                    let cpu_ns = cpu
+                        .zip(trace::thread_cpu_ns())
+                        .map(|(a, b)| b.saturating_sub(a));
+                    trace::event(
+                        event,
+                        format_args!(
+                            "edge=trim shard={i} before_bytes={before} after_bytes={after} limit_bytes={limit} rows={rows} due={due} begin_ns={begin_ns} end_ns={} cpu_ns={cpu_ns:?}",
+                            trace::now_ns()
+                        ),
+                    );
+                }
+                break;
+            }
         }
+        self.host_trim.store(due, Relaxed);
     }
 
     pub(super) fn host_limit(&self) -> usize {

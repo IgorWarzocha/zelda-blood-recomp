@@ -302,6 +302,7 @@ impl Device {
         if !self.pending.is_empty() {
             self.retire()?;
         }
+        let launch_cache = &self.preparation.0.launch_cache;
         if self
             .last_tape_budget
             .is_none_or(|at| at.elapsed() >= Duration::from_millis(500))
@@ -309,15 +310,11 @@ impl Device {
             self.last_tape_budget = Some(Instant::now());
             let (local, host) = self.ctx.renderer.runtime_memory_headroom();
             self.native_tapes.refresh(local, host)?;
-            if let Some(cache) = self
-                .ctx
-                .launch_cache
-                .get()
-                .and_then(std::sync::Weak::upgrade)
-            {
-                cache.refresh_host_budget(host);
-            }
+            launch_cache.refresh_host_budget(host);
         }
+        // Sampling headroom and working down the resulting debt are
+        // independent. Each existing issue cut can retire one bounded batch.
+        launch_cache.trim_host_budget();
         Ok(())
     }
 

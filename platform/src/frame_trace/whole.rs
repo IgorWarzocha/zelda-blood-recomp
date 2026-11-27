@@ -222,6 +222,7 @@ fn event(kind: &str, narrow: bool) -> bool {
             | "nvn_realization_demand"
             | "nvn_realization_head"
             | "nvn_launch_plan"
+            | "nvn_launch_plan_budget"
             | "nvn_launch_provenance"
             | "nvn_stage_template"
             | "nvn_sparse_bank"
