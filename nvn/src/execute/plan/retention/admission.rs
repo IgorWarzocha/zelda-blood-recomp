@@ -59,6 +59,11 @@ impl Cache {
             }
             return hit.lend(accesses, visit.map(|visit| &mut visit.loan));
         }
+        if let Some(history) = state.history.as_ref()
+            && history::enabled()
+        {
+            history.before_build(key);
+        }
         // Native allocation/descriptor work never holds the hash shard.
         drop(state);
         if let Some(visit) = visit.as_deref_mut() {
@@ -96,9 +101,6 @@ impl Cache {
             // admitted exact key may replace that inactive nomination.
             retired.extend(state.remove(key, "expired_material"));
         }
-        if stats::configured() && state.evicted_index.contains(&key) {
-            stats::repeat_eviction();
-        }
         if result.product.bound.as_deref().is_some_and(
             |bound| matches!(bound, Bound::Heap(heap) if !heap.snapshot.optionally_retainable()),
         ) {
@@ -122,6 +124,12 @@ impl Cache {
         // A pressure shrink is retired in bounded maintenance cohorts, not
         // by the first required draw arriving at an over-limit shard.
         if state.host > host_limit {
+            if history::enabled() {
+                state
+                    .history
+                    .get_or_insert_with(Default::default)
+                    .refused(key);
+            }
             decline(visit, "pressure");
             return Ok(result);
         }

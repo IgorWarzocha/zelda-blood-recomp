@@ -308,8 +308,9 @@ impl Device {
             .is_none_or(|at| at.elapsed() >= Duration::from_millis(500))
         {
             self.last_tape_budget = Some(Instant::now());
-            let (local, host) = self.ctx.renderer.runtime_memory_headroom();
-            self.native_tapes.refresh(local, host)?;
+            let (local, host) = self.ctx.renderer.runtime_memory_capacity();
+            self.native_tapes
+                .refresh(local, host.map(|sample| sample.available_bytes))?;
             launch_cache.refresh_host_budget(host);
         }
         // Sampling headroom and working down the resulting debt are

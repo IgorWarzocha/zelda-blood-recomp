@@ -2,6 +2,8 @@
 //! leases. Exact resource owners can remove just their cached variants.
 use super::*;
 mod admission;
+mod history;
+pub(super) use history::summary as history_summary;
 use std::{
     collections::{BTreeSet, HashMap},
     sync::atomic::{AtomicU8, AtomicU64, AtomicUsize, Ordering::Relaxed},
@@ -16,7 +18,6 @@ const HOST_CEILING: u64 = 128 << 20;
 const HOST_RESERVE: u64 = 4 << 30;
 const HOST_TRIM_PER_CUT: usize = 64;
 const HEAP_LIMIT: u64 = (256 << 20) / SHARDS as u64;
-const EVICTED_HISTORY: usize = 4096;
 // Legacy descriptor sets still own targets. Native heap recipes never enter
 // this ledger. Unique allocations are counted across all fallback shards.
 const BACKING_LIMIT: u64 = 2 << 30;
@@ -55,8 +56,7 @@ impl Default for Cache {
 struct Shard {
     order: BTreeSet<(u64, u64)>,
     backing_order: BTreeSet<(u64, u64)>,
-    evicted_keys: VecDeque<u64>,
-    evicted_index: BTreeSet<u64>,
+    history: Option<Box<history::History>>,
     rows: HashMap<u64, Entry>,
     host: usize,
     heap: u64,
@@ -150,16 +150,14 @@ impl Shard {
 
     fn evict(&mut self, key: u64, retired: &mut Vec<Entry>, reason: &'static str) {
         let mut entry = self.remove(key, reason).unwrap();
+        if history::enabled() {
+            self.history
+                .get_or_insert_with(Default::default)
+                .evicted(key, &entry);
+        }
         drop(entry._backing.take());
         retired.push(entry);
         stats::evicted(reason);
-        if stats::configured() && self.evicted_index.insert(key) {
-            self.evicted_keys.push_back(key);
-            if self.evicted_keys.len() > EVICTED_HISTORY {
-                self.evicted_index
-                    .remove(&self.evicted_keys.pop_front().unwrap());
-            }
-        }
     }
     fn touch(&mut self, key: u64, clock: u64) {
         // Cohorts at this granularity have no useful recency ordering amongst
@@ -181,7 +179,8 @@ impl Shard {
 impl Cache {
     /// Charge recipes, not a fixed count of wrappers. Use only a small
     /// fraction of shared host headroom after the existing emergency reserve.
-    pub(crate) fn refresh_host_budget(&self, headroom: Option<u64>) {
+    pub(crate) fn refresh_host_budget(&self, sample: Option<platform::memory::MemoryPressure>) {
+        let headroom = sample.map(|sample| sample.available_bytes);
         let limit = headroom.map_or(HOST_BASE, |free| {
             (free.saturating_sub(HOST_RESERVE) / 32).clamp(HOST_FLOOR, HOST_CEILING) as usize
         });
@@ -190,10 +189,13 @@ impl Cache {
             self.host_trim.store(ALL_SHARDS, Relaxed);
         }
         if platform::frame_trace::event_enabled("nvn_launch_plan_budget") {
+            let host = sample.map(|sample| sample.host_available_bytes);
+            let cgroup_limit = sample.and_then(|sample| sample.cgroup_limit);
+            let cgroup_charge = sample.and_then(|sample| sample.cgroup_charge);
             platform::frame_trace::event(
                 "nvn_launch_plan_budget",
                 format_args!(
-                    "edge=target available_bytes={headroom:?} previous_bytes={previous} limit_bytes={limit} due={}",
+                    "edge=target available_bytes={headroom:?} host_available_bytes={host:?} cgroup_limit_bytes={cgroup_limit:?} cgroup_charge_bytes={cgroup_charge:?} previous_bytes={previous} limit_bytes={limit} due={}",
                     self.host_trim.load(Relaxed)
                 ),
             );
