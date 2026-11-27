@@ -206,11 +206,11 @@ impl IssueInputs {
         self.operations += 1;
     }
 
-    pub(in crate::graphics::guest_memory::coherency) fn gaps(
-        &self,
-        range: Range<u64>,
-    ) -> Vec<Range<u64>> {
-        self.blocked.gaps(range)
+    pub(in crate::graphics::guest_memory::coherency) fn holes<'a>(
+        &'a self,
+        range: &'a Range<u64>,
+    ) -> impl Iterator<Item = Range<u64>> + 'a {
+        self.blocked.holes(range)
     }
 
     pub(in crate::graphics::guest_memory::coherency) fn sources(&self) -> &sources::Sources {
@@ -284,17 +284,12 @@ impl Resources {
                 "nvn_input_capture",
                 format_args!("reads={}", plan.buffers.reads.len()),
             );
-            let mut observation = memory.cpu_write_observation();
-            for (pool, range) in &plan.buffers.reads {
-                self.coherence.capture_pending(
-                    memory,
-                    pool,
-                    range.clone(),
-                    &mut observation,
-                    &mut staged,
-                    pending,
-                )?;
-            }
+            self.coherence.capture_ordered_inputs(
+                memory,
+                &plan.buffers.reads,
+                &mut staged,
+                pending,
+            )?;
         }
         let counts = Some((
             staged.copied(),

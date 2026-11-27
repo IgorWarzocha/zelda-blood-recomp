@@ -25,32 +25,64 @@ impl Coherence {
         Ok(())
     }
 
-    pub(super) fn capture_pending(
-        &self,
+    pub(super) fn capture_ordered_inputs(
+        &mut self,
         space: &mut memory::AddressSpace,
-        pool: &Arc<Pool>,
-        range: Range<u64>,
-        observation: &mut CpuWriteObservation,
+        reads: &[(Arc<Pool>, Range<u64>)],
         staged: &mut Staging,
         pending: &plan::IssueInputs,
     ) -> Result<(), BootFault> {
-        if pool.source.is_none() {
+        if reads.is_empty() {
             return Ok(());
         }
-        let gaps = self.authority.lock()?.raw.gaps(range.clone());
-        if staged.trace_plan.is_some() {
-            trace_exclusions(staged, pool, range, &gaps, Origin::AcceptedRawGpu);
-        }
-        for gap in gaps {
-            let holes = pending.gaps(gap.clone());
-            if staged.trace_plan.is_some() {
-                trace_exclusions(staged, pool, gap, &holes, Origin::PendingGpu);
+        let trace = staged.trace_plan.is_some();
+        {
+            // The issuer owns SDK state and SharedSpace for this operation.
+            // A detached publication cannot revoke these exclusions while
+            // SharedSpace is borrowed. Do not hold Authority during reads.
+            let state = self.authority.lock()?;
+            for (row, (pool, range)) in reads.iter().enumerate() {
+                let mut accepted = range.start;
+                for gap in state.raw.holes(range) {
+                    if trace {
+                        staged.trace(pool, accepted..gap.start, || Origin::AcceptedRawGpu);
+                        accepted = gap.end;
+                    }
+                    let mut blocked = gap.start;
+                    for hole in pending.holes(&gap) {
+                        if trace {
+                            staged.trace(pool, blocked..hole.start, || Origin::PendingGpu);
+                            blocked = hole.end;
+                        }
+                        self.capture_holes.push((row, hole));
+                    }
+                    if trace {
+                        staged.trace(pool, blocked..gap.end, || Origin::PendingGpu);
+                    }
+                }
+                if trace {
+                    staged.trace(pool, accepted..range.end, || Origin::AcceptedRawGpu);
+                }
             }
-            for hole in holes {
-                self.capture_gap(space, pool, hole, false, observation, staged, Some(pending))?;
-            }
         }
-        Ok(())
+        if self.capture_holes.is_empty() {
+            return Ok(());
+        }
+        let mut holes = std::mem::take(&mut self.capture_holes);
+        let mut observation = space.cpu_write_observation();
+        let result = holes.drain(..).try_for_each(|(row, range)| {
+            self.capture_gap(
+                space,
+                &reads[row].0,
+                range,
+                false,
+                &mut observation,
+                staged,
+                Some(pending),
+            )
+        });
+        self.capture_holes = holes;
+        result
     }
 
     fn capture_gap(
@@ -180,21 +212,6 @@ fn trace_reuse(
             .expect("source reuse always retains the original stamp")
             .diagnostic_epochs(),
     });
-}
-
-fn trace_exclusions(
-    staged: &mut Staging,
-    pool: &Pool,
-    range: Range<u64>,
-    holes: &[Range<u64>],
-    origin: Origin,
-) {
-    let mut cursor = range.start;
-    for hole in holes {
-        staged.trace(pool, cursor..hole.start, || origin);
-        cursor = hole.end;
-    }
-    staged.trace(pool, cursor..range.end, || origin);
 }
 
 fn split(range: &Range<u64>) -> Option<u64> {

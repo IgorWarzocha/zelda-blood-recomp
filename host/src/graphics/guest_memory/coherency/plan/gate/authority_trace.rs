@@ -64,13 +64,10 @@ pub(super) fn rejected(
             // The input's committed and pending converted-image plane checks
             // succeeded before the raw-coverage guard. A blocked prefix here
             // therefore identifies an earlier raw write at the logical range.
-            let holes = preparation.inputs.gaps(range.clone());
-            let prefix = if holes.is_empty() {
-                "raw"
-            } else if holes.as_slice() == [range.clone()] {
-                "clear"
-            } else {
-                "partial-raw"
+            let prefix = match preparation.inputs.holes(&range).next() {
+                None => "raw",
+                Some(hole) if hole == range => "clear",
+                Some(_) => "partial-raw",
             };
             parts.push((write, range, foreign, guard, prefix));
         }

@@ -39,6 +39,7 @@ pub(super) struct Coherence {
     plans: plan::Plans,
     small_seeds: SmallSeeds,
     fault_releases: fault_release::Demand,
+    capture_holes: Vec<(usize, Range<u64>)>,
 }
 
 #[derive(Clone)]

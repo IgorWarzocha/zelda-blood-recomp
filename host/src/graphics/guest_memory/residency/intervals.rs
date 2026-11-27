@@ -28,7 +28,11 @@ impl<T: Clone + PartialEq> Intervals<T> {
         if range.is_empty() {
             return Vec::new();
         }
-        self.0.gaps(&range).collect()
+        self.holes(&range).collect()
+    }
+
+    pub fn holes<'a>(&'a self, range: &'a Range<u64>) -> impl Iterator<Item = Range<u64>> + 'a {
+        self.0.gaps(range).filter(|hole| !hole.is_empty())
     }
 
     pub fn overlaps(&self, range: Range<u64>) -> impl Iterator<Item = (Range<u64>, &T)> {
