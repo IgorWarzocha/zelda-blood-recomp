@@ -248,6 +248,20 @@ impl Cache {
         let mut split =
             (origin.is_some() || !pipeline.original.installed()).then(|| device.begin_recording());
         let recording = split.as_mut().unwrap_or(recording);
+        // Only a real composite observer retains a second consumer. Ordinary
+        // draws transfer their single owned invocation to the native source.
+        let composite = if origin.is_none() {
+            pipeline.composite.map(|effects| {
+                Arc::new(Marker::Composite {
+                    draw: Box::new(draw.clone()),
+                    shaders: assembly.packet.clone(),
+                    pipeline: pipeline.original.clone(),
+                    effects,
+                })
+            })
+        } else {
+            None
+        };
         device
             .record(recording, |record| {
                 arguments::patch_indirect(
@@ -270,8 +284,8 @@ impl Cache {
                 record.guest_draw_planned(
                     &template.native,
                     &pipeline.original,
-                    &assembly.packet,
-                    &draw,
+                    assembly.packet,
+                    draw,
                     samples,
                 )
             })
@@ -282,18 +296,13 @@ impl Cache {
                 draw: split.unwrap(),
             }));
         }
-        let after = pipeline.composite.map(|effects| {
-            Arc::new(Marker::Composite {
-                draw: Box::new(draw),
-                shaders: assembly.packet.clone(),
-                pipeline: pipeline.original.clone(),
-                effects,
-            })
-        });
         if let Some(draw) = split {
-            Ok(Some(SceneDraw::Deferred { draw, after }))
+            Ok(Some(SceneDraw::Deferred {
+                draw,
+                after: composite,
+            }))
         } else {
-            Ok(after.map(SceneDraw::After))
+            Ok(composite.map(SceneDraw::After))
         }
     }
 }

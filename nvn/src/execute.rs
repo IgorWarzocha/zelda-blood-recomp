@@ -218,7 +218,7 @@ impl Recorder<'_> {
     fn launch(
         &mut self,
         p: &Pipeline,
-        packet: &ShaderPacket,
+        packet: ShaderPacket,
         action: Action,
         samples: Option<&crate::Samples>,
         plan: Option<&LaunchPlan>,
@@ -234,7 +234,7 @@ impl Recorder<'_> {
             check.record(self)?;
         }
         let (buffer_stages, buffer_writes, mut buffer_scope) =
-            buffers::admit(self, packet, p, graphics)?;
+            buffers::admit(self, &packet, p, graphics)?;
         let mut operands = Vec::new();
         match &action {
             Action::Indirect(s) => buffers::indirect(&mut operands, &mut buffer_scope, self, s)?,
@@ -267,7 +267,7 @@ impl Recorder<'_> {
             }
             _ => {}
         }
-        let (resources, sampled) = LaunchPlan::prepare(plan, p, packet, &action)?;
+        let (resources, sampled) = LaunchPlan::prepare(plan, p, &packet, &action)?;
         let launch = Arc::new(Launch {
             resources,
             plan: plan.map(LaunchPlan::downgrade),
@@ -275,7 +275,7 @@ impl Recorder<'_> {
             native_state: Default::default(),
             samples: samples.cloned(),
             pipeline: p.clone(),
-            packet: packet.clone(),
+            packet,
             action,
             buffer_stages,
             buffer_writes,
@@ -297,7 +297,7 @@ impl Recorder<'_> {
         Ok(())
     }
     pub fn draw(&mut self, p: &Pipeline, packet: &ShaderPacket, d: &Draw) -> Result<(), Error> {
-        self.launch(p, packet, Action::Draw(d.clone()), None, None)
+        self.launch(p, packet.clone(), Action::Draw(d.clone()), None, None)
     }
     pub fn guest_draw(
         &mut self,
@@ -306,24 +306,18 @@ impl Recorder<'_> {
         d: &Draw,
         samples: Option<&crate::Samples>,
     ) -> Result<(), Error> {
-        self.launch(p, packet, Action::Draw(d.clone()), samples, None)
+        self.launch(p, packet.clone(), Action::Draw(d.clone()), samples, None)
     }
-    /// Bind one invocation to the immutable native plan of its sealed draw site.
+    /// Move an admitted invocation into the native source of its sealed draw site.
     pub fn guest_draw_planned(
         &mut self,
         plan: &LaunchPlan,
         pipeline: &Pipeline,
-        packet: &ShaderPacket,
-        draw: &Draw,
+        packet: ShaderPacket,
+        draw: Draw,
         samples: Option<&crate::Samples>,
     ) -> Result<(), Error> {
-        self.launch(
-            pipeline,
-            packet,
-            Action::Draw(draw.clone()),
-            samples,
-            Some(plan),
-        )
+        self.launch(pipeline, packet, Action::Draw(draw), samples, Some(plan))
     }
 
     pub fn dispatch(
@@ -359,7 +353,7 @@ impl Recorder<'_> {
         {
             return Err(Error::Invalid("dispatch exceeds device limits"));
         }
-        self.launch(p, packet, Action::Dispatch(groups), None, plan)
+        self.launch(p, packet.clone(), Action::Dispatch(groups), None, plan)
     }
     pub fn dispatch_indirect(
         &mut self,
@@ -390,6 +384,12 @@ impl Recorder<'_> {
         if args.span.offset % 4 != 0 {
             return Err(Error::Invalid("unaligned indirect dispatch"));
         }
-        self.launch(p, packet, Action::Indirect(args.slice(0, 12)?), None, plan)
+        self.launch(
+            p,
+            packet.clone(),
+            Action::Indirect(args.slice(0, 12)?),
+            None,
+            plan,
+        )
     }
 }
