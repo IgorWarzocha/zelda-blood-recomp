@@ -4,6 +4,39 @@ use super::bits::{decode_bit_masks, sext};
 use super::common::*;
 use super::ir::*;
 use super::ops::Op;
+use yaxpeax_arch::{Decoder, U8Reader};
+use yaxpeax_arm::armv8::a64::{InstDecoder, Opcode, Operand, SizeCode};
+
+fn addsub_immediate(w: u32) -> Option<Vec<Stmt>> {
+    let insn = InstDecoder::default()
+        .decode(&mut U8Reader::new(&w.to_le_bytes()))
+        .ok()?;
+    let [dest, Operand::RegisterOrSP(size, rn), imm, Operand::Nothing] = insn.operands else {
+        return None;
+    };
+    let (rd, sub, set_flags) = match (insn.opcode, dest) {
+        (Opcode::ADD, Operand::RegisterOrSP(_, rd)) => (rd, false, false),
+        (Opcode::SUB, Operand::RegisterOrSP(_, rd)) => (rd, true, false),
+        (Opcode::ADDS, Operand::Register(_, rd)) => (rd, false, true),
+        (Opcode::SUBS, Operand::Register(_, rd)) => (rd, true, true),
+        _ => return None,
+    };
+    let imm = match imm {
+        Operand::Immediate(value) => u64::from(value),
+        Operand::ImmShift(value, 12) => u64::from(value) << 12,
+        _ => return None,
+    };
+    Some(addsub(
+        size == SizeCode::X,
+        sub,
+        set_flags,
+        rsp(rn.into()),
+        c(imm),
+        rd.into(),
+        true,
+    ))
+}
+
 pub(super) fn dp_imm(pc: u64, w: u32) -> Option<Vec<Stmt>> {
     let rd = field(w, 0, 5);
     let rn = field(w, 5, 5);
@@ -22,12 +55,7 @@ pub(super) fn dp_imm(pc: u64, w: u32) -> Option<Vec<Stmt>> {
     }
 
     match field(w, 23, 6) {
-        0b100010 => {
-            let sub = field(w, 30, 1) == 1;
-            let s = field(w, 29, 1) == 1;
-            let imm = (field(w, 10, 12) as u64) << (12 * field(w, 22, 1));
-            Some(addsub(sf, sub, s, rsp(rn), c(imm), rd, true))
-        }
+        0b100010 => addsub_immediate(w),
         0b100100 => {
             let n = field(w, 22, 1);
             if !sf && n == 1 {
