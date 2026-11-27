@@ -46,12 +46,10 @@ pub(super) struct Copies {
     to_raw: RawCopies,
     targets: BTreeMap<usize, Target>,
     has_direct: bool,
-    target_reuses: usize,
     measure: bool,
 }
 
 enum Target {
-    NoCopy,
     Raw(Image, Runs),
     Direct(Direct),
 }
@@ -87,7 +85,6 @@ pub(super) struct SealedCopies {
     direct: Vec<Direct>,
     source_ranges: usize,
     stored_ranges: usize,
-    target_reuses: usize,
 }
 
 impl Copies {
@@ -102,21 +99,14 @@ impl Copies {
         raw_group(&mut self.to_raw, image).push(range, self.measure);
     }
 
-    /// Every read of this exact geometry sees the same pre-operation plane.
-    /// Own its acquisition here, including the positive no-copy result.
+    /// Stream one destination from the original pre-operation planes, then
+    /// register only an actual transfer. Repeated exact destinations see the
+    /// same source cut and keep the first result.
     pub fn acquire_image(
         &mut self,
         image: &Image,
         qualify: impl FnOnce(&mut SourceRuns<'_>) -> Option<(Arc<Image>, nvn::ImageReplica)>,
     ) {
-        let std::collections::btree_map::Entry::Vacant(slot) =
-            self.targets.entry(Arc::as_ptr(&image.geometry) as usize)
-        else {
-            if self.measure {
-                self.target_reuses += 1;
-            }
-            return;
-        };
         let mut source = SourceRuns {
             to_raw: &mut self.to_raw,
             to_image: Runs::default(),
@@ -130,11 +120,13 @@ impl Copies {
                 copy: Box::new(copy),
             })
         } else if source.to_image.ranges.is_empty() {
-            Target::NoCopy
+            return;
         } else {
             Target::Raw(image.clone(), source.to_image)
         };
-        slot.insert(target);
+        self.targets
+            .entry(Arc::as_ptr(&image.geometry) as usize)
+            .or_insert(target);
     }
 
     pub fn seal(mut self) -> SealedCopies {
@@ -151,7 +143,6 @@ impl Copies {
         let mut stored_ranges = 0;
         for target in self.targets.into_values() {
             let (image, mut runs) = match target {
-                Target::NoCopy => continue,
                 Target::Raw(image, runs) => (image, runs),
                 Target::Direct(entry) if conflicts.as_ref().unwrap().allows(&entry) => {
                     direct.push(entry);
@@ -188,7 +179,6 @@ impl Copies {
             direct,
             source_ranges,
             stored_ranges,
-            target_reuses: self.target_reuses,
         }
     }
 }
@@ -221,7 +211,6 @@ impl DirectConflicts {
                     conflicts.destinations.insert(key.0);
                     *conflicts.counts.entry(key).or_default() += 1;
                 }
-                Target::NoCopy => (),
             }
         }
         conflicts
@@ -236,8 +225,8 @@ impl DirectConflicts {
 }
 
 impl SealedCopies {
-    pub fn measured_ranges(&self) -> [usize; 3] {
-        [self.source_ranges, self.stored_ranges, self.target_reuses]
+    pub fn measured_ranges(&self) -> (usize, usize) {
+        (self.source_ranges, self.stored_ranges)
     }
 
     pub fn raw_ranges(&self) -> impl Iterator<Item = &Range<u64>> {

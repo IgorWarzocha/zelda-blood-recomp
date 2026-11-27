@@ -24,7 +24,6 @@ pub(super) struct CutState {
     pub(super) raw_work_wall_ns: [u64; 4],
     pub(super) mirror_source_ranges: usize,
     pub(super) mirror_stored_ranges: usize,
-    pub(super) mirror_target_reuses: usize,
     pub(super) mirror_ranges: usize,
     pub(super) image_replica_copies: usize,
     pub(super) image_replica_ranges: usize,
@@ -53,7 +52,7 @@ impl CutState {
         platform::frame_trace::event(
             "nvn_alias",
             format_args!(
-                "programs={} saved_range_visits={} ready_group_hits={} ready_group_rows={} ready_groups_built={} ready_group_declines={} ready_group_links_bytes={} producer_hits={} producer_misses={} producer_ranges_saved={} producer_ranges_written={} write_journal_geometries={} writer_proof_hits={} writer_checks={} raw_plane_reuses={} raw_plane_updates={} raw_write_records={} raw_check_wall_ns={} raw_invalidate_wall_ns={} raw_journal_wall_ns={} raw_mutation_wall_ns={} mirror_source_ranges={} mirror_stored_ranges={} mirror_target_reuses={} mirror_ranges={} image_replica_copies={} image_replica_ranges={}",
+                "programs={} saved_range_visits={} ready_group_hits={} ready_group_rows={} ready_groups_built={} ready_group_declines={} ready_group_links_bytes={} producer_hits={} producer_misses={} producer_ranges_saved={} producer_ranges_written={} write_journal_geometries={} writer_proof_hits={} writer_checks={} raw_plane_reuses={} raw_plane_updates={} raw_write_records={} raw_check_wall_ns={} raw_invalidate_wall_ns={} raw_journal_wall_ns={} raw_mutation_wall_ns={} mirror_source_ranges={} mirror_stored_ranges={} mirror_ranges={} image_replica_copies={} image_replica_ranges={}",
                 programs,
                 self.saved_probes,
                 self.read_group_hits,
@@ -77,7 +76,6 @@ impl CutState {
                 self.raw_work_wall_ns[3],
                 self.mirror_source_ranges,
                 self.mirror_stored_ranges,
-                self.mirror_target_reuses,
                 self.mirror_ranges,
                 self.image_replica_copies,
                 self.image_replica_ranges,

@@ -143,10 +143,9 @@ impl Cut<'_> {
         // their replicas before applying the ordinary operation's writes.
         let work = work.seal();
         if self.state.measure {
-            let [source, stored, reuses] = work.measured_ranges();
+            let (source, stored) = work.measured_ranges();
             self.state.mirror_source_ranges += source;
             self.state.mirror_stored_ranges += stored;
-            self.state.mirror_target_reuses += reuses;
         }
         for span in work.raw_ranges() {
             self.state.pending.words.invalidate(span.clone());
