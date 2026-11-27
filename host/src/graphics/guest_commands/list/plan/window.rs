@@ -169,24 +169,14 @@ impl Window {
         runtime: &mut Realization<'_>,
         output: &mut Output<'_>,
     ) -> Result<(), BootFault> {
-        let ops = self
+        let has_work = self
             .pending
             .as_ref()
-            .map_or(0, nvn::Recording::native_commands);
-        if ops == 0 || !output.wants_prefix() {
-            return Ok(());
+            .is_some_and(|recording| recording.native_commands() != 0);
+        if has_work && output.wants_prefix() {
+            self.native.flush_ready(runtime.device, &mut self.pending)?;
+            self.publish(output)?;
         }
-        self.native.flush_ready(runtime.device, &mut self.pending)?;
-        self.publish(output)?;
-        platform::frame_trace::event(
-            "nvn_realization_demand",
-            format_args!(
-                "queue_identity={} reservation={} prefix_ops={ops} pending_entries={}",
-                runtime.queue,
-                runtime.reservation,
-                self.entries.len(),
-            ),
-        );
         Ok(())
     }
 
