@@ -11,6 +11,7 @@ mod first_write;
 mod image_seed;
 mod input_trace;
 mod lineage;
+mod observer_probe;
 mod operand;
 pub(super) use operand::PreviewWord;
 pub(in crate::graphics) use operand::Sample;
@@ -194,6 +195,9 @@ impl Coherence {
 }
 
 impl Resources {
+    pub(in crate::graphics) fn finish_fault_cut_probe(&self, fault: memory::CpuGuardFault) {
+        self.coherence.authority.finish_fault_probe(fault);
+    }
     pub(in crate::graphics) fn canonical_operand(&self, address: u64, size: u64) -> bool {
         self.coherence.authority.canonical_operand(address, size)
     }

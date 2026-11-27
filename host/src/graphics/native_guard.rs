@@ -322,6 +322,7 @@ fn admit_native_page(
     );
     let (work, bytes) = {
         let mut guest = lock_device(native)?;
+        guest.resources.finish_fault_cut_probe(page);
         let GuestDevice {
             device, resources, ..
         } = &mut *guest;

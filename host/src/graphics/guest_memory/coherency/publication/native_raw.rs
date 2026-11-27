@@ -51,6 +51,18 @@ impl NativeRawPublication {
         fault_page: memory::CpuGuardFault,
         allow_write: bool,
     ) -> Result<Option<NativeRawPage>, BootFault> {
+        let result = self.try_begin(fault_page, allow_write)?;
+        if result.is_none() && !fault_page.write && fault_page.max_bytes == PAGE_SIZE {
+            self.authority.probe_fault(fault_page);
+        }
+        Ok(result)
+    }
+
+    fn try_begin(
+        &self,
+        fault_page: memory::CpuGuardFault,
+        allow_write: bool,
+    ) -> Result<Option<NativeRawPage>, BootFault> {
         if (fault_page.write && !allow_write) || fault_page.max_bytes != PAGE_SIZE {
             return Ok(None);
         }

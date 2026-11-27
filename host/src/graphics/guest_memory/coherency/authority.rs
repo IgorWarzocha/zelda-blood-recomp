@@ -18,6 +18,7 @@ pub(super) struct State {
     // A Ready gate may pin canonical holes before its input snapshot. The
     // actual writer and page generations are still unpublished.
     pub(super) preserving: residency::Intervals<()>,
+    pub(super) observer_probes: Vec<super::observer_probe::Candidate>,
 }
 
 /// The original admitted raw owners also exclude CPU reads until submission.

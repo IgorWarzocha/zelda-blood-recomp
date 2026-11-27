@@ -324,6 +324,7 @@ fn event(kind: &str, narrow: bool) -> bool {
             | "nvn_fault_release_loan"
             | "nvn_fault_bulk_release_loan"
             | "nvn_fault_publication"
+            | "nvn_fault_cut_probe"
             | "nvn_fault_release_demand"
             | "nvn_fault_release_budget"
             | "nvn_raw_host_visibility"
