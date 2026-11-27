@@ -1,6 +1,6 @@
 //! Stage values live in Bindings. The mask distinguishes inheritance from
 //! an explicit write of the default value, without storing that value twice.
-use super::{Patch, Registers, Slot, Stage, Value, stages};
+use super::{Patch, Registers, Slot, Stage, Value};
 use crate::graphics::guest_memory::DescriptorPool;
 use std::sync::Arc;
 
@@ -126,44 +126,40 @@ impl Mask {
     }
 }
 
-/// An inherited slot matters unless every consumer of its stage overwrites it.
+/// An inherited compute slot matters unless every dispatch overwrites it.
 #[derive(Default)]
-pub(in crate::graphics::guest_commands) struct ShaderNeeds {
-    overwritten: [Option<Box<Mask>>; 8],
+pub(in crate::graphics::guest_commands) struct ComputeNeeds {
+    overwritten: Option<Box<Mask>>,
     textures: bool,
     samplers: bool,
 }
 
-impl ShaderNeeds {
-    fn add(&mut self, stage: usize, written: Mask) {
-        if let Some(prior) = &mut self.overwritten[stage] {
+impl ComputeNeeds {
+    const STAGE: usize = 5;
+
+    fn written(patch: &Patch) -> &Mask {
+        patch.writes[Self::STAGE].as_deref().unwrap_or(&Mask::EMPTY)
+    }
+
+    fn add(&mut self, written: Mask) {
+        if let Some(prior) = &mut self.overwritten {
             for (p, w) in prior.0.iter_mut().zip(written.0) {
                 *p &= w;
             }
         } else {
-            self.overwritten[stage] = Some(Box::new(written));
+            self.overwritten = Some(Box::new(written));
         }
     }
-    pub fn note(&mut self, mask: u8, local: &Patch) {
+    pub fn note(&mut self, local: &Patch) {
         self.textures |= local.texture_pool.is_none();
         self.samplers |= local.sampler_pool.is_none();
-        for stage in stages(u64::from(mask)) {
-            self.add(
-                stage,
-                *local.writes[stage].as_deref().unwrap_or(&Mask::EMPTY),
-            );
-        }
+        self.add(*Self::written(local));
     }
     pub fn include(&mut self, child: &Self, local: &Patch) {
         self.textures |= child.textures && local.texture_pool.is_none();
         self.samplers |= child.samplers && local.sampler_pool.is_none();
-        for (stage, row) in child.overwritten.iter().enumerate() {
-            if let Some(child) = row {
-                self.add(
-                    stage,
-                    child.union(local.writes[stage].as_deref().unwrap_or(&Mask::EMPTY)),
-                );
-            }
+        if let Some(child) = &child.overwritten {
+            self.add(child.union(Self::written(local)));
         }
     }
     pub fn equal(&self, a: &Registers, b: &Registers) -> bool {
@@ -172,19 +168,11 @@ impl ShaderNeeds {
         };
         (!self.textures || same_pool(&a.patch.texture_pool, &b.patch.texture_pool))
             && (!self.samplers || same_pool(&a.patch.sampler_pool, &b.patch.sampler_pool))
-            && self.overwritten.iter().enumerate().all(|(stage, mask)| {
-                let Some(mask) = mask else {
-                    return true;
-                };
-                let a_bits = a.patch.writes[stage]
-                    .as_deref()
-                    .unwrap_or(&Mask::EMPTY)
-                    .without(mask);
-                let b_bits = b.patch.writes[stage]
-                    .as_deref()
-                    .unwrap_or(&Mask::EMPTY)
-                    .without(mask);
-                a_bits == b_bits && a_bits.equal_values(&a.stages[stage], &b.stages[stage])
+            && self.overwritten.as_ref().is_none_or(|mask| {
+                let a_bits = Self::written(&a.patch).without(mask);
+                let b_bits = Self::written(&b.patch).without(mask);
+                a_bits == b_bits
+                    && a_bits.equal_values(&a.stages[Self::STAGE], &b.stages[Self::STAGE])
             })
     }
 }

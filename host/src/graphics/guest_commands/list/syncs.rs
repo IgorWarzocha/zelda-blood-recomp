@@ -16,22 +16,21 @@ enum Entry {
     Call(Arc<[Entry]>),
 }
 
-impl Sequence {
-    pub(super) fn new(parts: &[Part]) -> Self {
-        let entries = parts
-            .iter()
-            .filter_map(|part| match part {
-                Part::Point(Point::Fence(point)) => Some(Entry::Fence(point.clone())),
-                Part::Point(Point::Wait(point)) => Some(Entry::Wait(point.clone())),
-                Part::Call { list, .. } => list
-                    .syncs
-                    .0
-                    .as_ref()
-                    .map(|sequence| Entry::Call(sequence.clone())),
-                _ => None,
-            })
-            .collect::<Vec<_>>();
-        Self((!entries.is_empty()).then(|| entries.into()))
+#[derive(Default)]
+pub(super) struct Builder(Vec<Entry>);
+
+impl Builder {
+    pub(super) fn append(&mut self, part: &Part) {
+        self.0.extend(match part {
+            Part::Point(Point::Fence(point)) => Some(Entry::Fence(point.clone())),
+            Part::Point(Point::Wait(point)) => Some(Entry::Wait(point.clone())),
+            Part::Call { list, .. } => list.syncs.0.clone().map(Entry::Call),
+            _ => None,
+        });
+    }
+
+    pub(super) fn finish(self) -> Sequence {
+        Sequence((!self.0.is_empty()).then(|| self.0.into()))
     }
 }
 

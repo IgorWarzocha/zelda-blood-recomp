@@ -75,6 +75,7 @@ impl Buffer {
             None
         };
         let draft = self.list()?;
+        draft.has_draw |= site.is_some();
         draft.parts.push(Part::Launch {
             operation,
             prefix: draft.context.clone(),

@@ -18,13 +18,17 @@ impl List {
         runtime: &mut Realization<'_>,
         output: &mut Output<'_>,
     ) -> Result<(Arc<Native>, Context), BootFault> {
-        if self.has_draw || nvn::argument_probe_active() || nvn::dispatch_capture_active() {
+        let Some(inputs) = self
+            .inputs
+            .as_ref()
+            .filter(|_| !nvn::argument_probe_active() && !nvn::dispatch_capture_active())
+        else {
             return self
                 .plan
                 .get_or_init(|| plan::ExecutionPlan::compile(self))
                 .execute(incoming, runtime, output, false)
                 .await;
-        }
+        };
         let cached = runtime.run(|owner| {
             let mut variants = self
                 .variants
@@ -33,7 +37,7 @@ impl List {
             Ok::<_, BootFault>(variants.iter_mut().find_map(|variant| {
                 variant
                     .with_scope(owner.resources.descriptor_scope(), |entry| {
-                        entry.matches(self, incoming, owner).then(|| {
+                        entry.matches(self, inputs, incoming, owner).then(|| {
                             let outgoing = if incoming.identity() == entry.incoming.identity() {
                                 Ok(entry.outgoing.clone())
                             } else {

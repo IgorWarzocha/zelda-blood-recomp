@@ -1,6 +1,6 @@
-//! Sealed lists retain native chunks and context-sensitive launches, not a
-//! stream of SDK calls. An inherited suffix is realized once per compatible
-//! incoming state and reused by both CallCommands and queue submission.
+//! Sealed lists retain original native chunks and context-sensitive launches.
+//! Draws always capture live inputs. Draw-free lists may retain a native
+//! variant under exactly the inherited operands and resource proofs it used.
 mod native;
 mod plan;
 mod realization;
@@ -92,6 +92,7 @@ pub(super) struct Draft {
     pub parts: Vec<Part>,
     pub command_bytes: u64,
     pub context: Context,
+    pub has_draw: bool,
 }
 
 pub(super) enum Part {
@@ -131,8 +132,7 @@ pub(super) struct List {
     syncs: syncs::Sequence,
     state_only: Option<Option<u8>>,
     inline_launches: bool,
-    has_draw: bool,
-    inputs: Inputs,
+    inputs: Option<Inputs>,
     // Hold the incoming context with a variant so identity comparisons cannot
     // confuse a retired allocation with a new SDK state at the same address.
     variants: Mutex<VecDeque<DescriptorCached<Variant>>>,
@@ -149,7 +149,13 @@ struct Variant {
 }
 
 impl Variant {
-    fn matches(&mut self, list: &List, incoming: &Context, owner: &Realize<'_>) -> bool {
+    fn matches(
+        &mut self,
+        list: &List,
+        inputs: &Inputs,
+        incoming: &Context,
+        owner: &Realize<'_>,
+    ) -> bool {
         let static_list = self.native.requirements.is_static();
         if !(self.queue == owner.queue || static_list)
             || !self.modes.is_none_or(|mode| mode == owner.modes)
@@ -158,7 +164,7 @@ impl Variant {
                 .iter()
                 .zip(&self.values)
                 .all(|(address, value)| owner.values.get(address) == Some(value))
-            || !(static_list || list.inputs.equal(incoming, &self.incoming))
+            || !(static_list || inputs.equal(incoming, &self.incoming))
             || !self.native.requirements.current(owner.resources)
         {
             return false;
@@ -215,31 +221,29 @@ pub(super) struct Realize<'a> {
 
 pub(super) struct Summary {
     syncs: syncs::Sequence,
-    inputs: Inputs,
+    inputs: Option<Inputs>,
     state_only: Option<Option<u8>>,
     inline_launches: bool,
-    has_draw: bool,
+}
+
+impl List {
+    pub fn has_draw(&self) -> bool {
+        self.inputs.is_none()
+    }
 }
 
 impl Draft {
     /// The owning recorder stays locked until this summary is consumed.
     pub fn summary(&self) -> Summary {
-        let syncs = syncs::Sequence::new(&self.parts);
-        let mut inputs = Inputs::default();
+        let mut syncs = syncs::Builder::default();
+        let mut inputs = (!self.has_draw).then(Inputs::default);
         let mut state_only = Some(None);
         let mut has_launch = false;
-        let mut has_draw = false;
         let mut straight_line = true;
         let mut fixed = HashSet::new();
         let mut programmable = HashSet::new();
         for part in &self.parts {
-            has_draw |= matches!(
-                part,
-                Part::Launch {
-                    operation: Launch::Draw(_),
-                    ..
-                }
-            ) || matches!(part, Part::Call { list, .. } if list.has_draw);
+            syncs.append(part);
             match part {
                 Part::Launch { .. } => has_launch = true,
                 Part::Call { list, .. } if list.inline_launches => has_launch = true,
@@ -255,44 +259,33 @@ impl Draft {
                 };
                 (prior.is_none() || engine.is_none() || prior == engine).then_some(prior.or(engine))
             });
+            let Some(inputs) = &mut inputs else { continue };
             match part {
                 Part::Launch {
                     operation, prefix, ..
-                } => {
-                    let (draw, clear, stages) = match operation {
-                        Launch::Samples(_) => (false, false, 0),
-                        Launch::Draw(d) if d.topology.is_none() => (true, false, 0xc2),
-                        Launch::Draw(_) => (true, false, 0x1f),
-                        Launch::Clear(_) => (false, true, 0),
-                        Launch::Dispatch(_) => (false, false, 0x20),
-                        Launch::Texture(copy) => {
-                            if copy.needs_strides() {
-                                inputs.note_strides(prefix.strides);
-                            }
-                            (false, false, 0)
-                        }
-                    };
-                    let fixed_needed =
-                        (draw || clear) && fixed.insert((Arc::as_ptr(&prefix.graphics), draw));
-                    let stages = if stages != 0
-                        && programmable.insert((Arc::as_ptr(&prefix.registers), stages))
-                    {
-                        stages
-                    } else {
-                        0
-                    };
-                    inputs.note(draw && fixed_needed, clear && fixed_needed, stages, prefix);
+                } => match operation {
+                    Launch::Clear(_) if fixed.insert(Arc::as_ptr(&prefix.graphics)) => {
+                        inputs.note_clear(&prefix.graphics);
+                    }
+                    Launch::Dispatch(_) if programmable.insert(Arc::as_ptr(&prefix.registers)) => {
+                        inputs.note_compute(&prefix.registers);
+                    }
+                    Launch::Texture(copy) if copy.needs_strides() => {
+                        inputs.note_strides(prefix.strides);
+                    }
+                    _ => {}
+                },
+                Part::Call { list, prefix } => {
+                    inputs.include(list.inputs.as_ref().expect("draw-free child"), prefix);
                 }
-                Part::Call { list, prefix } => inputs.include(&list.inputs, prefix),
                 _ => {}
             }
         }
         Summary {
-            syncs,
+            syncs: syncs.finish(),
             inputs,
             state_only,
             inline_launches: straight_line && has_launch,
-            has_draw,
         }
     }
 
@@ -317,7 +310,6 @@ impl Draft {
             syncs: summary.syncs,
             state_only: summary.state_only,
             inline_launches: summary.inline_launches,
-            has_draw: summary.has_draw,
             inputs: summary.inputs,
             variants: Default::default(),
         }
