@@ -63,7 +63,7 @@ impl Resources {
                     &plan.images,
                 )?;
                 planes::check(
-                    &pending.raw,
+                    &pending.writers.raw,
                     &pending.admitted.images,
                     None,
                     reads.iter().map(|(pool, range)| (pool, range)),
@@ -142,7 +142,7 @@ impl Resources {
         {
             self.coherence
                 .fault_releases
-                .blocked_destinations(&plan.writes)
+                .blocked_destinations(plan.writes.iter().map(|write| (&write.pool, &write.range)))
         } else {
             Vec::new()
         };

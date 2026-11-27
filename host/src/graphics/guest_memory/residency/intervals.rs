@@ -192,6 +192,10 @@ impl<T: Clone + PartialEq> Intervals<T> {
         self.0.into_iter()
     }
 
+    pub fn ranges(&self) -> impl Iterator<Item = (&Range<u64>, &T)> {
+        self.0.iter()
+    }
+
     pub fn visible(&self, overlay: &Self, range: Range<u64>, visit: impl FnMut(Range<u64>, &T)) {
         self.visible_ranges(overlay, std::slice::from_ref(&range), visit)
     }

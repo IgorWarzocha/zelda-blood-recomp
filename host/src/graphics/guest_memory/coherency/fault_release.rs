@@ -1,6 +1,6 @@
 //! Fault demand grants no authority, completion or backing lifetime.
 //! Report scheduling keeps a complete actually blocked publication fragment.
-use super::{CpuSpan, Pool};
+use super::{Backing, Pool, residency};
 use std::{
     collections::BTreeMap,
     ops::Range,
@@ -206,7 +206,10 @@ impl Demand {
 
     /// Lend only a complete prior publication requirement that this current
     /// retained Plan can write. Never split it at individual report destinations.
-    pub(super) fn blocked_destinations(&self, writes: &[CpuSpan]) -> Vec<nvn::PhysicalSlice> {
+    pub(super) fn blocked_destinations<'a>(
+        &self,
+        writes: impl Iterator<Item = (&'a Arc<Pool>, &'a Range<u64>)>,
+    ) -> Vec<nvn::PhysicalSlice> {
         let mut selected = Vec::new();
         let Ok(state) = self.0.lock() else {
             return selected;
@@ -214,19 +217,18 @@ impl Demand {
         if state.blocked_pages == 0 {
             return selected;
         }
-        'writes: for write in writes {
-            let pool = &write.pool;
+        'writes: for (pool, write) in writes {
             if !pool.direct_publication(true) {
                 continue;
             }
             for ((_, page), demand) in state
                 .pages
-                .range((pool.serial, page_of(write.range.start))..(pool.serial, write.range.end))
+                .range((pool.serial, page_of(write.start))..(pool.serial, write.end))
             {
                 for blocked in &demand.blocked {
                     let range = page + blocked.start as u64..page + blocked.end as u64;
-                    if write.range.start <= range.start
-                        && range.end <= write.range.end
+                    if write.start <= range.start
+                        && range.end <= write.end
                         && !push(&mut selected, pool, range)
                     {
                         break 'writes;
@@ -237,12 +239,16 @@ impl Demand {
         selected
     }
 
-    pub(super) fn destinations(&self, writes: &[CpuSpan]) -> (Vec<nvn::PhysicalSlice>, usize) {
+    pub(super) fn destinations(
+        &self,
+        writes: &residency::Intervals<Backing>,
+    ) -> (Vec<nvn::PhysicalSlice>, usize) {
         // Keep each exact blocked requirement in the producer nomination set,
         // even when the ordinary observed-byte runs coalesce adjacent reads.
         // Their release scopes are real and may safely overlap. The tail
         // release still covers all nominated bytes.
-        let mut selected = self.blocked_destinations(writes);
+        let rows = || writes.ranges().map(|(range, Backing(pool))| (pool, range));
+        let mut selected = self.blocked_destinations(rows());
         let blocked = selected.len();
         let Ok(state) = self.0.lock() else {
             return (selected, blocked);
@@ -250,18 +256,17 @@ impl Demand {
         if state.pages.is_empty() {
             return (selected, blocked);
         }
-        'writes: for write in writes {
-            let pool = &write.pool;
+        'writes: for (pool, write) in rows() {
             if !pool.direct_publication(true) {
                 continue;
             }
             let mut pending: Option<Range<u64>> = None;
             let pages = state
                 .pages
-                .range((pool.serial, page_of(write.range.start))..(pool.serial, write.range.end));
+                .range((pool.serial, page_of(write.start))..(pool.serial, write.end));
             for ((_, page), demand) in pages {
-                let lo = write.range.start.saturating_sub(*page) as usize;
-                let hi = (write.range.end - page).min(memory::PAGE_SIZE) as usize;
+                let lo = write.start.saturating_sub(*page) as usize;
+                let hi = (write.end - page).min(memory::PAGE_SIZE) as usize;
                 for part in demand.observed.runs(lo, hi) {
                     let range = page + part.start as u64..page + part.end as u64;
                     if let Some(last) = pending.as_mut()

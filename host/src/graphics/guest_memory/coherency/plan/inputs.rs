@@ -9,8 +9,7 @@ pub(super) use live::InputFailure;
 
 #[derive(Default)]
 pub(in crate::graphics) struct IssueInputs {
-    raw: residency::Intervals<Backing>,
-    blocked: residency::Intervals<()>,
+    writers: PendingWrites,
     admitted: AdmittedInputs,
 }
 
@@ -18,9 +17,8 @@ pub(in crate::graphics) struct IssueInputs {
 /// observer destinations, preservation generations and guard gaps stay live
 /// at native acceptance.
 pub(super) struct CapturedInputs {
-    writes: Writes,
     guards: Vec<Range<u64>>,
-    pending_writes: residency::Intervals<()>,
+    pending_writes: PendingWrites,
     admitted: AdmittedInputs,
 }
 
@@ -120,21 +118,16 @@ impl OperationInput {
 
 impl IssueInputs {
     pub(super) fn seal(self) -> Result<CapturedInputs, BootFault> {
-        let writes: Writes = self
-            .raw
-            .into_ranges()
-            .map(|(range, Backing(pool))| CpuSpan { pool, range })
-            .collect();
         let guards = publication::scopes(
-            writes
-                .iter()
-                .map(|write| (write.range.start, write.size()))
+            self.writers
+                .raw
+                .ranges()
+                .map(|(range, _)| (range.start, range.end - range.start))
                 .chain(self.admitted.images.keys().map(|page| (*page, PAGE_SIZE))),
         )?;
         Ok(CapturedInputs {
-            writes,
             guards,
-            pending_writes: self.blocked,
+            pending_writes: self.writers,
             admitted: self.admitted,
         })
     }
@@ -207,7 +200,7 @@ impl IssueInputs {
         }
         // A partial prefix write still needs the canonical holes that the
         // ordinary comparison captures. A newer foreign owner cannot lend bytes.
-        let pending = self.raw.overlaps(bytes.clone()).next();
+        let pending = self.writers.raw.overlaps(bytes.clone()).next();
         let from_pending = pending.is_some();
         let (span, owner) = pending.or_else(|| state.raw.overlaps(bytes.clone()).next())?;
         (span == bytes && owner.0.serial == word.serial && owner.0.is_live())
@@ -228,13 +221,14 @@ impl IssueInputs {
         owner: &Backing,
     ) -> Result<Vec<Range<u64>>, &'static str> {
         if self
+            .writers
             .raw
             .overlaps(range.clone())
             .any(|(_, old)| old != owner)
         {
             return Err("preservation-foreign-prefix");
         }
-        Ok(self.raw.gaps(range))
+        Ok(self.writers.raw.gaps(range))
     }
 
     pub(super) fn protection_count(&self) -> usize {
@@ -254,9 +248,9 @@ impl IssueInputs {
             self.admitted.trace.admit(trace, gpu_gated);
         }
         for write in input.plan.writes.iter() {
-            self.raw
+            self.writers
+                .raw
                 .set(write.range.clone(), Backing(write.pool.clone()));
-            self.blocked.set(write.range.clone(), ());
         }
         for (&page, images) in &input.plan.images {
             let row = self.admitted.images.entry(page).or_default();
@@ -265,7 +259,7 @@ impl IssueInputs {
                     continue;
                 }
                 for part in &*image.parts {
-                    self.blocked.set(part.cpu.clone(), ());
+                    self.writers.converted.set(part.cpu.clone(), ());
                 }
                 row.push(image.clone());
             }
@@ -273,11 +267,12 @@ impl IssueInputs {
         self.admitted.operations += 1;
     }
 
-    pub(in crate::graphics::guest_memory::coherency) fn holes<'a>(
-        &'a self,
-        range: &'a Range<u64>,
-    ) -> impl Iterator<Item = Range<u64>> + 'a {
-        self.blocked.holes(range)
+    pub(in crate::graphics::guest_memory::coherency) fn visit_holes(
+        &self,
+        range: &Range<u64>,
+        visit: impl FnMut(Range<u64>),
+    ) {
+        self.writers.visit_holes(range, visit)
     }
 
     pub(in crate::graphics::guest_memory::coherency) fn sources(&self) -> &sources::Sources {
@@ -318,7 +313,6 @@ impl Resources {
             format_args!("input_operations={}", inputs.admitted.operations),
         );
         let CapturedInputs {
-            writes,
             guards,
             pending_writes,
             admitted:
@@ -347,7 +341,10 @@ impl Resources {
                     preservation,
                 },
         } = inputs;
-        let (releases, blocked) = self.coherence.fault_releases.destinations(&writes);
+        let (releases, blocked) = self
+            .coherence
+            .fault_releases
+            .destinations(&pending_writes.raw);
         let mut armed = Vec::new();
         let mut prearmed = residency::Intervals::default();
         let mut preserved_pages = 0;
@@ -412,7 +409,7 @@ impl Resources {
         self.coherence.sources.commit(sources);
         self.coherence
             .authority
-            .commit(armed, guards, &receipt, writes, images)?;
+            .commit(armed, guards, &receipt, images)?;
         if preservation.gates != 0 {
             platform::frame_trace::event(
                 "nvn_predicate_preservation",

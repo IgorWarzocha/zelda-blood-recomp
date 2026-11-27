@@ -13,10 +13,34 @@ pub(super) struct State {
     pub(super) versions: residency::Intervals<WriteReceipt>,
     pub(super) raw: residency::Intervals<Backing>,
     pub(super) images: BTreeMap<u64, Vec<ImagePage>>,
-    pending: Option<residency::Intervals<()>>,
+    pending: Option<PendingWrites>,
     // A Ready gate may pin canonical holes before its input snapshot. The
     // actual writer and page generations are still unpublished.
     pub(super) preserving: residency::Intervals<()>,
+}
+
+/// The original admitted raw owners also exclude CPU reads until submission.
+/// Converted images contribute only their selected CPU byte footprint.
+#[derive(Default)]
+pub(super) struct PendingWrites {
+    pub(super) raw: residency::Intervals<Backing>,
+    pub(super) converted: residency::Intervals<()>,
+}
+
+impl PendingWrites {
+    pub(super) fn visit_holes(&self, range: &Range<u64>, mut visit: impl FnMut(Range<u64>)) {
+        if self.converted.any() {
+            for hole in self.raw.holes(range) {
+                self.converted.holes(&hole).for_each(&mut visit);
+            }
+        } else {
+            self.raw.holes(range).for_each(visit);
+        }
+    }
+
+    fn overlaps(&self, range: Range<u64>) -> bool {
+        self.raw.any_overlap(range.clone()) || self.converted.any_overlap(range)
+    }
 }
 
 impl Authority {
@@ -41,7 +65,7 @@ impl Authority {
     pub(super) fn begin_arming(
         &self,
         _memory: &memory::AddressSpace,
-        pending: residency::Intervals<()>,
+        pending: PendingWrites,
         scopes: &[Range<u64>],
         prearmed: &residency::Intervals<()>,
     ) -> Result<Vec<Range<u64>>, BootFault> {
@@ -80,13 +104,12 @@ impl Authority {
         armed: Vec<(Range<u64>, u64)>,
         guards: Vec<Range<u64>>,
         receipt: &nvn::Submission,
-        writes: Vec<CpuSpan>,
         images: BTreeMap<u64, Vec<ImagePage>>,
     ) -> Result<(), BootFault> {
         let mut state = self.lock()?;
-        if state.pending.is_none() {
+        let Some(pending) = state.pending.take() else {
             return Err(fault("missing NVN CPU authority transaction"));
-        }
+        };
         for (span, generation) in armed {
             state.guards.set(span, generation);
         }
@@ -95,8 +118,8 @@ impl Authority {
         state
             .versions
             .set_disjoint(&guards, WriteReceipt(receipt.clone()));
-        for write in writes {
-            state.raw.set(write.range, Backing(write.pool));
+        for (range, owner) in pending.raw.into_ranges() {
+            state.raw.set(range, owner);
         }
         for (page, recorded) in images {
             let row = state.images.entry(page).or_default();
@@ -106,7 +129,6 @@ impl Authority {
                 }
             }
         }
-        state.pending = None;
         state.preserving = residency::Intervals::default();
         Ok(())
     }
@@ -116,7 +138,7 @@ impl State {
     pub(super) fn pending_publication_overlap(&self, page: Range<u64>) -> bool {
         self.pending
             .as_ref()
-            .is_some_and(|pending| pending.overlaps(page.clone()).next().is_some())
+            .is_some_and(|pending| pending.overlaps(page.clone()))
             || self.preserving.overlaps(page).next().is_some()
     }
 
@@ -133,7 +155,7 @@ impl State {
             && self
                 .pending
                 .as_ref()
-                .is_none_or(|pending| pending.overlaps(address..end).next().is_none())
+                .is_none_or(|pending| !pending.overlaps(address..end))
             && self.preserving.overlaps(address..end).next().is_none()
             && self.raw.overlaps(address..end).next().is_none()
             && self.images.get(&page).is_none_or(|row| {

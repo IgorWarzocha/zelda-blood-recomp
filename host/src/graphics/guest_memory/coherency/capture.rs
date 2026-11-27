@@ -319,13 +319,13 @@ pub(super) fn prepare_holes(
                 accepted = gap.end;
             }
             let mut blocked = gap.start;
-            for hole in pending.holes(&gap) {
+            pending.visit_holes(&gap, |hole| {
                 if trace {
                     staged.trace(pool, blocked..hole.start, || Origin::PendingGpu);
                     blocked = hole.end;
                 }
                 holes.push((row, hole));
-            }
+            });
             if trace {
                 staged.trace(pool, blocked..gap.end, || Origin::PendingGpu);
             }

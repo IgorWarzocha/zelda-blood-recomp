@@ -2,7 +2,7 @@
 //! ownership of exact buffer bytes, protecting their enclosing native pages.
 mod authority;
 pub(super) use authority::Authority;
-use authority::State;
+use authority::{PendingWrites, State};
 mod capture;
 mod events;
 pub(in crate::graphics) use events::EventValue;
