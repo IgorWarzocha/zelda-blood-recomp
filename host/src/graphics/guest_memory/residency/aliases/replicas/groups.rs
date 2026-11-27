@@ -50,7 +50,7 @@ impl Replicas {
             let Some(current) = self
                 .ready
                 .get_mut(&(Arc::as_ptr(&image.geometry) as usize))
-                .filter(|r| r.surface == image.surface.identity())
+                .filter(|r| r.surface == image.surface.identity() && r.damage.is_clean())
             else {
                 return false;
             };

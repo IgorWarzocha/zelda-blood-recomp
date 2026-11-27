@@ -3,7 +3,6 @@
 use super::*;
 use input_trace::Origin;
 use staging::CaptureSource;
-use std::ops::ControlFlow;
 
 impl Coherence {
     pub(super) fn capture(
@@ -335,42 +334,6 @@ impl Coherence {
             }
         }
         Ok(())
-    }
-}
-
-/// The active input cut is checked under one Authority loan. SharedSpace
-/// remains held until the caller uses these exact CPU holes.
-pub(super) fn prepare_holes(
-    state: &authority::State,
-    reads: &[(Arc<Pool>, Range<u64>)],
-    pending: &plan::IssueInputs,
-    staged: &mut Staging,
-    holes: &mut Vec<(usize, Range<u64>)>,
-) {
-    let trace = staged.trace_plan.is_some();
-    for (row, (pool, range)) in reads.iter().enumerate() {
-        let mut accepted = range.start;
-        for gap in state.raw.holes(range) {
-            if trace {
-                staged.trace(pool, accepted..gap.start, || Origin::AcceptedRawGpu);
-                accepted = gap.end;
-            }
-            let mut blocked = gap.start;
-            let _ = pending.visit_holes::<std::convert::Infallible>(&gap, |hole| {
-                if trace {
-                    staged.trace(pool, blocked..hole.start, || Origin::PendingGpu);
-                    blocked = hole.end;
-                }
-                holes.push((row, hole));
-                ControlFlow::Continue(())
-            });
-            if trace {
-                staged.trace(pool, blocked..gap.end, || Origin::PendingGpu);
-            }
-        }
-        if trace {
-            staged.trace(pool, accepted..range.end, || Origin::AcceptedRawGpu);
-        }
     }
 }
 

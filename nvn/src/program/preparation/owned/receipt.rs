@@ -203,7 +203,7 @@ impl RecordingPool {
         count: usize,
         prepare: impl FnOnce() -> T + Send + 'static,
     ) -> PreparedMetadata<T> {
-        self.prepare(role, count, false, prepare)
+        self.prepare(role, count, false, false, prepare)
     }
 
     /// Ordered issue can take an unstarted encoding instead of waiting on
@@ -212,9 +212,10 @@ impl RecordingPool {
         &self,
         role: &'static str,
         count: usize,
+        required: bool,
         prepare: impl FnOnce() -> T + Send + 'static,
     ) -> PreparedMetadata<T> {
-        self.prepare(role, count, true, prepare)
+        self.prepare(role, count, true, required, prepare)
     }
 
     fn prepare<T: Send + 'static>(
@@ -222,6 +223,7 @@ impl RecordingPool {
         role: &'static str,
         count: usize,
         claimable: bool,
+        required: bool,
         prepare: impl FnOnce() -> T + Send + 'static,
     ) -> PreparedMetadata<T> {
         let serial = SERIAL.fetch_add(1, Ordering::Relaxed);
@@ -263,7 +265,10 @@ impl RecordingPool {
             );
         }) as Job;
         let queue = self.send.as_ref().expect("live retained recording pool");
-        let (inline, claim, queued) = if asynchronous && claimable {
+        // The single terminal group already occupies an ordered recording slot.
+        // It can start without speculative credit and stays claimable by issue
+        // if every worker is busy with a different producer.
+        let (inline, claim, queued) = if claimable && (asynchronous || required) {
             let claim = Arc::new(Mutex::new(Some(job)));
             let worker = claim.clone();
             let queued = queue
@@ -274,7 +279,7 @@ impl RecordingPool {
                             job();
                         }
                     })),
-                    false,
+                    required,
                 )
                 .ok();
             (None, Some(claim), queued)
@@ -300,7 +305,7 @@ impl RecordingPool {
             inline,
             claim,
             queued,
-            promoted: false,
+            promoted: required,
             queue: Arc::downgrade(queue),
             serial,
         }

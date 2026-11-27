@@ -122,7 +122,6 @@ impl Resources {
             .take()
             .unwrap_or_else(|| self.aliases.prefix(preparation.workers.clone()));
         let programs = prefix.programs();
-        let inputs = std::mem::take(&mut preparation.inputs).seal();
         let aliases = {
             let _issue = platform::frame_trace::Span::begin(
                 "nvn_issue",
@@ -132,9 +131,16 @@ impl Resources {
                 "nvn_issue_aliases",
                 format_args!("link_programs={programs}"),
             );
-            prefix.finish(device)?
+            prefix.seal(device)?
         };
-        // Preserve the native recording verdict ahead of guard geometry faults.
-        self.submit_captured_on(device, space, inputs?, aliases, producer)
+        let inputs = match std::mem::take(&mut preparation.inputs).seal() {
+            Ok(inputs) => inputs,
+            Err(error) => {
+                // Encoding precedes guard geometry in the original fault order.
+                aliases.finish()?;
+                return Err(error);
+            }
+        };
+        self.submit_captured_on(device, space, inputs, aliases, producer)
     }
 }

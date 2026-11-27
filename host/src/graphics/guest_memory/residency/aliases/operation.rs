@@ -114,12 +114,39 @@ impl Cut<'_> {
             }
             for access in group.all().filter(|a| a.read || predicate && a.write) {
                 let image = &access.image;
-                if self.state.replicas.has(image) {
-                    self.state.saved_probes += image.geometry.ranges.len();
-                    continue;
-                }
+                let (needed, whole) = match self.state.replicas.demand(image) {
+                    replicas::Demand::Ready => {
+                        self.state.saved_probes += image.geometry.ranges.len();
+                        continue;
+                    }
+                    replicas::Demand::First => {
+                        if self.state.measure {
+                            self.state.first_image_reads += 1;
+                        }
+                        (image.geometry.ranges.as_slice(), true)
+                    }
+                    replicas::Demand::Full => {
+                        if self.state.measure {
+                            self.state.full_image_repairs += 1;
+                        }
+                        (image.geometry.ranges.as_slice(), true)
+                    }
+                    replicas::Demand::Partial(stale) => {
+                        if self.state.measure {
+                            let bytes = |runs: &[Range<u64>]| {
+                                runs.iter().map(|r| r.end - r.start).sum::<u64>()
+                            };
+                            let changed = bytes(stale);
+                            self.state.partial_image_repairs += 1;
+                            self.state.partial_stale_bytes += changed;
+                            self.state.partial_current_bytes +=
+                                bytes(&image.geometry.ranges) - changed;
+                        }
+                        (stale, false)
+                    }
+                };
                 work.acquire_image(image, |runs| {
-                    if let Some((prior, replica)) = self.direct_replica(image) {
+                    if whole && let Some((prior, replica)) = self.direct_replica(image) {
                         if AUDIT {
                             source_visits[2] += image
                                 .geometry
@@ -132,7 +159,7 @@ impl Cut<'_> {
                     }
                     self.accepted.current.visible_ranges(
                         &self.state.pending.current,
-                        &image.geometry.ranges,
+                        needed,
                         |part, source| {
                             match source {
                                 OwnerPlane::Image(prior)
@@ -176,7 +203,7 @@ impl Cut<'_> {
             self.state.pending.words.invalidate(span.clone());
         }
         for (image, spans, to_raw) in work.groups() {
-            self.state.replicas.represented_elsewhere(spans);
+            self.state.replicas.represented_elsewhere(spans, to_raw);
             if self.state.measure {
                 self.state.mirror_ranges += spans.len();
             }
@@ -212,15 +239,13 @@ impl Cut<'_> {
             self.write_raw_plane(range.clone(), OwnerPlane::Raw);
         }
         for access in images.flat_map(rows::Group::writes) {
-            let retained = self.state.replicas.owns(&access.image);
+            let retained = self.state.replicas.begin_write(&access.image);
             let bounds = replicas::bounds(&access.image);
             self.state.pending.words.invalidate(bounds.clone());
             if retained {
-                // Foreign reads first acquire a representation, revoking
-                // this exact producer proof. Raw writes revoke it too. Other-surface
-                // writers cannot overlap by the preceding writer proof, and
-                // same-surface views observe the same write. No replica of the
-                // written bytes can have become stale while this proof holds.
+                // The same canonical producer can keep its byte ledger even
+                // after another image took a read copy. begin_write revoked
+                // any such copies at their actual intersection.
                 self.state.producer_hits += 1;
                 self.state.producer_ranges_saved += access.image.geometry.ranges.len();
                 self.state
@@ -228,7 +253,6 @@ impl Cut<'_> {
                     .image_writes
                     .record(&access.image.geometry);
             } else {
-                self.state.replicas.invalidate_image(&access.image);
                 self.state.producer_misses += 1;
                 self.state.producer_ranges_written += access.image.geometry.ranges.len();
                 let ranges = &access.image.geometry.ranges;
@@ -236,7 +260,6 @@ impl Cut<'_> {
                     .pending
                     .current
                     .set_disjoint(ranges, OwnerPlane::Image(Arc::new(access.image.clone())));
-                self.state.replicas.produced(&access.image);
             }
         }
         Ok(work)

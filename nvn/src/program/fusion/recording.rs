@@ -175,16 +175,24 @@ impl Ordered {
         self.programs.len() + self.pending.len()
     }
 
-    pub(super) fn start(
+    pub(super) fn offer(
         &mut self,
         device: &Device,
         pool: &RecordingPool,
         group: Group,
         publication: Publication,
+        required: bool,
     ) -> Result<(), Error> {
         self.drain_ready()?;
         let capacity = CommandCapacity::current();
         if self.outstanding >= capacity.ordered_recordings {
+            if required {
+                // A full window already has work. Encode its independent tail
+                // here while the older workers run, as on a poolless cut.
+                let program = self.record_inline(device, group, true, publication)?;
+                self.lend(program);
+                return Ok(());
+            }
             self.work.full += 1;
             self.next(true)?;
             self.drain_ready()?;
@@ -206,7 +214,7 @@ impl Ordered {
         if self.work.submitted == 0 && platform::frame_trace::configured() {
             self.work.first_offer_ns = platform::frame_trace::now_ns();
         }
-        let job = pool.prepare_claimable("ordered_encoding", count, move || {
+        let job = pool.prepare_claimable("ordered_encoding", count, required, move || {
             encode(group, trace, |group| {
                 Compiled::build_streams(
                     &context,

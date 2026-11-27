@@ -372,12 +372,12 @@ impl AliasPrefix {
         Ok(())
     }
 
-    pub(in crate::graphics::guest_memory) fn finish(
+    pub(in crate::graphics::guest_memory) fn seal(
         mut self,
         device: &mut nvn::Device,
-    ) -> Result<AliasBatch, BootFault> {
+    ) -> Result<AliasBatch<nvn::BatchRecording>, BootFault> {
         self.state.report(self.encoding.logical);
-        let programs = self.encoding.finish(device, self.audit)?;
+        let programs = self.encoding.seal(device, self.audit)?;
         let (pending, replicas) = self.state.finish();
         Ok(AliasBatch {
             programs,

@@ -35,6 +35,14 @@ impl<T: Clone + PartialEq> Intervals<T> {
         self.0.gaps(range).filter(|hole| !hole.is_empty())
     }
 
+    pub fn hole_cursor(&self) -> HoleCursor<'_, T> {
+        HoleCursor {
+            intervals: self,
+            gap_start: if self.any() { u64::MAX } else { 0 },
+            covered: u64::MAX..u64::MAX,
+        }
+    }
+
     pub fn overlaps(&self, range: Range<u64>) -> impl Iterator<Item = (Range<u64>, &T)> {
         self.0
             .overlapping(range.clone())
@@ -257,6 +265,49 @@ impl<T: Clone + PartialEq> Intervals<T> {
             }
         }
         Ok(())
+    }
+}
+
+/// One immutable ledger loan. The interval before the remembered covered run
+/// is known empty back to the last seek. Sparse queries beyond either end seek
+/// directly rather than walking unrelated authority between two input rows.
+pub(in crate::graphics::guest_memory) struct HoleCursor<'a, T> {
+    intervals: &'a Intervals<T>,
+    gap_start: u64,
+    covered: Range<u64>,
+}
+
+impl<T: Clone + PartialEq> HoleCursor<'_, T> {
+    pub fn visit(&mut self, range: &Range<u64>, mut hole: impl FnMut(Range<u64>)) {
+        let mut at = range.start;
+        if at >= range.end {
+            return;
+        }
+        if at >= self.gap_start && at < self.covered.end {
+            if at < self.covered.start {
+                hole(at..range.end.min(self.covered.start));
+            }
+            if range.end <= self.covered.end {
+                return;
+            }
+            at = self.covered.end;
+        }
+        for (covered, _) in self.intervals.0.overlapping(at..u64::MAX) {
+            self.gap_start = at;
+            self.covered = covered.clone();
+            if at < covered.start {
+                hole(at..range.end.min(covered.start));
+            }
+            if range.end <= covered.end {
+                return;
+            }
+            at = covered.end;
+        }
+        self.gap_start = at;
+        self.covered = u64::MAX..u64::MAX;
+        if at < range.end {
+            hole(at..range.end);
+        }
     }
 }
 

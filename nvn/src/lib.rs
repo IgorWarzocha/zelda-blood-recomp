@@ -104,9 +104,9 @@ pub use allocation::{GuestRegistration, Pool};
 pub use commands::{Recorder, Recording};
 pub use device::Device;
 pub use program::{
-    AccessPoint, AliasTransfer, CpuAccess, LaunchMaterials, LinkedBatch, OrderedBatch,
-    PhysicalAccess, PhysicalAccesses, PredicateMetadata, PredicatePreparation, PredicateSource,
-    PreparedMetadata, Program, RawProducer, RecordingPool,
+    AccessPoint, AliasTransfer, BatchRecording, CpuAccess, LaunchMaterials, LinkedBatch,
+    OrderedBatch, PhysicalAccess, PhysicalAccesses, PredicateMetadata, PredicatePreparation,
+    PredicateSource, PreparedMetadata, Program, RawProducer, RecordingPool,
 };
 pub use timeline::Submission;
 pub use upload_arena::{UploadMiss, UploadWitness};

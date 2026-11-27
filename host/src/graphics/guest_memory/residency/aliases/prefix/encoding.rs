@@ -141,11 +141,11 @@ impl Encoding {
         Ok(())
     }
 
-    pub(super) fn finish(
+    pub(super) fn seal(
         &mut self,
         device: &mut nvn::Device,
         audit: Option<preflight::Audit>,
-    ) -> Result<nvn::LinkedBatch, BootFault> {
+    ) -> Result<nvn::BatchRecording, BootFault> {
         self.link_seeds(device);
         if let Some(mut audit) = audit {
             let programs = std::mem::take(&mut self.audit_programs);
@@ -173,6 +173,6 @@ impl Encoding {
                 "ordered event changed its original programme position",
             ));
         }
-        linked.finish(device).map_err(fault)
+        linked.seal(device).map_err(fault)
     }
 }
