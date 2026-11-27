@@ -209,10 +209,10 @@ impl OrderedBatch {
     ) -> Result<bool, Error> {
         self.check_cut(device)?;
         self.stats.source(original);
-        self.logical += 1;
         if transfers.is_empty() && !original.needs_linking() {
             self.flush(device, false)?;
-            self.recording.lend(original.clone());
+            self.logical += 1;
+            self.recording.lend(self.logical, original.clone());
             return Ok(false);
         }
         let preencoded = matches!(original.0.product, Product::Ready(_));
@@ -223,7 +223,8 @@ impl OrderedBatch {
         match linked {
             Linked::Cached(program) => {
                 self.flush(device, false)?;
-                self.recording.lend(program);
+                self.logical += 1;
+                self.recording.lend(self.logical, program);
                 self.stats.reused += 1;
                 Ok(true)
             }
@@ -245,6 +246,7 @@ impl OrderedBatch {
                 }
                 self.pending_ops += count;
                 self.pending.push(fragment);
+                self.logical += 1;
                 if standalone {
                     self.flush(device, false)?;
                 }
@@ -280,12 +282,13 @@ impl OrderedBatch {
         let group = recording::Group { first, tail };
         let independent = group.can_record_independently();
         if let Some(pool) = self.pool.as_deref().filter(|_| independent && !tail_cut) {
-            self.recording.start(device, pool, group, cache)?;
+            self.recording
+                .start(device, pool, self.logical, group, cache)?;
         } else {
             let program = self
                 .recording
                 .record_inline(device, group, independent, cache)?;
-            self.recording.lend(program);
+            self.recording.lend(self.logical, program);
         }
         self.stats.recorded += 1;
         self.pending_ops = 0;
@@ -300,12 +303,13 @@ impl OrderedBatch {
         }
         self.flush(device, true)?;
         self.recording.drain()?;
+        debug_assert_eq!(self.recording.logical_end, self.logical);
         self.stats.record_wall_ns = self.recording.work.service_ns;
         self.stats.recording = self.recording.work;
         Ok(LinkedBatch {
             programs: self.recording.programs,
             waits: self.waits,
-            logical: self.logical,
+            logical: self.recording.logical_end,
             stats: self.stats,
         })
     }
