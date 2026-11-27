@@ -3,6 +3,7 @@
 use super::super::preservation::Wanted;
 use super::*;
 use crate::graphics::guest_memory::residency::AliasPrefix;
+use std::{convert::Infallible, ops::ControlFlow};
 
 pub(in crate::graphics::guest_memory::coherency::plan) enum InputFailure {
     Capture(BootFault),
@@ -173,29 +174,28 @@ impl IssueInputs {
     ) {
         use input_trace::Origin;
         let mut committed = state.raw.hole_cursor();
-        let mut pending = self.writers.raw.hole_cursor();
-        let mut converted = self.writers.converted.hole_cursor();
+        let mut pending = self.writers.hole_cursor();
         let trace = staged.trace_plan.is_some();
         for (row, (pool, range)) in reads.iter().enumerate() {
             let mut accepted = range.start;
-            committed.visit(range, |gap| {
+            let _ = committed.try_visit::<Infallible>(range, |gap| {
                 if trace {
                     staged.trace(pool, accepted..gap.start, || Origin::AcceptedRawGpu);
                     accepted = gap.end;
                 }
                 let mut blocked = gap.start;
-                pending.visit(&gap, |raw_hole| {
-                    converted.visit(&raw_hole, |hole| {
-                        if trace {
-                            staged.trace(pool, blocked..hole.start, || Origin::PendingGpu);
-                            blocked = hole.end;
-                        }
-                        holes.push((row, hole));
-                    });
-                });
+                pending.try_visit(&gap, |hole| {
+                    if trace {
+                        staged.trace(pool, blocked..hole.start, || Origin::PendingGpu);
+                        blocked = hole.end;
+                    }
+                    holes.push((row, hole));
+                    ControlFlow::Continue(())
+                })?;
                 if trace {
                     staged.trace(pool, blocked..gap.end, || Origin::PendingGpu);
                 }
+                ControlFlow::Continue(())
             });
             if trace {
                 staged.trace(pool, accepted..range.end, || Origin::AcceptedRawGpu);

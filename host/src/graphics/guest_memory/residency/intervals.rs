@@ -1,7 +1,10 @@
 //! Disjoint authority intervals. Adjacent equal owners stay one range.
 //! The overlay contains only this queue cut.
 use rangemap::RangeMap;
-use std::{iter::Peekable, ops::Range};
+use std::{
+    iter::Peekable,
+    ops::{ControlFlow, Range},
+};
 
 pub(in crate::graphics::guest_memory) struct Intervals<T>(RangeMap<u64, T>);
 
@@ -278,17 +281,21 @@ pub(in crate::graphics::guest_memory) struct HoleCursor<'a, T> {
 }
 
 impl<T: Clone + PartialEq> HoleCursor<'_, T> {
-    pub fn visit(&mut self, range: &Range<u64>, mut hole: impl FnMut(Range<u64>)) {
+    pub fn try_visit<B>(
+        &mut self,
+        range: &Range<u64>,
+        mut hole: impl FnMut(Range<u64>) -> ControlFlow<B>,
+    ) -> ControlFlow<B> {
         let mut at = range.start;
         if at >= range.end {
-            return;
+            return ControlFlow::Continue(());
         }
         if at >= self.gap_start && at < self.covered.end {
             if at < self.covered.start {
-                hole(at..range.end.min(self.covered.start));
+                hole(at..range.end.min(self.covered.start))?;
             }
             if range.end <= self.covered.end {
-                return;
+                return ControlFlow::Continue(());
             }
             at = self.covered.end;
         }
@@ -296,18 +303,19 @@ impl<T: Clone + PartialEq> HoleCursor<'_, T> {
             self.gap_start = at;
             self.covered = covered.clone();
             if at < covered.start {
-                hole(at..range.end.min(covered.start));
+                hole(at..range.end.min(covered.start))?;
             }
             if range.end <= covered.end {
-                return;
+                return ControlFlow::Continue(());
             }
             at = covered.end;
         }
         self.gap_start = at;
         self.covered = u64::MAX..u64::MAX;
         if at < range.end {
-            hole(at..range.end);
+            hole(at..range.end)?;
         }
+        ControlFlow::Continue(())
     }
 }
 

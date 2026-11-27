@@ -44,6 +44,7 @@ pub(super) fn rejected(
     };
     let mut parts = Vec::new();
     let mut truncated = false;
+    let mut pending = preparation.inputs.writers.hole_cursor();
     'writes: for write in plan.writes.iter() {
         let owner = Backing(write.pool.clone());
         if state.raw.covers(&write.range, &owner) {
@@ -64,9 +65,8 @@ pub(super) fn rejected(
             // The input's committed and pending converted-image plane checks
             // succeeded before the raw-coverage guard. A blocked prefix here
             // therefore identifies an earlier raw write at the logical range.
-            let first = preparation
-                .inputs
-                .visit_holes(&range, std::ops::ControlFlow::Break)
+            let first = pending
+                .try_visit(&range, std::ops::ControlFlow::Break)
                 .break_value();
             let prefix = match first {
                 None => "raw",

@@ -29,23 +29,31 @@ pub(super) struct PendingWrites {
 }
 
 impl PendingWrites {
-    pub(super) fn visit_holes<B>(
-        &self,
-        range: &Range<u64>,
-        mut visit: impl FnMut(Range<u64>) -> ControlFlow<B>,
-    ) -> ControlFlow<B> {
-        if self.converted.any() {
-            for hole in self.raw.holes(range) {
-                self.converted.holes(&hole).try_for_each(&mut visit)?;
-            }
-            ControlFlow::Continue(())
-        } else {
-            self.raw.holes(range).try_for_each(visit)
+    pub(super) fn hole_cursor(&self) -> PendingHoles<'_> {
+        PendingHoles {
+            raw: self.raw.hole_cursor(),
+            converted: self.converted.hole_cursor(),
         }
     }
 
     fn overlaps(&self, range: Range<u64>) -> bool {
         self.raw.any_overlap(range.clone()) || self.converted.any_overlap(range)
+    }
+}
+
+pub(super) struct PendingHoles<'a> {
+    raw: residency::HoleCursor<'a, Backing>,
+    converted: residency::HoleCursor<'a, ()>,
+}
+
+impl PendingHoles<'_> {
+    pub(super) fn try_visit<B>(
+        &mut self,
+        range: &Range<u64>,
+        mut visit: impl FnMut(Range<u64>) -> ControlFlow<B>,
+    ) -> ControlFlow<B> {
+        self.raw
+            .try_visit(range, |hole| self.converted.try_visit(&hole, &mut visit))
     }
 }
 

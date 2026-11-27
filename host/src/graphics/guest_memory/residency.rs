@@ -21,7 +21,7 @@ mod census;
 mod initial;
 mod intervals;
 mod mapping;
-pub(super) use intervals::Intervals;
+pub(super) use intervals::{HoleCursor, Intervals};
 pub(super) use mapping::Proof as MappingProof;
 mod owners;
 mod packing;

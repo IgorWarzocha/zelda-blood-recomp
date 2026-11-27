@@ -3,14 +3,13 @@ use super::gate::ResidentCompare;
 use super::preservation::Protection;
 use super::*;
 use crate::graphics::guest_memory::raw_words::SeedRange;
-use std::ops::ControlFlow;
 mod live;
 mod projection;
 pub(super) use live::InputFailure;
 
 #[derive(Default)]
 pub(in crate::graphics) struct IssueInputs {
-    writers: PendingWrites,
+    pub(super) writers: PendingWrites,
     admitted: AdmittedInputs,
 }
 
@@ -266,14 +265,6 @@ impl IssueInputs {
             }
         }
         self.admitted.operations += 1;
-    }
-
-    pub(in crate::graphics::guest_memory::coherency) fn visit_holes<B>(
-        &self,
-        range: &Range<u64>,
-        visit: impl FnMut(Range<u64>) -> ControlFlow<B>,
-    ) -> ControlFlow<B> {
-        self.writers.visit_holes(range, visit)
     }
 
     pub(in crate::graphics::guest_memory::coherency) fn sources(&self) -> &sources::Sources {
