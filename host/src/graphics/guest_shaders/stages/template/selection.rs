@@ -14,7 +14,7 @@ struct Site {
     material: Mutex<Option<Prior>>,
     publication: Mutex<resident::Publication>,
     retirement: Mutex<Retirement>,
-    nominated: AtomicBool,
+    registration_pending: AtomicBool,
     inputs: Mutex<super::geometry::Inputs>,
 }
 
@@ -45,7 +45,7 @@ impl StageSite {
             .lock()
             .map_err(fault)?
             .packet(input, cache, device);
-        if self.0.nominated.load(Acquire) {
+        if self.0.registration_pending.load(Acquire) && device.has_dormant_input_room() {
             self.register(|owner, receipt| device.nominate_dormant_inputs(owner, receipt));
         }
         result
@@ -64,8 +64,10 @@ impl StageSite {
             }
             retirement.generation = generation;
             retirement.owner = owner;
+            self.0
+                .registration_pending
+                .store(!retirement.queued, Release);
         }
-        self.0.nominated.store(true, Release);
         // Never wait behind an admitted packet while retiring SDK authority.
         // A currently borrowed site registers after its packet completes.
         if let Ok(publication) = self.0.publication.try_lock() {
@@ -83,12 +85,15 @@ impl StageSite {
             .upgrade()
             .filter(|owner| owner.load(Acquire))
         else {
-            self.0.nominated.store(false, Release);
+            self.0.registration_pending.store(false, Release);
             return;
         };
         if !retirement.queued {
             let owner: Arc<dyn nvn::DormantInputs> = self.0.clone();
             retirement.queued = nominate(&owner, &receipt);
+            self.0
+                .registration_pending
+                .store(!retirement.queued, Release);
         }
     }
 
@@ -165,19 +170,20 @@ impl nvn::DormantInputs for Site {
         }
         if !receipt.load(Acquire) {
             retirement.queued = false;
-            self.nominated.store(false, Release);
+            self.registration_pending.store(false, Release);
             return Some(false);
         }
         let mut publication = self.publication.try_lock().ok()?;
         let mut inputs = self.inputs.try_lock().ok()?;
         if !receipt.load(Acquire) {
             retirement.queued = false;
-            self.nominated.store(false, Release);
+            self.registration_pending.store(false, Release);
             return Some(false);
         }
         let old = std::mem::take(&mut *publication);
         let snapshots = inputs.retire_snapshots();
         retirement.queued = false;
+        self.registration_pending.store(true, Release);
         drop(inputs);
         drop(publication);
         drop(retirement);

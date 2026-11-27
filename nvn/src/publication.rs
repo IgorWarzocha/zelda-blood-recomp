@@ -49,6 +49,12 @@ impl Drop for DataPublication {
 }
 
 impl Preparation {
+    /// Advisory gate for packet-side retries. A fresh control retirement can
+    /// still run ordinary nomination, which also prunes expired tickets.
+    pub fn has_dormant_input_room(&self) -> bool {
+        self.0.publications.has_dormant_input_room()
+    }
+
     pub fn nominate_dormant_inputs(
         &self,
         owner: &Arc<dyn DormantInputs>,

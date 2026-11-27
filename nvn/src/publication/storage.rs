@@ -127,6 +127,10 @@ pub(crate) struct Store {
 }
 
 impl Store {
+    pub(super) fn has_dormant_input_room(&self) -> bool {
+        self.dormant.has_room()
+    }
+
     pub(super) fn nominate(
         &self,
         owner: &Arc<dyn super::DormantInputs>,

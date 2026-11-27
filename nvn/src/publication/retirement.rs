@@ -51,6 +51,10 @@ impl Retirement {
     const LIMIT: usize = 16_384;
     const BATCH: usize = 32;
 
+    pub(super) fn has_room(&self) -> bool {
+        self.pending.load(Relaxed) < Self::LIMIT
+    }
+
     pub fn nominate(&self, owner: &Arc<dyn DormantInputs>, receipt: &Arc<AtomicBool>) -> bool {
         let mut entries = self.entries.lock().unwrap();
         for _ in 0..Self::BATCH {
