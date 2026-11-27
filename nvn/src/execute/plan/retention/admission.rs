@@ -52,11 +52,17 @@ impl Cache {
             stats::binding_origin(entry.site.as_ref(), site);
             state.touch(key, self.tick());
             drop(state);
+            if let Some(visit) = visit.as_deref_mut()
+                && visit.fast.mismatch()
+            {
+                visit.nominate(site, provenance::Cohort::MismatchHit);
+            }
             return hit.lend(accesses, visit.map(|visit| &mut visit.loan));
         }
         // Native allocation/descriptor work never holds the hash shard.
         drop(state);
         if let Some(visit) = visit.as_deref_mut() {
+            visit.nominate(site, provenance::Cohort::Build);
             visit.retained = "build_failed";
         }
         let result = build()?;

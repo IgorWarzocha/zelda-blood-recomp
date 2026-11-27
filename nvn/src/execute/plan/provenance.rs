@@ -8,24 +8,48 @@ use platform::frame_trace;
 use std::{fmt, sync::OnceLock};
 
 const EVENT: &str = "nvn_launch_provenance";
-const SITES: usize = 12;
+const SITES_PER_COHORT: usize = 4;
 const VISITS: usize = 96;
 mod issue;
 pub(crate) use issue::{Occurrence, accepted, mark_launch, physical_observed};
 
 #[derive(Default)]
 struct Window {
-    sites: Vec<Site>,
-    site_limit_reported: bool,
+    cohorts: [Sites; 3],
     // Guard the actual owner allocations against ABA for the whole capture.
     // The visit bound also bounds this index (at most five owners per visit).
     products: std::collections::HashMap<usize, Weak<Binding>>,
     issue: issue::Window,
 }
 
+#[derive(Default)]
+struct Sites {
+    rows: Vec<Site>,
+    cap_reported: bool,
+}
+
 struct Site {
     plan: WeakPlan,
     visits: usize,
+}
+
+#[derive(Clone, Copy)]
+pub(super) enum Cohort {
+    Control,
+    Build,
+    MismatchHit,
+}
+
+impl Cohort {
+    const ALL: [Self; 3] = [Self::Control, Self::Build, Self::MismatchHit];
+
+    fn label(self) -> &'static str {
+        match self {
+            Self::Control => "control",
+            Self::Build => "build",
+            Self::MismatchHit => "mismatch_hit",
+        }
+    }
 }
 
 #[derive(Default)]
@@ -61,6 +85,16 @@ impl Check {
             _ => None,
         }
     }
+
+    pub(super) fn mismatch(&self) -> bool {
+        matches!(
+            self,
+            Self::Candidate {
+                outcome: Err(_),
+                ..
+            }
+        )
+    }
 }
 
 impl fmt::Display for Check {
@@ -82,8 +116,7 @@ impl fmt::Display for Check {
 }
 
 pub(super) struct Visit {
-    site: usize,
-    visit: usize,
+    selected: Option<(Sample, Cohort)>,
     rebind: bool,
     pub(super) fast: Check,
     pub(super) device: Check,
@@ -104,6 +137,95 @@ pub(crate) struct Sample {
 fn window() -> &'static Mutex<Window> {
     static WINDOW: OnceLock<Mutex<Window>> = OnceLock::new();
     WINDOW.get_or_init(Mutex::default)
+}
+
+enum Selection {
+    Visit(Sample, Cohort),
+    AwaitDecision,
+    Truncated,
+    SiteCap(Cohort, bool),
+    VisitCap(usize),
+}
+
+fn select(plan: &LaunchPlan, requested: Cohort) -> Selection {
+    let mut window = window().lock().unwrap();
+    let existing = Cohort::ALL.into_iter().find_map(|cohort| {
+        window.cohorts[cohort as usize]
+            .rows
+            .iter()
+            .position(|site| site.plan.matches(plan))
+            .map(|at| (cohort, at))
+    });
+    let (cohort, at) = if let Some(existing) = existing {
+        existing
+    } else {
+        let reserved = window.cohorts[1..]
+            .iter()
+            .any(|sites| sites.rows.len() < SITES_PER_COHORT);
+        let cohort = &mut window.cohorts[requested as usize];
+        if cohort.rows.len() == SITES_PER_COHORT {
+            let pending = matches!(requested, Cohort::Control) && reserved;
+            return if std::mem::replace(&mut cohort.cap_reported, true) {
+                if pending {
+                    Selection::AwaitDecision
+                } else {
+                    Selection::Truncated
+                }
+            } else {
+                Selection::SiteCap(requested, pending)
+            };
+        }
+        let at = cohort.rows.len();
+        cohort.rows.push(Site {
+            plan: plan.downgrade(),
+            visits: 0,
+        });
+        (requested, at)
+    };
+    let site = &mut window.cohorts[cohort as usize].rows[at];
+    let label = site.plan.0.as_ptr() as usize;
+    if site.visits == VISITS {
+        site.visits += 1;
+        return Selection::VisitCap(label);
+    }
+    if site.visits > VISITS {
+        return Selection::Truncated;
+    }
+    site.visits += 1;
+    Selection::Visit(
+        Sample {
+            site: label,
+            visit: site.visits,
+        },
+        cohort,
+    )
+}
+
+impl Selection {
+    fn record_caps(self) -> Option<Option<(Sample, Cohort)>> {
+        match self {
+            Self::Visit(sample, cohort) => Some(Some((sample, cohort))),
+            Self::AwaitDecision => Some(None),
+            Self::Truncated => None,
+            Self::SiteCap(cohort, pending) => {
+                frame_trace::event(
+                    EVENT,
+                    format_args!(
+                        "coverage=site_cap cohort={} sites={SITES_PER_COHORT}",
+                        cohort.label()
+                    ),
+                );
+                pending.then_some(None)
+            }
+            Self::VisitCap(site) => {
+                frame_trace::event(
+                    EVENT,
+                    format_args!("coverage=visit_cap site={site:x} visits={VISITS}"),
+                );
+                None
+            }
+        }
+    }
 }
 
 fn label(product: &Weak<Binding>) -> usize {
@@ -139,42 +261,8 @@ fn removed_selected(product: &Arc<Binding>, installed: u64, reason: &'static str
 impl Visit {
     #[cold]
     pub(super) fn begin(plan: &LaunchPlan, rebind: bool) -> Option<Self> {
-        let mut window = window().lock().unwrap();
-        let at = match window.sites.iter().position(|site| site.plan.matches(plan)) {
-            Some(at) => at,
-            None if window.sites.len() < SITES => {
-                let at = window.sites.len();
-                window.sites.push(Site {
-                    plan: plan.downgrade(),
-                    visits: 0,
-                });
-                at
-            }
-            None => {
-                if !std::mem::replace(&mut window.site_limit_reported, true) {
-                    drop(window);
-                    frame_trace::event(EVENT, format_args!("coverage=site_cap sites={SITES}"));
-                }
-                return None;
-            }
-        };
-        let site = &mut window.sites[at];
-        let label = site.plan.0.as_ptr() as usize;
-        if site.visits >= VISITS {
-            if site.visits == VISITS {
-                site.visits += 1;
-                drop(window);
-                frame_trace::event(
-                    EVENT,
-                    format_args!("coverage=visit_cap site={label:x} visits={VISITS}"),
-                );
-            }
-            return None;
-        }
-        site.visits += 1;
         Some(Self {
-            site: label,
-            visit: site.visits,
+            selected: select(plan, Cohort::Control).record_caps()?,
             rebind,
             fast: Check::default(),
             device: Check::default(),
@@ -186,8 +274,15 @@ impl Visit {
         })
     }
 
+    pub(super) fn nominate(&mut self, plan: &LaunchPlan, cohort: Cohort) {
+        if self.selected.is_none() {
+            self.selected = select(plan, cohort).record_caps().flatten();
+        }
+    }
+
     #[cold]
     pub(super) fn finish(self, result: &Result<Arc<Ready>, Error>) -> Option<Sample> {
+        let (sample, cohort) = self.selected?;
         let chosen = result
             .as_ref()
             .ok()
@@ -220,9 +315,10 @@ impl Visit {
         frame_trace::event(
             EVENT,
             format_args!(
-                "site={:x} visit={} phase={phase} fast={} device={} race={} built={built:x} chosen={chosen:x} retention={} installed={} loan={} result={result} prior_history=unknown",
-                self.site,
-                self.visit,
+                "site={:x} visit={} cohort={} phase={phase} fast={} device={} race={} built={built:x} chosen={chosen:x} retention={} installed={} loan={} result={result} prior_history=unknown",
+                sample.site,
+                sample.visit,
+                cohort.label(),
                 self.fast,
                 self.device,
                 self.raced,
@@ -231,9 +327,6 @@ impl Visit {
                 self.loan,
             ),
         );
-        (chosen != 0).then_some(Sample {
-            site: self.site,
-            visit: self.visit,
-        })
+        (chosen != 0).then_some(sample)
     }
 }
