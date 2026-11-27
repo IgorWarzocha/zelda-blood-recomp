@@ -6,6 +6,8 @@ use std::{
     mem::{size_of, size_of_val},
     sync::atomic::{AtomicU64, Ordering},
 };
+mod rows;
+pub use rows::TextureEffectRows;
 
 #[derive(Default)]
 struct Counts {

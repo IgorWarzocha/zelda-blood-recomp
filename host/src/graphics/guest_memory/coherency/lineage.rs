@@ -93,7 +93,7 @@ impl Rows {
                 for access in point
                     .images()
                     .into_iter()
-                    .flat_map(|effects| effects.accesses())
+                    .flat_map(|effects| effects.iter())
                 {
                     let Some(trace) = textures::tracked(access.surface.identity()) else {
                         continue;

@@ -2,7 +2,7 @@ use super::fusion::{Fragment, Linked};
 mod retention;
 use crate::{
     DescriptorMaterial, Device, Error, MaterialBinding, PhysicalAccesses, PhysicalSlice, Program,
-    Surface, TextureAccess, TextureEffects, allocation::Span, commands::Op,
+    Surface, TextureAccess, TextureEffectRows, TextureEffects, allocation::Span, commands::Op,
     image_footprint::ImageFootprint, tiling,
 };
 use retention::Retention;
@@ -72,13 +72,10 @@ pub struct AccessPoint {
 }
 
 impl AccessPoint {
-    pub fn images(&self) -> Option<&Arc<TextureEffects>> {
+    pub fn images(&self) -> Option<TextureEffectRows<'_>> {
         match self.physical.launch_owner() {
-            Some(launch) => {
-                let images = launch.local_accesses();
-                (!images.accesses().is_empty()).then_some(images)
-            }
-            None => self.step_images.as_ref(),
+            Some(launch) => launch.local_accesses(),
+            None => self.step_images.as_ref().map(TextureEffectRows::from),
         }
     }
 
@@ -459,18 +456,12 @@ pub(super) fn collect(
                 writes.add(&access.surface, access.region, false, true, false);
             }
         }
-        for access in images.iter().flat_map(|effects| effects.accesses()) {
+        for access in images.into_iter().flat_map(|effects| effects.iter()) {
             if local.insert(access.surface.identity()) {
                 publication.local.push(access.surface.clone());
             }
             if access.write {
-                writes.add(
-                    &access.surface,
-                    access.region,
-                    false,
-                    true,
-                    access.overwrite,
-                );
+                writes.add(access.surface, access.region, false, true, access.overwrite);
             }
         }
         points.push(point);

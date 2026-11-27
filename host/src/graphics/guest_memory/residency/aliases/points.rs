@@ -158,14 +158,14 @@ impl Entries {
         images: &mut Vec<Access>,
     ) -> Result<bool, BootFault> {
         Ok(self
-            .collect_existing(pools, texture, images)?
+            .collect_existing(pools, texture.into(), images)?
             .is_some_and(|(mapped, _)| mapped))
     }
 
     pub(super) fn collect_existing(
         &mut self,
         pools: &Index,
-        texture: &nvn::TextureAccess,
+        texture: nvn::TextureAccessRef<'_>,
         images: &mut Vec<Access>,
     ) -> Result<Option<(bool, MappingProof)>, BootFault> {
         let Some(owner) = self.owners.get_mut(&texture.surface.identity()) else {

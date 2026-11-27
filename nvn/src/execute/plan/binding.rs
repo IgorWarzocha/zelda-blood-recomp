@@ -1,16 +1,13 @@
 //! Idle native binding products keep encoding and exact weak role recipes.
-//! Only active borrowers keep the physical image/effect owners.
+//! Only active borrowers keep the physical image owners.
 use super::*;
-use crate::{
-    TextureAccess, TextureRegion, WeakSurface, descriptor::WeakMaterial, execute::ImageRole,
-};
+use crate::{descriptor::WeakMaterial, execute::ImageRole};
 
 pub(in crate::execute) struct Binding {
     pub(super) interface: Interface,
     materials: [Option<WeakMaterial>; 8],
     layouts: Option<crate::DescriptorLayout>,
-    local: Local,
-    effects: Box<[Effect]>,
+    pub(super) local: Arc<Local>,
     live: Mutex<Weak<Ready>>,
     pub(super) bound: Option<Arc<Bound>>,
     pub(in crate::execute) roles: Arc<[ImageRole]>,
@@ -21,37 +18,6 @@ pub(in crate::execute) struct Binding {
 pub(super) struct Ready {
     pub(super) product: Arc<Binding>,
     pub(super) images: Vec<ImageUse>,
-    pub(super) accesses: Arc<TextureEffects>,
-}
-
-struct Effect {
-    image: WeakSurface,
-    region: TextureRegion,
-    read: bool,
-    write: bool,
-    overwrite: bool,
-}
-
-impl Effect {
-    fn capture(access: &TextureAccess) -> Self {
-        Self {
-            image: access.surface.downgrade(),
-            region: access.region,
-            read: access.read,
-            write: access.write,
-            overwrite: access.overwrite,
-        }
-    }
-
-    fn restore(&self) -> Option<TextureAccess> {
-        Some(TextureAccess {
-            surface: self.image.upgrade()?,
-            region: self.region,
-            read: self.read,
-            write: self.write,
-            overwrite: self.overwrite,
-        })
-    }
 }
 
 impl Binding {
@@ -59,14 +25,12 @@ impl Binding {
         p: &Pipeline,
         packet: &ShaderPacket,
         action: &Action,
-        accesses: Option<&Arc<TextureEffects>>,
+        local: impl FnOnce() -> Arc<Local>,
     ) -> Result<Arc<Ready>, Error> {
         let (images, stores) = images::collect(p, packet, action);
         let shader_writes = images.iter().any(|u| u.writes() && !u.attachment_only);
         let bound = p.bind(&packet.materials, action.binding_layouts())?;
-        let accesses = accesses
-            .cloned()
-            .unwrap_or_else(|| Local::effects(p, action));
+        let local = local();
         Ok(Arc::new_cyclic(|live| Ready {
             product: Arc::new(Self {
                 interface: Interface::new(p),
@@ -77,20 +41,17 @@ impl Binding {
                 layouts: action.binding_layouts().cloned(),
                 bound,
                 roles: images.iter().map(ImageRole::capture).collect(),
-                effects: accesses.accesses().iter().map(Effect::capture).collect(),
                 live: Mutex::new(live.clone()),
                 stores,
                 shader_writes,
-                local: Local::new(p, action),
+                local,
             }),
             images,
-            accesses,
         }))
     }
 
     pub(super) fn lend(
         self: &Arc<Self>,
-        accesses: Option<&Arc<TextureEffects>>,
         loan: Option<&mut &'static str>,
     ) -> Result<Arc<Ready>, Error> {
         let mut current = self.live.lock().unwrap();
@@ -109,23 +70,9 @@ impl Binding {
             .map(ImageRole::restore)
             .collect::<Option<Vec<_>>>()
             .ok_or(Error::Invalid("matched launch image expired"))?;
-        let accesses = match accesses {
-            Some(accesses) => accesses.clone(),
-            None if self.effects.is_empty() => Local::empty_effects(),
-            None => {
-                let effects = self
-                    .effects
-                    .iter()
-                    .map(Effect::restore)
-                    .collect::<Option<Vec<_>>>()
-                    .ok_or(Error::Invalid("matched launch attachment expired"))?;
-                Arc::new(TextureEffects::new(effects))
-            }
-        };
         let ready = Arc::new(Ready {
             product: self.clone(),
             images,
-            accesses,
         });
         *current = Arc::downgrade(&ready);
         if let Some(loan) = loan {
@@ -181,7 +128,6 @@ impl Binding {
     pub(super) fn bytes(&self, packet: &ShaderPacket) -> usize {
         std::mem::size_of::<Self>()
             + self.local.metadata_bytes()
-            + std::mem::size_of_val(self.effects.as_ref())
             + std::mem::size_of_val(self.roles.as_ref())
             + self
                 .layouts

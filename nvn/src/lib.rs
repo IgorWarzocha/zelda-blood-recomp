@@ -31,7 +31,7 @@ pub use draw::{ColorTargets, Draw, DrawArgs, RasterValues, VertexInput};
 mod device;
 mod footprint;
 mod image_footprint;
-pub use image_footprint::TextureAccess;
+pub use image_footprint::{TextureAccess, TextureAccessRef};
 pub mod guest_layout;
 mod hazards;
 mod host_observation;
@@ -98,7 +98,9 @@ mod timeline;
 mod timestamp;
 pub use ash::vk as abi;
 pub use surface::{ColourFormat, Surface, WeakSurface};
-pub use texture::{TextureEffects, TextureInfo, TextureUpload, TextureView, TextureViewInfo};
+pub use texture::{
+    TextureEffectRows, TextureEffects, TextureInfo, TextureUpload, TextureView, TextureViewInfo,
+};
 
 pub use allocation::{GuestRegistration, Pool};
 pub use commands::{Recorder, Recording};

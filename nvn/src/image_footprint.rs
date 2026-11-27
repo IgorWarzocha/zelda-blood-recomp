@@ -9,6 +9,27 @@ pub struct TextureAccess {
     pub write: bool,
     pub overwrite: bool,
 }
+
+#[derive(Clone, Copy)]
+pub struct TextureAccessRef<'a> {
+    pub surface: &'a Surface,
+    pub region: TextureRegion,
+    pub read: bool,
+    pub write: bool,
+    pub overwrite: bool,
+}
+
+impl<'a> From<&'a TextureAccess> for TextureAccessRef<'a> {
+    fn from(row: &'a TextureAccess) -> Self {
+        Self {
+            surface: &row.surface,
+            region: row.region,
+            read: row.read,
+            write: row.write,
+            overwrite: row.overwrite,
+        }
+    }
+}
 impl Surface {
     pub fn identity(&self) -> u64 {
         std::sync::Arc::as_ptr(&self.0) as usize as u64

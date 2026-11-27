@@ -192,8 +192,8 @@ impl Source {
                     .find(|point| {
                         point
                             .images()
-                            .iter()
-                            .flat_map(|effects| effects.accesses())
+                            .into_iter()
+                            .flat_map(|effects| effects.iter())
                             .any(|a| a.surface.identity() == image.identity())
                     })
                     .map(|point| point.index);

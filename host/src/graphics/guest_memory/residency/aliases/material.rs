@@ -43,7 +43,7 @@ pub(in crate::graphics::guest_memory::residency) struct MaterialPlans {
 }
 
 struct Resolved {
-    source: Weak<nvn::TextureEffects>,
+    source: Weak<dyn Send + Sync>,
     product: EffectRows,
     map: Option<u64>,
     missing_at: Option<u64>,
@@ -180,7 +180,8 @@ impl Entries {
         let mut missing = false;
         let mut missing_writer = false;
         for source_effect in source.texture_effects() {
-            let product = self.effect_rows(pools, source_effect, source.ordered_count() != 0)?;
+            let product =
+                self.effect_rows(pools, source_effect.into(), source.ordered_count() != 0)?;
             mappings.push(product.mapping);
             mapped |= product.mapped;
             missing |= product.missing;
@@ -214,12 +215,12 @@ impl Entries {
     pub(super) fn effect_rows(
         &mut self,
         pools: GeometryPools<'_>,
-        source: &Arc<nvn::TextureEffects>,
+        source: nvn::TextureEffectRows<'_>,
         writers_only: bool,
     ) -> Result<EffectRows, BootFault> {
         // The Weak keeps the original allocation identity unrecyclable without
         // keeping the view or its descriptor eligibility alive.
-        let key = (Arc::as_ptr(source) as usize, writers_only);
+        let key = (source.identity(), writers_only);
         self.materials.effects.requests += 1;
         if let Some(known) = self.materials.effects.entries.get_mut(&key)
             && known
@@ -250,11 +251,7 @@ impl Entries {
         let mut mapped = false;
         let mut missing = false;
         let mut missing_writer = false;
-        for access in source
-            .accesses()
-            .iter()
-            .filter(|a| !writers_only || a.write)
-        {
+        for access in source.iter().filter(|a| !writers_only || a.write) {
             match self.collect_existing(pools.index, access, &mut accesses)? {
                 Some((virtual_owner, mapping)) => {
                     mapped |= virtual_owner;
@@ -287,7 +284,7 @@ impl Entries {
             effects.entries.insert(
                 key,
                 Resolved {
-                    source: Arc::downgrade(source),
+                    source: source.downgrade(),
                     product: product.clone(),
                     map: mapped.then(|| pools.revision),
                     missing_at: missing.then_some(self.installs),

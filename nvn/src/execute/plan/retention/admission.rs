@@ -40,7 +40,7 @@ impl Cache {
             pipeline,
             packet,
             action,
-            accesses,
+            ..
         } = admission;
         let shard = &self.shards[(key % SHARDS as u64) as usize];
         let mut state = shard
@@ -61,7 +61,7 @@ impl Cache {
                 {
                     visit.nominate(provenance::Cohort::MismatchHit);
                 }
-                return hit.lend(accesses, visit.map(|visit| &mut visit.loan));
+                return hit.lend(visit.map(|visit| &mut visit.loan));
             }
             Err(miss) => miss,
         };
@@ -77,7 +77,7 @@ impl Cache {
             visit.retained = "build_failed";
         }
         stats::binding_build(miss);
-        let result = Binding::build(pipeline, packet, action, accesses)?;
+        let result = Binding::build(pipeline, packet, action, || admission.local())?;
         if let Some(visit) = visit.as_deref_mut() {
             visit.built = Some(Arc::downgrade(&result.product));
             visit.retained = "not_attempted";
@@ -97,7 +97,7 @@ impl Cache {
             state.touch(key, self.tick());
             stats::raced();
             drop(state);
-            return hit.lend(accesses, visit.map(|visit| &mut visit.loan));
+            return hit.lend(visit.map(|visit| &mut visit.loan));
         }
         if let Some(entry) = state.rows.get(&key) {
             if !entry.value.expired_material() {

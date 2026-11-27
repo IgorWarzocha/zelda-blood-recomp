@@ -1,16 +1,16 @@
-//! A binding owns the original attachment effects and these weak target facts.
+//! An original draw procedure owns attachment geometry, not its live views.
 use super::*;
 use crate::{
-    TextureEffects, TextureView,
+    Draw, TextureAccessRef, TextureRegion, TextureView,
     draw::WeakColorTargets,
     image_footprint::ImageFootprint,
-    output::{Output, Roles},
+    output::{AttachmentSlot, Output, Roles},
     texture::View,
 };
 use ash::vk;
 use std::sync::OnceLock;
 
-pub(super) struct Local {
+pub(crate) struct Local {
     draw: Option<Targets>,
 }
 
@@ -23,6 +23,32 @@ struct Targets {
     rate: Option<Weak<View>>,
     area: vk::Rect2D,
     runs: bool,
+    effects: Box<[Effect]>,
+}
+
+struct Effect {
+    target: Target,
+    region: TextureRegion,
+    read: bool,
+    write: bool,
+    overwrite: bool,
+}
+
+#[derive(Clone, Copy)]
+enum Target {
+    Rate,
+    Attachment(AttachmentSlot),
+}
+
+impl Target {
+    fn view(self, draw: &Draw) -> Option<&TextureView> {
+        match self {
+            Self::Rate => draw.rate.as_ref().map(|rate| rate.source()),
+            Self::Attachment(AttachmentSlot::Color(slot)) => draw.colors[slot].as_ref(),
+            Self::Attachment(AttachmentSlot::Depth) => draw.depth.as_ref(),
+            Self::Attachment(AttachmentSlot::Stencil) => draw.stencil.as_ref(),
+        }
+    }
 }
 
 fn weak(v: &TextureView) -> Weak<View> {
@@ -38,13 +64,7 @@ fn same(a: &Option<Weak<View>>, b: Option<&TextureView>) -> bool {
 }
 
 impl Local {
-    pub(super) fn empty_effects() -> Arc<TextureEffects> {
-        static EMPTY: OnceLock<Arc<TextureEffects>> = OnceLock::new();
-        EMPTY
-            .get_or_init(|| Arc::new(TextureEffects::new(Vec::new())))
-            .clone()
-    }
-    pub fn key(p: &Pipeline, action: &Action) -> u64 {
+    pub(super) fn key(p: &Pipeline, action: &Action) -> u64 {
         use std::hash::{Hash, Hasher};
         let Action::Draw(draw) = action else { return 0 };
         let mut hash = std::hash::DefaultHasher::new();
@@ -65,53 +85,94 @@ impl Local {
         key(draw.rate.as_ref().map(|r| r.source())).hash(&mut hash);
         hash.finish()
     }
-    pub fn new(p: &Pipeline, action: &Action) -> Self {
-        let draw = if let Action::Draw(d) = action {
-            Some(Targets {
-                roles: p.0.output.as_ref().unwrap().roles().clone(),
-                color_owner: d.colors.downgrade(),
-                colors: d.colors.iter().map(|v| v.as_ref().map(weak)).collect(),
-                depth: d.depth.as_ref().map(weak),
-                stencil: d.stencil.as_ref().map(weak),
-                rate: d.rate.as_ref().map(|r| weak(r.source())),
-                area: d.area,
-                runs: Output::runs(d),
-            })
-        } else {
-            None
+    pub(super) fn capture(p: &Pipeline, action: &Action) -> Arc<Self> {
+        let Action::Draw(draw) = action else {
+            static EMPTY: OnceLock<Arc<Local>> = OnceLock::new();
+            return EMPTY.get_or_init(|| Arc::new(Self { draw: None })).clone();
         };
-        Self { draw }
-    }
-
-    pub fn effects(p: &Pipeline, action: &Action) -> Arc<TextureEffects> {
+        let output = p.0.output.as_ref().unwrap();
         let mut accesses = ImageFootprint::default();
-        if let Action::Draw(draw) = action {
-            if let Some(rate) = &draw.rate {
-                accesses.view(
-                    rate.source(),
-                    None,
-                    1,
-                    vk::ImageAspectFlags::COLOR,
-                    false,
-                    false,
-                );
-            }
-            p.0.output
-                .as_ref()
-                .unwrap()
-                .attachments(draw, |view, aspect, write| {
-                    accesses.view(view, Some(draw.area), 1, aspect, write, false);
-                });
+        if let Some(rate) = &draw.rate {
+            accesses.view(
+                rate.source(),
+                None,
+                1,
+                vk::ImageAspectFlags::COLOR,
+                false,
+                false,
+            );
         }
-        let rows = accesses.finish();
-        if rows.is_empty() {
-            Self::empty_effects()
-        } else {
-            Arc::new(TextureEffects::new(rows))
-        }
+        output.attachments(draw, |view, aspect, write| {
+            accesses.view(view, Some(draw.area), 1, aspect, write, false);
+        });
+        let slots = (0..draw.colors.len())
+            .map(|slot| Target::Attachment(AttachmentSlot::Color(slot)))
+            .chain([
+                Target::Attachment(AttachmentSlot::Depth),
+                Target::Attachment(AttachmentSlot::Stencil),
+                Target::Rate,
+            ]);
+        let effects = accesses
+            .finish()
+            .into_iter()
+            .map(|row| Effect {
+                // Footprint unions physical aliases. Either exact operand
+                // naming this same surface can supply the resulting row.
+                target: slots
+                    .clone()
+                    .find(|slot| {
+                        slot.view(draw)
+                            .is_some_and(|v| v.surface().identity() == row.surface.identity())
+                    })
+                    .expect("local footprint belongs to an original draw view"),
+                region: row.region,
+                read: row.read,
+                write: row.write,
+                overwrite: row.overwrite,
+            })
+            .collect();
+        Arc::new(Self {
+            draw: Some(Targets {
+                roles: output.roles().clone(),
+                color_owner: draw.colors.downgrade(),
+                colors: draw.colors.iter().map(|v| v.as_ref().map(weak)).collect(),
+                depth: draw.depth.as_ref().map(weak),
+                stencil: draw.stencil.as_ref().map(weak),
+                rate: draw.rate.as_ref().map(|r| weak(r.source())),
+                area: draw.area,
+                runs: Output::runs(draw),
+                effects,
+            }),
+        })
     }
 
-    pub fn matches(&self, p: &Pipeline, action: &Action) -> bool {
+    pub(crate) fn is_empty(&self) -> bool {
+        self.draw
+            .as_ref()
+            .is_none_or(|draw| draw.effects.is_empty())
+    }
+
+    pub(crate) fn effects<'a>(
+        &'a self,
+        draw: &'a Draw,
+    ) -> impl Iterator<Item = TextureAccessRef<'a>> {
+        self.draw
+            .iter()
+            .flat_map(|local| local.effects.iter())
+            .map(move |row| TextureAccessRef {
+                surface: row
+                    .target
+                    .view(draw)
+                    .expect("qualified draw view")
+                    .surface(),
+                region: row.region,
+                read: row.read,
+                write: row.write,
+                overwrite: row.overwrite,
+            })
+    }
+
+    pub(super) fn matches(&self, p: &Pipeline, action: &Action) -> bool {
         match (&self.draw, action) {
             (None, Action::Dispatch(_) | Action::Indirect(_)) => true,
             (Some(prior), Action::Draw(next)) => {
@@ -134,9 +195,11 @@ impl Local {
         }
     }
 
-    pub fn metadata_bytes(&self) -> usize {
-        self.draw.as_ref().map_or(0, |d| {
-            std::mem::size_of_val(d.colors.as_ref()) + d.roles.bytes()
-        })
+    pub(super) fn metadata_bytes(&self) -> usize {
+        size_of::<Self>()
+            + 2 * size_of::<usize>()
+            + self.draw.as_ref().map_or(0, |d| {
+                size_of_val(d.colors.as_ref()) + size_of_val(d.effects.as_ref()) + d.roles.bytes()
+            })
     }
 }

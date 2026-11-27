@@ -131,13 +131,17 @@ impl Launch {
         }
         Ok(launch)
     }
-    pub(crate) fn local_accesses(&self) -> &Arc<crate::TextureEffects> {
-        self.resources.accesses()
+    pub(crate) fn local_accesses(&self) -> Option<crate::TextureEffectRows<'_>> {
+        self.resources.accesses(self.draw())
     }
     pub(crate) fn local_footprint(&self, f: &mut crate::image_footprint::ImageFootprint) {
-        for access in self.resources.accesses().accesses() {
+        for access in self
+            .local_accesses()
+            .into_iter()
+            .flat_map(|rows| rows.iter())
+        {
             f.add(
-                &access.surface,
+                access.surface,
                 access.region,
                 access.read,
                 access.write,

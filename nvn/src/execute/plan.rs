@@ -1,7 +1,7 @@
 //! A sealed draw site owns resource shape; roots, arguments and query effects
 //! belong to each invocation. Ordered sampled choices are bound at their byte cut.
 use super::{Action, ImageUse, Pipeline, ShaderPacket, images};
-use crate::{DescriptorMaterial, Error, TextureEffects, descriptor::Bound};
+use crate::{DescriptorMaterial, Draw, Error, TextureEffectRows, descriptor::Bound};
 use std::{
     collections::VecDeque,
     sync::{Arc, Mutex, Weak},
@@ -17,7 +17,7 @@ mod retention;
 pub(crate) use retention::Cache;
 mod stats;
 use interface::Interface;
-use local::Local;
+pub(crate) use local::Local;
 
 #[derive(Clone, Default)]
 pub struct LaunchPlan(Arc<Mutex<State>>);
@@ -39,16 +39,24 @@ impl WeakPlan {
 struct State {
     generated: VecDeque<Weak<super::GeneratedIdentity>>,
     binding: Weak<Ready>,
+    local: Weak<Local>,
 }
 
 struct Admission<'a> {
+    site: &'a LaunchPlan,
     pipeline: &'a Pipeline,
     packet: &'a ShaderPacket,
     action: &'a Action,
-    accesses: Option<&'a Arc<TextureEffects>>,
+    local: Option<&'a Arc<Local>>,
 }
 
 impl Admission<'_> {
+    fn local(&self) -> Arc<Local> {
+        self.local
+            .cloned()
+            .unwrap_or_else(|| self.site.local(self.pipeline, self.action))
+    }
+
     fn matches(&self, binding: &Binding) -> Result<(), stats::BindingMiss> {
         binding.matches(
             self.pipeline,
@@ -62,7 +70,7 @@ impl Admission<'_> {
 type BindingLoan = (Arc<Ready>, Option<provenance::Sample>);
 
 pub(super) struct Invocation {
-    accesses: Arc<TextureEffects>,
+    local: Arc<Local>,
     binding: Option<Arc<Ready>>,
 }
 
@@ -109,23 +117,36 @@ impl LaunchPlan {
         action: &Action,
     ) -> Result<(Invocation, Option<provenance::Sample>), Error> {
         stats::request(plan.is_some(), p);
-        let (binding, sample) = if packet
+        let (local, binding, sample) = if packet
             .materials
             .iter()
             .flatten()
             .any(|m| m.ordered_count() != 0)
         {
             stats::deferred();
-            (None, None)
+            let local =
+                plan.map_or_else(|| Local::capture(p, action), |site| site.local(p, action));
+            (local, None, None)
         } else {
             let (binding, sample) = Self::bind(plan, p, packet, action, None)?;
-            (Some(binding), sample)
+            (binding.product.local.clone(), Some(binding), sample)
         };
-        let accesses = binding.as_ref().map_or_else(
-            || Local::effects(p, action),
-            |binding| binding.accesses.clone(),
-        );
-        Ok((Invocation { accesses, binding }, sample))
+        Ok((Invocation { local, binding }, sample))
+    }
+
+    fn local(&self, p: &Pipeline, action: &Action) -> Arc<Local> {
+        if !matches!(action, Action::Draw(_)) {
+            return Local::capture(p, action);
+        }
+        let prior = self.0.lock().unwrap().local.upgrade();
+        if let Some(prior) = prior.filter(|prior| prior.matches(p, action)) {
+            stats::local_effect(true);
+            return prior;
+        }
+        let recipe = Local::capture(p, action);
+        self.0.lock().unwrap().local = Arc::downgrade(&recipe);
+        stats::local_effect(false);
+        recipe
     }
 
     fn bind(
@@ -133,16 +154,22 @@ impl LaunchPlan {
         p: &Pipeline,
         packet: &ShaderPacket,
         action: &Action,
-        accesses: Option<&Arc<TextureEffects>>,
+        local: Option<&Arc<Local>>,
     ) -> Result<BindingLoan, Error> {
         let Some((plan, cache)) = plan.and_then(|site| Some((site, device_cache(p)?))) else {
-            return Binding::build(p, packet, action, accesses).map(|binding| (binding, None));
+            return Binding::build(p, packet, action, || {
+                local.cloned().unwrap_or_else(|| {
+                    plan.map_or_else(|| Local::capture(p, action), |site| site.local(p, action))
+                })
+            })
+            .map(|binding| (binding, None));
         };
         let admission = Admission {
+            site: plan,
             pipeline: p,
             packet,
             action,
-            accesses,
+            local,
         };
         if provenance::enabled() {
             return plan.bind_traced(&cache, admission);
@@ -153,7 +180,7 @@ impl LaunchPlan {
 
     #[cold]
     fn bind_traced(&self, cache: &Cache, admission: Admission<'_>) -> Result<BindingLoan, Error> {
-        let mut visit = provenance::Visit::begin(self, admission.accesses.is_some());
+        let mut visit = provenance::Visit::begin(self, admission.local.is_some());
         let result = self.bind_cached(cache, admission, visit.as_mut());
         let sample = visit.and_then(|visit| visit.finish(&result));
         result.map(|binding| (binding, sample))
@@ -213,7 +240,9 @@ impl LaunchPlan {
             material.launch_key().hash(&mut key);
         }
         let binding = cache.binding(key.finish(), admission, visit)?;
-        self.0.lock().unwrap().binding = Arc::downgrade(&binding);
+        let mut site = self.0.lock().unwrap();
+        site.binding = Arc::downgrade(&binding);
+        site.local = Arc::downgrade(&binding.product.local);
         Ok(binding)
     }
 }
@@ -232,17 +261,18 @@ impl Invocation {
     ) -> Result<(Self, Option<provenance::Sample>), Error> {
         // Ordered resolution changes only read-only sampled rows. Attachment
         // effects remain with their original binding owner.
-        let (binding, sample) = LaunchPlan::bind(plan, p, packet, action, Some(&self.accesses))?;
+        let (binding, sample) = LaunchPlan::bind(plan, p, packet, action, Some(&self.local))?;
         Ok((
             Self {
-                accesses: self.accesses.clone(),
+                local: self.local.clone(),
                 binding: Some(binding),
             },
             sample,
         ))
     }
-    pub(super) fn accesses(&self) -> &Arc<TextureEffects> {
-        &self.accesses
+    pub(super) fn accesses<'a>(&'a self, draw: Option<&'a Draw>) -> Option<TextureEffectRows<'a>> {
+        let draw = draw?;
+        (!self.local.is_empty()).then(|| TextureEffectRows::attachment(&self.local, draw))
     }
     pub(super) fn images(&self) -> &[ImageUse] {
         self.binding.as_ref().map_or(&[], |b| b.images.as_slice())

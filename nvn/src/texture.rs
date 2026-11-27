@@ -9,7 +9,7 @@ pub(crate) mod initial;
 pub(crate) mod packed;
 mod retained;
 mod views;
-pub use effects::TextureEffects;
+pub use effects::{TextureEffectRows, TextureEffects};
 pub(crate) use retained::RetainedView;
 pub(crate) use views::Views;
 
