@@ -30,6 +30,18 @@ pub(crate) fn admit_cpu_write_ranges(
     admit_cpu_access(cpu, &[], ranges)
 }
 
+/// Capture-only observation of the original guarded subset, before publication.
+#[track_caller]
+pub(crate) fn observe_cpu_write_admission(
+    cpu: &mut cpu::Cpu,
+    ranges: &[(u64, u64)],
+    observe: impl FnOnce(&[(u64, u64)]),
+) -> Result<(), BootFault> {
+    let wanted = wanted_ranges(&[], ranges)?;
+    observe(&wanted);
+    admit_wanted(cpu, wanted)
+}
+
 /// Background CPU consumers have no active guest registers or virtual core.
 /// Call before taking their owner; the caller retains and revalidates its own
 /// operand configuration before consuming bytes. Publication uses the same

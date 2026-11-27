@@ -8,6 +8,9 @@ use super::video_audit::{self, Phase};
 use super::video_progress::{Pictures, Region};
 use crate::fault::BootFault;
 
+mod receipt;
+use receipt::Receipt;
+
 pub(super) struct Output {
     pub decoder: u64,
     pub movie_source: u64,
@@ -57,7 +60,13 @@ impl Output {
                 size: a[11],
             },
         ];
-        admit(&planes, cpu)?;
+        let mut receipt = Receipt::begin(self, &planes, x, y);
+        if let Some(receipt) = &mut receipt {
+            receipt.admit(cpu)?;
+        } else {
+            let ranges = preview(&planes, |_| {})?;
+            crate::graphics::admit_cpu_write_ranges(cpu, &ranges)?;
+        }
         // Serialise deliveries only after physical visibility waits. The
         // original stores still check guards and never replay a partial copy.
         let mut pictures = pictures
@@ -75,12 +84,19 @@ impl Output {
                     slot.sequence, slot.pts_ns
                 ),
             );
-            luma = planes[0].copy(store)?;
-            chroma = planes[1].copy(store)?;
+            if let Some(receipt) = &mut receipt {
+                luma = receipt.copy_plane(0)?;
+                chroma = receipt.copy_plane(1)?;
+                receipt.complete();
+            } else {
+                luma = planes[0].copy(store)?;
+                chroma = planes[1].copy(store)?;
+            }
             Ok(())
         })();
         // Stop before private-file IO, progress classification or audit waits.
         let elapsed = timing.map(|started| started.elapsed());
+        drop(receipt);
         if let (Some(audit), Some(sample), Some(elapsed)) = (audit, sample, elapsed) {
             video_audit::lock(audit)?.copied(sample, elapsed, decoder, *index, slot, a, &copied)?;
         }
@@ -148,10 +164,13 @@ struct Plane<'a> {
 // Describe the reached stores using the same clipping and source validation as
 // copying. A failed preview stops there; only the real copy reports that error
 // after its original prefix of stores. Never publish padding or unused capacity.
-fn admit(planes: &[Plane<'_>], cpu: &mut cpu::Cpu) -> Result<(), BootFault> {
+fn preview(
+    planes: &[Plane<'_>],
+    mut stopped: impl FnMut(usize),
+) -> Result<Vec<(u64, u64)>, BootFault> {
     let mut ranges = Vec::with_capacity(2);
     crate::active::with_space(|space| {
-        for plane in planes {
+        for (i, plane) in planes.iter().enumerate() {
             let reached = plane.copy(|address, bytes| {
                 let bytes = bytes.len() as u64;
                 if !space.writable(memory::GuestAddr::new(address), bytes) {
@@ -161,16 +180,25 @@ fn admit(planes: &[Plane<'_>], cpu: &mut cpu::Cpu) -> Result<(), BootFault> {
                 Ok(())
             });
             if reached.is_err() {
+                stopped(i);
                 break;
             }
         }
         Ok(())
     })
     .map_err(|detail| BootFault::Memory { detail })?;
-    crate::graphics::admit_cpu_write_ranges(cpu, &ranges)
+    Ok(ranges)
 }
 
 impl Plane<'_> {
+    fn row_bytes(&self) -> usize {
+        (self.cols as u64).min(self.pitch) as usize
+    }
+
+    fn packed(&self, count: usize) -> bool {
+        self.stride == count && self.pitch == count as u64
+    }
+
     fn copy(
         &self,
         mut write: impl FnMut(u64, &[u8]) -> Result<(), BootFault>,
@@ -179,7 +207,7 @@ impl Plane<'_> {
             source,
             offset,
             stride,
-            cols,
+            cols: _,
             rows,
             destination,
             pitch,
@@ -188,11 +216,11 @@ impl Plane<'_> {
         if destination == 0 {
             return Ok((0, 0));
         }
-        let count = (cols as u64).min(pitch) as usize;
+        let count = self.row_bytes();
         if rows == 0 || count == 0 {
             return Ok((0, 0));
         }
-        if stride == count && pitch == count as u64 {
+        if self.packed(count) {
             // Whole packed rows are one actual guest write, not thousands of
             // address-space lock/store calls. Do not include padding or a partial
             // row beyond the supplied plane size; strided crops keep the row path.

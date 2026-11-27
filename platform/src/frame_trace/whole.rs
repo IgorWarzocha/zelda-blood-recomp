@@ -195,6 +195,7 @@ fn event(kind: &str, narrow: bool) -> bool {
             | "cpu_native_fault_prefix"
             | "cpu_visibility_avoided"
             | "video_delivered"
+            | "video_nv12_delivery"
             | "video_submit_result"
             | "video_acquire_result"
             | "nvn_video_seed"

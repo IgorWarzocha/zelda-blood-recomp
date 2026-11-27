@@ -4,6 +4,7 @@ mod buffers;
 mod cpu_inputs;
 pub(crate) use cpu_inputs::{
     admit_cpu_ranges, admit_cpu_write_ranges, admit_host_cpu_ranges, admit_svc_cpu_ranges,
+    observe_cpu_write_admission,
 };
 mod devices;
 mod operand;
