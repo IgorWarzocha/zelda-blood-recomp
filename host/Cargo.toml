@@ -25,4 +25,5 @@ nvn = { path = "../nvn" }
 platform = { path = "../platform" }
 player = { path = "../player" }
 rt-module = { path = "../rt-module" }
+rangemap = "1.9"
 shader = { path = "../shader" }

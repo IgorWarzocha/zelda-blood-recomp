@@ -38,17 +38,13 @@ impl Planes {
         self.all.set(range, value);
     }
 
-    pub fn set_disjoint(
-        &mut self,
-        ranges: &[Range<u64>],
-        value: OwnerPlane,
-    ) -> super::super::intervals::Splice {
+    pub fn set_disjoint(&mut self, ranges: &[Range<u64>], value: OwnerPlane) {
         if matches!(value, OwnerPlane::Image(_)) {
             self.images.set_disjoint(ranges, value.clone());
         } else {
             self.images.remove_disjoint(ranges);
         }
-        self.all.set_disjoint(ranges, value)
+        self.all.set_disjoint(ranges, value);
     }
 
     pub fn remove(&mut self, range: Range<u64>) {
@@ -57,17 +53,17 @@ impl Planes {
     }
 
     pub fn commit(&mut self, overlay: Self) {
+        if !self.all.any() {
+            // Both indexes in the overlay already describe the accepted
+            // state; no prior coverage needs to survive.
+            *self = overlay;
+            return;
+        }
         let mut changes = overlay.all.into_ranges().peekable();
         let mut runs = Vec::new();
-        let mut splices = 0;
-        let mut ranges = 0;
         while let Some((range, owner)) = changes.next() {
-            splices += 1;
-            ranges += 1;
             // A tiled image owns many disjoint runs. Apply its final overlay
-            // once to both indexes instead of deleting and reinserting each
-            // image-index entry, then walking every run in the authority map.
-            // Unrelated raw allocations need not share a sparse envelope.
+            // as a group so both indexes retain unchanged runs.
             let tiled = matches!(owner, OwnerPlane::Image(_) | OwnerPlane::Mirrored(_));
             if !tiled || changes.peek().is_none_or(|(_, next)| *next != owner) {
                 self.set(range, owner);
@@ -77,15 +73,8 @@ impl Planes {
             while let Some((range, _)) = changes.next_if(|(_, next)| *next == owner) {
                 runs.push(range);
             }
-            ranges += runs.len() - 1;
             self.set_disjoint(&runs, owner);
             runs.clear();
-        }
-        if ranges != 0 {
-            platform::frame_trace::event(
-                "nvn_alias_authority_commit",
-                format_args!("submitted_ranges={ranges} splices={splices}"),
-            );
         }
     }
 
