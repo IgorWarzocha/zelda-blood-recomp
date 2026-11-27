@@ -3,6 +3,7 @@ pub(crate) mod capture;
 mod detile_run;
 mod islands;
 mod linear;
+mod mask_trace;
 mod packed;
 mod raw;
 mod record;
@@ -293,6 +294,9 @@ impl Recorder<'_> {
                 issued_bytes += island_bytes;
                 windows.extend(rects.into_iter().map(|r| (r, false)));
                 continue;
+            }
+            if partial && !reverse && info.format == vk::Format::D32_SFLOAT {
+                mask_trace::depth(image, raw, region, &window, exact);
             }
             issued_bytes += u64::from(window.size);
             if masked && !partial && !reverse && image.0.astc.is_none() {

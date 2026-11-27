@@ -126,6 +126,7 @@ fn event(kind: &str, narrow: bool) -> bool {
                 | "texture_feed"
                 | "texture_retire"
                 | "texture_table_reuse"
+                | "texture_depth_mask"
                 | "nvn_texture_lane_producer"
                 | "nvn_texture_lane_consumer"
                 | "nvn_texture_lane_done"
