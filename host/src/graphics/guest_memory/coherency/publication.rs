@@ -9,7 +9,7 @@ mod direct;
 mod native_raw;
 pub(in crate::graphics) use native_raw::{NativeRawPage, NativeRawPublication};
 mod readiness;
-use direct::{DirectPatch, publish_direct};
+use direct::DirectPatch;
 
 struct PendingPage {
     address: u64,
@@ -22,25 +22,28 @@ struct PendingPage {
 
 pub(in crate::graphics) struct PagePublication {
     pages: Vec<PendingPage>,
-    readback: Option<nvn::Readback>,
+    source: Captured,
     scope: Vec<Range<u64>>,
-    codecs: Vec<(Range<usize>, Packing)>,
     blocked_read: Vec<fault_release::BlockedRead>,
 }
 
-pub(in crate::graphics) struct ReadyRaw {
-    work: PagePublication,
-    direct: bool,
+enum Captured {
+    Mapped,
+    Staged {
+        readback: Option<nvn::Readback>,
+        codecs: Vec<(Range<usize>, Packing)>,
+    },
 }
+
+pub(in crate::graphics) struct ReadyRaw(PagePublication);
 
 impl ReadyRaw {
     pub(in crate::graphics) fn batch(&self) -> Option<u64> {
-        self.work
-            .readback
-            .as_ref()
+        self.0
+            .readback()
             .map(|read| read.receipt().value())
             .or_else(|| {
-                self.work
+                self.0
                     .direct_observations()
                     .map(|receipt| receipt.value())
                     .max()
@@ -48,7 +51,7 @@ impl ReadyRaw {
     }
 
     pub(in crate::graphics) fn direct(&self) -> bool {
-        self.direct
+        matches!(self.0.source, Captured::Mapped)
     }
 }
 
@@ -89,25 +92,38 @@ impl PagePublication {
     }
 
     pub(in crate::graphics) fn inline_direct(&self) -> bool {
-        self.readback.is_none()
-            && self.codecs.is_empty()
-            && matches!(self.pages.as_slice(), [page] if !page.direct.is_empty())
+        matches!(self.source, Captured::Mapped) && self.pages.len() == 1
     }
 
-    pub(in crate::graphics) fn into_ready_raw(self) -> Result<ReadyRaw, Self> {
+    fn readback(&self) -> Option<&nvn::Readback> {
+        match &self.source {
+            Captured::Mapped => None,
+            Captured::Staged { readback, .. } => readback.as_ref(),
+        }
+    }
+
+    pub(in crate::graphics) fn into_ready_raw(
+        mut self,
+        fault: memory::CpuGuardFault,
+        allow_staged: bool,
+    ) -> Result<ReadyRaw, Self> {
+        let original = self.pages.first().is_some_and(|page| {
+            page.address == fault.address && page.generation == fault.generation
+        });
         // All image sources contribute a codec, including ones that need
         // no conversion. A raw readback has no borrowed mapped patches.
-        let direct = self.readback.is_none()
-            && !self.pages.is_empty()
-            && self
-                .pages
-                .iter()
-                .all(|page| !page.direct.is_empty() && page.patches.is_empty());
-        if self.codecs.is_empty() && (self.readback.is_some() || direct) {
-            Ok(ReadyRaw { work: self, direct })
-        } else {
-            Err(self)
+        let raw = match &self.source {
+            Captured::Mapped => true,
+            Captured::Staged { readback, codecs } => {
+                allow_staged && readback.is_some() && codecs.is_empty()
+            }
+        };
+        if !original || !raw {
+            return Err(self);
         }
+        // The broker has already observed actual waits on these receipts.
+        self.blocked_read = Vec::new();
+        Ok(ReadyRaw(self))
     }
 
     fn finish_timeout(self, ns: u64) -> Result<ReadyPage, BootFault> {
@@ -121,18 +137,20 @@ impl PagePublication {
                 return Err(fault("NVN exact host observation did not complete"));
             }
         }
-        let native = self
-            .readback
+        let (readback, codecs) = match self.source {
+            Captured::Mapped => (None, Vec::new()),
+            Captured::Staged { readback, codecs } => (readback, codecs),
+        };
+        let native = readback
             .map(|readback| readback.publish_timeout(ns))
             .transpose()
             .map_err(fault)?;
         let mut decoded = Vec::new();
-        let split = self
-            .codecs
+        let split = codecs
             .iter()
             .find(|(_, p)| !p.direct())
             .map_or(usize::MAX, |(r, _)| r.start);
-        for (r, packing) in self.codecs.into_iter().skip_while(|(r, _)| r.start < split) {
+        for (r, packing) in codecs.into_iter().skip_while(|(r, _)| r.start < split) {
             packing.append(&native.as_ref().unwrap().bytes()[r], &mut decoded);
         }
         let source = Published {
@@ -246,40 +264,48 @@ impl Authority {
             let Some(&generation) = state.guards.at(address) else {
                 continue;
             };
+            let direct = !page.work.direct.is_empty();
             if generation != page.work.generation
                 || state.versions.at(address) != Some(&page.work.submission)
                 || (DETACHED && state.pending_publication_overlap(address..address + PAGE_SIZE))
-                || page.work.direct.iter().any(|patch| {
-                    releases
-                        .observation(patch.range())
-                        .is_none_or(|current| current != patch.release)
-                })
+                || (direct
+                    && !state.publish_direct_page(
+                        memory,
+                        releases,
+                        &guard,
+                        (address, generation),
+                        &page.work.direct,
+                    )?)
             {
                 complete = false;
+                if DETACHED {
+                    // Don't publish more optional neighbours past a stale page.
+                    break;
+                }
                 continue;
             }
-            if let Some((bytes, ranges)) = &page.masked {
-                memory
-                    .canonical_write_ranges(GuestAddr::new(address), bytes, ranges)
-                    .map_err(mem)?;
-            } else if !page.work.direct.is_empty() {
-                publish_direct(memory, address, &page.work.direct)?;
-            } else {
-                let (offset, patch) = &page.work.patches[0];
-                memory
-                    .canonical_write(
-                        GuestAddr::new(address + *offset as u64),
-                        ready.source.slice(patch.clone()),
-                    )
-                    .map_err(mem)?;
+            if !direct {
+                if let Some((bytes, ranges)) = &page.masked {
+                    memory
+                        .canonical_write_ranges(GuestAddr::new(address), bytes, ranges)
+                        .map_err(mem)?;
+                } else {
+                    let (offset, patch) = &page.work.patches[0];
+                    memory
+                        .canonical_write(
+                            GuestAddr::new(address + *offset as u64),
+                            ready.source.slice(patch.clone()),
+                        )
+                        .map_err(mem)?;
+                }
+                if !guard
+                    .release(address, PAGE_SIZE, generation)
+                    .map_err(fault)?
+                {
+                    return Err(fault(("NVN CPU guard changed before publication", address)));
+                }
+                state.published_range(releases, address..address + PAGE_SIZE)?;
             }
-            if !guard
-                .release(address, PAGE_SIZE, generation)
-                .map_err(fault)?
-            {
-                return Err(fault(("NVN CPU guard changed before publication", address)));
-            }
-            state.published_range(releases, address..address + PAGE_SIZE)?;
             if DETACHED {
                 written += 1;
             }

@@ -196,7 +196,45 @@ impl Publisher {
         let Phase::Ordinary(work, bytes) = &mut publication.phase else {
             unreachable!("native guard admission resolved before polling");
         };
-        let work = work.take().unwrap();
+        let bytes = *bytes;
+        let work = match work
+            .take()
+            .unwrap()
+            .into_ready_raw(page, !page.write && *DETACHED_RAW_READBACK)
+        {
+            Ok(work) => {
+                let space = self.space.clone();
+                let raw = self.raw.clone();
+                let traced = platform::frame_trace::event_enabled("nvn_fault_publication");
+                let offered_ns = traced.then(platform::frame_trace::now_ns);
+                let batch = traced.then(|| work.batch()).flatten();
+                let (route, enqueue) = if work.direct() {
+                    ("direct-independent", "direct-independent-enqueue")
+                } else {
+                    ("dma-independent", "dma-independent-enqueue")
+                };
+                if traced {
+                    trace(page, enqueue, batch, false);
+                }
+                return Ok(CpuGuardProgress::PublishIndependent(Box::new(move || {
+                    let worker_start_ns = traced.then(platform::frame_trace::now_ns);
+                    let (committed, written_pages, stage_space_ns) = raw
+                        .commit_ready_raw(&space, work, traced)
+                        .map_err(|error| error.to_string())?;
+                    let (stage_ready_ns, space_acquired_ns) =
+                        stage_space_ns.map_or((None, None), |(a, b)| (Some(a), Some(b)));
+                    platform::frame_trace::event(
+                        "nvn_fault_publication",
+                        format_args!(
+                            "page={} generation={} route={route} pending={batch:?} committed={committed} fault_tid={} fault_offset={} write={} scope_bytes={bytes} published_pages={written_pages} offered_ns={offered_ns:?} worker_start_ns={worker_start_ns:?} stage_ready_ns={stage_ready_ns:?} space_acquired_ns={space_acquired_ns:?}",
+                            page.address, page.generation, page.tid, page.offset, page.write,
+                        ),
+                    );
+                    Ok(())
+                })));
+            }
+            Err(original) => original,
+        };
         if work.inline_direct()
             && let Some(mut guest) = try_lock_publication(&self.device)?
             && let Some(mut memory) = try_space(&self.space)?
@@ -210,50 +248,6 @@ impl Publisher {
                 CpuGuardProgress::Retry
             });
         }
-        let work = if !page.write && *DETACHED_RAW_READBACK {
-            match work.into_ready_raw() {
-                Ok(work) => {
-                    let space = self.space.clone();
-                    let raw = self.raw.clone();
-                    let traced = platform::frame_trace::event_enabled("nvn_fault_publication");
-                    let offered_ns = traced.then(platform::frame_trace::now_ns);
-                    let batch = traced.then(|| work.batch()).flatten();
-                    let route = if work.direct() {
-                        "direct-independent"
-                    } else {
-                        "dma-independent"
-                    };
-                    if traced {
-                        let enqueue = if work.direct() {
-                            "direct-independent-enqueue"
-                        } else {
-                            "dma-independent-enqueue"
-                        };
-                        trace(page, enqueue, batch, false);
-                    }
-                    return Ok(CpuGuardProgress::PublishIndependent(Box::new(move || {
-                        let worker_start_ns = traced.then(platform::frame_trace::now_ns);
-                        let (committed, written_pages, stage_space_ns) = raw
-                            .commit_ready_raw(&space, work, traced)
-                            .map_err(|error| error.to_string())?;
-                        let (stage_ready_ns, space_acquired_ns) =
-                            stage_space_ns.map_or((None, None), |(a, b)| (Some(a), Some(b)));
-                        platform::frame_trace::event(
-                            "nvn_fault_publication",
-                            format_args!(
-                                "page={} generation={} route={route} pending={batch:?} committed={committed} fault_tid={} fault_offset={} write=false published_pages={written_pages} offered_ns={offered_ns:?} worker_start_ns={worker_start_ns:?} stage_ready_ns={stage_ready_ns:?} space_acquired_ns={space_acquired_ns:?}",
-                                page.address, page.generation, page.tid, page.offset,
-                            ),
-                        );
-                        Ok(())
-                    })));
-                }
-                Err(original) => original,
-            }
-        } else {
-            work
-        };
-        let bytes = *bytes;
         let space = self.space.clone();
         let device = self.device.clone();
         Ok(CpuGuardProgress::Work(Box::new(move || {

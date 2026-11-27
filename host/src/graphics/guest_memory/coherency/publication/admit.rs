@@ -174,9 +174,8 @@ impl Resources {
             }
             return Ok(Some(PagePublication {
                 pages,
-                readback: None,
+                source: Captured::Mapped,
                 scope: scopes,
-                codecs: Vec::new(),
                 blocked_read,
             }));
         }
@@ -241,9 +240,8 @@ impl Resources {
                 );
                 return Ok(Some(PagePublication {
                     pages,
-                    readback: None,
+                    source: Captured::Mapped,
                     scope: scopes,
-                    codecs: Vec::new(),
                     blocked_read: Vec::new(),
                 }));
             }
@@ -314,9 +312,8 @@ impl Resources {
         }
         Ok(Some(PagePublication {
             pages,
-            readback,
+            source: Captured::Staged { readback, codecs },
             scope: scopes,
-            codecs,
             blocked_read: Vec::new(),
         }))
     }

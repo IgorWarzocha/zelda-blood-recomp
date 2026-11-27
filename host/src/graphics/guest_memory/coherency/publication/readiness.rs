@@ -14,8 +14,8 @@ impl PagePublication {
         &self,
     ) -> Result<Option<nvn::HostObservation>, BootFault> {
         let receipts = self
-            .readback
-            .iter()
+            .readback()
+            .into_iter()
             .map(|readback| readback.receipt().clone().into())
             .chain(self.direct_observations());
         let earliest = first_pending(receipts)?;

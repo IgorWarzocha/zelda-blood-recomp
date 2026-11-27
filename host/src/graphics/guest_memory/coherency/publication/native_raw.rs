@@ -37,9 +37,8 @@ impl PagePublication {
         let exact_scope = matches!(self.scope.as_slice(), [scope]
             if scope.start == fault.address && scope.end - scope.start == PAGE_SIZE);
         let exact_direct = matches!(self.pages.as_slice(), [page] if
-            page.address == fault.address && page.generation == fault.generation
-            && page.patches.is_empty() && !page.direct.is_empty());
-        if !exact_scope || !exact_direct || self.readback.is_some() || !self.codecs.is_empty() {
+            page.address == fault.address && page.generation == fault.generation);
+        if !exact_scope || !exact_direct || !matches!(self.source, Captured::Mapped) {
             return Err(self);
         }
         let page = self.pages.into_iter().next().unwrap();
@@ -149,7 +148,7 @@ impl NativeRawPublication {
     ) -> Result<(bool, usize, Option<(u64, u64)>), BootFault> {
         // Carry original guards, writers and direct release identities into
         // canonical commit. An issue in progress leaves pending authority.
-        let ready = work.work.finish_ready()?;
+        let ready = work.0.finish_ready()?;
         let ready_ns = traced.then(platform::frame_trace::now_ns);
         let mut memory = locked_space(space)?;
         let space_ns = traced.then(platform::frame_trace::now_ns);
@@ -264,40 +263,19 @@ impl NativeRawPublication {
         {
             return Ok(false);
         }
-        let mut releases = self.releases.lock();
-        if ready.patches.iter().any(|patch| {
-            let expected = patch.range();
-            !releases
-                .ranges
-                .overlaps(expected.clone())
-                .next()
-                .is_some_and(|(part, current)| part == expected && current == &patch.release)
-        }) {
-            return Ok(false);
-        }
         let guard = memory
             .cpu_guard()
             .ok_or_else(|| fault("missing armed native raw CPU guard"))?;
-        publish_direct(memory, address, &ready.patches)?;
-        for patch in &ready.patches {
-            releases.ranges.remove(patch.range());
+        if !state.publish_direct_page(
+            memory,
+            &self.releases,
+            &guard,
+            (address, generation),
+            &ready.patches,
+        )? {
+            return Ok(false);
         }
-        let lineage = releases.lineage.clone();
-        drop(releases);
-        if !guard
-            .release(address, PAGE_SIZE, generation)
-            .map_err(fault)?
-        {
-            return Err(fault((
-                "native raw CPU guard changed before publication",
-                address,
-            )));
-        }
-        state.forget_published(page.clone());
         ready.trace_points("nvn_native_point_publish")?;
-        if let Some(trace) = lineage {
-            trace.cpu_publish(&page);
-        }
         if platform::frame_trace::event_enabled("nvn_cpu_direct_raw") {
             platform::frame_trace::event(
                 "nvn_cpu_direct_raw",

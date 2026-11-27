@@ -127,7 +127,50 @@ impl DirectPatch {
     }
 }
 
-pub(super) fn publish_direct(
+impl State {
+    pub(super) fn publish_direct_page(
+        &mut self,
+        memory: &mut memory::AddressSpace,
+        releases: &residency::HostReleases,
+        guard: &memory::CpuGuard,
+        (address, generation): (u64, u64),
+        patches: &[DirectPatch],
+    ) -> Result<bool, BootFault> {
+        // The authority owner guards this page, but alias damage can revoke
+        // a physical release. Keep its ledger loan through the mapped copy.
+        let mut visible = releases.lock();
+        if patches.iter().any(|patch| {
+            let expected = patch.range();
+            !visible
+                .ranges
+                .overlaps(expected.clone())
+                .next()
+                .is_some_and(|(part, current)| part == expected && current == &patch.release)
+        }) {
+            return Ok(false);
+        }
+        publish_direct(memory, address, patches)?;
+        for patch in patches {
+            visible.ranges.remove(patch.range());
+        }
+        let lineage = visible.lineage.clone();
+        drop(visible);
+        if !guard
+            .release(address, PAGE_SIZE, generation)
+            .map_err(fault)?
+        {
+            return Err(fault(("NVN CPU guard changed before publication", address)));
+        }
+        let page = address..address + PAGE_SIZE;
+        self.forget_published(page.clone());
+        if let Some(trace) = lineage {
+            trace.cpu_publish(&page);
+        }
+        Ok(true)
+    }
+}
+
+fn publish_direct(
     memory: &mut memory::AddressSpace,
     page: u64,
     patches: &[DirectPatch],
