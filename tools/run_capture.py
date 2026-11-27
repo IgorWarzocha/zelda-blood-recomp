@@ -22,7 +22,7 @@ def arguments(parser):
     parser.add_argument("--frame-causal-guest", type=int, metavar="THREAD_ID",
                         help="include detailed wait-to-CPU-event edges for one guest thread in the whole capture")
     parser.add_argument("--frame-causal-ordered-material", action="store_true",
-                        help="with whole-on-trigger: capture bounded ordered material identities and their alias and native binding routes")
+                        help="with whole-on-trigger: capture bounded ordered material ownership and readback batch, queue, page and image retirement receipts")
 
 
 def validate(parser, args):

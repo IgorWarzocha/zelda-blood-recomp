@@ -60,6 +60,8 @@ impl Focus {
 
     pub(in crate::frame_trace) fn event(&self, kind: &str) -> bool {
         if self.ordered_material {
+            // Preserve the accepted readback batch, its actual queue call and
+            // fault-checked page publication, plus direct-image retirement.
             return matches!(
                 kind,
                 "capture_start"
@@ -69,6 +71,12 @@ impl Focus {
                     | "present_complete"
                     | "nvn_ordered_material"
                     | "nvn_ordered_material_owners"
+                    | "nvn_cpu_readback"
+                    | "nvn_readback_copy_groups"
+                    | "nvn_queue_submit"
+                    | "nvn_fault_publication"
+                    | "nvn_alias_transfers_accepted"
+                    | "nvn_graphics_transfer_retirement"
             );
         }
         let narrow = self.narrow();
