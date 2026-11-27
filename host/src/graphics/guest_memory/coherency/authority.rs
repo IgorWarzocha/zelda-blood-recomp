@@ -149,6 +149,51 @@ impl Authority {
 }
 
 impl State {
+    /// The broker can nominate neighbours. Only the same current guard and
+    /// original writer may widen an observation beyond its faulting page.
+    pub(super) fn native_fault_scope(
+        &self,
+        page: memory::CpuGuardFault,
+    ) -> Result<Range<u64>, BootFault> {
+        let address = page.address;
+        let first = add(address, PAGE_SIZE)?;
+        let limit = add(address, page.max_bytes)?;
+        let Some((span, generation)) = self.guards.overlaps(address..limit).next() else {
+            return Ok(address..first);
+        };
+        if span.start != address || *generation != page.generation {
+            return Ok(address..first);
+        }
+        let Some((written, _)) = self.versions.overlaps(address..span.end).next() else {
+            return Ok(address..first);
+        };
+        if written.start != address {
+            return Ok(address..first);
+        }
+        let window = memory::CpuGuardFault::OBSERVATION_WINDOW_BYTES;
+        let mut end = written.end;
+        if end - address > window {
+            // Widen a stream only for one contiguous staged raw source.
+            let raw_end = self
+                .raw
+                .overlaps(address..end)
+                .next()
+                .filter(|(raw, owner)| {
+                    raw.start == address
+                        && owner.0.has_mapped_raw()
+                        && !owner.0.direct_publication(false)
+                })
+                .map_or(address, |(raw, _)| raw.end / PAGE_SIZE * PAGE_SIZE);
+            let image_start = self
+                .images
+                .range(address..end)
+                .find(|(_, entries)| !entries.is_empty())
+                .map_or(end, |(&page, _)| page);
+            end = raw_end.min(image_start).max(address + window);
+        }
+        Ok(address..end)
+    }
+
     pub(super) fn pending_publication_overlap(&self, page: Range<u64>) -> bool {
         self.pending
             .as_ref()

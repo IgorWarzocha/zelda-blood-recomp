@@ -1,5 +1,5 @@
 //! Capture exact CPU consumers before recording their visibility work.
-use super::*;
+use super::{packed::PackedRaw, *};
 
 impl Resources {
     pub(in crate::graphics::guest_memory::coherency) fn begin_publication(
@@ -67,13 +67,7 @@ impl Resources {
                 direct &= !mapped.is_empty();
                 direct_sources.push(mapped);
             }
-            pages.push(PendingPage {
-                address,
-                generation,
-                submission,
-                patches: Vec::new(),
-                direct: Vec::new(),
-            });
+            pages.push(PendingPage::new(address, generation, submission));
         }
         if pages.is_empty() {
             return Ok(None);
@@ -179,73 +173,34 @@ impl Resources {
                 blocked_read,
             }));
         }
-        // A direct publication owns exact slices and receipts, not a staging
-        // layout. Only the real DMA/image fallback needs packed offsets.
-        let mut buffers = Vec::new();
-        let mut offset = 0;
-        for page in &mut pages {
-            for (range, owner) in state.raw.overlaps(page.address..page.address + PAGE_SIZE) {
-                append_read(
-                    &owner.0,
-                    range,
-                    page.address,
-                    &mut page.patches,
-                    &mut offset,
-                    &mut buffers,
-                )?;
-            }
-        }
-        let spans = buffers
-            .into_iter()
-            .map(|r| r.pool.cpu_slice(r.range.start, r.size()))
-            .collect::<Result<Vec<_>, _>>()?;
+        let packed = PackedRaw::capture::<false>(&state, &mut pages)?
+            .expect("unbounded raw packing cannot decline");
         if fault_page == Some(pages[0].address)
-            && offset != 0
-            && offset <= direct::FAULT_LOAN_BYTES
-            && spans.len() <= direct::FAULT_LOAN_SPANS
-            && pages.iter().all(|page| {
-                !page.patches.is_empty()
-                    && state.images.get(&page.address).is_none_or(Vec::is_empty)
-            })
-            && self.aliases.observes_only_raw(&spans)
+            && let Some(release) = packed.lend(&state, &self.aliases, device, &mut pages)?
         {
-            let newest = &pages
-                .iter()
-                .max_by_key(|page| page.submission.0.value())
-                .unwrap()
-                .submission
-                .0;
-            if let Some(release) = device.lend_observed_host_raw(newest, &spans)
-                && pages
-                    .iter()
-                    .all(|page| release.same_timeline(&page.submission.0))
-            {
-                let newest = newest.value();
-                // Publish the exact release under the same live page
-                // authority used to qualify the loan. A concurrent detached
-                // publisher may revoke it after this cut; commit rechecks
-                // that exact identity rather than reacquiring a release.
-                let visible = self.aliases.record_observed_host_raw(&spans, &release);
-                drop(state);
-                direct::lend_packed_raw(&mut pages, &spans, &visible)?;
-                platform::frame_trace::event(
-                    "nvn_fault_bulk_release_loan",
-                    format_args!(
-                        "first_page={} pages={} sources={} raw_bytes={offset} newest_producer={newest} release={}",
-                        pages[0].address,
-                        pages.len(),
-                        spans.len(),
-                        release.value(),
-                    ),
-                );
-                return Ok(Some(PagePublication {
-                    pages,
-                    source: Captured::Mapped,
-                    scope: scopes,
-                    blocked_read: Vec::new(),
-                }));
-            }
+            platform::frame_trace::event(
+                "nvn_fault_bulk_release_loan",
+                format_args!(
+                    "first_page={} pages={} sources={} raw_bytes={} newest_producer={} release={}",
+                    pages[0].address,
+                    pages.len(),
+                    packed.spans.len(),
+                    packed.bytes,
+                    pages.iter().map(|p| p.submission.0.value()).max().unwrap(),
+                    release.value(),
+                ),
+            );
+            return Ok(Some(PagePublication {
+                pages,
+                source: Captured::Mapped,
+                scope: scopes,
+                blocked_read: Vec::new(),
+            }));
         }
+        let PackedRaw {
+            spans,
+            bytes: mut offset,
+        } = packed;
         let mut sources = spans
             .iter()
             .cloned()

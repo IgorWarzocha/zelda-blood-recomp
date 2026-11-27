@@ -1,21 +1,16 @@
 use super::*;
 
-// Uncached BAR reads are not a substitute for bulk DMA. Only a bounded
-// native fault with an existing broad release can bypass its queue trip.
-pub(super) const FAULT_LOAN_BYTES: usize = 32 * 1024;
-pub(super) const FAULT_LOAN_SPANS: usize = 64;
-
 pub(super) fn lend_packed_raw(
     pages: &mut [PendingPage],
     spans: &[nvn::PhysicalSlice],
-    release: &residency::HostVisible,
-) -> Result<(), BootFault> {
+    visible: &residency::Intervals<residency::HostVisible>,
+) -> Result<bool, BootFault> {
     let mut spans = spans.iter().peekable();
     let mut base = 0;
     // append_read produced the same ordered packed offsets and coalesced
     // source spans, so each patch must be wholly inside one source.
-    for page in pages {
-        for (at, patch) in std::mem::take(&mut page.patches) {
+    for page in pages.iter_mut() {
+        for (at, patch) in &page.patches {
             while spans
                 .peek()
                 .is_some_and(|span| base + span.size() as usize <= patch.start)
@@ -29,15 +24,42 @@ pub(super) fn lend_packed_raw(
             let span = span
                 .slice(offset as u64, patch.len() as u64)
                 .map_err(fault)?;
-            page.direct.push(DirectPatch {
-                at,
-                span,
-                release: release.clone(),
-                point: None,
-            });
+            if !append_loan(visible, &page.submission, *at, &span, &mut page.direct)? {
+                return Ok(false);
+            }
         }
     }
-    Ok(())
+    for page in pages {
+        page.patches = Vec::new();
+    }
+    Ok(true)
+}
+
+pub(super) fn append_loan(
+    ranges: &residency::Intervals<residency::HostVisible>,
+    writer: &WriteReceipt,
+    at: usize,
+    span: &nvn::PhysicalSlice,
+    patches: &mut Vec<DirectPatch>,
+) -> Result<bool, BootFault> {
+    let start = span.address();
+    let end = add(start, span.size())?;
+    let mut cursor = start;
+    for (part, release) in ranges.overlaps(start..end) {
+        if cursor != part.start || !release.receipt().same_timeline(&writer.0) {
+            return Ok(false);
+        }
+        let offset = part.start - start;
+        DirectPatch::append(
+            patches,
+            at + offset as usize,
+            span.slice(offset, part.end - part.start).map_err(fault)?,
+            release,
+            Some(&writer.0),
+        )?;
+        cursor = part.end;
+    }
+    Ok(cursor == end)
 }
 
 impl residency::Aliases {

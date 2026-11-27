@@ -8,6 +8,7 @@ mod bulk;
 mod direct;
 mod native_raw;
 pub(in crate::graphics) use native_raw::{NativeRawPage, NativeRawPublication};
+mod packed;
 mod readiness;
 use direct::DirectPatch;
 
@@ -18,6 +19,18 @@ struct PendingPage {
     // (page offset, tightly packed GPU staging range)
     patches: Vec<(usize, Range<usize>)>,
     direct: Vec<DirectPatch>,
+}
+
+impl PendingPage {
+    fn new(address: u64, generation: u64, submission: WriteReceipt) -> Self {
+        Self {
+            address,
+            generation,
+            submission,
+            patches: Vec::new(),
+            direct: Vec::new(),
+        }
+    }
 }
 
 pub(in crate::graphics) struct PagePublication {

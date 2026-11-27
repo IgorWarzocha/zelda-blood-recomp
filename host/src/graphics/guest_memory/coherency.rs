@@ -7,6 +7,7 @@ mod capture;
 mod events;
 pub(in crate::graphics) use events::EventValue;
 mod fault_cut;
+pub(in crate::graphics) use fault_cut::FaultCutLoan;
 mod fault_release;
 mod first_write;
 mod image_seed;
@@ -207,50 +208,12 @@ impl Resources {
         page: memory::CpuGuardFault,
     ) -> Result<(Option<PagePublication>, u64), BootFault> {
         let address = page.address;
-        let first_end = add(address, PAGE_SIZE)?;
-        let mut end = first_end;
-        if page.max_bytes > PAGE_SIZE {
-            let state = self.coherence.authority.lock()?;
-            let limit = add(address, page.max_bytes)?;
-            if let Some((span, generation)) = state.guards.overlaps(address..limit).next()
-                && span.start == address
-                && *generation == page.generation
-            {
-                // A guard survives subsequent writes. Equal guard generations
-                // alone must not make this CPU fault wait for a later producer
-                // on a neighbouring page. Observe only one receipt's prefix.
-                if let Some((written, _)) = state.versions.overlaps(address..span.end).next()
-                    && written.start == address
-                {
-                    end = written.end;
-                    let window = memory::CpuGuardFault::OBSERVATION_WINDOW_BYTES;
-                    if end - address > window {
-                        // A stream hint can widen only one physical linear
-                        // DMA source, never fragmented or converted images.
-                        // The original guard and writer already cap the end.
-                        let raw_end = state
-                            .raw
-                            .overlaps(address..end)
-                            .next()
-                            .filter(|(raw, owner)| {
-                                raw.start == address
-                                    && owner.0.has_mapped_raw()
-                                    && !owner.0.direct_publication(false)
-                            })
-                            .map_or(address, |(raw, _)| raw.end / PAGE_SIZE * PAGE_SIZE);
-                        let image_start = state
-                            .images
-                            .range(address..end)
-                            .find(|(_, entries)| !entries.is_empty())
-                            .map_or(end, |(&page, _)| page);
-                        // Preserve the ordinary window when the candidate
-                        // cannot supply even that prefix as one raw source.
-                        end = raw_end.min(image_start).max(address + window);
-                    }
-                }
-            }
-        }
-        let bytes = end - address;
+        let scope = if page.max_bytes > PAGE_SIZE {
+            self.coherence.authority.lock()?.native_fault_scope(page)?
+        } else {
+            address..add(address, PAGE_SIZE)?
+        };
+        let bytes = scope.end - address;
         trace_cpu_observation(
             if page.write {
                 "native_write_fault"
@@ -261,9 +224,8 @@ impl Resources {
             address,
             bytes,
         );
-        let scopes = publication::scopes([(address, bytes)])?;
         Ok((
-            self.begin_observation(device, scopes, Some(address), !page.write)?,
+            self.begin_observation(device, vec![scope], Some(address), !page.write)?,
             bytes,
         ))
     }

@@ -1,6 +1,6 @@
 //! Native page faults are serviced without guest TLS or virtual-core handoff.
 use super::fault;
-use super::guest_memory::{NativeRawPage, NativeRawPublication, PagePublication};
+use super::guest_memory::{FaultCutLoan, NativeRawPage, NativeRawPublication, PagePublication};
 use super::native_backend::{GuestDevice, SharedDevice, lock_device, try_lock_publication};
 use crate::{fault::BootFault, map::SharedSpace};
 use memory::{CpuGuardBroker, CpuGuardFault, CpuGuardOwner, CpuGuardProgress};
@@ -54,7 +54,7 @@ struct Publication {
 }
 
 enum Admission {
-    Attached(Option<PagePublication>, u64),
+    Captured(Option<PagePublication>, u64),
     Raw(NativeRawPage),
 }
 
@@ -145,7 +145,7 @@ impl Publisher {
                 .take()
                 .ok_or_else(|| fault("native guard admission did not return its result"))?;
             publication.phase = match admitted {
-                Admission::Attached(work, bytes) => Phase::Ordinary(work, bytes),
+                Admission::Captured(work, bytes) => Phase::Ordinary(work, bytes),
                 Admission::Raw(raw) => Phase::Raw(Some(raw)),
             };
         }
@@ -316,9 +316,14 @@ fn admit_native_page(
             match try_lock_publication(native)? {
                 Some(guest) => guest,
                 None => {
-                    if let Some(work) = raw.wait_for_fault_cut(page)? {
+                    if let Some(loan) = raw.wait_for_fault_cut(page)? {
                         trace_fault_site(page);
-                        return Ok(Admission::Raw(work));
+                        return Ok(match loan {
+                            FaultCutLoan::Page(work) => Admission::Raw(work),
+                            FaultCutLoan::Range(work, bytes) => {
+                                Admission::Captured(Some(work), bytes)
+                            }
+                        });
                     }
                     lock_device(native)?
                 }
@@ -343,7 +348,7 @@ fn admit_native_page(
     } else {
         None
     };
-    Ok(Admission::Attached(work, bytes))
+    Ok(Admission::Captured(work, bytes))
 }
 
 fn trace_fault_site(page: CpuGuardFault) {

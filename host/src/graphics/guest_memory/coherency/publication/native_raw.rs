@@ -1,9 +1,13 @@
 //! Native faults whose exact mapped bytes already have live host releases.
 //! Exact releases and fault verdicts govern readiness, never retirement.
 use super::{
-    super::{authority::Authority, fault_cut::FaultCuts},
+    super::{
+        authority::Authority,
+        fault_cut::{FaultCutLoan, FaultCuts},
+    },
     *,
 };
+use direct::append_loan;
 use residency::HostReleases;
 
 #[derive(Clone)]
@@ -132,9 +136,9 @@ impl NativeRawPublication {
     pub(in crate::graphics) fn wait_for_fault_cut(
         &self,
         fault: memory::CpuGuardFault,
-    ) -> Result<Option<NativeRawPage>, BootFault> {
+    ) -> Result<Option<FaultCutLoan>, BootFault> {
         let page = self.cuts.wait(fault)?;
-        if let Some(raw) = &page {
+        if let Some(FaultCutLoan::Page(raw)) = &page {
             raw.trace_loan()?;
         }
         Ok(page)
@@ -316,33 +320,6 @@ fn raw_writer<'a>(
         .at(address)
         .map(Some)
         .ok_or_else(|| fault("missing native raw CPU page receipt"))
-}
-
-fn append_loan(
-    ranges: &residency::Intervals<residency::HostVisible>,
-    writer: &WriteReceipt,
-    at: usize,
-    span: &nvn::PhysicalSlice,
-    patches: &mut Vec<DirectPatch>,
-) -> Result<bool, BootFault> {
-    let start = span.address();
-    let end = add(start, span.size())?;
-    let mut cursor = start;
-    for (part, release) in ranges.overlaps(start..end) {
-        if cursor != part.start || !release.receipt().same_timeline(&writer.0) {
-            return Ok(false);
-        }
-        let offset = part.start - start;
-        DirectPatch::append(
-            patches,
-            at + offset as usize,
-            span.slice(offset, part.end - part.start).map_err(fault)?,
-            release,
-            Some(&writer.0),
-        )?;
-        cursor = part.end;
-    }
-    Ok(cursor == end)
 }
 
 impl NativeRawPage {

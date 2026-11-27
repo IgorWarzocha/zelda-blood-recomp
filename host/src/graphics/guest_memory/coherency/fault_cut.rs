@@ -1,5 +1,5 @@
-//! An original native read waiting for a queue pump can take a release from
-//! that pump before the SDK owner becomes available.
+//! An original native fault waiting for a queue pump can take that pump's
+//! accepted release before the SDK owner becomes available.
 use super::*;
 use std::sync::{Condvar, Mutex};
 
@@ -23,11 +23,16 @@ enum Request {
     #[default]
     Idle,
     Waiting(memory::CpuGuardFault),
-    Ready(Result<NativeRawPage, BootFault>),
+    Ready(Result<FaultCutLoan, BootFault>),
     Closed,
 }
 
 pub(in crate::graphics) struct FaultCutWindow(Arc<Slot>);
+
+pub(in crate::graphics) enum FaultCutLoan {
+    Page(NativeRawPage),
+    Range(PagePublication, u64),
+}
 
 impl Resources {
     pub(in crate::graphics) fn native_fault_cut_window(&self) -> FaultCutWindow {
@@ -44,7 +49,14 @@ impl Resources {
         };
         // Under the same queue owner that committed the cut. The waiter can
         // only leave on delivery or window close, not while we qualify it.
-        let result = match self.lend_native_fault_cut(device, batch, fault) {
+        let loan = if fault.max_bytes == PAGE_SIZE {
+            self.lend_native_fault_cut(device, batch, fault)
+                .map(|loan| loan.map(FaultCutLoan::Page))
+        } else {
+            self.lend_wide_fault_cut(device, batch, fault)
+                .map(|loan| loan.map(|(work, bytes)| FaultCutLoan::Range(work, bytes)))
+        };
+        let result = match loan {
             Ok(None) => return,
             Ok(Some(raw)) => Ok(raw),
             Err(error) => Err(error),
@@ -56,13 +68,13 @@ impl Resources {
 
 impl FaultCuts {
     pub(super) fn eligible(fault: memory::CpuGuardFault) -> bool {
-        !fault.write && fault.max_bytes == PAGE_SIZE
+        (!fault.write && fault.max_bytes == PAGE_SIZE) || fault.max_bytes > PAGE_SIZE
     }
 
     pub(super) fn wait(
         &self,
         fault: memory::CpuGuardFault,
-    ) -> Result<Option<NativeRawPage>, BootFault> {
+    ) -> Result<Option<FaultCutLoan>, BootFault> {
         let mut window = self.0.lock();
         if !window.pumping {
             return Ok(None);
