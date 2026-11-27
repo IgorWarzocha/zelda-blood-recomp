@@ -22,7 +22,8 @@ pub use repair::DepthRepair;
 pub(crate) use workspace::{Cache, Workspace};
 
 use crate::{
-    Error, Recorder, Surface, TextureRegion, allocation::Span, commands::Op, texture::block_geometry,
+    Error, Recorder, Surface, TextureRegion, allocation::Span, commands::Op,
+    texture::block_geometry,
 };
 use ash::vk;
 use region::merge;
