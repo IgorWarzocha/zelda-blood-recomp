@@ -392,11 +392,12 @@ impl Recorder<'_> {
             platform::frame_trace::event(
                 "nvn_tile_alias_window",
                 format_args!(
-                    "image={:x} image_lease_bytes={} raw_pool={raw_pool:?} raw_base={:#x} raw_flags={:#x} format={} reverse={reverse} encoded={} chunks={} previous_bytes={previous_bytes} issued_bytes={issued_bytes} seed_bytes_avoided={seed_bytes_avoided} ranges={}",
+                    "image={:x} image_lease_bytes={} raw_pool={raw_pool:?} raw_base={:#x} backing_offset={} backing_bytes={} format={} reverse={reverse} encoded={} chunks={} previous_bytes={previous_bytes} issued_bytes={issued_bytes} seed_bytes_avoided={seed_bytes_avoided} ranges={}",
                     image.identity(),
                     image.allocation_bytes(),
                     buffer.address,
-                    buffer.memory.flags.as_raw(),
+                    raw.span.offset,
+                    raw.size(),
                     info.format.as_raw(),
                     image.0.astc.is_some(),
                     chunks.len(),
