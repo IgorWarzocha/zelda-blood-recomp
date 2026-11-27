@@ -18,6 +18,8 @@ Kernel BO migration can change backing while the Vulkan handle and BDA stay stab
 
 Follow an actual hot range to placement, original publication and next consumer. Reclaim cold replicas and idle blocks before moving whole pools. Verify actual movement and service with [AMDGPU interfaces](https://docs.kernel.org/gpu/amdgpu/index.html), [DRM fdinfo](https://docs.kernel.org/gpu/drm-usage-stats.html) or a compatible RMV trace. A movement event does not measure transferred PCIe bytes.
 
+When only the compressed ASTC archive exceeds the advisory local reserve, the private texture queue can fill and decode from a compatible nonlocal archive directly. The decoded image stays local and later encoded transfers use the original archive. Lack of system capacity or compatibility keeps the inline path. Compare exact producer/first-consumer receipts before crediting the queue move.
+
 ## SDMA
 
 Use SDMA for a substantial, already independent, representation-preserving copy class. It cannot decode ASTC, apply an arbitrary guest swizzle, scale or resolve samples. On [RADV](https://docs.mesa3d.org/drivers/radv.html), a buffer copy on the graphics family can use CP DMA or compute. Transfer-family image copies can take gang compute or use temporary storage if the exact format, tiling, pitch or extent declines SDMA. Inspect `radv_meta_buffer.c`, `radv_meta_copy.c` and `radv_sdma.c` in the Mesa reference described in the [source map](../SOURCE-MAP.md), using the installed driver revision.

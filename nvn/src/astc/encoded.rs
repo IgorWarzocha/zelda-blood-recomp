@@ -30,11 +30,23 @@ impl Plane {
     }
 
     pub(super) fn new(image: &Surface, format: Format) -> Result<Self, Error> {
-        Self::allocate(image, format, |ctx, size| Buffer::astc_blocks(ctx, size))
+        Self::allocate(image, format, |ctx, size| {
+            Buffer::astc_blocks(ctx, size, false)
+        })
     }
 
-    pub(super) fn device_seed(image: &Surface, format: Format) -> Result<Self, Error> {
-        Self::allocate(image, format, |ctx, size| Buffer::new(ctx, size, false))
+    pub(super) fn device_seed(
+        image: &Surface,
+        format: Format,
+        archive: bool,
+    ) -> Result<Self, Error> {
+        Self::allocate(image, format, |ctx, size| {
+            if archive {
+                Buffer::astc_blocks(ctx, size, true)
+            } else {
+                Buffer::new(ctx, size, false)
+            }
+        })
     }
 
     fn allocate(

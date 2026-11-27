@@ -98,18 +98,19 @@ impl InitialSeed {
 }
 
 impl Decoder {
-    /// Bind the decoder directly to the virgin device-local plane that the
-    /// tiling kernel will fill. The same plane serves later encoded copies.
+    /// Bind the decoder directly to the virgin plane that the tiling kernel
+    /// fills. The same plane serves later encoded copies without rehydration.
     pub(crate) fn device_seed(
         &self,
         image: &Surface,
         parts: impl Iterator<Item = (TextureRegion, u64)>,
+        archive: bool,
     ) -> Result<Payload, Error> {
         let format = image
             .0
             .astc
             .ok_or(Error::Invalid("device ASTC seed target"))?;
-        let plane = Plane::device_seed(image, format)?;
+        let plane = Plane::device_seed(image, format, archive)?;
         let uploads = parts
             .map(|(region, bytes)| {
                 let blocks = plane.blocks(format, region)?;

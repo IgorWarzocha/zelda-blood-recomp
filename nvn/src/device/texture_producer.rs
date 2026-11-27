@@ -202,11 +202,26 @@ impl Lane {
             0
         };
         let extra_local = plan.encoded + expansion;
+        let mut archive = false;
         if extra_local != 0 {
-            let budget = ctx.renderer.device_memory_budget();
-            if !budget.is_some_and(|[used, limit]| {
-                used.saturating_add(extra_local) < limit.saturating_sub(limit / 5)
-            }) {
+            let (budget, host) = ctx.renderer.runtime_memory_headroom();
+            let fits = |bytes| {
+                bytes == 0
+                    || budget.is_some_and(|[used, limit]| {
+                        used.saturating_add(bytes) < limit.saturating_sub(limit / 5)
+                    })
+            };
+            let local = fits(extra_local);
+            if !local {
+                // The fallback would already archive these exact blocks in
+                // system memory. Keep producing them on the private queue
+                // rather than making graphics run the decode at first use.
+                archive = plan.encoded != 0
+                    && family != ctx.family
+                    && fits(expansion)
+                    && host.is_some_and(|bytes| bytes > (2 << 30) + plan.encoded);
+            }
+            if !local && !archive {
                 let reason = if plan.encoded != 0 {
                     "encoded-local-budget"
                 } else {
@@ -236,8 +251,14 @@ impl Lane {
             Err(error) => return Err(error),
         };
         let decode = if plan.encoded != 0 {
-            match self.astc.device_seed(&image, plan.encoded_parts()) {
+            match self.astc.device_seed(&image, plan.encoded_parts(), archive) {
                 Ok(decode) => Some(decode),
+                Err(Error::NoDevice(_) | Error::Vulkan(vk::Result::ERROR_OUT_OF_HOST_MEMORY))
+                    if archive =>
+                {
+                    decline("encoded-archive-unavailable");
+                    return Ok(None);
+                }
                 Err(Error::Vulkan(vk::Result::ERROR_OUT_OF_DEVICE_MEMORY)) => {
                     decline("encoded-local-allocation");
                     return Ok(None);
@@ -331,7 +352,7 @@ impl Lane {
         platform::frame_trace::event(
             "nvn_texture_lane_producer",
             format_args!(
-                "producer={value} image={:x} family={family} format={} packed_bytes={bytes} capture={capture} dense_bytes={} dense_scratch={} strips={} encoded_bytes={} slots={} live_bytes={}",
+                "producer={value} image={:x} family={family} format={} packed_bytes={bytes} capture={capture} dense_bytes={} dense_scratch={} strips={} encoded_bytes={} encoded_archive={archive} slots={} live_bytes={}",
                 image.identity(),
                 info.format.as_raw(),
                 plan.dense_bytes,

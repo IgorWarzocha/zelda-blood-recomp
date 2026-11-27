@@ -61,7 +61,7 @@ enum Placement {
     Mapped(vk::MemoryPropertyFlags),
     RawArena(bool),
     CpuVisibleLocal,
-    AstcBlocks,
+    AstcBlocks { require_system: bool },
     PackedCapture,
     Predicate,
 }
@@ -104,8 +104,12 @@ impl Buffer {
     }
 
     #[track_caller]
-    pub(crate) fn astc_blocks(ctx: &Arc<Context>, size: u64) -> Result<Arc<Self>, Error> {
-        Self::create(ctx, size, Placement::AstcBlocks)
+    pub(crate) fn astc_blocks(
+        ctx: &Arc<Context>,
+        size: u64,
+        require_system: bool,
+    ) -> Result<Arc<Self>, Error> {
+        Self::create(ctx, size, Placement::AstcBlocks { require_system })
     }
 
     #[track_caller]
@@ -231,10 +235,13 @@ impl Buffer {
                     index,
                     site,
                 )?
-            } else if placement == Placement::AstcBlocks {
+            } else if let Placement::AstcBlocks { require_system } = placement {
                 // Compressed archival blocks are separate from the frequently
                 // sampled decoded image and remain an upload source.
                 let system = system_buffer_type(ctx, r);
+                if require_system && system.is_none() {
+                    return Err(Error::NoDevice("no compatible nonlocal ASTC archive heap"));
+                }
                 use std::sync::atomic::{AtomicU64, Ordering};
                 static SEEN: AtomicU64 = AtomicU64::new(0);
                 let flag = 1 << system.unwrap_or(32);
