@@ -1,7 +1,7 @@
 //! GPU source validity separates exact canonical stores from native page writes.
 use super::*;
 use crate::{Error, GuestAddr};
-use std::ops::Range;
+use std::ops::{Bound, Range};
 use std::{collections::BTreeMap, mem::MaybeUninit};
 
 /// Not CPU ownership: pair with the consumer's original GPU-content lineage.
@@ -35,8 +35,11 @@ impl CpuSourceStamp {
         let native = mapping
             .source_epochs
             .unchanged_since(first, count, self.native.clock);
-        let canonical = mapping.canonical_epochs.clock == self.canonical
-            || mapping.canonical_epochs.version(range.start, range.end) <= self.canonical;
+        let canonical = mapping
+            .canonical_epochs
+            .newer(range, self.canonical)
+            .next()
+            .is_none();
         match (native, canonical) {
             (true, true) => CpuSourceStatus::Unchanged,
             (false, true) => CpuSourceStatus::NativeWrite,
@@ -117,8 +120,7 @@ impl CpuSourceBytes<'_> {
         }) else {
             return CpuSourceChanges::Whole(stamp());
         };
-        let mut ranges = Vec::new();
-        changed_ranges(self.mapping, original, range.clone(), &mut ranges);
+        let ranges = changed_ranges(self.mapping, original, range.clone());
         match ranges.as_slice() {
             [] => CpuSourceChanges::Unchanged,
             [only] if *only == range => CpuSourceChanges::Whole(stamp()),
@@ -168,7 +170,8 @@ impl CpuSourceBytes<'_> {
     }
 }
 
-/// Current interval versions, not an append-only mutation history.
+/// Current interval versions, keyed by exclusive end so a clipped overlap
+/// starts with one seek, including the interval straddling its start.
 #[derive(Default)]
 pub(in crate::host) struct CanonicalEpochs {
     clock: u64,
@@ -195,42 +198,32 @@ impl CanonicalEpochs {
     }
 
     fn write_version(&mut self, start: u64, end: u64) {
-        let mut old: Vec<_> = self
-            .ranges
-            .range(start..end)
-            .map(|(&a, &b)| (a, b))
-            .collect();
-        if let Some((&lo, &v)) = self
-            .ranges
-            .range(..start)
-            .next_back()
-            .filter(|(_, v)| v.0 > start)
-        {
-            old.push((lo, v));
-        }
-        for (lo, (hi, version)) in old {
-            self.ranges.remove(&lo);
+        let old: Vec<_> = self.overlaps(start..end).collect();
+        for (range, version) in old {
+            let (lo, hi) = (range.start, range.end);
+            self.ranges.remove(&hi);
             if lo < start {
-                self.ranges.insert(lo, (start, version));
+                self.ranges.insert(start, (lo, version));
             }
             if hi > end {
-                self.ranges.insert(end, (hi, version));
+                self.ranges.insert(hi, (end, version));
             }
         }
-        self.ranges.insert(start, (end, self.clock));
+        self.ranges.insert(end, (start, self.clock));
     }
 
-    fn version(&self, start: u64, end: u64) -> u64 {
-        let before = self
-            .ranges
-            .range(..start)
-            .next_back()
-            .filter(|(_, v)| v.0 > start)
-            .map_or(0, |(_, v)| v.1);
+    fn overlaps(&self, range: Range<u64>) -> impl Iterator<Item = (Range<u64>, u64)> + '_ {
         self.ranges
-            .range(start..end)
-            .map(|(_, v)| v.1)
-            .fold(before, u64::max)
+            .range((Bound::Excluded(range.start), Bound::Unbounded))
+            .take_while(move |(_, (start, _))| *start < range.end)
+            .map(|(&end, &(start, epoch))| (start..end, epoch))
+    }
+
+    fn newer(&self, range: Range<u64>, epoch: u64) -> impl Iterator<Item = Range<u64>> + '_ {
+        let rows = (self.clock > epoch).then(|| self.overlaps(range.clone()));
+        rows.into_iter().flatten().filter_map(move |(old, last)| {
+            (last > epoch).then(|| range.start.max(old.start)..range.end.min(old.end))
+        })
     }
 }
 
@@ -336,29 +329,45 @@ fn changed_ranges(
     mapping: &Mapping,
     original: &CpuSourceStamp,
     range: Range<u64>,
-    out: &mut Vec<Range<u64>>,
-) {
-    let first = (range.start - mapping.addr) / PAGE_SIZE;
-    let last = (range.end - 1 - mapping.addr) / PAGE_SIZE;
-    if original.status(
-        mapping,
-        range.clone(),
-        first as usize,
-        (last - first + 1) as usize,
-    ) == CpuSourceStatus::Unchanged
+) -> Vec<Range<u64>> {
+    if original.native.clock == mapping.source_epochs.checkpoint()
+        && original.canonical == mapping.canonical_epochs.clock
     {
-        return;
+        return Vec::new();
     }
-    if first != last {
-        let middle = mapping.addr + (first + (last - first).div_ceil(2)) * PAGE_SIZE;
-        changed_ranges(mapping, original, range.start..middle, out);
-        changed_ranges(mapping, original, middle..range.end, out);
-    } else if let Some(previous) = out
-        .last_mut()
-        .filter(|previous| previous.end == range.start)
-    {
-        previous.end = range.end;
-    } else {
-        out.push(range);
+    let first = ((range.start - mapping.addr) / PAGE_SIZE) as usize;
+    let last = ((range.end - 1 - mapping.addr) / PAGE_SIZE) as usize;
+    let native = mapping
+        .source_epochs
+        .newer_pages(first..last + 1, original.native.clock)
+        .map(|page| {
+            let start = mapping.addr + page as u64 * PAGE_SIZE;
+            range.start.max(start)..range.end.min(start + PAGE_SIZE)
+        });
+    // A canonical write still recaptures the touched page clip, but only
+    // after exact byte overlap with this source witness, not its page envelope.
+    let mut canonical = mapping
+        .canonical_epochs
+        .newer(range.clone(), original.canonical)
+        .map(|dirty| {
+            range.start.max(dirty.start & !(PAGE_SIZE - 1))
+                ..range.end.min(dirty.end.next_multiple_of(PAGE_SIZE))
+        })
+        .peekable();
+    let mut ranges: Vec<Range<u64>> = Vec::new();
+    let mut append = |next: Range<u64>| {
+        if let Some(tail) = ranges.last_mut().filter(|tail| next.start <= tail.end) {
+            tail.end = tail.end.max(next.end);
+        } else {
+            ranges.push(next);
+        }
+    };
+    for page in native {
+        while let Some(dirty) = canonical.next_if(|dirty| dirty.start <= page.start) {
+            append(dirty);
+        }
+        append(page);
     }
+    canonical.for_each(append);
+    ranges
 }

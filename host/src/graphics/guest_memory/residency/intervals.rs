@@ -196,6 +196,15 @@ impl<T: Clone + PartialEq> Intervals<T> {
         self.visible_ranges(overlay, std::slice::from_ref(&range), visit)
     }
 
+    pub fn try_visible<E>(
+        &self,
+        overlay: &Self,
+        range: &Range<u64>,
+        visit: impl FnMut(Range<u64>, &T) -> Result<(), E>,
+    ) -> Result<(), E> {
+        self.try_visible_ranges(overlay, std::slice::from_ref(range), visit)
+    }
+
     /// The tiling owner supplies sorted disjoint runs. Walk both authority
     /// planes once; the envelope grants no access to gaps between texel runs.
     pub fn visible_ranges(
@@ -204,8 +213,25 @@ impl<T: Clone + PartialEq> Intervals<T> {
         ranges: &[Range<u64>],
         mut visit: impl FnMut(Range<u64>, &T),
     ) {
+        let result: Result<(), std::convert::Infallible> =
+            self.try_visible_ranges(overlay, ranges, |part, owner| {
+                visit(part, owner);
+                Ok(())
+            });
+        match result {
+            Ok(()) => (),
+            Err(never) => match never {},
+        }
+    }
+
+    fn try_visible_ranges<E>(
+        &self,
+        overlay: &Self,
+        ranges: &[Range<u64>],
+        mut visit: impl FnMut(Range<u64>, &T) -> Result<(), E>,
+    ) -> Result<(), E> {
         let Some(first) = ranges.first() else {
-            return;
+            return Ok(());
         };
         let envelope = first.start..ranges.last().unwrap().end;
         let mut original = self.overlaps(envelope.clone()).peekable();
@@ -215,17 +241,18 @@ impl<T: Clone + PartialEq> Intervals<T> {
             while at < range.end {
                 let (next, replacement) = plane_at(&mut pending, at, range.end);
                 if let Some(owner) = replacement {
-                    visit(at..next, owner);
+                    visit(at..next, owner)?;
                     at = next;
                 } else {
                     let (end, prior) = plane_at(&mut original, at, next);
                     if let Some(owner) = prior {
-                        visit(at..end, owner);
+                        visit(at..end, owner)?;
                     }
                     at = end;
                 }
             }
         }
+        Ok(())
     }
 }
 

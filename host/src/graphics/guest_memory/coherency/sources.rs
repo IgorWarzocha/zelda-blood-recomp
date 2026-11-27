@@ -32,29 +32,23 @@ impl Sources {
             return Ok(());
         }
         let (committed, overlay) = (self.0.get(&pool), pending.and_then(|p| p.0.get(&pool)));
-        if committed.is_none() && overlay.is_none() {
-            return read(range, None);
-        }
-        let empty = residency::Intervals::default();
         let mut cursor = range.start;
-        let mut result = Ok(());
-        committed.unwrap_or(&empty).visible(
-            overlay.unwrap_or(&empty),
-            range.clone(),
-            |span, witness| {
-                if result.is_err() {
-                    return;
+        let mut visit = |span: Range<u64>, witness: &Witness| {
+            if cursor < span.start {
+                read(cursor..span.start, None)?;
+            }
+            cursor = span.end;
+            read(span, witness.0.as_ref())
+        };
+        match (committed, overlay) {
+            (Some(committed), Some(overlay)) => committed.try_visible(overlay, &range, visit)?,
+            (Some(plane), None) | (None, Some(plane)) => {
+                for (span, witness) in plane.overlaps(range.clone()) {
+                    visit(span, witness)?;
                 }
-                if cursor < span.start {
-                    result = read(cursor..span.start, None);
-                }
-                cursor = span.end;
-                if result.is_ok() {
-                    result = read(span, witness.0.as_ref());
-                }
-            },
-        );
-        result?;
+            }
+            (None, None) => return read(range, None),
+        }
         if cursor < range.end {
             read(cursor..range.end, None)?;
         }
@@ -78,6 +72,9 @@ impl Sources {
                     // witness during the cut, but owns no proof afterward.
                     rows.remove(range);
                 }
+            }
+            if !rows.any() {
+                self.0.remove(&pool);
             }
         }
     }

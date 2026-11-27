@@ -1,4 +1,6 @@
 //! Exact last-write clocks indexed by mapping-relative page number.
+use std::ops::Range;
+
 const BLOCK_PAGES: usize = 256;
 const GROUP_BLOCKS: usize = 32;
 const GROUP_PAGES: usize = GROUP_BLOCKS * BLOCK_PAGES;
@@ -68,35 +70,75 @@ impl PageEpochs {
         if clock >= self.clock {
             return clock == self.clock;
         }
-        let end = first + count;
-        let mut page = first;
-        while page < end {
-            let index = page / GROUP_PAGES;
-            let limit = end.min((index + 1) * GROUP_PAGES);
-            if let Some(Some(group)) = self.groups.get(index)
-                && group.newest > clock
-            {
-                if limit - page == GROUP_PAGES {
-                    return false;
-                }
-                while page < limit {
-                    let offset = page % BLOCK_PAGES;
-                    let len = (limit - page).min(BLOCK_PAGES - offset);
-                    if let Some(block) = &group.blocks[page / BLOCK_PAGES % GROUP_BLOCKS]
-                        && block.newest > clock
-                        && (len == BLOCK_PAGES
-                            || block.pages[offset..offset + len]
-                                .iter()
-                                .any(|&last| last > clock))
-                    {
-                        return false;
-                    }
-                    page += len;
-                }
-            } else {
-                page = limit;
-            }
-        }
-        true
+        !self
+            .newer_groups(first..first + count, clock)
+            .any(|(base, group, range)| {
+                range.len() == GROUP_PAGES
+                    || newer_blocks(base, group, range, clock).any(|(_, epochs)| {
+                        epochs.len() == BLOCK_PAGES || epochs.iter().any(|&last| last > clock)
+                    })
+            })
     }
+
+    /// Enumerate only possible changed leaves, once and in page order.
+    /// The caller clips back to the original byte range.
+    pub(super) fn newer_pages(
+        &self,
+        pages: Range<usize>,
+        clock: u64,
+    ) -> impl Iterator<Item = usize> + '_ {
+        self.newer_groups(pages, clock)
+            .flat_map(move |(base, group, range)| newer_blocks(base, group, range, clock))
+            .flat_map(move |(first, epochs)| {
+                epochs
+                    .iter()
+                    .enumerate()
+                    .filter_map(move |(offset, &last)| (last > clock).then_some(first + offset))
+            })
+    }
+
+    fn newer_groups(
+        &self,
+        pages: Range<usize>,
+        clock: u64,
+    ) -> impl Iterator<Item = (usize, &Group, Range<usize>)> + '_ {
+        let first = (pages.start / GROUP_PAGES).min(self.groups.len());
+        let limit = if clock >= self.clock || pages.is_empty() {
+            first
+        } else {
+            pages.end.div_ceil(GROUP_PAGES).min(self.groups.len())
+        };
+        self.groups[first..limit]
+            .iter()
+            .enumerate()
+            .filter_map(move |(index, group)| {
+                let group = group.as_deref().filter(|group| group.newest > clock)?;
+                let base = (first + index) * GROUP_PAGES;
+                Some((
+                    base,
+                    group,
+                    base.max(pages.start)..(base + GROUP_PAGES).min(pages.end),
+                ))
+            })
+    }
+}
+
+fn newer_blocks(
+    base: usize,
+    group: &Group,
+    pages: Range<usize>,
+    clock: u64,
+) -> impl Iterator<Item = (usize, &[u64])> {
+    let first = (pages.start - base) / BLOCK_PAGES;
+    let limit = (pages.end - base).div_ceil(BLOCK_PAGES);
+    group.blocks[first..limit]
+        .iter()
+        .enumerate()
+        .filter_map(move |(index, block)| {
+            let block = block.as_deref().filter(|block| block.newest > clock)?;
+            let lo = base + (first + index) * BLOCK_PAGES;
+            let start = pages.start.max(lo);
+            let end = pages.end.min(lo + BLOCK_PAGES);
+            Some((start, &block.pages[start - lo..end - lo]))
+        })
 }
