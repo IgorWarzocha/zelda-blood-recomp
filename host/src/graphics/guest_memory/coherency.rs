@@ -6,12 +6,12 @@ use authority::{PendingWrites, State};
 mod capture;
 mod events;
 pub(in crate::graphics) use events::EventValue;
+mod fault_cut;
 mod fault_release;
 mod first_write;
 mod image_seed;
 mod input_trace;
 mod lineage;
-mod observer_probe;
 mod operand;
 pub(super) use operand::PreviewWord;
 pub(in crate::graphics) use operand::Sample;
@@ -43,6 +43,7 @@ pub(super) struct Coherence {
     pub(super) authority: Authority,
     plans: plan::Plans,
     small_seeds: SmallSeeds,
+    fault_cuts: fault_cut::FaultCuts,
     fault_releases: fault_release::Demand,
     first_write: first_write::Policy,
     capture_holes: Vec<(usize, Range<u64>)>,
@@ -195,9 +196,6 @@ impl Coherence {
 }
 
 impl Resources {
-    pub(in crate::graphics) fn finish_fault_cut_probe(&self, fault: memory::CpuGuardFault) {
-        self.coherence.authority.finish_fault_probe(fault);
-    }
     pub(in crate::graphics) fn canonical_operand(&self, address: u64, size: u64) -> bool {
         self.coherence.authority.canonical_operand(address, size)
     }

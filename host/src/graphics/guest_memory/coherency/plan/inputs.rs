@@ -405,9 +405,7 @@ impl Resources {
         self.coherence
             .authority
             .commit(armed, guards, &receipt, images)?;
-        self.coherence
-            .authority
-            .probe_cut(&self.aliases, device, receipt.value());
+        self.publish_fault_cut(device, receipt.value());
         if preservation.gates != 0 {
             platform::frame_trace::event(
                 "nvn_predicate_preservation",

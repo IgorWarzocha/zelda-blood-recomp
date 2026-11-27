@@ -16,6 +16,26 @@ pub(in crate::graphics::guest_memory) struct ReleaseState {
     pub(in crate::graphics::guest_memory) lineage: Option<nvn::scene::PostprocessLineage>,
 }
 
+impl ReleaseState {
+    pub(in crate::graphics::guest_memory) fn fill_raw_release_gaps(
+        &mut self,
+        spans: &[nvn::PhysicalSlice],
+        receipt: &nvn::Submission,
+    ) -> usize {
+        let mut gaps = Vec::new();
+        for span in spans {
+            let range = span.address()..span.address() + span.size();
+            gaps.extend(self.ranges.holes(&range));
+        }
+        if !gaps.is_empty() {
+            super::writes::coalesce(&mut gaps);
+            self.ranges
+                .set_disjoint(&gaps, HostVisible::new(receipt.clone()));
+        }
+        gaps.len()
+    }
+}
+
 impl HostReleases {
     pub(in crate::graphics::guest_memory) fn lock(&self) -> MutexGuard<'_, ReleaseState> {
         // After an interrupted mutation, neither release nor absence is a proof.

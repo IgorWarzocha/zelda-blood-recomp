@@ -8,6 +8,7 @@ pub(in crate::graphics::guest_commands) fn pump_one(
     progress: &crate::graphics::Progress,
     address: u64,
 ) -> Result<Advance, BootFault> {
+    let _fault_cut = guest.resources.native_fault_cut_window();
     let State {
         queues,
         pending,

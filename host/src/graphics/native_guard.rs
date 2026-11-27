@@ -57,11 +57,14 @@ struct Publication {
     wait_value: Option<u64>,
 }
 
-type Admitted = Option<(Option<PagePublication>, u64)>;
+enum Admission {
+    Attached(Option<PagePublication>, u64),
+    Raw(NativeRawPage),
+}
 
 enum Phase {
     Unadmitted,
-    Admitting(Arc<Mutex<Admitted>>),
+    Admitting(Arc<Mutex<Option<Admission>>>),
     Ordinary(Option<PagePublication>, u64),
     Raw(Option<NativeRawPage>),
 }
@@ -131,23 +134,27 @@ impl Publisher {
         let page = publication.fault;
         if matches!(publication.phase, Phase::Unadmitted) {
             let device = self.device.clone();
+            let raw = NativeRawPublication::can_wait_for_fault_cut(page).then(|| self.raw.clone());
             let result = Arc::new(Mutex::new(None));
             publication.phase = Phase::Admitting(result.clone());
             trace(page, "admit-worker", None, false);
             return Ok(CpuGuardProgress::Admit(Box::new(move || {
-                let admitted =
-                    admit_native_page(&device, page).map_err(|error| error.to_string())?;
+                let admitted = admit_native_page(&device, raw.as_ref(), page)
+                    .map_err(|error| error.to_string())?;
                 *result.lock().expect("native guard admission slot poisoned") = Some(admitted);
                 Ok(())
             })));
         }
         if let Phase::Admitting(result) = &publication.phase {
-            let (work, bytes) = result
+            let admitted = result
                 .lock()
                 .expect("native guard admission slot poisoned")
                 .take()
                 .ok_or_else(|| fault("native guard admission did not return its result"))?;
-            publication.phase = Phase::Ordinary(work, bytes);
+            publication.phase = match admitted {
+                Admission::Attached(work, bytes) => Phase::Ordinary(work, bytes),
+                Admission::Raw(raw) => Phase::Raw(Some(raw)),
+            };
         }
         let receipt = match &mut publication.phase {
             Phase::Ordinary(Some(work), _) => work.pending_native_receipt()?,
@@ -310,8 +317,9 @@ fn trace(page: CpuGuardFault, route: &str, pending: Option<u64>, committed: bool
 
 fn admit_native_page(
     native: &SharedDevice,
+    raw: Option<&NativeRawPublication>,
     page: CpuGuardFault,
-) -> Result<(Option<PagePublication>, u64), BootFault> {
+) -> Result<Admission, BootFault> {
     let address = page.address;
     let _admit = platform::frame_trace::Span::begin(
         "nvn_native_page_admit",
@@ -321,8 +329,20 @@ fn admit_native_page(
         ),
     );
     let (work, bytes) = {
-        let mut guest = lock_device(native)?;
-        guest.resources.finish_fault_cut_probe(page);
+        let mut guest = if let Some(raw) = raw {
+            match try_lock_publication(native)? {
+                Some(guest) => guest,
+                None => {
+                    if let Some(work) = raw.wait_for_fault_cut(page)? {
+                        trace_fault_site(page);
+                        return Ok(Admission::Raw(work));
+                    }
+                    lock_device(native)?
+                }
+            }
+        } else {
+            lock_device(native)?
+        };
         let GuestDevice {
             device, resources, ..
         } = &mut *guest;
@@ -331,7 +351,7 @@ fn admit_native_page(
     if work.is_some() {
         trace_fault_site(page);
     }
-    Ok((work, bytes))
+    Ok(Admission::Attached(work, bytes))
 }
 
 fn trace_fault_site(page: CpuGuardFault) {
