@@ -6,7 +6,6 @@ use std::{
     mem::{size_of, size_of_val},
 };
 
-const LOCAL_BYTES: usize = 2 * 1024 * 1024;
 const TOTAL_BYTES: u64 = 64 * 1024 * 1024;
 static BYTES: AtomicU64 = AtomicU64::new(0);
 static BUILDS: AtomicU64 = AtomicU64::new(0);
@@ -61,11 +60,6 @@ impl Entry {
             .flatten()
             .all(|stage| stage.strong_count() != 0)
     }
-    fn lend(&mut self) -> (DescriptorLayout, Arc<[BindingLayout]>) {
-        self.referenced = true;
-        LENDS.fetch_add(1, Relaxed);
-        (self.layouts.clone(), self.schema.clone())
-    }
 }
 impl Drop for Entry {
     fn drop(&mut self) {
@@ -77,7 +71,6 @@ impl Drop for Entry {
 pub(super) struct Combinations {
     entries: HashMap<Key, Entry>,
     order: VecDeque<Key>,
-    bytes: usize,
     next_cleanup: usize,
 }
 impl DescriptorLayout {
@@ -96,13 +89,19 @@ impl DescriptorLayout {
             stages: stages.map(|stage| stage.map_or(0, Self::identity)),
             caps: caps.into(),
         };
+        // Cumulative receipts include work before the armed capture starts.
+        let trace = platform::frame_trace::configured();
         let mut combinations = anchor.0.graphics.lock().unwrap_or_else(|p| p.into_inner());
         if let Some(found) = combinations.entries.get_mut(&key) {
             // The key's Weak owners retain allocation identity, and every
             // supplied current layout is strong. Equal keys are exact owners.
-            return found.lend();
+            found.referenced = true;
+            if trace {
+                LENDS.fetch_add(1, Relaxed);
+            }
+            return (found.layouts.clone(), found.schema.clone());
         }
-        combinations.prune();
+        combinations.prune(trace);
         // The aggregate is retained by its anchor stage. Never nominate it
         // through the stage index: an equal single-stage layout would point
         // back to the anchor and make its retained combinations cyclic.
@@ -115,14 +114,16 @@ impl DescriptorLayout {
                 .into(),
         );
         let schema = BindingLayout::graphics_schema(&layouts, caps);
-        BUILDS.fetch_add(1, Relaxed);
+        if trace {
+            BUILDS.fetch_add(1, Relaxed);
+        }
         let bytes = layouts.metadata_bytes()
             + size_of_val(schema.as_ref())
             + 2 * size_of::<usize>()
             + 4 * size_of::<(Key, Entry)>()
             + 2 * size_of::<Key>()
             + 4 * (size_of::<Layout>() + 2 * size_of::<usize>());
-        if combinations.reserve(bytes) {
+        if combinations.reserve(bytes, trace) {
             combinations.entries.insert(
                 key,
                 Entry {
@@ -134,25 +135,23 @@ impl DescriptorLayout {
                 },
             );
             combinations.order.push_back(key);
-        } else {
+        } else if trace {
             REFUSED.fetch_add(1, Relaxed);
         }
         (layouts, schema)
     }
 }
 impl Combinations {
-    fn prune(&mut self) {
+    fn prune(&mut self, trace: bool) {
         if self.entries.len() < self.next_cleanup.max(16) {
             return;
         }
         self.entries.retain(|_, entry| {
-            if entry.live() {
-                true
-            } else {
-                self.bytes -= entry.bytes;
+            let live = entry.live();
+            if !live && trace {
                 PRUNED.fetch_add(1, Relaxed);
-                false
             }
+            live
         });
         self.order.retain(|key| self.entries.contains_key(key));
         self.compact();
@@ -168,41 +167,39 @@ impl Combinations {
             self.order.shrink_to_fit();
         }
     }
-    fn reserve(&mut self, bytes: usize) -> bool {
-        if bytes > LOCAL_BYTES {
+    fn reserve(&mut self, bytes: usize, trace: bool) -> bool {
+        let bytes = bytes as u64;
+        if bytes > TOTAL_BYTES {
             return false;
         }
-        while self.bytes + bytes > LOCAL_BYTES {
-            if !self.evict() {
-                return false;
-            }
-        }
+        // Anchors borrow from the same scalar metadata budget. At pressure,
+        // reclaim only here; never take another anchor's lock for admission.
         while BYTES
             .try_update(Relaxed, Relaxed, |current| {
                 current
-                    .checked_add(bytes as u64)
+                    .checked_add(bytes)
                     .filter(|&next| next <= TOTAL_BYTES)
             })
             .is_err()
         {
-            if !self.evict() {
+            if !self.evict(trace) {
                 return false;
             }
         }
-        self.bytes += bytes;
         true
     }
-    fn evict(&mut self) -> bool {
+    fn evict(&mut self, trace: bool) -> bool {
         while let Some(key) = self.order.pop_front() {
             let entry = self.entries.get_mut(&key).unwrap();
             if std::mem::take(&mut entry.referenced) && entry.live() {
                 self.order.push_back(key);
                 continue;
             }
-            let old = self.entries.remove(&key).unwrap();
-            self.bytes -= old.bytes;
+            let _old = self.entries.remove(&key).unwrap();
             self.compact();
-            EVICTED.fetch_add(1, Relaxed);
+            if trace {
+                EVICTED.fetch_add(1, Relaxed);
+            }
             return true;
         }
         false
