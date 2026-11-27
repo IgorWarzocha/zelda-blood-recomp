@@ -341,6 +341,7 @@ fn event(kind: &str, narrow: bool) -> bool {
             | "nvn_cpu_operand_admission"
             | "nvn_mapped_invalidate"
             | "nvn_cpu_readback"
+            | "nvn_readback_copy_groups"
             | "nvn_cpu_direct_raw"
             | "nvn_graphics_pso"
             | "nvn_compute_pso"

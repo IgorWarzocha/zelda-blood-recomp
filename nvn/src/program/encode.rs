@@ -195,6 +195,7 @@ pub(super) fn record_op<'a>(
                     .cmd_copy_buffer(cmd, src.buffer.handle, dst.buffer.handle, &region)
             }
         }
+        Op::CopyRegions(copy) => copy.record(ctx, cmd),
         Op::EventSignal(signal) => signal.record(cmd),
         Op::Fill { dst, word } => unsafe {
             ctx.vk

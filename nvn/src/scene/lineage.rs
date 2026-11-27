@@ -303,6 +303,7 @@ fn kind(op: &Op) -> &'static str {
         Op::CopyImage(_) => "copy_image",
         Op::Clear(_) | Op::ClearTexture(_) => "clear",
         Op::Copy { .. } => "copy",
+        Op::CopyRegions(_) => "copy_regions",
         Op::Fill { .. } => "fill",
         Op::Scene(_) => "scene",
         Op::Barrier(_) => "barrier",

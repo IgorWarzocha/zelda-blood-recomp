@@ -7,6 +7,12 @@ use crate::{
 };
 use ash::vk;
 use std::sync::Arc;
+
+mod copies;
+use copies::Gather;
+
+pub(crate) use copies::CopyRegions;
+
 pub enum ReadResource {
     Buffer(PhysicalSlice),
     Texture {
@@ -116,12 +122,14 @@ impl Device {
         } else {
             None
         };
+        let mut copies = Gather::begin();
         let list = self.compile(|r| {
             let target = scratch.as_ref().unwrap_or(dst);
             let mut image_group: Option<TransferRegions> = None;
             for (plan, offset, _, n) in &rows {
                 match plan {
                     Planned::Blocks(s, region) => {
+                        copies.cut();
                         r.export_astc(
                             s,
                             *region,
@@ -131,14 +139,10 @@ impl Device {
                         )?;
                     }
                     Planned::Buffer(s) => {
-                        r.attach(s, true, false, false)?;
-                        r.ops.push(Op::Copy {
-                            origin: crate::commands::CopyOrigin::Helper,
-                            src: s.span.clone(),
-                            dst: target.slice(*offset, *n),
-                        });
+                        copies.read(r, s, target, *offset)?;
                     }
                     Planned::Texture(image, region) => {
+                        copies.cut();
                         if image_group
                             .as_ref()
                             .is_some_and(|g| !Arc::ptr_eq(&g.image.0, &image.0))
@@ -153,7 +157,9 @@ impl Device {
                             regions: vec![],
                         });
                         TransferRegions::push_run(&mut group.ranges, *offset, *offset + *n);
-                        group.regions.push(region.buffer_offset(target.offset + *offset));
+                        group
+                            .regions
+                            .push(region.buffer_offset(target.offset + *offset));
                     }
                 }
             }
@@ -161,12 +167,9 @@ impl Device {
                 r.ops.push(Op::Regions(group))
             }
             if let Some(scratch) = &scratch {
+                copies.cut();
                 for (_, offset, output, n) in rows {
-                    r.ops.push(Op::Copy {
-                        origin: crate::commands::CopyOrigin::Helper,
-                        src: scratch.slice(offset, n),
-                        dst: dst.slice(output, n),
-                    })
+                    copies.repack(r, &scratch.slice(offset, n), dst, output);
                 }
             }
             r.ops.push(Op::HostRead(Release::Leased(stage.clone())));
@@ -180,6 +183,7 @@ impl Device {
             batch.push(list);
             self.submit(&batch)?
         };
+        copies.accepted(ticket.value());
         Ok(Readback { stage, ticket })
     }
 }

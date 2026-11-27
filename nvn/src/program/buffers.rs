@@ -115,6 +115,10 @@ pub(crate) fn visit(op: &Op, mut add: impl FnMut(&Span, Scope)) {
             add(src, read);
             add(dst, write);
         }
+        Op::CopyRegions(copy) => copy.visit(|src, dst| {
+            add(src, read);
+            add(dst, write);
+        }),
         Op::Fill { dst, .. } => add(dst, Scope::new(P::CLEAR, A::TRANSFER_WRITE, true)),
         Op::Image(copy) => add(
             &copy.buffer,

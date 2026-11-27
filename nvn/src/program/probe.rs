@@ -470,6 +470,7 @@ pub(super) fn kind(op: &Op) -> &'static str {
         Op::Clear(_) | Op::ClearTexture(_) | Op::ColorMask(_) | Op::StencilMask(_) => "clear",
         Op::Launch(l) => l.kind(),
         Op::Copy { .. } => "copy",
+        Op::CopyRegions(_) => "copy_regions",
         Op::Fill { .. } => "fill",
         Op::Image(_) => "image",
         Op::InitializeImage(_) => "init",

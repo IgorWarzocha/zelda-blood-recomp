@@ -41,7 +41,7 @@ impl Command {
         match op {
             Op::Compare(_) => Self::Compare,
             Op::Launch(_) => Self::Dispatch,
-            Op::Copy { .. } | Op::Fill { .. } => Self::BufferTransfer,
+            Op::Copy { .. } | Op::CopyRegions(_) | Op::Fill { .. } => Self::BufferTransfer,
             Op::TileTransfer(_)
             | Op::Image(_)
             | Op::CopyImage(_)

@@ -169,6 +169,7 @@ fn unsupported(op: &Op) -> &'static str {
         | Op::Regions(_)
         | Op::ClearTexture(_)
         | Op::Copy { .. }
+        | Op::CopyRegions(_)
         | Op::Fill { .. }
         | Op::Image(_)
         | Op::InitializeImage(_) => "draw-transfer",

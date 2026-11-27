@@ -66,7 +66,9 @@ impl Pending {
             Op::Launch(launch) if launch.draw().is_some() => self.before_launch(launch, gate),
             Op::Launch(_) => self.writes.touches(op).then_some(Cause::Dispatch),
             Op::Compare(_) => self.writes.touches(op).then_some(Cause::Compare),
-            Op::Copy { .. } | Op::Fill { .. } => self.writes.touches(op).then_some(Cause::Transfer),
+            Op::Copy { .. } | Op::CopyRegions(_) | Op::Fill { .. } => {
+                self.writes.touches(op).then_some(Cause::Transfer)
+            }
             Op::Barrier(barrier) => barrier.global_scope().then_some(Cause::Barrier),
             Op::HostRaw(_) | Op::HostRead(_) | Op::EventSignal(_) => Some(Cause::Observation),
             // These representation transfers list their exact raw side.

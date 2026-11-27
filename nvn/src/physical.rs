@@ -308,16 +308,20 @@ impl Recorder<'_> {
         write: bool,
         overwrite: bool,
     ) -> Result<(), Error> {
-        self.admit_physical(s, read, write, overwrite, crate::InputRole::Other)?;
+        self.attach_at(s, self.ops.len(), read, write, overwrite)
+    }
+
+    pub(crate) fn attach_at(
+        &mut self,
+        s: &PhysicalSlice,
+        index: usize,
+        read: bool,
+        write: bool,
+        overwrite: bool,
+    ) -> Result<(), Error> {
+        self.admit_physical_at(s, index, read, write, overwrite, crate::InputRole::Other)?;
         if !s.private_data {
-            crate::program::note(
-                self.physical,
-                self.ops.len(),
-                &s.span,
-                read,
-                write,
-                overwrite,
-            );
+            crate::program::note(self.physical, index, &s.span, read, write, overwrite);
         }
         Ok(())
     }
@@ -327,6 +331,18 @@ impl Recorder<'_> {
     pub(crate) fn admit_physical(
         &mut self,
         s: &PhysicalSlice,
+        read: bool,
+        write: bool,
+        overwrite: bool,
+        role: crate::InputRole,
+    ) -> Result<(), Error> {
+        self.admit_physical_at(s, self.ops.len(), read, write, overwrite, role)
+    }
+
+    fn admit_physical_at(
+        &mut self,
+        s: &PhysicalSlice,
+        index: usize,
         read: bool,
         write: bool,
         overwrite: bool,
@@ -348,7 +364,7 @@ impl Recorder<'_> {
             let va = first
                 .guest_at(s.span.offset)
                 .ok_or(Error::Invalid("affine mapping origin"))?;
-            let operand = self.trace_operand(read, role);
+            let operand = (read && crate::input_authority_diagnostics()).then(|| (index, role));
             if let Some(journal) = &mut self.detached {
                 journal
                     .uses

@@ -63,6 +63,7 @@ pub(crate) enum Op {
         dst: Span,
         origin: CopyOrigin,
     },
+    CopyRegions(crate::resource_read::CopyRegions),
     Fill {
         dst: Span,
         word: u32,

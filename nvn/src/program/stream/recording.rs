@@ -60,6 +60,9 @@ pub(super) fn record_prepared<'a>(
                 Op::Launch(_) => has_shaders = true,
                 Op::Scene(op) => scene.push(op.clone()),
                 Op::Copy { origin, .. } => copy_work[origin.stat_index()] += 1,
+                Op::CopyRegions(_) => {
+                    copy_work[crate::commands::CopyOrigin::Helper.stat_index()] += 1
+                }
                 _ => {}
             }
             buffers.join(buffers::scope(entry.op, entry.gate));
