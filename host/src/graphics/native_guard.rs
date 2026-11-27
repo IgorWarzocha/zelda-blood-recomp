@@ -249,9 +249,24 @@ impl Publisher {
             );
             let result = (|| {
                 let ready = work.finish_ready()?;
-                let committed = lock_device(&device)?
-                    .resources
-                    .commit_cpu_page(&space, ready)?;
+                let lock = platform::frame_trace::Span::begin(
+                    "nvn_native_page_device_wait",
+                    format_args!(
+                        "page={} generation={} fault_tid={}",
+                        page.address, page.generation, page.tid
+                    ),
+                );
+                let mut guest = lock_device(&device)?;
+                drop(lock);
+                let commit = platform::frame_trace::Span::begin(
+                    "nvn_native_page_commit",
+                    format_args!(
+                        "page={} generation={} fault_tid={}",
+                        page.address, page.generation, page.tid
+                    ),
+                );
+                let committed = guest.resources.commit_cpu_page(&space, ready)?;
+                drop(commit);
                 trace(page, "worker", value, committed);
                 Ok::<_, BootFault>(())
             })();
