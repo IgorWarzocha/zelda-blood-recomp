@@ -1,35 +1,35 @@
 //! Exact page ownership as disjoint generation runs.
-use std::collections::BTreeMap;
+use std::{
+    collections::{BTreeMap, btree_map},
+    ops::Bound::{Excluded, Unbounded},
+};
 
 #[derive(Clone, Copy)]
 struct Run {
-    end: u64,
+    start: u64,
     generation: u64,
 }
 
 #[derive(Default)]
+// Exclusive ends index disjoint runs. The first end past a query's start
+// finds both a containing run and the first possible later intersection.
 pub(in crate::host) struct GuardedPages(BTreeMap<u64, Run>);
 
 impl GuardedPages {
+    fn ending_after(&self, start: u64) -> btree_map::Range<'_, u64, Run> {
+        self.0.range((Excluded(start), Unbounded))
+    }
+
     pub(in crate::host) fn generation(&self, page: u64) -> Option<u64> {
         self.generation_run(page)
             .map(|(_, _, generation)| generation)
     }
 
     pub(in crate::host) fn generation_run(&self, page: u64) -> Option<(u64, u64, u64)> {
-        self.0
-            .range(..=page)
-            .next_back()
-            .filter(|(_, run)| page < run.end)
-            .map(|(&start, run)| (start, run.end, run.generation))
-    }
-
-    fn overlap_start(&self, start: u64) -> u64 {
-        self.0
-            .range(..=start)
-            .next_back()
-            .filter(|(_, run)| start < run.end)
-            .map_or(start, |(&lo, _)| lo)
+        self.ending_after(page)
+            .next()
+            .filter(|(_, run)| run.start <= page)
+            .map(|(&end, run)| (run.start, end, run.generation))
     }
 
     pub(in crate::host) fn intersections(
@@ -37,25 +37,17 @@ impl GuardedPages {
         start: u64,
         end: u64,
     ) -> impl Iterator<Item = (u64, u64)> + '_ {
-        let first = if start < end {
-            self.overlap_start(start)
-        } else {
-            end
-        };
-        self.0
-            .range(first..end)
-            .map(move |(&lo, run)| (lo.max(start), run.end.min(end)))
+        self.ending_after(start)
+            .take_while(move |(_, run)| start < end && run.start < end)
+            .map(move |(&hi, run)| (run.start.max(start), hi.min(end)))
     }
 
     pub(in crate::host) fn overlaps(&self, start: u64, end: u64) -> bool {
-        // Disjoint runs have increasing ends. The last start before `end`
-        // either intersects this range or proves every earlier run ends before it.
         start < end
             && self
-                .0
-                .range(..end)
-                .next_back()
-                .is_some_and(|(_, run)| start < run.end)
+                .ending_after(start)
+                .next()
+                .is_some_and(|(_, run)| run.start < end)
     }
 
     pub(in crate::host) fn gaps(
@@ -78,26 +70,22 @@ impl GuardedPages {
     /// any adjacent page or changing its producer's generation.
     pub(in crate::host) fn assign(&mut self, start: u64, end: u64, generation: u64) {
         self.remove(start, end);
-        self.0.insert(start, Run { end, generation });
+        self.0.insert(end, Run { start, generation });
     }
 
     pub(in crate::host) fn remove(&mut self, start: u64, end: u64) {
         if start >= end {
             return;
         }
-        if let Some((&lo, &run)) = self.0.range(..start).next_back()
-            && run.end > start
+        while let Some((&hi, &run)) = self.ending_after(start).next()
+            && run.start < end
         {
-            self.0.insert(lo, Run { end: start, ..run });
-            if run.end > end {
-                self.0.insert(end, run);
-                return;
+            self.0.remove(&hi);
+            if run.start < start {
+                self.0.insert(start, run);
             }
-        }
-        while let Some((&lo, &run)) = self.0.range(start..end).next() {
-            self.0.remove(&lo);
-            if run.end > end {
-                self.0.insert(end, run);
+            if hi > end {
+                self.0.insert(hi, Run { start: end, ..run });
                 break;
             }
         }

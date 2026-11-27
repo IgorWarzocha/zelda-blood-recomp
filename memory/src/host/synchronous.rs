@@ -190,9 +190,11 @@ impl CpuGuard {
         let mut spans = state.sync.spans(addr, end).peekable();
         // Synchronous dirtiness survives PTE revocation, so an entirely
         // synchronous observation needs no GPU-guard catalogue query at all.
-        if spans.peek().is_some_and(|&(_, hi, sync)| sync && hi == end)
-            || !state.pages.overlaps(addr, end)
-        {
+        if spans.peek().is_some_and(|&(_, hi, sync)| sync && hi == end) {
+            return Ok(spans.collect());
+        }
+        let mut guarded = state.pages.intersections(addr, end).peekable();
+        if guarded.peek().is_none() {
             return Ok(spans.collect());
         }
         let mut observed = Vec::new();
@@ -200,7 +202,24 @@ impl CpuGuard {
             if synchronous {
                 observed.push((lo, hi, true));
             } else {
-                observed.extend(state.pages.gaps(lo, hi).map(|(lo, hi)| (lo, hi, false)));
+                let mut at = lo;
+                while let Some(&(start, end)) = guarded.peek() {
+                    if start >= hi {
+                        break;
+                    }
+                    if at < start {
+                        observed.push((at, start, false));
+                    }
+                    at = at.max(end);
+                    if end > hi {
+                        // The same revocation can cover a later async span.
+                        break;
+                    }
+                    guarded.next();
+                }
+                if at < hi {
+                    observed.push((at, hi, false));
+                }
             }
         }
         Ok(observed)
