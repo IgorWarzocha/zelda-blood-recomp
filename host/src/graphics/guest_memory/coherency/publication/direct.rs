@@ -8,7 +8,7 @@ pub(super) const FAULT_LOAN_SPANS: usize = 64;
 pub(super) fn lend_packed_raw(
     pages: &mut [PendingPage],
     spans: &[nvn::PhysicalSlice],
-    aliases: &residency::Aliases,
+    release: &residency::HostVisible,
 ) -> Result<(), BootFault> {
     let mut spans = spans.iter().peekable();
     let mut base = 0;
@@ -29,13 +29,10 @@ pub(super) fn lend_packed_raw(
             let span = span
                 .slice(offset as u64, patch.len() as u64)
                 .map_err(fault)?;
-            let release = aliases
-                .host_observation(span.address()..span.address() + span.size())
-                .ok_or_else(|| fault("raw loan lost its original release owner"))?;
             page.direct.push(DirectPatch {
                 at,
                 span,
-                release,
+                release: release.clone(),
                 point: None,
             });
         }

@@ -158,16 +158,18 @@ impl Aliases {
         &mut self,
         spans: &[nvn::PhysicalSlice],
         receipt: &nvn::Submission,
-    ) {
+    ) -> HostVisible {
         let mut ranges = spans
             .iter()
             .map(|span| span.address()..span.address() + span.size())
             .collect();
         writes::coalesce(&mut ranges);
+        let release = HostVisible::new(receipt.clone());
         self.host_visible
             .lock()
             .ranges
-            .set_disjoint(&ranges, HostVisible::new(receipt.clone()));
+            .set_disjoint(&ranges, release.clone());
+        release
     }
 }
 

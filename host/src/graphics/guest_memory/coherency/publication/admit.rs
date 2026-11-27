@@ -58,7 +58,10 @@ impl Resources {
                     let span = owner.0.cpu_slice(range.start, range.end - range.start)?;
                     mapped.push(((range.start - address) as usize, span));
                     if native_read || fault_page.is_none() || fault_page == Some(address) {
-                        observed.entry(address).or_default().push((owner.0.serial, range.clone()));
+                        observed
+                            .entry(address)
+                            .or_default()
+                            .push((owner.0.serial, range.clone()));
                     }
                 }
                 direct &= !mapped.is_empty();
@@ -112,11 +115,16 @@ impl Resources {
             }
             // A complete direct publication can depend on multiple distinct
             // writers. Remember every original raw fragment separately.
-            let blocked_read = observed.iter().flat_map(|(&address, ranges)| {
-                self.coherence.fault_releases.remember(
-                    address, ranges, native_read || fault_page.is_none(),
-                )
-            }).collect();
+            let blocked_read = observed
+                .iter()
+                .flat_map(|(&address, ranges)| {
+                    self.coherence.fault_releases.remember(
+                        address,
+                        ranges,
+                        native_read || fault_page.is_none(),
+                    )
+                })
+                .collect();
             if let Some(address) = fault_page
                 && let Some(page) = pages.iter().find(|page| page.address == address)
                 && !page.direct.is_empty()
@@ -142,18 +150,22 @@ impl Resources {
             if retained {
                 for page in &mut pages {
                     for patch in &mut page.direct {
-                        patch.point = patch.release.native_observation(
-                            &patch.span, &page.submission.0,
-                        );
+                        patch.point = patch
+                            .release
+                            .native_observation(&patch.span, &page.submission.0);
                         if let Some(point) = &patch.point {
                             platform::frame_trace::event(
                                 "nvn_native_point_loan",
                                 format_args!(
                                     "page={} generation={} batch={} after_program={} after_command={} report_bytes={} publication_start={} bytes={}",
-                                    page.address, page.generation, point.value(),
+                                    page.address,
+                                    page.generation,
+                                    point.value(),
                                     point.producer_position().unwrap(),
-                                    point.producer_command().unwrap(), point.report_bytes(),
-                                    page.address + patch.at as u64, patch.span.size(),
+                                    point.producer_command().unwrap(),
+                                    point.report_bytes(),
+                                    page.address + patch.at as u64,
+                                    patch.span.size(),
                                 ),
                             );
                         }
@@ -210,9 +222,13 @@ impl Resources {
                     .all(|page| release.same_timeline(&page.submission.0))
             {
                 let newest = newest.value();
+                // Publish the exact release under the same live page
+                // authority used to qualify the loan. A concurrent detached
+                // publisher may revoke it after this cut; commit rechecks
+                // that exact identity rather than reacquiring a release.
+                let visible = self.aliases.record_observed_host_raw(&spans, &release);
                 drop(state);
-                self.aliases.record_observed_host_raw(&spans, &release);
-                direct::lend_packed_raw(&mut pages, &spans, &self.aliases)?;
+                direct::lend_packed_raw(&mut pages, &spans, &visible)?;
                 platform::frame_trace::event(
                     "nvn_fault_bulk_release_loan",
                     format_args!(
