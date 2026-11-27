@@ -19,6 +19,7 @@ pub(super) struct CutState {
     pub(super) producer_ranges_written: usize,
     pub(super) writer_proof_hits: usize,
     pub(super) writer_checks: usize,
+    pub(super) raw_bridge_groups_skipped: usize,
     pub(super) raw_plane_reuses: usize,
     pub(super) raw_plane_updates: usize,
     pub(super) raw_work_wall_ns: [u64; 4],
@@ -58,7 +59,7 @@ impl CutState {
         platform::frame_trace::event(
             "nvn_alias",
             format_args!(
-                "programs={} saved_range_visits={} ready_group_hits={} ready_group_rows={} ready_groups_built={} ready_group_declines={} ready_group_links_bytes={} producer_hits={} producer_misses={} producer_ranges_saved={} producer_ranges_written={} write_journal_geometries={} writer_proof_hits={} writer_checks={} raw_plane_reuses={} raw_plane_updates={} raw_write_records={} raw_check_wall_ns={} raw_invalidate_wall_ns={} raw_journal_wall_ns={} raw_mutation_wall_ns={} mirror_source_ranges={} mirror_stored_ranges={} mirror_ranges={} image_replica_copies={} image_replica_ranges={} first_image_reads={} full_image_repairs={} partial_image_repairs={} partial_stale_bytes={} partial_current_bytes={}",
+                "programs={} saved_range_visits={} ready_group_hits={} ready_group_rows={} ready_groups_built={} ready_group_declines={} ready_group_links_bytes={} producer_hits={} producer_misses={} producer_ranges_saved={} producer_ranges_written={} write_journal_geometries={} writer_proof_hits={} writer_checks={} raw_bridge_groups_skipped={} raw_plane_reuses={} raw_plane_updates={} raw_write_records={} raw_check_wall_ns={} raw_invalidate_wall_ns={} raw_journal_wall_ns={} raw_mutation_wall_ns={} mirror_source_ranges={} mirror_stored_ranges={} mirror_ranges={} image_replica_copies={} image_replica_ranges={} first_image_reads={} full_image_repairs={} partial_image_repairs={} partial_stale_bytes={} partial_current_bytes={}",
                 programs,
                 self.saved_probes,
                 self.read_group_hits,
@@ -73,6 +74,7 @@ impl CutState {
                 self.pending.image_writes.len(),
                 self.writer_proof_hits,
                 self.writer_checks,
+                self.raw_bridge_groups_skipped,
                 self.raw_plane_reuses,
                 self.raw_plane_updates,
                 self.pending.raw_writes.len(),

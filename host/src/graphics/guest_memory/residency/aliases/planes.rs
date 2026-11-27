@@ -29,6 +29,11 @@ impl std::ops::Deref for Planes {
 }
 
 impl Planes {
+    /// Negative nomination only: the overlay may mask an accepted hit.
+    pub fn may_have_image(&self, range: &Range<u64>) -> bool {
+        self.images.any_overlap(range.clone())
+    }
+
     pub fn set(&mut self, range: Range<u64>, value: OwnerPlane) {
         if matches!(value, OwnerPlane::Image(_)) {
             self.images.set(range.clone(), value.clone());

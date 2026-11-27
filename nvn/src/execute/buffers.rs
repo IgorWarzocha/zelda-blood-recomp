@@ -42,6 +42,12 @@ fn inputs(packet: &ShaderPacket) -> impl Iterator<Item = &crate::PhysicalInputs>
         .chain(packet.materials.iter().flatten().map(|m| m.buffers()))
 }
 
+pub(super) fn groups(
+    packet: &ShaderPacket,
+) -> impl Iterator<Item = &std::sync::Arc<crate::physical::InputGroup>> + Clone {
+    inputs(packet).flat_map(crate::PhysicalInputs::groups)
+}
+
 pub(super) fn admit(
     recorder: &mut Recorder<'_>,
     packet: &ShaderPacket,
@@ -50,7 +56,7 @@ pub(super) fn admit(
 ) -> Result<(P, bool, BufferScope), Error> {
     let trace_roles = crate::input_authority_diagnostics();
     let mut effects = crate::physical::InputEffects::default();
-    for group in inputs(packet).flat_map(crate::PhysicalInputs::groups) {
+    for group in groups(packet) {
         if !trace_roles && let Some(scope) = group.admit(recorder)? {
             effects.join(scope);
             continue;
@@ -86,8 +92,7 @@ pub(super) fn admit(
 }
 
 pub(super) fn uses(packet: &ShaderPacket, stages: P) -> impl Iterator<Item = UseRef<'_>> + Clone {
-    inputs(packet)
-        .flat_map(crate::PhysicalInputs::groups)
+    groups(packet)
         .flat_map(|group| group.effect_rows())
         .map(move |(span, write)| UseRef {
             span,

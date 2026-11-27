@@ -2,7 +2,10 @@
 //! Composition borrows those groups instead of rebuilding each physical row.
 use super::PhysicalUse;
 use crate::{commands::LogicalUse, footprint::Footprint};
-use std::sync::{Arc, OnceLock};
+use std::{
+    ops::Range,
+    sync::{Arc, OnceLock},
+};
 
 mod plan;
 use plan::Plan;
@@ -168,6 +171,50 @@ impl Group {
                     .filter(|row| plan::effect(row))
                     .map(|row| (&row.range.span, row.write)),
             )
+    }
+
+    pub(crate) fn guest_write_rows(
+        &self,
+    ) -> impl Iterator<Item = &crate::allocation::Span> + Clone {
+        let may_write = self
+            .plan
+            .get()
+            .and_then(Option::as_deref)
+            .is_none_or(|plan| plan.guest_writes);
+        may_write
+            .then(|| self.effect_rows())
+            .into_iter()
+            .flatten()
+            .filter_map(|(span, write)| {
+                (write && span.buffer.guest_origin.get().is_some()).then_some(span)
+            })
+    }
+
+    /// An envelope can prove there is no representation bridge, never that
+    /// bytes are covered or that a guest pool is still registered.
+    pub(crate) fn visit_alias_rows(
+        &self,
+        may_bridge: &mut impl FnMut(Range<u64>) -> bool,
+        mut visit: impl FnMut(&crate::allocation::Span, bool, bool),
+    ) {
+        let bridge = if let Some(plan) = self.plan.get().and_then(Option::as_deref) {
+            let Some(bounds) = &plan.guest_bounds else {
+                return;
+            };
+            let bridge = may_bridge(bounds.clone());
+            if !bridge && !plan.guest_writes {
+                return;
+            }
+            bridge
+        } else {
+            // Inline, diagnostic and rejected plans keep the exact visit.
+            true
+        };
+        for (span, write) in self.effect_rows() {
+            if bridge || write {
+                visit(span, write, bridge);
+            }
+        }
     }
 }
 

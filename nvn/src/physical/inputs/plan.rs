@@ -6,7 +6,7 @@ use super::{
 };
 use crate::{BufferAccess, Error, Recorder, allocation::Span, context::Context, map::Mapping};
 use ash::vk::Handle;
-use std::{collections::HashSet, sync::Arc};
+use std::{collections::HashSet, ops::Range, sync::Arc};
 
 pub(super) struct Effect {
     pub span: Span,
@@ -19,6 +19,8 @@ pub(crate) struct Plan {
     uploads: Box<[Arc<crate::program::shader_data::Receipt>]>,
     pub(super) logical: Box<[BufferAccess]>,
     pub(super) effects: Box<[Effect]>,
+    pub(super) guest_bounds: Option<Range<u64>>,
+    pub(super) guest_writes: bool,
     pub scope: Effects,
 }
 
@@ -31,6 +33,8 @@ impl Plan {
         let mut seen_uploads = HashSet::new();
         let mut logical = crate::footprint::Footprint::default();
         let mut effects = Vec::new();
+        let mut guest_bounds: Option<Range<u64>> = None;
+        let mut guest_writes = false;
         let mut scope = Effects::default();
         for input in rows {
             let slice = &input.range;
@@ -57,6 +61,13 @@ impl Plan {
             let current = Effects::of(input);
             scope.join(current);
             if current.present {
+                if slice.span.buffer.guest_origin.get().is_some() {
+                    let span = slice.address()..slice.address() + slice.size();
+                    let bounds = guest_bounds.get_or_insert_with(|| span.clone());
+                    bounds.start = bounds.start.min(span.start);
+                    bounds.end = bounds.end.max(span.end);
+                    guest_writes |= input.write;
+                }
                 effects.push(Effect {
                     span: slice.span.clone(),
                     write: input.write,
@@ -92,6 +103,8 @@ impl Plan {
             uploads: uploads.into_boxed_slice(),
             logical: logical.freeze_group(),
             effects: effects.into_boxed_slice(),
+            guest_bounds,
+            guest_writes,
             scope,
         })
     }

@@ -8,7 +8,6 @@ use std::{ops::Deref, sync::OnceLock};
 pub(in crate::graphics::guest_memory) struct AliasPoints {
     points: Vec<AliasPoint>,
     writers: OnceLock<ImageWriters>,
-    raw_writers: OnceLock<RawWriters>,
     selectors: bool,
 }
 
@@ -22,17 +21,6 @@ impl Deref for AliasPoints {
 impl AliasPoints {
     pub(in crate::graphics::guest_memory) fn has_word_selectors(&self) -> bool {
         self.selectors
-    }
-
-    pub(super) fn raw_writers(&self, program: &nvn::Program) -> &RawWriters {
-        self.raw_writers.get_or_init(|| {
-            RawWriters::new(
-                program
-                    .access_points()
-                    .iter()
-                    .flat_map(|point| point.physical.iter()),
-            )
-        })
     }
 
     pub(super) fn image_writers(&self) -> &ImageWriters {
@@ -133,7 +121,7 @@ impl Entries {
                     // Prove a superset, independent of current registration.
                     // The ordered cut still consumes only live guest bytes.
                     derived.writers = replicas::WriterProof::admit(
-                        point.physical.iter(),
+                        point.physical.potential_writers(),
                         derived.groups(None).flat_map(rows::Group::writes),
                     );
                 }
@@ -144,7 +132,6 @@ impl Entries {
             points: AliasPoints {
                 points: rows,
                 writers: OnceLock::new(),
-                raw_writers: OnceLock::new(),
                 selectors,
             },
             mapping: MappingProof::join(mappings),

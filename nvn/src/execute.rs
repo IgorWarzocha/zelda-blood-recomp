@@ -151,10 +151,18 @@ impl Launch {
     }
     pub(crate) fn buffer_uses(&self) -> impl Iterator<Item = crate::hazards::UseRef<'_>> + Clone {
         buffers::uses(&self.packet, self.buffer_stages).chain(
-            self.buffer_operands
+            self.buffer_operands()
                 .iter()
-                .flat_map(|rows| rows.iter().map(crate::hazards::Use::borrow)),
+                .map(crate::hazards::Use::borrow),
         )
+    }
+    pub(crate) fn input_groups(
+        &self,
+    ) -> impl Iterator<Item = &crate::physical::InputGroup> + Clone {
+        buffers::groups(&self.packet).map(Arc::as_ref)
+    }
+    pub(crate) fn buffer_operands(&self) -> &[crate::hazards::Use] {
+        self.buffer_operands.as_deref().unwrap_or_default()
     }
     pub(crate) fn buffer_scope(&self) -> crate::hazards::BufferScope {
         self.buffer_scope

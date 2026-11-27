@@ -416,7 +416,7 @@ pub(super) fn collect(
             }
             _ => PhysicalAccesses::view(raw, begin..cursor),
         };
-        for access in physical.iter().filter(|access| access.write) {
+        for access in physical.potential_writers() {
             publication
                 .raw_writers
                 .insert(access.address, access.address + access.size);

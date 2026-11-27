@@ -269,12 +269,7 @@ impl WriterProof {
         raw: impl Iterator<Item = nvn::PhysicalAccess> + Clone,
         writers: impl Iterator<Item = &'a Access>,
     ) -> Option<Self> {
-        let images = check_writers(
-            raw.filter(|r| r.write)
-                .map(|r| r.address..r.address + r.size),
-            writers,
-        )
-        .ok()?;
+        let images = check_writers(raw.map(|r| r.address..r.address + r.size), writers).ok()?;
         Some(Self {
             images: images.into_iter().cloned().collect(),
         })

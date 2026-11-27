@@ -7,18 +7,25 @@ pub(super) enum Raw<'a> {
 }
 
 impl Raw<'_> {
-    fn visit(&self, mut visit: impl FnMut(nvn::PhysicalAccess)) {
+    fn visit(
+        &self,
+        may_bridge: impl FnMut(Range<u64>) -> bool,
+        mut visit: impl FnMut(nvn::PhysicalAccess, bool),
+    ) {
         match self {
-            Self::Program(access) => access.visit_guest(visit),
+            Self::Program(access) => access.visit_alias_rows(may_bridge, visit),
             Self::Texels(slices) => {
                 for slice in *slices {
-                    visit(nvn::PhysicalAccess {
-                        address: slice.address(),
-                        size: slice.size(),
-                        read: true,
-                        write: false,
-                        overwrite: false,
-                    });
+                    visit(
+                        nvn::PhysicalAccess {
+                            address: slice.address(),
+                            size: slice.size(),
+                            read: true,
+                            write: false,
+                            overwrite: false,
+                        },
+                        true,
+                    );
                 }
             }
         }
@@ -76,24 +83,37 @@ impl Cut<'_> {
     ) -> Result<SealedCopies, BootFault> {
         let mut work = Copies::new(self.state.measure);
         raw_writes.clear();
-        raw.visit(|bytes| {
-            let span = bytes.address..bytes.address + bytes.size;
-            if bytes.write {
-                raw_writes.push(span.clone());
-            }
-            // The condition may skip even a full overwrite. Acquire the old
-            // image-backed bytes before the action publishes raw authority.
-            // Native linking keeps this representation bridge outside the gate.
-            if bytes.read || (bytes.write && (!bytes.overwrite || predicate)) {
-                self.accepted.current.visit_images(
-                    &self.state.pending.current,
-                    span,
-                    |part, image| {
-                        work.raw(image, part);
-                    },
-                );
-            }
-        });
+        let mut bridge_groups_skipped = 0;
+        let measure = self.state.measure;
+        raw.visit(
+            |bounds| {
+                let possible = self.accepted.current.may_have_image(&bounds)
+                    || self.state.pending.current.may_have_image(&bounds);
+                if measure && !possible {
+                    bridge_groups_skipped += 1;
+                }
+                possible
+            },
+            |bytes, bridge| {
+                let span = bytes.address..bytes.address + bytes.size;
+                if bytes.write {
+                    raw_writes.push(span.clone());
+                }
+                // The condition may skip even a full overwrite. Acquire the old
+                // image-backed bytes before the action publishes raw authority.
+                // Native linking keeps this representation bridge outside the gate.
+                if bridge && (bytes.read || (bytes.write && (!bytes.overwrite || predicate))) {
+                    self.accepted.current.visit_images(
+                        &self.state.pending.current,
+                        span,
+                        |part, image| {
+                            work.raw(image, part);
+                        },
+                    );
+                }
+            },
+        );
+        self.state.raw_bridge_groups_skipped += bridge_groups_skipped;
         // The raw walk only nominates bridges into local scratch. Check the
         // first writer fault before any fallible acquisition or plane updates.
         if writers.is_some() {

@@ -59,7 +59,6 @@ pub(super) struct RawWriters(Box<[Range<u64>]>);
 impl RawWriters {
     pub(super) fn new(raw: impl Iterator<Item = nvn::PhysicalAccess>) -> Self {
         let mut ranges = raw
-            .filter(|access| access.write)
             .map(|access| access.address..access.address + access.size)
             .collect();
         writes::coalesce(&mut ranges);

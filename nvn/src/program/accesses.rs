@@ -1,6 +1,6 @@
 //! Operation ranges borrow the original immutable physical row book.
 use super::ordered::{PhysicalAccess, Positioned};
-use crate::{execute::Launch, hazards::UseRef};
+use crate::{allocation::Span, execute::Launch, hazards::UseRef};
 use std::{
     ops::{Deref, Range},
     sync::Arc,
@@ -93,26 +93,67 @@ impl PhysicalAccesses {
     }
 
     pub fn iter(&self) -> impl Iterator<Item = PhysicalAccess> + Clone + '_ {
-        self.rows().iter().map(|row| row.access).chain(
-            self.uses()
-                .filter_map(|u| u.span.buffer.guest_origin.get().map(|_| launch_access(u))),
-        )
+        self.rows()
+            .iter()
+            .map(|row| row.access)
+            .chain(self.uses().filter_map(|u| {
+                u.span
+                    .buffer
+                    .guest_origin
+                    .get()
+                    .map(|_| launch_access(u.span, u.scope.write))
+            }))
+    }
+
+    /// The same immutable writer superset used by the Source publication.
+    /// It is not a finding that a pool is currently registered or written.
+    pub fn potential_writers(&self) -> impl Iterator<Item = PhysicalAccess> + Clone + '_ {
+        self.rows()
+            .iter()
+            .map(|row| row.access)
+            .filter(|access| access.write)
+            .chain(
+                self.launch_owner()
+                    .filter(|launch| launch.buffer_scope().scope.write)
+                    .into_iter()
+                    .flat_map(|launch| {
+                        launch
+                            .input_groups()
+                            .flat_map(|group| group.guest_write_rows())
+                            .chain(launch.buffer_operands().iter().filter_map(|operand| {
+                                (operand.scope.write
+                                    && operand.span.buffer.guest_origin.get().is_some())
+                                .then_some(&operand.span)
+                            }))
+                            .map(|span| launch_access(span, true))
+                    }),
+            )
     }
 
     pub fn is_empty(&self) -> bool {
         self.iter().next().is_none()
     }
 
-    pub fn visit_guest(&self, mut visit: impl FnMut(PhysicalAccess)) {
+    pub fn visit_alias_rows(
+        &self,
+        mut may_bridge: impl FnMut(Range<u64>) -> bool,
+        mut visit: impl FnMut(PhysicalAccess, bool),
+    ) {
         if let Owner::Launch(launch) = &self.0 {
-            launch.buffer_uses().for_each(|u| {
-                if let Some(origin) = u.span.buffer.guest_origin.get() {
-                    let value = launch_access(u);
+            let mut live = |span: &Span, write, bridge| {
+                if let Some(origin) = span.buffer.guest_origin.get() {
+                    let value = launch_access(span, write);
                     if origin.contains(value.address, value.size) {
-                        visit(value);
+                        visit(value, bridge);
                     }
                 }
-            });
+            };
+            for group in launch.input_groups() {
+                group.visit_alias_rows(&mut may_bridge, &mut live);
+            }
+            for operand in launch.buffer_operands() {
+                live(&operand.span, operand.scope.write, true);
+            }
         } else {
             for row in self.rows() {
                 let value = row.access;
@@ -121,19 +162,19 @@ impl PhysicalAccesses {
                     .as_ref()
                     .is_some_and(|origin| origin.contains(value.address, value.size))
                 {
-                    visit(value);
+                    visit(value, true);
                 }
             }
         }
     }
 }
 
-fn launch_access(u: UseRef<'_>) -> PhysicalAccess {
+fn launch_access(span: &Span, write: bool) -> PhysicalAccess {
     PhysicalAccess {
-        address: u.span.buffer.address + u.span.offset,
-        size: u.span.len,
+        address: span.buffer.address + span.offset,
+        size: span.len,
         read: true,
-        write: u.scope.write,
+        write,
         overwrite: false,
     }
 }

@@ -177,9 +177,6 @@ impl AliasPrefix {
             launches: Vec::new(),
             selection: Stats::default(),
         };
-        let raw = points
-            .has_word_selectors()
-            .then(|| points.raw_writers(program));
         let audit = self.audit.is_some();
         let cut = Cut::new(accepted, &mut self.state);
         // The gate has not executed the body and denies every selector
@@ -187,7 +184,9 @@ impl AliasPrefix {
         // directly under the original loan, no predictive selector replay.
         let mut select = |point: &AliasPoint| {
             cut.select_blocked(point, loan, &mut chosen.selection, audit, |at| {
-                raw.is_some_and(|raw| raw.blocks(at)) || points.image_writers().blocks(at)
+                at.checked_add(4)
+                    .is_none_or(|end| program.writes_raw(at, end))
+                    || points.image_writers().blocks(at)
             })
         };
         let (single, multiple) = match &**points {

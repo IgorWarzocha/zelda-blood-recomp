@@ -249,7 +249,7 @@ impl Cut<'_> {
         self.select_blocked(point, loan, stats, audit, |at| {
             point
                 .raw_writers
-                .get_or_init(|| RawWriters::new(physical.iter()))
+                .get_or_init(|| RawWriters::new(physical.potential_writers()))
                 .blocks(at)
                 || point.image_writers().blocks(at)
         })
