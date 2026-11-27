@@ -115,11 +115,11 @@ impl ExecutionPlan {
                             window.publish(output)?;
                         }
                     }
-                    Step::Call { list, local } => {
+                    Step::Call { list, patch } => {
                         window.advance(runtime, output, true).await?;
                         window.seal(runtime)?;
                         window.publish(output)?;
-                        let context = local.materialize(incoming, runtime.values)?;
+                        let context = incoming.applied(patch, runtime.values)?;
                         let (child, _) = Box::pin(list.realize_to(&context, runtime, output)).await?;
                         window.include_child(&child)?;
                     }

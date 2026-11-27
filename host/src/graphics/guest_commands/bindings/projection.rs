@@ -4,14 +4,15 @@ use crate::{
     fault::BootFault,
     graphics::{
         fault,
-        guest_shaders::{BindingRead, BindingTable, BufferOwners, Range, TableSources},
+        guest_commands::list::LocalOwners,
+        guest_shaders::{BindingRead, BindingTable, Range, TableSources},
     },
 };
 use std::{collections::BTreeMap, sync::Arc};
 
 #[derive(Clone, Copy)]
 pub(in crate::graphics) struct BindingProjection<'a> {
-    local: &'a Registers,
+    local: &'a LocalOwners,
     incoming: &'a Registers,
     values: &'a BTreeMap<u64, u64>,
     stage: usize,
@@ -19,7 +20,7 @@ pub(in crate::graphics) struct BindingProjection<'a> {
 
 impl<'a> BindingProjection<'a> {
     pub(in crate::graphics::guest_commands) fn new(
-        local: &'a Registers,
+        local: &'a LocalOwners,
         incoming: &'a Registers,
         values: &'a BTreeMap<u64, u64>,
         stage: usize,
@@ -33,13 +34,50 @@ impl<'a> BindingProjection<'a> {
     }
 
     fn owner(&self, slot: Slot) -> &'a Stage {
-        if self.local.patch.writes[self.stage]
-            .as_ref()
-            .is_some_and(|written| written.contains(slot))
-        {
-            &self.local.stages[self.stage]
-        } else {
-            &self.incoming.stages[self.stage]
+        self.local
+            .layers()
+            .map(|layer| layer.registers.as_ref())
+            .find(|registers| {
+                registers.patch.writes[self.stage]
+                    .as_ref()
+                    .is_some_and(|written| written.contains(slot))
+            })
+            .map_or(&self.incoming.stages[self.stage], |registers| {
+                &registers.stages[self.stage]
+            })
+    }
+
+    fn visit_table(
+        &self,
+        table: BindingTable,
+        mut remaining: u128,
+        sparse: bool,
+        mut visit: impl FnMut(u128, &'a Stage),
+    ) {
+        if remaining == 0 {
+            return;
+        }
+        let written = |registers: &Registers| {
+            registers.patch.writes[self.stage]
+                .as_ref()
+                .map_or(0, |mask| table.mask(mask.words()))
+        };
+        for layer in self.local.layers() {
+            let registers = &layer.registers;
+            let selected = remaining & written(registers);
+            if selected != 0 {
+                visit(selected, &registers.stages[self.stage]);
+                remaining &= !selected;
+            }
+            if remaining == 0 {
+                return;
+            }
+        }
+        if sparse {
+            remaining &= written(self.incoming);
+        }
+        if remaining != 0 {
+            visit(remaining, &self.incoming.stages[self.stage]);
         }
     }
 
@@ -64,32 +102,20 @@ impl<'a> BindingProjection<'a> {
 
 impl BindingRead for BindingProjection<'_> {
     fn table_sources(&self, table: BindingTable, consumed: u128, sparse: bool) -> TableSources<'_> {
-        let written = |registers: &Registers| {
-            registers.patch.writes[self.stage]
-                .as_ref()
-                .map_or(0, |mask| table.mask(mask.words()))
-        };
-        let local = consumed & written(self.local);
-        let inherited = consumed
-            & !local
-            & if sparse {
-                written(self.incoming)
-            } else {
-                u128::MAX
-            };
-        let local_stage = &self.local.stages[self.stage];
-        let incoming_stage = &self.incoming.stages[self.stage];
-        let deferred = matches!(
+        let handles = matches!(
             table,
             BindingTable::Image | BindingTable::Texture | BindingTable::Sampler
-        ) && ((local != 0 && local_stage.deferred.is_some())
-            || (inherited != 0 && incoming_stage.deferred.is_some()));
-        TableSources::new(
-            table,
-            (local, &local_stage.bindings),
-            (inherited, &incoming_stage.bindings),
-            deferred,
-        )
+        );
+        let mut sources = TableSources::default();
+        self.visit_table(table, consumed, sparse, |mask, stage| {
+            sources.push(
+                table,
+                mask,
+                &stage.bindings,
+                handles && stage.deferred.is_some(),
+            );
+        });
+        sources
     }
 
     fn deferred_words(
@@ -104,33 +130,21 @@ impl BindingRead for BindingProjection<'_> {
             BindingTable::Sampler => Slot::Sampler,
             _ => return,
         };
+        if count == 0 {
+            return;
+        }
         let first = slot(0);
         let last = slot(usize::from(count) - 1);
-        for (is_local, registers) in [(true, self.local), (false, self.incoming)] {
-            let Some(symbols) = &registers.stages[self.stage].deferred else {
-                continue;
-            };
-            for (&key, address) in symbols.range(first..=last) {
-                let local = self.local.patch.writes[self.stage]
-                    .as_ref()
-                    .is_some_and(|written| written.contains(key));
-                if local == is_local {
-                    visit(key.bit() - first.bit(), self.values.get(address).copied());
+        self.visit_table(table, u128::MAX >> (128 - count), false, |mask, stage| {
+            if let Some(symbols) = &stage.deferred {
+                for (&key, address) in symbols.range(first..=last) {
+                    let offset = key.bit() - first.bit();
+                    if mask & (1 << offset) != 0 {
+                        visit(offset, self.values.get(address).copied());
+                    }
                 }
             }
-        }
-    }
-
-    fn buffer_owners(&self, consumed: u64) -> Option<BufferOwners<'_>> {
-        let written = self.local.patch.writes[self.stage]
-            .as_ref()
-            .map_or(0, |mask| mask.words()[0])
-            & consumed;
-        let mut owners = self.incoming.stages[self.stage]
-            .bindings
-            .inherited_buffers(consumed & !written);
-        owners.local = (written != 0).then_some((written, &self.local.stages[self.stage].bindings));
-        Some(owners)
+        });
     }
 
     fn sparse_tables(&self) -> bool {

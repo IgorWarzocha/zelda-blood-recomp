@@ -1,6 +1,7 @@
 //! The exact COW tables and overlay bits selected by a compiled bank write.
 //! A deferred slot also depends on the word observed by this submission.
 use super::*;
+use smallvec::SmallVec;
 use std::sync::Weak;
 
 #[derive(Clone, Copy)]
@@ -37,30 +38,46 @@ impl BindingTable {
     }
 }
 
+#[derive(Default)]
 pub(in crate::graphics) struct TableSources<'a> {
-    parts: [Option<(u128, &'a Arc<()>)>; 2],
+    parts: SmallVec<[(u128, &'a Arc<()>); 3]>,
     deferred: bool,
 }
 
 impl<'a> TableSources<'a> {
-    pub fn new(
+    pub fn push(
+        &mut self,
         table: BindingTable,
-        local: (u128, &'a Bindings),
-        inherited: (u128, &'a Bindings),
+        mask: u128,
+        bindings: &'a Bindings,
         deferred: bool,
-    ) -> Self {
-        Self {
-            parts: [local, inherited]
-                .map(|(mask, bindings)| (mask != 0).then(|| (mask, table.table(bindings)))),
-            deferred,
+    ) {
+        if mask != 0 {
+            self.parts.push((mask, table.table(bindings)));
+            self.deferred |= deferred;
         }
     }
 
     pub(super) fn active(&self) -> u128 {
+        self.parts.iter().fold(0, |mask, (part, _)| mask | part)
+    }
+
+    pub(super) fn same(&self, proof: &OwnerProof) -> bool {
+        self.parts.len() == proof.len()
+            && self
+                .parts
+                .iter()
+                .zip(proof)
+                .all(|((mask, table), (old_mask, owner))| {
+                    mask == old_mask && Arc::as_ptr(table) == owner.as_ptr()
+                })
+    }
+
+    pub(super) fn retain(&self) -> OwnerProof {
         self.parts
             .iter()
-            .flatten()
-            .fold(0, |mask, (part, _)| mask | part)
+            .map(|(mask, table)| (*mask, Arc::downgrade(table)))
+            .collect()
     }
 
     /// Retain new evidence only at a change. Missing deferred words always
@@ -71,17 +88,7 @@ impl<'a> TableSources<'a> {
         mut observe: impl FnMut(&mut dyn FnMut(usize, Option<u64>)),
     ) -> bool {
         if let Some(proof) = prior
-            && self
-                .parts
-                .iter()
-                .zip(&proof.parts)
-                .all(|(part, old)| match (part, old) {
-                    (Some((mask, table)), Some((old_mask, owner))) => {
-                        mask == old_mask && Arc::as_ptr(table) == owner.as_ptr()
-                    }
-                    (None, None) => true,
-                    _ => false,
-                })
+            && self.same(&proof.parts)
         {
             let mut next = proof.symbols.iter();
             let mut same = true;
@@ -105,9 +112,7 @@ impl<'a> TableSources<'a> {
             });
         }
         *prior = Some(TableProof {
-            parts: self
-                .parts
-                .map(|part| part.map(|(mask, table)| (mask, Arc::downgrade(table)))),
+            parts: self.retain(),
             symbols: symbols.into_boxed_slice(),
         });
         false
@@ -115,6 +120,8 @@ impl<'a> TableSources<'a> {
 }
 
 pub(super) struct TableProof {
-    parts: [Option<(u128, Weak<()>)>; 2],
+    parts: OwnerProof,
     symbols: Box<[(usize, u64)]>,
 }
+
+pub(super) type OwnerProof = SmallVec<[(u128, Weak<()>); 3]>;

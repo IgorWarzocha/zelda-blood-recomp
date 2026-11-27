@@ -3,7 +3,7 @@
 use super::*;
 use crate::graphics::guest_shaders::{
     banks::{
-        BufferProof,
+        BufferOwners, BufferProof,
         program::{CaptureTrace, CapturedBanks, SparseWrites},
     },
     roots::AccessBounds,
@@ -108,10 +108,11 @@ impl Inputs {
     ) -> Result<Capture, BootFault> {
         let (banks, words, sparse) = self.values(source, program, input, launch, "ordered")?;
         let mask = program.windows.owner_mask();
-        let owners = input.buffer_owners(mask);
-        let bound_loan = owners
-            .zip(self.proof.as_ref())
-            .is_some_and(|(owners, proof)| owners.matches(proof));
+        let owners = BufferOwners::new(input, mask);
+        let bound_loan = self
+            .proof
+            .as_ref()
+            .is_some_and(|proof| owners.matches(proof));
         let mut same_bounds = bound_loan;
         if !bound_loan {
             if mask == 0 {
@@ -129,7 +130,7 @@ impl Inputs {
                     self.bounds = Some(Arc::new(bounds));
                 }
             }
-            self.proof = owners.map(|owners| owners.retain());
+            self.proof = Some(owners.retain());
         }
         let same_banks = program.geometry_ignores_banks()
             || self.geometry_banks.as_ref().is_some_and(|prior| {

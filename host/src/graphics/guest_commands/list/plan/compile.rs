@@ -41,7 +41,7 @@ impl Compiler {
                 base.map_or(0, |owner| Arc::as_ptr(owner) as usize),
                 prefix.identity(),
             ))
-            .or_insert_with(|| Arc::new(LocalOwners::append(base.map(Arc::as_ref), prefix)))
+            .or_insert_with(|| Arc::new(LocalOwners::append(base, prefix)))
             .clone()
     }
 
@@ -123,10 +123,11 @@ impl Compiler {
                     } else {
                         // These calls contain genuine points or opaque native work.
                         // Their boundary still drains before resolving the caller.
-                        let local = self.local(base, prefix);
+                        let patch = base
+                            .map_or_else(|| prefix.clone(), |base| base.full_patch().apply(prefix));
                         self.steps.push(Step::Call {
                             list: child.clone(),
-                            local,
+                            patch: Box::new(patch),
                         });
                         self.boundary_calls += 1;
                     }

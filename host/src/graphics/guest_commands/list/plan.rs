@@ -13,7 +13,7 @@ use super::*;
 pub(in crate::graphics::guest_commands) use graphics::OwnedGraphicsProjection;
 pub(in crate::graphics::guest_commands) use operands::LaunchOperands;
 use outgoing::Outgoing;
-use owners::LocalOwners;
+pub(in crate::graphics::guest_commands) use owners::LocalOwners;
 
 pub(super) struct ExecutionPlan {
     steps: Box<[Step]>,
@@ -50,7 +50,7 @@ enum Step {
     // Real observation boundaries retain the existing child-list transaction.
     Call {
         list: Arc<List>,
-        local: Arc<LocalOwners>,
+        patch: Box<Context>,
     },
     // Clear and Texture consume only their retained graphics/stride projections.
     Launch {

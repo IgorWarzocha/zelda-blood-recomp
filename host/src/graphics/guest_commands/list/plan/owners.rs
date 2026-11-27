@@ -1,28 +1,36 @@
-//! The compiled local is the original sparse state with nested overrides applied.
-//! Queue state remains a separate live operand for every execution.
+//! A nested occurrence lends original sparse state owners, not merged values.
 use super::*;
 
-pub(super) struct LocalOwners {
-    pub context: Context,
+pub(in crate::graphics::guest_commands) struct LocalOwners {
+    patch: Context,
+    parent: Option<Arc<Self>>,
+    strides: texture_copy::Strides,
 }
 
 impl LocalOwners {
-    pub fn append(base: Option<&Self>, prefix: &Context) -> Self {
+    pub(super) fn append(base: Option<&Arc<Self>>, prefix: &Context) -> Self {
+        let mut strides = base.map_or_else(Default::default, |base| base.strides);
+        strides.merge(prefix.strides);
         Self {
-            // Ordinary launches already have their recorder's final sparse
-            // patch. Only a nested call composes another immutable local.
-            context: base.map_or_else(|| prefix.clone(), |base| base.context.apply(prefix)),
+            patch: prefix.clone(),
+            parent: base.cloned(),
+            strides,
         }
     }
 
-    /// Only an opaque child call requires complete incoming state.
-    /// Resolve deferred values after all writes, so overwritten inputs retain
-    /// the same failure behaviour as the original composed patch.
-    pub fn materialize(
-        &self,
-        incoming: &Context,
-        values: &BTreeMap<u64, u64>,
-    ) -> Result<Context, BootFault> {
-        incoming.applied(&self.context, values)
+    pub(in crate::graphics::guest_commands) fn layers(&self) -> impl Iterator<Item = &Context> {
+        std::iter::successors(Some(self), |&layer| layer.parent.as_deref())
+            .map(|layer| &layer.patch)
+    }
+
+    pub(super) fn strides(&self) -> texture_copy::Strides {
+        self.strides
+    }
+
+    pub(super) fn full_patch(&self) -> Context {
+        self.parent.as_ref().map_or_else(
+            || self.patch.clone(),
+            |parent| parent.full_patch().apply(&self.patch),
+        )
     }
 }

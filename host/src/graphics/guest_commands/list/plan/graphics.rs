@@ -1,4 +1,5 @@
 //! Original state owners supply graphics values without merging a Context.
+use super::LocalOwners;
 use crate::graphics::guest_commands::{
     graphics::{Graphics, GraphicsRead, Stream, Targets, shading_rate::RateImage},
     predicate::Condition,
@@ -8,13 +9,13 @@ use std::sync::Arc;
 
 #[derive(Clone, Copy)]
 pub(in crate::graphics::guest_commands) struct GraphicsProjection<'a> {
-    pub(super) local: &'a Arc<Graphics>,
+    pub(super) local: &'a Arc<LocalOwners>,
     pub(super) incoming: &'a Arc<Graphics>,
 }
 
 #[derive(Clone)]
 pub(in crate::graphics::guest_commands) struct OwnedGraphicsProjection {
-    local: Arc<Graphics>,
+    local: Arc<LocalOwners>,
     incoming: Arc<Graphics>,
 }
 
@@ -25,12 +26,28 @@ impl GraphicsProjection<'_> {
             incoming: self.incoming.clone(),
         }
     }
+
+    fn layers(&self) -> impl Iterator<Item = &Graphics> {
+        self.local
+            .layers()
+            .map(|layer| layer.graphics.as_ref())
+            .chain(std::iter::once(self.incoming.as_ref()))
+    }
+}
+
+impl OwnedGraphicsProjection {
+    fn layers(&self) -> impl Iterator<Item = &Graphics> {
+        self.local
+            .layers()
+            .map(|layer| layer.graphics.as_ref())
+            .chain(std::iter::once(self.incoming.as_ref()))
+    }
 }
 
 macro_rules! scalar_fields {
     ($($name:ident: $value:ty),* $(,)?) => {$(
         fn $name(&self) -> Option<$value> {
-            self.local.$name.or(self.incoming.$name)
+            self.layers().find_map(|layer| layer.$name)
         }
     )*};
 }
@@ -64,24 +81,22 @@ macro_rules! graphics_read {
                 streams: [Stream; 16],
             );
             fn targets(&self) -> Option<&Arc<Targets>> {
-                self.local.targets.as_ref().or(self.incoming.targets.as_ref())
+                self.layers().find_map(|layer| layer.targets.as_ref())
             }
             fn rate_image(&self) -> Option<&Option<RateImage>> {
-                self.local.rate_image.as_ref().or(self.incoming.rate_image.as_ref())
+                self.layers().find_map(|layer| layer.rate_image.as_ref())
             }
             fn palette(&self, index: usize) -> Option<u64> {
-                self.local.palettes[index].or(self.incoming.palettes[index])
+                self.layers().find_map(|layer| layer.palettes[index])
             }
             fn blend(&self, index: usize) -> Option<u64> {
-                self.local.blend[index].or(self.incoming.blend[index])
+                self.layers().find_map(|layer| layer.blend[index])
             }
             fn vertex(&self, index: usize) -> Option<Range> {
-                self.local.vertices[index].or(self.incoming.vertices[index])
+                self.layers().find_map(|layer| layer.vertices[index])
             }
             fn stencil(&self, face: usize) -> [Option<u32>; 3] {
-                std::array::from_fn(|index| {
-                    self.local.stencil[face][index].or(self.incoming.stencil[face][index])
-                })
+                std::array::from_fn(|index| self.layers().find_map(|layer| layer.stencil[face][index]))
             }
         }
     };

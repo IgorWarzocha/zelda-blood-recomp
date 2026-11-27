@@ -716,6 +716,7 @@ dependencies = [
  "rangemap",
  "rt-module",
  "shader",
+ "smallvec",
  "vk",
 ]
 

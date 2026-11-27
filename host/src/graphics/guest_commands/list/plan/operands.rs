@@ -17,7 +17,7 @@ pub(in crate::graphics::guest_commands) struct LaunchOperands<'a> {
 
 impl<'a> LaunchOperands<'a> {
     pub(super) fn new(
-        local: &'a LocalOwners,
+        local: &'a Arc<LocalOwners>,
         incoming: &'a Context,
         values: &'a BTreeMap<u64, u64>,
     ) -> Self {
@@ -26,7 +26,7 @@ impl<'a> LaunchOperands<'a> {
             incoming,
             values,
             graphics: GraphicsProjection {
-                local: &local.context.graphics,
+                local,
                 incoming: &incoming.graphics,
             },
         }
@@ -44,12 +44,7 @@ impl<'a> LaunchOperands<'a> {
         &self,
         stage: usize,
     ) -> BindingProjection<'a> {
-        BindingProjection::new(
-            &self.local.context.registers,
-            &self.incoming.registers,
-            self.values,
-            stage,
-        )
+        BindingProjection::new(self.local, &self.incoming.registers, self.values, stage)
     }
 
     pub(in crate::graphics::guest_commands) fn source(
@@ -63,27 +58,21 @@ impl<'a> LaunchOperands<'a> {
         &self,
     ) -> super::super::texture_copy::Strides {
         let mut strides = self.incoming.strides;
-        strides.merge(self.local.context.strides);
+        strides.merge(self.local.strides());
         strides
     }
 
     pub(in crate::graphics::guest_commands) fn textures(&self) -> Option<&'a DescriptorPool> {
         self.local
-            .context
-            .registers
-            .patch
-            .texture_pool
-            .as_ref()
+            .layers()
+            .find_map(|layer| layer.registers.patch.texture_pool.as_ref())
             .or(self.incoming.registers.patch.texture_pool.as_ref())
     }
 
     pub(in crate::graphics::guest_commands) fn samplers(&self) -> Option<&'a DescriptorPool> {
         self.local
-            .context
-            .registers
-            .patch
-            .sampler_pool
-            .as_ref()
+            .layers()
+            .find_map(|layer| layer.registers.patch.sampler_pool.as_ref())
             .or(self.incoming.registers.patch.sampler_pool.as_ref())
     }
 }
