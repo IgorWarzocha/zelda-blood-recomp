@@ -226,10 +226,6 @@ pub(crate) struct Snapshot {
 }
 
 impl Snapshot {
-    pub(crate) fn command(&self) -> vk::CommandBuffer {
-        self.slot.command
-    }
-
     fn published(&self) -> Verdict {
         *self.verdict.get_or_init(|| {
             let verdict = read_verdict(&self.slot.bank, self.slot.mapped, self.lanes, self.value);
