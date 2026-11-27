@@ -135,8 +135,9 @@ impl Store {
         &self,
         owner: &Arc<dyn super::DormantInputs>,
         receipt: &Arc<std::sync::atomic::AtomicBool>,
+        origin: super::retirement::Origin,
     ) -> bool {
-        self.dormant.nominate(owner, receipt)
+        self.dormant.nominate(owner, receipt, origin)
     }
 
     pub(super) fn retire(&self, slot: Slot) {

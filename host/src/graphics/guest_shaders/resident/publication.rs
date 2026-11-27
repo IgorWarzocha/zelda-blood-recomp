@@ -43,7 +43,7 @@ impl Publication {
         &self,
         owner: &Arc<dyn nvn::DormantInputs>,
         receipt: &Arc<std::sync::atomic::AtomicBool>,
-    ) -> bool {
+    ) -> Option<bool> {
         self.root.nominate_dormant_inputs(owner, receipt)
     }
 

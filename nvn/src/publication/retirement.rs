@@ -33,16 +33,23 @@ impl Candidate {
     }
 }
 
+#[derive(Clone, Copy)]
+pub(super) enum Origin {
+    Control,
+    FirstPacket,
+    RetryPacket,
+}
+
 #[derive(Default)]
 pub(super) struct Retirement {
     entries: Mutex<VecDeque<Candidate>>,
     sweep: Mutex<()>,
     pending: AtomicUsize,
-    nominated: AtomicU64,
+    nominated: [AtomicU64; 3],
     reclaimed: AtomicU64,
     busy: AtomicU64,
     expired: AtomicU64,
-    refused: AtomicU64,
+    refused: [AtomicU64; 3],
     index_sweeps: AtomicU64,
     storage_sweeps: AtomicU64,
 }
@@ -55,7 +62,12 @@ impl Retirement {
         self.pending.load(Relaxed) < Self::LIMIT
     }
 
-    pub fn nominate(&self, owner: &Arc<dyn DormantInputs>, receipt: &Arc<AtomicBool>) -> bool {
+    pub(super) fn nominate(
+        &self,
+        owner: &Arc<dyn DormantInputs>,
+        receipt: &Arc<AtomicBool>,
+        origin: Origin,
+    ) -> bool {
         let mut entries = self.entries.lock().unwrap();
         for _ in 0..Self::BATCH {
             if entries.front().is_none_or(Candidate::live) {
@@ -70,14 +82,14 @@ impl Retirement {
             .try_update(Relaxed, Relaxed, |n| (n < Self::LIMIT).then_some(n + 1))
             .is_err()
         {
-            self.refused.fetch_add(1, Relaxed);
+            self.refused[origin as usize].fetch_add(1, Relaxed);
             return false;
         }
         entries.push_back(Candidate {
             owner: Arc::downgrade(owner),
             receipt: Arc::downgrade(receipt),
         });
-        self.nominated.fetch_add(1, Relaxed);
+        self.nominated[origin as usize].fetch_add(1, Relaxed);
         true
     }
 
@@ -150,17 +162,28 @@ impl Retirement {
 }
 impl std::fmt::Display for Retirement {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let nominated = self
+            .nominated
+            .each_ref()
+            .map(|counter| counter.load(Relaxed));
+        let refused = self.refused.each_ref().map(|counter| counter.load(Relaxed));
         write!(
             f,
-            "dormant_nominations={} dormant_reclaimed={} dormant_busy={} dormant_expired={} dormant_refused={} dormant_pending={} dormant_index_sweeps={} dormant_storage_sweeps={}",
-            self.nominated.load(Relaxed),
+            "dormant_nominations={} dormant_reclaimed={} dormant_busy={} dormant_expired={} dormant_refused={} dormant_pending={} dormant_index_sweeps={} dormant_storage_sweeps={} dormant_control_nominated={} dormant_control_refused={} dormant_packet_first_nominated={} dormant_packet_first_refused={} dormant_packet_retry_nominated={} dormant_packet_retry_refused={}",
+            nominated.iter().sum::<u64>(),
             self.reclaimed.load(Relaxed),
             self.busy.load(Relaxed),
             self.expired.load(Relaxed),
-            self.refused.load(Relaxed),
+            refused.iter().sum::<u64>(),
             self.pending.load(Relaxed),
             self.index_sweeps.load(Relaxed),
             self.storage_sweeps.load(Relaxed),
+            nominated[Origin::Control as usize],
+            refused[Origin::Control as usize],
+            nominated[Origin::FirstPacket as usize],
+            refused[Origin::FirstPacket as usize],
+            nominated[Origin::RetryPacket as usize],
+            refused[Origin::RetryPacket as usize],
         )
     }
 }

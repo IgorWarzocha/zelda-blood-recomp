@@ -22,7 +22,15 @@ struct Site {
 struct Retirement {
     owner: Weak<AtomicBool>,
     generation: u64,
-    queued: bool,
+    registration: Registration,
+}
+
+#[derive(Default, Clone, Copy, PartialEq, Eq)]
+enum Registration {
+    #[default]
+    Pending,
+    Refused,
+    Queued,
 }
 
 struct Prior {
@@ -46,7 +54,9 @@ impl StageSite {
             .map_err(fault)?
             .packet(input, cache, device);
         if self.0.registration_pending.load(Acquire) && device.has_dormant_input_room() {
-            self.register(|owner, receipt| device.nominate_dormant_inputs(owner, receipt));
+            self.register(None, |owner, receipt, retry| {
+                Some(device.nominate_dormant_inputs(owner, receipt, retry))
+            });
         }
         result
     }
@@ -56,30 +66,34 @@ impl StageSite {
     pub(in crate::graphics) fn nominate(&self, generation: u64, owner: Weak<AtomicBool>) {
         {
             let mut retirement = self.0.retirement.lock().unwrap();
-            if generation < retirement.generation {
+            if generation < retirement.generation
+                || (generation == retirement.generation && retirement.owner.ptr_eq(&owner))
+            {
                 return;
-            }
-            if generation != retirement.generation {
-                retirement.queued = false;
             }
             retirement.generation = generation;
             retirement.owner = owner;
-            self.0
-                .registration_pending
-                .store(!retirement.queued, Release);
+            retirement.registration = Registration::Pending;
+            self.0.registration_pending.store(true, Release);
         }
         // Never wait behind an admitted packet while retiring SDK authority.
         // A currently borrowed site registers after its packet completes.
         if let Ok(publication) = self.0.publication.try_lock() {
-            self.register(|owner, receipt| publication.nominate_dormant_inputs(owner, receipt));
+            self.register(Some(generation), |owner, receipt, _| {
+                publication.nominate_dormant_inputs(owner, receipt)
+            });
         }
     }
 
     fn register(
         &self,
-        nominate: impl FnOnce(&Arc<dyn nvn::DormantInputs>, &Arc<AtomicBool>) -> bool,
+        retired_generation: Option<u64>,
+        nominate: impl FnOnce(&Arc<dyn nvn::DormantInputs>, &Arc<AtomicBool>, bool) -> Option<bool>,
     ) {
         let mut retirement = self.0.retirement.lock().unwrap();
+        if retired_generation.is_some_and(|generation| generation != retirement.generation) {
+            return;
+        }
         let Some(receipt) = retirement
             .owner
             .upgrade()
@@ -88,12 +102,17 @@ impl StageSite {
             self.0.registration_pending.store(false, Release);
             return;
         };
-        if !retirement.queued {
+        if retirement.registration != Registration::Queued {
             let owner: Arc<dyn nvn::DormantInputs> = self.0.clone();
-            retirement.queued = nominate(&owner, &receipt);
-            self.0
-                .registration_pending
-                .store(!retirement.queued, Release);
+            let retry = retirement.registration == Registration::Refused;
+            if let Some(admitted) = nominate(&owner, &receipt, retry) {
+                retirement.registration = if admitted {
+                    Registration::Queued
+                } else {
+                    Registration::Refused
+                };
+                self.0.registration_pending.store(!admitted, Release);
+            }
         }
     }
 
@@ -169,20 +188,20 @@ impl nvn::DormantInputs for Site {
             return Some(false);
         }
         if !receipt.load(Acquire) {
-            retirement.queued = false;
+            retirement.registration = Registration::Pending;
             self.registration_pending.store(false, Release);
             return Some(false);
         }
         let mut publication = self.publication.try_lock().ok()?;
         let mut inputs = self.inputs.try_lock().ok()?;
         if !receipt.load(Acquire) {
-            retirement.queued = false;
+            retirement.registration = Registration::Pending;
             self.registration_pending.store(false, Release);
             return Some(false);
         }
         let old = std::mem::take(&mut *publication);
         let snapshots = inputs.retire_snapshots();
-        retirement.queued = false;
+        retirement.registration = Registration::Pending;
         self.registration_pending.store(true, Release);
         drop(inputs);
         drop(publication);

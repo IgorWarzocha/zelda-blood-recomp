@@ -94,6 +94,9 @@ def summarize(events, boundaries, display, intervals=None):
     components = _samples(events, "nvn_data_publication", COUNTERS, GAUGES, window,
         ("dormant_nominations", "dormant_reclaimed", "dormant_busy", "dormant_expired",
          "dormant_refused", "dormant_index_sweeps", "dormant_storage_sweeps",
+         "dormant_control_nominated", "dormant_control_refused",
+         "dormant_packet_first_nominated", "dormant_packet_first_refused",
+         "dormant_packet_retry_nominated", "dormant_packet_retry_refused",
          "reclaim_retry_recycles"), ("dormant_pending",))
     reasons = tuple("packet_miss_" + reason for reason in (
         "empty", "mutable", "unretained", "code", "layout", "material", "roots",
@@ -161,6 +164,10 @@ def summarize(events, boundaries, display, intervals=None):
             "Dormant input nominations are weak and bounded separately. Reclaimed counts original "
             "site products released under physical publication pressure; it is not freed VRAM. "
             "Current submitted consumers retain their Spans until actual completion.",
+            "Where recorded, control nominations are direct retirement attempts. Packet-first "
+            "nominations had no prior index refusal for the current registration. Packet-retry "
+            "nominations follow an actual refusal, not a deferred first attempt. None of these "
+            "counters includes advisory skips while the index is full.",
             *(["Historical whole-packet lends bypass component publication calls; their fractions "
                "have separate populations and potentially different sample spans."]
               if historical_packets else []),

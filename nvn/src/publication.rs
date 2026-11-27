@@ -11,6 +11,7 @@ mod sparse;
 mod storage;
 mod words;
 pub use retirement::DormantInputs;
+use retirement::Origin;
 pub use sparse::SparseData;
 use storage::Slot;
 pub(crate) use storage::{PhysicalCharge, Store};
@@ -59,8 +60,14 @@ impl Preparation {
         &self,
         owner: &Arc<dyn DormantInputs>,
         receipt: &Arc<AtomicBool>,
+        prior_refusal: bool,
     ) -> bool {
-        self.0.publications.nominate(owner, receipt)
+        let origin = if prior_refusal {
+            Origin::RetryPacket
+        } else {
+            Origin::FirstPacket
+        };
+        self.0.publications.nominate(owner, receipt, origin)
     }
 }
 
@@ -91,14 +98,15 @@ impl DataPublication {
         self.inputs.clone()
     }
 
+    /// No existing store means the packet owns first registration, not a retry.
     pub fn nominate_dormant_inputs(
         &self,
         owner: &Arc<dyn DormantInputs>,
         receipt: &Arc<AtomicBool>,
-    ) -> bool {
+    ) -> Option<bool> {
         self.store
             .upgrade()
-            .is_some_and(|store| store.nominate(owner, receipt))
+            .map(|store| store.nominate(owner, receipt, Origin::Control))
     }
 
     pub fn retained(&self) -> bool {
