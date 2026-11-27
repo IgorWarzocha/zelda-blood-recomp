@@ -7,8 +7,22 @@ use std::sync::MutexGuard;
 #[derive(Default)]
 pub(in crate::graphics) struct IssueInputs {
     raw: residency::Intervals<Backing>,
-    images: ImageWrites,
     blocked: residency::Intervals<()>,
+    admitted: AdmittedInputs,
+}
+
+/// Writer/guard geometry sealed once from the exact admitted prefix. Mutable
+/// observer destinations, preservation generations and guard gaps stay live
+/// at native acceptance.
+pub(super) struct CapturedInputs {
+    writes: Writes,
+    guards: Vec<Range<u64>>,
+    admitted: AdmittedInputs,
+}
+
+#[derive(Default)]
+struct AdmittedInputs {
+    images: ImageWrites,
     sources: sources::Sources,
     seeds: Vec<seed::Seed>,
     operations: usize,
@@ -86,14 +100,33 @@ impl OperationInput {
 }
 
 impl IssueInputs {
+    pub(super) fn seal(self) -> Result<CapturedInputs, BootFault> {
+        let writes: Writes = self
+            .raw
+            .into_ranges()
+            .map(|(range, Backing(pool))| CpuSpan { pool, range })
+            .collect();
+        let guards = publication::scopes(
+            writes
+                .iter()
+                .map(|write| (write.range.start, write.size()))
+                .chain(self.admitted.images.keys().map(|page| (*page, PAGE_SIZE))),
+        )?;
+        Ok(CapturedInputs {
+            writes,
+            guards,
+            admitted: self.admitted,
+        })
+    }
+
     /// The caller inserts this seed at the current physical program boundary
     /// before taking it. It does not admit a possibly skipped body's writers.
     pub(in crate::graphics) fn admit_seed(&mut self, input: &mut OperationInput) {
         if let Some((copied, reused, copies, direct)) = input.counts.take() {
-            self.copied += copied;
-            self.reused += reused;
-            self.copies += copies;
-            self.direct += direct;
+            self.admitted.copied += copied;
+            self.admitted.reused += reused;
+            self.admitted.copies += copies;
+            self.admitted.direct += direct;
         }
         if let Some(seed) = input.seed.take() {
             self.admit_physical_seed(seed);
@@ -101,8 +134,10 @@ impl IssueInputs {
     }
 
     fn admit_physical_seed(&mut self, mut seed: seed::Seed) {
-        self.sources.stage(std::mem::take(&mut seed.stamps));
-        self.seeds.push(seed);
+        self.admitted
+            .sources
+            .stage(std::mem::take(&mut seed.stamps));
+        self.admitted.seeds.push(seed);
     }
 
     pub(super) fn admit_preservation(
@@ -112,15 +147,15 @@ impl IssueInputs {
         predecessors: usize,
     ) {
         if protection.is_some() || predecessors != 0 {
-            self.preservation.gates += 1;
-            self.preservation.predecessors += predecessors;
+            self.admitted.preservation.gates += 1;
+            self.admitted.preservation.predecessors += predecessors;
         }
         if let Some(protection) = protection {
-            self.preservation.bytes += protection.bytes();
-            self.protections.push(protection);
+            self.admitted.preservation.bytes += protection.bytes();
+            self.admitted.protections.push(protection);
         }
         if let Some(extra) = extra {
-            self.preservation.extra_copied += extra
+            self.admitted.preservation.extra_copied += extra
                 .physical
                 .iter()
                 .map(|s| s.range.end - s.range.start)
@@ -132,7 +167,7 @@ impl IssueInputs {
     pub(super) fn resident_predicate_word(&self, state: &State, word: predicate::CpuWord) -> bool {
         let bytes = word.at..word.at + 8;
         let page = word.at & !(PAGE_SIZE - 1);
-        for images in [&self.images, &state.images] {
+        for images in [&self.admitted.images, &state.images] {
             if images.range(page..bytes.end).any(|(_, row)| {
                 row.iter().any(|image| {
                     image
@@ -172,11 +207,12 @@ impl IssueInputs {
     }
 
     pub(super) fn protection_count(&self) -> usize {
-        self.protections.len()
+        self.admitted.protections.len()
     }
 
     pub(super) fn protection_generation(&self, page: u64) -> Option<u64> {
-        self.protections
+        self.admitted
+            .protections
             .iter()
             .find_map(|guard| guard.generation(page))
     }
@@ -184,7 +220,7 @@ impl IssueInputs {
     pub(super) fn admit(&mut self, mut input: OperationInput, gpu_gated: bool) {
         self.admit_seed(&mut input);
         if let Some(trace) = input.trace.take() {
-            self.trace.admit(trace, gpu_gated);
+            self.admitted.trace.admit(trace, gpu_gated);
         }
         for write in input.plan.writes.iter() {
             self.raw
@@ -192,7 +228,7 @@ impl IssueInputs {
             self.blocked.set(write.range.clone(), ());
         }
         for (&page, images) in &input.plan.images {
-            let row = self.images.entry(page).or_default();
+            let row = self.admitted.images.entry(page).or_default();
             for image in images {
                 if row.iter().any(|old| old.read.key == image.read.key) {
                     continue;
@@ -203,7 +239,7 @@ impl IssueInputs {
                 row.push(image.clone());
             }
         }
-        self.operations += 1;
+        self.admitted.operations += 1;
     }
 
     pub(in crate::graphics::guest_memory::coherency) fn holes<'a>(
@@ -214,7 +250,7 @@ impl IssueInputs {
     }
 
     pub(in crate::graphics::guest_memory::coherency) fn sources(&self) -> &sources::Sources {
-        &self.sources
+        &self.admitted.sources
     }
 }
 
@@ -249,7 +285,7 @@ impl Resources {
         )?;
         planes::check(
             &pending.raw,
-            &pending.images,
+            &pending.admitted.images,
             None,
             plan.buffers.reads.iter().map(|(pool, range)| (pool, range)),
             &plan.writes,
@@ -328,43 +364,36 @@ impl Resources {
 
     /// Inputs and selection were already admitted in original order. Arm CPU
     /// guards once, submit that same physical sequence, then publish authority.
-    pub(in crate::graphics::guest_memory) fn submit_captured_on(
+    pub(super) fn submit_captured_on(
         &mut self,
         device: &mut nvn::Device,
         space: &SharedSpace,
-        inputs: IssueInputs,
+        inputs: CapturedInputs,
         aliases: residency::AliasBatch,
         producer: Option<&nvn::Submission>,
     ) -> Result<nvn::Submission, BootFault> {
         let _issue = platform::frame_trace::Span::begin(
             "nvn_issue",
-            format_args!("input_operations={}", inputs.operations),
+            format_args!("input_operations={}", inputs.admitted.operations),
         );
-        let IssueInputs {
-            raw,
-            blocked: _,
-            images,
-            seeds,
-            sources,
-            operations,
-            copied,
-            reused,
-            copies,
-            direct,
-            trace,
-            protections,
-            preservation,
+        let CapturedInputs {
+            writes,
+            guards,
+            admitted:
+                AdmittedInputs {
+                    images,
+                    seeds,
+                    sources,
+                    operations,
+                    copied,
+                    reused,
+                    copies,
+                    direct,
+                    trace,
+                    protections,
+                    preservation,
+                },
         } = inputs;
-        let writes: Writes = raw
-            .into_ranges()
-            .map(|(range, Backing(pool))| CpuSpan { pool, range })
-            .collect();
-        let guards = publication::scopes(
-            writes
-                .iter()
-                .map(|write| (write.range.start, write.size()))
-                .chain(images.keys().map(|page| (*page, PAGE_SIZE))),
-        )?;
         let (releases, blocked) = self.coherence.fault_releases.destinations(&writes);
         let mut armed = Vec::new();
         let mut prearmed = residency::Intervals::default();

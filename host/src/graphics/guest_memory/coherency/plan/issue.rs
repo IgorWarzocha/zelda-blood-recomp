@@ -113,7 +113,7 @@ impl Resources {
             .take()
             .unwrap_or_else(|| self.aliases.prefix(preparation.workers.clone()));
         let programs = prefix.programs();
-        let inputs = std::mem::take(&mut preparation.inputs);
+        let inputs = std::mem::take(&mut preparation.inputs).seal();
         let aliases = {
             let _issue = platform::frame_trace::Span::begin(
                 "nvn_issue",
@@ -125,6 +125,7 @@ impl Resources {
             );
             prefix.finish(&self.aliases, device)?
         };
-        self.submit_captured_on(device, space, inputs, aliases, producer)
+        // Preserve the native recording verdict ahead of guard geometry faults.
+        self.submit_captured_on(device, space, inputs?, aliases, producer)
     }
 }
