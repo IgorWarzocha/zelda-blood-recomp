@@ -5,6 +5,7 @@ use window::Window;
 impl ExecutionPlan {
     pub(in crate::graphics::guest_commands::list) async fn execute(
         &self,
+        list: u64,
         incoming: &Context,
         runtime: &mut Realization<'_>,
         output: &mut Output<'_>,
@@ -13,8 +14,10 @@ impl ExecutionPlan {
         platform::frame_trace::event(
             "nvn_execution_plan",
             format_args!(
-                "plan={} steps={} draws={} other_launches={} boundary_calls={} sample_operations={}",
+                "plan={} list={list} queue_identity={} reservation={} steps={} draws={} other_launches={} boundary_calls={} sample_operations={}",
                 self as *const Self as usize,
+                runtime.queue,
+                runtime.reservation,
                 self.steps.len(),
                 self.draws,
                 self.other_launches,
