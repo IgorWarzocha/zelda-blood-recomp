@@ -299,13 +299,13 @@ fn invoke_checked(owner: Owner, name: &str, cpu: &mut cpu::Cpu) -> Result<(), Bo
     let device = active::with_rest(|rest| rest.native_graphics.clone());
     if name == "nvnQueueSubmitCommands" {
         let address = cpu.x[0];
-        let mut prepared = with_owner_marked(
+        let selected = with_owner_marked(
             cpu,
             &device.recorders,
             "NVN recorder registry",
             |book, cpu, waited| {
                 book.note_registry(waited);
-                let prepared = guest_commands::Prepared::capture(
+                let selected = guest_commands::Prepared::select(
                     book,
                     &Call {
                         cpu,
@@ -314,12 +314,12 @@ fn invoke_checked(owner: Owner, name: &str, cpu: &mut cpu::Cpu) -> Result<(), Bo
                     },
                 )?;
                 book.trace();
-                Ok(prepared)
+                Ok(selected)
             },
         )?;
         // Resolving a GPU-guarded operand may require the device worker.
         // Retain the selected lists but hold neither SDK owner while reading.
-        prepared.snapshot(&mut Call {
+        let prepared = selected.snapshot(&mut Call {
             cpu,
             deferred: None,
             can_retry: false,

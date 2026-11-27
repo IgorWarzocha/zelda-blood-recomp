@@ -5,8 +5,6 @@ use super::*;
 struct Compiler {
     steps: Vec<Step>,
     locals: HashMap<(usize, ContextKey), Arc<LocalOwners>>,
-    checked: BTreeSet<u64>,
-    inputs_checked: Vec<bool>,
     draws: usize,
     other_launches: usize,
     sample_operations: usize,
@@ -17,7 +15,7 @@ impl ExecutionPlan {
     pub(in crate::graphics::guest_commands::list) fn compile(list: &List) -> Arc<Self> {
         let trace = topology_trace::start();
         let mut compiler = Compiler::default();
-        compiler.append(list, &Arc::new(LocalOwners::default()));
+        compiler.append(list, None);
         let plan = Arc::new(Self {
             steps: compiler.steps.into_boxed_slice(),
             outgoing: Outgoing::new(&list.patch),
@@ -28,50 +26,26 @@ impl ExecutionPlan {
         });
         if let Some(start) = trace {
             let locals = compiler.locals.len();
-            let symbols = compiler.checked.len();
             // Include destruction of the compilation scratch, not the later diagnostic walk.
             drop(compiler.locals);
-            drop(compiler.checked);
-            drop(compiler.inputs_checked);
-            topology_trace::finished(start, list, &plan, locals, symbols);
+            topology_trace::finished(start, list, &plan, locals);
         }
         plan
     }
 }
 
 impl Compiler {
-    fn local(&mut self, base: &Arc<LocalOwners>, prefix: &Context) -> Arc<LocalOwners> {
+    fn local(&mut self, base: Option<&Arc<LocalOwners>>, prefix: &Context) -> Arc<LocalOwners> {
         self.locals
-            .entry((Arc::as_ptr(base) as usize, prefix.identity()))
-            .or_insert_with(|| {
-                let index = self.inputs_checked.len();
-                self.inputs_checked.push(false);
-                Arc::new(LocalOwners::append(base, prefix, index))
-            })
+            .entry((
+                base.map_or(0, |owner| Arc::as_ptr(owner) as usize),
+                prefix.identity(),
+            ))
+            .or_insert_with(|| Arc::new(LocalOwners::append(base.map(Arc::as_ref), prefix)))
             .clone()
     }
 
-    fn inputs(&mut self, local: &LocalOwners) {
-        // Every local has one compilation-owned dense ordinal. A later draw or
-        // Samples step selects the same symbols; their first failure position
-        // is already represented by its original Inputs step.
-        let index = local.inputs_index.expect("compiled local input ordinal");
-        if std::mem::replace(&mut self.inputs_checked[index], true) {
-            return;
-        }
-        let missing: Box<[_]> = local
-            .context
-            .registers
-            .deferred_addresses()
-            .into_iter()
-            .filter(|address| self.checked.insert(*address))
-            .collect();
-        if !missing.is_empty() {
-            self.steps.push(Step::Inputs(missing));
-        }
-    }
-
-    fn append(&mut self, list: &List, base: &Arc<LocalOwners>) {
+    fn append(&mut self, list: &List, base: Option<&Arc<LocalOwners>>) {
         for (index, part) in list.parts.iter().enumerate() {
             match part {
                 Part::Barrier(barrier) => {
@@ -93,7 +67,6 @@ impl Compiler {
                     ..
                 } => {
                     let local = self.local(base, prefix);
-                    self.inputs(&local);
                     self.steps.push(Step::Draw {
                         draw: *draw,
                         site: site.as_ref().expect("recorded draw procedure site").clone(),
@@ -108,7 +81,6 @@ impl Compiler {
                     ..
                 } => {
                     let local = self.local(base, prefix);
-                    self.inputs(&local);
                     self.steps.push(Step::Dispatch {
                         dispatch: *dispatch,
                         site: compute_site
@@ -121,13 +93,8 @@ impl Compiler {
                 }
                 Part::Launch {
                     operation: Launch::Samples(destination),
-                    prefix,
                     ..
                 } => {
-                    // Original symbolic-binding failures retain their source
-                    // position, but the operation itself consumes no Context.
-                    let local = self.local(base, prefix);
-                    self.inputs(&local);
                     self.steps.push(Step::Samples {
                         destination: destination.clone(),
                     });
@@ -136,7 +103,6 @@ impl Compiler {
                 }
                 Part::Launch { prefix, .. } => {
                     let local = self.local(base, prefix);
-                    self.inputs(&local);
                     self.steps.push(Step::Launch {
                         source: list.parts.clone(),
                         index,
@@ -148,19 +114,16 @@ impl Compiler {
                     list: child,
                     prefix,
                 } => {
-                    let local = self.local(base, prefix);
                     if child.inline_launches {
-                        self.inputs(&local);
-                        self.append(child, &local);
+                        let local = self.local(base, prefix);
+                        self.append(child, Some(&local));
                     } else if let Some(engine) = child.state_only {
                         self.steps.push(Step::StateBoundary { engine });
-                        self.inputs(&local);
-                        self.append(child, &local);
-                        let outgoing = self.local(&local, &child.patch);
-                        self.inputs(&outgoing);
+                        self.append(child, base);
                     } else {
                         // These calls contain genuine points or opaque native work.
                         // Their boundary still drains before resolving the caller.
+                        let local = self.local(base, prefix);
                         self.steps.push(Step::Call {
                             list: child.clone(),
                             local,

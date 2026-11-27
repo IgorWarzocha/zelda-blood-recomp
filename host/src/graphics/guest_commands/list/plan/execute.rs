@@ -41,12 +41,6 @@ impl ExecutionPlan {
                     previewed += source_inputs::nominate(&self.steps[at..end], incoming, runtime, &shader_lead);
                 }
                 match step {
-                    Step::Inputs(addresses) => {
-                        if !addresses.iter().all(|address| runtime.values.contains_key(address)) {
-                            window.advance(runtime, output, true).await?;
-                            return Err(fault("missing submit-time NVN handle"));
-                        }
-                    }
                     Step::Draw { draw, site, local } => {
                         let operands = LaunchOperands::new(local, incoming, runtime.values);
                         let sources = render::DrawSources::new(*draw, &operands);

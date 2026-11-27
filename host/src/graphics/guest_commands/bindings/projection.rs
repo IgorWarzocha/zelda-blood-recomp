@@ -222,19 +222,3 @@ impl OutputBindings {
         Ok(out)
     }
 }
-
-impl Registers {
-    /// Check only symbols selected by the original overlay. A later explicit
-    /// write masks an earlier deferred value, even if that value is unavailable.
-    pub(in crate::graphics::guest_commands) fn deferred_addresses(
-        &self,
-    ) -> impl Iterator<Item = u64> + '_ {
-        // Registers::merge already removed every shadowed symbol while
-        // composing the immutable local. Membership has no observation side
-        // effects and all missing symbols fault at the original Inputs step.
-        self.stages
-            .iter()
-            .filter_map(|stage| stage.deferred.as_ref())
-            .flat_map(|symbols| symbols.values().copied())
-    }
-}

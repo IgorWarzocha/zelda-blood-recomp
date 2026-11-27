@@ -362,6 +362,8 @@ pub(in crate::graphics) struct Prepared {
     values: std::collections::BTreeMap<u64, u64>,
 }
 
+pub(in crate::graphics) struct SelectedLists(Vec<Arc<List>>);
+
 /// A capacity decline preserves the original captured input without reserving
 /// queue position, synchronisation or native resource owners.
 pub(in crate::graphics) enum Admission<C, W> {
@@ -370,25 +372,11 @@ pub(in crate::graphics) enum Admission<C, W> {
 }
 
 impl Prepared {
-    pub(in crate::graphics) fn capture(
+    pub(in crate::graphics) fn select(
         book: &super::Recorders,
         call: &Call<'_>,
-    ) -> Result<Self, BootFault> {
-        Ok(Self {
-            lists: super::handles(book, call)?,
-            values: Default::default(),
-        })
-    }
-
-    pub(in crate::graphics) fn snapshot(&mut self, call: &mut Call<'_>) -> Result<(), BootFault> {
-        for list in &self.lists {
-            for &at in &*list.sources {
-                if let std::collections::btree_map::Entry::Vacant(e) = self.values.entry(at) {
-                    e.insert(u64::from_le_bytes(call.observe_array(at)?));
-                }
-            }
-        }
-        Ok(())
+    ) -> Result<SelectedLists, BootFault> {
+        super::handles(book, call).map(SelectedLists)
     }
 
     pub(in crate::graphics) fn admit<C, W>(
@@ -398,6 +386,26 @@ impl Prepared {
         reserve: impl FnOnce(u32) -> Result<Result<C, W>, BootFault>,
     ) -> Result<Admission<C, W>, BootFault> {
         stream::admit(self, owner, address, reserve)
+    }
+}
+
+impl SelectedLists {
+    pub(in crate::graphics) fn snapshot(self, call: &mut Call<'_>) -> Result<Prepared, BootFault> {
+        // Recording collects every deferred symbol and includes each retained
+        // child's source set. Keep these original reads, even if a later
+        // binding shadows the value. Only this completed snapshot admits work.
+        let mut values = std::collections::BTreeMap::new();
+        for list in &self.0 {
+            for &at in &*list.sources {
+                if let std::collections::btree_map::Entry::Vacant(e) = values.entry(at) {
+                    e.insert(u64::from_le_bytes(call.observe_array(at)?));
+                }
+            }
+        }
+        Ok(Prepared {
+            lists: self.0,
+            values,
+        })
     }
 }
 

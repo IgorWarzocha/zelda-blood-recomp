@@ -25,7 +25,6 @@ pub(super) struct ExecutionPlan {
 }
 
 enum Step {
-    Inputs(Box<[u64]>),
     Draw {
         draw: Draw,
         site: Arc<render::DrawTemplate>,

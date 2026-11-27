@@ -10,13 +10,7 @@ pub(super) fn start() -> Option<Instant> {
     platform::frame_trace::event_enabled(EVENT).then(Instant::now)
 }
 
-pub(super) fn finished(
-    start: Instant,
-    list: &List,
-    plan: &ExecutionPlan,
-    locals: usize,
-    symbols: usize,
-) {
+pub(super) fn finished(start: Instant, list: &List, plan: &ExecutionPlan, locals: usize) {
     let compile_ns = start.elapsed().as_nanos();
     let mut stack = vec![list.parts.iter()];
     let mut child_ids = [(0, 0); CHILD_SAMPLE];
@@ -67,12 +61,13 @@ pub(super) fn finished(
     platform::frame_trace::event(
         EVENT,
         format_args!(
-            "list={} plan={} control={:?} compile_ns={compile_ns} direct_parts={} direct_calls={direct_calls} inline_calls={inline_calls} state_calls={state_calls} opaque_calls={opaque_calls} depth={depth} visited={visited} complete={} locals={locals} symbols={symbols} unsampled_calls={unsampled_calls} child_id_counts={:?}",
+            "list={} plan={} control={:?} compile_ns={compile_ns} direct_parts={} direct_calls={direct_calls} inline_calls={inline_calls} state_calls={state_calls} opaque_calls={opaque_calls} depth={depth} visited={visited} complete={} locals={locals} captured_sources={} unsampled_calls={unsampled_calls} child_id_counts={:?}",
             list.id,
             plan as *const ExecutionPlan as usize,
             list.control,
             list.parts.len(),
             stack.is_empty(),
+            list.sources.len(),
             &child_ids[..sampled],
         ),
     );
