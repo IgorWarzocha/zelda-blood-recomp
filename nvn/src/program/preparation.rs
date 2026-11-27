@@ -289,31 +289,48 @@ impl Preparation {
     }
 }
 
+pub(super) enum PreparationPoll {
+    Ready(Program),
+    Recording,
+    Pipeline,
+    Upload,
+}
+
 impl Program {
     /// A ready prefix consumes the sealed source result, not the preparation
     /// placeholder. Compatible sources still need ordered physical linking.
     /// Subscribe only at the first missing result, atomically with the poll.
     pub fn prepared(&self, demand: Option<&dyn Fn(usize)>) -> Result<Option<Program>, Error> {
+        self.poll_preparation(demand).map(|poll| match poll {
+            PreparationPoll::Ready(program) => Some(program),
+            _ => None,
+        })
+    }
+
+    pub(super) fn poll_preparation(
+        &self,
+        demand: Option<&dyn Fn(usize)>,
+    ) -> Result<PreparationPoll, Error> {
         // Metadata can run ahead of the driver, but its result or failure
         // cannot overtake the first original unresolved executable.
         if !self.0.source.pipelines_ready(demand)? {
-            return Ok(None);
+            return Ok(PreparationPoll::Pipeline);
         }
         let Product::Recording(completion) = &self.0.product else {
             if !self.0.uploads_ready()? {
-                return Ok(None);
+                return Ok(PreparationPoll::Upload);
             }
             self.0.source.issue_ready(Arc::as_ptr(&self.0) as usize);
-            return Ok(Some(self.clone()));
+            return Ok(PreparationPoll::Ready(self.clone()));
         };
         let mut progress = completion.0.lock().unwrap();
         if let Some(result) = &progress.ready {
             return match result {
                 Ok(program) if program.0.uploads_ready()? => {
                     self.0.source.issue_ready(Arc::as_ptr(&program.0) as usize);
-                    Ok(Some(program.clone()))
+                    Ok(PreparationPoll::Ready(program.clone()))
                 }
-                Ok(_) => Ok(None),
+                Ok(_) => Ok(PreparationPoll::Upload),
                 Err(error) => Err(error.clone()),
             };
         }
@@ -339,7 +356,14 @@ impl Program {
             progress.first_wait_ns = Some(platform::frame_trace::now_ns());
         }
         progress.waiting = true;
-        Ok(None)
+        Ok(PreparationPoll::Recording)
+    }
+
+    pub(super) fn recording_result_available(&self) -> bool {
+        let Product::Recording(completion) = &self.0.product else {
+            unreachable!("result wake belongs to the original recording");
+        };
+        completion.0.lock().unwrap().ready.is_some()
     }
 
     pub fn has_retained_preparation(&self) -> bool {

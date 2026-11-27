@@ -38,6 +38,7 @@ use ash::vk;
 pub use fusion::{LinkedBatch, OrderedBatch};
 pub use ordered::{AccessPoint, AliasTransfer, LaunchMaterials, PhysicalAccess};
 pub(crate) use ordered::{Positioned, note};
+pub use predicate::{PredicateMetadata, PredicatePreparation};
 pub use preparation::{PreparedMetadata, RecordingPool};
 pub use raw::RawProducer;
 use source::Source;

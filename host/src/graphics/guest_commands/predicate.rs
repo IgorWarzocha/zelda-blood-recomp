@@ -10,6 +10,12 @@ pub(super) struct Condition {
     not_equal: bool,
 }
 
+pub(super) enum DeviceGate {
+    Ready(nvn::Program, GateInputs),
+    Metadata(nvn::PredicateMetadata),
+    Declined,
+}
+
 impl Condition {
     pub(super) fn try_device(
         self,
@@ -19,15 +25,16 @@ impl Condition {
         prefix: &[nvn::Program],
         tail: Option<u64>,
         preparation: &mut IssuePreparation,
-    ) -> Option<(nvn::Program, GateInputs)> {
-        let mut attempt = || {
+    ) -> DeviceGate {
+        let mut attempt = || -> Result<DeviceGate, &'static str> {
             if !gpu.device.caps().conditional_rendering {
                 return Err("capability");
             }
-            let body = body
-                .prepared(None)
-                .map_err(|_| "draw-preparation-error")?
-                .ok_or("draw-preparation-pending")?;
+            let body = match body.prepare_predicate() {
+                nvn::PredicatePreparation::Ready(body) => body,
+                nvn::PredicatePreparation::Metadata(wait) => return Ok(DeviceGate::Metadata(wait)),
+                nvn::PredicatePreparation::Declined(reason) => return Err(reason),
+            };
             let operands = words
                 .bind(gpu.device, self.address)
                 .ok_or("operand-mapping")?;
@@ -47,16 +54,18 @@ impl Condition {
                         body
                     })
             };
-            encoded.map(|body| (body, inputs)).map_err(|error| {
-                platform::frame_trace::event(
-                    "nvn_predicate_device",
-                    format_args!("detail={error:?} test={self:?}"),
-                );
-                "encoding"
-            })
+            encoded
+                .map(|body| DeviceGate::Ready(body, inputs))
+                .map_err(|error| {
+                    platform::frame_trace::event(
+                        "nvn_predicate_device",
+                        format_args!("detail={error:?} test={self:?}"),
+                    );
+                    "encoding"
+                })
         };
         match attempt() {
-            Ok(programs) => Some(programs),
+            Ok(state) => state,
             Err(error) => {
                 platform::frame_trace::event(
                     "nvn_predicate_device",
@@ -90,7 +99,7 @@ impl Condition {
                         );
                     }
                 }
-                None
+                DeviceGate::Declined
             }
         }
     }
@@ -122,6 +131,7 @@ impl Condition {
 #[derive(Default)]
 pub(super) struct Cursor {
     // The enclosing prefix retains this original point occurrence.
+    metadata: Option<nvn::PredicateMetadata>,
     owner: Option<(usize, Condition)>,
     first: Option<u64>,
     read: Option<nvn::Readback>,
@@ -131,6 +141,35 @@ pub(super) struct Cursor {
 }
 
 impl Cursor {
+    pub fn wait_for_metadata(&mut self, wait: nvn::PredicateMetadata) {
+        debug_assert!(self.metadata.is_none() && self.owner.is_none());
+        self.metadata = Some(wait);
+    }
+
+    /// Resume only when the original producer published a result. Until
+    /// then, a sweep driven by unrelated work must not re-read either word.
+    pub fn metadata_dependency(
+        &mut self,
+        queue: u32,
+        point: usize,
+        fragment: usize,
+        test: Condition,
+    ) -> Option<u64> {
+        let wait = self.metadata.as_ref()?;
+        let program = wait.identity();
+        if !wait.result_available() {
+            return Some(program);
+        }
+        self.metadata = None;
+        platform::frame_trace::event(
+            "nvn_predicate_device",
+            format_args!(
+                "phase=metadata-retry queue={queue} point={point} fragment={fragment} program={program} test={test:?}"
+            ),
+        );
+        None
+    }
+
     /// Once CPU observation starts, both operands and any pending readback
     /// belong to that original point until its decision completes.
     pub fn pending(&self) -> bool {

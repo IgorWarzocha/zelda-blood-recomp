@@ -1,11 +1,55 @@
 //! Qualify original render bodies whose guest writes are covered by a device gate.
-use super::{Compiled, Product, Program, Source};
+use super::{Compiled, Product, Program, Source, preparation::PreparationPoll};
 use crate::{
     Device, DrawArgs, LaunchMaterials,
     commands::{CopyOrigin, Op},
 };
 use std::sync::Arc;
 mod diagnostic;
+
+pub enum PredicatePreparation {
+    Ready(Program),
+    Metadata(PredicateMetadata),
+    Declined(&'static str),
+}
+
+/// Original pending recording. Its caller is already subscribed to the
+/// recording pool's progress notification. Readiness is not a gate verdict.
+pub struct PredicateMetadata(Program);
+
+impl PredicateMetadata {
+    pub fn result_available(&self) -> bool {
+        self.0.recording_result_available()
+    }
+
+    pub fn identity(&self) -> u64 {
+        Arc::as_ptr(&self.0.0) as usize as u64
+    }
+}
+
+impl Program {
+    pub fn prepare_predicate(&self) -> PredicatePreparation {
+        use PredicatePreparation as P;
+        match self.poll_preparation(None) {
+            Ok(PreparationPoll::Ready(body)) => P::Ready(body),
+            Ok(PreparationPoll::Recording) => {
+                // Subscribe only for independent sealing we can actually use.
+                // The immutable operation shape does not need sealed metadata.
+                if self.0.source.predicate_shape().is_err() {
+                    return P::Declined("draw-preparation-unsupported");
+                }
+                match self.0.source.uploads_ready() {
+                    Ok(true) => P::Metadata(PredicateMetadata(self.clone())),
+                    Ok(false) => P::Declined("draw-upload-pending"),
+                    Err(_) => P::Declined("draw-preparation-error"),
+                }
+            }
+            Ok(PreparationPoll::Pipeline) => P::Declined("draw-pipeline-pending"),
+            Ok(PreparationPoll::Upload) => P::Declined("draw-upload-pending"),
+            Err(_) => P::Declined("draw-preparation-error"),
+        }
+    }
+}
 
 /// Own the exact successful operation-local selection, without asking an
 /// unused captured catalogue row to become ready.
@@ -61,10 +105,7 @@ fn shape(program: &Program, device: &Device) -> Result<(), &'static str> {
     }
     // Operation shape belongs to the sealed source, including permanent
     // declines. Reuse it without borrowing an old map, upload or image verdict.
-    (*body
-        .source
-        .predicate_shape
-        .get_or_init(|| source_shape(&body.source)))?;
+    body.source.predicate_shape()?;
     if !body.uploads_ready().is_ok_and(|ready| ready) {
         return Err("draw-upload");
     }
@@ -81,8 +122,14 @@ fn shape(program: &Program, device: &Device) -> Result<(), &'static str> {
     Ok(())
 }
 
+impl Source {
+    fn predicate_shape(&self) -> Result<(), &'static str> {
+        *self.predicate_shape.get_or_init(|| source_shape(self))
+    }
+}
+
 fn source_shape(source: &Source) -> Result<(), &'static str> {
-    if !source.can_group() {
+    if source.window_extent.is_some() {
         return Err("draw-grouping");
     }
     if source.ops.is_empty() {
