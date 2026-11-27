@@ -27,7 +27,8 @@ def memory(out):
 def logs(out, phase, patterns, milestones=()):
     needles = tuple(s.lower() for s in patterns)
     excerpts, critical, saved = deque(maxlen=4), deque(maxlen=3), {}
-    sources = ["build.log"] if phase == "build" else ["game.err", "game.out", "input.log"]
+    sources = (["build.log"] if phase == "build" else
+               ["game.err", "game.out", "display.err", "display.out", "input.log"])
     for name in sources:
         path = out / name
         if not path.exists():

@@ -1,4 +1,5 @@
 """Isolated accelerated display for profiling, never physical scanout evidence."""
+from contextlib import ExitStack
 import json
 import os
 from pathlib import Path
@@ -16,7 +17,7 @@ def driver_trace_env(name):
         "RADV_SPM_", "ZELDA_RGP_PIPELINE_MAP"))
 
 
-def wrap(command, env, out, visible=False):
+def wrap(command, env, out, visible=False, *, debugger=False):
     env.pop("GAMESCOPE_WAYLAND_DISPLAY", None)
     if visible:
         if not env.get("WAYLAND_DISPLAY"):
@@ -33,7 +34,8 @@ def wrap(command, env, out, visible=False):
     return ["gamescope", "--backend", "sdl" if visible else "headless", "--expose-wayland",
             "-w", "1920", "-h", "1080", "-W", "1920", "-H", "1080",
             "-r", "75", "-o", "75", "--", "env", "SDL_VIDEO_DRIVER=wayland", *tracing,
-            sys.executable, str(Path(__file__).resolve()), str(out / "display-child-exit.txt"), *command]
+            sys.executable, str(Path(__file__).resolve()), str(out / "display-child-exit.txt"),
+            "debugger" if debugger else "game", *command]
 
 
 def exit_code(out, compositor):
@@ -94,8 +96,20 @@ def capture(display, path, stderr):
 
 if __name__ == "__main__":
     # Gamescope can return zero when its primary child fails.
-    child = subprocess.run(sys.argv[2:])
-    receipt = Path(sys.argv[1])
+    path, mode, *command = sys.argv[1:]
+    receipt = Path(path)
+    with ExitStack() as logs:
+        if mode == "game":
+            # The compositor is a different writer. Its log calls can split
+            # a Rust diagnostic between formatted fields on inherited stderr.
+            stdout = logs.enter_context(receipt.with_name("game.out").open("xb"))
+            stderr = logs.enter_context(receipt.with_name("game.err").open("xb"))
+        elif mode == "debugger":
+            # GDB already redirects the inferior in its run command.
+            stdout = stderr = None
+        else:
+            raise ValueError(f"unknown display child log mode: {mode}")
+        child = subprocess.run(command, stdout=stdout, stderr=stderr)
     pending = receipt.with_suffix(".pending")
     pending.write_text(f"{child.returncode}\n")
     pending.replace(receipt)

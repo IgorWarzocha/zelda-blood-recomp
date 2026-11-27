@@ -282,7 +282,8 @@ def main():
         command = ["gdb", "-q", "-batch", *sum((["-ex", c] for c in commands), []), command[0]]
     backend = "gamescope-sdl" if args.visible_gamescope else "gamescope-headless"
     if nested_display:
-        command = run_gamescope.wrap(command, env, out, visible=args.visible_gamescope)
+        command = run_gamescope.wrap(command, env, out, visible=args.visible_gamescope,
+                                     debugger=debugger)
     manifest.update(display=backend if nested_display else "desktop",
                     preparation_seconds=args.preparation_seconds,
                     visual_gate=dict(movie_fade_seconds=gate.grace, blank_seconds=gate.blank_seconds,
@@ -298,8 +299,10 @@ def main():
     if args.memory_gib is not None:
         scoped += ["-p", f"MemoryMax={args.memory_gib}G", "-p", "MemorySwapMax=0"]
     scoped += command
-    with ExitStack() as cleanup, (out / ("gdb.txt" if debugger else "game.out")).open("x") as stdout, \
-         (out / ("runner.err" if debugger else "game.err")).open("x") as stderr, (out / "input.log").open("x") as inputs:
+    stdout_name = "gdb.txt" if debugger else "display.out" if nested_display else "game.out"
+    stderr_name = "runner.err" if debugger else "display.err" if nested_display else "game.err"
+    with ExitStack() as cleanup, (out / stdout_name).open("x") as stdout, \
+         (out / stderr_name).open("x") as stderr, (out / "input.log").open("x") as inputs:
         gate.checkpoint("shader-placement-local", 0, startup="desktop", live_cold="desktop")
         print("Shader compilation: desktop startup and live cold misses; server preparation is offline only", flush=True)
         gpu_telemetry = GpuTelemetry(out, args.gpu_telemetry_pci, args.gpu_telemetry_after) if args.gpu_telemetry_pci else None
