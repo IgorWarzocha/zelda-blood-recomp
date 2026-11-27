@@ -7,6 +7,7 @@ mod operands;
 mod outgoing;
 mod owners;
 mod source_inputs;
+mod topology_trace;
 mod window;
 use super::*;
 pub(in crate::graphics::guest_commands) use graphics::OwnedGraphicsProjection;

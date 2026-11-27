@@ -15,16 +15,27 @@ struct Compiler {
 
 impl ExecutionPlan {
     pub(in crate::graphics::guest_commands::list) fn compile(list: &List) -> Arc<Self> {
+        let trace = topology_trace::start();
         let mut compiler = Compiler::default();
         compiler.append(list, &Arc::new(LocalOwners::default()));
-        Arc::new(Self {
+        let plan = Arc::new(Self {
             steps: compiler.steps.into_boxed_slice(),
             outgoing: Outgoing::new(&list.patch),
             draws: compiler.draws,
             other_launches: compiler.other_launches,
             sample_operations: compiler.sample_operations,
             boundary_calls: compiler.boundary_calls,
-        })
+        });
+        if let Some(start) = trace {
+            let locals = compiler.locals.len();
+            let symbols = compiler.checked.len();
+            // Include destruction of the compilation scratch, not the later diagnostic walk.
+            drop(compiler.locals);
+            drop(compiler.checked);
+            drop(compiler.inputs_checked);
+            topology_trace::finished(start, list, &plan, locals, symbols);
+        }
+        plan
     }
 }
 

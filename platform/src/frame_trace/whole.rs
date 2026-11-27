@@ -222,6 +222,7 @@ fn event(kind: &str, narrow: bool) -> bool {
             | "nvn_scalar_preparation"
             | "nvn_recording_owners"
             | "nvn_execution_plan"
+            | "nvn_execution_topology"
             | "nvn_command_window"
             | "nvn_realization_head"
             | "nvn_launch_plan"

@@ -162,6 +162,7 @@ pub(super) fn finish(
         state.lists.insert(
             id,
             Arc::new(buffer.open.take().unwrap().finish(
+                id,
                 buffer.device.clone(),
                 owner,
                 summary,

@@ -119,6 +119,7 @@ pub(super) enum Launch {
 }
 
 pub(super) struct List {
+    id: u64,
     pub sources: Box<[u64]>,
     pub device: DeviceRef,
     pub command_bytes: u64,
@@ -297,12 +298,14 @@ impl Draft {
 
     pub fn finish(
         self,
+        id: u64,
         device: DeviceRef,
         control: Option<u64>,
         summary: Summary,
         procedures: Option<Arc<procedures::Product>>,
     ) -> List {
         List {
+            id,
             sources: self.sources.into_iter().collect(),
             device,
             control,
