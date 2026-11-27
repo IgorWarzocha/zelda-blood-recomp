@@ -36,14 +36,6 @@ impl IssuePreparation {
             .is_none_or(|prefix| prefix.programs() == 0)
     }
 
-    pub(in crate::graphics) fn recorded_prefix_ready(&self, programs: usize) -> bool {
-        self.prepared == programs
-            && self
-                .aliases
-                .as_ref()
-                .is_some_and(AliasPrefix::recorded_prefix_ready)
-    }
-
     pub(in crate::graphics) fn changes_event(&self, address: u64) -> bool {
         self.aliases
             .as_ref()

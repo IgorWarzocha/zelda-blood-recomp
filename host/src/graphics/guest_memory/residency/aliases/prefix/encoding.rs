@@ -28,12 +28,6 @@ impl Encoding {
         self.waits.push_back((self.logical, producer));
     }
 
-    pub(super) fn recorded_prefix_ready(&self) -> bool {
-        self.seeds.is_empty()
-            && self.waits.is_empty()
-            && matches!(&self.linked, Some(Ok(batch)) if batch.recorded_prefix_ready())
-    }
-
     pub(super) fn seed(&mut self, program: nvn::Program, audit: bool) {
         let at = self.logical;
         self.logical += 1;

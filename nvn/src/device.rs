@@ -63,12 +63,6 @@ impl Device {
         self.timeline.observed()
     }
 
-    /// Supply hint from the existing physical observation, not a fault verdict.
-    pub fn drained_graphics_tail(&self) -> Option<u64> {
-        (self.submitted != 0 && self.timeline.observed() >= self.submitted)
-            .then_some(self.submitted)
-    }
-
     pub fn graphics_storage_dma_buf(&self) -> Option<&native_vk::graphics::GraphicsStorageImport> {
         self.ctx.renderer.graphics_storage_dma_buf()
     }
