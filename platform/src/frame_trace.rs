@@ -124,6 +124,14 @@ pub fn event_enabled(kind: &'static str) -> bool {
     })
 }
 
+pub fn ordered_material_probe_active() -> bool {
+    static ENABLED: OnceLock<bool> = OnceLock::new();
+    event_enabled("nvn_ordered_material_owners")
+        && *ENABLED.get_or_init(|| {
+            std::env::var("ZELDA_FRAME_CAUSAL_ORDERED_MATERIAL").as_deref() == Ok("1")
+        })
+}
+
 /// Opt into the detailed scheduling edges of one selected guest worker.
 pub fn selected_guest_active(guest: u64) -> bool {
     trace().is_some_and(|t| {

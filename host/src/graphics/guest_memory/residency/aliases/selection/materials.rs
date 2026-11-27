@@ -61,10 +61,26 @@ impl AliasPoint {
         }
         let mut bindings = Vec::new();
         let mut groups = Vec::with_capacity(selected.len());
-        for (group, selected) in self.materials.iter().zip(selected) {
+        for (group_index, (group, selected)) in self.materials.iter().zip(selected).enumerate() {
             let ordered = group.material.ordered_count();
             if ordered != 0 {
-                let Some(binding) = resolve(&group.material, selected.as_deref())? else {
+                let binding = resolve(&group.material, selected.as_deref())?;
+                if group.material.ordered_probe_join() {
+                    let qualifier = group.qualifier.as_deref();
+                    let material_slot = qualifier.map(|q| q.material());
+                    let shader = qualifier.map(|q| q.source());
+                    platform::frame_trace::event(
+                        "nvn_ordered_material_owners",
+                        format_args!(
+                            "edge=source parent={} resolved={:?} point={} source_point={} group={group_index} material_slot={material_slot:?} shader={shader:02x?}",
+                            group.material.identity(),
+                            binding.as_ref().map(|b| b.material().identity()),
+                            self.index,
+                            self.source_point,
+                        ),
+                    );
+                }
+                let Some(binding) = binding else {
                     return Ok(None);
                 };
                 let replacement = images.resolve(binding.material())?;

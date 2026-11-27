@@ -38,6 +38,9 @@ impl RetainedView {
     pub(crate) fn identity(&self) -> usize {
         Arc::as_ptr(&self.0) as usize
     }
+    pub(crate) fn diagnostic_owner(&self) -> std::sync::Weak<dyn Send + Sync> {
+        Arc::downgrade(&self.0) as std::sync::Weak<dyn Send + Sync>
+    }
     pub(crate) fn handle(&self) -> vk::ImageView {
         self.0.handle
     }

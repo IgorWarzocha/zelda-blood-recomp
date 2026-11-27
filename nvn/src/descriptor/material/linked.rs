@@ -41,6 +41,13 @@ pub(super) struct Effects {
     pub(super) omitted_deferred: usize,
 }
 
+pub(super) enum Lookup {
+    Empty,
+    Absent,
+    Dead,
+    Hit(Arc<Material>, Effects, bool),
+}
+
 #[derive(Default)]
 pub(super) struct Selections {
     // A successful complete resolution belongs to this exact original material.
@@ -61,15 +68,24 @@ impl Selections {
         self.complete = Arc::downgrade(material);
     }
 
-    pub(super) fn get(&mut self, key: &[usize]) -> Option<(Arc<Material>, Effects)> {
-        let entry = self.entries.get_mut(key)?;
-        let material = entry.material.upgrade()?;
+    pub(super) fn get(&mut self, key: &[usize]) -> Lookup {
+        let Some(entry) = self.entries.get_mut(key) else {
+            return if self.entries.is_empty() {
+                Lookup::Empty
+            } else {
+                Lookup::Absent
+            };
+        };
+        let Some(material) = entry.material.upgrade() else {
+            return Lookup::Dead;
+        };
         let effects = entry.effects.clone();
         entry.referenced = true;
-        if entry.retained.is_none() {
+        let retained = entry.retained.is_some();
+        if !retained {
             self.keep(key, &material);
         }
-        Some((material, effects))
+        Lookup::Hit(material, effects, retained)
     }
 
     pub(super) fn insert(&mut self, key: &[usize], material: &Arc<Material>, effects: Effects) {

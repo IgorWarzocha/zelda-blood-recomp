@@ -123,9 +123,35 @@ impl LaunchPlan {
         action: &Action,
         accesses: Option<&Arc<TextureEffects>>,
     ) -> Result<Arc<Binding>, Error> {
+        let probe = accesses.is_some()
+            && platform::frame_trace::ordered_material_probe_active()
+            && packet
+                .materials
+                .iter()
+                .flatten()
+                .any(DescriptorMaterial::ordered_probe_join);
+        let start = probe.then(platform::frame_trace::now_ns);
+        let report = |route| {
+            let Some(start) = start else { return };
+            let elapsed = platform::frame_trace::now_ns().saturating_sub(start);
+            let materials = packet
+                .materials
+                .each_ref()
+                .map(|material| material.as_ref().map(DescriptorMaterial::identity));
+            platform::frame_trace::event(
+                "nvn_ordered_material_owners",
+                format_args!(
+                    "edge=bind materials={materials:?} route={route} plan={:?} pipeline={} bind_ns={elapsed}",
+                    plan.map(Self::identity),
+                    p.identity(),
+                ),
+            );
+        };
         let cache = plan.and_then(|_| device_cache(p));
         let Some(cache) = cache else {
-            return Ok(Arc::new(Binding::new(p, packet, action, accesses)?));
+            let binding = Arc::new(Binding::new(p, packet, action, accesses)?);
+            report("uncached-build");
+            return Ok(binding);
         };
         let layouts = action.binding_layouts();
         // The working set or an admitted invocation owns this binding. Current
@@ -136,6 +162,7 @@ impl LaunchPlan {
                 .is_ok()
         {
             stats::binding_hit(binding.interface.lends_schema(p));
+            report("plan-lend");
             return Ok(binding);
         }
         let mut key = std::hash::DefaultHasher::new();
@@ -150,6 +177,7 @@ impl LaunchPlan {
             material.launch_key().hash(&mut key);
         }
         let miss = std::cell::Cell::new(stats::BindingMiss::Empty);
+        let built = std::cell::Cell::new(false);
         let binding = cache.binding(
             key.finish(),
             plan.map_or(0, Self::identity),
@@ -165,6 +193,9 @@ impl LaunchPlan {
                 }
             },
             || {
+                if probe {
+                    built.set(true);
+                }
                 stats::binding_build(miss.get());
                 Ok(Arc::new(Binding::new(p, packet, action, accesses)?))
             },
@@ -172,6 +203,11 @@ impl LaunchPlan {
         if let Some(plan) = plan {
             plan.0.lock().unwrap().binding = Arc::downgrade(&binding);
         }
+        report(if built.get() {
+            "shared-build"
+        } else {
+            "shared-lend"
+        });
         Ok(binding)
     }
 }
