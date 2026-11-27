@@ -95,6 +95,7 @@ enum Point {
         programs: usize,
         points: usize,
         scene_window_reference: bool,
+        input_plan: Option<super::guest_memory::IssuePlan>,
     },
     Failure(Arc<BootFault>),
 }

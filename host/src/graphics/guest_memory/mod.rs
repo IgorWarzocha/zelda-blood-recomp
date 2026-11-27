@@ -40,6 +40,7 @@ pub(in crate::graphics) struct ReadOwners {
     space: Option<crate::map::SharedSpace>,
     descriptors: std::sync::Arc<descriptor::Book>,
     authority: coherency::Authority,
+    images: residency::Registry,
     scope: std::sync::Arc<descriptor::Scope>,
 }
 
@@ -79,14 +80,15 @@ impl Resources {
             space: self.space.clone(),
             descriptors,
             authority: self.coherence.authority.clone(),
+            images: self.images.clone(),
             scope,
         })
     }
 }
 
 pub(in crate::graphics) use coherency::{
-    EventValue, GateInputs, IssuePreparation, NativeRawPage, NativeRawPublication, PagePublication,
-    PreparedIssue, Sample,
+    EventValue, GateInputs, IssuePlan, IssuePreparation, NativeRawPage, NativeRawPublication,
+    PagePublication, PlanProjection, PreparedIssue, Sample,
 };
 pub(super) use descriptor::{
     Cached as DescriptorCached, DescriptorIdentity, DescriptorPool, DescriptorStamp,

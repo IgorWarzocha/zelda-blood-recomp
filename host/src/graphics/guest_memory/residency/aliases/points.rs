@@ -52,21 +52,20 @@ pub(in crate::graphics::guest_memory) struct AliasGeometryPlan {
     pub mapping: MappingProof,
 }
 
-impl Registry {
+impl Entries {
     pub(in crate::graphics::guest_memory) fn alias_points(
-        &self,
-        pools: &Pools,
+        &mut self,
+        pools: GeometryPools<'_>,
         program: &nvn::Program,
     ) -> Result<AliasGeometryPlan, BootFault> {
         let mut rows = Vec::new();
         let mut mappings = Vec::new();
         let mut missing = false;
         let mut selectors = false;
-        let mut entries = self.0.lock().map_err(fault)?;
         for (source_point, point) in program.access_points().iter().enumerate() {
             let mut writers_complete = true;
             let images = if let Some(effects) = &point.images {
-                let product = entries.effect_rows(pools, effects, false)?;
+                let product = self.effect_rows(pools, effects, false)?;
                 mappings.push(product.mapping);
                 writers_complete &= !product.missing_writer;
                 missing |= product.missing;
@@ -81,7 +80,7 @@ impl Registry {
                 .flatten()
                 .filter(|dir| dir.texture_accesses().len() != 0 || dir.ordered_count() != 0)
             {
-                let product = entries.material(pools, dir)?;
+                let product = self.material(pools, dir)?;
                 mappings.push(product.mapping);
                 missing |= product.missing;
                 writers_complete &= !product.missing_writer;
@@ -152,12 +151,9 @@ impl Registry {
             missing,
         })
     }
-}
-
-impl Entries {
     pub(super) fn collect_use(
         &mut self,
-        pools: &Pools,
+        pools: &Index,
         texture: &nvn::TextureAccess,
         images: &mut Vec<Access>,
     ) -> Result<bool, BootFault> {
@@ -168,7 +164,7 @@ impl Entries {
 
     pub(super) fn collect_existing(
         &mut self,
-        pools: &Pools,
+        pools: &Index,
         texture: &nvn::TextureAccess,
         images: &mut Vec<Access>,
     ) -> Result<Option<(bool, MappingProof)>, BootFault> {

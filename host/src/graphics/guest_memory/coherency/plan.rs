@@ -1,4 +1,4 @@
-use super::super::pool::Pools;
+use super::super::pool::{GeometryPools, Pools};
 use super::*;
 use std::{
     collections::{HashMap, HashSet},
@@ -17,6 +17,9 @@ mod preservation;
 pub(in crate::graphics) use gate::{GateInputs, IssuePreparation};
 pub(super) use inputs::IssueInputs;
 pub(in crate::graphics) use issue::PreparedIssue;
+
+mod projection;
+pub(in crate::graphics) use projection::{IssuePlan, PlanProjection};
 
 type Reads = Vec<(Arc<Pool>, Range<u64>)>;
 type Writes = Vec<CpuSpan>;
@@ -72,25 +75,9 @@ impl Plans {
         self.requests += 1;
         let revision = pools.descriptor_map_revision();
         if let Some(plan) = self.entries.get(&key)
-            && plan
-                .map_revision
-                .as_ref()
-                .is_none_or(|r| r.load(Ordering::Relaxed) == revision || plan.mapping.current())
-            && (plan.image_epoch.load(Ordering::Relaxed) == images.install_epoch()
-                || !plan.missing_image && plan.mapping.current())
+            && let Some(changed) = plan.requalify(revision, images.install_epoch())
         {
-            self.mapping_lends += u64::from(
-                plan.image_epoch.load(Ordering::Relaxed) != images.install_epoch()
-                    || plan
-                        .map_revision
-                        .as_ref()
-                        .is_some_and(|r| r.load(Ordering::Relaxed) != revision),
-            );
-            if let Some(checked) = &plan.map_revision {
-                checked.store(revision, Ordering::Relaxed);
-            }
-            plan.image_epoch
-                .store(images.install_epoch(), Ordering::Relaxed);
+            self.mapping_lends += u64::from(changed);
             self.lends += 1;
             let plan = plan.clone();
             self.report();
@@ -109,38 +96,17 @@ impl Plans {
             self.mapping_fragments += program.cpu_projection_fragments() as u64;
             Arc::new(buffers::Buffers::new(pools, program, projected, revision)?)
         };
-        let mut plan = Plan {
-            lifetime,
-            buffers,
-            writes: Arc::default(),
-            images: BTreeMap::new(),
-            aliases: Default::default(),
-            map_revision: None,
-            mapping: residency::MappingProof::default(),
-            image_epoch: AtomicU64::new(image_epoch),
-            missing_image: false,
-            pools: Vec::new(),
+        let plan = {
+            let mut entries = images.entries()?;
+            Plan::build(
+                pools.geometry(),
+                &mut entries,
+                program,
+                buffers,
+                lifetime,
+                image_epoch,
+            )?
         };
-        let mut image_writes = Vec::new();
-        let writes_mapping = images.append_writes(
-            pools,
-            program,
-            &mut plan.images,
-            &mut plan.pools,
-            &mut image_writes,
-        )?;
-        let aliases = images.alias_points(pools, program)?;
-        plan.aliases = aliases.points;
-        plan.missing_image = aliases.missing;
-        plan.mapping = residency::MappingProof::join([writes_mapping, aliases.mapping]);
-        plan.map_revision = plan
-            .mapping
-            .has_dependencies()
-            .then(|| AtomicU64::new(revision));
-        plan.writes = plan.buffers.with_image_writes(image_writes);
-        plan.pools.sort_unstable();
-        plan.pools.dedup();
-        let plan = Arc::new(plan);
         self.entries.insert(key, plan.clone());
         self.report();
         Ok(plan)
@@ -162,6 +128,69 @@ impl Plans {
                 ),
             );
         }
+    }
+}
+
+impl Plan {
+    fn requalify(&self, revision: u64, image_epoch: u64) -> Option<bool> {
+        let changed_map = self
+            .map_revision
+            .as_ref()
+            .filter(|known| known.load(Ordering::Relaxed) != revision);
+        let changed_images = self.image_epoch.load(Ordering::Relaxed) != image_epoch;
+        let changed = changed_images || changed_map.is_some();
+        if changed_images && self.missing_image || changed && !self.mapping.current() {
+            return None;
+        }
+        if let Some(known) = changed_map {
+            known.store(revision, Ordering::Relaxed);
+        }
+        if changed_images {
+            self.image_epoch.store(image_epoch, Ordering::Relaxed);
+        }
+        Some(changed)
+    }
+
+    fn build(
+        pools: GeometryPools<'_>,
+        images: &mut residency::Entries,
+        program: &nvn::Program,
+        buffers: Arc<buffers::Buffers>,
+        lifetime: Weak<dyn Send + Sync>,
+        image_epoch: u64,
+    ) -> Result<Arc<Self>, BootFault> {
+        let mut plan = Self {
+            lifetime,
+            buffers,
+            writes: Arc::default(),
+            images: BTreeMap::new(),
+            aliases: Default::default(),
+            map_revision: None,
+            mapping: residency::MappingProof::default(),
+            image_epoch: AtomicU64::new(image_epoch),
+            missing_image: false,
+            pools: Vec::new(),
+        };
+        let mut image_writes = Vec::new();
+        let writes_mapping = images.append_writes(
+            pools.index,
+            program,
+            &mut plan.images,
+            &mut plan.pools,
+            &mut image_writes,
+        )?;
+        let aliases = images.alias_points(pools, program)?;
+        plan.aliases = aliases.points;
+        plan.missing_image = aliases.missing;
+        plan.mapping = residency::MappingProof::join([writes_mapping, aliases.mapping]);
+        plan.map_revision = plan
+            .mapping
+            .has_dependencies()
+            .then(|| AtomicU64::new(pools.revision));
+        plan.writes = plan.buffers.with_image_writes(image_writes);
+        plan.pools.sort_unstable();
+        plan.pools.dedup();
+        Ok(Arc::new(plan))
     }
 }
 

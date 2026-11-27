@@ -78,6 +78,7 @@ impl Resources {
         space: &SharedSpace,
         program: &nvn::Program,
         preparation: &mut IssuePreparation,
+        projected: Option<&IssuePlan>,
     ) -> Result<(nvn::PredicateDraw, GateInputs), &'static str> {
         let _trace = platform::frame_trace::Span::begin(
             "nvn_issue",
@@ -87,7 +88,7 @@ impl Resources {
             return Err("guarded-image-import");
         }
         let plan = self
-            .plan_issue_input(device, program, &preparation.inputs)
+            .plan_issue_input(device, program, &preparation.inputs, projected)
             .map_err(|_| "cpu-input-capture")?;
         if !plan.images.is_empty() {
             return Err("converted-cpu-write");

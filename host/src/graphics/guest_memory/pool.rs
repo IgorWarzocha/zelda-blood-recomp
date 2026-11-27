@@ -10,7 +10,7 @@ pub(super) use buffers::Choice as BufferChoice;
 pub(in crate::graphics) use buffers::Directory as BufferDirectory;
 pub(in crate::graphics) use event::EventWord;
 pub(in crate::graphics) use objects::BufferObjects;
-pub(super) use read::ReadPools;
+pub(super) use read::{GeometryPools, ReadPools};
 
 use super::*;
 use std::{

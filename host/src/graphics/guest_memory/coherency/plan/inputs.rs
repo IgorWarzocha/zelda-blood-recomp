@@ -3,6 +3,7 @@ use super::preservation::Protection;
 use super::*;
 use crate::graphics::guest_memory::raw_words::SeedRange;
 use std::sync::MutexGuard;
+mod projection;
 
 #[derive(Default)]
 pub(in crate::graphics) struct IssueInputs {
@@ -266,34 +267,8 @@ impl Resources {
         program: &nvn::Program,
         pending: &IssueInputs,
     ) -> Result<(OperationInput, WordLoan<'a>), BootFault> {
-        let plan = self.plan_issue_input(device, program, pending)?;
+        let plan = self.plan_issue_input(device, program, pending, None)?;
         self.capture_planned_input(device, space, program, pending, plan, None)
-    }
-
-    pub(super) fn plan_issue_input(
-        &mut self,
-        device: &nvn::Device,
-        program: &nvn::Program,
-        pending: &IssueInputs,
-    ) -> Result<Arc<Plan>, BootFault> {
-        let plan = self
-            .coherence
-            .plans
-            .select(device, &self.pools, &self.images, program)?;
-        self.coherence.authority.lock()?.check_planes(
-            plan.buffers.reads.iter().map(|(pool, range)| (pool, range)),
-            &plan.writes,
-            &plan.images,
-        )?;
-        planes::check(
-            &pending.raw,
-            &pending.admitted.images,
-            None,
-            plan.buffers.reads.iter().map(|(pool, range)| (pool, range)),
-            &plan.writes,
-            &plan.images,
-        )?;
-        Ok(plan)
     }
 
     pub(super) fn capture_planned_input<'a>(

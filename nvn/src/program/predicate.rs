@@ -28,6 +28,12 @@ impl PredicateMetadata {
 }
 
 impl Program {
+    /// Static body eligibility only. Uploads, mappings, live target contents
+    /// and actual operands still belong to ordered admission.
+    pub fn has_predicate_source_shape(&self) -> bool {
+        self.0.source.predicate_shape().is_ok()
+    }
+
     pub fn prepare_predicate(&self) -> PredicatePreparation {
         use PredicatePreparation as P;
         match self.poll_preparation(None) {

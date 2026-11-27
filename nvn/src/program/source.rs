@@ -77,6 +77,10 @@ impl Source {
         self.metadata.get().expect("prepared native source")
     }
 
+    pub(super) fn sealed_metadata(&self) -> Option<&Metadata> {
+        self.metadata.get()
+    }
+
     pub fn seal(&self, footprint: Footprint) {
         let raw = self.raw.lock().unwrap().as_ref().unwrap().clone();
         let (points, publication, late_launches, has_scene) = ordered::collect(&self.ops, &raw);

@@ -11,7 +11,7 @@ pub(super) struct Buffers {
 
 impl Buffers {
     pub fn new(
-        pools: &Pools,
+        pools: &crate::graphics::guest_memory::pool::Index,
         program: &nvn::Program,
         projected: &[nvn::CpuAccess],
         revision: u64,

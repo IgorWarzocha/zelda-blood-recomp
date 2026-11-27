@@ -1,7 +1,7 @@
 //! Texture layout receipts follow the renderer surface incarnation, not SDK
 //! object addresses. No image bytes are read until a real CPU observer.
 use super::{
-    pool::{Pool, Pools},
+    pool::{GeometryPools, Index, Pool, Pools},
     texture::native_raw_layout,
     *,
 };
@@ -126,6 +126,10 @@ impl Registry {
         self.0.lock().map_err(fault)
     }
 
+    pub(super) fn try_entries(&self) -> Option<std::sync::MutexGuard<'_, Entries>> {
+        self.0.try_lock().ok()
+    }
+
     pub fn retire_imports(&self, pool: u64) -> Result<(), BootFault> {
         self.1.retire(pool)
     }
@@ -168,10 +172,12 @@ impl Registry {
         set.published_epoch.store(set.installs, Ordering::Release);
         Ok(())
     }
+}
 
+impl Entries {
     pub fn append_writes(
-        &self,
-        pools: &Pools,
+        &mut self,
+        pools: &Index,
         program: &nvn::Program,
         targets: &mut BTreeMap<u64, Vec<ImagePage>>,
         owners: &mut Vec<u64>,
@@ -181,11 +187,10 @@ impl Registry {
         if surfaces.peek().is_none() {
             return Ok(MappingProof::default());
         }
-        let mut by_surface = self.0.lock().map_err(fault)?;
         let mut mappings = Vec::new();
         for surface in surfaces {
             let id = surface.identity();
-            let Some(owner) = by_surface.owners.get(&id) else {
+            let Some(owner) = self.owners.get(&id) else {
                 continue;
             };
             if !owner.pool.is_live() {
@@ -195,7 +200,7 @@ impl Registry {
         }
         for access in program.texture_writes() {
             let id = access.surface.identity();
-            let Some(owner) = by_surface.owners.get_mut(&id) else {
+            let Some(owner) = self.owners.get_mut(&id) else {
                 continue;
             };
             mappings.push(owner.mapping.proof());
@@ -254,7 +259,7 @@ impl Registry {
 impl Owner {
     fn prepare(
         &self,
-        pools: &Pools,
+        pools: &Index,
         region: nvn::TextureRegion,
         map_revision: u64,
     ) -> Result<Geometry, BootFault> {

@@ -136,11 +136,25 @@ impl Conditional {
             .map_or(Ok(()), |draw| {
                 draw.record(owner, &mut self.body, &mut pending)
             })
-            .and_then(|()| self.body.flush(owner, &mut pending));
+            .and_then(|()| {
+                if !self.reference
+                    && owner.device.caps().conditional_rendering
+                    && self.body.programs.is_empty()
+                    && self.body.points.is_empty()
+                {
+                    self.body.flush_conditional(owner, &mut pending)
+                } else {
+                    self.body.flush(owner, &mut pending).map(|()| None)
+                }
+            });
         let recorded = admitted && result.is_ok();
-        if let Err(error) = result {
-            self.body = failure(error);
-        }
+        let input_plan = match result {
+            Ok(plan) => plan,
+            Err(error) => {
+                self.body = failure(error);
+                None
+            }
+        };
         let failed = self.body.unstable;
         // The complete body and its exact failure remain behind this condition.
         // No part of it is published before its point/count boundary is known.
@@ -152,6 +166,7 @@ impl Conditional {
                 programs: self.body.programs.len(),
                 points: self.body.points.len(),
                 scene_window_reference: self.reference,
+                input_plan,
             },
         );
         native.append(&self.body)?;

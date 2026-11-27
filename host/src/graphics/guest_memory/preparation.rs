@@ -35,6 +35,10 @@ impl ReadResources {
         self.captures.get()
     }
 
+    pub(in crate::graphics) fn issue_plan(&self) -> PlanProjection {
+        PlanProjection::new(self.owner.pools.clone(), self.owner.images.clone())
+    }
+
     fn capture<T>(
         &self,
         read: impl FnOnce(&ReadOwners) -> Result<T, BootFault>,

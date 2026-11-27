@@ -23,7 +23,7 @@ pub(super) struct Cache {
 impl Owner {
     pub(super) fn alias_geometry(
         &mut self,
-        pools: &Pools,
+        pools: &Index,
         region: nvn::TextureRegion,
     ) -> Result<&[Arc<AliasGeometry>], BootFault> {
         // Logical candidate directories may outlive their backing. Only

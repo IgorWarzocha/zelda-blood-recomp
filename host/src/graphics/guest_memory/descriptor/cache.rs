@@ -23,6 +23,14 @@ pub(in crate::graphics::guest_memory) struct Stamp {
     pub index: Weak<Index>,
 }
 
+impl Stamp {
+    pub(in crate::graphics::guest_memory) fn current(&self) -> bool {
+        self.index
+            .upgrade()
+            .is_some_and(|index| index.0.lock().is_ok_and(|rows| rows.is_some()))
+    }
+}
+
 impl Generation {
     pub fn stamp(&self) -> Stamp {
         Stamp {

@@ -22,6 +22,33 @@ pub(in crate::graphics) struct Counts {
 }
 
 impl Preparation {
+    /// Use the original recorder result for immutable gate input geometry.
+    /// Do not extend a reservation read lease through a deferred job or
+    /// queue behind a real metadata writer.
+    pub(in crate::graphics) fn finish_conditional(
+        &self,
+        recording: nvn::Recording,
+        workers: &nvn::RecordingPool,
+        resources: &crate::graphics::guest_memory::ReadResources,
+    ) -> Result<(nvn::Program, crate::graphics::guest_memory::IssuePlan), nvn::Error> {
+        let owner = std::sync::Arc::downgrade(&self.owner);
+        let projection = resources.issue_plan();
+        let plan = crate::graphics::guest_memory::IssuePlan::default();
+        let output = plan.clone();
+        let program = self.native.finish_retained_projecting(
+            recording,
+            workers,
+            Some(Box::new(move |program| {
+                let Some(owner) = owner.upgrade() else { return };
+                let Ok(Some(_metadata)) = owner.metadata.try_read() else {
+                    return;
+                };
+                projection.finish(output, program);
+            })),
+        )?;
+        Ok((program, plan))
+    }
+
     pub(in crate::graphics) fn new(owner: SharedDevice, native: nvn::Preparation) -> Self {
         Self {
             native,

@@ -126,7 +126,10 @@ impl Resources {
         work: nvn::Program,
     ) -> Result<(), BootFault> {
         self.import_guarded_images(device, work.texture_surfaces())?;
-        let plan = self.images.alias_points(&self.pools, &work)?;
+        let plan = self
+            .images
+            .entries()?
+            .alias_points(self.pools.geometry(), &work)?;
         let programs = [work];
         let batch = self.aliases.prepare(
             device,

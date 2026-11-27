@@ -201,6 +201,7 @@ fn encode_other(
                 programs: body.programs.len(),
                 points: body.points.len(),
                 scene_window_reference: false,
+                input_plan: None,
             },
         );
         native.append(&body)

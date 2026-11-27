@@ -107,6 +107,7 @@ impl Prefix {
                     programs,
                     points,
                     scene_window_reference,
+                    input_plan,
                 } => {
                     if let Some(program) = self.predicate.metadata_dependency(
                         queue.identity,
@@ -153,6 +154,7 @@ impl Prefix {
                                 &native.programs,
                                 queue.tail.as_ref().map(nvn::Submission::value),
                                 &mut native.preparation,
+                                input_plan.as_ref(),
                             ) {
                                 DeviceGate::Ready(gated, inputs) => {
                                     platform::frame_trace::event(
@@ -216,6 +218,12 @@ impl Prefix {
                             if !run {
                                 self.program += programs;
                                 self.point += points;
+                            } else if let Some(plan) = input_plan {
+                                gpu.resources.retain_conditional_plan(
+                                    gpu.device,
+                                    &list.programs[self.program],
+                                    plan,
+                                );
                             }
                             None
                         }

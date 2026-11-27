@@ -87,4 +87,10 @@ impl Program {
     pub fn cpu_projection_fragments(&self) -> usize {
         self.0.source.metadata().cpu.mapping_fragments
     }
+
+    /// Structural rows for a detached reader. This grants no device or live
+    /// mapping authority; ordered use must still qualify the original source.
+    pub fn sealed_cpu_projection(&self) -> Option<&[CpuAccess]> {
+        Some(&self.0.source.sealed_metadata()?.cpu.rows)
+    }
 }

@@ -57,6 +57,7 @@ struct Job {
     footprint: Footprint,
     clock: Option<Arc<Engine>>,
     revision: u64,
+    project: Option<Box<dyn FnOnce(&Program) + Send>>,
     _credit: Option<Credit>,
 }
 
@@ -113,6 +114,11 @@ impl Job {
         .unwrap_or(Err(Error::Invalid(
             "retained NVN recording worker panicked",
         )));
+        if let (Some(project), Ok(program)) = (self.project, &prepared)
+            && std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| project(program))).is_err()
+        {
+            eprintln!("nvn: detached input projection panicked; use ordered admission");
+        }
         let Product::Recording(result) = &retained.product else {
             unreachable!("only detached native recordings have encoding jobs");
         };
@@ -231,8 +237,19 @@ impl Preparation {
     /// worker. Ordered issue chooses physical groups and rechecks mappings.
     pub fn finish_retained(
         &self,
+        recording: Recording,
+        pool: &RecordingPool,
+    ) -> Result<Program, Error> {
+        self.finish_retained_projecting(recording, pool, None)
+    }
+
+    /// Finish one original source and publish any structural client
+    /// projection with that same worker result, not a second queue job.
+    pub fn finish_retained_projecting(
+        &self,
         mut recording: Recording,
         pool: &RecordingPool,
+        project: Option<Box<dyn FnOnce(&Program) + Send>>,
     ) -> Result<Program, Error> {
         let admission = recording.validate(self.context(), &self.0.mappings);
         let ready = matches!(recording.pipelines_ready(), Ok(true));
@@ -259,6 +276,7 @@ impl Preparation {
             footprint,
             clock: self.0.clock.get().cloned(),
             revision,
+            project,
             _credit: credit,
         };
         let Product::Recording(completion) = &program.0.product else {

@@ -97,6 +97,24 @@ impl Native {
         })
     }
 
+    pub(super) fn flush_conditional(
+        &mut self,
+        owner: &Realize<'_>,
+        pending: &mut Option<nvn::Recording>,
+    ) -> Result<Option<crate::graphics::guest_memory::IssuePlan>, BootFault> {
+        let mut plan = None;
+        self.finish_prefix(pending, |recording| {
+            let (program, projection) = owner.device.finish_conditional(
+                recording,
+                owner.recording_pool,
+                owner.resources,
+            )?;
+            plan = Some(projection);
+            Ok(program)
+        })?;
+        Ok(plan)
+    }
+
     /// A consumer is about to suspend. Do not enqueue older ready metadata
     /// behind the successor's already-admitted stage jobs.
     pub(super) fn flush_ready(

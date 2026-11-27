@@ -144,27 +144,25 @@ impl Entries {
 
     pub(super) fn material(
         &mut self,
-        pools: &Pools,
+        pools: GeometryPools<'_>,
         source: &nvn::DescriptorMaterial,
     ) -> Result<MaterialRows, BootFault> {
         self.materials.report();
         self.materials.requests += 1;
         let id = source.identity();
         if let Some(known) = self.materials.entries.get_mut(&id)
-            && known.map.is_none_or(|r| {
-                r == pools.descriptor_map_revision() || known.product.mapping.current()
-            })
+            && known
+                .map
+                .is_none_or(|r| r == pools.revision || known.product.mapping.current())
             && known.missing_at.is_none_or(|n| n == self.installs)
             && (known.checked_owner == self.installs || known.product.mapping.current())
         {
             self.materials.mapping_lends += u64::from(
                 known.checked_owner != self.installs
-                    || known
-                        .map
-                        .is_some_and(|r| r != pools.descriptor_map_revision()),
+                    || known.map.is_some_and(|r| r != pools.revision),
             );
             known.checked_owner = self.installs;
-            known.map = known.map.map(|_| pools.descriptor_map_revision());
+            known.map = known.map.map(|_| pools.revision);
             self.materials.lent += 1;
             return Ok(known.product.clone());
         }
@@ -205,7 +203,7 @@ impl Entries {
             MaterialLoan {
                 source: source.lifetime_key().1,
                 product: product.clone(),
-                map: mapped.then(|| pools.descriptor_map_revision()),
+                map: mapped.then(|| pools.revision),
                 missing_at: missing.then_some(self.installs),
                 checked_owner: self.installs,
             },
@@ -215,7 +213,7 @@ impl Entries {
 
     pub(super) fn effect_rows(
         &mut self,
-        pools: &Pools,
+        pools: GeometryPools<'_>,
         source: &Arc<nvn::TextureEffects>,
         writers_only: bool,
     ) -> Result<EffectRows, BootFault> {
@@ -224,20 +222,18 @@ impl Entries {
         let key = (Arc::as_ptr(source) as usize, writers_only);
         self.materials.effects.requests += 1;
         if let Some(known) = self.materials.effects.entries.get_mut(&key)
-            && known.map.is_none_or(|r| {
-                r == pools.descriptor_map_revision() || known.product.mapping.current()
-            })
+            && known
+                .map
+                .is_none_or(|r| r == pools.revision || known.product.mapping.current())
             && known.missing_at.is_none_or(|n| n == self.installs)
             && (known.checked_owner == self.installs || known.product.mapping.current())
         {
             self.materials.effects.mapping_lends += u64::from(
                 known.checked_owner != self.installs
-                    || known
-                        .map
-                        .is_some_and(|r| r != pools.descriptor_map_revision()),
+                    || known.map.is_some_and(|r| r != pools.revision),
             );
             known.checked_owner = self.installs;
-            known.map = known.map.map(|_| pools.descriptor_map_revision());
+            known.map = known.map.map(|_| pools.revision);
             let product = known.product.clone();
             self.materials.effects.lends += 1;
             self.materials.effects.lent_rows += product.effect.len() as u64;
@@ -259,7 +255,7 @@ impl Entries {
             .iter()
             .filter(|a| !writers_only || a.write)
         {
-            match self.collect_existing(pools, access, &mut accesses)? {
+            match self.collect_existing(pools.index, access, &mut accesses)? {
                 Some((virtual_owner, mapping)) => {
                     mapped |= virtual_owner;
                     mappings.push(mapping);
@@ -293,7 +289,7 @@ impl Entries {
                 Resolved {
                     source: Arc::downgrade(source),
                     product: product.clone(),
-                    map: mapped.then(|| pools.descriptor_map_revision()),
+                    map: mapped.then(|| pools.revision),
                     missing_at: missing.then_some(self.installs),
                     checked_owner: self.installs,
                     charge,

@@ -49,7 +49,7 @@ impl<'a> LinkImages<'a> {
             Entry::Occupied(rows) => Ok(rows.get().clone()),
             Entry::Vacant(slot) => {
                 let mut entries = self.registry.0.lock().map_err(fault)?;
-                let product = entries.material(self.pools, material)?;
+                let product = entries.material(self.pools.geometry(), material)?;
                 Ok(slot.insert(product.effects).clone())
             }
         }
