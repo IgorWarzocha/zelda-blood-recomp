@@ -71,6 +71,29 @@ pub struct Request {
 }
 
 impl DeviceAllocator {
+    pub(in crate::gpu) fn report_heap_leases(&self, sample_ns: u64) {
+        let Ok(budgets) = self
+            .inner()
+            .and_then(|inner| inner.allocator.get_heap_budgets())
+        else {
+            return;
+        };
+        for (heap, budget) in budgets.iter().enumerate() {
+            let local = self.props.memory_heaps[heap]
+                .flags
+                .contains(vk::MemoryHeapFlags::DEVICE_LOCAL);
+            eprintln!(
+                "vk.memory_heap sample_ns={sample_ns} heap={heap} local={local} leased_bytes={} block_bytes={} blocks={} allocations={} budget_usage={} budget_limit={}",
+                budget.statistics.allocationBytes,
+                budget.statistics.blockBytes,
+                budget.statistics.blockCount,
+                budget.statistics.allocationCount,
+                budget.usage,
+                budget.budget,
+            );
+        }
+    }
+
     pub(super) unsafe fn new(
         instance: &ash::Instance,
         device: &ash::Device,
