@@ -98,33 +98,28 @@ impl PhysicalAccesses {
         self.iter().next().is_none()
     }
 
-    pub fn guest_physical(&self) -> impl Iterator<Item = PhysicalAccess> + Clone + '_ {
-        self.guest(false)
-    }
-
-    pub fn guest_writes(&self) -> impl Iterator<Item = PhysicalAccess> + Clone + '_ {
-        self.guest(true)
-    }
-
-    fn guest(&self, writers: bool) -> impl Iterator<Item = PhysicalAccess> + Clone + '_ {
-        let recording = self.rows().iter().filter_map(move |row| {
-            let value = row.access;
-            if writers && !value.write {
-                return None;
+    pub fn visit_guest(&self, mut visit: impl FnMut(PhysicalAccess)) {
+        if let Owner::Launch(launch) = &self.0 {
+            launch.buffer_uses().for_each(|u| {
+                if let Some(origin) = u.span.buffer.guest_origin.get() {
+                    let value = launch_access(u);
+                    if origin.contains(value.address, value.size) {
+                        visit(value);
+                    }
+                }
+            });
+        } else {
+            for row in self.rows() {
+                let value = row.access;
+                if row
+                    .origin
+                    .as_ref()
+                    .is_some_and(|origin| origin.contains(value.address, value.size))
+                {
+                    visit(value);
+                }
             }
-            row.origin
-                .as_ref()
-                .filter(|origin| origin.contains(value.address, value.size))
-                .map(|_| value)
-        });
-        recording.chain(self.uses().filter_map(move |u| {
-            if writers && !u.scope.write {
-                return None;
-            }
-            let origin = u.span.buffer.guest_origin.get()?;
-            let value = launch_access(u);
-            origin.contains(value.address, value.size).then_some(value)
-        }))
+        }
     }
 }
 

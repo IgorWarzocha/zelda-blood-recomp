@@ -241,7 +241,7 @@ impl Cut<'_> {
     pub(super) fn select(
         &self,
         point: &AliasPoint,
-        raw: impl Iterator<Item = nvn::PhysicalAccess> + Clone,
+        physical: &nvn::PhysicalAccesses,
         loan: &mut WordLoan<'_>,
         stats: &mut Stats,
         audit: bool,
@@ -249,7 +249,7 @@ impl Cut<'_> {
         self.select_blocked(point, loan, stats, audit, |at| {
             point
                 .raw_writers
-                .get_or_init(|| RawWriters::new(raw.clone()))
+                .get_or_init(|| RawWriters::new(physical.iter()))
                 .blocks(at)
                 || point.image_writers().blocks(at)
         })

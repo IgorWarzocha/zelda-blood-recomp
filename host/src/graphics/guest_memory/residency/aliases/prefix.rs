@@ -8,6 +8,7 @@ pub(in crate::graphics::guest_memory) struct AliasPrefix {
     initialized: bool,
     encoding: encoding::Encoding,
     audit: Option<preflight::Audit>,
+    raw_writes: Vec<Range<u64>>,
 }
 
 #[derive(Default)]
@@ -57,6 +58,7 @@ impl Aliases {
             initialized: false,
             encoding: encoding::Encoding::new(workers),
             audit: preflight::Audit::begin(),
+            raw_writes: Vec::new(),
         }
     }
 }
@@ -256,18 +258,11 @@ impl AliasPrefix {
             }
             for point in points {
                 let physical = &program.access_points()[point.source_point].physical;
-                let raw = physical.guest_physical();
-                let writes = || raw.clone().filter(|r| r.write);
                 let mut selected = if let Some(chosen) = &mut prepared {
                     chosen.next().unwrap()
                 } else {
-                    let slots = cut.select(
-                        point,
-                        physical.iter(),
-                        loan,
-                        &mut selection,
-                        self.audit.is_some(),
-                    );
+                    let slots =
+                        cut.select(point, physical, loan, &mut selection, self.audit.is_some());
                     loan.finish_operation();
                     slots
                         .map(|s| point.link(s, device, images, &mut selection))
@@ -323,8 +318,8 @@ impl AliasPrefix {
                 let operands = point.groups(selected.as_ref());
                 let copies = if let Some(audit) = &mut self.audit {
                     cut.operation::<true>(
-                        raw.clone(),
-                        writes(),
+                        operation::Raw::Program(physical),
+                        &mut self.raw_writes,
                         operands,
                         program.predicates_image_writes(),
                         point.writers.as_ref(),
@@ -332,8 +327,8 @@ impl AliasPrefix {
                     )?
                 } else {
                     cut.operation::<false>(
-                        raw.clone(),
-                        writes(),
+                        operation::Raw::Program(physical),
+                        &mut self.raw_writes,
                         operands,
                         program.predicates_image_writes(),
                         point.writers.as_ref(),
@@ -349,11 +344,11 @@ impl AliasPrefix {
                     });
                 }
                 if let Some(producer) = producer {
-                    for r in writes() {
+                    for range in &self.raw_writes {
                         cut.state.pending.words.record(
                             &cut.accepted.words,
                             &producer,
-                            r.address..r.address + r.size,
+                            range.clone(),
                             event_value,
                         );
                     }

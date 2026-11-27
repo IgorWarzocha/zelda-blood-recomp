@@ -1,6 +1,30 @@
 //! Apply one operation at its original byte-authority cut.
 use super::*;
 
+pub(super) enum Raw<'a> {
+    Program(&'a nvn::PhysicalAccesses),
+    Texels(&'a [nvn::PhysicalSlice]),
+}
+
+impl Raw<'_> {
+    fn visit(&self, mut visit: impl FnMut(nvn::PhysicalAccess)) {
+        match self {
+            Self::Program(access) => access.visit_guest(visit),
+            Self::Texels(slices) => {
+                for slice in *slices {
+                    visit(nvn::PhysicalAccess {
+                        address: slice.address(),
+                        size: slice.size(),
+                        read: true,
+                        write: false,
+                        overwrite: false,
+                    });
+                }
+            }
+        }
+    }
+}
+
 impl Cut<'_> {
     pub(super) fn apply_cpu_seeds(&mut self, seeds: &[SeedRange]) {
         for seed in seeds {
@@ -43,25 +67,20 @@ impl Cut<'_> {
 
     pub(super) fn operation<'a, const AUDIT: bool>(
         &mut self,
-        raw: impl Iterator<Item = nvn::PhysicalAccess>,
-        raw_writes: impl Iterator<Item = nvn::PhysicalAccess> + Clone,
+        raw: Raw<'_>,
+        raw_writes: &mut Vec<Range<u64>>,
         images: impl Iterator<Item = rows::Group<'a>> + Clone,
         predicate: bool,
         writers: Option<&replicas::WriterProof>,
         source_visits: &mut [u64; 4],
     ) -> Result<SealedCopies, BootFault> {
         let mut work = Copies::new(self.state.measure);
-        if writers.is_some() {
-            self.state.writer_proof_hits += 1;
-        } else {
-            self.state.writer_checks += 1;
-            replicas::check_writers(
-                raw_writes.clone(),
-                images.clone().flat_map(rows::Group::writes),
-            )?;
-        }
-        for bytes in raw {
+        raw_writes.clear();
+        raw.visit(|bytes| {
             let span = bytes.address..bytes.address + bytes.size;
+            if bytes.write {
+                raw_writes.push(span.clone());
+            }
             // The condition may skip even a full overwrite. Acquire the old
             // image-backed bytes before the action publishes raw authority.
             // Native linking keeps this representation bridge outside the gate.
@@ -74,6 +93,17 @@ impl Cut<'_> {
                     },
                 );
             }
+        });
+        // The raw walk only nominates bridges into local scratch. Check the
+        // first writer fault before any fallible acquisition or plane updates.
+        if writers.is_some() {
+            self.state.writer_proof_hits += 1;
+        } else {
+            self.state.writer_checks += 1;
+            replicas::check_writers(
+                raw_writes.iter().cloned(),
+                images.clone().flat_map(rows::Group::writes),
+            )?;
         }
         for group in images.clone() {
             if self.state.replicas.group_ready(group) {
@@ -178,9 +208,8 @@ impl Cut<'_> {
                 }
             }
         }
-        for bytes in raw_writes {
-            let range = bytes.address..bytes.address + bytes.size;
-            self.write_raw_plane(range, OwnerPlane::Raw);
+        for range in raw_writes {
+            self.write_raw_plane(range.clone(), OwnerPlane::Raw);
         }
         for access in images.flat_map(rows::Group::writes) {
             let retained = self.state.replicas.owns(&access.image);

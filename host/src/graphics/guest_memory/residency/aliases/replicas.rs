@@ -208,7 +208,12 @@ impl WriterProof {
         raw: impl Iterator<Item = nvn::PhysicalAccess> + Clone,
         writers: impl Iterator<Item = &'a Access>,
     ) -> Option<Self> {
-        let images = check_writers(raw, writers).ok()?;
+        let images = check_writers(
+            raw.filter(|r| r.write)
+                .map(|r| r.address..r.address + r.size),
+            writers,
+        )
+        .ok()?;
         Some(Self {
             images: images.into_iter().cloned().collect(),
         })
@@ -216,7 +221,7 @@ impl WriterProof {
 }
 
 pub(super) fn check_writers<'a>(
-    raw: impl Iterator<Item = nvn::PhysicalAccess> + Clone,
+    raw: impl Iterator<Item = Range<u64>> + Clone,
     writers: impl Iterator<Item = &'a Access>,
 ) -> Result<Vec<&'a Image>, BootFault> {
     let mut prior: Vec<&Image> = Vec::new();
@@ -226,11 +231,7 @@ pub(super) fn check_writers<'a>(
         if prior.contains(&image) {
             continue;
         }
-        if raw
-            .clone()
-            .filter(|r| r.write)
-            .any(|r| intersects(image, &(r.address..r.address + r.size)))
-        {
+        if raw.clone().any(|range| intersects(image, &range)) {
             return Err(unsupported(
                 "NVN alias",
                 "one native operation writes both image and raw bytes",
