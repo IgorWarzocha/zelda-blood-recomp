@@ -176,6 +176,7 @@ fn event(kind: &str, narrow: bool) -> bool {
             | "wsi_acquired"
             | "wsi_unavailable"
             | "wsi_result"
+            | "wsi_guest_disposition"
             | "job_enqueue"
             | "present_enqueue"
             | "replay_result"

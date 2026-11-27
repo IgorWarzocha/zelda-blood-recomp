@@ -28,6 +28,49 @@ pub(super) enum Acquired {
     Unavailable(PresentUnavailable),
 }
 
+#[derive(Debug, Default)]
+pub(super) struct GuestAcquireTrace {
+    pub(super) probes: u32,
+    pub(super) first_unavailable: Option<PresentUnavailable>,
+    pub(super) end: AcquireEnd,
+    pub(super) elapsed_ns: u64,
+}
+
+#[derive(Debug, Default)]
+pub(super) enum AcquireEnd {
+    #[default]
+    NotEntered,
+    Ready,
+    Unavailable,
+    Error,
+    Deadline,
+    Stopping,
+}
+
+impl GuestAcquireTrace {
+    fn probe(&mut self, started: Instant, result: &Result<Acquired, Error>) {
+        if self.probes == 0
+            && let Ok(Acquired::Unavailable(reason)) = result
+        {
+            self.first_unavailable = Some(*reason);
+        }
+        self.probes += 1;
+        self.finish(
+            started,
+            match result {
+                Ok(Acquired::Ready(_)) => AcquireEnd::Ready,
+                Ok(Acquired::Unavailable(_)) => AcquireEnd::Unavailable,
+                Err(_) => AcquireEnd::Error,
+            },
+        );
+    }
+
+    fn finish(&mut self, started: Instant, end: AcquireEnd) {
+        self.end = end;
+        self.elapsed_ns = nanos(started);
+    }
+}
+
 impl GameRenderer {
     pub(super) fn acquire_swapchain_image(
         &mut self,
@@ -39,16 +82,24 @@ impl GameRenderer {
     ) -> Result<Acquired, Error> {
         let started = Instant::now();
         let deadline = started + GUEST_RETRY_BUDGET;
-        let mut acquired = self.try_acquire_swapchain_image(
+        let acquired = self.try_acquire_swapchain_image(
             id,
             window_extent,
             source_srgb,
             overlay,
             matches!(source, WsiSource::HostRefresh),
-        )?;
-        let WsiSource::Guest(stopping) = source else {
-            return Ok(acquired);
+        );
+        let WsiSource::Guest {
+            stopping,
+            mut trace,
+        } = source
+        else {
+            return acquired;
         };
+        if let Some(trace) = &mut trace {
+            trace.probe(started, &acquired);
+        }
+        let mut acquired = acquired?;
         // No WSI image commands have been issued for this frame. Retry only
         // acquisition, keeping the same source, producer and reply ahead of
         // later frames and host redraws. A held image keeps its original fence.
@@ -64,11 +115,26 @@ impl GameRenderer {
                 }
                 std::thread::park_timeout(delay);
             }
-            if stopping.load(Ordering::Acquire) || Instant::now() >= deadline {
+            let stopped = stopping.load(Ordering::Acquire);
+            if stopped || Instant::now() >= deadline {
+                if let Some(trace) = &mut trace {
+                    trace.finish(
+                        started,
+                        if stopped {
+                            AcquireEnd::Stopping
+                        } else {
+                            AcquireEnd::Deadline
+                        },
+                    );
+                }
                 break;
             }
-            acquired =
-                self.try_acquire_swapchain_image(id, window_extent, source_srgb, overlay, false)?;
+            let result =
+                self.try_acquire_swapchain_image(id, window_extent, source_srgb, overlay, false);
+            if let Some(trace) = &mut trace {
+                trace.probe(started, &result);
+            }
+            acquired = result?;
             if let Acquired::Ready(image) = &mut acquired {
                 image.acquire_ns = nanos(started);
             }

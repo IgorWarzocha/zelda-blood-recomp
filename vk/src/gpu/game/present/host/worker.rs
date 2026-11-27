@@ -1,9 +1,11 @@
 //! Host-only refreshes reuse immutable pixels, not guest present receipts.
+use super::super::acquire::GuestAcquireTrace;
 use super::*;
 use std::time::{Duration, Instant};
 
 const REFRESH: Duration = Duration::from_millis(100);
 const IMAGE: u64 = 1;
+const GUEST_DISPOSITION: &str = "wsi_guest_disposition";
 
 struct Display {
     crop: vk::Rect2D,
@@ -78,20 +80,17 @@ pub(super) fn run(
                     needs_redraw: true,
                 });
                 next_guest = Instant::now() + frame.spacing;
+                let mut trace = platform::frame_trace::event_enabled(GUEST_DISPOSITION)
+                    .then(GuestAcquireTrace::default);
                 let outcome = renderer.present_host_image_overlay(
                     IMAGE,
                     display.crop,
                     display.extent,
                     display.overlay.as_ref(),
-                    WsiSource::Guest(stopping),
-                );
-                platform::frame_trace::event(
-                    "wsi_guest_disposition",
-                    format_args!(
-                        "producer={:?} outcome={:?}",
-                        frame.submitted,
-                        outcome.map(|o| o.map(|_| ())),
-                    ),
+                    WsiSource::Guest {
+                        stopping,
+                        trace: trace.as_mut(),
+                    },
                 );
                 // Failed replacements keep the host deadline armed. A new
                 // completed source replaces pixels, not its retry obligation.
@@ -103,7 +102,25 @@ pub(super) fn run(
                     availability.observe(outcome, false);
                 }
                 let error = outcome.as_ref().err().copied();
-                (frame.reply)(outcome)?;
+                let reply = (frame.reply)(outcome);
+                if let Some(trace) = trace {
+                    // The native reply owns the credit through publication.
+                    // Its final publication may have put the trace in drain.
+                    platform::frame_trace::tail(
+                        GUEST_DISPOSITION,
+                        format_args!(
+                            "host_owner={} producer={:?} probes={} first_unavailable={:?} acquire_end={:?} acquire_ns={} outcome={:?} reply={reply:?}",
+                            renderer.lifetime.owner,
+                            frame.submitted,
+                            trace.probes,
+                            trace.first_unavailable,
+                            trace.end,
+                            trace.elapsed_ns,
+                            outcome.map(|o| o.map(|_| ())),
+                        ),
+                    );
+                }
+                reply?;
                 if let Some(error) = error {
                     return Err(error);
                 }

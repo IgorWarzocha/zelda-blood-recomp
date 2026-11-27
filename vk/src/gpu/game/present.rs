@@ -17,9 +17,11 @@ use std::{sync::atomic::AtomicBool, time::Instant};
 pub const MAX_PRESENTS_IN_FLIGHT: usize = 4;
 pub(super) const PRESENT_SLOTS: usize = MAX_PRESENTS_IN_FLIGHT;
 
-#[derive(Clone, Copy)]
 enum WsiSource<'a> {
-    Guest(&'a AtomicBool),
+    Guest {
+        stopping: &'a AtomicBool,
+        trace: Option<&'a mut acquire::GuestAcquireTrace>,
+    },
     HostRefresh,
 }
 
