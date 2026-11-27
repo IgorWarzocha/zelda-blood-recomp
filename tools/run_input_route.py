@@ -5,7 +5,7 @@ import re
 import subprocess
 import time
 
-from PIL import ImageOps
+from PIL import Image, ImageOps
 
 
 MENUS = ("continue", "first-save", "load-confirmation")
@@ -26,12 +26,17 @@ def menu_visible(image, menu):
     bounds = {
         "continue": (.36, .72, .64, .91),
         "first-save": (.29, 0, .71, .32),
-        "load-confirmation": (.26, .25, .74, .82),
+        # The glowing Load label drops out of page segmentation when the
+        # selected save card and its surrounding chrome are in the same crop.
+        "load-confirmation": (.43, .55, .57, .75),
     }[menu]
     crop = ImageOps.grayscale(image.crop(tuple(
         round(fraction * size)
         for fraction, size in zip(bounds, (image.width, image.height) * 2)
     )))
+    if menu == "load-confirmation":
+        # Normalize the two labels to their qualified 720p glyph scale.
+        crop = crop.resize((180, 144), Image.Resampling.LANCZOS)
     if menu == "first-save":
         # The first row's luminous top border proves a selected save, not just
         # the Load heading. Sample away from rounded corners and the host HUD.
@@ -49,8 +54,7 @@ def menu_visible(image, menu):
         return {"continue", "new", "game"} <= words
     if menu == "first-save":
         return "load" in words
-    return "load" in words and ("cancel" in words or {"yes", "no"} <= words
-                                or {"save", "data"} <= words)
+    return {"load", "cancel"} <= words
 
 
 class InputRoute:
