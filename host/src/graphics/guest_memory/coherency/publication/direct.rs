@@ -131,7 +131,9 @@ pub(super) fn publish_direct(
     memory: &mut memory::AddressSpace,
     page: u64,
     patches: &[DirectPatch],
+    loan: Option<&mut fragment_loan::Receipt>,
 ) -> Result<(), BootFault> {
+    use platform::frame_trace::now_ns;
     // The caller checked completed releases and excludes intersecting writers
     // via the SDK owner or the live release ledger throughout this copy.
     // A point's acquire must run on the CPU that reads its mapped bytes,
@@ -146,18 +148,39 @@ pub(super) fn publish_direct(
     let mut bytes = [0u8; PAGE_SIZE as usize];
     if let [patch] = patches {
         let out = &mut bytes[..patch.span.size() as usize];
+        let started = loan.is_some().then(now_ns);
         unsafe { patch.span.copy_host_raw(out) }.map_err(fault)?;
-        return memory
-            .canonical_write(GuestAddr::new(page + patch.at as u64), out)
-            .map_err(mem);
+        return timed_write(loan, started, || {
+            memory
+                .canonical_write(GuestAddr::new(page + patch.at as u64), out)
+                .map_err(mem)
+        });
     }
     let mut ranges = Vec::with_capacity(patches.len());
+    let started = loan.is_some().then(now_ns);
     for patch in patches {
         let range = patch.at..patch.at + patch.span.size() as usize;
         unsafe { patch.span.copy_host_raw(&mut bytes[range.clone()]) }.map_err(fault)?;
         ranges.push(range);
     }
-    memory
-        .canonical_write_ranges(GuestAddr::new(page), &bytes, &ranges)
-        .map_err(mem)
+    timed_write(loan, started, || {
+        memory
+            .canonical_write_ranges(GuestAddr::new(page), &bytes, &ranges)
+            .map_err(mem)
+    })
+}
+
+fn timed_write(
+    loan: Option<&mut fragment_loan::Receipt>,
+    started: Option<u64>,
+    write: impl FnOnce() -> Result<(), BootFault>,
+) -> Result<(), BootFault> {
+    let Some((loan, started)) = loan.zip(started) else {
+        return write();
+    };
+    let copied = platform::frame_trace::now_ns();
+    loan.bar_ns += copied.saturating_sub(started);
+    let result = write();
+    loan.write_ns += platform::frame_trace::now_ns().saturating_sub(copied);
+    result
 }

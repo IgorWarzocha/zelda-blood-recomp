@@ -6,6 +6,7 @@ use std::collections::HashMap;
 mod admit;
 mod bulk;
 mod direct;
+mod fragment_loan;
 mod fragment_trace;
 mod native_raw;
 pub(in crate::graphics) use native_raw::{NativeRawPage, NativeRawPublication};
@@ -27,6 +28,7 @@ pub(in crate::graphics) struct PagePublication {
     scope: Vec<Range<u64>>,
     codecs: Vec<(Range<usize>, Packing)>,
     blocked_read: Vec<fault_release::BlockedRead>,
+    fragment_loan: Option<Box<fragment_loan::Receipt>>,
 }
 
 struct PageBytes {
@@ -54,6 +56,7 @@ pub(in crate::graphics) struct ReadyPage {
     source: Published,
     pages: Vec<PageBytes>,
     scope: Vec<Range<u64>>,
+    fragment_loan: Option<Box<fragment_loan::Receipt>>,
 }
 
 impl PagePublication {
@@ -148,6 +151,7 @@ impl PagePublication {
             source,
             pages,
             scope: self.scope,
+            fragment_loan: self.fragment_loan,
         })
     }
 }
@@ -169,6 +173,13 @@ impl Coherence {
         memory: &mut memory::AddressSpace,
         ready: ReadyPage,
     ) -> Result<bool, BootFault> {
+        let mut fragment_loan = ready.fragment_loan;
+        let start = fragment_loan.as_ref().map(|_| {
+            (
+                platform::frame_trace::now_ns(),
+                platform::frame_trace::thread_cpu_ns(),
+            )
+        });
         let mut state = self.authority.lock()?;
         let guard = memory
             .cpu_guard()
@@ -205,7 +216,12 @@ impl Coherence {
                     .canonical_write_ranges(GuestAddr::new(address), bytes, ranges)
                     .map_err(mem)?;
             } else if !page.work.direct.is_empty() {
-                publish_direct(memory, address, &page.work.direct)?;
+                publish_direct(
+                    memory,
+                    address,
+                    &page.work.direct,
+                    fragment_loan.as_deref_mut(),
+                )?;
             } else {
                 let (offset, patch) = &page.work.patches[0];
                 memory
@@ -222,6 +238,9 @@ impl Coherence {
                 return Err(fault(("NVN CPU guard changed before publication", address)));
             }
             state.published_range(aliases, address..address + PAGE_SIZE)?;
+            if let Some(loan) = fragment_loan.as_mut() {
+                loan.pages += 1;
+            }
             if platform::frame_trace::event_enabled("nvn_native_point_publish") {
                 for patch in &page.work.direct {
                     if let Some(point) = &patch.point {
@@ -265,11 +284,16 @@ impl Coherence {
                 format_args!("runs={runs} pages={joined}"),
             );
         }
-        Ok(complete
+        let committed = complete
             && ready
                 .scope
                 .into_iter()
-                .all(|span| state.guards.overlaps(span).next().is_none()))
+                .all(|span| state.guards.overlaps(span).next().is_none());
+        drop(state);
+        if let Some((loan, (begin, cpu))) = fragment_loan.zip(start) {
+            loan.committed(begin, cpu, committed);
+        }
+        Ok(committed)
     }
 }
 

@@ -172,7 +172,7 @@ impl NativeRawPublication {
         let guard = memory
             .cpu_guard()
             .ok_or_else(|| fault("missing armed native raw CPU guard"))?;
-        publish_direct(memory, address, &ready.patches)?;
+        publish_direct(memory, address, &ready.patches, None)?;
         for patch in &ready.patches {
             releases.ranges.remove(patch.range());
         }

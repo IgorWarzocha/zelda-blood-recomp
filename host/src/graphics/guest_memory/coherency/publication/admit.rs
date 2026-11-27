@@ -179,6 +179,7 @@ impl Resources {
                 scope: scopes,
                 codecs: Vec::new(),
                 blocked_read,
+                fragment_loan: None,
             }));
         }
         // A direct publication owns exact slices and receipts, not a staging
@@ -197,6 +198,8 @@ impl Resources {
                 )?;
             }
         }
+        let trial = fragment_loan::enabled(native_fault, &buffers, offset);
+        let trial_start = fragment_loan::Started::trace(trial, &buffers);
         let spans = buffers
             .into_iter()
             .map(|r| r.pool.cpu_slice(r.range.start, r.size()))
@@ -204,10 +207,14 @@ impl Resources {
         if fault_page == Some(pages[0].address)
             && offset != 0
             && offset <= direct::FAULT_LOAN_BYTES
-            && spans.len() <= direct::FAULT_LOAN_SPANS
+            && (spans.len() <= direct::FAULT_LOAN_SPANS || trial)
+            && (!trial || native_fault.is_some_and(|fault| fault.generation == pages[0].generation))
             && pages.iter().all(|page| {
                 !page.patches.is_empty()
                     && state.images.get(&page.address).is_none_or(Vec::is_empty)
+                    && (!trial
+                        || !state
+                            .pending_publication_overlap(page.address..page.address + PAGE_SIZE))
             })
             && self.aliases.observes_only_raw(&spans)
         {
@@ -230,10 +237,19 @@ impl Resources {
                 let visible = self.aliases.record_observed_host_raw(&spans, &release);
                 drop(state);
                 direct::lend_packed_raw(&mut pages, &spans, &visible)?;
+                let fragment_loan = trial_start.zip(native_fault).map(|(start, fault)| {
+                    fragment_loan::Receipt::admitted(
+                        start,
+                        fault,
+                        spans.len(),
+                        offset,
+                        release.value(),
+                    )
+                });
                 platform::frame_trace::event(
                     "nvn_fault_bulk_release_loan",
                     format_args!(
-                        "first_page={} pages={} sources={} raw_bytes={offset} newest_producer={newest} release={}",
+                        "first_page={} pages={} sources={} raw_bytes={offset} newest_producer={newest} release={} fragmented_trial={trial}",
                         pages[0].address,
                         pages.len(),
                         spans.len(),
@@ -246,6 +262,7 @@ impl Resources {
                     scope: scopes,
                     codecs: Vec::new(),
                     blocked_read: Vec::new(),
+                    fragment_loan,
                 }));
             }
         }
@@ -336,6 +353,7 @@ impl Resources {
             scope: scopes,
             codecs,
             blocked_read: Vec::new(),
+            fragment_loan: None,
         }))
     }
 }
