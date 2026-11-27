@@ -122,13 +122,14 @@ impl PagePublication {
         let original = self.pages.first().is_some_and(|page| {
             page.address == fault.address && page.generation == fault.generation
         });
+        // This restores preceding GPU bytes. The original broker event still
+        // owns write protection, history and resumption of the guest store.
         let raw = match &self.source {
             Captured::Mapped => true,
             Captured::Staged { readback, codecs } => {
                 // All image sources carry a codec. Keep expanded linear
                 // streaming reads off the shared page-publication credit.
-                !fault.write
-                    && readback.is_some()
+                readback.is_some()
                     && codecs.is_empty()
                     && matches!(self.scope.as_slice(), [scope]
                         if scope.start == fault.address
