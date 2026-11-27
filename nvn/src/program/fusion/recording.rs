@@ -1,6 +1,7 @@
 //! The ordered linker publishes fully qualified groups to recorders, then
 //! consumes their products in physical issue order.
 use super::{Device, Error, Fragment, Program};
+use crate::program::recording_provenance;
 use crate::{CommandCapacity, PreparedMetadata, RecordingPool, program::Compiled};
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -92,6 +93,9 @@ fn encode(
                 result.is_ok(),
             ),
         );
+        if let Ok(program) = &result {
+            recording_provenance::recorded(program, trace.cut, trace.ordinal, ns);
+        }
     }
     (result, ns)
 }

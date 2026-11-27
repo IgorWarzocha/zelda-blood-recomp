@@ -20,6 +20,7 @@ use launch_ops::LaunchOps;
 mod preparation;
 pub(crate) mod probe;
 mod raw;
+pub(crate) mod recording_provenance;
 mod rendering;
 pub(crate) mod shader_data;
 mod source;

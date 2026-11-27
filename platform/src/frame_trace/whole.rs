@@ -203,6 +203,7 @@ fn event(kind: &str, narrow: bool) -> bool {
             | "nvn_flush_capture"
             | "nvn_mapped_upload_issue"
             | "nvn_ordered_encoding"
+            | "nvn_recording_provenance"
             | "nvn_ordered_batch"
             | "nvn_link_recording"
             | "nvn_tape_command_pool"

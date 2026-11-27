@@ -313,6 +313,7 @@ impl Device {
             trace.accepted(receipt.value, &samples.programs);
         }
         crate::program::launch_provenance::accepted(&receipt, &samples.programs);
+        crate::program::recording_provenance::accepted(&receipt, &samples.programs);
         if crate::program::vertex_issue::enabled()
             && platform::frame_trace::event_enabled(crate::program::vertex_issue::EVENT)
         {
