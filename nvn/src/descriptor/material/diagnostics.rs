@@ -119,7 +119,8 @@ impl Probe {
 
 impl Capture {
     fn arc<T: Send + Sync + 'static>(&mut self, value: &Arc<T>) -> Option<usize> {
-        self.owner(Arc::downgrade(value))
+        let weak: Weak<T> = Arc::downgrade(value);
+        self.owner(weak)
     }
 
     fn owner(&mut self, value: Weak<dyn Send + Sync>) -> Option<usize> {
