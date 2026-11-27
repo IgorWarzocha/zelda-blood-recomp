@@ -28,7 +28,7 @@ impl Table {
         patches: Vec<Patch>,
         cohort: Option<cohort::Plan>,
     ) -> Result<Self, Error> {
-        let mut storage = Storage::new(ctx, words.len() as u64 * 8, None)?;
+        let mut storage = Storage::new(ctx, words.len() as u64 * 8)?;
         storage.write_words(0, &words)?;
         Ok(Self {
             storage,

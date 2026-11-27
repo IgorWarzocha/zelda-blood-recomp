@@ -1,6 +1,7 @@
 //! Diagnostic guard for shared-GPU runs. A private window still uses the desktop GPU.
 use super::Context;
 use crate::Error;
+use ash::vk;
 use std::{
     sync::Mutex,
     time::{Duration, Instant},
@@ -19,6 +20,23 @@ impl Guard {
 }
 
 impl Context {
+    pub(crate) fn preflight_buffer_create(
+        &self,
+        info: &vk::BufferCreateInfo<'_>,
+    ) -> Result<(), Error> {
+        if self.headroom.is_none() {
+            return Ok(());
+        }
+        let mut out = vk::MemoryRequirements2::default();
+        unsafe {
+            self.vk.get_device_buffer_memory_requirements(
+                &vk::DeviceBufferMemoryRequirements::default().create_info(info),
+                &mut out,
+            )
+        };
+        self.preflight_memory(out.memory_requirements.size)
+    }
+
     pub(crate) fn preflight_memory(&self, request: u64) -> Result<(), Error> {
         let Some(guard) = &self.headroom else {
             return Ok(());

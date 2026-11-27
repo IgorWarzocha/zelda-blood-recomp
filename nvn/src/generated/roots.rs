@@ -49,7 +49,7 @@ impl Plan {
         if self.size == 0 || self.size as u64 > ctx.caps.max_buffer_allocation_bytes {
             return Ok(None);
         }
-        let storage = match Storage::new(ctx, self.size as u64, None) {
+        let storage = match Storage::new(ctx, self.size as u64) {
             Ok(storage) => storage,
             Err(Error::Vulkan(
                 vk::Result::ERROR_OUT_OF_DEVICE_MEMORY | vk::Result::ERROR_OUT_OF_HOST_MEMORY,

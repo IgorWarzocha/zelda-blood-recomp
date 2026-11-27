@@ -77,6 +77,7 @@ impl DeviceAllocator {
         physical: vk::PhysicalDevice,
         budget: bool,
         buffer_device_address: bool,
+        usage_flags2: bool,
     ) -> Result<Self, vk::Result> {
         let mut flags = vk_mem::AllocatorCreateFlags::empty();
         if budget {
@@ -84,6 +85,9 @@ impl DeviceAllocator {
         }
         if buffer_device_address {
             flags |= vk_mem::AllocatorCreateFlags::BUFFER_DEVICE_ADDRESS;
+        }
+        if usage_flags2 {
+            flags |= vk_mem::AllocatorCreateFlags::KHR_MAINTENANCE5;
         }
         let mut info = vk_mem::AllocatorCreateInfo::new(instance, device, physical);
         info.flags = flags;
@@ -184,6 +188,29 @@ impl DeviceAllocator {
         let inner = self.inner()?;
         let allocation = unsafe { inner.allocator.allocate_memory_for_buffer(buffer, &create) }?;
         Ok(self.finish(inner, allocation))
+    }
+
+    /// Create and bind using the original buffer's requirements, an optional
+    /// restricted type mask, and an extra minimum offset alignment.
+    ///
+    /// # Safety
+    /// `info` and its pNext chain must be valid for this logical device.
+    /// `min_alignment` must be a nonzero power of two. The caller owns
+    /// destruction of the returned buffer before dropping its allocation.
+    pub unsafe fn create_aligned_buffer(
+        &self,
+        info: &vk::BufferCreateInfo<'_>,
+        request: Request,
+        min_alignment: u64,
+    ) -> Result<(vk::Buffer, GpuAllocation), vk::Result> {
+        let create = self.place(request);
+        let inner = self.inner()?;
+        let (buffer, allocation) = unsafe {
+            inner
+                .allocator
+                .create_buffer_with_alignment(info, &create, min_alignment)
+        }?;
+        Ok((buffer, self.finish(inner, allocation)))
     }
 
     /// # Safety

@@ -111,6 +111,7 @@ pub(super) fn create(
     reporting: Option<(bool, bool)>,
     budget: bool,
     buffer_device_address: bool,
+    usage_flags2: bool,
 ) -> Result<
     (
         ash::Device,
@@ -142,6 +143,7 @@ pub(super) fn create(
             adapter.physical,
             budget,
             buffer_device_address,
+            usage_flags2,
         )
     } {
         Ok(allocator) => {

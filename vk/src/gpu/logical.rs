@@ -378,6 +378,7 @@ impl Logical {
             fault_reporting.then_some((masked_fault_reporting, lost_on_masked)),
             memory_budget,
             supported12.buffer_device_address != 0,
+            maintenance5_enabled,
         )?;
         eprintln!("vk: maintenance10 depth/stencil copy enabled={maintenance10}");
         let queue = unsafe { device.get_device_queue(adapter.family, 0) };

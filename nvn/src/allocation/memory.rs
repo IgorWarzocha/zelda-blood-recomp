@@ -64,7 +64,7 @@ impl Memory {
             .ok_or(Error::Invalid("coherent allocation has no mapping"))
     }
 
-    fn from_gpu(
+    pub(crate) fn from_gpu(
         ctx: &Context,
         gpu: native_vk::GpuAllocation,
         site: &'static std::panic::Location<'static>,

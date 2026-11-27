@@ -200,13 +200,13 @@ impl TapeActions {
         {
             return Ok(None);
         }
-        let stream = Storage::new(ctx, end as u64, None)?;
+        let stream = Storage::new(ctx, end as u64)?;
         if stream.address == 0 || stream.address % 4 != 0 {
             return Err(Error::Invalid("generated tape argument address alignment"));
         }
         let mut scratch = Vec::with_capacity(scratch_groups.len());
         for required in scratch_groups {
-            scratch.push(Storage::new(ctx, required.size, Some(required))?);
+            scratch.push(Storage::new_preprocess(ctx, required)?);
         }
         Ok(Some(Self {
             fixed,

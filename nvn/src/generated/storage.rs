@@ -46,80 +46,96 @@ impl Storage {
         self.memory.bytes
     }
 
-    pub(crate) fn new(
-        ctx: &Arc<Context>,
-        size: u64,
-        preprocess: Option<vk::MemoryRequirements>,
-    ) -> Result<Self, Error> {
-        let usage = u64::from(vk::BufferUsageFlags::SHADER_DEVICE_ADDRESS.as_raw())
-            | if preprocess.is_some() {
-                0x8000_0000
-            } else {
-                let mut usage = vk::BufferUsageFlags::INDIRECT_BUFFER
-                    | vk::BufferUsageFlags::STORAGE_BUFFER
-                    | vk::BufferUsageFlags::UNIFORM_BUFFER;
-                if ctx.caps.conditional_rendering {
-                    usage |= vk::BufferUsageFlags::TRANSFER_DST
-                        | vk::BufferUsageFlags::CONDITIONAL_RENDERING_EXT;
-                }
-                u64::from(usage.as_raw())
-            };
-        let mut flags = vk::BufferUsageFlags2CreateInfoKHR::default()
-            .usage(vk::BufferUsageFlags2KHR::from_raw(usage));
+    pub(crate) fn new(ctx: &Arc<Context>, size: u64) -> Result<Self, Error> {
+        let mut usage = vk::BufferUsageFlags::SHADER_DEVICE_ADDRESS
+            | vk::BufferUsageFlags::INDIRECT_BUFFER
+            | vk::BufferUsageFlags::STORAGE_BUFFER
+            | vk::BufferUsageFlags::UNIFORM_BUFFER;
+        if ctx.caps.conditional_rendering {
+            usage |= vk::BufferUsageFlags::TRANSFER_DST
+                | vk::BufferUsageFlags::CONDITIONAL_RENDERING_EXT;
+        }
         let info = vk::BufferCreateInfo::default()
             .size(size)
-            .sharing_mode(vk::SharingMode::EXCLUSIVE)
-            .push_next(&mut flags);
+            .usage(usage)
+            .sharing_mode(vk::SharingMode::EXCLUSIVE);
         let handle = unsafe { ctx.vk.create_buffer(&info, None) }?;
         let allocate_storage = || {
-            let mut request = Request::buffer(ctx, handle);
-            if let Some(required) = preprocess {
-                request.requirements.alignment =
-                    request.requirements.alignment.max(required.alignment);
-                request.requirements.memory_type_bits &= required.memory_type_bits;
-            }
+            let request = Request::buffer(ctx, handle);
             let coherent =
                 vk::MemoryPropertyFlags::HOST_VISIBLE | vk::MemoryPropertyFlags::HOST_COHERENT;
-            let required = if preprocess.is_some() {
-                vk::MemoryPropertyFlags::DEVICE_LOCAL
-            } else {
-                let local = coherent | vk::MemoryPropertyFlags::DEVICE_LOCAL;
-                let available = (0..ctx.heaps.memory_type_count).any(|i| {
-                    request.requirements.memory_type_bits & (1 << i) != 0
-                        && ctx.heaps.memory_types[i as usize]
-                            .property_flags
-                            .contains(local)
-                });
-                if available { local } else { coherent }
-            };
-            let memory = allocate(ctx, request, required, std::panic::Location::caller())?;
-            let address = unsafe {
-                ctx.vk.get_buffer_device_address(
-                    &vk::BufferDeviceAddressInfo::default().buffer(handle),
-                )
-            };
-            Ok((memory, address))
+            let local = coherent | vk::MemoryPropertyFlags::DEVICE_LOCAL;
+            let available = (0..ctx.heaps.memory_type_count).any(|i| {
+                request.requirements.memory_type_bits & (1 << i) != 0
+                    && ctx.heaps.memory_types[i as usize]
+                        .property_flags
+                        .contains(local)
+            });
+            let required = if available { local } else { coherent };
+            allocate(ctx, request, required, std::panic::Location::caller())
         };
         match allocate_storage() {
-            Ok((memory, address)) => {
-                let storage = Self {
-                    handle,
-                    address,
-                    size,
-                    memory,
-                    device: ctx.renderer.clone(),
-                };
-                if let Some(required) = preprocess
-                    && (required.alignment == 0 || address % required.alignment != 0)
-                {
-                    return Err(Error::Invalid("generated preprocess address alignment"));
-                }
-                Ok(storage)
-            }
+            Ok(memory) => Ok(Self::bound(ctx, handle, size, memory)),
             Err(error) => {
                 unsafe { ctx.vk.destroy_buffer(handle, None) };
                 Err(error)
             }
+        }
+    }
+
+    pub(super) fn new_preprocess(
+        ctx: &Context,
+        requirements: vk::MemoryRequirements,
+    ) -> Result<Self, Error> {
+        // ash 0.38 does not name VK_BUFFER_USAGE_2_PREPROCESS_BUFFER_BIT_EXT.
+        const PREPROCESS_BUFFER_EXT: u64 = 0x8000_0000;
+        let mut flags = vk::BufferUsageFlags2CreateInfoKHR::default().usage(
+            vk::BufferUsageFlags2KHR::SHADER_DEVICE_ADDRESS
+                | vk::BufferUsageFlags2KHR::from_raw(PREPROCESS_BUFFER_EXT),
+        );
+        let info = vk::BufferCreateInfo::default()
+            .size(requirements.size)
+            .sharing_mode(vk::SharingMode::EXCLUSIVE)
+            .push_next(&mut flags);
+        ctx.preflight_buffer_create(&info)?;
+        // The tape grouped nonzero requirements by type mask and kept the
+        // largest alignment. VMA intersects that mask with the actual buffer.
+        let (handle, lease) = unsafe {
+            ctx.renderer.allocator().create_aligned_buffer(
+                &info,
+                native_vk::GpuRequest {
+                    required: vk::MemoryPropertyFlags::DEVICE_LOCAL,
+                    preferred: vk::MemoryPropertyFlags::empty(),
+                    memory_type_bits: requirements.memory_type_bits,
+                    dedicated: false,
+                    map: false,
+                },
+                requirements.alignment,
+            )
+        }?;
+        let storage = Self::bound(
+            ctx,
+            handle,
+            requirements.size,
+            Memory::from_gpu(ctx, lease, std::panic::Location::caller()),
+        );
+        if storage.address == 0 || storage.address % requirements.alignment != 0 {
+            return Err(Error::Invalid("generated preprocess address alignment"));
+        }
+        Ok(storage)
+    }
+
+    fn bound(ctx: &Context, handle: vk::Buffer, size: u64, memory: Memory) -> Self {
+        Self {
+            handle,
+            address: unsafe {
+                ctx.vk.get_buffer_device_address(
+                    &vk::BufferDeviceAddressInfo::default().buffer(handle),
+                )
+            },
+            size,
+            memory,
+            device: ctx.renderer.clone(),
         }
     }
     /// The caller owns a disjoint range in an unissued or retired arena.

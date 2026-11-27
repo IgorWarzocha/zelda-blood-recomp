@@ -39,7 +39,7 @@ pub(super) fn record(
             .is_some_and(|actions| actions.explicit_draws() != 0),
     )?;
     let cmd = command.buffer();
-    let predicate = Storage::new(ctx, (input.gates.len() as u64 * 4).max(16), None)?;
+    let predicate = Storage::new(ctx, (input.gates.len() as u64 * 4).max(16))?;
     let conditional = ash::ext::conditional_rendering::Device::new(&ctx.instance, &ctx.vk);
     let owners = entries
         .iter()
