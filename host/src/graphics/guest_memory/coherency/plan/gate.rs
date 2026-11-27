@@ -36,6 +36,13 @@ impl IssuePreparation {
             .is_none_or(|prefix| prefix.programs() == 0)
     }
 
+    pub(in crate::graphics) fn closed_ready(&self, original_programs: usize) -> usize {
+        if self.prepared != original_programs {
+            return 0;
+        }
+        self.aliases.as_ref().map_or(0, AliasPrefix::closed_ready)
+    }
+
     pub(in crate::graphics) fn changes_event(&self, address: u64) -> bool {
         self.aliases
             .as_ref()

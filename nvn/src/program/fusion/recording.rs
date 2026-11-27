@@ -117,6 +117,19 @@ impl Ordered {
         self.programs.len() + self.pending.len()
     }
 
+    pub(super) fn closed_ready(&self) -> usize {
+        if self.work.submitted != 0
+            && self.pending.iter().all(|slot| match slot {
+                Output::Ready(_) => true,
+                Output::Encoding { job, .. } => job.ready(),
+            })
+        {
+            self.len()
+        } else {
+            0
+        }
+    }
+
     pub(super) fn start(
         &mut self,
         device: &Device,

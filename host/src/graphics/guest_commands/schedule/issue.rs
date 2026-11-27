@@ -12,6 +12,7 @@ pub(super) struct Ready {
     owned_programs: usize,
     gpu_gates: usize,
     producer: Option<nvn::Submission>,
+    supply_probed: bool,
     pub(super) event_edges: Vec<super::events::Edge>,
     pub preparation: IssuePreparation,
 }
@@ -128,6 +129,36 @@ impl Ready {
         Ok(())
     }
 
+    /// Submit a closed original prefix when our last accepted graphics tail
+    /// has retired. This is not a fill threshold or a recorder join.
+    pub fn supply(&mut self, queue: &mut Queue, gpu: &mut Gpu<'_>) -> Result<(), BootFault> {
+        if self.supply_probed && !gpu.device.observed_graphics_tail_complete() {
+            return Ok(());
+        }
+        let groups = self.preparation.closed_ready(self.programs.len());
+        if groups == 0 {
+            return Ok(());
+        }
+        let refresh = !std::mem::replace(&mut self.supply_probed, true);
+        let (submitted, completed) = gpu
+            .device
+            .graphics_supply_progress(refresh)
+            .map_err(fault)?;
+        let publish = completed >= submitted;
+        platform::frame_trace::event(
+            "nvn_supply_frontier",
+            format_args!(
+                "queue_identity={} programs={} native_groups={groups} submitted={submitted} completed={completed} refresh={refresh} publish={publish}",
+                queue.identity,
+                self.programs.len(),
+            ),
+        );
+        if publish {
+            flush_cut(queue, gpu, self, "ready-graphics-tail", true)?;
+        }
+        Ok(())
+    }
+
     /// A dead superseded sync occurrence has no external observer. Its
     /// receipt may retire with the ready prefix. Live fences and queue ends
     /// still publish at their exact original command boundary.
@@ -224,6 +255,16 @@ pub(super) fn flush(
     batch: &mut Ready,
     cause: &'static str,
 ) -> Result<(), BootFault> {
+    flush_cut(queue, gpu, batch, cause, false)
+}
+
+fn flush_cut(
+    queue: &mut Queue,
+    gpu: &mut Gpu<'_>,
+    batch: &mut Ready,
+    cause: &'static str,
+    prepared: bool,
+) -> Result<(), BootFault> {
     if batch.is_empty() {
         batch.retire_owners(gpu);
         return Ok(());
@@ -232,13 +273,19 @@ pub(super) fn flush(
         return defer_wait(queue, gpu, batch, cause);
     }
     let producer = batch.producer.take();
-    let receipt = gpu.resources.submit_issue_on(
-        gpu.device,
-        gpu.space,
-        &batch.programs,
-        batch.preparation.take(),
-        producer.as_ref(),
-    )?;
+    let input = batch.preparation.take();
+    let receipt = if prepared {
+        gpu.resources
+            .submit_prepared_issue(gpu.device, gpu.space, input, producer.as_ref())?
+    } else {
+        gpu.resources.submit_issue_on(
+            gpu.device,
+            gpu.space,
+            &batch.programs,
+            input,
+            producer.as_ref(),
+        )?
+    };
     gpu.accepted_submission = true;
     trace_event_receipts(queue, batch, &receipt, "submitted");
     platform::frame_trace::event(
@@ -326,6 +373,7 @@ fn finish(queue: &Queue, gpu: &Gpu<'_>, batch: &mut Ready) -> Result<(), BootFau
     }
     batch.programs.clear();
     batch.gpu_gates = 0;
+    batch.supply_probed = false;
     batch.prefix = PredicatePrefix::default();
     batch.retire_owners(gpu);
     Ok(())

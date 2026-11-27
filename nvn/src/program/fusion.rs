@@ -172,6 +172,16 @@ impl OrderedBatch {
         Ok(())
     }
 
+    /// A closed native frontier is publishable without ending an open group or
+    /// waiting for a recorder. The ordered owner still has to commit its cut.
+    pub fn closed_ready(&self) -> usize {
+        if self.failed || !self.pending.is_empty() {
+            0
+        } else {
+            self.recording.closed_ready()
+        }
+    }
+
     /// Close only the encoding group. Host alias/guard preparation and queue
     /// acceptance remain one transaction around this physical wait position.
     pub fn wait_before(

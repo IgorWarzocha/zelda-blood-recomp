@@ -28,6 +28,16 @@ impl Encoding {
         self.waits.push_back((self.logical, producer));
     }
 
+    pub(super) fn closed_ready(&self) -> usize {
+        if !self.seeds.is_empty() || !self.waits.is_empty() {
+            return 0;
+        }
+        match &self.linked {
+            Some(Ok(linked)) => linked.closed_ready(),
+            _ => 0,
+        }
+    }
+
     pub(super) fn seed(&mut self, program: nvn::Program, audit: bool) {
         let at = self.logical;
         self.logical += 1;

@@ -86,6 +86,18 @@ impl Resources {
                 ),
             );
         }
+        self.submit_prepared_issue(device, space, preparation, producer)
+    }
+
+    /// The original Prefix has already produced all its inputs and closed
+    /// native groups. Do not prepare it again at an early physical supply cut.
+    pub(in crate::graphics) fn submit_prepared_issue(
+        &mut self,
+        device: &mut nvn::Device,
+        space: &SharedSpace,
+        mut preparation: IssuePreparation,
+        producer: Option<&nvn::Submission>,
+    ) -> Result<nvn::Submission, BootFault> {
         self.submit_issue_chunk(device, space, &mut preparation, producer)
     }
 

@@ -64,6 +64,10 @@ impl AliasPrefix {
         self.encoding.logical
     }
 
+    pub(in crate::graphics::guest_memory) fn closed_ready(&self) -> usize {
+        self.encoding.closed_ready()
+    }
+
     pub(in crate::graphics::guest_memory) fn wait_before_suffix(
         &mut self,
         receipt: nvn::Submission,

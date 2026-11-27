@@ -88,6 +88,7 @@ impl ReservedWork {
                 return Ok(advance);
             }
             ready.completed(self.active.take().unwrap().native, queue, gpu)?;
+            ready.supply(queue, gpu)?;
             if gpu.completed_cut(ready) {
                 return Ok(Advance::Runnable);
             }

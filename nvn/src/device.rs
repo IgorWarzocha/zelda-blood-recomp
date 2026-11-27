@@ -62,6 +62,22 @@ impl Device {
     pub(crate) fn observed_completion(&self) -> u64 {
         self.timeline.observed()
     }
+
+    pub fn observed_graphics_tail_complete(&self) -> bool {
+        self.timeline.observed() >= self.submitted
+    }
+
+    /// Nonblocking receipt for an already accepted physical graphics tail.
+    /// This neither verifies shader results nor waits for real execution.
+    pub fn graphics_supply_progress(&self, refresh: bool) -> Result<(u64, u64), Error> {
+        let observed = self.timeline.observed();
+        let completed = if refresh && observed < self.submitted {
+            self.timeline.completed()?
+        } else {
+            observed
+        };
+        Ok((self.submitted, completed))
+    }
     pub fn graphics_storage_dma_buf(&self) -> Option<&native_vk::graphics::GraphicsStorageImport> {
         self.ctx.renderer.graphics_storage_dma_buf()
     }
