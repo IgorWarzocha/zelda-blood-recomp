@@ -11,6 +11,7 @@ mod encode;
 mod fusion;
 mod images;
 mod launch_ops;
+pub(crate) mod launch_provenance;
 mod observation;
 mod ordered;
 mod outputs;

@@ -327,6 +327,7 @@ impl Device {
         Ok(completed)
     }
     fn release(&mut self, value: u64) -> Result<(), Error> {
+        crate::execute::plan::provenance::physical_observed(&self.timeline, value);
         let initials = self.texture_consumers.retire(value);
         if !initials.is_empty() {
             let count = initials.len();

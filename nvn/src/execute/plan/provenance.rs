@@ -10,6 +10,8 @@ use std::{fmt, sync::OnceLock};
 const EVENT: &str = "nvn_launch_provenance";
 const SITES: usize = 12;
 const VISITS: usize = 96;
+mod issue;
+pub(crate) use issue::{Occurrence, accepted, mark_launch, physical_observed};
 
 #[derive(Default)]
 struct Window {
@@ -18,6 +20,7 @@ struct Window {
     // Guard the actual owner allocations against ABA for the whole capture.
     // The visit bound also bounds this index (at most five owners per visit).
     products: std::collections::HashMap<usize, Weak<Binding>>,
+    issue: issue::Window,
 }
 
 struct Site {
@@ -91,6 +94,13 @@ pub(super) struct Visit {
     pub(super) installed: u64,
 }
 
+/// Exact selected decision, carried only until its original Launch is made.
+#[derive(Clone, Copy)]
+pub(crate) struct Sample {
+    site: usize,
+    visit: usize,
+}
+
 fn window() -> &'static Mutex<Window> {
     static WINDOW: OnceLock<Mutex<Window>> = OnceLock::new();
     WINDOW.get_or_init(Mutex::default)
@@ -101,7 +111,7 @@ fn label(product: &Weak<Binding>) -> usize {
 }
 
 #[inline]
-pub(super) fn enabled() -> bool {
+pub(crate) fn enabled() -> bool {
     static ENABLED: OnceLock<bool> = OnceLock::new();
     *ENABLED.get_or_init(|| std::env::var("ZELDA_NVN_LAUNCH_PROVENANCE").as_deref() == Ok("1"))
         && frame_trace::event_enabled(EVENT)
@@ -177,7 +187,7 @@ impl Visit {
     }
 
     #[cold]
-    pub(super) fn finish(self, result: &Result<Arc<Ready>, Error>) {
+    pub(super) fn finish(self, result: &Result<Arc<Ready>, Error>) -> Option<Sample> {
         let chosen = result
             .as_ref()
             .ok()
@@ -221,5 +231,9 @@ impl Visit {
                 self.loan,
             ),
         );
+        (chosen != 0).then_some(Sample {
+            site: self.site,
+            visit: self.visit,
+        })
     }
 }

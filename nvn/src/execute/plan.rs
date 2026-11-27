@@ -12,7 +12,7 @@ use binding::Ready;
 mod interface;
 pub(crate) mod lifetime;
 mod local;
-mod provenance;
+pub(crate) mod provenance;
 mod retention;
 pub(crate) use retention::Cache;
 mod stats;
@@ -45,6 +45,8 @@ struct Admission<'a> {
     packet: &'a ShaderPacket,
     accesses: Option<&'a Arc<TextureEffects>>,
 }
+
+type BindingLoan = (Arc<Ready>, Option<provenance::Sample>);
 
 pub(super) struct Invocation {
     accesses: Arc<TextureEffects>,
@@ -92,24 +94,25 @@ impl LaunchPlan {
         p: &Pipeline,
         packet: &ShaderPacket,
         action: &Action,
-    ) -> Result<Invocation, Error> {
+    ) -> Result<(Invocation, Option<provenance::Sample>), Error> {
         stats::request(plan.is_some(), p);
-        let binding = if packet
+        let (binding, sample) = if packet
             .materials
             .iter()
             .flatten()
             .any(|m| m.ordered_count() != 0)
         {
             stats::deferred();
-            None
+            (None, None)
         } else {
-            Some(Self::bind(plan, p, packet, action, None)?)
+            let (binding, sample) = Self::bind(plan, p, packet, action, None)?;
+            (Some(binding), sample)
         };
         let accesses = binding.as_ref().map_or_else(
             || Local::effects(p, action),
             |binding| binding.accesses.clone(),
         );
-        Ok(Invocation { accesses, binding })
+        Ok((Invocation { accesses, binding }, sample))
     }
 
     fn bind(
@@ -118,14 +121,15 @@ impl LaunchPlan {
         packet: &ShaderPacket,
         action: &Action,
         accesses: Option<&Arc<TextureEffects>>,
-    ) -> Result<Arc<Ready>, Error> {
+    ) -> Result<BindingLoan, Error> {
         let Some((plan, cache)) = plan.and_then(|site| Some((site, device_cache(p)?))) else {
-            return Binding::build(p, packet, action, accesses);
+            return Binding::build(p, packet, action, accesses).map(|binding| (binding, None));
         };
         if provenance::enabled() {
             return plan.bind_traced(&cache, p, Admission { packet, accesses }, action);
         }
         plan.bind_cached(&cache, p, Admission { packet, accesses }, action, None)
+            .map(|binding| (binding, None))
     }
 
     #[cold]
@@ -135,13 +139,11 @@ impl LaunchPlan {
         p: &Pipeline,
         admission: Admission<'_>,
         action: &Action,
-    ) -> Result<Arc<Ready>, Error> {
+    ) -> Result<BindingLoan, Error> {
         let mut visit = provenance::Visit::begin(self, admission.accesses.is_some());
         let result = self.bind_cached(cache, p, admission, action, visit.as_mut());
-        if let Some(visit) = visit {
-            visit.finish(&result);
-        }
-        result
+        let sample = visit.and_then(|visit| visit.finish(&result));
+        result.map(|binding| (binding, sample))
     }
 
     fn bind_cached(
@@ -232,19 +234,17 @@ impl Invocation {
         p: &Pipeline,
         packet: &ShaderPacket,
         action: &Action,
-    ) -> Result<Self, Error> {
+    ) -> Result<(Self, Option<provenance::Sample>), Error> {
         // Ordered resolution changes only read-only sampled rows. Attachment
         // effects remain with their original binding owner.
-        Ok(Self {
-            accesses: self.accesses.clone(),
-            binding: Some(LaunchPlan::bind(
-                plan,
-                p,
-                packet,
-                action,
-                Some(&self.accesses),
-            )?),
-        })
+        let (binding, sample) = LaunchPlan::bind(plan, p, packet, action, Some(&self.accesses))?;
+        Ok((
+            Self {
+                accesses: self.accesses.clone(),
+                binding: Some(binding),
+            },
+            sample,
+        ))
     }
     pub(super) fn accesses(&self) -> &Arc<TextureEffects> {
         &self.accesses
