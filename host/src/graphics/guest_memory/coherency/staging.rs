@@ -101,9 +101,24 @@ impl<'a> Staging<'a> {
         space: &mut memory::AddressSpace,
         pool: &Arc<Pool>,
         range: Range<u64>,
+        maximum_bytes: u64,
     ) -> Result<bool, BootFault> {
         let size = length(range.end - range.start)?;
         let at = GuestAddr::new(range.start);
+        if maximum_bytes > 8 << 20
+            && platform::memory::memory_headroom()
+                .is_none_or(|sample| sample.available_bytes < (4 << 30) + size as u64)
+        {
+            eprintln!(
+                "nvn: raw seed first-write trial pool={} bytes={size} result=host-headroom",
+                pool.serial
+            );
+            platform::frame_trace::event(
+                "nvn_raw_seed_trial",
+                format_args!("pool={} bytes={size} result=host-headroom", pool.serial),
+            );
+            return Ok(false);
+        }
         let mut promoted = false;
         let mut proof = None;
         let mut diagnostic = None;
@@ -119,7 +134,7 @@ impl<'a> Staging<'a> {
             |error| Some(fault(error)),
             |out| {
                 let Some((source, stamp)) =
-                    space.promote_cpu_source_pilot(range.clone(), first_write::MAX_PROMOTED_BYTES)
+                    space.promote_cpu_source_pilot(range.clone(), maximum_bytes)
                 else {
                     return Err(None);
                 };
@@ -165,16 +180,22 @@ impl<'a> Staging<'a> {
                 stamp,
             });
         }
+        let upload_allocation_bytes = src.allocation_witness().bytes();
         self.retain_upload(pool, range.clone(), src, Some(&stamp));
         self.stamps.push((pool.serial, range, Some(stamp)));
         eprintln!(
-            "nvn: raw seed first-write trial pool={} captured_bytes={size} promotion_capture_us={}",
+            "nvn: raw seed first-write trial pool={} captured_bytes={size} promotion_capture_us={} cpu={:#x} max_watch_bytes={maximum_bytes} upload_allocation_bytes={upload_allocation_bytes}",
             pool.serial,
             started.elapsed().as_micros(),
+            at.get(),
         );
         platform::frame_trace::event(
             "nvn_raw_seed_trial",
-            format_args!("pool={} bytes={size} result=captured", pool.serial),
+            format_args!(
+                "pool={} cpu={:#x} bytes={size} max_watch_bytes={maximum_bytes} upload_allocation_bytes={upload_allocation_bytes} result=captured",
+                pool.serial,
+                at.get()
+            ),
         );
         Ok(true)
     }

@@ -83,7 +83,10 @@ impl HostMap {
         if mapping.watch_failed || !Arc::ptr_eq(&mapping.identity, &original.native.identity) {
             return None;
         }
-        self.cpu_guard()?.check_healthy().ok()?;
+        self.cpu_guard()
+            .filter(|guard| guard.is_active())?
+            .check_healthy()
+            .ok()?;
         if !valid.load(Ordering::Acquire) {
             return None;
         }

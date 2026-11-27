@@ -15,8 +15,10 @@ use std::{
 
 pub(super) struct Activity {
     range: Range<u64>,
+    aggregate_promoted: u64,
     write_faults: u64,
     write_fault_ns: u128,
+    reprotect_calls: u64,
     reprotected_pages: u64,
     reprotect_ns: u128,
     witness: Weak<AtomicBool>,
@@ -33,6 +35,7 @@ impl Activity {
     }
 
     pub(super) fn reprotected(&mut self, pages: u64, started: Instant) {
+        self.reprotect_calls += 1;
         self.reprotected_pages += pages;
         self.reprotect_ns += started.elapsed().as_nanos();
     }
@@ -46,8 +49,10 @@ impl Synchronous {
         range: Range<u64>,
         limit: u64,
     ) -> io::Result<bool> {
+        let bytes = range.end - range.start;
         if self.source_pilot.is_some()
-            || range.end - range.start > limit
+            || bytes > limit
+            || self.promoted_bytes.saturating_add(bytes) > crate::CPU_SYNC_WATCH_BUDGET_BYTES
             || self.spans(range.start, range.end).any(|(_, _, sync)| sync)
         {
             return Ok(false);
@@ -55,8 +60,10 @@ impl Synchronous {
         self.promote(async_fd, sync_fd, &[(range.start, range.end)])?;
         self.source_pilot = Some(Activity {
             range,
+            aggregate_promoted: self.promoted_bytes,
             write_faults: 0,
             write_fault_ns: 0,
+            reprotect_calls: 0,
             reprotected_pages: 0,
             reprotect_ns: 0,
             witness: Weak::new(),
@@ -108,12 +115,17 @@ impl Synchronous {
     pub(in crate::host) fn report_source_pilot(&self) {
         if let Some(pilot) = &self.source_pilot {
             eprintln!(
-                "memory: raw seed first-write scope promoted_bytes={} native_write_faults={} fault_service_ns={} harvest_reprotected_pages={} harvest_reprotect_ns={}",
+                "memory: raw seed first-write scope promoted_bytes={} native_write_faults={} fault_service_ns={} harvest_reprotected_pages={} harvest_reprotect_ns={} harvest_reprotect_calls={} aggregate_promoted_at_start={} aggregate_promoted_at_exit={} guest_cpu={:#x}..{:#x}",
                 pilot.range.end - pilot.range.start,
                 pilot.write_faults,
                 pilot.write_fault_ns,
                 pilot.reprotected_pages,
                 pilot.reprotect_ns,
+                pilot.reprotect_calls,
+                pilot.aggregate_promoted,
+                self.promoted_bytes,
+                pilot.range.start,
+                pilot.range.end,
             );
         }
     }

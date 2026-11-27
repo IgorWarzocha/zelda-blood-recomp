@@ -17,8 +17,6 @@ const BASE_HISTORY: u64 = 128 << 20;
 // Keep headroom for the host and distinct packed upload bank. In first use an
 // original generation and its new mapped upload may briefly coexist.
 const HEADROOM_RESERVE: u64 = 4 << 30;
-// Retired ranges retain synchronous watch registration, not history bytes.
-const PROMOTION_LIMIT: u64 = 2 << 30;
 
 #[derive(Default)]
 pub(in crate::graphics::guest_memory::texture) struct HistoryBudget {
@@ -229,7 +227,7 @@ impl TextureBinding {
             &self.owner.space,
             addr,
             size,
-            PROMOTION_LIMIT,
+            memory::CPU_SYNC_WATCH_BUDGET_BYTES,
         ) {
             Ok(Some(generation)) => generation,
             Ok(None) => {

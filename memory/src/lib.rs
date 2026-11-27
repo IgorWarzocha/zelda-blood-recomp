@@ -27,6 +27,10 @@ pub use host::{
 pub use host::{CpuReadIdentity, CpuReadLoan};
 pub use space::{AddressSpace, CpuMemoryCopy, CpuReadGeneration, PinnedHostRange};
 
+/// Combined lifetime ceiling for optional synchronous native watch promotion.
+/// A retired GPU consumer does not return credit while the registration lives.
+pub const CPU_SYNC_WATCH_BUDGET_BYTES: u64 = 2 << 30;
+
 /// Every guest-visible region lies below this (`RT_ADDRESS_LIMIT`, 2^39).
 pub const ADDRESS_LIMIT: u64 = 1 << 39;
 

@@ -38,52 +38,21 @@ impl Coherence {
             return Ok(());
         }
         let mut observation = space.cpu_write_observation();
-        let first_write = first_write::enabled();
+        let first_write = first_write::mode();
         let watch = staged.trace_plan.is_some() && input_trace::watch_enabled();
         if watch {
             observation.record_watch_counts();
         }
         holes.drain(..).try_for_each(|(row, range)| {
             let pool = &reads[row].0;
-            let key = if first_write && self.first_write.can_check() {
-                first_write::Key::select(pool, &range)
-            } else {
-                None
-            };
-            if let Some(key) = key {
-                if self.first_write.nominated(key) {
-                    if let Some(stamp) =
-                        self.sources
-                            .exact_seed(pending.sources(), pool.serial, &range)
-                        && let Some(source) = space.reuse_cpu_source_first_write(&range, stamp)
-                    {
-                        let bytes = range.end - range.start;
-                        staged.reused_bytes += bytes;
-                        staged.first_write_bytes += bytes;
-                        staged.first_write_pages += key.pages();
-                        trace_reuse(staged, pool, source, range, Some(stamp));
-                        return Ok(());
-                    }
-                    self.first_write = first_write::Trial::Stopped;
-                    eprintln!(
-                        "nvn: raw seed first-write trial pool={} result=ordinary-fallback",
-                        pool.serial,
-                    );
-                    platform::frame_trace::event(
-                        "nvn_raw_seed_trial",
-                        format_args!("pool={} result=revoked-or-shadowed", pool.serial),
-                    );
-                } else if self.first_write.try_promote(key)
-                    && !writes
-                        .iter()
-                        .any(|write| write.range.start < range.end && range.start < write.range.end)
-                    && staged.promote_seed(space, pool, range.clone())?
-                {
-                    self.first_write = first_write::Trial::Promoted(key);
-                    return Ok(());
-                }
-            }
+            let candidate = first_write
+                .filter(|_| self.first_write.can_check())
+                .and_then(|mode| {
+                    let key = first_write::Key::select(mode, pool, &range)?;
+                    Some((mode, key, key.has_writer(range.start, writes)))
+                });
             let prior = staged.reused_bytes;
+            let old_stamps = staged.stamps.len();
             let before = (watch && input_trace::large_watch::wanted(&range)).then(|| {
                 observation.record_async_watch_spans();
                 staged
@@ -91,21 +60,42 @@ impl Coherence {
                     .large_watch
                     .get_or_insert_with(Default::default)
                     .begin(range.clone());
-                (prior, staged.stamps.len())
             });
-            let bytes = range.end - range.start;
-            self.capture_gap(
-                space,
-                pool,
-                range,
-                false,
-                &mut observation,
-                staged,
-                Some(pending),
-            )?;
-            if let Some(key) = key {
-                self.first_write
-                    .observe(key, staged.reused_bytes - prior == bytes);
+            let mut consumed = false;
+            if let Some((mode, key, writer)) = candidate {
+                consumed = self.capture_first_write(
+                    space,
+                    pool,
+                    &range,
+                    mode,
+                    key,
+                    writer,
+                    &mut observation,
+                    staged,
+                    pending,
+                )?;
+            }
+            if !consumed {
+                self.capture_gap(
+                    space,
+                    pool,
+                    range,
+                    false,
+                    &mut observation,
+                    staged,
+                    Some(pending),
+                )?;
+                if let Some((_, key, writer)) = candidate {
+                    let protected = key.range();
+                    let mut clean = !writer;
+                    let mut header_changed = false;
+                    for (_, part, _) in &staged.stamps[old_stamps..] {
+                        clean &= part.end <= protected.start || protected.end <= part.start;
+                        header_changed |= part.start < protected.start;
+                    }
+                    self.first_write
+                        .observe(key, clean, clean && header_changed);
+                }
             }
             let scans = if before.is_some() {
                 observation.take_async_watch_spans()
@@ -117,7 +107,7 @@ impl Coherence {
                 && (counts.async_spans != 0 || counts.sync_spans != 0)
             {
                 staged.trace_rows.watch(pool.serial, counts);
-                if let Some((old_reused, old_stamps)) = before
+                if before.is_some()
                     && let Some(measurement) = &mut staged.trace_rows.large_watch
                     && let Some(plan) = staged.trace_plan
                 {
@@ -126,7 +116,7 @@ impl Coherence {
                         pool,
                         counts,
                         scans,
-                        staged.reused_bytes - old_reused,
+                        staged.reused_bytes - prior,
                         &staged.stamps[old_stamps..],
                     );
                 }
@@ -137,6 +127,62 @@ impl Coherence {
             }
             Ok(())
         })
+    }
+
+    fn capture_first_write(
+        &mut self,
+        space: &mut memory::AddressSpace,
+        pool: &Arc<Pool>,
+        input: &Range<u64>,
+        mode: first_write::Mode,
+        key: first_write::Key,
+        writer: bool,
+        observation: &mut CpuWriteObservation,
+        staged: &mut Staging,
+        pending: &plan::IssueInputs,
+    ) -> Result<bool, BootFault> {
+        let reuse = self.first_write.nominated(key);
+        if !reuse && (writer || !self.first_write.try_promote(mode, key)) {
+            return Ok(false);
+        }
+        let tail = key.range();
+        // Do not mutate watch registration or consume a tail loan before the
+        // ordinary header has observed its original producers and faults.
+        self.capture_gap(
+            space,
+            pool,
+            input.start..tail.start,
+            false,
+            observation,
+            staged,
+            Some(pending),
+        )?;
+        if reuse {
+            if !writer
+                && let Some(stamp) = self
+                    .sources
+                    .exact_seed(pending.sources(), pool.serial, &tail)
+                && let Some(source) = space.reuse_cpu_source_first_write(&tail, stamp)
+            {
+                let bytes = tail.end - tail.start;
+                staged.reused_bytes += bytes;
+                staged.first_write_bytes += bytes;
+                staged.first_write_pages += key.pages();
+                trace_reuse(staged, pool, source, tail, Some(stamp));
+                return Ok(true);
+            }
+            let reason = if writer {
+                "writer-overlap"
+            } else {
+                "revoked-or-shadowed"
+            };
+            self.first_write.abandon(pool.serial, reason);
+        } else if staged.promote_seed(space, pool, tail.clone(), mode.limit())? {
+            self.first_write = first_write::Trial::Promoted(key);
+            return Ok(true);
+        }
+        self.capture_gap(space, pool, tail, false, observation, staged, Some(pending))?;
+        Ok(true)
     }
 
     fn capture_gap(
