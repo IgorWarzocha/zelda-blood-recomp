@@ -115,7 +115,8 @@ impl fmt::Display for Check {
     }
 }
 
-pub(super) struct Visit {
+pub(super) struct Visit<'a> {
+    plan: &'a LaunchPlan,
     selected: Option<(Sample, Cohort)>,
     rebind: bool,
     pub(super) fast: Check,
@@ -258,10 +259,11 @@ fn removed_selected(product: &Arc<Binding>, installed: u64, reason: &'static str
     }
 }
 
-impl Visit {
+impl<'a> Visit<'a> {
     #[cold]
-    pub(super) fn begin(plan: &LaunchPlan, rebind: bool) -> Option<Self> {
+    pub(super) fn begin(plan: &'a LaunchPlan, rebind: bool) -> Option<Self> {
         Some(Self {
+            plan,
             selected: select(plan, Cohort::Control).record_caps()?,
             rebind,
             fast: Check::default(),
@@ -274,9 +276,9 @@ impl Visit {
         })
     }
 
-    pub(super) fn nominate(&mut self, plan: &LaunchPlan, cohort: Cohort) {
+    pub(super) fn nominate(&mut self, cohort: Cohort) {
         if self.selected.is_none() {
-            self.selected = select(plan, cohort).record_caps().flatten();
+            self.selected = select(self.plan, cohort).record_caps().flatten();
         }
     }
 

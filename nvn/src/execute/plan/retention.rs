@@ -65,14 +65,23 @@ struct Shard {
 struct Entry {
     value: Arc<Binding>,
     installed: u64,
-    site: Option<WeakPlan>,
     use_clock: u64,
     host: usize,
     heap: u64,
-    removal: Option<&'static str>,
     _backing: Option<BackingLease>,
     _links: Vec<lifetime::Lease>,
     _revoke: Arc<dyn Fn() + Send + Sync>,
+}
+
+struct Detached {
+    entry: Entry,
+    reason: &'static str,
+}
+
+impl Drop for Detached {
+    fn drop(&mut self) {
+        provenance::removed(&self.entry.value, self.entry.installed, self.reason);
+    }
 }
 
 #[derive(Default)]
@@ -112,9 +121,6 @@ impl Drop for BackingLease {
 
 impl Drop for Entry {
     fn drop(&mut self) {
-        if let Some(reason) = self.removal {
-            provenance::removed(&self.value, self.installed, reason);
-        }
         if stats::configured() {
             HOST.fetch_sub(self.host as u64, Relaxed);
             HEAP.fetch_sub(self.heap, Relaxed);
@@ -136,27 +142,26 @@ impl Shard {
         }
     }
 
-    fn remove(&mut self, key: u64, reason: &'static str) -> Option<Entry> {
-        let mut entry = self.rows.remove(&key)?;
-        entry.removal = Some(reason);
+    fn remove(&mut self, key: u64, reason: &'static str) -> Option<Detached> {
+        let entry = self.rows.remove(&key)?;
         self.order.remove(&(entry.use_clock, key));
         if entry._backing.is_some() {
             self.backing_order.remove(&(entry.use_clock, key));
         }
         self.host -= entry.host;
         self.heap -= entry.heap;
-        Some(entry)
+        Some(Detached { entry, reason })
     }
 
-    fn evict(&mut self, key: u64, retired: &mut Vec<Entry>, reason: &'static str) {
-        let mut entry = self.remove(key, reason).unwrap();
+    fn evict(&mut self, key: u64, retired: &mut Vec<Detached>, reason: &'static str) {
+        let mut detached = self.remove(key, reason).unwrap();
         if history::enabled() {
             self.history
                 .get_or_insert_with(Default::default)
-                .evicted(key, &entry);
+                .evicted(key, &detached.entry);
         }
-        drop(entry._backing.take());
-        retired.push(entry);
+        drop(detached.entry._backing.take());
+        retired.push(detached);
         stats::evicted(reason);
     }
     fn touch(&mut self, key: u64, clock: u64) {
@@ -269,7 +274,7 @@ impl Cache {
         key: u64,
         local: &mut Shard,
         watch: &lifetime::Watch<'_>,
-        retired: &mut Vec<Entry>,
+        retired: &mut Vec<Detached>,
     ) -> Option<BackingLease> {
         if watch.footprints().map(|(_, bytes)| bytes).sum::<u64>() > BACKING_LIMIT {
             return None;
@@ -289,7 +294,7 @@ impl Cache {
         &self,
         key: u64,
         local: &mut Shard,
-        retired: &mut Vec<Entry>,
+        retired: &mut Vec<Detached>,
         pressure: Pressure,
     ) -> bool {
         let local_victim = local.victim(pressure);

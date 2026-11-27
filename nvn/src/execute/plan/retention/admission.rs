@@ -5,24 +5,24 @@ impl Shard {
     fn candidate(
         &self,
         key: u64,
-        lend: &impl Fn(&Binding) -> Result<(), stats::BindingMiss>,
+        admission: &Admission<'_>,
         check: Option<&mut provenance::Check>,
-    ) -> Option<&Entry> {
+    ) -> Result<&Entry, stats::BindingMiss> {
         let Some(entry) = self.rows.get(&key) else {
             if let Some(check) = check {
                 *check = provenance::Check::Absent;
             }
-            return None;
+            return Err(stats::BindingMiss::Empty);
         };
-        let outcome = lend(&entry.value);
+        let outcome = admission.matches(&entry.value);
         if let Some(check) = check {
             check.observed(&entry.value, entry.installed, outcome);
         }
-        outcome.ok().map(|()| entry)
+        outcome.map(|()| entry)
     }
 }
 
-fn decline(visit: Option<&mut provenance::Visit>, reason: &'static str) {
+fn decline(visit: Option<&mut provenance::Visit<'_>>, reason: &'static str) {
     stats::decline(reason);
     if let Some(visit) = visit {
         visit.retained = reason;
@@ -33,32 +33,38 @@ impl Cache {
     pub(in crate::execute::plan) fn binding(
         &self,
         key: u64,
-        site: &LaunchPlan,
-        Admission { packet, accesses }: Admission<'_>,
-        lend: impl Fn(&Binding) -> Result<(), stats::BindingMiss>,
-        build: impl FnOnce() -> Result<Arc<Ready>, Error>,
-        mut visit: Option<&mut provenance::Visit>,
+        admission: Admission<'_>,
+        mut visit: Option<&mut provenance::Visit<'_>>,
     ) -> Result<Arc<Ready>, Error> {
+        let Admission {
+            pipeline,
+            packet,
+            action,
+            accesses,
+        } = admission;
         let shard = &self.shards[(key % SHARDS as u64) as usize];
         let mut state = shard
             .lock()
             .map_err(|_| Error::Invalid("launch working set poisoned"))?;
-        if let Some(entry) = state.candidate(
+        let miss = match state.candidate(
             key,
-            &lend,
+            &admission,
             visit.as_deref_mut().map(|visit| &mut visit.device),
         ) {
-            let hit = entry.value.clone();
-            stats::binding_origin(entry.site.as_ref(), site);
-            state.touch(key, self.tick());
-            drop(state);
-            if let Some(visit) = visit.as_deref_mut()
-                && visit.fast.mismatch()
-            {
-                visit.nominate(site, provenance::Cohort::MismatchHit);
+            Ok(entry) => {
+                let hit = entry.value.clone();
+                stats::binding_hit(&hit.interface, pipeline);
+                state.touch(key, self.tick());
+                drop(state);
+                if let Some(visit) = visit.as_deref_mut()
+                    && visit.fast.mismatch()
+                {
+                    visit.nominate(provenance::Cohort::MismatchHit);
+                }
+                return hit.lend(accesses, visit.map(|visit| &mut visit.loan));
             }
-            return hit.lend(accesses, visit.map(|visit| &mut visit.loan));
-        }
+            Err(miss) => miss,
+        };
         if let Some(history) = state.history.as_ref()
             && history::enabled()
         {
@@ -67,23 +73,24 @@ impl Cache {
         // Native allocation/descriptor work never holds the hash shard.
         drop(state);
         if let Some(visit) = visit.as_deref_mut() {
-            visit.nominate(site, provenance::Cohort::Build);
+            visit.nominate(provenance::Cohort::Build);
             visit.retained = "build_failed";
         }
-        let result = build()?;
+        stats::binding_build(miss);
+        let result = Binding::build(pipeline, packet, action, accesses)?;
         if let Some(visit) = visit.as_deref_mut() {
             visit.built = Some(Arc::downgrade(&result.product));
             visit.retained = "not_attempted";
         }
         let mut retired = Vec::new();
         let mut state = shard.lock().unwrap();
-        if let Some(entry) = state.candidate(
+        if let Ok(entry) = state.candidate(
             key,
-            &lend,
+            &admission,
             visit.as_deref_mut().map(|visit| &mut visit.raced),
         ) {
             let hit = entry.value.clone();
-            stats::binding_origin(entry.site.as_ref(), site);
+            stats::binding_hit(&hit.interface, pipeline);
             if let Some(visit) = visit.as_deref_mut() {
                 visit.retained = "lost_publish_race";
             }
@@ -222,11 +229,9 @@ impl Cache {
             Entry {
                 value: result.product.clone(),
                 installed,
-                site: stats::configured().then(|| site.downgrade()),
                 use_clock,
                 host,
                 heap,
-                removal: None,
                 _links: links,
                 _backing: backing,
                 _revoke: revoke,

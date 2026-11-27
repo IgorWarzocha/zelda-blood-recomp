@@ -42,8 +42,21 @@ struct State {
 }
 
 struct Admission<'a> {
+    pipeline: &'a Pipeline,
     packet: &'a ShaderPacket,
+    action: &'a Action,
     accesses: Option<&'a Arc<TextureEffects>>,
+}
+
+impl Admission<'_> {
+    fn matches(&self, binding: &Binding) -> Result<(), stats::BindingMiss> {
+        binding.matches(
+            self.pipeline,
+            &self.packet.materials,
+            self.action.binding_layouts(),
+            self.action,
+        )
+    }
 }
 
 type BindingLoan = (Arc<Ready>, Option<provenance::Sample>);
@@ -125,23 +138,23 @@ impl LaunchPlan {
         let Some((plan, cache)) = plan.and_then(|site| Some((site, device_cache(p)?))) else {
             return Binding::build(p, packet, action, accesses).map(|binding| (binding, None));
         };
+        let admission = Admission {
+            pipeline: p,
+            packet,
+            action,
+            accesses,
+        };
         if provenance::enabled() {
-            return plan.bind_traced(&cache, p, Admission { packet, accesses }, action);
+            return plan.bind_traced(&cache, admission);
         }
-        plan.bind_cached(&cache, p, Admission { packet, accesses }, action, None)
+        plan.bind_cached(&cache, admission, None)
             .map(|binding| (binding, None))
     }
 
     #[cold]
-    fn bind_traced(
-        &self,
-        cache: &Cache,
-        p: &Pipeline,
-        admission: Admission<'_>,
-        action: &Action,
-    ) -> Result<BindingLoan, Error> {
+    fn bind_traced(&self, cache: &Cache, admission: Admission<'_>) -> Result<BindingLoan, Error> {
         let mut visit = provenance::Visit::begin(self, admission.accesses.is_some());
-        let result = self.bind_cached(cache, p, admission, action, visit.as_mut());
+        let result = self.bind_cached(cache, admission, visit.as_mut());
         let sample = visit.and_then(|visit| visit.finish(&result));
         result.map(|binding| (binding, sample))
     }
@@ -149,11 +162,15 @@ impl LaunchPlan {
     fn bind_cached(
         &self,
         cache: &Cache,
-        p: &Pipeline,
-        Admission { packet, accesses }: Admission<'_>,
-        action: &Action,
-        mut visit: Option<&mut provenance::Visit>,
+        admission: Admission<'_>,
+        mut visit: Option<&mut provenance::Visit<'_>>,
     ) -> Result<Arc<Ready>, Error> {
+        let Admission {
+            pipeline: p,
+            packet,
+            action,
+            ..
+        } = admission;
         let layouts = action.binding_layouts();
         // The working set or an admitted invocation owns this binding. Current
         // material, layout, targets and device schema still qualify the loan.
@@ -172,9 +189,7 @@ impl LaunchPlan {
             current
         };
         if let Some(binding) = current {
-            let outcome = binding
-                .product
-                .matches(p, &packet.materials, layouts, action);
+            let outcome = admission.matches(&binding.product);
             if let Some(visit) = visit.as_deref_mut() {
                 visit.fast.observed(&binding.product, 0, outcome);
             }
@@ -197,27 +212,7 @@ impl LaunchPlan {
         for material in packet.materials.iter().flatten() {
             material.launch_key().hash(&mut key);
         }
-        let miss = std::cell::Cell::new(stats::BindingMiss::Empty);
-        let binding = cache.binding(
-            key.finish(),
-            self,
-            Admission { packet, accesses },
-            |binding| match binding.matches(p, &packet.materials, layouts, action) {
-                Ok(()) => {
-                    stats::binding_hit(&binding.interface, p);
-                    Ok(())
-                }
-                Err(reason) => {
-                    miss.set(reason);
-                    Err(reason)
-                }
-            },
-            || {
-                stats::binding_build(miss.get());
-                Binding::build(p, packet, action, accesses)
-            },
-            visit,
-        )?;
+        let binding = cache.binding(key.finish(), admission, visit)?;
         self.0.lock().unwrap().binding = Arc::downgrade(&binding);
         Ok(binding)
     }

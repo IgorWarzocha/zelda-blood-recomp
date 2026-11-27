@@ -38,7 +38,6 @@ static EVICTED: AtomicU64 = AtomicU64::new(0);
 static UNRETAINED: AtomicU64 = AtomicU64::new(0);
 static RETIRED: AtomicU64 = AtomicU64::new(0);
 static RACES: AtomicU64 = AtomicU64::new(0);
-static ACROSS_SITES: AtomicU64 = AtomicU64::new(0);
 static DECLINES: [AtomicU64; 6] = [const { AtomicU64::new(0) }; 6];
 static EVICTIONS: [AtomicU64; 4] = [const { AtomicU64::new(0) }; 4];
 
@@ -60,7 +59,7 @@ pub(super) fn request(planned: bool, pipeline: &super::Pipeline) {
         platform::frame_trace::event(
             "nvn_launch_plan",
             format_args!(
-                "requests={requests} planned={} watch_requests={} watch_owners={} binding_hits={} binding_builds={} binding_schema_lends={} binding_wrapper_restores_in_capture={} binding_miss_empty={} binding_miss_schema={} binding_miss_targets={} binding_miss_layout={} binding_miss_rows={} deferred={} evicted={} unretained={} entries={entries} host_bytes={host} host_limit_bytes={host_limit} heap_bytes={heap} backing_bytes={backing} cross_site_binding={} revoked={} publish_races={} decline_collision={} decline_oversize={} decline_retired={} decline_backing={} decline_product={} decline_pressure={} evict_host={} evict_heap={} evict_backing={} evict_product={} {}",
+                "requests={requests} planned={} watch_requests={} watch_owners={} binding_hits={} binding_builds={} binding_schema_lends={} binding_wrapper_restores_in_capture={} binding_miss_empty={} binding_miss_schema={} binding_miss_targets={} binding_miss_layout={} binding_miss_rows={} deferred={} evicted={} unretained={} entries={entries} host_bytes={host} host_limit_bytes={host_limit} heap_bytes={heap} backing_bytes={backing} revoked={} publish_races={} decline_collision={} decline_oversize={} decline_retired={} decline_backing={} decline_product={} decline_pressure={} evict_host={} evict_heap={} evict_backing={} evict_product={} {}",
                 get(&PLANNED),
                 get(&WATCH_REQUESTS),
                 get(&WATCH_OWNERS),
@@ -76,7 +75,6 @@ pub(super) fn request(planned: bool, pipeline: &super::Pipeline) {
                 get(&DEFERRED),
                 get(&EVICTED),
                 get(&UNRETAINED),
-                get(&ACROSS_SITES),
                 get(&RETIRED),
                 get(&RACES),
                 get(&DECLINES[0]),
@@ -165,10 +163,5 @@ pub(super) fn revoked() {
 pub(super) fn raced() {
     if configured() {
         RACES.fetch_add(1, Ordering::Relaxed);
-    }
-}
-pub(super) fn binding_origin(origin: Option<&super::WeakPlan>, site: &super::LaunchPlan) {
-    if origin.is_some_and(|origin| !origin.matches(site)) {
-        ACROSS_SITES.fetch_add(1, Ordering::Relaxed);
     }
 }
