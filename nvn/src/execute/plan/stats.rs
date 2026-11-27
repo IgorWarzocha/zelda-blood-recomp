@@ -104,7 +104,6 @@ pub(super) fn evicted(reason: &str) {
         "heap" => 2,
         "backing" => 3,
         "product" => 4,
-        "product" => 4,
         _ => unreachable!(),
     }]
     .fetch_add(1, Ordering::Relaxed);
@@ -116,6 +115,7 @@ pub(super) fn decline(reason: &str) {
         "oversize" => 1,
         "retired" => 2,
         "backing" => 3,
+        "product" => 4,
         _ => unreachable!(),
     }]
     .fetch_add(1, Ordering::Relaxed);
