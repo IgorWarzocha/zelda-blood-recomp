@@ -22,8 +22,7 @@ pub use repair::DepthRepair;
 pub(crate) use workspace::{Cache, Workspace};
 
 use crate::{
-    Error, PhysicalSlice, Recorder, Surface, TextureRegion, allocation::Span, commands::Op,
-    texture::block_geometry,
+    Error, Recorder, Surface, TextureRegion, allocation::Span, commands::Op, texture::block_geometry,
 };
 use ash::vk;
 use region::merge;
@@ -61,10 +60,18 @@ enum Target {
     },
 }
 
+/// Identifies the owner of the raw access footprint for this recording.
 #[derive(PartialEq)]
-enum FootprintOwner {
-    Recording,
-    OrderedAliasPlan,
+pub struct AliasFootprint {
+    ordered: bool,
+}
+
+impl AliasFootprint {
+    /// Attach the selected physical reads or writes to this recorder.
+    pub const RECORDING: Self = Self { ordered: false };
+
+    // Only the ordered linker can lend the original plan's footprint.
+    pub(crate) const ORDERED_ALIAS_PLAN: Self = Self { ordered: true };
 }
 
 impl Transfer {
@@ -109,114 +116,41 @@ impl Transfer {
 }
 
 impl Recorder<'_> {
-    /// Read an image rectangle into the caller's raw texture allocation. A
-    /// mask is allocation-relative, preserves all other bytes, and owns no
-    /// alignment padding. The resource owner must prove current authority.
-    pub fn retile(
+    /// Record the transfer admitted at the original byte-authority cut.
+    pub fn insert_alias(
         &mut self,
-        image: &Surface,
-        raw: &PhysicalSlice,
-        region: &Region,
-        surviving: Option<&[Range<u64>]>,
+        t: &crate::AliasTransfer<'_>,
+        footprint: AliasFootprint,
     ) -> Result<(), Error> {
-        self.tile_transfer(
-            image,
-            raw,
-            region,
-            surviving,
-            None,
-            true,
-            FootprintOwner::Recording,
-        )
-    }
-
-    /// Upload the authoritative raw bytes, preserving old image lanes when
-    /// the mask cuts through an otherwise whole Vulkan copy block.
-    pub fn detile(
-        &mut self,
-        raw: &PhysicalSlice,
-        image: &Surface,
-        region: &Region,
-        authoritative: Option<&[Range<u64>]>,
-    ) -> Result<(), Error> {
-        self.tile_transfer(
-            image,
-            raw,
-            region,
-            authoritative,
-            None,
-            false,
-            FootprintOwner::Recording,
-        )
-    }
-
-    pub fn detile_repair(
-        &mut self,
-        raw: &PhysicalSlice,
-        image: &Surface,
-        region: &Region,
-        required: &[Range<u64>],
-        repair: &DepthRepair,
-    ) -> Result<(), Error> {
-        self.tile_transfer(
-            image,
-            raw,
-            region,
-            Some(required),
-            Some(repair),
-            false,
-            FootprintOwner::Recording,
-        )
-    }
-
-    pub(crate) fn insert_alias(&mut self, t: &crate::AliasTransfer<'_>) -> Result<(), Error> {
         if let Some(replica) = t.replica {
-            return self.replicate_image(replica);
+            self.ops.push(replica.operation(self.ctx)?);
+            return Ok(());
         }
-        if !t.raw.is_pool_slice() {
+        if footprint == AliasFootprint::ORDERED_ALIAS_PLAN && !t.raw.is_pool_slice() {
             return Err(Error::Invalid("alias transfer needs a retained pool slice"));
         }
-        self.tile_transfer(
-            t.image,
-            t.raw,
-            t.region,
-            Some(t.mask),
-            t.repair,
-            t.to_raw,
-            FootprintOwner::OrderedAliasPlan,
-        )
-    }
-
-    fn tile_transfer(
-        &mut self,
-        image: &Surface,
-        raw: &PhysicalSlice,
-        region: &Region,
-        authority: Option<&[Range<u64>]>,
-        repair: Option<&DepthRepair>,
-        reverse: bool,
-        footprint: FootprintOwner,
-    ) -> Result<(), Error> {
+        let (image, raw, region) = (t.image, t.raw, t.region);
+        let reverse = t.to_raw;
         if !Arc::ptr_eq(self.ctx, &image.0.ctx) || !Arc::ptr_eq(self.ctx, &raw.span.buffer.ctx) {
             return Err(Error::WrongDevice);
         }
         let intersection;
-        let exact = if let Some(repair) = repair {
-            if reverse || !authority.is_some_and(|a| repair.matches(region, raw, image, a)) {
+        let exact = if let Some(repair) = t.repair {
+            if reverse || !repair.matches(region, raw, image, t.mask) {
                 return Err(Error::Invalid("D32 alias repair operands changed"));
             }
             repair.exact()
+        } else if t.mask == region.ranges() {
+            region.ranges()
         } else {
-            if authority.is_some_and(|a| !repair::valid_ranges(a)) {
+            if !repair::valid_ranges(t.mask) {
                 return Err(Error::Invalid(
                     "GPU alias authority ranges must be sorted and disjoint",
                 ));
             }
             // Intersect against actual texel runs, never the enclosing storage box.
-            intersection = authority
-                .filter(|a| *a != region.ranges())
-                .map(|a| merge(region::intersection(region.ranges(), a)));
-            intersection.as_deref().unwrap_or_else(|| region.ranges())
+            intersection = merge(region::intersection(region.ranges(), t.mask));
+            &intersection
         };
         if exact.is_empty() {
             return Ok(());
@@ -270,7 +204,7 @@ impl Recorder<'_> {
         // Byte-identical pitched images can be copied directly. There is no
         // reason to dispatch a tiling kernel or seed conversion scratch.
         if let Some(copy) = linear::qualify(image, raw, region, exact, reverse) {
-            if footprint == FootprintOwner::Recording {
+            if footprint == AliasFootprint::RECORDING {
                 for r in exact {
                     self.attach(
                         &raw.slice(r.start, r.end - r.start)?,
@@ -301,7 +235,7 @@ impl Recorder<'_> {
         // requiring an old-image read. A partial subresource can still wholly
         // overwrite one or more of its individual conversion rectangles.
         let ordinary;
-        let windows = if let Some(repair) = repair {
+        let windows = if let Some(repair) = t.repair {
             &repair.plan
         } else {
             let can_split = if reverse {
@@ -408,7 +342,7 @@ impl Recorder<'_> {
             workspace.scratch.address,
             masks.as_ref().map_or(0, |m| m.buffer.address + m.offset),
         ];
-        if footprint == FootprintOwner::Recording {
+        if footprint == AliasFootprint::RECORDING {
             for r in exact {
                 self.attach(
                     &raw.slice(r.start, r.end - r.start)?,
@@ -435,8 +369,8 @@ impl Recorder<'_> {
             chunks,
             reverse,
         };
-        route_trace::transfer(&mut transfer, raw, region, exact, windows, repair);
-        if footprint == FootprintOwner::OrderedAliasPlan
+        route_trace::transfer(&mut transfer, raw, region, exact, windows, t.repair);
+        if footprint == AliasFootprint::ORDERED_ALIAS_PLAN
             && !reverse
             && !any_masked
             && image.0.astc.is_none()

@@ -272,7 +272,7 @@ impl Device {
             let mut recording = self.begin_recording();
             self.record(&mut recording, |r| {
                 for transfer in group {
-                    r.insert_alias(transfer)?;
+                    r.insert_alias(transfer, tiling::AliasFootprint::ORDERED_ALIAS_PLAN)?;
                 }
                 Ok(())
             })?;

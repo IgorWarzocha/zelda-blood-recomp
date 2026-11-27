@@ -81,19 +81,9 @@ impl Encoding {
                 .bridges
                 .iter()
                 .map(|b| {
-                    let shape = &b.image.geometry;
                     self.bytes += b.bytes();
                     self.direct += usize::from(b.replica.is_some());
-                    nvn::AliasTransfer {
-                        before: b.index,
-                        image: &b.image.surface,
-                        raw: &shape.backing,
-                        region: shape.region.as_ref().unwrap(),
-                        mask: &b.mask,
-                        repair: b.mask.repair(),
-                        to_raw: b.to_raw,
-                        replica: b.replica.as_deref(),
-                    }
+                    b.transfer()
                 })
                 .collect();
             self.count += transfers.len();

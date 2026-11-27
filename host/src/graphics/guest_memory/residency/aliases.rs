@@ -362,16 +362,24 @@ impl std::ops::Deref for BridgeMask {
     }
 }
 
-impl BridgeMask {
-    fn repair(&self) -> Option<&nvn::tiling::DepthRepair> {
-        match self {
-            Self::Exact(_) => None,
-            Self::Repair(plan) => Some(plan),
+impl Bridge {
+    fn transfer(&self) -> nvn::AliasTransfer<'_> {
+        let geometry = &self.image.geometry;
+        nvn::AliasTransfer {
+            before: self.index,
+            image: &self.image.surface,
+            raw: &geometry.backing,
+            region: geometry.region.as_ref().unwrap(),
+            mask: &self.mask,
+            repair: match &self.mask {
+                BridgeMask::Exact(_) => None,
+                BridgeMask::Repair(plan) => Some(plan),
+            },
+            to_raw: self.to_raw,
+            replica: self.replica.as_deref(),
         }
     }
-}
 
-impl Bridge {
     fn bytes(&self) -> u64 {
         let ranges: &[Range<u64>] = if self.replica.is_some() {
             &self.image.geometry.ranges

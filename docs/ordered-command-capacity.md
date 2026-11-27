@@ -43,6 +43,13 @@ observed `nvn_graphics_transfer_retirement` on the same timeline at or beyond
 the accepted batch before the window ends. An unknown plan stays in
 `missing_plan_details`. Copy byte totals describe the issued regions.
 
+Keep the D32 route IDs and cost report through the next desktop Forest
+qualification. Compare the same recurring backing shapes for retired
+old-image copy-in, copy-out and dispatches alongside alias CPU time and the
+Q1 SET to Q2 EQUAL chain. Once that comparison resolves the route cost,
+remove the IDs from planning, recording and submission, and remove the
+D32-specific reader.
+
 The native queue owner stamps the successful renderer submission once.
 Command-chain, D32 execution and terminal recording rows carry that same
 `accepted_ns` and timeline, even when several rows are emitted after a

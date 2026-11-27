@@ -273,13 +273,6 @@ impl ImageReplica {
     }
 }
 
-impl Recorder<'_> {
-    pub fn replicate_image(&mut self, copy: &ImageReplica) -> Result<(), Error> {
-        self.ops.push(copy.operation(self.ctx)?);
-        Ok(())
-    }
-}
-
 impl ImageCopy {
     pub(crate) fn retained_replica(&self) -> bool {
         matches!(self.command, Command::Replica(_))
