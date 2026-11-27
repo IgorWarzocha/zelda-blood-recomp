@@ -13,4 +13,5 @@ fsr = { path = "../fsr" }
 libc = "0.2.191"
 memory = { path = "../memory" }
 platform = { path = "../platform" }
+quick_cache = { version = "0.7", default-features = false }
 vk-mem = { version = "0.5.0", default-features = false, features = ["loaded"] }

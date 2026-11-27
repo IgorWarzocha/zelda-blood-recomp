@@ -86,13 +86,7 @@ impl GameRenderer {
         let heap = &native.heap;
         let props = &heap.properties;
         let key = super::key::Key::new(plan, resolved)?;
-        if let Some(bound) = self
-            .graphics
-            .heap_cache
-            .lock()
-            .unwrap_or_else(|p| p.into_inner())
-            .get(&key)
-        {
+        if let Some(bound) = self.graphics.heap_cache.get(&key) {
             bound.capture(pipeline_id, self.logical.pipeline_capture.as_ref())?;
             return Ok(bound);
         }
@@ -337,11 +331,7 @@ impl GameRenderer {
                         .unwrap_or(0),
                 };
                 bound.capture(pipeline_id, self.logical.pipeline_capture.as_ref())?;
-                self.graphics
-                    .heap_cache
-                    .lock()
-                    .unwrap_or_else(|p| p.into_inner())
-                    .insert(key, bound.clone());
+                self.graphics.heap_cache.insert(key, bound.clone());
                 Ok(bound)
             }
             Err(error) => {

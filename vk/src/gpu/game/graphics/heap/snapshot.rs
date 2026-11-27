@@ -25,8 +25,9 @@ impl Storage {
         details: Option<String>,
     ) -> Arc<Self> {
         let bytes = buffer.allocation_size
-            + data.as_ref().map_or(0, |v| v.len() as u64)
-            + details.as_ref().map_or(0, |v| v.len() as u64);
+            + size_of::<Self>() as u64
+            + data.as_ref().map_or(0, |v| v.capacity() as u64)
+            + details.as_ref().map_or(0, |v| v.capacity() as u64);
         Arc::new(Self {
             buffer: Some(buffer),
             lifetime,
