@@ -8,6 +8,7 @@ use crate::graphics::guest_memory::{
 use crate::graphics::guest_shaders::banks::Bank;
 mod captures;
 mod plan;
+mod wide_trace;
 use captures::Captures;
 pub(in crate::graphics::guest_shaders) use plan::{Program, Tables};
 type Extent = Option<(i64, i64)>; // inclusive start and exclusive end
@@ -33,6 +34,7 @@ pub(in crate::graphics::guest_shaders) fn append(
         return Ok(Expansion::default());
     }
     let tag = trace.then(|| super::super::startup::hex(source.identity()));
+    let wide = wide_trace::active();
     let mut witness = resources.pointer_witness()?;
     let mut reads = Captures::default();
     let mut extra = BTreeSet::new();
@@ -137,7 +139,20 @@ pub(in crate::graphics::guest_shaders) fn append(
                     }
                     continue;
                 };
-                window(ptr, (base, size), opaque, *access, *extent, &mut extra);
+                if let Some(window) = window(ptr, (base, size), opaque, *access, *extent) {
+                    extra.insert(window);
+                    if wide && !hops.is_empty() && window.1 >= wide_trace::MIN_BYTES {
+                        wide_trace::nominate(
+                            source.identity(),
+                            launch,
+                            (bank, index as u32, stride, hops),
+                            (first, ptr, base, size),
+                            window,
+                            *extent,
+                            opaque,
+                        );
+                    }
+                }
             }
         }
     }
@@ -179,7 +194,9 @@ fn direct(
     } in resources.direct_pointers(history, rows, witness)?
     {
         for (_, access, extent) in consumers {
-            window(pointer, (base, size), retained, *access, *extent, extra);
+            if let Some(window) = window(pointer, (base, size), retained, *access, *extent) {
+                extra.insert(window);
+            }
         }
     }
     Ok(())
@@ -191,14 +208,12 @@ fn window(
     retained: bool,
     access: u32,
     extent: Extent,
-    extra: &mut BTreeSet<(u64, u64, u32)>,
-) {
+) -> Option<(u64, u64, u32)> {
     let (start, end) = match extent {
         Some((min, max)) => {
-            let Some((start, end)) = ptr.checked_add_signed(min).zip(ptr.checked_add_signed(max))
-            else {
-                return;
-            };
+            let (start, end) = ptr
+                .checked_add_signed(min)
+                .zip(ptr.checked_add_signed(max))?;
             (start.max(base), end.min(base + size))
         }
         None => (base, base + size),
@@ -208,7 +223,5 @@ fn window(
     } else {
         access
     };
-    if end > start && permission != 0 {
-        extra.insert((start, end - start, permission));
-    }
+    (end > start && permission != 0).then(|| (start, end - start, permission))
 }

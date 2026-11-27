@@ -265,6 +265,7 @@ fn event(kind: &str, narrow: bool) -> bool {
             | "nvn_input_watch"
             | "nvn_input_watch_range"
             | "nvn_input_watch_range_coverage"
+            | "nvn_pointer_wide_leaf"
             | "nvn_dma_buf_storage_candidate"
             | "nvn_dma_buf_storage_import"
             | "nvn_dma_buf_storage_accepted"
