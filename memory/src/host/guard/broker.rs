@@ -54,6 +54,7 @@ pub struct CpuGuardBroker {
     wake: CpuGuardWake,
     dispatcher: Option<JoinHandle<()>>,
     visibility: Option<JoinHandle<()>>,
+    admission: Option<JoinHandle<()>>,
     materialisation: Option<JoinHandle<()>>,
     independent_publication: Option<JoinHandle<()>>,
 }
@@ -93,10 +94,20 @@ impl CpuGuard {
             wake: CpuGuardWake(queue.clone()),
             dispatcher: None,
             visibility: None,
+            admission: None,
             materialisation: None,
             independent_publication: None,
         };
-        let (send, receive) = mpsc::channel();
+        let (admit, receive) = mpsc::sync_channel(1);
+        let admission_queue = queue.clone();
+        broker.admission = Some(
+            std::thread::Builder::new()
+                .name("guest-page-admit".into())
+                .spawn(move || {
+                    owned_worker(|| visibility::materialise(admission_queue, receive));
+                })?,
+        );
+        let (send, receive) = mpsc::sync_channel(1);
         let materialisation_queue = queue.clone();
         broker.materialisation = Some(
             std::thread::Builder::new()
@@ -127,7 +138,15 @@ impl CpuGuard {
                 .name("guest-page-visibility".into())
                 .spawn(move || {
                     owned_worker(|| {
-                        visibility::run(guard, stopped, visibility_queue, owner, send, independent)
+                        visibility::run(
+                            guard,
+                            stopped,
+                            visibility_queue,
+                            owner,
+                            admit,
+                            send,
+                            independent,
+                        )
                     });
                 })?,
         );
@@ -219,6 +238,7 @@ impl Drop for CpuGuardBroker {
         for thread in [
             self.dispatcher.take(),
             self.visibility.take(),
+            self.admission.take(),
             self.materialisation.take(),
             self.independent_publication.take(),
         ]

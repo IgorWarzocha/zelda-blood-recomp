@@ -49,16 +49,16 @@ enum Worker {
 
 type Job = (u64, Work);
 
-/// Only one independent commit can be in flight. Other ready jobs stay FIFO
-/// at their original blocked page heads, without stalling the visibility loop.
+/// Each lane has one execution credit. Ready jobs retain their original page
+/// heads and do not stall the visibility loop.
 #[derive(Default)]
-struct Independent {
+struct Lane {
     ready: VecDeque<Job>,
     active: Option<u64>,
     send: Option<mpsc::SyncSender<Job>>,
 }
 
-impl Independent {
+impl Lane {
     fn offer(&mut self) -> io::Result<()> {
         if self.active.is_none()
             && let Some(job) = self.ready.pop_front()
@@ -66,9 +66,9 @@ impl Independent {
             let address = job.0;
             self.send
                 .as_ref()
-                .ok_or_else(|| io::Error::other("independent publication lane not installed"))?
+                .ok_or_else(|| io::Error::other("native page lane not installed"))?
                 .try_send(job)
-                .map_err(|_| io::Error::other("independent publication lane lost its credit"))?;
+                .map_err(|_| io::Error::other("native page lane lost its credit"))?;
             self.active = Some(address);
         }
         Ok(())
@@ -76,9 +76,7 @@ impl Independent {
 
     fn complete(&mut self, address: u64) -> io::Result<()> {
         if self.active.take() != Some(address) {
-            return Err(io::Error::other(
-                "independent publication lost its page owner",
-            ));
+            return Err(io::Error::other("native page lane lost its page owner"));
         }
         Ok(())
     }
@@ -88,7 +86,7 @@ impl Independent {
             for job in self.ready {
                 // The receiver finishes before exit and the channel stays bounded.
                 send.send(job)
-                    .map_err(|_| io::Error::other("independent publication worker stopped"))?;
+                    .map_err(|_| io::Error::other("native page worker stopped"))?;
             }
         }
         Ok(())
@@ -100,14 +98,23 @@ pub(super) fn run<O: CpuGuardOwner>(
     stop: Arc<AtomicBool>,
     queue: Arc<Queue>,
     owner: Arc<O>,
-    work: mpsc::Sender<Job>,
+    admit: mpsc::SyncSender<Job>,
+    work: mpsc::SyncSender<Job>,
     independent: Option<mpsc::SyncSender<Job>>,
 ) -> io::Result<()> {
     let mut pages: BTreeMap<u64, VecDeque<Pending<O::Attempt>>> = BTreeMap::new();
     let mut observations = Observations::default();
-    let mut independent = Independent {
+    let mut admission = Lane {
+        send: Some(admit),
+        ..Lane::default()
+    };
+    let mut publication = Lane {
+        send: Some(work),
+        ..Lane::default()
+    };
+    let mut independent = Lane {
         send: independent,
-        ..Independent::default()
+        ..Lane::default()
     };
     while !stop.load(Ordering::Acquire) {
         // Snapshot before admission so source notifications racing a Pending
@@ -127,8 +134,11 @@ pub(super) fn run<O: CpuGuardOwner>(
                 .and_then(|events| events.front_mut())
                 .ok_or_else(|| io::Error::other("native materialisation lost its page owner"))?;
             match pending.worker.take() {
-                Some(Worker::Admit) => {}
-                Some(Worker::Publish) => pending.retry_original(),
+                Some(Worker::Admit) => admission.complete(address)?,
+                Some(Worker::Publish) => {
+                    publication.complete(address)?;
+                    pending.retry_original();
+                }
                 Some(Worker::Independent) => {
                     independent.complete(address)?;
                     pending.retry_original();
@@ -140,6 +150,8 @@ pub(super) fn run<O: CpuGuardOwner>(
                 }
             }
         }
+        admission.offer()?;
+        publication.offer()?;
         independent.offer()?;
         let mut progressed = false;
         let mut earliest = None;
@@ -169,14 +181,13 @@ pub(super) fn run<O: CpuGuardOwner>(
                 }
                 Progress::Work(kind, body) => {
                     pending.worker = Some(kind);
-                    if matches!(kind, Worker::Independent) {
-                        independent.ready.push_back((address, body));
-                        independent.offer()?;
-                    } else {
-                        work.send((address, body)).map_err(|_| {
-                            io::Error::other("native materialisation worker stopped")
-                        })?;
-                    }
+                    let lane = match kind {
+                        Worker::Admit => &mut admission,
+                        Worker::Publish => &mut publication,
+                        Worker::Independent => &mut independent,
+                    };
+                    lane.ready.push_back((address, body));
+                    lane.offer()?;
                 }
             }
         }
@@ -206,8 +217,9 @@ pub(super) fn run<O: CpuGuardOwner>(
             queue.wait(observed, timeout)?;
         }
     }
-    // Both receivers drain before shutdown drops either execution owner.
-    drop(work);
+    // Receivers drain before shutdown drops any execution owner.
+    admission.drain()?;
+    publication.drain()?;
     independent.drain()
 }
 
