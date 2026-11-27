@@ -99,6 +99,7 @@ fn span(kind: &str, narrow: bool) -> bool {
             | "nvn_native_page_publish"
             | "nvn_native_page_device_wait"
             | "nvn_native_page_commit"
+            | "nvn_queue_owner"
             | "nvn_gpu_park"
             | "completion"
             | "physical_proof"

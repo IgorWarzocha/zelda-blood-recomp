@@ -129,6 +129,10 @@ fn drive(
                 // Returning from pump_one closes the Ready accumulator and its
                 // alias/guard/receipt transaction. Independent SDK and image
                 // preparation may use their owner before the next queue runs.
+                let _owner = platform::frame_trace::Span::begin(
+                    "nvn_queue_owner",
+                    format_args!("queue={address}"),
+                );
                 pump_one(&mut guest, space, progress, *address)?
             };
             trace_advance(*address, &advance);
@@ -226,7 +230,11 @@ fn drive(
             gate.wait_observation(
                 &receipt,
                 || wake.snapshot() != observed,
-                if host_point_pending { ns.min(1_000_000) } else { ns },
+                if host_point_pending {
+                    ns.min(1_000_000)
+                } else {
+                    ns
+                },
             )
             .map_err(fault)?;
         } else {
@@ -244,7 +252,10 @@ fn drive(
 }
 
 fn nominate(current: &mut Option<nvn::HostObservation>, receipt: nvn::HostObservation) {
-    if current.as_ref().is_none_or(|prior| receipt.same_timeline(prior) && receipt.precedes(prior)) {
+    if current
+        .as_ref()
+        .is_none_or(|prior| receipt.same_timeline(prior) && receipt.precedes(prior))
+    {
         *current = Some(receipt);
     }
 }
