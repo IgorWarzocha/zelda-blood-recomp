@@ -1,4 +1,4 @@
-//! Native reads whose exact mapped bytes already have live host releases.
+//! Native faults whose exact mapped bytes already have live host releases.
 //! Exact releases and fault verdicts govern readiness, never retirement.
 use super::{super::authority::Authority, *};
 use residency::HostReleases;
@@ -49,8 +49,9 @@ impl NativeRawPublication {
     pub(in crate::graphics) fn begin(
         &self,
         fault_page: memory::CpuGuardFault,
+        allow_write: bool,
     ) -> Result<Option<NativeRawPage>, BootFault> {
-        if fault_page.write || fault_page.max_bytes != PAGE_SIZE {
+        if (fault_page.write && !allow_write) || fault_page.max_bytes != PAGE_SIZE {
             return Ok(None);
         }
         let address = fault_page.address;
@@ -150,7 +151,7 @@ impl NativeRawPublication {
                     .filter(|(_, owner)| owner.0.is_live())
                     .map(|(range, owner)| (owner.0.serial, range))
                     .collect::<Vec<_>>();
-                for wait in self.demand.remember(address, &ranges, true) {
+                for wait in self.demand.remember(address, &ranges, !page.fault.write) {
                     wait.record();
                 }
             }

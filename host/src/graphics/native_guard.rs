@@ -72,7 +72,10 @@ impl CpuGuardOwner for Publisher {
     const INDEPENDENT_PUBLICATION: bool = true;
 
     fn begin(&self, page: CpuGuardFault) -> Result<Publication, String> {
-        let raw = self.raw.begin(page).map_err(|error| error.to_string())?;
+        let raw = self
+            .raw
+            .begin(page, page.write && *DETACHED_RAW_READBACK)
+            .map_err(|error| error.to_string())?;
         if raw.is_some() {
             trace_fault_site(page);
         }
